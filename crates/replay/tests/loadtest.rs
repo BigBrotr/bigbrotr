@@ -349,6 +349,7 @@ fn row0_finds_a_missing_copy() {
     let (ch, name) = (&db.ch, db.name.as_str());
     db.table("sightings");
     db.table("relays");
+    db.table("sessions");
     row0::create(ch, name).unwrap();
     ch.query(&format!(
         "INSERT INTO {name}.relays (id, url, network, host, norm_version, secret_path, discovered_at, \
@@ -426,6 +427,28 @@ fn row0_finds_a_missing_copy() {
     .unwrap();
     let unknown = row0::check(ch, name, name, 2, T0 + 60_000, T0 + 120_000).unwrap();
     assert_eq!((unknown.missing, unknown.extra), (1, 0));
+
+    // Row 0 during row 3 leaves out the `neg` lines (an announced id is no copy), not the copies of the same pair:
+    // relay 1 announced id 05 and id 06 and served id 06 by `req`, none sighted.
+    row0::load(
+        ch,
+        name,
+        3,
+        format!(
+            "ws://127.0.2.1:4000\t{a}\tneg\t{t}\nws://127.0.2.1:4000\t{b}\tneg\t{t}\nws://127.0.2.1:4000\t{b}\treq\t{t}\n",
+            a = id(5),
+            b = id(6),
+            t = T0
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let at3 = |keep: &str| {
+        row0::check_where(ch, name, name, 3, T0 + 60_000, T0 + 120_000, keep)
+            .unwrap()
+            .missing
+    };
+    assert_eq!((at3("1"), at3("method != 'neg'")), (2, 1));
 }
 
 /// One `neg` session of relay 1 over `[T0, T0 + 20 ms]`, planted with `status`, `missing` and `unserved`, and the

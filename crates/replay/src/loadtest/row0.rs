@@ -93,9 +93,10 @@ pub fn check(
     check_where(ch, record, harness, step, from_ms, to_ms, "1")
 }
 
-/// `check`, with `missing` over the served pairs whose `relay` (the registry id, 0 for a URL with none) holds
-/// the condition `keep`: row 0 during row 5 leaves out the hostile relays, whose announced ids and false signatures
-/// are lines of the served log that no sighting may answer; row 5 judges them by its own parts.
+/// `check`, with `missing` over the lines of the served log whose `relay` (the registry id, 0 for a URL with none)
+/// and `method` hold the condition `keep`: row 0 during row 5 leaves out the hostile relays, whose announced ids and
+/// false signatures are lines of the served log that no sighting may answer; row 5 judges them by its own parts. Row 0
+/// during row 3 leaves out the `neg` lines: its `ok` sessions are judged against the store (`held`).
 ///
 /// An `ok` `neg` session S of relay R may end with ids that R announced and never served
 /// (docs/spec/collect.md#nip77): A(S) are the ids that the log has R announce (`neg`) between the `started` and the
@@ -114,13 +115,13 @@ pub fn check_where(
 ) -> io::Result<Completeness> {
     let served = |filter: &str| {
         format!(
-            "SELECT DISTINCT m.relay AS relay, s.id AS id FROM {harness}.served AS s \
+            "SELECT DISTINCT m.relay AS relay, s.id AS id, s.method AS method FROM {harness}.served AS s \
              LEFT JOIN {harness}.relay_map AS m ON s.url = m.url {filter}"
         )
     };
     let sighted = sighted(record);
     let lost = format!(
-        "SELECT v.relay AS relay, v.id AS id FROM (SELECT relay, id FROM ({}) WHERE {keep}) AS v \
+        "SELECT v.relay AS relay, v.id AS id FROM (SELECT DISTINCT relay, id FROM ({}) WHERE {keep}) AS v \
          LEFT ANTI JOIN ({sighted}) AS g ON v.relay = g.relay AND v.id = g.id",
         served(&format!("WHERE s.step = {step}"))
     );

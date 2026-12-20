@@ -714,11 +714,12 @@ async fn measure(
             Ok(measures(&facts))
         }
     };
-    // Row 0 during 3: the served log as in the steps, and every `ok` history session against the store. History
-    // never runs dry, so the relays first refuse each new history request: the sessions in flight end, and the served
-    // log stops growing.
+    // Row 0 during 3: the copies of the served log as in the steps, and every `ok` history session against the
+    // store. An id that a NIP-77 session announced is no copy: a session that did not end `ok` leaves its window and
+    // its `wanted` ids to a later one (docs/spec/collect.md#nip77). History never runs dry, so the relays first refuse
+    // each new history request: the sessions in flight end, and the served log stops growing.
     net.close_history();
-    let (served, _, _) = run.settle(DURING + 3, up_ms, "1").await?;
+    let (served, _, _) = run.settle(DURING + 3, up_ms, "method != 'neg'").await?;
     let ranks = ranks(&run.ch, net)?;
     let sessions = row0::held(&run.ch, RECORD, HARNESS, store, &ranks)?;
     let completeness = Completeness {
