@@ -920,16 +920,20 @@ Release: v0.4; the second set v0.5; the analytics questions v0.8; `relay-reach`,
 $ ./bigbrotr sql "SELECT kind, level, count() AS events FROM bb.event
                WHERE kind IN (0, 1, 7, 9735) AND created_at >= toUnixTimestamp(now()) - 86400
                GROUP BY kind, level ORDER BY events DESC"
-connected as reader to clickhouse:8123 · profile bb_reader · data as of 08:00:04Z
-kind  level   events
-7     full    781442
-1     full    402118
+connected as reader to clickhouse:8123 · profile bb_reader · data as of 2027-05-13 08:00:04Z
+kind  level  events
+   7  full   781442
+   1  full   402118
 9735  full    88310
-0     full    41226
-4 rows · 0.31 s · read 1.43 M rows, 41.2 MB
+   0  full    41226
+4 rows · 0.3 s · read 1,430,000 rows, 41 MB
 ```
 
-A query over the `bb_reader` limits fails with the ClickHouse error and exit 1. `--json` prints a `bigbrotr.sql/1` document: `{"format", "ok", "items", "next": null}`, one item per row. `--out x.parquet` or `--out x.csv` writes the rows to a file; the format follows the extension, and CSV cells are made safe for spreadsheets ([security.md#output](security.md#output)).
+The first line names W of collect with its date: the text is rendered from the document alone, with no clock, so it cannot leave the date out for today. A number column aligns right. Off a terminal `sql` prints one JSON object per row (JSONL), the same objects as the items of `--json`.
+
+A query over the `bb_reader` limits fails with the ClickHouse error and exit 1. Every error that ClickHouse gives for the statement (a limit, a write that `reader` has no grant for, a syntax error) exits 1 with the problem `sql-failed` (status 503), whose detail is the engine's text; a timeout adds the hint of [api.md#sql-limits](api.md#sql-limits). `sql` exits 2 with the problem `sql-refused` (status 400) when it cannot run as asked: `ch_reader` breaks the file rules of [security.md#secrets](security.md#secrets) or ClickHouse refuses the login of `reader`, the statement names its own `FORMAT`, the folder of `--out` does not exist, or, without a query, no `clickhouse` program is on `PATH`; then the fix is the command that opens the client in the ClickHouse container and asks for the password: `docker compose exec clickhouse clickhouse client --user reader --database bigbrotr --ask-password`. The client opens as `reader` on its native port, with the password in its environment, never in an argument.
+
+`--json` prints a `bigbrotr.sql/1` document: `{"format", "ok", "items", "next": null}`, one item per row, its keys the columns in the order of the query. A value keeps every digit: UInt64 and Int64 are JSON numbers, wider integers and decimals JSON strings. `--out x.parquet` or `--out x.csv` writes the rows to a file; the format follows the extension, and CSV cells are made safe for spreadsheets ([security.md#output](security.md#output)); `NULL` is `\N`, as ClickHouse writes it in CSV. Parquet is ClickHouse's own output: an `Enum8` reads back as `String` from the file alone, because Parquet keeps the names of an enum and not their numbers. The file is written beside the target and renamed at the end, so a statement that fails leaves no file and the file that was there. With `--out` the text is one line, `wrote 10,000 rows to x.parquet · 1.2 MB`, and `--json` adds `out` (`path`, `rows`, `bytes`) to a document with no items.
 
 Agents read through the official ClickHouse MCP server with the `reader` user; the documentation shows the setup. It inherits every limit of `bb_reader`.
 

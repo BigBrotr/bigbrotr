@@ -20,6 +20,7 @@ pub(crate) mod event;
 pub(crate) mod form;
 mod inert;
 pub(crate) mod relay;
+pub(crate) mod sql;
 pub(crate) mod status;
 
 #[cfg(test)]

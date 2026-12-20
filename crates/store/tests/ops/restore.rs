@@ -680,7 +680,7 @@ async fn command(store: &Store, args: &[&str], facts: &Facts) -> Result<OpsRepor
     }
     match cmd.run(store).await {
         Ok(Report::Ops(report)) => Ok(report),
-        Ok(Report::Migrate(doc)) => panic!("{args:?}: {doc:?}"),
+        Ok(doc @ (Report::Migrate(_) | Report::Sql(_))) => panic!("{args:?}: {doc:?}"),
         Err(e) => {
             let fix = match &e {
                 Error::BackupRefused { fix, .. } | Error::BackupFailed { fix, .. } => fix.clone(),
