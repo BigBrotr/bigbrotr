@@ -11,7 +11,6 @@ pub mod target;
 pub mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -98,23 +97,20 @@ pub struct Run {
 }
 
 impl BackupCmd {
-    /// The command of the binary: the target and `disk_free_min` of `Facts`; for `run` the config files from
-    /// `BIGBROTR_CONFIG` and the `.env` of the working folder (the install folder in the `cli` container).
+    /// The command of the binary: the target and the checked configuration file of `Facts`; for `run` the config
+    /// files: that file, which the check has just read, so a failed read is a refusal, and the `.env` of the working
+    /// folder (the install folder in the `cli` container) when it exists.
     pub async fn run(self, store: &Store) -> Result<Report, Error> {
         match self {
             BackupCmd::Run { tag, facts } => {
-                let disk_free_min = facts.disk_free_min("backup run")?;
+                let checked = facts.config("backup run")?;
                 let target = facts.target()?;
-                let mut config = Vec::new();
-                let toml = std::env::var("BIGBROTR_CONFIG")
-                    .unwrap_or_else(|_| "/etc/bigbrotr/bigbrotr.toml".to_owned());
-                if let Some(bytes) = read_optional(&toml)? {
-                    config.push(ConfigFile {
-                        name: "bigbrotr.toml",
-                        bytes,
-                    });
-                }
-                if let Some(bytes) = read_optional(".env")? {
+                let mut config = vec![ConfigFile {
+                    name: "bigbrotr.toml",
+                    bytes: std::fs::read(&checked.path)
+                        .map_err(|e| unreadable(&checked.path, e.kind()))?,
+                }];
+                if let Some(bytes) = read_optional(Path::new(".env"))? {
                     config.push(ConfigFile {
                         name: "env",
                         bytes: env_lines(&String::from_utf8_lossy(&bytes)).into_bytes(),
@@ -128,14 +124,14 @@ impl BackupCmd {
                     tag,
                     config,
                     lock_wait: LOCK_WAIT,
-                    disk_free_min,
+                    disk_free_min: checked.disk_free_min,
                 };
                 run(store, &target, plan).await.map(Report::Run)
             }
             BackupCmd::Verify { id, all, facts } => {
                 let scope = if all { Scope::All } else { Scope::Next };
                 let v = Verify {
-                    disk_free_min: facts.disk_free_min("backup verify")?,
+                    disk_free_min: facts.config("backup verify")?.disk_free_min,
                     lock_wait: LOCK_WAIT,
                     sample: verify::SAMPLE,
                 };
@@ -203,15 +199,20 @@ pub(crate) fn credentials_in(path: &Path) -> Result<String, Error> {
     })
 }
 
-fn read_optional(path: &str) -> Result<Option<Vec<u8>>, Error> {
-    let mut bytes = Vec::new();
-    match std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut bytes)) {
-        Ok(_) => Ok(Some(bytes)),
+/// The bytes of `path`, `None` when it does not exist.
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::BackupRefused {
-            reason: format!("{path} cannot be read: {}", e.kind()),
-            fix: "make the file readable by the user of bigbrotr".to_owned(),
-        }),
+        Err(e) => Err(unreadable(path, e.kind())),
+    }
+}
+
+/// The refusal of a config file that `backup run` copies and cannot read.
+fn unreadable(path: &Path, kind: std::io::ErrorKind) -> Error {
+    Error::BackupRefused {
+        reason: format!("{} cannot be read: {kind}", path.display()),
+        fix: "make the file readable by the user of bigbrotr".to_owned(),
     }
 }
 
