@@ -1,13 +1,16 @@
 //! `bigbrotr.census.status/1` (docs/spec/census.md#reading, docs/spec/cli.md#census): the census loop, the registry
-//! counts by state and health, the vantage and the canary: the v0.3 lines of `census status`. A field that a later
-//! issue fills (the addresses of the latest `open`, the refusals, the `limited` rounds, the canary pool) is 0 or
-//! empty until that issue exists. The lines of v0.5 (networks, the last 24 h, the write probe, publishing) are not
-//! here yet.
+//! counts by state and health, the addresses of the latest `open` of the `active` and the `dormant` relays, the
+//! vantage and the canary: the v0.3 lines of `census status`. A field that a later issue fills (the refusals, the
+//! `limited` rounds, the canary pool) is 0 or empty until that issue exists. The lines of v0.5 (networks, the last
+//! 24 h, the write probe, publishing) are not here yet.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{Health, RelayState, Vantage};
+use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusStatus;
+use bigbrotr_store::lookup::{AddressCount, address_counts};
 use bigbrotr_store::writer::Families;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -18,9 +21,36 @@ use crate::cycle::SLICE_MS;
 /// docs/spec/census.md#cadence).
 pub const OPEN_READ_S: u64 = 1_800;
 
-/// The document of `census status` from the rows of `Store::census_status`, read at `as_of_ms`. The fields that
-/// later issues fill (addresses, refusals, pauses, `limited` rounds, the canary pool) are 0 or empty.
-pub fn document(s: &CensusStatus, as_of_ms: i64) -> CensusStatusDoc {
+/// The distinct addresses of the newest census `open` of the `active` and of the `dormant` relays, the CDN addresses
+/// apart (`lookup::address_counts`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Addresses {
+    pub active: AddressCount,
+    pub dormant: AddressCount,
+}
+
+/// Reads the `Addresses` of the registry: the relays of `Store::census_relays` by state, then one read of `checks`.
+pub async fn addresses(store: &Store) -> Result<Addresses, bigbrotr_store::Error> {
+    let registry = store.census_relays().await?;
+    let of = |state| -> Vec<RelayId> {
+        registry
+            .relays
+            .iter()
+            .filter(|r| r.state == state)
+            .map(|r| r.id)
+            .collect()
+    };
+    let sets = [of(RelayState::Active), of(RelayState::Dormant)];
+    let counts = address_counts(store, &sets).await?;
+    Ok(Addresses {
+        active: counts.first().copied().unwrap_or_default(),
+        dormant: counts.get(1).copied().unwrap_or_default(),
+    })
+}
+
+/// The document of `census status` from the rows of `Store::census_status` and the `Addresses`, read at `as_of_ms`.
+/// The fields that later issues fill (refusals, pauses, `limited` rounds, the canary pool) are 0 or empty.
+pub fn document(s: &CensusStatus, addresses: &Addresses, as_of_ms: i64) -> CensusStatusDoc {
     let sum = |alias: bool| {
         s.relays
             .iter()
@@ -63,16 +93,16 @@ pub fn document(s: &CensusStatus, as_of_ms: i64) -> CensusStatusDoc {
             })
             .collect(),
         active: Active {
-            addresses: 0,
-            addresses_cdn: 0,
+            addresses: addresses.active.addresses,
+            addresses_cdn: addresses.active.cdn,
             refusing: 0,
             paused: 0,
             limited_rounds_24h: 0,
             limited_relays_24h: 0,
         },
         dormant: Dormant {
-            addresses: 0,
-            addresses_cdn: 0,
+            addresses: addresses.dormant.addresses,
+            addresses_cdn: addresses.dormant.cdn,
             refused: 0,
         },
         vantage: Vantage {
@@ -290,11 +320,21 @@ mod tests {
     }
 
     // Property: the document carries each value of the read: the lock holder as `ok` and its start, the newest round
-    // with its status, the relays without the aliases and the aliases apart, the pairs as read, the vantage of the
-    // newest round with an empty geohash as none, and 0 for each field of a later issue. Source of truth: the fields
+    // with its status, the relays without the aliases and the aliases apart, the pairs as read, the addresses of each
+    // state, the vantage of the newest round with an empty geohash as none, and 0 for each field of a later issue. Source of truth: the fields
     // of docs/spec/census.md#reading, and the sums worked out here by hand.
     #[test]
     fn document_of_a_read() {
+        let addresses = Addresses {
+            active: AddressCount {
+                addresses: 2,
+                cdn: 1,
+            },
+            dormant: AddressCount {
+                addresses: 4,
+                cdn: 0,
+            },
+        };
         let doc = document(
             &read(
                 Some(Holder {
@@ -302,6 +342,7 @@ mod tests {
                 }),
                 Some(round(42, T0, true)),
             ),
+            &addresses,
             T0 + 5,
         );
         assert!(doc.ok);
@@ -349,17 +390,29 @@ mod tests {
             ),
             (17, 1, 0)
         );
-        assert_eq!((doc.active.addresses, doc.dormant.refused), (0, 0));
+        assert_eq!(
+            (
+                doc.active.addresses,
+                doc.active.addresses_cdn,
+                doc.dormant.addresses,
+                doc.dormant.refused
+            ),
+            (2, 1, 4, 0)
+        );
         let json = serde_json::to_value(&doc).unwrap();
         assert_eq!(json["format"], "bigbrotr.census.status/1");
         assert_eq!(json["round"]["status"], "unknown");
 
         // No census, no round: not ok, every value of the loop null; a holder whose start is hidden: ok with a null
         // start.
-        let doc = document(&read(None, None), T0);
+        let doc = document(&read(None, None), &Addresses::default(), T0);
         assert!(!doc.ok && doc.running_since_ms.is_none() && doc.round.is_none());
         assert!(doc.vantage.families.is_empty() && doc.vantage.asn.is_none());
-        let doc = document(&read(Some(Holder { started: None }), None), T0);
+        let doc = document(
+            &read(Some(Holder { started: None }), None),
+            &Addresses::default(),
+            T0,
+        );
         assert!(doc.ok && doc.running_since_ms.is_none());
     }
 
