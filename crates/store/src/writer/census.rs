@@ -556,12 +556,7 @@ impl Writer {
             .filter(|h| !self.hosts.contains(&h.id))
             .cloned()
             .collect();
-        let new_hosts = timed(
-            &m,
-            "hosts",
-            insert_all(&self.ch, "hosts", hosts.iter(), None),
-        )
-        .await?;
+        let new_hosts = timed(&m, "hosts", insert_all(&self.ch, "hosts", hosts.iter())).await?;
         self.hosts.extend(hosts.iter().map(|h| h.id));
         let relays: Vec<RelayRow> = epoch
             .relays
@@ -569,12 +564,7 @@ impl Writer {
             .filter(|r| !self.copied.contains(&r.id))
             .cloned()
             .collect();
-        let new_relays = timed(
-            &m,
-            "relays",
-            insert_all(&self.ch, "relays", relays.iter(), None),
-        )
-        .await?;
+        let new_relays = timed(&m, "relays", insert_all(&self.ch, "relays", relays.iter())).await?;
         self.copied.extend(relays.iter().map(|r| r.id));
 
         let done = epoch.done;
@@ -583,13 +573,13 @@ impl Writer {
                 &m,
                 done.checks,
                 "checks",
-                insert_all(&self.ch, "checks", epoch.checks.iter(), None)
+                insert_all(&self.ch, "checks", epoch.checks.iter())
             ),
             step(
                 &m,
                 done.state_log,
                 "relay_state_log",
-                insert_all(&self.ch, "relay_state_log", epoch.state_log.iter(), None)
+                insert_all(&self.ch, "relay_state_log", epoch.state_log.iter())
             ),
         );
         epoch.done.checks |= checks.is_ok();
@@ -600,7 +590,7 @@ impl Writer {
             &m,
             done.rounds,
             "rounds",
-            insert_all(&self.ch, "rounds", epoch.rounds.iter(), None),
+            insert_all(&self.ch, "rounds", epoch.rounds.iter()),
         )
         .await?;
         epoch.done.rounds = true;
@@ -608,7 +598,7 @@ impl Writer {
             &m,
             done.latest,
             "relay_latest",
-            insert_all(&self.ch, "relay_latest", epoch.latest.iter(), None),
+            insert_all(&self.ch, "relay_latest", epoch.latest.iter()),
         )
         .await?;
         epoch.done.latest = true;
