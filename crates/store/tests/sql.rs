@@ -494,6 +494,53 @@ async fn two_settings_and_the_error_first() {
     );
 }
 
+// Property: `max_result_bytes` does not bound the answer file of `wait_end_of_query`, as docs/spec/api.md#budget
+// says: a `LowCardinality` column counts about one index byte for each row in the result bytes, and the answer holds
+// the whole string for each row. 20,000 rows that each choose one of 256 strings of 1,008 bytes are a result of
+// under 1 MB, an answer of over 20 MB and a file of over 50 times the result bytes on the ClickHouse disk. Source of
+// truth: the strings of the statement (20,000 times 1,008 bytes), and the counters of ClickHouse for the query in
+// `system.query_log`, read as admin: `result_bytes`, which the limit counts, and
+// `ExternalProcessingCompressedBytesTotal`, the bytes of the file.
+#[tokio::test]
+async fn answer_file_is_not_bounded_by_result_bytes() {
+    let db = TempDb::new().await;
+    let secrets = reader_secrets(&db);
+    let marker = fresh_name();
+    let statement = format!(
+        "WITH (SELECT groupArray(randomPrintableASCII(1008)) FROM numbers(256)) AS a \
+         SELECT toLowCardinality(a[number % 256 + 1]) AS s FROM numbers(20000) /* {marker} */"
+    );
+    let mut rows = rows_of(sql(&db, &secrets, &[&statement]).await.unwrap());
+    let mut n = 0u64;
+    while let Some(cells) = rows.next().await.unwrap() {
+        assert_eq!(cells.len(), 1);
+        n += 1;
+    }
+    assert_eq!(n, 20_000);
+    let strings = 20_000 * 1_008;
+    assert!(rows.received_bytes() > strings, "{}", rows.received_bytes());
+
+    db.clickhouse()
+        .query("SYSTEM FLUSH LOGS")
+        .execute()
+        .await
+        .unwrap();
+    let (result_bytes, file_bytes): (u64, u64) = db
+        .clickhouse()
+        .query(
+            "SELECT result_bytes, ProfileEvents['ExternalProcessingCompressedBytesTotal'] FROM system.query_log \
+             WHERE type = 'QueryFinish' AND user = 'reader' AND query = ?",
+        )
+        .bind(&statement)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(
+        result_bytes < 1_000_000 && file_bytes > 50 * result_bytes,
+        "result {result_bytes}, file {file_bytes}"
+    );
+}
+
 /// The columns of a statement as ClickHouse types them, read as admin.
 async fn describe(db: &TempDb, statement: &str) -> Vec<(String, String)> {
     let text = db
@@ -843,7 +890,9 @@ async fn csv_reads_back_as_written() {
 // after a line end, also a heredoc), in a comment, as a name, an alias or a function. A FORMAT inside a subquery, two
 // statements and a misspelled keyword fail with the syntax error of ClickHouse itself (exit 1), and the format of
 // the data of an INSERT is no clause of an answer: the write fails as every write of `reader` does. A statement near
-// `max_query_size`, all of it escapes, still gets its check. Restricted: `reader` makes the check, under its profile.
+// `max_query_size`, all of it escapes, still gets its check, and so does a literal whose escapes are bytes that are
+// not UTF-8 (`'\xff'`, a raw id by its bytes): the check reads bytes. Restricted: `reader` makes the check, under its
+// profile.
 // Source of truth: docs/spec/cli.md#sql; the values written in the statements; `system.query_log`, read as admin,
 // for what ClickHouse ran; the format names of ClickHouse 26.8 (`system.formats`).
 #[tokio::test]
@@ -856,7 +905,11 @@ async fn format_clause_is_refused() {
     let refused = |e: &Error, statement: &str| {
         let (exit, text) = exit_and_text(e);
         assert_eq!(exit, 2, "{statement}: {text}");
-        assert!(text.contains("names its own FORMAT"), "{statement}: {text}");
+        assert!(
+            text.contains("chooses the form of its own answer (FORMAT)")
+                && text.contains("leave FORMAT out"),
+            "{statement}: {text}"
+        );
     };
 
     let formats = [
@@ -945,6 +998,7 @@ async fn format_clause_is_refused() {
         "EXPLAIN SELECT 1 FORMAT TSV",
         "SHOW TABLES FORMAT JSONCompactEachRow",
         "DESCRIBE TABLE events FORMAT JSONCompactEachRow",
+        "SELECT '\\xff' AS b FORMAT JSONCompactEachRow",
     ] {
         let statement = format!("{marker}{hidden}");
         refused(
@@ -995,6 +1049,12 @@ async fn format_clause_is_refused() {
             json!([{ "x": 1 }]),
         ),
         (long.as_str(), json!([{ "n": escapes }])),
+        ("SELECT '\\xff' AS b", json!([{ "b": "\\xff" }])),
+        ("SELECT 'caf\\xc3\\xa9' AS s", json!([{ "s": "caf\u{e9}" }])),
+        (
+            "SELECT count() AS n FROM events WHERE id = '\\xab\\xcd'",
+            json!([{ "n": 0 }]),
+        ),
     ];
     for (statement, want) in &allowed {
         let statement = format!("{marker}{statement}");
@@ -1054,6 +1114,294 @@ async fn format_clause_is_refused() {
         .iter()
         .map(|(statement, _)| head(&format!("{marker}{statement}")))
         .collect();
+    want.sort();
+    assert_eq!(ran, want);
+}
+
+// Property: a statement that sets, in a SETTINGS clause, a setting which chooses the form of its answer is refused
+// with exit 2 and is never run: `default_format`, `format` and `output_format` (the format; the last two win over a
+// FORMAT clause) and `framing_output_format` (packets around the answer), with and without `--out`, and however the
+// clause is written: lower case, on several lines, between comments, with a quoted name, after other settings, after
+// a literal with an escaped quote, an escaped backslash or bytes that are not UTF-8, after a quoted name with a quote
+// in it, beside a FORMAT clause, on a subquery, a UNION, a WITH, an EXPLAIN, a SHOW and a DESCRIBE. The same words
+// anywhere else refuse nothing: in the value of another setting, in a literal, as a column, at the end of a longer
+// setting name, and in a `SET`, which holds for no later request. No other setting is a way in: for every String
+// setting of the engine, set to the name of a format and to the name of a framing, `sql` gives the 4 rows of the
+// statement, the error of ClickHouse in its own words (exit 1), or this refusal, and it refuses exactly these four.
+// Restricted: `reader` makes the check, under its profile. Source of truth: docs/spec/cli.md#sql; the values written
+// in the statements; the settings of ClickHouse 26.8 (`system.settings`, read as admin); `system.query_log`, read as
+// admin, for what ClickHouse ran.
+#[tokio::test]
+async fn form_setting_is_refused() {
+    let db = TempDb::new().await;
+    let secrets = reader_secrets(&db);
+    let dir = folder();
+    // In front of every statement: what ClickHouse ran is found in its log by this.
+    let marker = format!("/* {} */ ", fresh_name());
+    let refused = |e: &Error, setting: &str, statement: &str| {
+        let (exit, text) = exit_and_text(e);
+        assert_eq!(exit, 2, "{statement}: {text}");
+        assert!(
+            text.contains(&format!("chooses the form of its own answer ({setting})"))
+                && text.contains(&format!("leave {setting} out")),
+            "{statement}: {text}"
+        );
+    };
+    let four = "SELECT toString(number) AS s FROM numbers(4)";
+    let four_rows = json!([{ "s": "0" }, { "s": "1" }, { "s": "2" }, { "s": "3" }]);
+
+    for (setting, values) in [
+        (
+            "default_format",
+            &[
+                "JSONCompactEachRow",
+                "JSONCompactStringsEachRowWithNames",
+                "JSONCompactEachRowWithNamesAndTypes",
+                "CSV",
+                "Parquet",
+            ][..],
+        ),
+        ("format", &["JSONCompactEachRow", "CSV", "Parquet"]),
+        ("output_format", &["JSONCompactEachRow", "CSV", "Parquet"]),
+        (
+            "framing_output_format",
+            &[
+                "JSONEachPacketString",
+                "JSONEachPacketBase64",
+                "EventStream",
+            ],
+        ),
+    ] {
+        for value in values {
+            let statement = format!("{marker}{four} SETTINGS {setting} = '{value}'");
+            refused(
+                &sql(&db, &secrets, &[&statement]).await.unwrap_err(),
+                setting,
+                &statement,
+            );
+            for file in ["x.csv", "x.parquet"] {
+                let path = dir.join(file);
+                let e = sql(
+                    &db,
+                    &secrets,
+                    &[&statement, "--out", path.to_str().unwrap()],
+                )
+                .await
+                .unwrap_err();
+                refused(&e, setting, &statement);
+            }
+        }
+    }
+    for (setting, hidden) in [
+        (
+            "output_format",
+            "select 1 as x settings max_block_size = 5, output_format='CSV'",
+        ),
+        ("format", "SELECT 1 AS x SETTINGS\n\tformat\n=\n'CSV'"),
+        (
+            "format",
+            "SELECT 1 AS x SETTINGS /* a */ format /* b */ = 'CSV' -- c",
+        ),
+        (
+            "default_format",
+            "SELECT 1 AS x SETTINGS `default_format` = 'CSV'",
+        ),
+        (
+            "default_format",
+            "SELECT 1 AS x SETTINGS \"default_format\" = 'CSV'",
+        ),
+        (
+            "format",
+            "SELECT 1 AS x SETTINGS log_comment = 'it''s', format = 'CSV'",
+        ),
+        (
+            "format",
+            "SELECT 1 AS x SETTINGS log_comment = 'it\\'s', format = 'CSV'",
+        ),
+        (
+            "format",
+            "SELECT 1 AS x SETTINGS log_comment = 'a\\\\', format = 'CSV'",
+        ),
+        (
+            "format",
+            "SELECT 1 AS x SETTINGS log_comment = '\\xff', format = 'CSV'",
+        ),
+        (
+            "format",
+            "SELECT 1 AS x SETTINGS `SQL_a'b` = 1, format = 'CSV'",
+        ),
+        (
+            "output_format",
+            "SELECT 1 AS x SETTINGS max_execution_time = DEFAULT, output_format = 'CSV'",
+        ),
+        (
+            "output_format",
+            "SELECT 1 AS x SETTINGS output_format = 'CSV' FORMAT JSONCompactEachRowWithNamesAndTypes",
+        ),
+        (
+            "FORMAT",
+            "SELECT 1 AS x FORMAT JSONCompactEachRowWithNamesAndTypes SETTINGS output_format = 'CSV'",
+        ),
+        ("format", "SELECT 1 AS x SETTINGS format = DEFAULT"),
+        (
+            "output_format",
+            "SELECT * FROM (SELECT 1 AS x) SETTINGS output_format = 'CSV'",
+        ),
+        (
+            "output_format",
+            "SELECT * FROM (SELECT 1 AS x SETTINGS output_format = 'CSV')",
+        ),
+        (
+            "output_format",
+            "SELECT 1 AS x UNION ALL SELECT 2 SETTINGS output_format = 'CSV'",
+        ),
+        (
+            "output_format",
+            "SELECT 1 AS x SETTINGS output_format = 'CSV' UNION ALL SELECT 2",
+        ),
+        (
+            "output_format",
+            "WITH 1 AS x SELECT x SETTINGS output_format = 'CSV'",
+        ),
+        (
+            "output_format",
+            "EXPLAIN SELECT 1 SETTINGS output_format = 'CSV'",
+        ),
+        (
+            "output_format",
+            "SHOW TABLES SETTINGS output_format = 'CSV'",
+        ),
+        (
+            "output_format",
+            "DESCRIBE TABLE events SETTINGS output_format = 'CSV'",
+        ),
+    ] {
+        let statement = format!("{marker}{hidden}");
+        refused(
+            &sql(&db, &secrets, &[&statement]).await.unwrap_err(),
+            setting,
+            &statement,
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "a file is left"
+    );
+
+    let allowed = [
+        (
+            "SELECT 1 AS x SETTINGS log_comment = 'a, format = b'",
+            json!([{ "x": 1 }]),
+        ),
+        (
+            "SELECT 1 AS x SETTINGS log_comment = 'it\\'s, default_format = \\'CSV\\''",
+            json!([{ "x": 1 }]),
+        ),
+        (
+            "SELECT 1 AS x SETTINGS log_comment = 'a\nSETTINGS output_format = b'",
+            json!([{ "x": 1 }]),
+        ),
+        (
+            "SELECT 'a\nSETTINGS output_format = 1' AS s",
+            json!([{ "s": "a\nSETTINGS output_format = 1" }]),
+        ),
+        (
+            "SELECT 1 AS x /* SETTINGS format = 'CSV' */",
+            json!([{ "x": 1 }]),
+        ),
+        (
+            "SELECT format = 1 AS e FROM (SELECT 1 AS format)",
+            json!([{ "e": 1 }]),
+        ),
+        (
+            "SELECT 1 AS x SETTINGS date_time_output_format = 'iso', input_format = 'CSV'",
+            json!([{ "x": 1 }]),
+        ),
+        ("SET format = 'CSV'", json!([])),
+    ];
+    let mut want = Vec::new();
+    for (statement, rows) in &allowed {
+        let statement = format!("{marker}{statement}");
+        assert_eq!(
+            items(&db, &secrets, &[&statement]).await,
+            *rows,
+            "{statement}"
+        );
+        want.push(statement);
+    }
+
+    let settings: Vec<String> = db
+        .clickhouse()
+        .query("SELECT name FROM system.settings WHERE type = 'String' ORDER BY name")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(settings.len() > 50, "{settings:?}");
+    let mut ways_in = Vec::new();
+    for setting in &settings {
+        for value in ["JSONCompactEachRow", "JSONEachPacketString"] {
+            let statement = format!("{marker}{four} SETTINGS {setting} = '{value}'");
+            match sql(&db, &secrets, &[&statement]).await {
+                Ok(answer) => {
+                    let mut text = String::new();
+                    rows_of(answer)
+                        .document(|part| {
+                            text.push_str(part);
+                            Ok(())
+                        })
+                        .await
+                        .unwrap_or_else(|e| panic!("{statement}: {}", exit_and_text(&e).1))
+                        .unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&text).unwrap()["items"],
+                        four_rows,
+                        "{statement}"
+                    );
+                    want.push(statement);
+                }
+                Err(e) if e.exit_code() == 2 => {
+                    refused(&e, setting, &statement);
+                    if !ways_in.contains(setting) {
+                        ways_in.push(setting.clone());
+                    }
+                }
+                Err(e) => {
+                    let (exit, text) = exit_and_text(&e);
+                    assert_eq!(exit, 1, "{statement}: {text}");
+                    assert!(text.contains("DB::Exception"), "{statement}: {text}");
+                }
+            }
+        }
+    }
+    assert_eq!(
+        ways_in,
+        [
+            "default_format",
+            "format",
+            "framing_output_format",
+            "output_format"
+        ]
+    );
+
+    // What ClickHouse ran of all these as reader, beside the checks: the statements that gave their rows, each
+    // once, and no refused one.
+    db.clickhouse()
+        .query("SYSTEM FLUSH LOGS")
+        .execute()
+        .await
+        .unwrap();
+    let mut ran: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT query FROM system.query_log WHERE user = 'reader' AND type = 'QueryFinish' \
+             AND startsWith(query, ?)",
+        )
+        .bind(&marker)
+        .fetch_all()
+        .await
+        .unwrap();
+    ran.sort();
     want.sort();
     assert_eq!(ran, want);
 }

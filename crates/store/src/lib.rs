@@ -140,8 +140,8 @@ pub enum Error {
     /// so a terminal shows it inert. `fix` is the way on: for a timeout, the hint of docs/spec/api.md#sql-limits.
     SqlFailed { detail: String, fix: String },
     /// `bigbrotr sql` cannot run as asked: the secret file `ch_reader` breaks a file rule, ClickHouse refused the login
-    /// of `reader`, the statement names its own `FORMAT` or has no result set for `--out`, or no ClickHouse client is
-    /// on `PATH`. `fix` is the way on.
+    /// of `reader`, the statement chooses the form of its own answer or has no result set for `--out`, or no ClickHouse
+    /// client is on `PATH`. `fix` is the way on.
     SqlRefused { reason: String, fix: String },
 }
 

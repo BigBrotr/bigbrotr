@@ -159,7 +159,7 @@ pub async fn run(
         .clone()
         .with_user(USER)
         .with_password(password);
-    refuse_format_clause(&reader, statement).await?;
+    refuse_own_form(&reader, statement).await?;
     // The two settings of docs/spec/api.md#budget, neither a limit. The server answers once the query has ended (its
     // answer waits in a temporary file of the server), so a query that fails gives its error and no row, never rows
     // and then an error (docs/spec/api.md#overflow), and the summary header holds the whole read. A client that goes
@@ -199,35 +199,97 @@ pub async fn run(
     Ok(SqlAnswer { connection, body })
 }
 
-/// Refuses a statement that names its own `FORMAT` (docs/spec/cli.md#sql), before it runs: ClickHouse would answer in
-/// that form, and no byte of an answer says which form it has (the rows of `FORMAT JSONCompactEachRow` read as a
-/// line of names and a line of types). The parser of ClickHouse finds the clause, not a search of the text: `client`
-/// asks for the canonical text of the statement, in which a comment is gone, every keyword is upper case, a line end
-/// inside a literal or a quoted name is the escape `\n`, and the clause is a line of its own that starts at the
-/// margin (measured on 26.8: `SELECT`, `EXPLAIN`, `SHOW`, `DESCRIBE`, `EXISTS`, `CHECK`, with `SETTINGS` before or
-/// after it). A statement that ClickHouse does not parse has no canonical text (`NULL`): it goes on, and the run
-/// gives the syntax error of the engine in its own words. An `INSERT` keeps the format of its data on its one line
-/// and goes on too: it has no answer to read, and ClickHouse refuses the write of `reader`.
-async fn refuse_format_clause(client: &clickhouse::Client, statement: &str) -> Result<(), Error> {
+/// Refuses a statement that chooses the form of its own answer (docs/spec/cli.md#sql), before it runs: ClickHouse
+/// would answer in that form, and no byte of an answer says which form it has (the rows of `JSONCompactEachRow` read
+/// as a line of names and a line of types). The parser of ClickHouse finds the choice, not a search of the statement:
+/// `client` asks for the canonical text, which `own_form` reads. A statement that ClickHouse does not parse has no
+/// canonical text (no byte): it goes on, and the run gives the syntax error of the engine in its own words. An
+/// `INSERT` keeps the format of its data on its one line and goes on too: it has no answer to read, and ClickHouse
+/// refuses the write of `reader`.
+async fn refuse_own_form(client: &clickhouse::Client, statement: &str) -> Result<(), Error> {
     // The statement goes as a literal, which is at most two bytes for each of its bytes: this query fits whatever
     // the statement holds, and the run alone meets `max_query_size` of the profile.
     let room = statement.len().saturating_mul(2).saturating_add(1024);
-    let canonical: Option<String> = client
+    // As bytes, never as text: the canonical text holds the bytes of a literal raw, and `'\xff'` is not UTF-8.
+    let canonical = client
         .query("SELECT formatQueryOrNull(?)")
         .bind(statement)
         .with_setting("max_query_size", room.to_string())
-        .fetch_one()
+        .fetch_bytes("RawBLOB")
+        .map_err(statement_error)?
+        .collect()
         .await
         .map_err(statement_error)?;
-    let named = canonical.is_some_and(|text| text.lines().any(|l| l.starts_with("FORMAT ")));
-    if named {
-        return Err(Error::SqlRefused {
-            reason: "the statement names its own FORMAT".to_owned(),
-            fix: "leave FORMAT out: --json, --out x.csv and --out x.parquet choose the form"
-                .to_owned(),
-        });
+    match own_form(&canonical) {
+        Some(word) => Err(Error::SqlRefused {
+            reason: format!("the statement chooses the form of its own answer ({word})"),
+            fix: format!(
+                "leave {word} out: --json, --out x.csv and --out x.parquet choose the form"
+            ),
+        }),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// The settings by which a statement of ClickHouse 26.8 chooses the form of its answer in a `SETTINGS` clause: the
+/// format (`output_format` and `format` win over a `FORMAT` clause, `default_format` over the one that `sql` asks
+/// for), and the packets that wrap the answer. `form_setting_is_refused` holds the list to the settings of the engine.
+const FORM_SETTINGS: [&str; 4] = [
+    "default_format",
+    "format",
+    "output_format",
+    "framing_output_format",
+];
+
+/// The word by which the canonical text of a statement chooses the form of its answer: `FORMAT`, or one of
+/// `FORM_SETTINGS`. In the canonical text (`formatQuery` of ClickHouse 26.8) a comment is gone, every keyword is upper
+/// case, a line end inside a literal or a quoted name is the escape `\n`, and each clause starts a line of its own:
+/// `FORMAT` at the margin, `SETTINGS` at the margin or, in a subquery, after its indent (measured: `SELECT`, `WITH`,
+/// the set operations, `EXPLAIN`, `SHOW`, `DESCRIBE`, `EXISTS`, `CHECK`, `KILL`, with `SETTINGS` before or after
+/// `FORMAT`). A `SETTINGS` clause of a subquery or of the first part of a `UNION` does not change the form, and is
+/// refused too: no statement needs one of `FORM_SETTINGS` there.
+fn own_form(canonical: &[u8]) -> Option<&'static str> {
+    canonical.split(|b| *b == b'\n').find_map(|line| {
+        if line.starts_with(b"FORMAT ") {
+            return Some("FORMAT");
+        }
+        form_setting(line.trim_ascii_start().strip_prefix(b"SETTINGS ")?)
+    })
+}
+
+/// The first of `FORM_SETTINGS` that the list of a `SETTINGS` clause sets: `name = value`, separated by commas. A
+/// name is the run of name bytes just before ` = `, outside a literal (`'`) and a quoted name (`` ` ``), in each of
+/// which a backslash keeps the next byte: the same words inside a value (`log_comment = 'a, format = b'`) set nothing.
+/// The bytes of a literal are raw, not always UTF-8, so this reads bytes.
+fn form_setting(clause: &[u8]) -> Option<&'static str> {
+    let mut quote = None;
+    // The last run of name bytes outside a quote.
+    let mut name = 0..0;
+    let mut bytes = clause.iter().enumerate();
+    while let Some((i, b)) = bytes.next() {
+        match quote {
+            Some(_) if *b == b'\\' => {
+                bytes.next();
+            }
+            Some(q) if *b == q => quote = None,
+            Some(_) => {}
+            None if matches!(b, b'\'' | b'`') => quote = Some(*b),
+            None if b.is_ascii_alphanumeric() || *b == b'_' => {
+                if name.end != i {
+                    name.start = i;
+                }
+                name.end = i + 1;
+            }
+            None if name.end == i && clause[i..].starts_with(b" = ") => {
+                let set = &clause[name.clone()];
+                if let Some(setting) = FORM_SETTINGS.into_iter().find(|s| s.as_bytes() == set) {
+                    return Some(setting);
+                }
+            }
+            None => {}
+        }
+    }
+    None
 }
 
 /// The rows to `path` as CSV, as they come: a line of the column names, then a line per row; cells by `Cell::csv`,
@@ -313,7 +375,7 @@ fn no_result_set() -> Error {
     }
 }
 
-/// An answer that is not the form `sql` asked for, from a statement that names no `FORMAT`: `what` of it is wrong.
+/// An answer that is not the form `sql` asked for, from a statement that chooses no form: `what` of it is wrong.
 fn broken_answer(what: String) -> Error {
     Error::SqlFailed {
         detail: what,
@@ -769,7 +831,7 @@ fn object(columns: &[Column], cells: &[Cell], out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ITEMS_HEAD, ITEMS_TAIL, SqlDoc, SqlFormat};
+    use super::{ITEMS_HEAD, ITEMS_TAIL, SqlDoc, SqlFormat, own_form};
 
     // Property: the head and the tail that frame the streamed items are the document of no rows, as serde writes
     // `SqlDoc`, so the streamed document has the keys and the order of its schema. Source of truth: `SqlDoc`.
@@ -786,5 +848,80 @@ mod tests {
             serde_json::to_string(&empty).unwrap(),
             format!("{ITEMS_HEAD}{ITEMS_TAIL}")
         );
+    }
+
+    // Property: `own_form` finds the word by which a statement chooses the form of its answer, a `FORMAT` clause or
+    // one of the four settings in a `SETTINGS` clause at any depth, and nothing else: not the same words in a
+    // literal, in a quoted name, in a longer setting name or as a column. Hostile: bytes that are not UTF-8, an
+    // escaped quote and an escaped backslash in front of the setting, a quote inside a quoted name. Source of truth:
+    // each text is the canonical text that ClickHouse 26.8.59 gave for a statement (`formatQueryOrNull`), with the
+    // `X-ClickHouse-Format` of its answer measured: another form for each `Some` but the two marked ones.
+    #[test]
+    fn own_form_reads_the_canonical_text() {
+        let cases: [(&[u8], Option<&str>); 21] = [
+            (b"", None),
+            (b"SELECT 1 AS x", None),
+            (b"SELECT 1 AS x\nFORMAT CSV", Some("FORMAT")),
+            (b"SELECT '\xff' AS b\nFORMAT CSV", Some("FORMAT")),
+            (b"SELECT '\xff' AS b", None),
+            (b"SELECT 'a\\nFORMAT CSV' AS s", None),
+            (
+                b"SELECT 1 AS x\nSETTINGS max_block_size = 5, default_format = 'CSV'",
+                Some("default_format"),
+            ),
+            (b"SELECT 1 AS x\nSETTINGS format = 'CSV'", Some("format")),
+            (
+                b"SELECT 1 AS x\nSETTINGS output_format = 'CSV', format = 'TSV'",
+                Some("output_format"),
+            ),
+            (
+                b"SELECT 1 AS x\nSETTINGS framing_output_format = 'EventStream'",
+                Some("framing_output_format"),
+            ),
+            (
+                b"SELECT 1 AS x\nSETTINGS log_comment = '\xfe\\n', format = 'CSV'",
+                Some("format"),
+            ),
+            (
+                b"SELECT 1 AS x\nSETTINGS log_comment = 'it\\'s', default_format = 'CSV'",
+                Some("default_format"),
+            ),
+            (
+                b"SELECT 1 AS x\nSETTINGS SQL_a = 'it\\\\', format = 'CSV'",
+                Some("format"),
+            ),
+            (
+                b"SELECT 1 AS x\nSETTINGS `SQL_a'b` = 1, format = 'CSV'",
+                Some("format"),
+            ),
+            // The form of the answer stays: a subquery, and the value DEFAULT.
+            (
+                b"SELECT *\nFROM\n(\n    SELECT 1 AS x\n    SETTINGS output_format = 'CSV'\n)",
+                Some("output_format"),
+            ),
+            (b"SELECT 1 AS x\nSETTINGS format = DEFAULT", Some("format")),
+            (
+                b"SELECT 1 AS x\nSETTINGS log_comment = 'it\\'s, default_format = \\'CSV\\''",
+                None,
+            ),
+            (
+                b"SELECT 1 AS x\nSETTINGS `SQL_a, format = b` = 1, date_time_output_format = 'iso', input_format = 'CSV'",
+                None,
+            ),
+            (b"SELECT 'SETTINGS format = 1' AS s", None),
+            (
+                b"SELECT format = 1\nFROM\n(\n    SELECT 1 AS format\n)",
+                None,
+            ),
+            (b"SET format = 'CSV'", None),
+        ];
+        for (canonical, word) in cases {
+            assert_eq!(
+                own_form(canonical),
+                word,
+                "{}",
+                String::from_utf8_lossy(canonical)
+            );
+        }
     }
 }

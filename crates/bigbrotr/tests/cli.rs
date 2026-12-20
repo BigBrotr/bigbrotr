@@ -1538,7 +1538,9 @@ async fn maintain_finishes_a_stopped_prune() {
 /// Property: `sql` through the binary, as `reader` with the password of `BIGBROTR_SECRETS_DIR/ch_reader`: `--json`
 /// prints the one `bigbrotr.sql/1` document of the rows, a pipe gets one JSON object per row, the same objects; an id
 /// written as admin comes back from `bb_event`, and from the raw table as hex; a value that is not UTF-8 is printed,
-/// never refused; the ClickHouse error on stderr is inert (docs/spec/security.md#output); a statement over a limit of `bb_reader` exits 1 with the problem `sql-failed` that holds the ClickHouse error; with
+/// never refused, also from a literal with such an escape; a statement that chooses the form of its answer with a
+/// setting exits 2 with `sql-refused`; the ClickHouse error on stderr is inert (docs/spec/security.md#output); a
+/// statement over a limit of `bb_reader` exits 1 with the problem `sql-failed` that holds the ClickHouse error; with
 /// no statement and no `clickhouse` program on PATH it exits 2 with `sql-refused` and the command to run in the
 /// ClickHouse container. Source of truth: docs/spec/cli.md#sql and #exit-codes, the rows of `numbers(3)` (UInt64, a
 /// JSON number) and the profile of docs/spec/api.md#sql-limits (`max_memory_usage` 4 GB CONST).
@@ -1607,6 +1609,30 @@ async fn sql_through_the_binary() {
             "{{\"id\":\"{}\",\"b\":\"\\\\x00ff1b41\"}}\n",
             "0b".repeat(32)
         )
+    );
+    // The same for a literal whose escape is a byte that is not UTF-8.
+    let out = bigbrotr(&["sql", "SELECT '\\xff' AS b"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"b\":\"\\\\xff\"}\n"
+    );
+    // A statement that chooses the form of its answer with a setting is refused: its rows in that form would read
+    // as a line of names, a line of types and two rows.
+    let out = bigbrotr(
+        &[
+            "sql",
+            "SELECT toString(number) AS s FROM numbers(4) SETTINGS default_format = 'JSONCompactEachRow'",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#sql-refused");
+    assert_eq!(
+        doc["fix"][0],
+        "leave default_format out: --json, --out x.csv and --out x.parquet choose the form"
     );
     // ClickHouse copies the value it failed on into its error: the text on stderr shows its escape sequences inert.
     let out = bigbrotr(
