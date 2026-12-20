@@ -428,16 +428,18 @@ fn row0_finds_a_missing_copy() {
     let unknown = row0::check(ch, name, name, 2, T0 + 60_000, T0 + 120_000).unwrap();
     assert_eq!((unknown.missing, unknown.extra), (1, 0));
 
-    // Row 0 during row 3 leaves out the `neg` lines (an announced id is no copy), not the copies of the same pair:
-    // relay 1 announced id 05 and id 06 and served id 06 by `req`, none sighted.
+    // Row 0 during row 3 counts the copies (`row0::COPIES`): not the `neg` lines (an announced id is no copy) nor the
+    // `probe` line (collect writes no copy of it), but the `req` copy of an announced pair: relay 1 announced id 05
+    // and id 06, served id 06 by `req` and id 07 to the probe, none sighted.
     row0::load(
         ch,
         name,
         3,
         format!(
-            "ws://127.0.2.1:4000\t{a}\tneg\t{t}\nws://127.0.2.1:4000\t{b}\tneg\t{t}\nws://127.0.2.1:4000\t{b}\treq\t{t}\n",
+            "ws://127.0.2.1:4000\t{a}\tneg\t{t}\nws://127.0.2.1:4000\t{b}\tneg\t{t}\nws://127.0.2.1:4000\t{b}\treq\t{t}\nws://127.0.2.1:4000\t{c}\tprobe\t{t}\n",
             a = id(5),
             b = id(6),
+            c = id(7),
             t = T0
         )
         .as_bytes(),
@@ -448,7 +450,10 @@ fn row0_finds_a_missing_copy() {
             .unwrap()
             .missing
     };
-    assert_eq!((at3("1"), at3("method != 'neg'")), (2, 1));
+    assert_eq!(
+        (at3("1"), at3("method != 'neg'"), at3(row0::COPIES)),
+        (3, 2, 1)
+    );
 
     // In pieces of one served line each (the run checks a step of 90 M copies in pieces), every step gives the
     // same counts.

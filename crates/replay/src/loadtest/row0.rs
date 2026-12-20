@@ -183,6 +183,10 @@ pub fn check_in_pieces(
 /// check in one piece passed the 11 GB of the ClickHouse of the stack.
 pub const CHECK_PIECE: f64 = 20_000_000.0;
 
+/// The lines that row 0 during row 3 counts: the copies. A `neg` line is an announced id, judged by `held` for each
+/// `ok` session; a `probe` line is a measurement of which collect writes no copy (docs/spec/code.md#load-row3).
+pub const COPIES: &str = "method IN ('live', 'req')";
+
 /// The pairs `(relay, id)` of the record: the local sightings.
 fn sighted(record: &str) -> String {
     format!("SELECT DISTINCT relay, id FROM {record}.sightings FINAL WHERE src = 0")
