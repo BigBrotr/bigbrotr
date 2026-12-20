@@ -824,7 +824,11 @@ async fn held_elsewhere_counts_by_hand() {
     ones.sort_unstable();
     assert_eq!(
         ones,
-        [(3, 7, HELD_FROM, 1), (4, 30_023, t + 2, 1), (6, 1, t + 4, 1)]
+        [
+            (3, 7, HELD_FROM, 1),
+            (4, 30_023, t + 2, 1),
+            (6, 1, t + 4, 1)
+        ]
     );
     // At most the count asked: the most replicated first.
     let one = collect
@@ -949,15 +953,43 @@ async fn history_ends_in_order() {
     // The probe: 2026-12-09 00:00 UTC.
     let probe_ms = AT;
     let started = AT - H;
-    let filter = |since: u64, until: u64| format!(r#"{{"since":{since},"until":{until},"kinds":[1]}}"#);
+    let filter =
+        |since: u64, until: u64| format!(r#"{{"since":{since},"until":{until},"kinds":[1]}}"#);
     let mut first = testkit::epoch(1);
     let rows = [
         // Ended before the probe: not read.
-        written_row(1, relay, Req, Status::Violation, (10, 20), &filter(10, 19), started - DAY, probe_ms - 1),
+        written_row(
+            1,
+            relay,
+            Req,
+            Status::Violation,
+            (10, 20),
+            &filter(10, 19),
+            started - DAY,
+            probe_ms - 1,
+        ),
         // Ended at the probe, `ok`, with its written window.
-        written_row(2, relay, Req, Status::Ok, (100, 200), &filter(100, 199), started, probe_ms),
+        written_row(
+            2,
+            relay,
+            Req,
+            Status::Ok,
+            (100, 200),
+            &filter(100, 199),
+            started,
+            probe_ms,
+        ),
         // `neg`, covers nothing: the window of its filter, `until` + 1.
-        written_row(3, relay, Neg, Status::Inconsistent, (300, 300), &filter(250, 299), started, probe_ms + 3_000),
+        written_row(
+            3,
+            relay,
+            Neg,
+            Status::Inconsistent,
+            (300, 300),
+            &filter(250, 299),
+            started,
+            probe_ms + 3_000,
+        ),
         // A live recovery: `t_to` is above its started second.
         written_row(
             4,
@@ -970,15 +1002,60 @@ async fn history_ends_in_order() {
             probe_ms + 4_000,
         ),
         // A live session that ended.
-        written_row(5, relay, Live, Status::Ok, (0, 0), "{}", started, probe_ms + 5_000),
+        written_row(
+            5,
+            relay,
+            Live,
+            Status::Ok,
+            (0, 0),
+            "{}",
+            started,
+            probe_ms + 5_000,
+        ),
         // Open: no final row yet.
-        written_row(6, relay, Req, Status::Open, (400, 500), &filter(400, 499), started, 0),
+        written_row(
+            6,
+            relay,
+            Req,
+            Status::Open,
+            (400, 500),
+            &filter(400, 499),
+            started,
+            0,
+        ),
         // Replaced by its final row in the next epoch.
-        written_row(7, relay, Req, Status::Open, (600, 700), &filter(600, 699), started, 0),
+        written_row(
+            7,
+            relay,
+            Req,
+            Status::Open,
+            (600, 700),
+            &filter(600, 699),
+            started,
+            0,
+        ),
         // Another relay.
-        written_row(8, other, Req, Status::Ok, (100, 200), &filter(100, 199), started, probe_ms + 1_000),
+        written_row(
+            8,
+            other,
+            Req,
+            Status::Ok,
+            (100, 200),
+            &filter(100, 199),
+            started,
+            probe_ms + 1_000,
+        ),
         // Ended 2 s after the probe, 999 ms into its second: the end second is 2 s after the probe.
-        written_row(9, relay, Req, Status::Budget, (800, 900), &filter(800, 899), started, probe_ms + 2_999),
+        written_row(
+            9,
+            relay,
+            Req,
+            Status::Budget,
+            (800, 900),
+            &filter(800, 899),
+            started,
+            probe_ms + 2_999,
+        ),
     ];
     for r in rows {
         first.push_session(r);
@@ -1019,10 +1096,23 @@ async fn history_ends_in_order() {
     let want = [
         (Method::Req, Status::Ok, window(100, 200), probe_s),
         (Method::Req, Status::Budget, window(800, 900), probe_s + 2),
-        (Method::Neg, Status::Inconsistent, window(250, 300), probe_s + 3),
-        (Method::Req, Status::Saturated, window(600, 650), probe_s + 6),
+        (
+            Method::Neg,
+            Status::Inconsistent,
+            window(250, 300),
+            probe_s + 3,
+        ),
+        (
+            Method::Req,
+            Status::Saturated,
+            window(600, 650),
+            probe_s + 6,
+        ),
     ];
-    let got_tuples: Vec<_> = got.iter().map(|e| (e.method, e.status, e.asked, e.ended)).collect();
+    let got_tuples: Vec<_> = got
+        .iter()
+        .map(|e| (e.method, e.status, e.asked, e.ended))
+        .collect();
     assert_eq!(got_tuples, want);
     // An instant after every end gives none; the other relay has its own.
     let later = since + Duration::from_secs(60);

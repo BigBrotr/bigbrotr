@@ -142,6 +142,7 @@ fn no_flip_at_the_edge() {
                 rejected_inserts: 0,
                 disk_free: free * GB,
                 wanted: 0,
+                chain_floor: gov::EPOCH_MIN,
             };
             let next = gov::decide(&s, &now, GB, WANTED_MAX, &g);
             if (next.disk, next.live) != (now.disk, now.live) {
@@ -331,6 +332,7 @@ fn auto_value() {
         rejected_inserts: 0,
         disk_free: v.free,
         wanted: 0,
+        chain_floor: gov::EPOCH_MIN,
     };
     let mut now = State::START;
     for (month, want) in [(100, Disk::None), (160, Disk::Collection)] {
