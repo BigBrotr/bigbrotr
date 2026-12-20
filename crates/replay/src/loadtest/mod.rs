@@ -563,7 +563,7 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
                 &compose,
                 &shape,
                 &hostiles,
-                on.as_ref(),
+                small.as_ref(),
             )
             .await?,
         )
