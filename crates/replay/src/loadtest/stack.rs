@@ -19,7 +19,13 @@ const PAUSED_EXEC: &str = "is paused, unpause the container before exec";
 /// The longest wait for the stack to run again after a pause: a hang guard, longer than any full gate.
 const PAUSE_MAX: Duration = Duration::from_secs(6 * 3600);
 /// The time in which no container was paused that a start may take (`WAIT_SECS` of gates/wait-healthy).
-const START_SECS: &str = "600";
+const START_SECS: u64 = 600;
+/// The interval of the health checks of the engines (`BB_LOAD_CHECK_SECS` of tests/load/compose.yaml). Their retries
+/// (`BB_LOAD_START_RETRIES`) are `START_SECS / CHECK_SECS`: Docker runs no check in a paused container and keeps its
+/// failing streak, so the failed checks of an engine end a start only after `START_SECS` of unpaused time, as
+/// `WAIT_SECS` does (#1954). Not a start period: Docker counts no failed check in it only while the status is
+/// `starting`, a pause sets `unhealthy`, and after the unpause each failed check counts again (measured).
+const CHECK_SECS: u64 = 2;
 /// The replay relays listen here; the engines are on 127.0.0.1, which the dial guard of collect refuses for a relay.
 pub const RELAYS_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 2, 1);
 /// The `batch` rows with the commit time of each (`acked`), and the table `relay`, of PostgreSQL as ClickHouse reaches
@@ -185,6 +191,11 @@ impl Stack {
                 ("BB_LOAD_CH_PORT", ch_port.to_string()),
                 ("BB_LOAD_PG_PORT", pg_port.to_string()),
                 ("BB_LOAD_USER", owner),
+                ("BB_LOAD_CHECK_SECS", CHECK_SECS.to_string()),
+                (
+                    "BB_LOAD_START_RETRIES",
+                    (START_SECS / CHECK_SECS).to_string(),
+                ),
             ],
             ch_port,
             metrics_port,
@@ -280,7 +291,7 @@ impl Stack {
         let root = super::git(&["rev-parse", "--show-toplevel"])?;
         let out = Command::new(Path::new(&root).join("gates/wait-healthy"))
             .args(ids.split_whitespace())
-            .env("WAIT_SECS", START_SECS)
+            .env("WAIT_SECS", START_SECS.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

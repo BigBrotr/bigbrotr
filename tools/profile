@@ -49,21 +49,28 @@ gate seconds per test of the last 10 trains over twice the median of the 10 befo
 None: W = S; while READY issues wait, with worker_full_after F: C when n >= F, else S, n = merged PRs since the last
 drop by the train (a fix still counts in (d)); without it: min(C, S + floor((n - 10) / 10)), n = merged PRs since
 the last drop or fix.
-Memory, against 90% of RAM. A worker build is WORKER_BUILD_KB (measured with CARGO_BUILD_JOBS=4; the agents use 2, so it is an upper bound). Staging is the
+Memory, against 90% of RAM. n worker builds at once count as n x BUILD_MEAN_KB + 3 x BUILD_SD_KB x sqrt(n): the mean
+and the standard deviation of the memory of one cold build over its time, as the agents build (measured). Builds at
+once are at different moments of their time, so their sum is counted, not n times the peak of one. Staging is the
 `memory` of the [resources] table of the staging bigbrotr.toml (BB_STAGING, default
-/work/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. The workers that
-fit = floor((90% of RAM - engines - staging - one gate) / worker build). gate_slots = min(host_slots, floor((90% of
-RAM - engines - staging - C worker builds) / gate)): tools/gate runs at most that many, and always one.
+/work/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. A running
+tools/longrun job is the KB of its .git/longrun/hold line: the memory it declares, which hard limits bound. The
+workers that fit = the largest n whose builds fit in 90% of RAM - engines - staging - one gate - the running job.
+gate_slots = min(host_slots, floor((90% of RAM - engines - staging - the running job - C worker builds) / gate)):
+tools/gate runs at most that many, and always one.
 gate = gate_kb x GATE_MARGIN (1.25, start value) when gate_kb is measured, else the "ulimit -v" of LIMIT in tools/gate
 ("gate memory: assumed"); LIMIT stays the hard limit of each gate process either way.
 --check refuses more memory than the host has, from the real limits: (1) C worker builds, plus gate_slots times gate,
 plus the development engines (the mem_limit lines of compose.yaml), plus staging; (2) the largest tools/longrun job
-(MEM_KB plus its STACK_KB) beside one full gate, the engines and STAGING_KB.
+(MEM_KB plus its STACK_KB) beside one full gate, the engines and STAGING_KB. Both rows are of the configuration: a
+running job changes neither.
 When (2) does not fit with the staging of the file, a warning says the job waits in the queue (tools/longrun starts a
-job only when MemAvailable holds it). Not on hosted CI (CI set), whose runners are not this host. While a job runs
-(.git/longrun/hold), C falls by the worker builds that the job takes beyond the free room of (1), at most C - 1.
-The thresholds are choices, not measurements, but WORKER_BUILD_KB. When C worker builds do not fit at the
-worker ceiling, C is the number that fits, and the workers line of the report says "memory N worker builds".
+job only when MemAvailable holds it). Not on hosted CI (CI set), whose runners are not this host. While a job runs,
+it is one more term of the budget: C is at most the workers that fit beside it, at least 1, and the gate slots are
+what is left; the workers line of the report says "N taken by a long run". So a job takes only the workers that do
+not fit beside its memory, and gate slots before workers.
+The thresholds are choices, not measurements, but BUILD_MEAN_KB and BUILD_SD_KB. When C worker builds do not fit at
+the worker ceiling, C is the number that fits, and the workers line of the report says "memory N worker builds".
 report prints the model in force of each role, and of each matrix row that sets a model.
 """
 import argparse, ast, datetime, json, math, os, re, subprocess, sys, tempfile, time
@@ -75,11 +82,15 @@ KEYS = {"scale", "budget", "stakes", "host_slots", "open_issues", "project", "ow
 OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling", "worker_start", "worker_full_after", "lane_cap"}
 GATE_MARGIN = 1.25    # gate = the measured peak of one full gate x this (start value)
 SAMPLE_S = 0.2        # the sampling interval of the gate's memory
-# The memory of one worker build, KB: measured on the probe. memory.peak of a systemd-run
-# --user --scope around a cold "cargo test --no-run" with CARGO_BUILD_JOBS=4 (the agents use 2 since 2026-12-14: an upper bound) on cores 0-15,
-# 2026-12-10: 993,720 KB for the probe of the audit (tokio, hyper, rustls, clap, serde, regex, sha2) and 2,138,980 KB
-# for a larger set (+ axum, sqlx, reqwest, secp256k1, tokio-tungstenite, tracing, proptest); the larger is the value.
-WORKER_BUILD_KB = 2138980
+# The memory of one worker build over its time, KB: measured on the development host on 2026-12-21, dev 8dded1f9. One
+# cold "cargo test --no-run --locked --workspace" as the agents build (CARGO_BUILD_JOBS=2, cores 0-15), with no
+# compiler cache: 530 s, tree_kb of its process tree every 0.5 s, 1,027 samples. Mean 906,633 KB, standard deviation
+# 536,101 KB, peak 3,474,040 KB (two rustc of the test binaries of the workspace at once), over 2 GB in 5.6% of the
+# samples. n builds at once count as n x mean + BUILD_SIGMAS x deviation x sqrt(n), builds_kb: the sum of n builds at
+# moments of their own (DECISIONS.md, host budget: the reason and the margin).
+BUILD_MEAN_KB = 906633
+BUILD_SD_KB = 536101
+BUILD_SIGMAS = 3      # a choice
 ROLES = ("coordinator", "coordinator_fallback", "deep", "review", "workers", "sweeper", "light", "critical", "escalation")
 MODEL = re.compile(r"(opus|sonnet|haiku|fable)/(low|medium|high|xhigh|max)")
 MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
@@ -260,9 +271,10 @@ def profile(root, log=None, now=None):
     ceiling = own.get("worker_ceiling") or int(cell("budget", "Worker ceiling", own["budget"]))
     fit = fit_workers(root)
     budget = max(1, min(max(len(lane_list), 1), ceiling, ceiling if fit is None else fit))  # gate slots do not bound C
-    slots = gate_slots(root, own["host_slots"], workers=budget)
-    taken = held_slots(root, budget, slots)
-    c = max(1, budget - taken)
+    held = hold_kb(root)  # a running tools/longrun job: C is at most the workers that fit beside it, at least 1
+    c = budget if fit is None else max(1, min(budget, fit_workers(root, hold=held)))
+    taken = budget - c
+    slots = gate_slots(root, own["host_slots"], workers=c, hold=held)
     w = workers(log, c, now, own.get("worker_start", 3), own.get("worker_full_after"), own.get("review", "risk"))
     model = lambda param, row: cell(param, row, own[param])
     models = {"coordinator": FIXED["coordinator"], "coordinator_fallback": FIXED["coordinator_fallback"],
@@ -432,29 +444,42 @@ def staging_kb(root, path=None):
     b = bounds(root)
     return b[2] if b else 0
 
-def build_kb(root):
-    """KB of one worker build: WORKER_BUILD_KB (measured with CARGO_BUILD_JOBS=4, an upper bound for the 2 of the agents)."""
-    return WORKER_BUILD_KB
+def builds_kb(n):
+    """KB of n worker builds at once: n x BUILD_MEAN_KB + BUILD_SIGMAS x BUILD_SD_KB x sqrt(n), rounded up."""
+    return math.ceil(n * BUILD_MEAN_KB + BUILD_SIGMAS * BUILD_SD_KB * math.sqrt(n))
 
-def fit_workers(root, ram=None, staging=None):
-    """The worker builds that fit beside the engines, staging and one full gate, at least 0; None when a bound is not
-    set or on hosted CI."""
+def hold_kb(root, hold=None):
+    """KB of the running tools/longrun job: the second field of its .git/longrun/hold line ("<job> <KB> <pid>"), the
+    memory the job declares; 0 with no job. hold: the text of the file, for a test."""
+    if hold is None:
+        git_dir = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=root, capture_output=True, text=True).stdout.strip()
+        path = os.path.join(root, git_dir, "longrun", "hold") if git_dir else ""
+        hold = open(path).read() if path and os.path.exists(path) else ""
+    m = re.match(r"\S+ (\d+)", hold)
+    return int(m.group(1)) if m else 0
+
+def fit_workers(root, ram=None, staging=None, hold=0):
+    """The worker builds that fit beside the engines, staging, one full gate and a running long job of hold KB, at
+    least 0; None when a bound is not set or on hosted CI."""
     b, cap = bounds(root), ram_kb(ram)
     if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return None
     gate, _, _, engines = b
     staging = staging_kb(root) if staging is None else staging
-    return max(0, (cap - engines - staging - gate) // build_kb(root))
+    room, n = cap - engines - staging - gate - hold, 0
+    while builds_kb(n + 1) <= room:
+        n += 1
+    return n
 
-def gate_slots(root, slots, ram=None, staging=None, workers=0):
-    """The full gates that fit beside the engines, staging and the worker builds: min(host_slots, floor(room / gate)), at
-    least 0; host_slots when a bound is not set or on hosted CI."""
+def gate_slots(root, slots, ram=None, staging=None, workers=0, hold=0):
+    """The full gates that fit beside the engines, staging, the worker builds and a running long job of hold KB:
+    min(host_slots, floor(room / gate)), at least 0; host_slots when a bound is not set or on hosted CI."""
     b, cap = bounds(root), ram_kb(ram)
     if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return slots
     gate, _, _, engines = b
     staging = staging_kb(root) if staging is None else staging
-    return max(0, min(slots, (cap - engines - staging - workers * build_kb(root)) // gate))
+    return max(0, min(slots, (cap - engines - staging - hold - builds_kb(workers)) // gate))
 
 def waits(root, ram=None, staging=None):
     """(need, cap, staging) when the largest long run does not fit beside one gate, the engines and the live staging."""
@@ -483,25 +508,9 @@ def memory(root, slots, ram=None, staging=None, workers=0):
         return None
     gate, largest, static, engines = b
     live = staging_kb(root) if staging is None else staging
-    n, build = max(1, gate_slots(root, slots, ram, live, workers)), build_kb(root)
-    return [("memory: %d worker builds + %d gate slots + engines + staging, KB" % (workers, n), workers * build + n * gate + engines + live, cap),
+    n = max(1, gate_slots(root, slots, ram, live, workers))
+    return [("memory: %d worker builds + %d gate slots + engines + staging, KB" % (workers, n), builds_kb(workers) + n * gate + engines + live, cap),
             ("memory: largest long run + gate + engines + STAGING_KB, KB", largest + gate + engines + static, cap)]
-
-def held_slots(root, workers, slots, ram=None, hold=None):
-    """The worker builds that a running tools/longrun job takes (its .git/longrun/hold line), beyond the free room of
-    row 1 of --check; at most workers - 1, so one worker always runs."""
-    b, cap = bounds(root), ram_kb(ram)
-    if hold is None:
-        git_dir = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=root, capture_output=True, text=True).stdout.strip()
-        path = os.path.join(root, git_dir, "longrun", "hold") if git_dir else ""
-        hold = open(path).read() if path and os.path.exists(path) else ""
-    m = re.match(r"\S+ (\d+)", hold or "")
-    if not m or not b or cap is None:
-        return 0
-    gate, _, _, engines = b
-    build = build_kb(root)
-    room = cap - (workers * build + slots * gate + engines + staging_kb(root))
-    return min(workers - 1, max(0, math.ceil((int(m.group(1)) - room) / build)))
 
 
 def tree_kb(pid):
@@ -569,7 +578,7 @@ def measure(root, p):
 
 
 def self_test():
-    global STAGING_FILE, WORKER_BUILD_KB
+    global STAGING_FILE, BUILD_MEAN_KB, BUILD_SD_KB
     STAGING_FILE = os.path.join(tempfile.gettempdir(), "no-staging-%d.toml" % os.getpid())  # the host's staging is not under test
     git = lambda *a, cwd: subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True)
     now = datetime.datetime(2026, 1, 10, 12, 0, tzinfo=datetime.timezone.utc)
@@ -634,16 +643,36 @@ def self_test():
         rows = memory(root, 2, ram=100)
         assert [r[1:] for r in rows] == [(40 + 10 + 6, 90), (55 + 20 + 10 + 6, 90)], rows
         assert sum(r[1] > r[2] for r in rows) == 1, "the long run of 55 does not fit beside a gate: a failure"
-        saved_job, WORKER_BUILD_KB = WORKER_BUILD_KB, 20  # a worker build: 20 KB
-        print("--- worker builds in the budget: they bound C and the gate slots; a long run takes worker builds")
-        assert build_kb(root) == 20 and fit_workers(root, ram=200, staging=6) == 7, "(180 - 10 - 6 - one gate 20) / 20 = 7"
+        real_build, BUILD_MEAN_KB, BUILD_SD_KB = (BUILD_MEAN_KB, BUILD_SD_KB), 20, 0  # a worker build: 20 KB at every moment
+        print("--- worker builds in the budget: they bound C and the gate slots")
+        assert builds_kb(0) == 0 and builds_kb(7) == 140 and fit_workers(root, ram=200, staging=6) == 7, "(180 - 10 - 6 - one gate 20) / 20 = 7"
         assert gate_slots(root, 3, ram=200, staging=6, workers=7) == 1 and gate_slots(root, 3, ram=200, staging=6) == 3, "7 builds leave one gate"
         assert memory(root, 3, ram=200, staging=6, workers=7)[0] == ("memory: 7 worker builds + 1 gate slots + engines + staging, KB", 176, 180)
         assert memory(root, 3, ram=200, staging=6, workers=8)[0][1] == 196, "8 builds do not fit: row 1 fails"
-        assert held_slots(root, 3, 1, ram=200, hold="") == 0 and held_slots(root, 3, 1, ram=200, hold="b 55\n") == 0, "room 180 - 96 = 84: none"
-        assert held_slots(root, 3, 1, ram=160, hold="b 55\n") == 1, "room 144 - 96 = 48: 55 takes ceil(7 / 20) = 1"
-        assert held_slots(root, 3, 1, ram=100, hold="b 55\n") == 2, "room -6: 55 takes ceil(61 / 20) = 4, at most 2"
-        WORKER_BUILD_KB = saved_job
+        print("--- a running long job is one more term: it takes the workers that do not fit beside it, and gate slots first")
+        assert (hold_kb(root, ""), hold_kb(root, "b 55 123\n"), hold_kb(root, "b\n"), hold_kb(root, "b x 1\n")) == (0, 55, 0, 0), "the KB of the hold line"
+        fits = lambda hold: fit_workers(root, ram=200, staging=6, hold=hold)
+        assert (fits(0), fits(55), fits(100), fits(144), fits(150), fits(500)) == (7, 4, 2, 0, 0, 0), "room 144, 89, 44, 0, under 0"
+        left = lambda c, hold: gate_slots(root, 3, ram=200, staging=6, workers=c, hold=hold)
+        assert (min(3, fits(55)), left(3, 0), left(3, 55)) == (3, 3, 2), "a job of 55 beside 3 workers: no worker, one gate slot of 3"
+        assert (min(3, fits(100)), left(2, 100)) == (2, 1), "a job of 100: one worker of 3, and one gate slot is left"
+        assert (max(1, min(3, fits(150))), left(1, 150)) == (1, 0), "a job that leaves no room: one worker stays; tools/gate runs one gate"
+        assert memory(root, 3, ram=200, staging=6, workers=7)[0][1] == 176, "--check is of the configuration: no running job in it"
+        print("--- builds at once are a sum at moments of their own: n x mean + 3 x deviation x sqrt(n)")
+        BUILD_SD_KB = 10
+        assert (builds_kb(1), builds_kb(4), builds_kb(9), builds_kb(5)) == (50, 140, 270, 168), "30 x sqrt(n) on top; rounded up"
+        assert fit_workers(root, ram=200, staging=6) == 4 and fits(55) == 2 and fits(100) == 0, "room 144: 4 (5 need 168); 89: 2 (3 need 112); 44: 0"
+        assert gate_slots(root, 3, ram=200, staging=6, workers=4) == 1, "(164 - 140) / 20"
+        BUILD_MEAN_KB, BUILD_SD_KB = real_build
+        print("--- the fault of 2026-12-20 on the development host: 15 workers, a load test of 32,000,000 KB, then mutants")
+        open(os.path.join(root, "tools", "gate"), "w").write("LIMIT='ulimit -v 285075'\n")
+        open(os.path.join(root, "compose.yaml"), "w").write("services:\n  c:\n    mem_limit: 14958347k\n")
+        host = lambda hold: fit_workers(root, ram=74036476, staging=9437184, hold=hold)
+        assert (host(0), host(32000000), host(21631488)) == (35, 6, 15), "the load test leaves 6 workers (2 before), mutants all 15 (7 before)"
+        assert gate_slots(root, 15, ram=74036476, staging=9437184, workers=6, hold=32000000) == 3, "3 gate slots are left beside the load test"
+        assert builds_kb(15) == 19828426 and builds_kb(1) == 2514936, "15 builds at once: 1.32 GB each; one alone: 2.5 GB"
+        open(os.path.join(root, "tools", "gate"), "w").write("LIMIT='ulimit -v 20'\n")
+        open(os.path.join(root, "compose.yaml"), "w").write("services:\n  c:\n    mem_limit: 8k\n  p:\n    mem_limit: 2048\n")
         print("--- staging per release: the memory of the staging bigbrotr.toml lowers the gate slots; the long run waits")
         toml = os.path.join(root, "bigbrotr.toml")
         open(toml, "w").write('[collect]\nmemory = "99GB"\n\n[resources]\n# the whole installation\nmemory = "11GB"\n')
@@ -727,6 +756,36 @@ def self_test():
             raise AssertionError("a working copy that differs from HEAD was read")
         except SystemExit as error:
             assert "differs from HEAD" in str(error), error
+    with tempfile.TemporaryDirectory() as root:
+        print("--- the profile reads .git/longrun/hold: C, the workers taken and the gate slots, on the memory of this host")
+        os.makedirs(os.path.join(root, "tools"))
+        own = {"scale": "medium", "budget": "high", "stakes": "high", "host_slots": 3, "open_issues": 0, "project": 0, "owner": "o", "worker_ceiling": 4, "worker_start": 4}
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(own))
+        open(os.path.join(root, "ROADMAP.md"), "w").write("## Lanes\n| Lane | Paths |\n|---|---|\n| a | x |\n| b | y |\n| c | z |\n| d | w |\n")
+        open(os.path.join(root, "tools", "longrun"), "w").write("MEM_KB = 30\n")
+        open(os.path.join(root, "tools", "gate"), "w").write("LIMIT='ulimit -v 20'\n")
+        git("init", "-q", cwd=root)
+        cap, hosted = ram_kb(), os.environ.pop("GITHUB_ACTIONS", None)  # hosted CI checks no memory: not under test here
+        if cap is None:
+            print("not run: the memory of this host cannot be read")
+        else:
+            real_build, BUILD_MEAN_KB, BUILD_SD_KB = (BUILD_MEAN_KB, BUILD_SD_KB), cap // 10, 0  # a build: a tenth of the budget
+            facts = lambda p: (p["C"], p["held_slots"], p["builds"], p["gate_slots"], p["workers"])
+            assert facts(profile(root, log="", now=now)) == (4, 0, 4, 3, 4), "no job: 4 lanes, ceiling 4, 3 gate slots"
+            os.makedirs(os.path.join(root, ".git", "longrun"))
+            hold = lambda kb: open(os.path.join(root, ".git", "longrun", "hold"), "w").write("job %d 1\n" % kb)
+            hold(cap - 20 - 4 * (cap // 10))
+            assert facts(profile(root, log="", now=now)) == (4, 0, 4, 1, 4), "a job beside which 4 builds and one gate fit: it takes 2 of the 3 gate slots and no worker"
+            hold(cap - 20 - 2 * (cap // 10))
+            p = profile(root, log="", now=now)
+            assert facts(p) == (2, 2, 4, 1, 2) and "memory 9 worker builds, 2 taken by a long run (gate slots 1 of" in report(p), report(p)
+            hold(cap)
+            assert facts(profile(root, log="", now=now)) == (1, 3, 4, 0, 1), "a job of the whole budget: one worker stays"
+            os.remove(os.path.join(root, ".git", "longrun", "hold"))
+            assert facts(profile(root, log="", now=now)) == (4, 0, 4, 3, 4), "the job ended"
+            BUILD_MEAN_KB, BUILD_SD_KB = real_build
+        if hosted is not None:
+            os.environ["GITHUB_ACTIONS"] = hosted
     with tempfile.TemporaryDirectory() as root:
         print("--- optional keys: models over the matrix, review, close; a bad value is refused")
         os.makedirs(os.path.join(root, "tools"))
