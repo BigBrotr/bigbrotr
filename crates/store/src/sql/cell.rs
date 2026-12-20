@@ -173,31 +173,32 @@ impl Cell {
         }
     }
 
-    /// The cell of the value in a CSV file: NULL as ClickHouse writes it in CSV (`\N`, unquoted), a number or a
-    /// boolean as written, any other value as the text cell of `csv_text`, which never reads as NULL.
+    /// The cell of the value in a CSV file, as ClickHouse writes CSV: NULL is `\N`, a number or a boolean is as
+    /// written, all three bare; any other value is the quoted text cell of `csv_text`. So a reader tells NULL from
+    /// every text, and a number from the text of its digits.
     pub(crate) fn csv(&self) -> Cow<'_, str> {
         match self {
             Cell::Null => Cow::Borrowed("\\N"),
-            Cell::Number(n) => Cow::Borrowed(n),
-            other => Cow::Owned(csv_text(&other.text().unwrap_or_default())),
+            Cell::Bool(_) | Cell::Number(_) => self.text().unwrap_or_default(),
+            Cell::Text(_) | Cell::List(_) | Cell::Object(_) => {
+                Cow::Owned(csv_text(&self.text().unwrap_or_default()))
+            }
         }
     }
 }
 
-/// A text cell of a CSV file (docs/spec/security.md#output): a text that starts with `=`, `+`, `-`, `@`, a tab or a
-/// carriage return gets a leading `'`, so a spreadsheet never reads it as a formula; then a cell with a comma, a quote
-/// or a line end, and the text `\N`, is quoted, its quotes doubled (RFC 4180), so a text is never read as NULL.
+/// A text cell of a CSV file: always in double quotes, its quotes doubled (RFC 4180), as ClickHouse writes a String
+/// in CSV. A bare cell is not its text to every reader: ClickHouse and PostgreSQL read an empty bare cell as NULL,
+/// and ClickHouse drops the spaces at the ends of a bare cell; a quoted cell is read as written. A text that starts
+/// with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` inside the quotes, so a spreadsheet never
+/// reads it as a formula (docs/spec/security.md#output).
 pub(crate) fn csv_text(text: &str) -> String {
-    let safe = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{text}")
+    let guard = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        "'"
     } else {
-        text.to_owned()
+        ""
     };
-    if safe.contains([',', '"', '\n', '\r']) || safe == "\\N" {
-        format!("\"{}\"", safe.replace('"', "\"\""))
-    } else {
-        safe
-    }
+    format!("\"{guard}{}\"", text.replace('"', "\"\""))
 }
 
 /// `s` as a JSON string, ASCII only.
@@ -537,20 +538,30 @@ mod tests {
         );
     }
 
-    // Property: a CSV cell never reads as a formula or as NULL: a text `\N` is quoted, NULL is `\N` bare, a number
-    // keeps its sign, and a text that starts with a formula character gets `'`. Source of truth:
-    // docs/spec/security.md#output, RFC 4180, and ClickHouse 26.8, which reads `"\N"` as the text and `\N` as NULL
-    // (checked: `format(CSV, …)` on the engine of compose.yaml).
+    // Property: a CSV cell never reads as a formula, as NULL or as another text: every text is quoted, the empty one,
+    // one with spaces at its ends and `\N` too; NULL is `\N` bare; a number and a boolean are bare and a number keeps
+    // its sign; a text that starts with a formula character gets `'` inside its quotes. Source of truth:
+    // docs/spec/security.md#output, RFC 4180, and the CSV that ClickHouse 26.8 writes (`SELECT '' FORMAT CSV` is
+    // `""`); `csv_reads_back_as_written` reads such a file back on the engine.
     #[test]
     fn csv_cells() {
         assert_eq!(Cell::Null.csv(), "\\N");
         assert_eq!(Cell::Text("\\N".into()).csv(), "\"\\N\"");
+        assert_eq!(Cell::Text(String::new()).csv(), "\"\"");
+        assert_eq!(Cell::Text("  x  ".into()).csv(), "\"  x  \"");
+        assert_eq!(Cell::Text("plain".into()).csv(), "\"plain\"");
         assert_eq!(Cell::Number("-5".into()).csv(), "-5");
-        assert_eq!(Cell::Text("-5".into()).csv(), "'-5");
+        assert_eq!(Cell::Bool(true).csv(), "true");
+        assert_eq!(Cell::Text("true".into()).csv(), "\"true\"");
+        assert_eq!(Cell::Text("-5".into()).csv(), "\"'-5\"");
         assert_eq!(csv_text("=HYPERLINK(\"x\")"), "\"'=HYPERLINK(\"\"x\"\")\"");
         assert_eq!(
             Cell::List(vec![Cell::Text("a,b".into())]).csv(),
             "\"[\"\"a,b\"\"]\""
+        );
+        assert_eq!(
+            Cell::List(vec![Cell::Text(String::new())]).csv(),
+            "\"[\"\"\"\"]\""
         );
     }
 }

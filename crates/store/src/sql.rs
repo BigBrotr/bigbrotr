@@ -9,6 +9,7 @@ mod cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
+use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -153,15 +154,17 @@ pub async fn run(
     statement: &str,
     format: Format,
 ) -> Result<SqlAnswer, Error> {
+    let reader = store
+        .clickhouse()
+        .clone()
+        .with_user(USER)
+        .with_password(password);
+    refuse_format_clause(&reader, statement).await?;
     // The two settings of docs/spec/api.md#budget, neither a limit. The server answers once the query has ended (its
     // answer waits in a temporary file of the server), so a query that fails gives its error and no row, never rows
     // and then an error (docs/spec/api.md#overflow), and the summary header holds the whole read. A client that goes
     // away (Ctrl-C, a closed pipe) ends its query, which frees one of the slots of reader.
-    let client = store
-        .clickhouse()
-        .clone()
-        .with_user(USER)
-        .with_password(password)
+    let client = reader
         .with_setting("wait_end_of_query", "1")
         .with_setting("cancel_http_readonly_queries_on_client_close", "1");
     let connection = Connection {
@@ -182,9 +185,9 @@ pub async fn run(
                     .write_all(&chunk)
                     .map_err(|e| out_error(&path, &e))?;
             }
-            // A FORMAT clause gives another form; a statement with no result set (SET) gives no byte.
+            // A statement with no result set (SET) gives no byte.
             if !part.starts_with(PARQUET_MAGIC)? {
-                return Err(other_form());
+                return Err(no_result_set());
             }
             Body::Written(Written {
                 path: path.display().to_string(),
@@ -196,12 +199,43 @@ pub async fn run(
     Ok(SqlAnswer { connection, body })
 }
 
+/// Refuses a statement that names its own `FORMAT` (docs/spec/cli.md#sql), before it runs: ClickHouse would answer in
+/// that form, and no byte of an answer says which form it has (the rows of `FORMAT JSONCompactEachRow` read as a
+/// line of names and a line of types). The parser of ClickHouse finds the clause, not a search of the text: `client`
+/// asks for the canonical text of the statement, in which a comment is gone, every keyword is upper case, a line end
+/// inside a literal or a quoted name is the escape `\n`, and the clause is a line of its own that starts at the
+/// margin (measured on 26.8: `SELECT`, `EXPLAIN`, `SHOW`, `DESCRIBE`, `EXISTS`, `CHECK`, with `SETTINGS` before or
+/// after it). A statement that ClickHouse does not parse has no canonical text (`NULL`): it goes on, and the run
+/// gives the syntax error of the engine in its own words. An `INSERT` keeps the format of its data on its one line
+/// and goes on too: it has no answer to read, and ClickHouse refuses the write of `reader`.
+async fn refuse_format_clause(client: &clickhouse::Client, statement: &str) -> Result<(), Error> {
+    // The statement goes as a literal, which is at most two bytes for each of its bytes: this query fits whatever
+    // the statement holds, and the run alone meets `max_query_size` of the profile.
+    let room = statement.len().saturating_mul(2).saturating_add(1024);
+    let canonical: Option<String> = client
+        .query("SELECT formatQueryOrNull(?)")
+        .bind(statement)
+        .with_setting("max_query_size", room.to_string())
+        .fetch_one()
+        .await
+        .map_err(statement_error)?;
+    let named = canonical.is_some_and(|text| text.lines().any(|l| l.starts_with("FORMAT ")));
+    if named {
+        return Err(Error::SqlRefused {
+            reason: "the statement names its own FORMAT".to_owned(),
+            fix: "leave FORMAT out: --json, --out x.csv and --out x.parquet choose the form"
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// The rows to `path` as CSV, as they come: a line of the column names, then a line per row; cells by `Cell::csv`,
 /// lines ended by CRLF (RFC 4180).
 async fn write_csv(mut rows: Rows, path: &Path) -> Result<Written, Error> {
     // A statement with no result set (SET) has nothing to write.
     if rows.columns.is_empty() {
-        return Err(other_form());
+        return Err(no_result_set());
     }
     let mut part = Part::create(path)?;
     let mut line = String::new();
@@ -271,14 +305,22 @@ fn statement_error(e: clickhouse::error::Error) -> Error {
     }
 }
 
-/// ClickHouse answered in a form that `sql` did not ask for: the statement names its own `FORMAT`, or it has no
-/// result set to write.
-fn other_form() -> Error {
+/// `--out` of a statement that answers with no result set (`SET`): nothing to write.
+fn no_result_set() -> Error {
     Error::SqlRefused {
-        reason: "ClickHouse answered in another form than the one sql asked for: the statement has a FORMAT clause, \
-                 or no result set to write"
-            .to_owned(),
-        fix: "leave FORMAT out: --json, --out x.csv and --out x.parquet choose the form".to_owned(),
+        reason: "the statement has no result set to write to the file of --out".to_owned(),
+        fix: "give --out a statement that returns rows, such as a SELECT".to_owned(),
+    }
+}
+
+/// An answer that is not the form `sql` asked for, from a statement that names no `FORMAT`: `what` of it is wrong.
+fn broken_answer(what: String) -> Error {
+    Error::SqlFailed {
+        detail: what,
+        fix: format!(
+            "report it with the statement: ClickHouse writes {ROWS_FORMAT} as a line of names, a line of types, then \
+             one JSON array per row"
+        ),
     }
 }
 
@@ -563,8 +605,7 @@ impl std::fmt::Debug for Rows {
 
 impl Rows {
     /// The answer of `query`: its names and types lines read. No byte is a statement with no result set (`SET`): no
-    /// column and no row. An answer in another form (a `FORMAT` clause of the statement) is refused, never read as
-    /// rows.
+    /// column and no row.
     async fn open(query: clickhouse::query::Query) -> Result<Rows, Error> {
         let mut rows = Rows {
             cursor: query.fetch_bytes(ROWS_FORMAT).map_err(statement_error)?,
@@ -576,14 +617,25 @@ impl Rows {
             summary: Summary::default(),
             given: 0,
         };
-        if let Some(names) = rows.line().await? {
-            let names = cell::texts(&names).ok_or_else(other_form)?;
-            let kinds = rows
-                .line()
-                .await?
-                .and_then(|l| cell::texts(&l))
-                .filter(|k| k.len() == names.len())
-                .ok_or_else(other_form)?;
+        if let Some(line) = rows.line().await? {
+            let names = cell::texts(&rows.buf[line]);
+            let kinds = match rows.line().await? {
+                Some(line) => cell::texts(&rows.buf[line]),
+                None => None,
+            };
+            let (Some(names), Some(kinds)) = (names, kinds) else {
+                return Err(broken_answer(
+                    "the answer does not start with the line of its column names and the line of their types"
+                        .to_owned(),
+                ));
+            };
+            if names.len() != kinds.len() {
+                return Err(broken_answer(format!(
+                    "the answer names {} columns and {} types",
+                    names.len(),
+                    kinds.len()
+                )));
+            }
             rows.shapes = kinds.iter().map(|k| Shape::of(k)).collect();
             rows.columns = names
                 .into_iter()
@@ -615,18 +667,13 @@ impl Rows {
             return Ok(None);
         };
         self.given += 1;
-        match cell::row(&line, &self.shapes) {
+        match cell::row(&self.buf[line], &self.shapes) {
             Some(cells) => Ok(Some(cells)),
-            None => Err(Error::SqlFailed {
-                detail: format!(
-                    "row {} of the answer is not one JSON value for each of its {} columns",
-                    self.given,
-                    self.columns.len()
-                ),
-                fix: format!(
-                    "report it with the statement: ClickHouse writes each row of {ROWS_FORMAT} as JSON"
-                ),
-            }),
+            None => Err(broken_answer(format!(
+                "row {} of the answer is not one JSON value for each of its {} columns",
+                self.given,
+                self.columns.len()
+            ))),
         }
     }
 
@@ -679,13 +726,13 @@ impl Rows {
         Ok(if text.is_empty() { Ok(()) } else { part(&text) })
     }
 
-    /// The next line of the answer, without its line end; `None` at its end.
-    async fn line(&mut self) -> Result<Option<Vec<u8>>, Error> {
+    /// Where the next line of the answer is in `buf`, without its line end; `None` at the end of the answer. The
+    /// place holds until the next call, which may move the bytes: a line is parsed where it is, never copied.
+    async fn line(&mut self) -> Result<Option<Range<usize>>, Error> {
         loop {
             if let Some(n) = self.buf[self.searched..].iter().position(|b| *b == b'\n') {
-                let end = self.searched + n;
-                let line = self.buf[self.start..end].to_vec();
-                self.start = end + 1;
+                let line = self.start..self.searched + n;
+                self.start = line.end + 1;
                 self.searched = self.start;
                 return Ok(Some(line));
             }
@@ -695,10 +742,11 @@ impl Rows {
             match self.cursor.next().await.map_err(statement_error)? {
                 Some(chunk) => self.buf.extend_from_slice(&chunk),
                 None if self.buf.is_empty() => return Ok(None),
-                // A last line without its line end.
+                // A last line without its line end: the next call drops it and finds the end.
                 None => {
-                    self.searched = 0;
-                    return Ok(Some(std::mem::take(&mut self.buf)));
+                    self.start = self.buf.len();
+                    self.searched = self.start;
+                    return Ok(Some(0..self.start));
                 }
             }
         }
