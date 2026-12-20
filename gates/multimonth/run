@@ -469,6 +469,13 @@ PATHS="event_by_id sightings_of presence_of address by_author tags by_time relay
 key_file() {  # PATH: the file of its keys, one key per line: its fields, then the partition of events its read touches
   case $1 in event_by_id|sightings_of|presence_of) echo "$OUT/keys-id.tsv";; *) echo "$OUT/keys-$1.tsv";; esac
 }
+tag_keys() {  # SOURCE PART LIMIT: the keys of path tags from the rows (n, tags) of SOURCE: the first single-letter tag
+  # with a value of a row, name and value in hex (a tag is relay data). An empty value would be an empty field, which
+  # read -a in key() drops: so a tag with an empty value is no key.
+  q "SELECT lower(hex(t[1])), lower(hex(t[2])), '$2' FROM (
+       SELECT n, arrayFirst(x -> length(x) >= 2 AND x[2] != '' AND match(x[1], '^[A-Za-z]\$'), tags) AS t FROM $1)
+     WHERE length(t) >= 2 ORDER BY cityHash64(n) LIMIT $3 FORMAT TSV"
+}
 keys() {  # the read keys of each path: per month, from the profile rows that its copy 0 wrote, as the inserts make them
   local i k ca per=$(( (N_WARM + N_COLD) * 4 / N + 1 )) r f last=${PART[$((N - 1))]}
   local pk rows
@@ -486,11 +493,8 @@ keys() {  # the read keys of each path: per month, from the profile rows that it
     q "SELECT kind, $pk, '${PART[$i]}' $rows AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999)
        ORDER BY cityHash64(n) LIMIT $per FORMAT TSV" >> "$OUT/keys-address.tsv"
     q "SELECT $pk, '${PART[$i]}' $rows ORDER BY cityHash64(n) LIMIT $per FORMAT TSV" >> "$OUT/keys-by_author.tsv"
-    # tags and by_time read the newest rows of a tag or a kind: every copy holds them, the newest in the last month.
-    # A tag is relay data: its name and value go into the SQL in hex.
-    q "SELECT lower(hex(t[1])), lower(hex(t[2])), '$last' FROM (
-         SELECT n, arrayFirst(x -> length(x) >= 2 AND match(x[1], '^[A-Za-z]\$'), tags) AS t $rows)
-       WHERE length(t) >= 2 ORDER BY cityHash64(n) LIMIT $per FORMAT TSV" >> "$OUT/keys-tags.tsv"
+    # tags and by_time read the newest rows of a tag or a kind: every copy holds them, the newest in the last month
+    tag_keys "(SELECT n, tags $rows)" "$last" "$per" >> "$OUT/keys-tags.tsv"
     q "SELECT kind, '$last' $rows ORDER BY cityHash64(n) LIMIT $per FORMAT TSV" >> "$OUT/keys-by_time.tsv"
     q "SELECT relays[1 + cityHash64(n) % length(relays)], $ca, '${PART[$i]}' FROM $PROF.sets WHERE n < ${HI0[$i]}
        ORDER BY cityHash64(n) LIMIT $per FORMAT TSV" >> "$OUT/keys-relay_sightings.tsv"
@@ -728,6 +732,14 @@ self_test_found() {  # each path finds rows for the first key of each partition 
   done
   return "$bad"
 }
+self_test_tag_key() {  # a row whose first single-letter tag has an empty value (["d", ""], 171 events of bucket 00):
+  # its key is its next tag, and key() makes the read of it (before, the empty field made $3 of read_sql unbound)
+  ( OUT=$OUT/tag-key; mkdir -p "$OUT"
+    tag_keys "(SELECT 0 AS n, [['d', ''], ['x'], ['p', 'v']] AS tags)" 202611 1 > "$OUT/keys-tags.tsv"
+    key tags 0
+    [ "$KEY_PART" = 202611 ] && [[ $KEY_SQL == *"name = unhex('70') AND value = unhex('76')"* ]] ) \
+    || { log "self-test: a first tag with an empty value made no read of the next tag"; return 1; }
+}
 self_test_measures() {  # after step_measures: the measures the held-out check reads, and the failed read
   local f=$OUT/measures.jsonl bad=0 path n m
   for path in $PATHS; do
@@ -946,6 +958,7 @@ SELF_OK=1
 if [ "$SELF_TEST" = 1 ]; then
   self_test_parts || SELF_OK=0
   self_test_found || SELF_OK=0
+  self_test_tag_key || SELF_OK=0
   self_test_pause || SELF_OK=0
   self_test_fail_read
 fi
@@ -963,8 +976,8 @@ echo "months $MONTHS_DONE"
 if [ "$SELF_TEST" = 1 ]; then
   [ "$SELF_OK" = 1 ] || { echo "self-test FAILED, see $OUT/run.log" >&2; exit 1; }
   echo "self-test ok: a new part in each of the $((2 * N)) month partitions after the sync; an exec during a pause waited, so"
-  echo "  did one that the daemon refused, and no loop ended; each of the 8 read paths found rows; a read that throws"
-  echo "  counted failed at $READ_LIMIT_MS ms; one read_ms and one read_p50_ms per path; the backlog cleared after the month"
-  echo "  merges; the locators equal the events; only a run with no flag and no cut left its report in loadtest; the DDL"
-  echo "  equals migrate"
+  echo "  did one that the daemon refused, and no loop ended; each of the 8 read paths found rows; a first tag with an"
+  echo "  empty value keys the next tag; a read that throws counted failed at $READ_LIMIT_MS ms; one read_ms and one"
+  echo "  read_p50_ms per path; the backlog cleared after the month merges; the locators equal the events; only a run with"
+  echo "  no flag and no cut left its report in loadtest; the DDL equals migrate"
 fi

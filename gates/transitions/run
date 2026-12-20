@@ -595,7 +595,7 @@ async function collect() {
 // After a dial with no connection, a control connect takes the next slot: when it fails too, the path of the host
 // was broken and the line says `not measured`, not a state of the relay.
 const CONTROL = { host: '1.1.1.1', port: 443 };
-const SLOT_MS = 100;  // one slot: 10 new IPv4 connections a second, half of the 20 that the path of the host takes
+const SLOT_MS = 100;  // one slot: 10 new IPv4 connections a second, the budget of the host (the row)
 
 // One pace for every new connection of the process. `slot(n, first)` resolves at the start of the caller's turn,
 // n slots after the start of the turn before it took n; a `first` turn (a control) goes before the waiting dials.

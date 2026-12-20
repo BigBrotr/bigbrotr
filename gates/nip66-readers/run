@@ -143,7 +143,7 @@ TIMEOUT = 15                # seconds, each step on one connection
 WALK_S, PAGE, PAGES = 150, 500, 60
 RETRY_S = 20
 GAP_S = {socket.AF_INET: 0.1, socket.AF_INET6: 0.05}  # between two new connections of one family. IPv4: 10 a second,
-                            # half of the 20 that the path of the development host took (the row). IPv6: 20 a second
+                            # the budget of the host (the row; its path took 50 a second). IPv6: 20 a second
                             # passed, 800 of 800 (measured 2026-12-13), and nothing faster was tried
 CONTROL = ("1.1.1.1", 443)  # the control connection: a public resolver that answers on 443 over IPv4
 PATH_TRIES = 9              # opens of one relay while the path of the host fails, RETRY_S apart: about 3 minutes

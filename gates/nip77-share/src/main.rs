@@ -67,8 +67,8 @@ const SESSION_LIMIT: Duration = Duration::from_secs(300);
 const FEED_LIMIT: Duration = Duration::from_secs(600);
 const FEED_PAGE: u64 = 500;
 const PER_ADDRESS: usize = 4;
-/// The time between two new IPv4 connections, all relays together (`--open-gap-ms`): 10 a second, half of the 20
-/// that the IPv4 path of the development host takes (`DECISIONS.md`, "A probe of live relays"). Its IPv6 path took
+/// The time between two new IPv4 connections, all relays together (`--open-gap-ms`): 10 a second, the budget of the
+/// development host (`DECISIONS.md`, "A probe of live relays"; its IPv4 path took 50 a second). Its IPv6 path took
 /// 20 a second for 40 s (measured 2026-12-13).
 const OPEN_GAP: Duration = Duration::from_millis(100);
 const OPEN_GAP_V6: Duration = Duration::from_millis(100);
