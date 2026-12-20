@@ -1208,7 +1208,7 @@ The two test builds are never released: `release.yml` builds neither.
 - A flaky test goes into quarantine with an issue, never into a retry loop: `#[ignore = "quarantine #N"]`, with `N` its open issue ([the guard](#release-build-tests)).
 - A longrun job runs only when the path it needs is in `dev` and one of its paths changed since its last result. No agent waits for a long check: the result comes later, as an issue or a green row in `tools/status`.
 
-Release: v0.1; the committed schemas from the first settled document (`doctor/1`, v0.1); the staging size of each stage by the rule above; the release tests from v0.3.
+Release: v0.1; the committed schemas from the first settled document (`doctor/1`, v0.1); the staging size of each stage by the rule above; the release tests from v0.3; the [artefacts](#artefacts) `candidate`, `candidate-test-dial` and `candidate-next` with the images `dev-<sha>-test-dial` and `dev-<sha>-next` from v0.3 ([DECISIONS.md](../../DECISIONS.md#code-and-process), "The candidate builds"); the image `bigbrotr-replay:dev-<sha>` from v0.4, with [`serve --events`](#replay-serve).
 
 <a id="quality"></a>
 ## Code quality rules
@@ -1287,7 +1287,7 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most two
 | store-schema | `migrations/`, `deploy/clickhouse/`, `crates/store/src/migrations/`, `crates/store/src/schema/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/`, `crates/store/tests/migrate.rs` | the migrations (tables, users, `bb.*` views), the ledger and `migrate`, the settled-DDL tests, `SCHEMA.md`, the coordination row functions | v0.1 |
 | store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/`, `crates/store/schemas/doctor-1.json`, `crates/store/schemas/scrub-1.json` | backup and its manifest, `backup verify`, restore, compaction, prune, the repair, `doctor`, `scrub` (`OpsCmd`) | v0.1 |
 | app | `crates/bigbrotr/` | the CLI, the configuration file, `init`, render, status, alerts, `maintain`, keys | v0.1 |
-| deploy | `crates/bigbrotr/src/deploy/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/maintain.yaml`, `deploy/observe/`, `deploy/proxy/`, `deploy/staging/` | Compose, the image, `config env`, the shipped lists (`config/`), staging | v0.1 |
+| deploy | `crates/bigbrotr/src/deploy/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/maintain.yaml`, `deploy/observe/`, `deploy/proxy/`, `deploy/staging/`, `tests/upgrade/` | Compose, the image, `config env`, the shipped lists (`config/`), staging, the test builds of a push run | v0.1 |
 | collect | `crates/bigbrotr/src/collect/`, `crates/bigbrotr/tests/collect.rs`, `crates/bigbrotr/tests/collect/` | the scheduler, admission, the collect wiring | v0.1 |
 | census | `crates/census/`, `deploy/census.yaml` | relay state, checks, NIP-66 format | v0.3 |
 | data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | v0.4 |
