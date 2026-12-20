@@ -812,7 +812,7 @@ impl Writer {
         self.copied.extend(copies.relays);
         self.hosts.extend(copies.hosts);
         copied?;
-        let written = insert_all(&self.ch, "sightings", rows.iter(), Some(&self.chain)).await?;
+        let written = self.insert_chain("sightings", rows.iter()).await?;
         // Only the row that was read: a row of other content with its number is a later writer's.
         let mut connection = self.pg.lock().await;
         let pg = connection.client().await?;
@@ -1034,7 +1034,6 @@ impl Writer {
             locator(Locator::ByTime, Rows::ByTime(by_time_rows(epoch))),
             locator(Locator::ByAuthor, Rows::ByAuthor(by_author_rows(epoch))),
         );
-        let chain = Some(&self.chain);
         let (sightings, checks, id_index, tags, by_time, by_author) = tokio::join!(
             maybe(
                 !w.has("sightings"),
@@ -1045,7 +1044,7 @@ impl Writer {
                 timed(
                     m,
                     "checks",
-                    insert_all(&self.ch, "checks", epoch.checks.iter(), chain)
+                    self.insert_chain("checks", epoch.checks.iter())
                 )
             ),
             id_index,
@@ -1074,7 +1073,7 @@ impl Writer {
                 timed(
                     m,
                     "samples",
-                    insert_all(&self.ch, "samples", epoch.samples.iter(), chain)
+                    self.insert_chain("samples", epoch.samples.iter())
                 )
             )
         );
@@ -1303,10 +1302,10 @@ impl Writer {
             {
                 return Err(Error::NoRelay { relay });
             }
-            insert_all(&self.ch, "hosts", copies.iter(), Some(&self.chain)).await?;
+            self.insert_chain("hosts", copies.iter()).await?;
             copied.hosts.extend(new_hosts);
         }
-        insert_all(&self.ch, "relays", new_relays.iter(), Some(&self.chain)).await?;
+        self.insert_chain("relays", new_relays.iter()).await?;
         copied.relays.extend(missing);
         Ok(())
     }
@@ -1343,31 +1342,19 @@ impl Writer {
                 .push(&b.row);
         }
         for (month, rows) in months {
-            let at = format!("insert events of partition {month}");
-            let fail = |e| self.chain.error("events", &at, e);
-            let insert = self
-                .ch
-                .insert::<EventRow>("events")
-                .await
-                .map_err(ch_error(at.clone()))?;
-            let mut insert = self.chain.insert(insert, "events");
-            for r in rows {
-                insert.write(r).await.map_err(fail)?;
-            }
-            insert.end().await.map_err(fail)?;
-            self.chain.answered("events");
+            self.chain_send(
+                "events",
+                &format!("insert events of partition {month}"),
+                &rows,
+            )
+            .await?;
         }
         Ok(count(epoch.bodies.len()))
     }
 
     async fn insert_sightings(&self, epoch: &Epoch) -> Result<u64, Error> {
-        insert_all(
-            &self.ch,
-            "sightings",
-            epoch.sightings.values(),
-            Some(&self.chain),
-        )
-        .await
+        self.insert_chain("sightings", epoch.sightings.values())
+            .await
     }
 
     /// One locator insert of `rows` within `LOCATOR_DEADLINE`; `None` when it is skipped: the deadline passed, or the
@@ -1398,9 +1385,7 @@ impl Writer {
             }
             // No chain id: the live writer leaves a locator insert behind at its deadline, and the next epoch's insert
             // runs beside it (docs/spec/data.md#writer-stopped, "The inserts with none").
-            insert_all(&self.ch, name, rows.iter(), None)
-                .await
-                .map(Some)
+            insert_all(&self.ch, name, rows.iter()).await.map(Some)
         };
         tokio::time::timeout(LOCATOR_DEADLINE, insert)
             .await
@@ -1417,14 +1402,68 @@ impl Writer {
         }
     }
 
+    /// One INSERT of all `rows` into `table` with its chain id (`chain_send`); none when there is no row. Returns the
+    /// rows inserted.
+    async fn insert_chain<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
+        &self,
+        table: &'static str,
+        rows: impl Iterator<Item = &'a T>,
+    ) -> Result<u64, Error> {
+        let rows: Vec<&T> = rows.collect();
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        self.chain_send(table, &format!("insert {table}"), &rows)
+            .await?;
+        Ok(count(rows.len()))
+    }
+
+    /// One INSERT of `rows` into `table` with the chain id of `table` (docs/spec/data.md#writer-stopped). The server
+    /// lists a query until a moment after its answer (#1518), so the insert can get code 216 from this writer's own
+    /// ended request with that id (#1834). When every earlier request with that id was answered, code 216 waits until
+    /// the server lists the id no more (`ChainIds::unlisted`), proves the collect lock with a request on its session,
+    /// and sends the insert once more, with no replace. No step cancels a query: a live insert of another writer keeps
+    /// its id, this writer fails with code 216 when that insert outlasts the wait, and after the wait it sends only on a
+    /// session that holds the collect lock, so a writer that lost its lock to another one goes no further.
+    async fn chain_send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
+        &self,
+        table: &'static str,
+        at: &str,
+        rows: &[&T],
+    ) -> Result<(), Error> {
+        let answered = self.chain.sent(table);
+        let e = match send(&self.ch, table, rows, Some(self.chain.id(table))).await {
+            Ok(()) => {
+                self.chain.answered(table);
+                return Ok(());
+            }
+            Err(e) => e,
+        };
+        if !(answered && ChainIds::held(&e) && self.chain.unlisted(&self.ch, table).await?) {
+            return Err(self.chain.error(table, at, e));
+        }
+        let mut connection = self.pg.lock().await;
+        let proof = async {
+            connection
+                .client()
+                .await?
+                .batch_execute("SELECT 1")
+                .await
+                .map_err(pg_error("prove the collect lock"))
+        }
+        .await;
+        // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
+        proof.inspect_err(|_| connection.reset())?;
+        drop(connection);
+        send(&self.ch, table, rows, Some(self.chain.id(table)))
+            .await
+            .map_err(|e| self.chain.error(table, at, e))?;
+        self.chain.answered(table);
+        Ok(())
+    }
+
     async fn insert_sessions(&self, epoch: &Epoch) -> Result<u64, Error> {
-        insert_all(
-            &self.ch,
-            "sessions",
-            epoch.sessions.iter(),
-            Some(&self.chain),
-        )
-        .await
+        self.insert_chain("sessions", epoch.sessions.iter()).await
     }
 }
 
@@ -1457,39 +1496,38 @@ fn entry_key(e: &Entry) -> Key {
     }
 }
 
-/// One INSERT of all `rows` into `table`; none when there is no row. With `chain`, the insert carries the chain id of
-/// `table`: only an insert of the chain of collect that has no deadline (docs/spec/data.md#writer-stopped). Returns
-/// the rows inserted.
+/// One INSERT of all `rows` into `table`, with no query id; none when there is no row. Returns the rows inserted.
 async fn insert_all<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
     ch: &clickhouse::Client,
     table: &'static str,
     rows: impl Iterator<Item = &'a T>,
-    chain: Option<&ChainIds>,
 ) -> Result<u64, Error> {
-    let mut rows = rows.peekable();
-    if rows.peek().is_none() {
+    let rows: Vec<&T> = rows.collect();
+    if rows.is_empty() {
         return Ok(0);
     }
-    let at = format!("insert {table}");
-    let fail = |e| match chain {
-        Some(c) => c.error(table, &at, e),
-        None => ch_error(at.clone())(e),
-    };
-    let mut insert = ch.insert::<T>(table).await.map_err(ch_error(at.clone()))?;
-    if let Some(c) = chain {
+    send(ch, table, &rows, None)
+        .await
+        .map_err(ch_error(format!("insert {table}")))?;
+    Ok(count(rows.len()))
+}
+
+/// One INSERT of `rows` into `table`, with the query id `id` when there is one.
+async fn send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
+    ch: &clickhouse::Client,
+    table: &'static str,
+    rows: &[&T],
+    id: Option<String>,
+) -> Result<(), clickhouse::error::Error> {
+    let mut insert = ch.insert::<T>(table).await?;
+    if let Some(id) = id {
         // On the insert, not the client: the describe query of the insert then gets an id of its own.
-        insert = c.insert(insert, table);
+        insert = insert.with_setting("query_id", id);
     }
-    let mut n = 0;
     for r in rows {
-        insert.write(r).await.map_err(fail)?;
-        n += 1;
+        insert.write(r).await?;
     }
-    insert.end().await.map_err(fail)?;
-    if let Some(c) = chain {
-        c.answered(table);
-    }
-    Ok(n)
+    insert.end().await
 }
 
 /// The `id_index` row of each body row (docs/spec/data.md#locators): every level.

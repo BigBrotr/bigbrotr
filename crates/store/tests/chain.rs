@@ -6575,8 +6575,8 @@ mod chain {
 
     // Property: epochs whose bodies span 40 months, committed one after another by one writer with no retry, are each
     // acknowledged by their first `commit`. The 40 `events` inserts of an epoch carry one chain id and go back to back,
-    // and the server lists an answered insert until a moment after its answer (#1518); without the replace, the next
-    // insert met that ended insert with code 216, `ChainHeld` (the red hosted runs of #1834). The window is wide only
+    // and the server lists an answered insert until a moment after its answer (#1518); with no wait at code 216, the
+    // next insert failed beside that ended insert, `ChainHeld` (the red hosted runs of #1834). The window is wide only
     // on a loaded server, so on an idle one this test passes without the fix too. Source of truth: the batch rows and
     // the months of `events`, read by SQL.
     #[tokio::test]
@@ -6602,73 +6602,181 @@ mod chain {
         assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, 400);
     }
 
-    // Property: an insert with a chain id replaces a query of the writer's own user with that id only when every
-    // earlier request of the writer with that id was answered; such a query then is the writer's own ended one, which
-    // the server still lists (#1518, #1834), and a held query stands in for it here. A new writer, and a writer whose
-    // request with that id failed, leave the query running and fail with `ChainHeld`: an earlier insert of a lost
-    // connection may still write, and the retry rule needs that error (docs/spec/data.md#writer-stopped). A query of
-    // another user is never replaced, also after an answered insert. Source of truth: the token read by SQL,
-    // `system.processes` as the admin user, and the batch rows read by SQL.
+    /// Whether a writer of `db` waits at code 216 before `task`, which runs it, ends: its read of `system.processes`
+    /// by one id runs, as the admin user lists it (`ChainIds::unlisted` reads again every 2 ms until the id goes, up
+    /// to 60 s; the admin's own read has another user). Each side is a fact, so the loop has no wall-clock bound.
+    async fn waited<T>(db: &TempDb, task: &tokio::task::JoinHandle<T>) -> bool {
+        let sql = "SELECT count() FROM system.processes WHERE current_database = ? AND user = 'collect' \
+                   AND position(query, 'FROM system.processes WHERE query_id') > 0";
+        loop {
+            let waits: u64 = db
+                .clickhouse()
+                .query(sql)
+                .bind(db.name())
+                .fetch_one()
+                .await
+                .unwrap();
+            if waits > 0 {
+                return true;
+            }
+            if task.is_finished() {
+                return false;
+            }
+        }
+    }
+
+    /// `w` commits `epoch` in a task of its own, while a query with the id `id` held by `ch` runs: the writer meets
+    /// code 216 and waits; the query is still running (never cancelled) when this kills it, and the task gives back
+    /// the writer and its result.
+    async fn commit_beside_held(
+        db: &TempDb,
+        ch: clickhouse::Client,
+        id: &str,
+        mut w: bigbrotr_store::writer::Writer,
+        epoch: Epoch,
+    ) -> (
+        bigbrotr_store::writer::Writer,
+        Result<Ack, bigbrotr_store::Error>,
+    ) {
+        let held = hold(ch, id);
+        until_running(db, id, &held).await;
+        let task = tokio::spawn(async move {
+            let done = w.commit(&epoch).await;
+            (w, done)
+        });
+        assert!(
+            waited(db, &task).await,
+            "the writer did not wait at code 216"
+        );
+        assert_eq!(
+            earlier_running(db, id).await,
+            1,
+            "the held query was cancelled"
+        );
+        kill_held(db, id).await;
+        assert!(held.await.unwrap().is_err());
+        task.await.unwrap()
+    }
+
+    /// Stops the held query `id` of this test (`hold`), as the admin user, with one cancel. Not `SYNC`: it sends the
+    /// cancel by id again until no query matches, and so it would also stop the insert that a waiting writer sends
+    /// again with that id once the held query is gone. The caller waits for the end of the held query's task.
+    async fn kill_held(db: &TempDb, id: &str) {
+        db.clickhouse()
+            .query("KILL QUERY WHERE query_id = ? AND position(query, 'sleepEachRow') > 0 ASYNC")
+            .bind(id)
+            .execute()
+            .await
+            .unwrap();
+    }
+
+    // Property: when every earlier request of the writer with a chain id was answered (its stop, its first try, its
+    // second try), code 216 on the next insert with that id waits until the server lists the id no more, then sends
+    // the insert again, and the epoch is acknowledged; the server lists the writer's own ended insert so (#1518,
+    // #1834), and a held query stands in for it here. The wait cancels nothing: the held query of `collect`, or of
+    // `reader` with the true id, runs until this test kills it. A new writer with no stop does not wait: it fails
+    // with `ChainHeld` and leaves the query running, as the retry rule needs (docs/spec/data.md#writer-stopped).
+    // Source of truth: the token read by SQL, `system.processes` as the admin user, and the batch rows read by SQL.
     #[tokio::test]
-    async fn only_an_answered_id_replaces_its_query() {
+    async fn answered_id_waits_for_its_listed_query() {
         let db = TempDb::new().await;
         let token = token(&db).await;
-        let id = chain_id(&db, "events", &token);
+        let id = chain_id(&db, "sightings", &token);
         let relays = relays(&db, 2).await;
-        let epochs: Vec<Epoch> = (1..=3_u64)
-            .map(|n| walk(n, &months(2, 10, n * 1_000), &relays, n * 100))
-            .collect();
+        let epoch = |n: u64| walk(n, &months(2, 10, n * 1_000), &relays, n * 100);
         let mut w = db.writer().await;
 
         // A new writer: no request with the id was answered.
         let held = hold(db.clickhouse_as("collect"), &id);
         until_running(&db, &id, &held).await;
-        let e = w.commit(&epochs[0]).await.unwrap_err();
+        // The tries of one epoch send the same `Epoch` (its journal row is compared byte for byte).
+        let first = epoch(1);
+        let task = tokio::spawn(async move {
+            let done = w.commit(&first).await;
+            (w, first, done)
+        });
+        assert!(!waited(&db, &task).await, "the new writer waited");
+        let (w, first, done) = task.await.unwrap();
+        let e = done.unwrap_err();
         assert!(
-            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "sightings" }),
             "{e}"
         );
-        assert_eq!(running(&db, &id).await, 1, "the new writer replaced it");
-        // The stop is answered for every id, and it stops the held query.
+        assert_eq!(
+            earlier_running(&db, &id).await,
+            1,
+            "the new writer cancelled it"
+        );
+        kill(&db, &id).await;
+        assert!(held.await.unwrap().is_err());
+
+        // The stop answered the id (no step before `sightings` sends it).
         w.stop_earlier_inserts().await.unwrap();
-        assert!(held.await.unwrap().is_err());
-        w.commit(&epochs[0]).await.unwrap();
+        let (w, done) = commit_beside_held(&db, db.clickhouse_as("collect"), &id, w, first).await;
+        done.unwrap();
+        // The second try answered it.
+        let (mut w, done) =
+            commit_beside_held(&db, db.clickhouse_as("collect"), &id, w, epoch(2)).await;
+        done.unwrap();
+        // The first try answered it; hostile: a query of another user with the true id.
+        w.commit(&epoch(3)).await.unwrap();
+        let (_, done) = commit_beside_held(&db, db.clickhouse_as("reader"), &id, w, epoch(4)).await;
+        done.unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 4);
+    }
 
-        // Every request with the id was answered: the query of its user is replaced, and the epoch goes on.
+    // Property: a writer of collect that lost its lock session while it waited at code 216 sends nothing more: once
+    // the held id goes, its request on the lock session fails (or, when it saw the end first, the lock of the other
+    // process refuses its new session: `CollectLocked`), and no sighting of that epoch is written. So a live insert of another writer with
+    // the id stops this one, and the wait never lets a writer without the lock go on. Source of truth:
+    // `pg_terminate_backend`, the lock taken here by a second store, and `sightings` and the batch rows read by SQL.
+    #[tokio::test]
+    async fn lost_lock_in_the_wait_sends_nothing() {
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let id = chain_id(&db, "sightings", &token);
+        let relays = relays(&db, 2).await;
+        let collect = db.store_as("collect").await;
+        let mut a = collect
+            .collect_writer(collect.collect_lock().await.unwrap())
+            .await
+            .unwrap();
+        a.stop_earlier_inserts().await.unwrap();
+        a.commit(&walk(1, &synthetic(10), &relays, 100))
+            .await
+            .unwrap();
+        assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 20);
+
         let held = hold(db.clickhouse_as("collect"), &id);
         until_running(&db, &id, &held).await;
-        w.commit(&epochs[1]).await.unwrap();
+        let second = walk(2, &months(2, 10, 5_000), &relays, 200);
+        let task = tokio::spawn(async move { a.commit(&second).await });
         assert!(
-            held.await.unwrap().is_err(),
-            "the held query was not stopped"
+            waited(&db, &task).await,
+            "the writer did not wait at code 216"
         );
-        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 2);
-
-        // Hostile: a query of another user with the true id is never replaced.
-        let held = hold(db.clickhouse_as("reader"), &id);
-        until_running(&db, &id, &held).await;
-        let e = w.commit(&epochs[2]).await.unwrap_err();
-        assert!(
-            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
-            "{e}"
-        );
-        assert_eq!(running(&db, &id).await, 1);
-        kill(&db, &id).await;
+        db.postgres()
+            .query(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap();
+        let other = db.store_as("collect").await;
+        let _held = other.collect_lock().await.unwrap();
+        kill_held(&db, &id).await;
         assert!(held.await.unwrap().is_err());
 
-        // That request failed: the next one with the id does not replace a query of its own user.
-        let held = hold(db.clickhouse_as("collect"), &id);
-        until_running(&db, &id, &held).await;
-        let e = w.commit(&epochs[2]).await.unwrap_err();
+        // The request on the ended session fails, or the writer already saw the end and its new session is refused.
+        let e = task.await.unwrap().unwrap_err();
         assert!(
-            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            matches!(e, bigbrotr_store::Error::CollectLocked)
+                || matches!(&e, bigbrotr_store::Error::Postgres { at, .. } if at == "prove the collect lock"),
             "{e}"
         );
-        assert_eq!(running(&db, &id).await, 1, "a failed id replaced its query");
-        kill(&db, &id).await;
-        assert!(held.await.unwrap().is_err());
-        w.commit(&epochs[2]).await.unwrap();
-        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 3);
+        assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 20);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
     }
 
     /// One journal entry as docs/spec/data.md#postgresql lays out `epoch_journal.rows`: kind, pubkey, created_at, id,

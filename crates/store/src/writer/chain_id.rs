@@ -18,7 +18,11 @@ const TABLES: [&str; 7] = [
 ];
 
 /// How long the engine may take to stop a query that holds a chain id: above the longest measured `events` step (33 s).
-const STOP_WAIT_MS: &str = "60000";
+const STOP_WAIT_MS: u64 = 60_000;
+
+/// The pause between two reads of `unlisted`: the server drops an answered query from its list within milliseconds
+/// (listed 9 ms after its start under load, #1518).
+const UNLISTED_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 
 /// The ClickHouse error name of code 216: a query with this id runs, of this user or of another one.
 const HELD: &str = "(QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING)";
@@ -30,8 +34,8 @@ pub(crate) struct ChainIds {
     /// `:<token>`
     end: String,
     /// Per table of `TABLES`: every request of this writer with its id was answered, so no query of it with that id
-    /// runs. The server still lists an answered query for a moment (#1518), so the next request with that id would
-    /// get code 216 from the writer's own ended query (#1834).
+    /// runs. The server still lists an answered query for a moment (#1518), so the next request with that id can get
+    /// code 216 from the writer's own ended query (#1834).
     answered: [AtomicBool; TABLES.len()],
 }
 
@@ -59,31 +63,15 @@ impl ChainIds {
     }
 
     /// The id of the inserts into `table`, one of `TABLES`.
-    fn id(&self, table: &str) -> String {
+    pub(crate) fn id(&self, table: &str) -> String {
         format!("{}{table}{}", self.start, self.end)
     }
 
-    /// `insert` with the chain id of `table` (docs/spec/data.md#writer-stopped). When every earlier request of this
-    /// writer with that id was answered, the insert also replaces a query of its user with that id: the only one left
-    /// is the writer's own ended query, which the server still lists, and the replace waits until it is gone. Else
-    /// (a new writer with no stop, a request that failed or was dropped) an earlier insert can still run, and the
-    /// insert gets code 216 beside it, as the retry rule needs. Call `answered` after its end.
-    pub(crate) fn insert<T>(
-        &self,
-        insert: clickhouse::insert::Insert<T>,
-        table: &str,
-    ) -> clickhouse::insert::Insert<T> {
-        let insert = insert.with_setting("query_id", self.id(table));
-        if self
-            .flag(table)
+    /// A request with the chain id of `table` is sent. Returns whether every earlier request of this writer with that
+    /// id was answered; until `answered`, the next call returns false, also when this request fails or is dropped.
+    pub(crate) fn sent(&self, table: &str) -> bool {
+        self.flag(table)
             .is_some_and(|f| f.swap(false, Ordering::SeqCst))
-        {
-            insert
-                .with_setting("replace_running_query", "1")
-                .with_setting("replace_running_query_max_wait_ms", STOP_WAIT_MS)
-        } else {
-            insert
-        }
     }
 
     /// The request with the chain id of `table` was answered.
@@ -93,10 +81,43 @@ impl ChainIds {
         }
     }
 
-    /// The flag of `table` in `answered`; none for a table outside `TABLES`, whose insert then never replaces.
+    /// The flag of `table` in `answered`; none for a table outside `TABLES`, whose requests then never count as
+    /// answered.
     fn flag(&self, table: &str) -> Option<&AtomicBool> {
         let i = TABLES.iter().position(|t| *t == table)?;
         self.answered.get(i)
+    }
+
+    /// Whether `e` is code 216: a query with the id runs, of this user or of another one.
+    pub(crate) fn held(e: &clickhouse::error::Error) -> bool {
+        matches!(e, clickhouse::error::Error::BadResponse(text) if text.contains(HELD))
+    }
+
+    /// Waits until the server lists no query with the chain id of `table`, at most `STOP_WAIT_MS`; false at that
+    /// bound. It cancels nothing: a query that another writer runs with the id keeps it. Reads only the column
+    /// `query_id` of `system.processes`, the one that `collect` may read.
+    pub(crate) async fn unlisted(
+        &self,
+        ch: &clickhouse::Client,
+        table: &str,
+    ) -> Result<bool, Error> {
+        let id = self.id(table);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(STOP_WAIT_MS);
+        loop {
+            let listed: u64 = ch
+                .query("SELECT count() FROM system.processes WHERE query_id = ?")
+                .bind(&id)
+                .fetch_one()
+                .await
+                .map_err(ch_error("read the chain inserts that run"))?;
+            if listed == 0 {
+                return Ok(true);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(UNLISTED_POLL).await;
+        }
     }
 
     /// Sends `SELECT 1` with each chain id and `replace_running_query = 1`: the engine cancels a running query of the
@@ -111,7 +132,10 @@ impl ChainIds {
             ch.query("SELECT 1")
                 .with_setting("query_id", self.id(table))
                 .with_setting("replace_running_query", "1")
-                .with_setting("replace_running_query_max_wait_ms", STOP_WAIT_MS)
+                .with_setting(
+                    "replace_running_query_max_wait_ms",
+                    STOP_WAIT_MS.to_string(),
+                )
                 .execute()
                 .await
                 .map_err(|e| {
