@@ -80,7 +80,8 @@ fn record(seed: u64) -> Rec {
             _ => C0 + rng.below(5 * 86_400),
         };
         let kind = kinds[usize::try_from(n).unwrap()];
-        rec.events.push(Ev::new(&hex_of(1, n), &hex_of(2, n % 3), kind, created_at));
+        rec.events
+            .push(Ev::new(&hex_of(1, n), &hex_of(2, n % 3), kind, created_at));
     }
     rec.prunes.push((1, PRUNE_AT, vec![202_610]));
     let methods = ["live", "req", "neg", "live_auth", "req_auth", "neg_auth"];
@@ -89,7 +90,8 @@ fn record(seed: u64) -> Rec {
             if rng.chance(30) {
                 for _ in 0..=rng.below(2) {
                     let first_seen = rng.ms(S0 - DAY, 9 * DAY);
-                    rec.sightings.push(Sg::of(&e, relay, rng.pick(&methods), first_seen));
+                    rec.sightings
+                        .push(Sg::of(&e, relay, rng.pick(&methods), first_seen));
                 }
             }
         }
@@ -191,8 +193,14 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Answer> {
     // One sighting per (relay, method, src), its first_seen and ins the least of its rows (docs/spec/data.md#sightings:
     // the rows of one key merge). Removed data: only a sighting written after the day of the removal counts.
     let mut keys: BTreeMap<(&str, u16), (i64, u16)> = BTreeMap::new();
-    for s in rec.sightings.iter().filter(|s| s.id == e.id && s.relay == relay) {
-        let k = keys.entry((s.method, s.src)).or_insert((s.first_seen, s.ins));
+    for s in rec
+        .sightings
+        .iter()
+        .filter(|s| s.id == e.id && s.relay == relay)
+    {
+        let k = keys
+            .entry((s.method, s.src))
+            .or_insert((s.first_seen, s.ins));
         *k = (k.0.min(s.first_seen), k.1.min(s.ins));
     }
     let sight: Vec<&str> = keys
@@ -247,10 +255,9 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Answer> {
         return Some(answer("absent", "", Some(as_of)));
     }
     // Row `unknown`, by its reasons: not_provable, refused, else not_asked.
-    let reason = if closed
-        .iter()
-        .any(|s| asked(s) && (s.status == "inconsistent" || skipped(s) || saturated(s) || unserved(s)))
-    {
+    let reason = if closed.iter().any(|s| {
+        asked(s) && (s.status == "inconsistent" || skipped(s) || saturated(s) || unserved(s))
+    }) {
         "not_provable"
     } else if closed
         .iter()
@@ -332,7 +339,12 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
     let id = event_id(&e.id);
     // the sightings pages; one case in four reads them 5 items at a time through the cursors
     let limit = if n.is_multiple_of(4) { 5 } else { 1_000 };
-    assert_eq!(pages(store, &id, t, limit).await, want, "pages of {} at {t}", e.id);
+    assert_eq!(
+        pages(store, &id, t, limit).await,
+        want,
+        "pages of {} at {t}",
+        e.id
+    );
     // bb.presence for every relay at once (relay_url = '', the form of bb.presence_of), then one relay at a time on
     // every sixth relay
     let sql = crate::views(
@@ -343,9 +355,16 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
             e.id
         ),
     );
-    let rows: Vec<(String, String, String, Option<i64>)> =
-        db.clickhouse_as("reader").query(&sql).fetch_all().await.unwrap();
-    let all: BTreeMap<String, Answer> = rows.into_iter().map(|(r, w, x, a)| (r, (w, x, a))).collect();
+    let rows: Vec<(String, String, String, Option<i64>)> = db
+        .clickhouse_as("reader")
+        .query(&sql)
+        .fetch_all()
+        .await
+        .unwrap();
+    let all: BTreeMap<String, Answer> = rows
+        .into_iter()
+        .map(|(r, w, x, a)| (r, (w, x, a)))
+        .collect();
     assert_eq!(all, want, "bb.presence of {} at {t}", e.id);
     for (relay, a) in want.iter().skip(n % 6).step_by(6) {
         let sql = crate::views(
@@ -356,8 +375,18 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
                 e.id
             ),
         );
-        let got: Vec<Answer> = db.clickhouse_as("reader").query(&sql).fetch_all().await.unwrap();
-        assert_eq!(got, std::slice::from_ref(a), "bb.presence {relay} {} at {t}", e.id);
+        let got: Vec<Answer> = db
+            .clickhouse_as("reader")
+            .query(&sql)
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(
+            got,
+            std::slice::from_ref(a),
+            "bb.presence {relay} {} at {t}",
+            e.id
+        );
     }
     // the document: its summary counts the words
     let doc = lookup::event(store, &Input::Event(id), Some(t))
@@ -383,7 +412,13 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
     );
     let r = &c.unknown_by_reason;
     assert_eq!(
-        (r.not_asked, r.refused, r.not_provable, r.restricted_kind, r.removed),
+        (
+            r.not_asked,
+            r.refused,
+            r.not_provable,
+            r.restricted_kind,
+            r.removed
+        ),
         (
             reason("not_asked"),
             reason("refused"),
@@ -398,7 +433,12 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         if (i + n + 3).is_multiple_of(6) {
             let r = url::canonical(relay).unwrap();
             let item = lookup::presence(store, &id, &r, Some(t)).await.unwrap();
-            assert_eq!(of_item(&item), (relay.clone(), a.clone()), "{} at {t}", e.id);
+            assert_eq!(
+                of_item(&item),
+                (relay.clone(), a.clone()),
+                "{} at {t}",
+                e.id
+            );
         }
     }
     want.into_values().collect()
@@ -433,7 +473,13 @@ async fn presence_words_match_bb_presence() {
     for word in ["served", "announced", "absent", "unknown"] {
         assert!(all.iter().any(|a| a.0 == word), "no {word}");
     }
-    for reason in ["not_asked", "refused", "not_provable", "restricted_kind", "removed"] {
+    for reason in [
+        "not_asked",
+        "refused",
+        "not_provable",
+        "restricted_kind",
+        "removed",
+    ] {
         assert!(all.iter().any(|a| a.1 == reason), "no {reason}");
     }
 }
@@ -449,11 +495,16 @@ async fn restricted_is_unknown() {
         ..Rec::default()
     };
     for (n, kind) in [4, 78, 1059, 30078, 1].into_iter().enumerate() {
-        rec.events
-            .push(Ev::new(&hex_of(3, n64(n)), &hex_of(2, 0), kind, C0 + n64(n)));
+        rec.events.push(Ev::new(
+            &hex_of(3, n64(n)),
+            &hex_of(2, 0),
+            kind,
+            C0 + n64(n),
+        ));
     }
     let end = S0 + 2 * HOUR;
-    rec.sessions.push(Ss::ok(1_001, 1, "req", C0 - 100, C0 + 100, end));
+    rec.sessions
+        .push(Ss::ok(1_001, 1, "req", C0 - 100, C0 + 100, end));
     let mut auth = Ss::ok(1_002, 2, "neg", C0 - 100, C0 + 100, end);
     auth.access = "auth";
     rec.sessions.push(auth);
@@ -470,9 +521,17 @@ async fn restricted_is_unknown() {
         for relay in [1, 2] {
             let r = url::canonical(&relay_url(relay)).unwrap();
             let item = lookup::presence(&store, &id, &r, Some(at)).await.unwrap();
-            assert_eq!(of_item(&item), (relay_url(relay), want.clone()), "kind {}", e.kind);
+            assert_eq!(
+                of_item(&item),
+                (relay_url(relay), want.clone()),
+                "kind {}",
+                e.kind
+            );
         }
-        let doc = lookup::event(&store, &Input::Event(id), Some(at)).await.unwrap().doc;
+        let doc = lookup::event(&store, &Input::Event(id), Some(at))
+            .await
+            .unwrap()
+            .doc;
         let p = doc.presence.unwrap();
         if e.kind == 1 {
             assert_eq!((p.counts.absent, p.counts.unknown), (2, 0));

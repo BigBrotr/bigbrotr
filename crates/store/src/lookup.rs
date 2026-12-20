@@ -38,7 +38,10 @@ pub enum LookupError {
     /// A cursor that no page of this event and word gave.
     Cursor,
     /// A view gave a row outside its documented words: a bug of the view, never an answer.
-    Row { view: &'static str, detail: String },
+    Row {
+        view: &'static str,
+        detail: String,
+    },
     Store(Error),
 }
 
@@ -88,11 +91,7 @@ impl std::error::Error for LookupError {
 /// One event with its presence summary at `at_ms` (default: `as_of`, the W of the newest `batch` row of collect).
 /// An id goes through `bb.event_by_id`; an address gives the current version of its coordinate
 /// (docs/spec/data.md#current-state, future rule included).
-pub async fn event(
-    store: &Store,
-    input: &Input,
-    at_ms: Option<i64>,
-) -> Result<Found, LookupError> {
+pub async fn event(store: &Store, input: &Input, at_ms: Option<i64>) -> Result<Found, LookupError> {
     let reads = Reads::of(store).await?;
     let at_ms = reads.at(at_ms).await?;
     let (body, plan) = match input {
@@ -169,7 +168,8 @@ struct Body {
 }
 
 /// The columns of `Body`, as every view of a body names them.
-const BODY: &str = "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, ins";
+const BODY: &str =
+    "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, ins";
 
 /// The reads of one lookup, in the database of the store: its views are `bb.*`, or `<database>.bb_*` in a test
 /// database (`migrations::Target::statement`).
@@ -220,9 +220,7 @@ impl<'s> Reads<'s> {
     async fn by_id(&self, id: &EventId) -> Result<Body, LookupError> {
         let hex = hex::encode(id.0);
         let found: Option<Body> = self
-            .query(&format!(
-                "SELECT {BODY} FROM bb.event_by_id(id = '{hex}')"
-            ))
+            .query(&format!("SELECT {BODY} FROM bb.event_by_id(id = '{hex}')"))
             .fetch_optional()
             .await
             .map_err(ch_error("read the event by id"))?;

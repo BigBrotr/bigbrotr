@@ -89,7 +89,8 @@ struct SessionProof {
     session: ProofSession,
 }
 
-const WORDS: &str = "relay_url, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, proof";
+const WORDS: &str =
+    "relay_url, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, proof";
 
 /// `at` of the presence views: Unix seconds with three decimals, as a string. ClickHouse reads a bare number into
 /// `DateTime64(3)` by its digits (26.8: `999999999` as seconds, `1796860000000` as milliseconds, `0` refused), and
@@ -235,7 +236,11 @@ struct Item {
 fn items(rows: &[Row], answers: &[Answer], at_ms: i64) -> Result<Vec<Item>, LookupError> {
     let mut out: BTreeMap<(String, String, u16), Item> = BTreeMap::new();
     for r in rows.iter().filter(|r| r.first_seen_ms <= at_ms) {
-        let word = match answers.iter().find(|a| a.relay == r.relay_url).map(|a| &a.seen) {
+        let word = match answers
+            .iter()
+            .find(|a| a.relay == r.relay_url)
+            .map(|a| &a.seen)
+        {
             Some(Seen::Served(_)) => SeenWord::Served,
             Some(Seen::Announced(_)) => SeenWord::Announced,
             _ => continue,
@@ -419,10 +424,11 @@ pub(super) async fn sightings(
     if let Some(after) = &after {
         all.retain(|i| key(word, i) > *after);
     }
-    let next = (all.len() > limit)
-        .then(|| all.get(limit.saturating_sub(1)))
-        .flatten()
-        .map(|i| hex::encode(key(word, i)));
+    // `next` is the key of the last item given; a page of no item (limit 0) gives the place it started from.
+    let next = (all.len() > limit).then(|| match limit.checked_sub(1).and_then(|i| all.get(i)) {
+        Some(last) => hex::encode(key(word, last)),
+        None => hex::encode(after.unwrap_or_else(|| word.tag().to_string())),
+    });
     all.truncate(limit);
     let mut doc = empty(Provenance::All, Some(presence), Vec::new());
     doc.items = all;
@@ -473,5 +479,10 @@ pub(super) async fn one(
     seen_items(items, sessions)
         .into_iter()
         .next()
-        .ok_or_else(|| bad("bb.sightings_of", format!("no row for the proof of {}", answer.relay)))
+        .ok_or_else(|| {
+            bad(
+                "bb.sightings_of",
+                format!("no row for the proof of {}", answer.relay),
+            )
+        })
 }

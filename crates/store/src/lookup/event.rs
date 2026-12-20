@@ -162,8 +162,8 @@ impl Reads<'_> {
             .filter(|v| d.is_none() || d_tag(&v.body) == d)
             .collect();
         let count = NonZeroU64::new(crate::count(of_c.len()));
-        let replaced = winner(of_c.into_iter().filter(|v| v.competes()))
-            .is_some_and(|w| w.body.id != body.id);
+        let replaced =
+            winner(of_c.into_iter().filter(|v| v.competes())).is_some_and(|w| w.body.id != body.id);
         Ok((count, replaced))
     }
 
@@ -181,7 +181,10 @@ impl Reads<'_> {
             .fetch_all()
             .await
             .map_err(ch_error("read the provenance periods"))?;
-        let first = periods.iter().rposition(|(at, _)| *at <= start).unwrap_or(0);
+        let first = periods
+            .iter()
+            .rposition(|(at, _)| *at <= start)
+            .unwrap_or(0);
         let off = periods
             .get(first..)
             .unwrap_or_default()

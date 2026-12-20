@@ -94,7 +94,14 @@ pub(crate) struct Ss {
 
 impl Ss {
     /// A closed `ok` session that asked and covered `[t_from, t_to)`.
-    pub(crate) fn ok(id: u64, relay: u32, method: &'static str, t_from: u64, t_to: u64, ended: i64) -> Ss {
+    pub(crate) fn ok(
+        id: u64,
+        relay: u32,
+        method: &'static str,
+        t_from: u64,
+        t_to: u64,
+        ended: i64,
+    ) -> Ss {
         Ss {
             id,
             relay,
@@ -162,7 +169,12 @@ fn quote(s: &str) -> String {
 fn tags(t: &[Vec<String>]) -> String {
     let rows: Vec<String> = t
         .iter()
-        .map(|r| format!("[{}]", r.iter().map(|v| quote(v)).collect::<Vec<_>>().join(", ")))
+        .map(|r| {
+            format!(
+                "[{}]",
+                r.iter().map(|v| quote(v)).collect::<Vec<_>>().join(", ")
+            )
+        })
         .collect();
     format!("[{}]", rows.join(", "))
 }
@@ -178,7 +190,13 @@ impl Rec {
             let rows: Vec<String> = self
                 .relays
                 .iter()
-                .map(|(id, url)| format!("({id}, {}, 'clearnet', {id}, {}, 'test')", quote(url), ms(0)))
+                .map(|(id, url)| {
+                    format!(
+                        "({id}, {}, 'clearnet', {id}, {}, 'test')",
+                        quote(url),
+                        ms(0)
+                    )
+                })
                 .collect();
             out.push(format!(
                 "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES {}",
@@ -217,7 +235,11 @@ impl Rec {
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
                 rows.join(", ")
             ));
-            let skip: Vec<String> = self.unindexed.iter().map(|i| format!("unhex('{i}')")).collect();
+            let skip: Vec<String> = self
+                .unindexed
+                .iter()
+                .map(|i| format!("unhex('{i}')"))
+                .collect();
             let not = if skip.is_empty() {
                 String::new()
             } else {
@@ -255,7 +277,8 @@ impl Rec {
         }
         for s in &self.sessions {
             // the row written at open, then the final row, which replaces it in the merge
-            let unserved: Vec<String> = s.unserved.iter().map(|u| format!("unhex('{u}')")).collect();
+            let unserved: Vec<String> =
+                s.unserved.iter().map(|u| format!("unhex('{u}')")).collect();
             let row = |ended: i64, status: &str| {
                 format!(
                     "({}, {}, '{}', '{}', {}, {}, {}, {}, {}, '{status}', {}, [{}])",
@@ -337,7 +360,11 @@ pub(crate) async fn database() -> TempDb {
 
 /// A 64-hex id or key from a number: distinct numbers give distinct values, and distinct first 8 bytes.
 pub(crate) fn hex_of(tag: u8, n: u64) -> String {
-    format!("{:016x}{tag:02x}{}", n.wrapping_mul(0x9e37_79b9_7f4a_7c15), "ab".repeat(23))
+    format!(
+        "{:016x}{tag:02x}{}",
+        n.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+        "ab".repeat(23)
+    )
 }
 
 pub(crate) fn n64(n: usize) -> u64 {
