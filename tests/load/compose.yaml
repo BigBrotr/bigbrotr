@@ -47,13 +47,12 @@ services:
       # On the address of the container: during its first start the image runs a server on 127.0.0.1 only, to create
       # CLICKHOUSE_DB, then stops it; a check on that server would let migrate in while it stops.
       test: ["CMD-SHELL", "clickhouse-client --host \"$$(hostname -i)\" --user bigbrotr --password bigbrotr -q 'SELECT 1'"]
-      interval: 2s
-      retries: 60
-      # The start budget of the harness (START_SECS of crates/replay/src/loadtest/stack.rs): a failed check before the
-      # first that passes does not count. Without it, 60 failed checks end a first start that a busy disk slows
-      # (initdb and the setup server took over 195 s at 50 to 67 % I/O full, #1954).
-      start_period: ${BB_LOAD_START_SECS:?}s
-      start_interval: 2s
+      # The harness sets interval and retries so that the failed checks span its whole start budget of unpaused time
+      # (START_SECS and CHECK_SECS of crates/replay/src/loadtest/stack.rs): a first start that a busy disk slows
+      # (over 195 s at 50 to 67 % I/O full, #1954) is not ended by 60 failed checks. Not a start period: a pause of
+      # tools/longrun ends it, and after the unpause each failed check counts again.
+      interval: ${BB_LOAD_CHECK_SECS:?}s
+      retries: ${BB_LOAD_START_RETRIES:?}
 
   postgres:
     image: postgres:18
@@ -71,10 +70,8 @@ services:
     healthcheck:
       # Over TCP: during its first start the image runs a server on the socket only, which pg_isready would take.
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bigbrotr", "-d", "bigbrotr"]
-      interval: 2s
-      retries: 60
-      start_period: ${BB_LOAD_START_SECS:?}s   # as for clickhouse
-      start_interval: 2s
+      interval: ${BB_LOAD_CHECK_SECS:?}s   # as for clickhouse
+      retries: ${BB_LOAD_START_RETRIES:?}
 
   migrate:
     <<: *bigbrotr
