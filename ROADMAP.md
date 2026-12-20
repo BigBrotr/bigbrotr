@@ -30,7 +30,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 - The planner writes the issues of each decided stage; the coordinator publishes them.
 - A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
-- A longer proof is a v1.0 row; an error it finds is fixed at v1.0.
+- A longer proof is a v1.0 row, run once its code is in `dev` ([early proofs](docs/EXIT.md#early-proofs)).
 
 ## Later, each with its trigger
 
