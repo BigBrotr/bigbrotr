@@ -2980,9 +2980,10 @@ mod scale {
 
 /// The start of the stack while tools/longrun pauses its containers for a full gate (#1710).
 mod start {
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use super::{TempContainer, TempStack, docker, now_ms, temp_stack};
+    use super::{TempContainer, TempStack, docker, fresh_name, now_ms, stack, temp_stack};
 
     /// The four services of tests/load/compose.yaml with their order, each a shell in the PostgreSQL 18 image of
     /// compose.yaml, on the folder of the test (`/shared`). An engine is healthy once the test writes its file;
@@ -3273,6 +3274,117 @@ services:
             err.starts_with("docker compose exec -T postgres false"),
             "{err}"
         );
+    }
+
+    /// The service `postgres` of tests/load/compose.yaml as a shell, with every health setting of that file but its
+    /// test: the check counts its own tries in the container and passes from the fifth. So its first start fails 4
+    /// checks in a row, as initdb under a busy disk did (#1954), at a scale of seconds.
+    const SLOW_ENGINE: &str = r#"services:
+  postgres:
+    entrypoint: ["sh", "-c"]
+    command: ["trap 'exit 0' TERM; sleep infinity & wait"]
+    healthcheck:
+      test: ["CMD-SHELL", "echo >> /tmp/tries; [ $$(wc -l < /tmp/tries) -gt 4 ]"]
+"#;
+
+    /// tests/load/compose.yaml, then each of `overrides`, in a Compose project and folder of the test.
+    fn load_stack(overrides: &[&str]) -> TempStack {
+        let name = fresh_name();
+        let dir = std::env::temp_dir().join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut stack = stack::Stack::prepare(
+            &root.join("tests/load/compose.yaml"),
+            &dir,
+            &[],
+            &[],
+            "24GB",
+            0.0,
+        )
+        .unwrap()
+        .in_project(&name);
+        for (i, text) in overrides.iter().enumerate() {
+            let file = dir.join(format!("override-{i}.yaml"));
+            std::fs::write(&file, text).unwrap();
+            stack = stack.and_file(&file);
+        }
+        TempStack { stack, dir }
+    }
+
+    // Property: the failed checks of each engine of tests/load/compose.yaml span at least the start budget of the
+    // harness, 600 s of unpaused time (START_SECS, the WAIT_SECS that `Stack::start` gives gates/wait-healthy): the
+    // retries times the interval, as the harness sets them. With the 60 retries of 2 s before #1954, 60 failed checks
+    // ended a slow first start after about 120 s. Source of truth: the file as `docker compose config` resolves it
+    // with the variables of `Stack::prepare`, and the 600 s of the harness.
+    #[test]
+    fn the_checks_of_the_engines_span_the_start_budget() {
+        let t = load_stack(&[]);
+        let doc: serde_json::Value =
+            serde_json::from_str(&t.stack.run(&["config", "--format", "json"]).unwrap()).unwrap();
+        for engine in ["clickhouse", "postgres"] {
+            let check = &doc["services"][engine]["healthcheck"];
+            let interval: u64 = check["interval"]
+                .as_str()
+                .and_then(|i| i.strip_suffix('s'))
+                .and_then(|i| i.parse().ok())
+                .unwrap_or_else(|| panic!("{engine}: interval {}", check["interval"]));
+            let retries = check["retries"].as_u64().unwrap();
+            assert!(
+                retries * interval >= 600,
+                "{engine}: {retries} retries of {interval} s"
+            );
+        }
+    }
+
+    // Property: a pause right after `up -d` does not shorten the budget of a start: a paused engine runs no check and
+    // keeps its failing streak (Docker marks it unhealthy at once), so the engine that fails 4 checks and then passes
+    // starts with a budget of 5 retries, a pause of more than one interval in its start included. With a start
+    // period in place of the retries (the head of round 1 of #1972) the same input ended with "2 checks failed in a
+    // row": after an unpause Docker counts each failed check of the start period. A budget of 2 retries ends the
+    // start of the same engine at its second failed check (restricted: the budget holds), and an engine that exits
+    // ends it at once (hostile: no wait of the whole budget for a dead engine). Source of truth: the tries that the
+    // check counts in its container, the failing streak and state that `docker inspect` reports, and Docker's own
+    // count of failed checks for the span of the pause.
+    #[test]
+    fn a_slow_first_start_of_an_engine_holds_through_a_pause() {
+        let mut slow = load_stack(&[SLOW_ENGINE]);
+        slow.stack.set_env("BB_LOAD_START_RETRIES", "5".to_owned());
+        let s = slow.stack.clone();
+        let started = std::thread::spawn(move || s.start(&["postgres"]));
+        let id = running(&slow, &["postgres"]).remove(0);
+        docker(&["pause", &id]);
+        let streak = |state: &str| -> u32 {
+            state
+                .strip_prefix("paused unhealthy ")
+                .unwrap_or_else(|| panic!("{state}"))
+                .parse()
+                .unwrap()
+        };
+        let before = streak(&state(&id));
+        three_checks(&slow);
+        assert_eq!(streak(&state(&id)), before, "a check ran while paused");
+        assert!(!started.is_finished(), "{:?}", started.join());
+        docker(&["unpause", &id]);
+        started.join().unwrap().unwrap();
+        assert_eq!(state(&id), "running healthy 0");
+        let tries: u32 = docker(&["exec", &id, "sh", "-c", "wc -l < /tmp/tries"])
+            .parse()
+            .unwrap();
+        assert!(tries >= 5, "{tries} tries");
+
+        let mut counted = load_stack(&[SLOW_ENGINE]);
+        counted
+            .stack
+            .set_env("BB_LOAD_START_RETRIES", "2".to_owned());
+        let err = counted.stack.start(&["postgres"]).unwrap_err().to_string();
+        assert!(err.contains("2 checks failed in a row"), "{err}");
+
+        let dead = load_stack(&[
+            SLOW_ENGINE,
+            "services:\n  postgres:\n    command: [\"exit 1\"]\n",
+        ]);
+        let err = dead.stack.start(&["postgres"]).unwrap_err().to_string();
+        assert!(err.contains("is exited"), "{err}");
     }
 }
 
