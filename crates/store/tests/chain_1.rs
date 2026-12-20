@@ -2450,3 +2450,130 @@ fn announced_when_off_is_a_bug() {
         1_796_860_000_001,
     );
 }
+
+mod chain {
+    use std::cell::RefCell;
+
+    use bigbrotr_store::writer::Writer;
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+
+    use super::*;
+
+    #[derive(Clone, Debug)]
+    struct Case {
+        /// Indexes into the pool; an event of an earlier acknowledged epoch may come as a known id.
+        events: Vec<usize>,
+        copies: usize,
+        known: Vec<bool>,
+        /// The step whose right is revoked for the first commit; `None`: no failure.
+        fault: Option<usize>,
+        new_relay: bool,
+    }
+
+    struct State {
+        writer: Writer,
+        relays: Vec<RelayId>,
+        /// The ids whose body an acknowledged epoch wrote.
+        stored: HashSet<EventId>,
+        number: u64,
+    }
+
+    fn case() -> impl Strategy<Value = Case> {
+        (
+            prop::collection::vec(0..POOL, 1..20),
+            1..4usize,
+            prop::collection::vec(any::<bool>(), 20),
+            prop::option::weighted(0.9, 0..STEPS.len()),
+            any::<bool>(),
+        )
+            .prop_map(|(events, copies, known, fault, new_relay)| Case {
+                events,
+                copies,
+                known,
+                fault,
+                new_relay,
+            })
+    }
+
+    // Property: after every step of 200 random epochs, each with a failure injected at a random step or none,
+    // no sighting is without its body; a known id brings only its sighting. Source of truth: the anti-join of
+    // data.md#write-chain, run by ClickHouse after each failed and each acknowledged commit.
+    #[test]
+    fn no_sighting_before_its_body() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let pool = synthetic(POOL);
+        let db = rt.block_on(TempDb::without_fsync());
+        let state = RefCell::new(State {
+            writer: rt.block_on(db.writer()),
+            relays: rt.block_on(relays(&db, 3)),
+            stored: HashSet::new(),
+            number: 0,
+        });
+        // 200 epochs in the gate (code.md#integration-with-real-engines); PROPTEST_CASES, which
+        // Config::default reads, sets a longer run.
+        let cases = std::env::var_os("PROPTEST_CASES").map_or(200, |_| Config::default().cases);
+        let mut runner = TestRunner::new(Config {
+            cases,
+            ..Config::default()
+        });
+        runner
+            .run(&case(), |c| {
+                rt.block_on(one_epoch(&db, &pool, &mut state.borrow_mut(), &c));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            state.borrow().number,
+            u64::from(cases),
+            "every case ran one epoch"
+        );
+    }
+
+    async fn one_epoch(db: &TempDb, pool: &[Event], s: &mut State, c: &Case) {
+        s.number += 1;
+        // A relay new to the writer, so that a failure of the relays step has a copy to refuse.
+        let fresh = c.new_relay || c.fault == Some(0);
+        if fresh {
+            let url = canonical(&format!("wss://r{}.example.com", s.relays.len())).unwrap();
+            s.relays
+                .push(db.store().relay_id(&url, "operator").await.unwrap());
+        }
+        let mut epoch = testkit::epoch(s.number);
+        let mut bodies = Vec::new();
+        for (j, &i) in c.events.iter().enumerate() {
+            let e = &pool[i];
+            for k in 0..c.copies {
+                let r = if fresh && k == 0 {
+                    s.relays[s.relays.len() - 1]
+                } else {
+                    s.relays[(i + k) % s.relays.len()]
+                };
+                let a = copy(e, r, i64::try_from(s.number).unwrap());
+                let seen = if s.stored.contains(&e.id) && c.known[j] {
+                    Seen::Known {
+                        sig8: Some(a.fingerprint()),
+                    }
+                } else {
+                    bodies.push(e.id);
+                    Seen::New
+                };
+                epoch.push(a, seen);
+            }
+        }
+        epoch.push_session(session(s.number, s.relays[0], 0, 1, Status::Ok));
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        if let Some(f) = c.fault {
+            refuse(db, STEPS[f]).await;
+            let failed = s.writer.commit(&epoch).await;
+            assert_eq!(sightings_without_event(db).await, 0, "{c:?}: {failed:?}");
+            allow(db, STEPS[f]).await;
+        }
+        s.writer.commit(&epoch).await.unwrap();
+        assert_eq!(sightings_without_event(db).await, 0, "{c:?}");
+        s.stored.extend(bodies);
+    }
+}
