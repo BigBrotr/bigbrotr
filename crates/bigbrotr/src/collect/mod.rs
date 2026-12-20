@@ -219,7 +219,7 @@ struct Started {
 /// admits its copies with beside the map, the limits and the kind policy; `pools`, the byte pools of the actors, the
 /// limits of the governor that sets their credit, `bandwidth`, and the total cold quota of the chain. The pools count
 /// on the handles of `/metrics`, so one set lives as long as the process; so does `tally`, which every part tells what
-/// it sees for the stage summary. The runner reads `setup`.
+/// it sees for the stage summary, and each start takes it as its next run. The runner reads `setup`.
 struct Inputs<'a> {
     ch: &'a str,
     pg: &'a str,
@@ -273,7 +273,8 @@ impl Inputs<'_> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
         let (pool, governed, bandwidth, cold_quota) = self.pools.clone();
         let provenance = self.setup.provenance;
-        let tally = self.tally.clone();
+        // One tally for the process, with none of the state that the run before a pause told of itself.
+        let tally = self.tally.next_run();
         let begun = async {
             let started = start(ch, pg, self.urls.clone(), provenance, &handles.store).await?;
             // The governor and the relay status rows have connections of their own, so a row never waits behind an
