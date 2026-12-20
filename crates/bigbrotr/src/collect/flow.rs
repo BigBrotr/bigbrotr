@@ -22,7 +22,7 @@ use bigbrotr_core::permit::{Credit, Pool, PoolKind};
 use bigbrotr_core::{EventId, Method, RelayId};
 use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_store::governor::{self, Clock, Governor, Live};
+use bigbrotr_store::governor::{self, Clock, Governor, Live, Neg};
 use bigbrotr_store::writer::{Ack, ColdBytes};
 use bigbrotr_store::{Store, disk};
 use tokio::sync::{mpsc, watch};
@@ -366,6 +366,8 @@ pub(super) struct Flow {
     pub(super) summary: Summary,
     /// The `collect` part of the governor row: the governor writes the last value at its tick.
     pub(super) collect: watch::Sender<serde_json::Value>,
+    /// The governor's `neg`, for the history runner (docs/spec/flow.md#neg).
+    pub(super) neg: watch::Sender<Neg>,
 }
 
 impl Flow {
@@ -431,12 +433,19 @@ impl Flow {
             }
             Err(e) => tracing::warn!(error = %e, "the stage summary is not written"),
         }
-        match self.governor.tick(store, at).await {
-            Ok(state) => self.steer.live(state.live, unix_ms(at)),
-            Err(e) => {
-                tracing::warn!(error = %e, "governor row not written; the next tick writes it")
+        let neg = match self.governor.tick(store, at).await {
+            Ok(state) => {
+                self.steer.live(state.live, unix_ms(at));
+                state.neg
             }
-        }
+            Err(e) => {
+                tracing::warn!(error = %e, "governor row not written; the next tick writes it");
+                // A tick that gives no state is no proof that `wanted` is under its bound.
+                Neg::Hold
+            }
+        };
+        self.neg
+            .send_if_modified(|now| std::mem::replace(now, neg) != neg);
         self.steer.credit(&self.cold.borrow());
     }
 

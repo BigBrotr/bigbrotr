@@ -25,6 +25,7 @@ use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
 use bigbrotr_store::chain::{self, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
+use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, Hot, SessionMethod, SessionRow};
 use prometheus_client::registry::Registry;
@@ -49,6 +50,48 @@ const START_S: u64 = DEC_1 + 4 * 86_400;
 const STEP_S: u64 = 601;
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(120);
+
+/// The step of `OneStatement`: past the 1.5 s after which an epoch transaction sends no further `wanted` delete
+/// statement (docs/spec/flow.md#wanted-delete).
+const STATEMENT_MS: i64 = 2_000;
+
+/// A chain clock on which each epoch transaction sends one `wanted` delete statement, of 500 keys, whatever the speed
+/// of the engine: each read is `STATEMENT_MS` after the one before, on top of the wall clock, so the read before a
+/// second statement is past its 1.5 s, and the keys of a large delete wait in the writer for later epochs. The epochs
+/// still follow the wall clock: a deadline comes its length of wall time after the read that set it.
+#[derive(Default)]
+struct OneStatement {
+    reads: std::sync::atomic::AtomicI64,
+    last: std::sync::atomic::AtomicI64,
+    /// The deadline of the last `until`, with its instant on the wall clock.
+    due: Mutex<Option<(i64, tokio::time::Instant)>>,
+}
+
+impl chain::Clock for OneStatement {
+    fn now_ms(&self) -> i64 {
+        let n = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        let now = crate::date::now_ms() + n * STATEMENT_MS;
+        self.last.store(now, Ordering::SeqCst);
+        now
+    }
+
+    fn until(
+        &self,
+        at_ms: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        let mut due = self.due.lock().unwrap();
+        let wall = match *due {
+            Some((at, wall)) if at == at_ms => wall,
+            _ => {
+                let wait = u64::try_from(at_ms - self.last.load(Ordering::SeqCst)).unwrap_or(0);
+                let wall = tokio::time::Instant::now() + Duration::from_millis(wait);
+                *due = Some((at_ms, wall));
+                wall
+            }
+        };
+        Box::pin(tokio::time::sleep_until(wall))
+    }
+}
 
 /// Every name is the loopback address of the replay relays, but the names of `down`, which do not resolve.
 struct Loopback {
@@ -119,6 +162,12 @@ struct Wiring {
     plan_net: bool,
     /// The steps of the plan before this role: a role that starts after another goes on from its clock.
     first_step: u64,
+    /// A governor with this bound on `wanted` (`Governor::with_wanted_max`) ticks at each `every` and gives the runner
+    /// its `neg`, as the flow of the role does; else new NIP-77 sessions may always start.
+    wanted_max: Option<u64>,
+    /// At most this many `wanted` keys wait in the writer (`Writer::with_wanted_limit`), and its chain runs on
+    /// `OneStatement`.
+    wanted_limit: Option<usize>,
 }
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
@@ -140,6 +189,8 @@ impl Default for Wiring {
             hold_from: Vec::new(),
             plan_net: false,
             first_step: 0,
+            wanted_max: None,
+            wanted_limit: None,
         }
     }
 }
@@ -181,6 +232,8 @@ struct Tapped {
     /// The final rows of the history sessions as the runner sent them, each with the plan step at that send: the step
     /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
+    /// Each change of the governor's `neg` (`Wiring::wanted_max`), with the plan step at which the runner got it.
+    neg: Vec<(governor::Neg, u64)>,
 }
 
 impl Tapped {
@@ -228,6 +281,8 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
     acks: watch::Receiver<Option<Ack>>,
+    /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`).
+    keys: watch::Receiver<bigbrotr_store::writer::WantedKeys>,
     /// The hot months that the runner gives the chain: the months of its open windows.
     hot: watch::Receiver<Hot>,
     /// What the runner tells the stage summary.
@@ -272,6 +327,14 @@ impl Role {
     ) -> Role {
         let mut writer = db.writer().await;
         super::super::repair(db.store(), &mut writer).await.unwrap();
+        if let Some(keys) = wiring.wanted_limit {
+            writer = writer.with_wanted_limit(keys).with_inputs(chain::Inputs {
+                clock: Arc::new(OneStatement::default()),
+                ..chain::Inputs::default()
+            });
+        }
+        let keys = writer.wanted_keys();
+        let waiting = keys.clone();
         let store = Arc::new(db.store_as("collect").await);
         let (items, mut items_rx) = mpsc::channel::<Item>(512);
         let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
@@ -523,6 +586,49 @@ impl Role {
                 }
             })
         };
+        let (neg_tx, neg) = watch::channel(if wiring.wanted_max.is_some() {
+            governor::State::START.neg
+        } else {
+            governor::Neg::MayStart
+        });
+        let mut tasks = vec![forward, tap, finals_task];
+        if let Some(bound) = wiring.wanted_max {
+            let mut governor = Governor::new(
+                Pool::new(0, 1 << 20, 0).credit(),
+                governor::Limits {
+                    max: 1 << 20,
+                    disk_free_min: bigbrotr_store::disk::DiskFreeMin::Bytes(0),
+                    transfer_per_month: 0,
+                },
+                bigbrotr_store::transfer::Received::default(),
+                mpsc::channel(1).1,
+                watch::channel(None).1,
+                watch::channel(governor::EPOCH_MIN).0,
+                watch::channel(serde_json::Value::Null).1,
+                bigbrotr_store::metrics::StoreMetrics::default(),
+            )
+            .with_wanted_max(bound);
+            let store = db.store_as("collect").await;
+            let (tapped, steps) = (Arc::clone(&tapped), Arc::clone(&steps));
+            let every = wiring.every;
+            // As `flow::Flow::tick`: each tick sends the runner its `neg`. The loop ends with the runner.
+            tasks.push(tokio::spawn(async move {
+                let mut tick = tokio::time::interval(every);
+                loop {
+                    tokio::select! {
+                        () = neg_tx.closed() => return,
+                        _ = tick.tick() => {}
+                    }
+                    if let Ok(state) = governor.tick(&store, SystemTime::now()).await
+                        && *neg_tx.borrow() != state.neg
+                    {
+                        let step = steps.load(Ordering::SeqCst);
+                        tapped.lock().unwrap().neg.push((state.neg, step));
+                        neg_tx.send_replace(state.neg);
+                    }
+                }
+            }));
+        }
         // The chain of the harness keeps every month hot; the test reads the months that the runner gives.
         let (hot_tx, hot) = watch::channel(Hot::History(BTreeSet::new()));
         let tally = crate::collect::stages::Tally::default();
@@ -553,6 +659,8 @@ impl Role {
                 unserved,
                 hot: hot_tx,
                 tally: tally.clone(),
+                neg,
+                keys,
             },
             Setup {
                 listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
@@ -568,6 +676,7 @@ impl Role {
         let runner = tokio::spawn(runner.run(runner_stopped));
         Role {
             acks,
+            keys: waiting,
             hot,
             tally,
             hold_chain,
@@ -583,7 +692,7 @@ impl Role {
             runner_stop,
             runner,
             stopping,
-            tasks: vec![forward, tap, finals_task],
+            tasks,
             stage,
             chain,
         }

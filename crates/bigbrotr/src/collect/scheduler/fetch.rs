@@ -70,7 +70,8 @@ pub(crate) struct Step {
     pub(crate) ended: Vec<(SessionId, End)>,
 }
 
-/// The open wanted ids of the running NEG sessions and their open requests.
+/// The open wanted ids of the running NEG sessions and of the sweep (docs/spec/collect.md#sweep), and their open
+/// requests.
 #[derive(Debug, Default)]
 pub(crate) struct Fetch {
     sessions: BTreeMap<SessionId, Session>,
@@ -157,6 +158,16 @@ impl Fetch {
             self.unqueue(&id);
             self.release(id);
         }
+    }
+
+    /// A running session holds `id`, or an open request carries it.
+    pub(crate) fn holds(&self, id: &EventId) -> bool {
+        self.ids.contains_key(id)
+    }
+
+    /// The ids that `session` still waits on: 0 for a session that has ended or never started.
+    pub(crate) fn open(&self, session: SessionId) -> usize {
+        self.sessions.get(&session).map_or(0, |s| s.ids.len())
     }
 
     /// The next requests, at most `slots` (the free fetch connections), the failed ids and the ended sessions.

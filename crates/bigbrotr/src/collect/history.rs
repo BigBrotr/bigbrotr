@@ -52,8 +52,10 @@ use bigbrotr_net::addr::Table;
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::{self, WindowId};
+use bigbrotr_store::governor::Neg;
+use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::pg::{self, Probe};
-use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream};
+use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream, WantedKeys};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
@@ -73,6 +75,12 @@ use crate::date::{now_ms, unix_ms, unix_s};
 pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
 /// The free connections of the body fetch (docs/spec/collect.md#nip77).
 const FETCH_SLOTS: usize = 16;
+/// The rows of one page of the sweep, and its open rows at which it reads no further page: one request of 500 ids for
+/// each connection of the fetch (docs/spec/collect.md#sweep).
+const SWEEP_PAGE: usize = FETCH_SLOTS * fetch::IDS_PER_REQUEST;
+/// The pages that the sweep reads at most at one call, so the runner waits for at most this many reads: a pass goes on
+/// past the rows that it leaves, and does not wait 30 s for each page of them.
+const SWEEP_READS: usize = 16;
 /// NIP-77 sessions in a row that end `interrupted` by the relay: the relay is probed again
 /// (docs/spec/collect.md#class).
 const NEG_ERRORS: u32 = 3;
@@ -128,6 +136,21 @@ pub(super) struct Parts {
     pub(super) hot: watch::Sender<Hot>,
     /// The tally of the stage summary.
     pub(super) tally: stages::Tally,
+    /// The governor's `neg` (docs/spec/flow.md#neg): at `hold` the plan starts no NIP-77 session.
+    pub(super) neg: watch::Receiver<Neg>,
+    /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`): while one waits, the sweep reads no page.
+    pub(super) keys: watch::Receiver<WantedKeys>,
+}
+
+/// The sweep of `wanted` (docs/spec/collect.md#sweep): where its pass reads next, and the session of each relay under
+/// which the fetch asks its rows.
+#[derive(Default)]
+struct Sweep {
+    /// `None` while no pass runs; else the key after which the next page starts, `None` before the first row.
+    at: Option<Option<wanted::Key>>,
+    /// One session for each relay, for the life of the runner: the stage deletes the rows of each body of it
+    /// (`Hub::sweep`).
+    sessions: HashMap<RelayId, SessionId>,
 }
 
 /// A window that the dedupe map holds for the plan.
@@ -189,6 +212,7 @@ pub(super) struct Runner {
     served: BTreeMap<RelayId, u64>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
+    sweep: Sweep,
     /// The clock at the last step.
     now: SystemTime,
     spread: RandomState,
@@ -217,6 +241,7 @@ impl Runner {
             written: HashMap::new(),
             served: BTreeMap::new(),
             ready: Vec::new(),
+            sweep: Sweep::default(),
             now: SystemTime::UNIX_EPOCH,
             spread: RandomState::new(),
         }
@@ -264,10 +289,15 @@ impl Runner {
                 return;
             }
         };
-        if let Some(since) = self.setup.since
-            && let Err(e) = self.plan(now, since, &probes).await
-        {
-            tracing::warn!(error = %e, "the plan did not run in this step");
+        if let Some(since) = self.setup.since {
+            if let Err(e) = self.plan(now, since, &probes).await {
+                tracing::warn!(error = %e, "the plan did not run in this step");
+            }
+            // After the plan: a relay whose NEG session starts now keeps its rows for it.
+            if self.sweep.at.is_none() {
+                self.sweep.at = Some(None);
+            }
+            self.sweep().await;
         }
         self.pump();
         self.drain().await;
@@ -512,8 +542,10 @@ impl Runner {
             .filter_map(|&r| Some((r, refused.get(&r)?.iter().map(|x| x.top).min()?)))
             .collect();
         let mut relays = Vec::new();
-        // The relays that this step may give a session: none in its host pause, in the wait of the ladder or probed.
+        // The relays that this step may give a session: none in its host pause, in the wait of the ladder or probed,
+        // and no NIP-77 relay while the governor holds new NIP-77 sessions (docs/spec/flow.md#neg).
         let mut asked = HashSet::new();
+        let neg = *self.parts.neg.borrow();
         let mut paused_hosts = HashMap::new();
         for relay in actors {
             let Some(p) = probes.get(&relay) else {
@@ -533,7 +565,8 @@ impl Runner {
             if let Some(u) = &paused {
                 paused_hosts.insert(relay, u.host().to_owned());
             } else if !(self.probing.contains(&relay)
-                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
+                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0))
+                || (class == Class::Nip77 && neg == Neg::Hold))
             {
                 asked.insert(relay);
             }
@@ -1055,19 +1088,20 @@ impl Runner {
         self.fetch.report(req.no, missed, unsent, refused);
         let (miss, gone): (HashSet<&EventId>, HashSet<&EventId>) =
             (missed.iter().collect(), unsent.iter().collect());
+        let at_ms = now_ms();
+        let came: Vec<EventId> = req
+            .ids
+            .iter()
+            .filter(|id| !miss.contains(id) && !gone.contains(id))
+            .copied()
+            .collect();
+        self.parts
+            .tally
+            .fetched(at_ms, u64::try_from(came.len()).unwrap_or(u64::MAX));
+        // A body of the sweep needs no session: the stage deletes its rows as it comes.
         if let Some(run) = self.runs.get_mut(&session) {
-            let at_ms = now_ms();
-            let came = run.arrived.len();
-            run.arrived.extend(
-                req.ids
-                    .iter()
-                    .filter(|id| !miss.contains(id) && !gone.contains(id))
-                    .map(|id| (*id, (relay, at_ms))),
-            );
-            let came = run.arrived.len().saturating_sub(came);
-            self.parts
-                .tally
-                .fetched(at_ms, u64::try_from(came).unwrap_or(u64::MAX));
+            run.arrived
+                .extend(came.into_iter().map(|id| (id, (relay, at_ms))));
             if !unsent.is_empty() && relay == run.relay && !refused {
                 run.own_close = true;
             }
@@ -1082,8 +1116,123 @@ impl Runner {
                 }
             }
         }
+        // A sweep session that this report stopped, with no other request open, leaves the fetch first: an id that the
+        // sweep gave it would wait for its end only.
+        self.pump();
+        self.sweep().await;
         self.pump();
         self.drain().await;
+    }
+
+    /// The sweep of `wanted` (docs/spec/collect.md#sweep): pages, at most `SWEEP_READS`, while `sweep_page` reads one.
+    async fn sweep(&mut self) {
+        for _ in 0..SWEEP_READS {
+            if !self.sweep_page().await {
+                return;
+            }
+        }
+    }
+
+    /// One page of the sweep, when a pass runs, its open rows are fewer than a page and no `wanted` key waits in the
+    /// writer; returns whether it read one. Each id goes to the fetch under the sweep session of each of its relays
+    /// that has an actor and no host pause, one open row each, so the fetch asks them in its usual order. An id is left
+    /// to a NEG session of one of its relays, which may want it; to the fetch that holds it; and to a delete on the way
+    /// (`Hub::leave`): so the sweep asks no body twice for one row. A page ends before its last id, whose rows may go
+    /// on in the next one; a short page ends the pass.
+    async fn sweep_page(&mut self) -> bool {
+        let Some(after) = self.sweep.at else {
+            return false;
+        };
+        if self.parts.keys.borrow().waiting > 0 {
+            return false;
+        }
+        let Some(leave) = self.parts.hub.leave() else {
+            return false;
+        };
+        let open: usize = self
+            .sweep
+            .sessions
+            .values()
+            .map(|s| self.fetch.open(*s))
+            .sum();
+        if open >= SWEEP_PAGE {
+            return false;
+        }
+        let limit = u32::try_from(SWEEP_PAGE).unwrap_or(u32::MAX);
+        let mut page = match self.parts.store.wanted_after(after, limit).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(error = %e, "wanted not read; the sweep reads the page again");
+                return false;
+            }
+        };
+        if page.len() < SWEEP_PAGE {
+            self.sweep.at = None;
+        } else {
+            let last = page.last().map(|w| w.key.id);
+            let cut = page.partition_point(|w| Some(w.key.id) != last);
+            // A page of one id only (more relays than a page) is taken whole.
+            if cut > 0 {
+                page.truncate(cut);
+            }
+            self.sweep.at = page.last().map(|w| Some(w.key));
+        }
+        let actors: HashSet<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
+        let busy: HashSet<RelayId> = self
+            .runs
+            .values()
+            .filter(|r| r.class == Class::Nip77)
+            .map(|r| r.relay)
+            .collect();
+        let askable = |relay: &RelayId| {
+            actors.contains(relay)
+                && self
+                    .parts
+                    .board
+                    .url(*relay)
+                    .is_some_and(|u| self.parts.table.paused(&u).is_none())
+        };
+        let mut by_relay: BTreeMap<RelayId, Vec<Wanted>> = BTreeMap::new();
+        for rows in page.chunk_by(|a, b| a.key.id == b.key.id) {
+            let id = EventId(rows[0].key.id);
+            let relays: Vec<RelayId> = rows
+                .iter()
+                .filter_map(|w| u32::try_from(w.key.relay).ok().map(RelayId))
+                .collect();
+            if self.fetch.holds(&id)
+                || leave.ids.contains(&id)
+                || relays
+                    .iter()
+                    .any(|r| busy.contains(r) || leave.relays.contains(r))
+            {
+                continue;
+            }
+            let holders: Vec<RelayId> = relays.into_iter().filter(askable).collect();
+            // A row past its last attempt, which no failure deleted, is asked once more: its next failure deletes it.
+            let attempts = rows.iter().map(|w| w.attempts).max().unwrap_or(0);
+            let w = Wanted {
+                id,
+                holders: holders.clone(),
+                attempts: u8::try_from(attempts.clamp(0, i16::from(fetch::ATTEMPTS) - 1))
+                    .unwrap_or(0),
+            };
+            for relay in holders {
+                by_relay.entry(relay).or_default().push(w.clone());
+            }
+        }
+        for (relay, wanted) in by_relay {
+            let session = match self.sweep.sessions.get(&relay) {
+                Some(s) => *s,
+                None => {
+                    let s = self.parts.ids.next().await;
+                    self.parts.hub.sweep(s);
+                    self.sweep.sessions.insert(relay, s);
+                    s
+                }
+            };
+            self.fetch.add(session, relay, &wanted);
+        }
+        true
     }
 }
 
