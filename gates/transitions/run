@@ -591,13 +591,14 @@ async function collect() {
 
 // The check is a lookup of candidates, not a measurement: it keeps the pace of the row "A probe of live relays" of
 // DECISIONS.md as a rate, has no 5% rule, and each line stands alone. The socket resolves the name and tries the
-// addresses in turn, so a dial takes one second of the pace for each IPv4 address of its host, and at least one.
+// addresses in turn, so a dial takes one slot of the pace (SLOT_MS) for each IPv4 address of its host, and at least one.
 // After a dial with no connection, a control connect takes the next slot: when it fails too, the path of the host
 // was broken and the line says `not measured`, not a state of the relay.
 const CONTROL = { host: '1.1.1.1', port: 443 };
+const SLOT_MS = 100;  // one slot: 10 new IPv4 connections a second, half of the 20 that the path of the host takes
 
 // One pace for every new connection of the process. `slot(n, first)` resolves at the start of the caller's turn,
-// n seconds after the start of the turn before it took n; a `first` turn (a control) goes before the waiting dials.
+// n slots after the start of the turn before it took n; a `first` turn (a control) goes before the waiting dials.
 function pacer(clock) {
   const waiting = [];
   let free = -Infinity, busy = false;
@@ -607,7 +608,7 @@ function pacer(clock) {
       await clock.sleep(free - clock.now());
       const i = waiting.findIndex((w) => w.first);
       const w = waiting.splice(i < 0 ? 0 : i, 1)[0];
-      free = clock.now() + Math.max(1, w.n) * 1000;
+      free = clock.now() + Math.max(1, w.n) * SLOT_MS;
       w.go();
     }
     busy = false;
@@ -739,14 +740,16 @@ async function selfTest() {
 
   const dials = events.filter((e) => e.what === 'dial');
   if (dials.length !== 5) fail(`${dials.length} dials of 5 URLs`);
+  if (SLOT_MS !== 100) fail(`a slot of ${SLOT_MS} ms, not 100`);
+  // Every turn waits: each starts exactly the slots of the turn before it after that turn.
   for (let i = 1; i < events.length; i++) {
     const before = events[i - 1], v4 = before.what === 'dial' ? hosts[before.url][0].filter((a) => net.isIPv4(a)).length : 1;
-    if (events[i].at - before.at < 1000 * Math.max(1, v4)) {
+    if (events[i].at - before.at !== 100 * Math.max(1, v4)) {
       fail(`${events[i].what} at ${events[i].at - before.at} ms after the ${before.what} before it (${v4} IPv4)`);
     }
   }
   const after = (url) => events[events.findIndex((e) => e.url === url) + 1];
-  if (after('wss://b.test/').at - dials.find((d) => d.url === 'wss://b.test/').at < 2000) fail('the turn after b');
+  if (after('wss://b.test/').at - dials.find((d) => d.url === 'wss://b.test/').at !== 200) fail('the turn after b');
   for (const url of ['wss://c.test/', 'wss://e.test/']) {
     if (!after(url) || after(url).what !== 'control') fail(`the turn after the dial of ${url} is not its control`);
   }
@@ -754,7 +757,7 @@ async function selfTest() {
   const want = { 'wss://a.test/': 'ok', 'wss://b.test/': 'ok', 'wss://c.test/': 'not measured',
     'wss://d.test/': 'ok', 'wss://e.test/': 'interrupted: no connection' };
   for (const [url, s] of Object.entries(want)) if (state(url) !== s) fail(`${url}: ${state(url)}, not ${s}`);
-  console.log('self-test ok: 5 URLs on 16 workers dial 1 s apart or more, 2 s after a host with 2 IPv4 addresses,'
+  console.log('self-test ok: 5 URLs on 16 workers dial 0.1 s apart, 0.2 s after a host with 2 IPv4 addresses,'
     + ' a control takes the turn after a dial with no connection, not measured when it fails');
 }
 

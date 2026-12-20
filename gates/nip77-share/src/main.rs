@@ -12,9 +12,9 @@
 //!
 //! The network of the host must not decide the result either. The probe dials the IPv6 address of a relay first
 //! and its IPv4 address when that fails at TCP. Every new IPv4 connection of the probe (a relay open, a feed
-//! relay, a control connect, the canary) takes a slot of one pace, 1 s or more after the one before (`OPEN_GAP`:
-//! the IPv4 path of the development host refuses a faster stream with ICMP unreachable; `DECISIONS.md`, "A probe
-//! of live relays"). A canary connect every 15 s says whether IPv4 connections open at all: while it fails the
+//! relay, a control connect, the canary) takes a slot of one pace, 0.1 s or more after the one before (`OPEN_GAP`:
+//! the IPv4 path of the development host refuses a burst with ICMP unreachable; `DECISIONS.md`, "A probe of live
+//! relays"). A canary connect every 15 s says whether IPv4 connections open at all: while it fails the
 //! IPv4 relay opens wait, take their turn only after it, and their gap doubles. An IPv4 open that ends in ICMP unreachable, or fails at TCP while the canary fails, is tried
 //! again, up to three times in all. Before a failure at TCP becomes the relay's outcome, one control connect to
 //! the canary address follows it at once; when that fails, or the canary failed at the last try, the relay counts
@@ -67,10 +67,10 @@ const SESSION_LIMIT: Duration = Duration::from_secs(300);
 const FEED_LIMIT: Duration = Duration::from_secs(600);
 const FEED_PAGE: u64 = 500;
 const PER_ADDRESS: usize = 4;
-/// The time between two new IPv4 connections, all relays together (`--open-gap-ms`). Measured on the development
-/// host, 2026-12-13: its IPv4 path takes about 2 new TCP connections a second after a burst of about 300, then
-/// answers every connect with ICMP unreachable; its IPv6 path took 20 a second for 40 s.
-const OPEN_GAP: Duration = Duration::from_millis(1000);
+/// The time between two new IPv4 connections, all relays together (`--open-gap-ms`): 10 a second, half of the 20
+/// that the IPv4 path of the development host takes (`DECISIONS.md`, "A probe of live relays"). Its IPv6 path took
+/// 20 a second for 40 s (measured 2026-12-13).
+const OPEN_GAP: Duration = Duration::from_millis(100);
 const OPEN_GAP_V6: Duration = Duration::from_millis(100);
 /// The address of the canary: a public resolver that answers on 443 from everywhere, over IPv4.
 const CANARY: ([u8; 4], u16) = ([1, 1, 1, 1], 443);
@@ -1459,9 +1459,9 @@ fn args() -> Result<Args, String> {
                 a.open_gap = Duration::from_millis(
                     value.parse().map_err(|_| "--open-gap-ms: not a number")?,
                 );
-                // DECISIONS.md, "A probe of live relays": at most one new IPv4 connection a second.
+                // DECISIONS.md, "A probe of live relays": at most 10 new IPv4 connections a second.
                 if a.open_gap < OPEN_GAP {
-                    return Err("--open-gap-ms: 1000 or more".to_owned());
+                    return Err(format!("--open-gap-ms: {} or more", OPEN_GAP.as_millis()));
                 }
             }
             _ => return Err(format!("unknown flag {flag}")),
@@ -1760,11 +1760,12 @@ mod tests {
     }
 
     /// The failing input of the review of round 1: 50 IPv4 opens wait through an outage of 180 s, and the run
-    /// ends 30 s after it. After the outage they start one gap apart, as before it (the time of the test is
+    /// ends 30 gaps after it. After the outage they start one gap apart, as before it (the time of the test is
     /// tokio's paused clock), and no open starts at the deadline.
     #[tokio::test(start_paused = true)]
     async fn the_ipv4_opens_keep_their_gap_after_an_outage_and_at_the_deadline() {
-        let s = shared(Duration::from_secs(210));
+        let deadline = Duration::from_secs(180) + 30 * OPEN_GAP;
+        let s = shared(deadline);
         let start = Instant::now();
         s.canary.failing.store(true, Ordering::Relaxed);
         let mut tasks = tokio::task::JoinSet::new();
@@ -1785,12 +1786,10 @@ mod tests {
             }
         }
         opened.sort();
-        assert!(opened.len() >= 29, "{} opens", opened.len());
+        // The canary is looked at once a second: the first open comes at 180 s or 181 s.
+        assert!(opened.len() >= 20 && opened.len() < 50, "{} opens", opened.len());
         assert!(opened[0] >= Duration::from_secs(180), "{opened:?}");
-        assert!(
-            *opened.last().unwrap() < Duration::from_secs(210),
-            "{opened:?}"
-        );
+        assert!(*opened.last().unwrap() < deadline, "{opened:?}");
         for pair in opened.windows(2) {
             assert!(pair[1] - pair[0] >= OPEN_GAP, "{opened:?}");
         }
@@ -1838,7 +1837,7 @@ mod tests {
             let s = s.clone();
             opens.spawn(async move { turn(&s, true).await.map(|()| Instant::now() - start) });
         }
-        // The 5 opens queue in the order they were spawned; the first holds the slot at 1 s.
+        // The 5 opens queue in the order they were spawned; the first holds the slot at 0.1 s.
         tokio::task::yield_now().await;
         let mut controls = tokio::task::JoinSet::new();
         for _ in 0..3 {
@@ -1866,7 +1865,7 @@ mod tests {
             "the first start, 5 opens, 3 controls, 2 canary connects"
         );
         assert!(slots.closest.unwrap() >= OPEN_GAP, "{:?}", slots.closest);
-        assert_eq!(opened[0], OPEN_GAP);
+        assert_eq!(opened[0], Duration::from_millis(100), "the gap of the row");
         assert!(opened[1] >= opened[0] + 2 * OPEN_GAP, "{opened:?}");
         assert_eq!(s.canary.controls.load(Ordering::Relaxed), 3);
     }

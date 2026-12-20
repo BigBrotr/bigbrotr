@@ -142,9 +142,9 @@ AGENT = "nip66-probe"       # a generic name: the probe is not an installation
 TIMEOUT = 15                # seconds, each step on one connection
 WALK_S, PAGE, PAGES = 150, 500, 60
 RETRY_S = 20
-GAP_S = {socket.AF_INET: 1.0, socket.AF_INET6: 0.05}  # between two new connections of one family. IPv4: the path of
-                            # the development host refuses bursts (the row). IPv6: 20 a second passed, 800 of 800
-                            # (measured 2026-12-13), and nothing faster was tried
+GAP_S = {socket.AF_INET: 0.1, socket.AF_INET6: 0.05}  # between two new connections of one family. IPv4: 10 a second,
+                            # half of the 20 that the path of the development host took (the row). IPv6: 20 a second
+                            # passed, 800 of 800 (measured 2026-12-13), and nothing faster was tried
 CONTROL = ("1.1.1.1", 443)  # the control connection: a public resolver that answers on 443 over IPv4
 PATH_TRIES = 9              # opens of one relay while the path of the host fails, RETRY_S apart: about 3 minutes
 FEED = ("wss://relaypag.es", "wss://relay.nostr.watch")  # step 5: the two feed relays of #1063
@@ -160,8 +160,8 @@ OK_S = 60                   # step 6: a send waits this long for its OK (step 5 
 KILLS = 3                   # steps 6 and 7: the sends of one kind 5 to one relay, until `OK true`
 SAMPLE, BATCH, SEED = 300, 32, 1190  # step 7: the most relays beside FEED; the checks at once; the seed of the order
 STEP_S = 4                  # step 7: seconds between the first sends to two relays. The two sends to a relay and the
-                            # first read of an earlier one are 3 connections in 4 s: under the one a second of the
-                            # IPv4 gap, so no read waits long for its turn
+                            # first read of an earlier one are 3 connections in 4 s: far under the 10 a second of
+                            # the IPv4 gap, so no read waits long for its turn
 LOOKS = (60, 3600)          # step 7: the reads, in seconds after the sends to a relay; the last is that of `retained`
 AGES = (1800, 3600)         # step 7: the age in seconds of each event of the age test
 AGED = ("wss://relaypag.es",)  # step 7: the relays of the age test (it refused kind 5 events 7,200 s old, #1112)
@@ -1069,10 +1069,11 @@ def self_test():
         open(os.path.join(d, "events.jsonl"), "w").close()
         os.remove(os.path.join(d, "event.json"))
         assert spent(d)
-    # From here on the tests open connections, all on this host: CONTROL is a port that refuses, the gap is short,
-    # and an open gives up after two tries.
-    global GAP_S, RETRY_S, PATH_TRIES, TIMEOUT, CONTROL
-    GAP_S, RETRY_S, PATH_TRIES, TIMEOUT, CONTROL = {socket.AF_INET: 0.05, socket.AF_INET6: 0.02}, 0, 2, 1, ("127.0.0.1", dead_port())
+    # From here on the tests open connections, all on this host, at the gaps of the row: CONTROL is a port that
+    # refuses, and an open gives up after two tries.
+    global RETRY_S, PATH_TRIES, TIMEOUT, CONTROL
+    assert GAP_S == {socket.AF_INET: 0.1, socket.AF_INET6: 0.05}, GAP_S
+    RETRY_S, PATH_TRIES, TIMEOUT, CONTROL = 0, 2, 1, ("127.0.0.1", dead_port())
     for family, n, turns in zip(GAP_S, (7, 4), asyncio.run(dials())):
         assert len(turns) == n and all(b - a >= GAP_S[family] for a, b in zip(turns, turns[1:])), (family, turns)
     docs, checked, turns = asyncio.run(documents())
