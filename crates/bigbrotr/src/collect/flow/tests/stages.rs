@@ -1,0 +1,373 @@
+//! The stage summary in the `governor` row (docs/spec/flow.md#status): its relay counts against the relay status rows
+//! of the same tick, its copies against the log of the replay relays, and its heartbeat. The rows are read with the SQL
+//! of this file.
+
+use std::io::BufRead;
+
+use bigbrotr_core::doc::CollectRelays;
+use bigbrotr_net::addr::LIVE_SOCKETS;
+use bigbrotr_replay::ServedLog;
+use bigbrotr_store::pg::rows::relay_status::Tick;
+
+use super::*;
+use crate::status::stages::Collect;
+
+/// The `collect` part of the `governor` row, parsed as `status` parses it; no value contradicts another.
+async fn part(db: &TempDb) -> Collect {
+    let row = rows::governor::read(db.postgres())
+        .await
+        .unwrap()
+        .expect("no governor row");
+    let c: Collect = serde_json::from_value(row.stages["collect"].clone()).unwrap();
+    assert_eq!(c.contradiction(), None, "{c:?}");
+    c
+}
+
+/// The relays by socket state in the relay status rows of `relays`, by SQL: `refused` with a run of refused rounds
+/// of 7 days or more at `at` is `refusing` (docs/spec/census.md#refusals).
+async fn sockets_by_sql(db: &TempDb, relays: &[RelayId], at: SystemTime) -> BTreeMap<String, u32> {
+    let ids: Vec<i32> = relays.iter().map(|r| i32::try_from(r.0).unwrap()).collect();
+    db.postgres()
+        .query(
+            "SELECT CASE WHEN socket = 'refused' AND refused_since <= $2::timestamptz - interval '7 days' \
+             THEN 'refusing' ELSE socket END, count(*) FROM relay_status WHERE relay = ANY($1) GROUP BY 1",
+            &[&ids, &at],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), u32::try_from(r.get::<_, i64>(1)).unwrap()))
+        .collect()
+}
+
+/// The relays of `role` by socket state now.
+fn sockets_now(role: &Role) -> BTreeMap<&'static str, usize> {
+    let mut out = BTreeMap::new();
+    for s in role.snapshots().values() {
+        *out.entry(s.socket.as_str()).or_default() += 1;
+    }
+    out
+}
+
+// stages::relay_counts_from_rows. Property: the relay counts of the summary are, per socket state, the relay status
+// rows that the same tick wrote: `connected` is live, `revisit` beyond the live budget, `probe` connecting, `backoff`,
+// and `refused` paused, or refusing with a run of refused rounds of 7 days or more; the hosts and the paused hosts are
+// those of the running relays, and the host that refused is one refusal of the last 24 h. Source of truth: `relay_status` by SQL after the tick, with the 7 days of
+// docs/spec/census.md#refusals in the SQL; docs/spec/flow.md#status; the hosts by hand. Hostile: a relay answers each
+// upgrade with HTTP 429 and `Retry-After: 600`, a closed port refuses each connection, and a listener never answers
+// the upgrade. Restricted: 33 relays share one address, one more than its live sockets (`LIVE_SOCKETS`); the row of
+// the refusing relay holds a run of refused rounds of 8 days that census wrote. Race: the actors change state while
+// the tick reads them; the counts and the rows come from one read of the snapshots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_counts_from_rows() {
+    let db = TempDb::new().await;
+    let config = |relays: usize, hostile: Vec<Hostile>| Config {
+        corpus: Vec::new(),
+        relays,
+        rate: Rate::off(),
+        hostile,
+        classes: Vec::new(),
+        served_log: None,
+    };
+    let net = bigbrotr_replay::Server::spawn(config(1, Vec::new()))
+        .await
+        .unwrap();
+    // The refusing relay has an address of its own (`OWN_ADDRESS`): the 33 relays of the shared one hold no live place
+    // that its dial would wait for.
+    let refusing_net = bigbrotr_replay::Server::spawn_on(
+        relay_ip(2),
+        config(
+            0,
+            vec![Hostile::Refuse(Refusal::Upgrade {
+                status: 429,
+                retry_after_s: Some(600),
+                headers: Vec::new(),
+            })],
+        ),
+    )
+    .await
+    .unwrap();
+    let at_port = |name: &str, port: u16| canonical(&format!("ws://{name}:{port}")).unwrap();
+    let own = |i: usize, port: u16| at_port(&format!("r{i}{OWN_ADDRESS}"), port);
+    let replay = net.addr(0).port();
+    // A port that refuses connections, and one whose listener never answers the upgrade.
+    let closed = std::net::TcpListener::bind((relay_ip(0), 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let silent = std::net::TcpListener::bind((relay_ip(1), 0)).unwrap();
+    let mut urls: Vec<RelayUrl> = (0..=LIVE_SOCKETS)
+        .map(|i| at_port(&format!("h{i}.replay.test"), replay))
+        .collect();
+    urls.push(own(2, refusing_net.addr(0).port()));
+    // A second relay of the host of the refusing one.
+    urls.push(own(2, replay));
+    urls.push(own(0, closed));
+    urls.push(own(1, silent.local_addr().unwrap().port()));
+    let mut ids = Vec::new();
+    for u in &urls {
+        ids.push(db.store().relay_id(u, "operator").await.unwrap());
+    }
+    let n = LIVE_SOCKETS + 1;
+    let (refusing, beside, down, mute) = (ids[n], ids[n + 1], ids[n + 2], ids[n + 3]);
+    // Census counted 8 days of refused rounds of the refusing relay.
+    let start = SystemTime::now();
+    let mut row = Tick::new(i32::try_from(refusing.0).unwrap());
+    row.refused_since = Some(start - Duration::from_secs(8 * 86_400));
+    Coordination::connect(&db.postgres_url())
+        .await
+        .unwrap()
+        .upsert_relay_status(start, &[row])
+        .await
+        .unwrap();
+
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    for (relay, url) in ids.iter().zip(&urls).take(n) {
+        role.spawn(*relay, url);
+    }
+    reached(
+        "every live place of the address taken, one relay beyond",
+        || async {
+            let s = sockets_now(&role);
+            s.get("connected") == Some(&LIVE_SOCKETS) && s.get("revisit") == Some(&1)
+        },
+    )
+    .await;
+    role.spawn(refusing, &urls[n]);
+    role.spawn(down, &urls[n + 2]);
+    reached("the refusing relay paused, one in backoff", || async {
+        role.status(refusing).socket == net_status::Socket::Refused
+            && role.status(down).socket == net_status::Socket::Backoff
+    })
+    .await;
+    role.spawn(beside, &urls[n + 1]);
+    reached(
+        "the second relay of the host waits for its pause",
+        || async { role.status(beside).socket == net_status::Socket::Refused },
+    )
+    .await;
+    // Its dial waits up to 10 s for an upgrade that never comes: `probe` for the tick that follows at once.
+    role.spawn(mute, &urls[n + 3]);
+    let at = SystemTime::now();
+    role.tick(at).await;
+
+    let rows = sockets_by_sql(&db, &ids, at).await;
+    let of = |s: &str| rows.get(s).copied().unwrap_or(0);
+    let c = part(&db).await;
+    assert_eq!(
+        c.relays,
+        CollectRelays {
+            live: of("connected"),
+            beyond_live_budget: of("revisit"),
+            connecting: of("probe"),
+            backoff: of("backoff"),
+            paused: of("refused"),
+            refusing: of("refusing"),
+            history: 0,
+            history_done: 0,
+        },
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.values().sum::<u32>(),
+        u32::try_from(ids.len()).unwrap()
+    );
+    for state in ["connected", "revisit", "backoff", "refused", "refusing"] {
+        assert!(of(state) > 0, "no relay {state}: {rows:?}");
+    }
+    // 33 hosts h and the hosts of the three own addresses; the host of the refusing relay is paused.
+    assert_eq!(
+        (
+            c.stages.hosts.hosts,
+            c.stages.hosts.paused,
+            c.stages.hosts.refusing_24h
+        ),
+        (36, 1, 1)
+    );
+    assert_eq!(c.stages.sockets.live, c.relays.live);
+    role.stop().await;
+    drop(silent);
+}
+
+// stages::in_the_row. Property: the tick puts the summary of collect into the `governor` row: `stages.collect` by SQL
+// parses as `status` parses it, with no contradiction, `since_ms` the start of collect, `at_ms` the instant of the
+// tick, the copies of the run, and a live lag once an epoch acknowledged them; a governor tick of a job after collect
+// stopped leaves the part as it was. Source of truth: docs/spec/flow.md#status (the governor row every 10 s, `collect`
+// built at collect's own tick, `at_ms` the heartbeat), the row read by SQL, the 5 events this test publishes, the clock
+// read around the start. Race: the acknowledgement and the tick meet in the loop of the flow, in either order.
+// Restricted: the governor of a job reads the receiver of a dropped sender of `null`, as every job.
+#[tokio::test]
+async fn in_the_row() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 1).await;
+    let before = now_ms();
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let started = now_ms();
+    let (relay, url) = &relays[0];
+    role.spawn(*relay, url);
+    role.live(*relay, Status::Open).await;
+    for e in synthetic_at(5, wall_s()) {
+        net.publish(0, e);
+    }
+    let tally = role.tally.clone();
+    reached("the 5 copies reach the chain", || async {
+        tally.copies() == 5
+    })
+    .await;
+
+    // Ticks until one comes after the acknowledgement of the copies.
+    let first = tokio::time::Instant::now();
+    let (at, c) = loop {
+        let at = SystemTime::now();
+        role.tick(at).await;
+        let c = part(&db).await;
+        if c.lag.live_p95_s > 0.0 {
+            break (at, c);
+        }
+        assert!(
+            first.elapsed() < DEADLINE,
+            "no tick saw the copies acknowledged"
+        );
+        role.acks.changed().await.unwrap();
+    };
+    assert_eq!(c.at_ms, unix_ms(at));
+    assert!((before..=started).contains(&c.since_ms), "{c:?}");
+    assert_eq!(c.relays.live, 1);
+    // Each copy was acknowledged after it was sent.
+    assert!(c.lag.live_p95_s >= c.lag.admit_s, "{c:?}");
+    // Every copy brought a new body.
+    assert!(c.ingest.copies_per_s > 0.0, "{c:?}");
+    assert_eq!(c.ingest.events_per_s, c.ingest.copies_per_s);
+    assert_eq!(c.stages.admission.new_ratio, 1.0);
+    // The bytes of the live socket, from the counters of the actors.
+    assert!(c.stages.sockets.live_bytes_per_s > 0.0, "{c:?}");
+    assert_eq!(c.history.since, "all");
+    role.stop().await;
+
+    // A job's tick: the row moves on, its `collect` part stays.
+    let (epoch, _) = watch::channel(governor::EPOCH_MIN);
+    let mut job = Governor::new(
+        Pool::new(0, calm().max, 0).credit(),
+        calm(),
+        bigbrotr_store::transfer::Received::default(),
+        mpsc::channel(1).1,
+        watch::channel(None).1,
+        epoch,
+        watch::channel(serde_json::Value::Null).1,
+        StoreMetrics::default(),
+    );
+    // A tick whose read of the engine fails writes no row: the next one does.
+    let first = tokio::time::Instant::now();
+    let mut later = at;
+    loop {
+        later += Duration::from_secs(10);
+        job.tick(db.store(), later).await.unwrap();
+        let row = rows::governor::read(db.postgres()).await.unwrap().unwrap();
+        if unix_ms(row.at) == unix_ms(later) {
+            break;
+        }
+        assert!(
+            first.elapsed() < DEADLINE,
+            "no tick of the job wrote the row"
+        );
+    }
+    assert_eq!(part(&db).await, c);
+}
+
+// stages::copies_against_replay. Property: with a dedupe map that holds every id, as the start of collect loads it,
+// each copy that 20 relays serve is answered in RAM: `dedupe_hit_ratio` is 1.0, no copy is new, and the copies of the
+// tally are the copies that the relays served. Source of truth: the served log of the replay relays, one line per copy
+// sent; docs/spec/cli.md#status ("copies resolved in RAM": the copies of known ids that the map answered without a read
+// of the engine); the map loaded by `load_map` from the bodies that a first collect wrote. Race: 20 relays send the
+// same ids at once. Restricted: the stage reads as the SQL user `collect`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn copies_against_replay() {
+    const RELAYS: usize = 20;
+    let db = TempDb::new().await;
+    let events = synthetic_at(10, wall_s());
+    // A first collect writes the bodies.
+    let first = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (relay, url) = relays(&db, &first, 1).await.remove(0);
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    role.spawn(relay, &url);
+    role.live(relay, Status::Open).await;
+    for e in &events {
+        first.publish(0, e.clone());
+    }
+    let tally = role.tally.clone();
+    reached("the bodies reach the chain", || async {
+        tally.copies() == 10
+    })
+    .await;
+    role.stop().await;
+
+    let log = std::env::temp_dir().join(format!(
+        "bigbrotr-copies-{}-{}.log",
+        std::process::id(),
+        now_ms()
+    ));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: RELAYS,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: Some(ServedLog::create(&log).unwrap()),
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, RELAYS).await;
+    let mut role = Role::start(&db, Counter::from(1_000), calm(), Hot::Every).await;
+    *admit::write_map(&role.map) =
+        super::super::super::load_map(&db.store_as("collect").await, now_ms(), true)
+            .await
+            .unwrap();
+    for (relay, url) in &relays {
+        role.spawn(*relay, url);
+        role.live(*relay, Status::Open).await;
+    }
+    for i in 0..RELAYS {
+        for e in &events {
+            net.publish(i, e.clone());
+        }
+    }
+    let tally = role.tally.clone();
+    reached("every copy reaches the chain", || async {
+        tally.copies() == u64::try_from(RELAYS * events.len()).unwrap()
+    })
+    .await;
+    role.tick(SystemTime::now()).await;
+    let c = part(&db).await;
+    role.stop().await;
+    let served = std::io::BufReader::new(std::fs::File::open(&log).unwrap())
+        .lines()
+        .count();
+    std::fs::remove_file(&log).unwrap();
+    assert_eq!(u64::try_from(served).unwrap(), tally.copies());
+    assert_eq!(c.ingest.dedupe_hit_ratio, 1.0);
+    assert_eq!(
+        (c.ingest.events_per_s, c.stages.admission.new_ratio),
+        (0.0, 0.0)
+    );
+    assert_eq!(c.ingest.repeated_bodies_ratio, 0.0);
+}

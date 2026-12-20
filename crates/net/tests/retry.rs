@@ -28,7 +28,9 @@ mod retry {
     use bigbrotr_replay::{Header, Hostile, Refusal as Mode};
 
     use crate::common::At;
-    use crate::common::actor::{BASE_MS, Run, config, limits, replay, spawn, spawn_at, unix_s};
+    use crate::common::actor::{
+        BASE_MS, Run, config, limits, replay, spawn, spawn_at, turn, unix_s,
+    };
 
     const HOUR: Duration = Duration::from_secs(3_600);
 
@@ -933,7 +935,7 @@ mod retry {
             if net.counters(0).closes > 0 {
                 break;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert_eq!(net.counters(0).closes, 1);
     }

@@ -1,9 +1,9 @@
 //! The status snapshot of one actor: the values of the per-relay status row that live only in the RAM of the actor
 //! (docs/spec/flow.md#status, docs/spec/data.md#postgresql, `relay_status`). The actor changes one `watch` value in
-//! place where a value changes; `Handle::status` clones it, so a reader sends no message and holds no lock past the
-//! clone, and the actor never waits for a reader. Every field is a net type: collect maps them to its row, and adds the
-//! columns that it knows itself. No field holds relay text: a reason is a name of
-//! docs/spec/census.md#check-result, a refusal its class.
+//! place where a value changes; `Handle::status` clones it, and reads `host_wait` from the per-address table, so a
+//! reader sends no message and holds no lock past the clone, and the actor never waits for a reader. Every field is a
+//! net type: collect maps them to its row, and adds the columns that it knows itself. No field holds relay text: a
+//! reason is a name of docs/spec/census.md#check-result, a refusal its class.
 
 use std::time::Duration;
 
@@ -83,6 +83,13 @@ pub struct Status {
     pub silence_closes: u32,
     /// The time the live socket was not read that day (`bb_net_read_pause_seconds_total`).
     pub read_pause: Duration,
+    /// A history request of the actor waits for its host: for the request ceiling of the host, or in the dial of the
+    /// history socket for the new connections of the hour of the relay or of the host (`Table::holding`). collect
+    /// counts the host in `stages.hosts.holding` (docs/spec/flow.md#status, the bottleneck rule, step 3). A wait for
+    /// credit or for the bandwidth budget is no wait for the host, nor is a live request that waits for the ceiling,
+    /// nor any wait while collect holds the relay (`Handle::hold_reads`): the request waits for collect too. The
+    /// refusal pause of the host is not in it either: collect reads it from `Table::paused`.
+    pub host_wait: bool,
 }
 
 impl Status {
@@ -105,6 +112,7 @@ impl Status {
             served_today: 0,
             silence_closes: 0,
             read_pause: Duration::ZERO,
+            host_wait: false,
         }
     }
 

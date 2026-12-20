@@ -11,7 +11,9 @@
 //! the message pool before a large message, `Handle::hold_reads`, which stops the history requests too, a full channel
 //! to collect) with the pause limit, the 60 s restart and the no-thrash hour, `Handle::live`, and the 24 h renewal.
 //! The bandwidth budget of the history reads (`crate::bandwidth`), and the count of the bytes read per method. The
-//! status snapshot of the relay for collect's status row (`status`, `Handle::status`). AUTH comes with a later issue.
+//! status snapshot of the relay for collect's status row (`status`, `Handle::status`), with the wait of a history
+//! request for its host (`Status::host_wait`). The checks of every copy on the verify pool of the process
+//! (`Shared::verify`). AUTH comes with a later issue.
 
 mod history;
 mod live;
@@ -46,6 +48,7 @@ use crate::live::Kinds;
 use crate::msg::{Filter, RelayMsg};
 use crate::probe::Probed;
 use crate::refused::{self, Answer};
+use crate::verify::Verify;
 use crate::walk::Gap;
 use history::{Check, History, Work};
 use live::Actor;
@@ -377,8 +380,8 @@ pub struct LocalSet(pub Vec<(u64, EventId)>);
 
 /// The dedupe map lookup that collect gives its actors (docs/spec/collect.md#verification, step 8): the fingerprint of
 /// the signature of a known id that passed the full check; `None` for an id that the map does not know, or knows
-/// without a fingerprint, so its copy gets the full check. It runs on the task of the actor once per copy, so it
-/// answers from RAM and never waits.
+/// without a fingerprint, so its copy gets the full check. It runs in the check of each copy on the verify pool, so
+/// it answers from RAM and never waits.
 pub type Fingerprints = Arc<dyn Fn(&EventId) -> Option<[u8; 8]> + Send + Sync>;
 
 /// What the actors of one process share.
@@ -393,6 +396,8 @@ pub struct Shared<R> {
     /// of the process: a change of the file applies at a restart (docs/spec/config.md#reload).
     pub policy: Arc<KindPolicy>,
     pub fingerprints: Fingerprints,
+    /// The pool that checks every copy (`verify`); collect reads its worked time for the bottleneck rule.
+    pub verify: Verify,
     /// The budget of the bytes read for history and audit (docs/spec/flow.md#governor, "Bandwidth"); `None` for
     /// `bandwidth = "0"`. Live sockets never take from it.
     pub bandwidth: Option<Bandwidth>,
@@ -416,6 +421,7 @@ impl<R> Clone for Shared<R> {
             limits: self.limits,
             policy: Arc::clone(&self.policy),
             fingerprints: Arc::clone(&self.fingerprints),
+            verify: self.verify.clone(),
             bandwidth: self.bandwidth.clone(),
             samples: self.samples,
             evidence: self.evidence,
@@ -457,6 +463,9 @@ pub struct Handle {
     checks: mpsc::UnboundedSender<Check>,
     status: Arc<watch::Sender<status::Status>>,
     clock: Arc<dyn Clock>,
+    /// The table and the relay of `Status::host_wait`.
+    table: Table,
+    url: RelayUrl,
     task: JoinHandle<()>,
 }
 
@@ -531,23 +540,26 @@ impl Handle {
     /// The newest status snapshot of the relay (`status`): a clone, so the reader holds nothing of the actor. The day
     /// counters of an earlier UTC day read 0.
     pub fn status(&self) -> status::Status {
-        snapshot(&self.status, self.clock.as_ref())
+        self.snapshot()
     }
 
     /// Ends when the actor ends: after `stop`, or when the sink is closed. Gives the last status snapshot, with the
     /// socket state as the actor left it.
-    pub async fn join(self) -> status::Status {
+    pub async fn join(mut self) -> status::Status {
         // An actor never panics on relay bytes, and a release build aborts on panic.
-        let _ = self.task.await;
-        snapshot(&self.status, self.clock.as_ref())
+        let _ = (&mut self.task).await;
+        self.snapshot()
     }
-}
 
-/// A clone of the status in `board`, its day counters at the UTC day of `clock`.
-fn snapshot(board: &watch::Sender<status::Status>, clock: &dyn Clock) -> status::Status {
-    let mut s = board.borrow().clone();
-    s.roll(clock.unix_ms());
-    s
+    /// A clone of the status, its day counters at the UTC day of the clock, with the wait for the host from the table.
+    /// A request of a relay that collect holds waits for collect too, so it is no wait for the host: the dial of the
+    /// history socket does not wait for the hold, so the table can count the relay then (`Table::holding`).
+    fn snapshot(&self) -> status::Status {
+        let mut s = self.status.borrow().clone();
+        s.roll(self.clock.unix_ms());
+        s.host_wait = !self.control.borrow().hold && self.table.holding(&self.url);
+        s
+    }
 }
 
 /// Starts the actor of `relay`. `gap_from_ms`: the start of the relay's oldest live gap that no recovery answered (its
@@ -606,10 +618,10 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let kinds = Arc::new(Kinds::of(&shared.policy));
     let history_kinds = Arc::new(Kinds::history(&shared.policy));
     let status = Arc::new(watch::channel(status::Status::new(shared.clock.unix_ms())).0);
-    let clock = Arc::clone(&shared.clock);
+    let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
     let ctx = Ctx {
         relay,
-        url,
+        url: url.clone(),
         shared,
         pool,
         sink,
@@ -645,6 +657,8 @@ fn start<R: Resolve + Send + Sync + 'static>(
         checks,
         status,
         clock,
+        table,
+        url,
         task,
     }
 }
@@ -757,25 +771,30 @@ impl Running {
         self.pages += 1;
     }
 
-    /// One `EVENT` of this session through `admit`: the admitted copy, or why it is none. `Err(())` when the 1% rule
-    /// ends the session. A reject is counted here by its reason, but a copy of a kind at `skip`, which the caller
-    /// counts (`skipped`): a walk reads the copies of its boundary second twice and counts each once
+    /// One `EVENT` of this session through `admit` on the verify pool, waited for: the admitted copy with the permit
+    /// of its bytes, or why it is none; a copy that is none drops its permit here. `Err(())` when the 1% rule ends the
+    /// session. A reject is counted here by its reason, but a copy of a kind at `skip`, which the caller counts
+    /// (`skipped`): a walk reads the copies of its boundary second twice and counts each once
     /// (docs/spec/collect.md#req-walk, rule 2). The caller counts an admitted copy in `found` when it keeps it.
-    fn admit<R>(
+    async fn admit<R>(
         &mut self,
-        r: &Received,
+        r: Received,
         shared: &Shared<R>,
-    ) -> Result<Result<Admitted, Reject>, ()> {
+    ) -> Result<Result<(Admitted, Permit), Reject>, ()> {
         self.received += 1;
         let limits = &shared.limits;
-        let reject = match admit(
-            r,
-            &shared.policy,
-            limits.max_event_size,
-            &*shared.fingerprints,
-        ) {
+        let (policy, fingerprints) = (Arc::clone(&shared.policy), Arc::clone(&shared.fingerprints));
+        let max_event_size = limits.max_event_size;
+        let (r, verdict) = shared
+            .verify
+            .run(move || {
+                let verdict = admit(&r, &policy, max_event_size, &*fingerprints);
+                (r, verdict)
+            })
+            .await;
+        let reject = match verdict {
             Err(reject) if !matches!(reject, Reject::Skipped { .. }) => reject,
-            verdict => return Ok(verdict),
+            verdict => return Ok(verdict.map(|copy| (copy, r.permit))),
         };
         let key = match reject {
             Reject::TooLarge(kind) => format!("too_large:{}", kind.0),
@@ -943,8 +962,8 @@ impl<R> Ctx<R> {
         self.refused(&answer).await
     }
 
-    /// The wait for the slot of one request to the relay under the ceiling of its host (`Table::request`). It holds
-    /// nothing while it waits: a wait that drops counts no request.
+    /// The wait for the slot of one live request to the relay under the ceiling of its host (`Table::request`); a
+    /// history request waits in `History::slot`. It holds nothing while it waits: a wait that drops counts no request.
     fn slot(&self) -> SlotWait {
         let (table, url) = (self.shared.table.clone(), self.url.clone());
         Box::pin(async move { table.request(&url).await })

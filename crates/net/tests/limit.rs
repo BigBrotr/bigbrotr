@@ -38,7 +38,7 @@ mod limit {
     use tokio_tungstenite::tungstenite::Message;
     use tracing::Level;
 
-    use crate::common::actor::{Counter, POOL_BYTES, Run, limits, spawn_with, spawn_wss};
+    use crate::common::actor::{Counter, POOL_BYTES, Run, limits, spawn_with, spawn_wss, turn};
     use crate::common::log::{Line, Lines};
     use crate::common::raw::{Conn, Raw, event_message, frame, header, live_event};
     use crate::common::tls::{self, Front};
@@ -972,7 +972,7 @@ mod limit {
     async fn settle(run: &Run) -> i64 {
         let at = run.clock.unix_ms();
         for _ in 0..1_000 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert_eq!(run.clock.unix_ms(), at, "the clock moved");
         at

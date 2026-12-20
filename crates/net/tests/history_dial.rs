@@ -30,7 +30,7 @@ mod history_dial {
     use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, SocketSlot};
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 
-    use crate::common::actor::{POOL_BYTES, Run, config, replay, spawn_probe};
+    use crate::common::actor::{POOL_BYTES, Run, config, replay, spawn_probe, turn};
     use crate::common::tap::{Play, Tap, Up};
 
     /// The session of the work under test.
@@ -235,7 +235,7 @@ mod history_dial {
     async fn settle(run: &Run) {
         let at = run.clock.unix_ms();
         for _ in 0..TURNS {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert_eq!(run.clock.unix_ms(), at, "the clock moved");
     }
@@ -246,7 +246,7 @@ mod history_dial {
             if s.upgrades() == 1 {
                 break;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert_eq!(s.upgrades(), 1, "{case}: the socket did not open");
     }
