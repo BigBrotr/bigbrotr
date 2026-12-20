@@ -611,9 +611,7 @@ impl Role {
         self.runner.abort();
         self.stage.abort();
         self.chain.abort();
-        for a in std::mem::take(&mut *self.actors.write().unwrap()).into_values() {
-            drop(a);
-        }
+        self.actors.write().unwrap().clear();
     }
 
     /// The clean stop of the role: the runner, then the actors, then the stage and the chain.

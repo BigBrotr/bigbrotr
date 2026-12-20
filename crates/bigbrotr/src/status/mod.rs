@@ -564,7 +564,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
         )
         .print(out),
         Err(Failed::Unread(Unread::Store(key))) => status_row(
-            "store",
+            "the store",
             format!("stages.store has no {key}: the governor writes it with each row"),
         )
         .print(out),
@@ -597,7 +597,8 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// A part of the governor row that no governor writes: a crashed or foreign writer.
+/// A part of the governor row that no governor writes: a crashed or foreign writer. `part` as the title names it:
+/// `the store` or `collect`.
 fn status_row(part: &str, detail: String) -> Failure {
     Failure::new(
         Class::Runtime,
