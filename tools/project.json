@@ -9,7 +9,8 @@
   "worker_full_after": 0,
   "lane_cap": {
     "default": 2,
-    "store": 3,
+    "store": 4,
+    "app": 3,
     "collect": 3,
     "store-schema": 1
   },
