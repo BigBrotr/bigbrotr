@@ -12,6 +12,7 @@
 mod cmd;
 mod lock;
 pub mod schema;
+pub mod secret;
 pub mod users;
 
 use std::time::Duration;
