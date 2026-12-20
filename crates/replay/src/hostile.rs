@@ -112,6 +112,14 @@ pub enum Hostile {
     RefuseOld {
         before: u64,
     },
+    /// Answers each `REQ` whose filters all have `ids` with `CLOSED` `auth-required:`, and no `EVENT` or `EOSE`, as a
+    /// relay answers a reader that did not authenticate; it sends no `AUTH` challenge, and the subscription is not open
+    /// after it. Every other request is served as a normal relay of its class serves it. With `hide` its NIP-77 set
+    /// and the answers of a filter without `ids` leave out the events of `hidden`, as `HideFromSet { broad_req: true }`
+    /// does.
+    AuthIds {
+        hide: bool,
+    },
     /// An nginx-like proxy before the relay: at most `per_address` open connections per client address, a NIP-11
     /// GET too while it lives; a connection past the limit gets `over`, a GET too. The open ones are served as usual.
     /// A place is free before the answer of its GET or the close frame of its socket goes out, so a client that
@@ -235,6 +243,7 @@ pub enum Refusal {
 pub(crate) const RATE_LIMITED: &str = "rate-limited: more than the requests allowed in a minute";
 pub(crate) const RATE_LIMITED_IDS: &str = "rate-limited: too many requests by id";
 pub(crate) const RESTRICTED_OLD: &str = "restricted: old events are for members";
+pub(crate) const AUTH_IDS: &str = "auth-required: reads by id are for authenticated users";
 pub(crate) const RATE_NOTICE: &str = "rate limit: slow down";
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 
@@ -287,6 +296,9 @@ pub(crate) fn refused_req(
             if filters.iter().all(|f| f.ids.is_some()) =>
         {
             Some(wire::closed_wait_msg(sub, RATE_LIMITED_IDS, *retry_ms))
+        }
+        Some(Hostile::AuthIds { .. }) if filters.iter().all(|f| f.ids.is_some()) => {
+            Some(wire::closed_msg(sub, AUTH_IDS))
         }
         _ => None,
     }
@@ -442,6 +454,9 @@ impl View<'_> {
                     Access::Set => !hidden(e),
                     Access::Req => by_ids || !broad_req || !hidden(e),
                 },
+                Some(Hostile::AuthIds { hide }) => {
+                    !hide || !hidden(e) || (by_ids && access == Access::Req)
+                }
                 Some(Hostile::EmptyAnswer) => by_ids,
                 Some(Hostile::AuthorOnly) => !e.kind.is_restricted() || self.party(e),
                 Some(Hostile::DepthLimit { .. }) => by_ids || e.created_at >= self.depth_from,
