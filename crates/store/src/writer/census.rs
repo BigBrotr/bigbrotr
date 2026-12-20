@@ -8,18 +8,20 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, Network, RelayState};
 use bigbrotr_core::relay_state::{CheckReason, Outcome};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tracing::Instrument;
 
 use super::{RelayRow, Writer, insert_all, network_value, timed};
-use crate::Error;
-use crate::count;
 use crate::metrics::TableLabel;
+use crate::pg::rows::relay_state;
+use crate::{Error, count};
 
 /// `reason_text` holds at most this many characters (docs/spec/census.md#check-result).
 const REASON_TEXT_CHARS: usize = 200;
@@ -380,6 +382,11 @@ pub struct CensusEpoch {
     state_log: Vec<StateLogRecord>,
     rounds: Vec<RoundRecord>,
     latest: Vec<LatestRecord>,
+    /// The PostgreSQL `relay_state_log` rows, by `(relay, at)`, that `CensusLock::copy_missing` read for this epoch:
+    /// the last step marks them `copied`, those it sent and those that ClickHouse held before.
+    marks: Vec<(i32, SystemTime)>,
+    /// Told `true` once the marks are written, for each `copy_missing` whose rows this epoch holds.
+    on_marked: Vec<Arc<watch::Sender<bool>>>,
     /// The steps whose insert is acknowledged. A retry of this epoch skips them: the plain `MergeTree` tables
     /// (`checks`, `relay_state_log`, `rounds`) get each row once. The copies are skipped by the copied sets of the
     /// writer instead.
@@ -392,6 +399,7 @@ struct Done {
     state_log: bool,
     rounds: bool,
     latest: bool,
+    marks: bool,
 }
 
 impl CensusEpoch {
@@ -459,9 +467,9 @@ impl CensusEpoch {
         self.latest.push(row);
     }
 
-    /// A row of the `relay_state_log` copy, after the copy of its relay. The census writes it after the PostgreSQL row
-    /// of the same change.
-    pub fn push_state_log(&mut self, s: StateLogRow) -> Result<(), Refused> {
+    /// A row of the `relay_state_log` copy, after the copy of its relay: only `CensusLock::copy_missing` pushes one, from
+    /// a PostgreSQL row that is not yet copied (docs/spec/census.md#registry-writes).
+    pub(crate) fn push_state_log(&mut self, s: StateLogRow) -> Result<(), Refused> {
         if !self.relays.contains_key(&s.relay.0) {
             return Err(Refused::NoRelayCopy(s.relay.0));
         }
@@ -513,8 +521,20 @@ impl CensusEpoch {
         )
     }
 
+    /// No row and no mark: an epoch whose only work is the marks of rows that ClickHouse held is sent too.
     pub fn is_empty(&self) -> bool {
-        self.rows() == 0
+        self.rows() == 0 && self.marks.is_empty() && self.on_marked.is_empty()
+    }
+
+    /// The `(relay, at)` keys of the PostgreSQL log rows that a `copy_missing` read, and its signal: the last step
+    /// marks them `copied` and then tells `true`.
+    pub(crate) fn push_marks(
+        &mut self,
+        keys: Vec<(i32, SystemTime)>,
+        marked: Arc<watch::Sender<bool>>,
+    ) {
+        self.marks.extend(keys);
+        self.on_marked.push(marked);
     }
 
     /// Takes the rows of `other`, an epoch that no commit has seen, after the rows of this one: their order stays.
@@ -529,6 +549,8 @@ impl CensusEpoch {
         self.state_log.extend(other.state_log);
         self.rounds.extend(other.rounds);
         self.latest.extend(other.latest);
+        self.marks.extend(other.marks);
+        self.on_marked.extend(other.on_marked);
     }
 
     pub(crate) fn set_number(&mut self, number: u64) {
@@ -538,9 +560,10 @@ impl CensusEpoch {
 
 impl Writer {
     /// Writes a census epoch: hosts, then relays, the copies that do not exist yet; checks and the `relay_state_log`
-    /// copy at once; rounds; relay_latest. Each step waits for the one before. `Err` means the epoch is not
-    /// acknowledged; the same epoch sent again skips each step already acknowledged, so the census chain retries it
-    /// as it is. Runs as the ClickHouse user of the store: `census` in the census role.
+    /// copy at once; rounds; relay_latest; then the `copied` marks of the PostgreSQL log rows that the epoch holds or
+    /// that ClickHouse held before, on the writer's connection. Each step waits for the one before. `Err` means the
+    /// epoch is not acknowledged; the same epoch sent again skips each step already acknowledged, so the census chain
+    /// retries it as it is. Runs as the ClickHouse user of the store: `census` in the census role.
     pub async fn commit_census(&mut self, epoch: &mut CensusEpoch) -> Result<CensusAck, Error> {
         let span = tracing::info_span!("census_epoch", id = epoch.number);
         self.census_steps(epoch).instrument(span).await
@@ -602,6 +625,13 @@ impl Writer {
         )
         .await?;
         epoch.done.latest = true;
+        if !done.marks && !epoch.marks.is_empty() {
+            self.mark_copied(&epoch.marks).await?;
+        }
+        epoch.done.marks = true;
+        for marked in &epoch.on_marked {
+            marked.send_replace(true);
+        }
 
         // Counted once, at the acknowledgement: the copies this writer wrote, and every row of the other tables.
         for (table, n) in [
@@ -629,6 +659,14 @@ impl Writer {
             "census epoch acknowledged"
         );
         Ok(ack)
+    }
+
+    /// Marks `copied` the log rows of `keys` in one statement (`relay_state::mark_copied`). A mark sent again marks the
+    /// same rows, so a retry of the epoch after a lost answer or a closed connection sends it as it is.
+    async fn mark_copied(&self, keys: &[(i32, SystemTime)]) -> Result<(), Error> {
+        let mut connection = self.pg.lock().await;
+        relay_state::mark_copied(connection.client().await?, keys).await?;
+        Ok(())
     }
 }
 
@@ -696,8 +734,10 @@ impl RoundRecord {
     }
 }
 
-#[derive(Clone, Debug, clickhouse::Row, Serialize)]
-struct StateLogRecord {
+/// A `relay_state_log` row as ClickHouse holds it; `CensusLock::copy_missing` reads the copies back in this form
+/// (`at` in ms, each enum as its value) and compares whole rows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, clickhouse::Row, Serialize, Deserialize)]
+pub(crate) struct StateLogRecord {
     relay: u32,
     at: i64,
     from_state: i8,
