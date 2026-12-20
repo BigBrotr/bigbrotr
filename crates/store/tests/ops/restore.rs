@@ -2,6 +2,7 @@
 //! of the backup is A, the empty pair is B. The truths: the rows written into A here, the manifests at the target,
 //! `count()` on B with SQL written here, `doctor` of B, and the login of a SQL user with the password of its secret file.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -60,11 +61,10 @@ impl User {
     fn new(b: &TempDb, secrets: &Folder) -> User {
         let name = format!("u_{}", b.name());
         let password = format!("pw{}", rand_hex());
-        std::fs::write(
-            secrets.0.join(format!("ch_{name}")),
-            format!("{password}\n"),
-        )
-        .unwrap();
+        // The file rules of docs/spec/security.md#secrets: `write` leaves mode 0666 less the umask.
+        let file = secrets.0.join(format!("ch_{name}"));
+        std::fs::write(&file, format!("{password}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         User {
             name,
             password,
