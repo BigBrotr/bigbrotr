@@ -107,7 +107,7 @@ The two users have separate query limits in ClickHouse and separate queues in `s
 
 On top of the per-address quota of [Access](#access), `serve` counts the rows read by all anonymous requests together and refuses new anonymous requests with `429 rate-limited` above 2 G rows per minute (start value). So many client addresses (for example the 65,536 /64 networks of one IPv6 /48) cannot together take more than this share.
 
-SQL has no budget per request: the core sends no setting for `bigbrotr sql`, and the limits are the ones of the profile `bb_reader` ([The reader users](#sql-limits)). SQL is the path of a research scan, which is over the budget of a resource read by design. At full density (one month of 433 M events and 10 G sightings, measured): `bb.event` for one month, all kinds, 21.3 s; `bb.sighting` for one month, 254 s; one day of sightings with `FINAL`, 85 ms on one part and 2.5 s on 10 parts or more. A resource read that would scan that much gets `422 query-too-broad`; SQL and the export are the paths for it.
+SQL has no budget per request: the core sends no limit for `bigbrotr sql`, and the limits are the ones of the profile `bb_reader` ([The reader users](#sql-limits)). It sends two settings, and neither changes a limit. `wait_end_of_query = 1`: the server answers only after the query has ended, so a query that fails gives its error and no row ([#overflow](#overflow)); until then the server keeps the answer in a temporary file on its disk, compressed (a 400 MB JSON answer took 3.3 MB, measured), at most `max_result_bytes` before compression. `cancel_http_readonly_queries_on_client_close = 1`: a query whose client went away (Ctrl-C, a closed pipe) ends, and frees its slot of `reader`. SQL is the path of a research scan, which is over the budget of a resource read by design. At full density (one month of 433 M events and 10 G sightings, measured): `bb.event` for one month, all kinds, 21.3 s; `bb.sighting` for one month, 254 s; one day of sightings with `FINAL`, 85 ms on one part and 2.5 s on 10 parts or more. A resource read that would scan that much gets `422 query-too-broad`; SQL and the export are the paths for it.
 
 The budgets are tuned with the read-load and public-load tests ([code.md](code.md#load-test)).
 
@@ -1344,7 +1344,7 @@ reader@localhost :) SELECT count() FROM bigbrotr.events WHERE positionCaseInsens
 Code: 159. DB::Exception: Timeout exceeded: elapsed 600.000312 seconds, maximum: 600. (TIMEOUT_EXCEEDED)
 ```
 
-`bigbrotr sql` adds a hint to a timeout: "add kind and a created_at range, or raise max_execution_time for this session (SET max_execution_time = 3600)". With `readonly = 2` the user can raise the time up to the profile maximum; memory, result size, the workload and every overflow mode stay fixed ([#overflow](#overflow)).
+`bigbrotr sql` adds a hint to a timeout: "add kind and a created_at range, or raise max_execution_time for this statement (SETTINGS max_execution_time = 3600 at its end)". Each `bigbrotr sql` is one request with no session, so a `SET` holds for nothing after it. With `readonly = 2` the user can raise the time up to the profile maximum; memory, result size, the workload and every overflow mode stay fixed ([#overflow](#overflow)).
 
 Release: v0.3 (`reader`, the workloads); v0.6 (`reader_public`).
 

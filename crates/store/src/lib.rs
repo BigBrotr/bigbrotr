@@ -135,8 +135,8 @@ pub enum Error {
         rows: u64,
     },
     /// ClickHouse answered a statement of `bigbrotr sql` with an error, or the rows could not be written to the file of
-    /// `--out`: `detail` is the engine's text as it gave it (docs/spec/cli.md#sql). `fix` is the way on: for a timeout,
-    /// the hint of docs/spec/api.md#sql-limits.
+    /// `--out`: `detail` is the engine's text as it gave it (docs/spec/cli.md#sql), which can hold bytes of the record,
+    /// so a terminal shows it inert. `fix` is the way on: for a timeout, the hint of docs/spec/api.md#sql-limits.
     SqlFailed { detail: String, fix: String },
     /// `bigbrotr sql` cannot run as asked: the secret file `ch_reader` breaks a file rule, ClickHouse refused the login
     /// of `reader`, the answer is not in the form that `sql` asked for, or no ClickHouse client is on `PATH`. `fix` is
@@ -294,7 +294,8 @@ pub struct Store {
     /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
     /// secret files (v0.3, docs/spec/code.md#isolation).
     ch_password: String,
-    /// The ClickHouse URL: `bigbrotr sql` names its address and opens the client on its host.
+    /// The ClickHouse URL without its password, which `ch_password` holds: `bigbrotr sql` names its address and opens
+    /// the client on its host.
     ch_url: ClickHouseUrl,
 }
 
@@ -323,7 +324,10 @@ impl Store {
             pg_config: pg.clone(),
             pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), false)),
             ch_password: ch.password.clone(),
-            ch_url: ch.clone(),
+            ch_url: ClickHouseUrl {
+                password: String::new(),
+                ..ch.clone()
+            },
         })
     }
 
@@ -500,7 +504,7 @@ pub enum StoreCmd {
 pub enum Report {
     Migrate(MigrateDoc),
     Ops(ops::OpsReport),
-    Sql(sql::SqlDoc),
+    Sql(sql::SqlAnswer),
 }
 
 impl StoreCmd {

@@ -278,7 +278,10 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             0 => report.exit_code(),
             failed => failed,
         },
-        Ok(Report::Sql(doc)) => out.document(&doc, |style| render::sql::text(&doc, style)),
+        Ok(Report::Sql(answer)) => match runtime.block_on(render::sql::print(answer, out)) {
+            Ok(code) => code,
+            Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
+        },
         Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
     }
 }
@@ -509,7 +512,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::SqlFailed { fix, .. } => (
             "sql-failed",
             "the statement failed".into(),
-            503,
+            422,
             fix.as_str(),
         ),
         Error::SqlRefused { fix, .. } => ("sql-refused", "sql refused".into(), 400, fix.as_str()),

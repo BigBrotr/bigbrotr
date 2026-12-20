@@ -1,8 +1,10 @@
 //! `bigbrotr sql` (docs/spec/cli.md#sql, docs/spec/api.md#sql): one statement as the read-only user `reader`, under its
-//! profile `bb_reader`, sent to ClickHouse as written; its rows as ClickHouse answered them, in a document that the CLI
-//! prints as a table, as JSONL or as `bigbrotr.sql/1`, in a CSV file, or in ClickHouse's own Parquet. Without a
-//! statement, the ClickHouse client as `reader`. The password is the secret file `ch_reader`, read under the file rules
-//! (`migrations::secret::read_secret`).
+//! profile `bb_reader`, sent to ClickHouse as written; its rows as ClickHouse answered them, read as they come
+//! (`Rows`), which the CLI prints as a table, as JSONL or as `bigbrotr.sql/1`, or written to a CSV file; or ClickHouse's
+//! own Parquet, written to a file. Without a statement, the ClickHouse client as `reader`. The password is the secret
+//! file `ch_reader`, read under the file rules (`migrations::secret::read_secret`).
+
+mod cell;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -16,29 +18,34 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bigbrotr_core::doc::Document;
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use serde_json::Value;
 
+pub use self::cell::Cell;
+use self::cell::{Shape, csv_text, json_string};
 use crate::migrations::secret::read_secret;
-use crate::{Error, Store, count};
+use crate::{Error, Store};
 
 /// The read-only user of the operator and its settings profile (docs/spec/api.md#sql-limits).
 pub const USER: &str = "reader";
 pub const PROFILE: &str = "bb_reader";
 
 /// What `sql` adds to a timeout (docs/spec/api.md#sql-limits).
-pub const TIMEOUT_HINT: &str = "add kind and a created_at range, or raise max_execution_time for this session (SET max_execution_time = 3600)";
+pub const TIMEOUT_HINT: &str = "add kind and a created_at range, or raise max_execution_time for this statement (SETTINGS max_execution_time = 3600 at its end)";
 
 /// The way on from any other refusal of a statement: reader reads two databases under fixed limits.
 const STATEMENT_FIX: &str = "change the statement: reader reads the databases bigbrotr and bb, under the limits of \
                              bb_reader (docs/spec/api.md#sql-limits)";
 
 /// The form of the rows of `Format::Rows` and `Format::Csv`: a line of names, a line of types, then one JSON array per
-/// row. The columns keep the order of the statement, which an object of `serde_json` would sort.
+/// row. The columns keep the order of the statement, and the types say where the FixedString bytes and the numbers are.
 const ROWS_FORMAT: &str = "JSONCompactEachRowWithNamesAndTypes";
 
 /// The first bytes of a Parquet file.
 const PARQUET_MAGIC: &[u8] = b"PAR1";
+
+/// The size of the parts in which `Rows::json_lines` and `Rows::document` hand their text on: the memory holds one
+/// part and one row, whatever the number of rows.
+pub const PART_BYTES: usize = 64 * 1024;
 
 /// The document of `sql`, for `bigbrotr schema json sql`.
 pub const DOCUMENT: Document = Document {
@@ -47,10 +54,15 @@ pub const DOCUMENT: Document = Document {
     schema: || schemars::schema_for!(SqlDoc),
 };
 
+/// The text of `bigbrotr.sql/1` before its first item and after its last: the document of the rows is printed as they
+/// come, so it is never one value in memory. `items_head_and_tail_are_the_document` holds them to `SqlDoc`.
+pub const ITEMS_HEAD: &str = "{\"format\":\"bigbrotr.sql/1\",\"ok\":true,\"items\":[";
+pub const ITEMS_TAIL: &str = "],\"next\":null}";
+
 /// Where the rows of a statement go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Format {
-    /// Into the document: a table on a terminal, JSONL off one, `bigbrotr.sql/1` with `--json`.
+    /// To the CLI, as they come: a table on a terminal, JSONL off one, `bigbrotr.sql/1` with `--json`.
     Rows,
     /// ClickHouse's own Parquet output, into the file.
     Parquet(PathBuf),
@@ -90,7 +102,7 @@ pub struct SqlCmd {
 }
 
 impl SqlCmd {
-    pub async fn run(self, store: &Store) -> Result<SqlDoc, Error> {
+    pub async fn run(self, store: &Store) -> Result<SqlAnswer, Error> {
         let password = reader_password(&self.secrets)?;
         match self.statement {
             Some(statement) => {
@@ -134,26 +146,24 @@ fn reader_password(secrets: &Path) -> Result<String, Error> {
     Ok(line.to_owned())
 }
 
-/// Runs `statement` as `reader` with `password`, and puts its rows where `format` says.
+/// Runs `statement` as `reader` with `password`: its rows to read as they come, or the file of `format` written.
 pub async fn run(
     store: &Store,
     password: &str,
     statement: &str,
     format: Format,
-) -> Result<SqlDoc, Error> {
+) -> Result<SqlAnswer, Error> {
+    // The two settings of docs/spec/api.md#budget, neither a limit. The server answers once the query has ended (its
+    // answer waits in a temporary file of the server), so a query that fails gives its error and no row, never rows
+    // and then an error (docs/spec/api.md#overflow), and the summary header holds the whole read. A client that goes
+    // away (Ctrl-C, a closed pipe) ends its query, which frees one of the slots of reader.
     let client = store
         .clickhouse()
         .clone()
         .with_user(USER)
         .with_password(password)
-        // The server answers once the query has ended: a query that fails gives its error and no row, never rows and
-        // then an error (docs/spec/api.md#overflow), and the summary header holds the whole read.
         .with_setting("wait_end_of_query", "1")
-        // Integers of 64 bits and more and decimals as JSON strings: no value passes through an f64 of `serde_json`,
-        // so a UInt128, an Int256 or a Decimal(38, 9) keeps every digit (`Items::parse` gives UInt64 and Int64 their
-        // numbers back).
-        .with_setting("output_format_json_quote_64bit_integers", "1")
-        .with_setting("output_format_json_quote_decimals", "1");
+        .with_setting("cancel_http_readonly_queries_on_client_close", "1");
     let connection = Connection {
         user: USER,
         address: store.clickhouse_address().to_owned(),
@@ -161,25 +171,9 @@ pub async fn run(
         data_as_of_ms: store.w_ms().await?,
     };
     let query = client.query_raw(statement);
-    let (items, out, summary) = match format {
-        Format::Rows => {
-            let (bytes, summary) = fetch(query, ROWS_FORMAT).await?;
-            (Items::parse(&bytes)?, None, summary)
-        }
-        Format::Csv(path) => {
-            let (bytes, summary) = fetch(query, ROWS_FORMAT).await?;
-            let items = Items::parse(&bytes)?;
-            let mut part = Part::create(&path)?;
-            items
-                .write_csv(part.file())
-                .map_err(|e| out_error(&path, &e))?;
-            let out = Written {
-                path: path.display().to_string(),
-                rows: count(items.rows.len()),
-                bytes: part.finish()?,
-            };
-            (Items::default(), Some(out), summary)
-        }
+    let body = match format {
+        Format::Rows => Body::Rows(Box::new(Rows::open(query).await?)),
+        Format::Csv(path) => Body::Written(write_csv(Rows::open(query).await?, &path).await?),
         Format::Parquet(path) => {
             let mut cursor = query.fetch_bytes("Parquet").map_err(statement_error)?;
             let mut part = Part::create(&path)?;
@@ -192,34 +186,56 @@ pub async fn run(
             if !part.starts_with(PARQUET_MAGIC)? {
                 return Err(other_form());
             }
-            let summary = Summary::of(cursor.summary());
-            let out = Written {
+            Body::Written(Written {
                 path: path.display().to_string(),
-                rows: summary.result_rows.unwrap_or(0),
+                rows: cursor.summary().and_then(|s| s.result_rows()).unwrap_or(0),
                 bytes: part.finish()?,
-            };
-            (Items::default(), Some(out), summary)
+            })
         }
     };
-    Ok(SqlDoc {
-        format: SqlFormat::V1,
-        ok: true,
-        items,
-        next: None,
-        out,
-        connection,
-        summary,
-    })
+    Ok(SqlAnswer { connection, body })
 }
 
-/// The whole answer of `query` in `format`, and its summary.
-async fn fetch(
-    query: clickhouse::query::Query,
-    format: &str,
-) -> Result<(bytes::Bytes, Summary), Error> {
-    let mut cursor = query.fetch_bytes(format).map_err(statement_error)?;
-    let bytes = cursor.collect().await.map_err(statement_error)?;
-    Ok((bytes, Summary::of(cursor.summary())))
+/// The rows to `path` as CSV, as they come: a line of the column names, then a line per row; cells by `Cell::csv`,
+/// lines ended by CRLF (RFC 4180).
+async fn write_csv(mut rows: Rows, path: &Path) -> Result<Written, Error> {
+    // A statement with no result set (SET) has nothing to write.
+    if rows.columns.is_empty() {
+        return Err(other_form());
+    }
+    let mut part = Part::create(path)?;
+    let mut line = String::new();
+    let names: Vec<String> = rows.columns.iter().map(|c| csv_text(&c.name)).collect();
+    line.push_str(&names.join(","));
+    line.push_str("\r\n");
+    let mut n = 0;
+    loop {
+        if line.len() >= PART_BYTES {
+            part.file()
+                .write_all(line.as_bytes())
+                .map_err(|e| out_error(path, &e))?;
+            line.clear();
+        }
+        let Some(cells) = rows.next().await? else {
+            break;
+        };
+        for (i, c) in cells.iter().enumerate() {
+            if i > 0 {
+                line.push(',');
+            }
+            line.push_str(&c.csv());
+        }
+        line.push_str("\r\n");
+        n += 1;
+    }
+    part.file()
+        .write_all(line.as_bytes())
+        .map_err(|e| out_error(path, &e))?;
+    Ok(Written {
+        path: path.display().to_string(),
+        rows: n,
+        bytes: part.finish()?,
+    })
 }
 
 /// The error of a statement. An answer of ClickHouse is the engine's text as it gave it: a refused login of `reader`
@@ -415,28 +431,49 @@ fn container_command(database: Option<&str>) -> String {
     )
 }
 
-/// `bigbrotr.sql/1`: the rows of one statement, one item per row, its keys the columns in the order of the statement,
-/// its values as ClickHouse wrote them in JSON (docs/spec/cli.md#sql). The list form of a command document, whose
-/// `next` is always `null`.
+/// What `sql` gives the CLI: who read, and the rows to print as they come or the file written.
+#[derive(Debug)]
+pub struct SqlAnswer {
+    pub connection: Connection,
+    pub body: Body,
+}
+
+#[derive(Debug)]
+pub enum Body {
+    /// On the heap: the stream holds the cursor and its buffer.
+    Rows(Box<Rows>),
+    Written(Written),
+}
+
+/// `bigbrotr.sql/1`: the rows of one statement, one item per row, its keys the columns in the order of the statement
+/// (docs/spec/cli.md#sql). The list form of a command document, whose `next` is always `null`. The items are printed
+/// as the rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of
+/// `--out`, which has no items.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SqlDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: SqlFormat,
     pub ok: bool,
     /// One object per row; empty with `--out`.
-    #[schemars(with = "Vec<serde_json::Map<String, Value>>")]
-    pub items: Items,
+    pub items: Vec<serde_json::Map<String, Value>>,
     /// Always `null`: one statement is one page.
     pub next: Option<String>,
     /// With `--out`: the file written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out: Option<Written>,
-    /// For the line above the table; not in the document.
-    #[serde(skip)]
-    pub connection: Connection,
-    /// For the line below the table; not in the document.
-    #[serde(skip)]
-    pub summary: Summary,
+}
+
+impl SqlDoc {
+    /// The document of `--out`: the file, no items.
+    pub fn written(out: Written) -> SqlDoc {
+        SqlDoc {
+            format: SqlFormat::V1,
+            ok: true,
+            items: Vec::new(),
+            next: None,
+            out: Some(out),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -446,7 +483,7 @@ pub enum SqlFormat {
 }
 
 /// The file of `--out`.
-#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Written {
     /// As given to `--out`.
     pub path: String,
@@ -495,154 +532,211 @@ pub struct Column {
 impl Column {
     /// A number type, `Nullable` or not: its cells align right in a table.
     pub fn is_number(&self) -> bool {
-        ["UInt", "Int", "Float", "Decimal"]
-            .iter()
-            .any(|p| self.inner().starts_with(p))
-    }
-
-    /// The type without `Nullable(…)` and `LowCardinality(…)` around it.
-    fn inner(&self) -> &str {
-        let mut kind = self.kind.as_str();
-        while let Some(inner) = ["Nullable(", "LowCardinality("]
-            .iter()
-            .find_map(|w| kind.strip_prefix(w).and_then(|k| k.strip_suffix(')')))
-        {
-            kind = inner;
-        }
-        kind
+        Shape::of(&self.kind) == Shape::Number
     }
 }
 
-/// The rows of a statement: the columns, then one value per column in each row.
-#[derive(Debug, Default, PartialEq)]
-pub struct Items {
-    pub columns: Vec<Column>,
-    pub rows: Vec<Vec<Value>>,
+/// The rows of a statement, read from the answer as they come: the memory holds the line being read and the rest of
+/// the last chunk, whatever the number of rows.
+pub struct Rows {
+    cursor: clickhouse::query::BytesCursor,
+    /// Bytes of the answer not yet given as lines: the end of the last chunk.
+    buf: Vec<u8>,
+    /// The start of the next line in `buf`, and how far it was searched for its line end.
+    start: usize,
+    searched: usize,
+    columns: Vec<Column>,
+    shapes: Vec<Shape>,
+    summary: Summary,
+    /// The rows given so far: the number of a row that does not parse.
+    given: u64,
 }
 
-impl Items {
-    /// The answer in `ROWS_FORMAT`. No byte is a statement with no result set (`SET`): no column and no row. An answer
-    /// in another form (a `FORMAT` clause of the statement) is refused, never read as rows.
-    fn parse(bytes: &[u8]) -> Result<Items, Error> {
-        let mut lines = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty());
-        let Some(names) = lines.next() else {
-            return Ok(Items::default());
+impl std::fmt::Debug for Rows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rows")
+            .field("columns", &self.columns)
+            .field("summary", &self.summary)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Rows {
+    /// The answer of `query`: its names and types lines read. No byte is a statement with no result set (`SET`): no
+    /// column and no row. An answer in another form (a `FORMAT` clause of the statement) is refused, never read as
+    /// rows.
+    async fn open(query: clickhouse::query::Query) -> Result<Rows, Error> {
+        let mut rows = Rows {
+            cursor: query.fetch_bytes(ROWS_FORMAT).map_err(statement_error)?,
+            buf: Vec::new(),
+            start: 0,
+            searched: 0,
+            columns: Vec::new(),
+            shapes: Vec::new(),
+            summary: Summary::default(),
+            given: 0,
         };
-        let names: Vec<String> = serde_json::from_slice(names).map_err(|_| other_form())?;
-        let kinds: Vec<String> = lines
-            .next()
-            .and_then(|l| serde_json::from_slice(l).ok())
-            .ok_or_else(other_form)?;
-        if kinds.len() != names.len() {
-            return Err(other_form());
+        if let Some(names) = rows.line().await? {
+            let names = cell::texts(&names).ok_or_else(other_form)?;
+            let kinds = rows
+                .line()
+                .await?
+                .and_then(|l| cell::texts(&l))
+                .filter(|k| k.len() == names.len())
+                .ok_or_else(other_form)?;
+            rows.shapes = kinds.iter().map(|k| Shape::of(k)).collect();
+            rows.columns = names
+                .into_iter()
+                .zip(kinds)
+                .map(|(name, kind)| Column { name, kind })
+                .collect();
         }
-        let mut rows = lines
-            .map(|l| match serde_json::from_slice::<Vec<Value>>(l) {
-                Ok(row) if row.len() == names.len() => Ok(row),
-                _ => Err(other_form()),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let columns: Vec<Column> = names
-            .into_iter()
-            .zip(kinds)
-            .map(|(name, kind)| Column { name, kind })
-            .collect();
-        // A UInt64 or an Int64 fits a JSON number of `serde_json` exactly: it comes back as one, as ClickHouse 26.8
-        // writes it by default.
-        for (i, column) in columns.iter().enumerate() {
-            if matches!(column.inner(), "UInt64" | "Int64") {
-                for row in &mut rows {
-                    if let Some(Value::String(text)) = row.get(i) {
-                        let number = text
-                            .parse::<u64>()
-                            .map(Value::from)
-                            .or_else(|_| text.parse::<i64>().map(Value::from));
-                        if let (Ok(number), Some(cell)) = (number, row.get_mut(i)) {
-                            *cell = number;
-                        }
-                    }
+        rows.summary = Summary::of(rows.cursor.summary());
+        Ok(rows)
+    }
+
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    pub fn summary(&self) -> &Summary {
+        &self.summary
+    }
+
+    /// The bytes of the answer taken from the connection so far: a test reads that rows come before the whole answer.
+    #[cfg(feature = "testkit")]
+    pub fn received_bytes(&self) -> u64 {
+        self.cursor.received_bytes()
+    }
+
+    /// The next row, one cell per column; `None` after the last.
+    pub async fn next(&mut self) -> Result<Option<Vec<Cell>>, Error> {
+        let Some(line) = self.line().await? else {
+            return Ok(None);
+        };
+        self.given += 1;
+        match cell::row(&line, &self.shapes) {
+            Some(cells) => Ok(Some(cells)),
+            None => Err(Error::SqlFailed {
+                detail: format!(
+                    "row {} of the answer is not one JSON value for each of its {} columns",
+                    self.given,
+                    self.columns.len()
+                ),
+                fix: format!(
+                    "report it with the statement: ClickHouse writes each row of {ROWS_FORMAT} as JSON"
+                ),
+            }),
+        }
+    }
+
+    /// Every row as one JSON object a line (JSONL), its keys the columns in their order, every byte ASCII; handed to
+    /// `part` in parts of about `PART_BYTES`, each of whole lines. `Ok(Err)`: `part` took no more, and no row was read
+    /// after it.
+    pub async fn json_lines(
+        &mut self,
+        part: impl FnMut(&str) -> io::Result<()>,
+    ) -> Result<io::Result<()>, Error> {
+        self.stream(part, "", true, "").await
+    }
+
+    /// The document `bigbrotr.sql/1` of every row, then a line end, in parts as `json_lines`.
+    pub async fn document(
+        &mut self,
+        part: impl FnMut(&str) -> io::Result<()>,
+    ) -> Result<io::Result<()>, Error> {
+        self.stream(part, ITEMS_HEAD, false, &format!("{ITEMS_TAIL}\n"))
+            .await
+    }
+
+    /// `head`, the object of each row (each on its own line, or separated by commas), then `tail`, in parts.
+    async fn stream(
+        &mut self,
+        mut part: impl FnMut(&str) -> io::Result<()>,
+        head: &str,
+        lines: bool,
+        tail: &str,
+    ) -> Result<io::Result<()>, Error> {
+        let mut text = head.to_owned();
+        let mut first = true;
+        while let Some(cells) = self.next().await? {
+            if text.len() >= PART_BYTES {
+                if let Err(e) = part(&text) {
+                    return Ok(Err(e));
+                }
+                text.clear();
+            }
+            if !first && !lines {
+                text.push(',');
+            }
+            first = false;
+            object(&self.columns, &cells, &mut text);
+            if lines {
+                text.push('\n');
+            }
+        }
+        text.push_str(tail);
+        Ok(if text.is_empty() { Ok(()) } else { part(&text) })
+    }
+
+    /// The next line of the answer, without its line end; `None` at its end.
+    async fn line(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        loop {
+            if let Some(n) = self.buf[self.searched..].iter().position(|b| *b == b'\n') {
+                let end = self.searched + n;
+                let line = self.buf[self.start..end].to_vec();
+                self.start = end + 1;
+                self.searched = self.start;
+                return Ok(Some(line));
+            }
+            self.buf.drain(..self.start);
+            self.start = 0;
+            self.searched = self.buf.len();
+            match self.cursor.next().await.map_err(statement_error)? {
+                Some(chunk) => self.buf.extend_from_slice(&chunk),
+                None if self.buf.is_empty() => return Ok(None),
+                // A last line without its line end.
+                None => {
+                    self.searched = 0;
+                    return Ok(Some(std::mem::take(&mut self.buf)));
                 }
             }
         }
-        Ok(Items { columns, rows })
     }
+}
 
-    /// Each row as an object with the columns as keys, in their order: an item of the document, a line of JSONL.
-    pub fn objects(&self) -> impl Iterator<Item = Object<'_>> {
-        self.rows.iter().map(|values| Object {
-            columns: &self.columns,
-            values,
-        })
-    }
-
-    /// A header line of the names, then one line per row; cells by `csv_cell`, `NULL` as ClickHouse writes it in CSV
-    /// (`\\N`), lines ended by CRLF (RFC 4180).
-    fn write_csv(&self, out: &mut impl Write) -> io::Result<()> {
-        write_csv_line(out, self.columns.iter().map(|c| csv_cell(&c.name)))?;
-        for row in &self.rows {
-            let cells = row
-                .iter()
-                .map(|v| text(v).map_or_else(|| "\\N".to_owned(), |t| csv_cell(&t)));
-            write_csv_line(out, cells)?;
+/// One row as a JSON object: the columns as keys in their order.
+fn object(columns: &[Column], cells: &[Cell], out: &mut String) {
+    out.push('{');
+    for (i, (column, cell)) in columns.iter().zip(cells).enumerate() {
+        if i > 0 {
+            out.push(',');
         }
-        Ok(())
+        json_string(&column.name, out);
+        out.push(':');
+        cell.json(out);
     }
+    out.push('}');
 }
 
-fn write_csv_line(out: &mut impl Write, cells: impl Iterator<Item = String>) -> io::Result<()> {
-    let line: Vec<String> = cells.collect();
-    out.write_all(line.join(",").as_bytes())?;
-    out.write_all(b"\r\n")
-}
+#[cfg(test)]
+mod tests {
+    use super::{ITEMS_HEAD, ITEMS_TAIL, SqlDoc, SqlFormat};
 
-/// The text of a value: a string as it is, a number, `true` or `false`, an array or object as its JSON; `None` is
-/// `NULL`.
-pub fn text(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
-    match value {
-        Value::Null => None,
-        Value::String(s) => Some(s.as_str().into()),
-        other => Some(other.to_string().into()),
-    }
-}
-
-/// A CSV cell (docs/spec/security.md#output): a text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return
-/// gets a leading `'`, so a spreadsheet never reads it as a formula; then a cell with a comma, a quote or a line end is
-/// quoted, its quotes doubled (RFC 4180).
-pub fn csv_cell(text: &str) -> String {
-    let safe = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{text}")
-    } else {
-        text.to_owned()
-    };
-    if safe.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", safe.replace('"', "\"\""))
-    } else {
-        safe
-    }
-}
-
-/// One row as an object: the columns as keys in their order.
-pub struct Object<'a> {
-    columns: &'a [Column],
-    values: &'a [Value],
-}
-
-impl Serialize for Object<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.columns.len()))?;
-        for (column, value) in self.columns.iter().zip(self.values) {
-            map.serialize_entry(&column.name, value)?;
-        }
-        map.end()
-    }
-}
-
-impl Serialize for Items {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.rows.len()))?;
-        for object in self.objects() {
-            seq.serialize_element(&object)?;
-        }
-        seq.end()
+    // Property: the head and the tail that frame the streamed items are the document of no rows, as serde writes
+    // `SqlDoc`, so the streamed document has the keys and the order of its schema. Source of truth: `SqlDoc`.
+    #[test]
+    fn items_head_and_tail_are_the_document() {
+        let empty = SqlDoc {
+            format: SqlFormat::V1,
+            ok: true,
+            items: Vec::new(),
+            next: None,
+            out: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&empty).unwrap(),
+            format!("{ITEMS_HEAD}{ITEMS_TAIL}")
+        );
     }
 }

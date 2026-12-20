@@ -1,6 +1,7 @@
 //! The command tree, the global options and the one output type (docs/spec/cli.md#rules, #output): data on stdout,
 //! logs on stderr; with `--json` one document on stdout, a `bigbrotr.problem/1` for a failed command.
 
+use std::borrow::Cow;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
 
@@ -391,6 +392,29 @@ impl Out {
         if !self.json && !self.style.quiet {
             self.stdout(&self.people(text(&self.style)));
         }
+    }
+
+    /// `--json`: stdout holds one JSON document.
+    pub(crate) fn json(&self) -> bool {
+        self.json
+    }
+
+    /// The style of stdout.
+    pub(crate) fn style(&self) -> &Style {
+        &self.style
+    }
+
+    /// One part of a result that is printed as it comes (`sql`, docs/spec/cli.md#sql), so no command holds a result
+    /// of any size: text for people in the ASCII form when the terminal wants it, JSON as it is. `Err` when stdout
+    /// takes no more; a closed pipe (`| head`) is `BrokenPipe`.
+    pub(crate) fn part(&self, text: &str) -> std::io::Result<()> {
+        let text = if self.json {
+            Cow::Borrowed(text)
+        } else {
+            Cow::Owned(self.people(text.to_owned()))
+        };
+        let mut out = std::io::stdout().lock();
+        out.write_all(text.as_bytes()).and_then(|()| out.flush())
     }
 
     /// Text that is the result as it is (a JSON Schema).

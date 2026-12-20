@@ -6,7 +6,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use bigbrotr_store::sql::{self, SqlDoc};
+use bigbrotr_store::sql::{self, Body, Rows, SqlAnswer, Written};
 use bigbrotr_store::testkit::{TempDb, fresh_name};
 use bigbrotr_store::{Error, Report, StoreCmd};
 use clap::Parser;
@@ -40,7 +40,7 @@ fn reader_secrets(db: &TempDb) -> PathBuf {
 }
 
 /// `bigbrotr sql <args>` as the binary parses it, run with the secret files of `secrets`.
-async fn sql(db: &TempDb, secrets: &Path, args: &[&str]) -> Result<SqlDoc, Error> {
+async fn sql(db: &TempDb, secrets: &Path, args: &[&str]) -> Result<SqlAnswer, Error> {
     let mut cmd = Cli::try_parse_from(
         ["bigbrotr", "sql"]
             .iter()
@@ -54,10 +54,43 @@ async fn sql(db: &TempDb, secrets: &Path, args: &[&str]) -> Result<SqlDoc, Error
     };
     args.secrets = secrets.to_owned();
     match cmd.run(db.store()).await {
-        Ok(Report::Sql(doc)) => Ok(doc),
+        Ok(Report::Sql(answer)) => Ok(answer),
         Ok(other) => panic!("{other:?}"),
         Err(e) => Err(e),
     }
+}
+
+fn rows_of(answer: SqlAnswer) -> Rows {
+    match answer.body {
+        Body::Rows(rows) => *rows,
+        Body::Written(w) => panic!("{w:?}"),
+    }
+}
+
+fn written(answer: SqlAnswer) -> Written {
+    match answer.body {
+        Body::Written(w) => w,
+        Body::Rows(rows) => panic!("{rows:?}"),
+    }
+}
+
+/// The `--json` text of the rows, as `Rows::document` hands it on.
+async fn document(rows: &mut Rows) -> String {
+    let mut text = String::new();
+    rows.document(|part| {
+        text.push_str(part);
+        Ok(())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    text
+}
+
+/// The items of the `--json` document of `sql <args>`.
+async fn items(db: &TempDb, secrets: &Path, args: &[&str]) -> Value {
+    let text = document(&mut rows_of(sql(db, secrets, args).await.unwrap())).await;
+    serde_json::from_str::<Value>(&text).unwrap()["items"].take()
 }
 
 /// The `bb_event` rows of the fixture events of `rows`: each `(id byte, kind, created_at, level, content)`, written
@@ -105,11 +138,8 @@ async fn reader_limits_hold() {
     let db = TempDb::new().await;
     let secrets = reader_secrets(&db);
 
-    let who = sql(&db, &secrets, &["SELECT currentUser() AS u"])
-        .await
-        .unwrap();
     assert_eq!(
-        serde_json::to_value(&who).unwrap()["items"],
+        items(&db, &secrets, &["SELECT currentUser() AS u"]).await,
         json!([{ "u": "reader" }])
     );
 
@@ -155,19 +185,17 @@ async fn reader_limits_hold() {
         .unwrap();
     assert_eq!((before, after), (0, 0));
 
-    let set = sql(&db, &secrets, &["SET max_execution_time = 3600"])
-        .await
-        .unwrap();
-    assert_eq!(serde_json::to_value(&set).unwrap()["items"], json!([]));
-    let raised = sql(
-        &db,
-        &secrets,
-        &["SELECT getSetting('max_execution_time') AS t SETTINGS max_execution_time = 3600"],
-    )
-    .await
-    .unwrap();
     assert_eq!(
-        serde_json::to_value(&raised).unwrap()["items"],
+        items(&db, &secrets, &["SET max_execution_time = 3600"]).await,
+        json!([])
+    );
+    assert_eq!(
+        items(
+            &db,
+            &secrets,
+            &["SELECT getSetting('max_execution_time') AS t SETTINGS max_execution_time = 3600"]
+        )
+        .await,
         json!([{ "t": 3600 }])
     );
     // MAX 3600: one second more is refused by the profile.
@@ -226,10 +254,9 @@ async fn reader_limits_hold() {
 // "next":null} and nothing more, each object with the columns as keys in the order of the statement; the objects of
 // JSONL are the same 3. `reader` reads the oracle ids from `bb.event`, as hex. The line above the table names the user,
 // the address of the URL, the profile and W of collect. Hostile: a content with a quote, a backslash, a line end, a
-// control byte and non-ASCII comes back as written; a NULL is JSON null; a `?` in a literal is no parameter; a number
-// wider than 64 bits and a decimal keep every digit; a FORMAT clause is refused, never read as rows. Source of truth:
-// the fixture values written here (the id is 32 times its byte), docs/spec/cli.md#sql and #json-contract, the batch row
-// written here.
+// control byte and non-ASCII comes back as written, in ASCII JSON; a NULL is JSON null; a `?` in a literal is no
+// parameter; a FORMAT clause is refused, never read as rows. Source of truth: the fixture values written here (the id
+// is 32 times its byte), docs/spec/cli.md#sql and #json-contract, the batch row written here.
 #[tokio::test]
 async fn document_form() {
     let db = TempDb::new().await;
@@ -251,36 +278,9 @@ async fn document_form() {
         )
         .await
         .unwrap();
-    let doc = sql(
-        &db,
-        &secrets,
-        &["SELECT kind, id, content, '?' AS q FROM bb_event ORDER BY id"],
-    )
-    .await
-    .unwrap();
-    let text = serde_json::to_string(&doc).unwrap();
-    let want = json!({
-        "format": "bigbrotr.sql/1",
-        "ok": true,
-        "items": [
-            { "kind": 1, "id": "01".repeat(32), "content": hostile, "q": "?" },
-            { "kind": 7, "id": "02".repeat(32), "content": null, "q": "?" },
-            { "kind": 1, "id": "03".repeat(32), "content": "plain", "q": "?" },
-        ],
-        "next": null,
-    });
-    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), want);
-    assert!(
-        text.starts_with(r#"{"format":"bigbrotr.sql/1","ok":true,"items":[{"kind":1,"id":"#),
-        "{text}"
-    );
-    let objects: Vec<Value> = doc
-        .items
-        .objects()
-        .map(|o| serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap())
-        .collect();
-    assert_eq!(Value::Array(objects), want["items"]);
-    let c = &doc.connection;
+    let statement = "SELECT kind, id, content, '?' AS q FROM bb_event ORDER BY id";
+    let answer = sql(&db, &secrets, &[statement]).await.unwrap();
+    let c = &answer.connection;
     let address = std::env::var("BB_TEST_CLICKHOUSE")
         .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
     let address = address
@@ -295,27 +295,42 @@ async fn document_form() {
             Some(1_797_000_000_123)
         )
     );
-    assert_eq!(doc.summary.result_rows, Some(3));
-    assert!(doc.items.columns[0].is_number() && !doc.items.columns[1].is_number());
-
-    // Every digit of a wide number: the largest UInt64 and UInt128, a negative Int256, a Decimal(38, 9), a NULL
-    // UInt64 and an array of UInt64.
-    let wide = sql(
-        &db,
-        &secrets,
-        &["SELECT toUInt64(18446744073709551615) AS a, toUInt128('340282366920938463463374607431768211455') AS b, \
-           toInt256('-57896044618658097711785492504343953926634992332820282019728792003956564819968') AS c, \
-           toDecimal128('12345678901234567890.123456789', 9) AS d, CAST(NULL AS Nullable(UInt64)) AS e, \
-           toInt64(-9223372036854775808) AS f, [toUInt64(1)] AS g, 0.1 AS h"],
-    )
-    .await
-    .unwrap();
+    let mut rows = rows_of(answer);
+    assert_eq!(rows.summary().result_rows, Some(3));
+    assert!(rows.columns()[0].is_number() && !rows.columns()[1].is_number());
+    let text = document(&mut rows).await;
+    let item = |kind: u16, b: &str, content: &str| {
+        format!(
+            "{{\"kind\":{kind},\"id\":\"{}\",\"content\":{content},\"q\":\"?\"}}",
+            b.repeat(32)
+        )
+    };
+    let objects = [
+        item(1, "01", r#""say \"hi\"\\\n\u0007\u00e9?""#),
+        item(7, "02", "null"),
+        item(1, "03", r#""plain""#),
+    ];
     assert_eq!(
-        serde_json::to_string(&wide.items).unwrap(),
-        "[{\"a\":18446744073709551615,\"b\":\"340282366920938463463374607431768211455\",\
-         \"c\":\"-57896044618658097711785492504343953926634992332820282019728792003956564819968\",\
-         \"d\":\"12345678901234567890.123456789\",\"e\":null,\"f\":-9223372036854775808,\"g\":[\"1\"],\"h\":0.1}]"
+        text,
+        format!(
+            "{{\"format\":\"bigbrotr.sql/1\",\"ok\":true,\"items\":[{}],\"next\":null}}\n",
+            objects.join(",")
+        )
     );
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["items"][0]["content"],
+        hostile
+    );
+    let mut lines = String::new();
+    rows_of(sql(&db, &secrets, &[statement]).await.unwrap())
+        .json_lines(|part| {
+            lines.push_str(part);
+            Ok(())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lines, format!("{}\n", objects.join("\n")));
 
     let refused = sql(&db, &secrets, &["SELECT 1 AS x FORMAT CSV"])
         .await
@@ -323,6 +338,160 @@ async fn document_form() {
     let (exit, text) = exit_and_text(&refused);
     assert_eq!(exit, 2, "{text}");
     assert!(text.contains("FORMAT"), "{text}");
+}
+
+// Property: a value keeps every digit and every byte: integers of any width and decimals are JSON numbers as
+// ClickHouse wrote them, at the top and inside an Array, a Map or a Tuple; a FixedString (the binary ids of the raw
+// tables) is the hex of its bytes, at any depth; any other string that is not UTF-8 is `\x` and the hex of its bytes,
+// never a refusal. Hostile: bytes 0x00, 0xff and ESC in a String. Source of truth: the values written in the
+// statement, the fixture id (32 times 0x01) read from the raw table `events`, and docs/spec/cli.md#sql.
+#[tokio::test]
+async fn values_keep_digits_and_bytes() {
+    let db = TempDb::new().await;
+    let secrets = reader_secrets(&db);
+    events(&db, &[(0x01, 1, 1_797_000_000, "full", "x")]).await;
+    let mut wide = rows_of(
+        sql(
+            &db,
+            &secrets,
+            &["SELECT toUInt64(18446744073709551615) AS a, \
+               toUInt128('340282366920938463463374607431768211455') AS b, \
+               toInt256('-57896044618658097711785492504343953926634992332820282019728792003956564819968') AS c, \
+               toDecimal128('12345678901234567890.123456789', 9) AS d, CAST(NULL AS Nullable(UInt64)) AS e, \
+               toInt64(-9223372036854775808) AS f, [toUInt64(18446744073709551615)] AS g, \
+               map('k', toUInt128('340282366920938463463374607431768211455')) AS m, tuple(toInt64(-3)) AS t, \
+               0.1 AS h"],
+        )
+        .await
+        .unwrap(),
+    );
+    // The text itself: a JSON reader with f64 numbers would already have lost the digits.
+    assert_eq!(
+        document(&mut wide).await,
+        "{\"format\":\"bigbrotr.sql/1\",\"ok\":true,\"items\":[{\"a\":18446744073709551615,\
+         \"b\":340282366920938463463374607431768211455,\
+         \"c\":-57896044618658097711785492504343953926634992332820282019728792003956564819968,\
+         \"d\":12345678901234567890.123456789,\"e\":null,\"f\":-9223372036854775808,\
+         \"g\":[18446744073709551615],\"m\":{\"k\":340282366920938463463374607431768211455},\"t\":[-3],\
+         \"h\":0.1}],\"next\":null}\n"
+    );
+    let mut rows = rows_of(
+        sql(
+            &db,
+            &secrets,
+            &[
+                "SELECT unhex('00ff1b41') AS b, toFixedString(unhex('0b0b'), 2) AS f, \
+               [toFixedString('ab', 2)] AS af, id, pubkey FROM events",
+            ],
+        )
+        .await
+        .unwrap(),
+    );
+    let text = document(&mut rows).await;
+    assert_eq!(
+        text,
+        format!(
+            "{{\"format\":\"bigbrotr.sql/1\",\"ok\":true,\"items\":[{{\"b\":\"\\\\x00ff1b41\",\"f\":\"0b0b\",\
+             \"af\":[\"6162\"],\"id\":\"{0}\",\"pubkey\":\"{0}\"}}],\"next\":null}}\n",
+            "01".repeat(32)
+        )
+    );
+}
+
+// Property: the rows come as the answer comes, and `json_lines` hands them on in parts of about `PART_BYTES`, so the
+// memory of `sql` does not grow with the rows: after the first row of 1,000,000 less than half the answer has left
+// the connection, every part is under `PART_BYTES` and one line, and every row is there once, in order. Source of
+// truth: the rows of `numbers(1000000)`, each `[n]` and a line end in the answer.
+#[tokio::test]
+async fn rows_stream_in_parts() {
+    let db = TempDb::new().await;
+    let secrets = reader_secrets(&db);
+    let mut rows = rows_of(
+        sql(&db, &secrets, &["SELECT number AS n FROM numbers(1000000)"])
+            .await
+            .unwrap(),
+    );
+    let answer: u64 = (0..1_000_000u64)
+        .map(|n| u64::try_from(n.to_string().len()).unwrap() + 3)
+        .sum();
+    assert_eq!(
+        rows.next().await.unwrap(),
+        Some(vec![sql::Cell::Number("0".into())])
+    );
+    assert!(
+        rows.received_bytes() < answer / 2,
+        "{} of {answer}",
+        rows.received_bytes()
+    );
+    let (mut next, mut parts, mut largest) = (1u64, 0, 0);
+    rows.json_lines(|part| {
+        parts += 1;
+        largest = largest.max(part.len());
+        for line in part.lines() {
+            assert_eq!(line, format!("{{\"n\":{next}}}"));
+            next += 1;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(next, 1_000_000);
+    assert!(
+        parts > 1 && largest < sql::PART_BYTES + 64,
+        "{parts} parts, the largest {largest}"
+    );
+}
+
+// Property: `sql` sends ClickHouse the two settings of docs/spec/api.md#budget, neither a limit, and no setting of
+// the JSON form. `cancel_http_readonly_queries_on_client_close` is a setting of the query, in `system.query_log`;
+// `wait_end_of_query` is a parameter of the HTTP handler, so its effect is the check: a statement that fails after
+// 900,000 rows (about 10 MB of answer) gives its error before any row, as docs/spec/api.md#overflow asks, never rows
+// and then an error. Source of truth: the settings of the query in `system.query_log`, read as admin, `throwIf`, and
+// docs/spec/api.md#budget.
+#[tokio::test]
+async fn two_settings_and_the_error_first() {
+    let db = TempDb::new().await;
+    let secrets = reader_secrets(&db);
+    let marker = fresh_name();
+    items(&db, &secrets, &[&format!("SELECT 1 AS x /* {marker} */")]).await;
+    db.clickhouse()
+        .query("SYSTEM FLUSH LOGS")
+        .execute()
+        .await
+        .unwrap();
+    let settings: Vec<(String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT name, value FROM (SELECT Settings FROM system.query_log WHERE type = 'QueryFinish' \
+             AND user = 'reader' AND position(query, ?) > 0) ARRAY JOIN mapKeys(Settings) AS name, \
+             mapValues(Settings) AS value WHERE name IN ('wait_end_of_query', \
+             'cancel_http_readonly_queries_on_client_close') OR name LIKE 'output_format%' ORDER BY name",
+        )
+        .bind(&marker)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(
+        settings,
+        [(
+            "cancel_http_readonly_queries_on_client_close".to_owned(),
+            "1".to_owned()
+        )]
+    );
+    let late = sql(
+        &db,
+        &secrets,
+        &["SELECT number, throwIf(number = 900000) FROM numbers(1000000) SETTINGS max_block_size = 1000"],
+    )
+    .await
+    .unwrap_err();
+    let (exit, text) = exit_and_text(&late);
+    assert_eq!(exit, 1, "{text}");
+    assert!(
+        text.contains("(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)"),
+        "{text}"
+    );
 }
 
 /// The columns of a statement as ClickHouse types them, read as admin.
@@ -393,17 +562,17 @@ async fn parquet_out_equals_rows() {
         "a new file is left beside it"
     );
 
-    let doc = sql(&db, &secrets, &[statement, "--out", path.to_str().unwrap()])
-        .await
-        .unwrap();
+    let out = written(
+        sql(&db, &secrets, &[statement, "--out", path.to_str().unwrap()])
+            .await
+            .unwrap(),
+    );
     let bytes = std::fs::read(&path).unwrap();
     assert!(bytes.starts_with(b"PAR1") && bytes.ends_with(b"PAR1"));
-    let out = doc.out.as_ref().unwrap();
     assert_eq!(
         (out.rows, out.bytes),
         (10_000, u64::try_from(bytes.len()).unwrap())
     );
-    assert_eq!(serde_json::to_value(&doc).unwrap()["items"], json!([]));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 
     let columns = describe(&db, statement).await;
@@ -492,38 +661,66 @@ async fn parquet_out_equals_rows() {
     }
 }
 
-// Property: a value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return comes out of `--out x.csv` with
-// a leading `'`, so a spreadsheet never runs it; the cells keep their columns (quotes, commas and line ends quoted as
-// RFC 4180 says) and NULL is `\N`, as ClickHouse writes it. Source of truth: docs/spec/security.md#output, RFC 4180,
-// and the CSV of ClickHouse for NULL.
+// Property: a text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return comes out of `--out x.csv` with a
+// leading `'`, so a spreadsheet never runs it; a number keeps its sign; the cells keep their columns (quotes, commas
+// and line ends quoted as RFC 4180 says); NULL is `\N`, as ClickHouse writes it, and a text `\N` is quoted, so it
+// never reads as NULL; a FixedString is its hex, as in JSON. Hostile: a SET has no rows to write and leaves no file.
+// Source of truth: docs/spec/security.md#output, RFC 4180, and the CSV of ClickHouse 26.8, which reads `"\N"` as a
+// text and `\N` as NULL; the file read back as admin through `format(CSV, …)`.
 #[tokio::test]
 async fn csv_cells_are_not_formulas() {
     let db = TempDb::new().await;
     let secrets = reader_secrets(&db);
     let dir = folder();
     let path = dir.join("x.CSV");
-    let doc = sql(
-        &db,
-        &secrets,
-        &[
-            "SELECT '=HYPERLINK(\"x\")' AS a, '+1' AS b, -5 AS c, '@cmd' AS d, '\tx' AS e, '\rx' AS f, 'a,b' AS g, \
-             'plain' AS h, CAST(NULL AS Nullable(String)) AS i, 'two\nlines' AS j",
-            "--out",
-            path.to_str().unwrap(),
-        ],
-    )
-    .await
-    .unwrap();
+    let out = written(
+        sql(
+            &db,
+            &secrets,
+            &[
+                "SELECT '=HYPERLINK(\"x\")' AS a, '+1' AS b, -5 AS c, '@cmd' AS d, '\tx' AS e, '\rx' AS f, 'a,b' AS g, \
+                 'plain' AS h, CAST(NULL AS Nullable(String)) AS i, 'two\nlines' AS j, '\\\\N' AS k, '-5' AS l, \
+                 toFixedString('ab', 2) AS m",
+                "--out",
+                path.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap(),
+    );
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         text,
-        "a,b,c,d,e,f,g,h,i,j\r\n\"'=HYPERLINK(\"\"x\"\")\",'+1,'-5,'@cmd,'\tx,\"'\rx\",\"a,b\",plain,\\N,\"two\nlines\"\r\n"
+        "a,b,c,d,e,f,g,h,i,j,k,l,m\r\n\"'=HYPERLINK(\"\"x\"\")\",'+1,-5,'@cmd,'\tx,\"'\rx\",\"a,b\",plain,\\N,\
+         \"two\nlines\",\"\\N\",'-5,6162\r\n"
     );
-    let out = doc.out.unwrap();
     assert_eq!(
         (out.rows, out.bytes),
         (1, u64::try_from(text.len()).unwrap())
     );
+    let back: Vec<(Option<String>, Option<String>)> = db
+        .clickhouse()
+        .query("SELECT i, k FROM format(CSVWithNames, 'i Nullable(String), k Nullable(String)', ?)")
+        .bind(text.replace("'\t", "'x").replace("'\r", "'x"))
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(back, [(None, Some("\\N".to_owned()))]);
+
+    let set = dir.join("set.csv");
+    let refused = sql(
+        &db,
+        &secrets,
+        &[
+            "SET max_execution_time = 10",
+            "--out",
+            set.to_str().unwrap(),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(exit_and_text(&refused).0, 2);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 }
 
 // Property: without a statement, `sql` opens the first `clickhouse` program of PATH that is a regular file and may be

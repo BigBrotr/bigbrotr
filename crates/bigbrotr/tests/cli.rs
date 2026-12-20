@@ -1148,7 +1148,8 @@ async fn maintain_finishes_a_stopped_prune() {
 
 /// Property: `sql` through the binary, as `reader` with the password of `BIGBROTR_SECRETS_DIR/ch_reader`: `--json`
 /// prints the one `bigbrotr.sql/1` document of the rows, a pipe gets one JSON object per row, the same objects; an id
-/// written as admin comes back from `bb_event`; a statement over a limit of `bb_reader` exits 1 with the problem `sql-failed` that holds the ClickHouse error; with
+/// written as admin comes back from `bb_event`, and from the raw table as hex; a value that is not UTF-8 is printed,
+/// never refused; the ClickHouse error on stderr is inert (docs/spec/security.md#output); a statement over a limit of `bb_reader` exits 1 with the problem `sql-failed` that holds the ClickHouse error; with
 /// no statement and no `clickhouse` program on PATH it exits 2 with `sql-refused` and the command to run in the
 /// ClickHouse container. Source of truth: docs/spec/cli.md#sql and #exit-codes, the rows of `numbers(3)` (UInt64, a
 /// JSON number) and the profile of docs/spec/api.md#sql-limits (`max_memory_usage` 4 GB CONST).
@@ -1203,6 +1204,39 @@ async fn sql_through_the_binary() {
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
         format!("{{\"id\":\"{}\"}}\n", "0b".repeat(32))
+    );
+    // The raw table holds the id as 32 bytes: a FixedString is its hex; a String that is not UTF-8 is `\x` and its
+    // hex, never a refusal.
+    let out = bigbrotr(
+        &["sql", "SELECT id, unhex('00ff1b41') AS b FROM events"],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "{{\"id\":\"{}\",\"b\":\"\\\\x00ff1b41\"}}\n",
+            "0b".repeat(32)
+        )
+    );
+    // ClickHouse copies the value it failed on into its error: the text on stderr shows its escape sequences inert.
+    let out = bigbrotr(
+        &[
+            "sql",
+            "SELECT toUInt64(concat('ab', char(27), ']0;PWNED', char(7), char(27), '[2J')) AS x",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        !out.stderr.iter().any(|b| matches!(b, 0x1b | 0x07)),
+        "{:?}",
+        out.stderr
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J"),
+        "{stderr}"
     );
 
     let out = bigbrotr(
