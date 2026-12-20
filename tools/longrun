@@ -1250,12 +1250,12 @@ def self_test():
             subprocess.run(["git", "-C", ROOT, "commit", "-qm", msg], check=True)
             return git("rev-parse", "HEAD")
         # The test binaries of the store as the real tree has them (Cargo finds tests/<name>.rs and tests/<name>/main.rs): the
-        # sets must name each one that they take, and the fake commit holds the chain ones, whatever their number.
+        # sets must name only binaries that exist (an "only" or a "but" list), and the fake commit holds the chain ones, whatever their number.
         tests_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "crates", "store", "tests")
         real = sorted(n[:-3] if n.endswith(".rs") else n for n in os.listdir(tests_dir)
                       if n.endswith(".rs") or os.path.isfile(os.path.join(tests_dir, n, "main.rs")))
         chain = [n for n in real if n.startswith("chain")]
-        assert chain and all(n in real for ms in MUTANT_SETS if ms[1] == "store" and ms[3] and ms[3][0] == "only" for n in ms[3][1]), \
+        assert chain and all(n in real for ms in MUTANT_SETS if ms[1] == "store" and ms[3] for n in ms[3][1]), \
             "a set names a test binary that crates/store/tests lacks: %s" % real
         for ms in MUTANT_SETS:
             if ms[0] in ("store-writer", "store-rest"):
