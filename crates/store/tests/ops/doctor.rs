@@ -1324,8 +1324,11 @@ pub(crate) async fn break_a_part(db: &TempDb, table: &str) -> String {
         .status()
         .unwrap();
     assert!(cut.success(), "docker exec {host}");
+    // SYNC: the DETACH returns only when no query holds the table. A read of `system.detached_parts`, as the doctor
+    // or the repair of a parallel test makes, holds every MergeTree table of the server until it ends, whatever its
+    // WHERE; an ATTACH in that time fails with code 57, "detached but still used by some query" (#1858).
     for sql in [
-        format!("DETACH TABLE {table}"),
+        format!("DETACH TABLE {table} SYNC"),
         format!("ATTACH TABLE {table}"),
     ] {
         ch.query(&sql).execute().await.unwrap();
@@ -1383,6 +1386,80 @@ async fn detached_record_part() {
     assert_eq!((report.exit_code(), doc.detached_parts), (3, Some(1)));
     let keys: Vec<&str> = doc.findings.iter().map(|f| f.key.as_str()).collect();
     assert!(keys.contains(&"detached_parts"), "{keys:?}");
+}
+
+// Property: `break_a_part` breaks a part while a read of `system.detached_parts` in another database runs, as the
+// doctor or the repair of a parallel test makes it: the read holds every MergeTree table of the server, the DETACH
+// waits until the read ends, and the ATTACH after it passes (#1858). Source of truth: `system.processes` as the admin
+// user (the read has read rows, the DETACH still runs), and the reason the engine gives for the part cut here. The read
+// runs until the test stops it: 1,200 blocks of 100 rows, each block 0.1 s of engine time, so the read of a failed
+// test ends.
+#[tokio::test]
+async fn break_a_part_waits_for_a_detached_parts_read() {
+    let db = TempDb::new().await;
+    db.clickhouse()
+        .query("INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd', 20796)")
+        .execute()
+        .await
+        .unwrap();
+    let other = TempDb::unmigrated().await;
+    let id = format!("{}-detached-parts", other.name());
+    let read = tokio::spawn({
+        let ch = other.clickhouse().clone();
+        let id = id.clone();
+        async move {
+            ch.query(
+                "SELECT count() FROM (SELECT 1 FROM system.detached_parts WHERE database = currentDatabase() \
+                 UNION ALL SELECT 1 FROM numbers(120000) WHERE sleepEachRow(0.001) = 0) SETTINGS max_block_size = 100",
+            )
+            .with_setting("query_id", id)
+            .execute()
+            .await
+        }
+    });
+    // The engine builds the whole pipeline of a read before it runs it, and the source of `system.detached_parts`
+    // takes the tables when it is built (ClickHouse 26.8, `ReadFromSystemDetachedParts::initializePipeline`, with no
+    // filter on the database): once the read has read rows, it holds them.
+    within("the read of system.detached_parts runs", async {
+        loop {
+            let rows: u64 = db
+                .clickhouse()
+                .query("SELECT sum(read_rows) FROM system.processes WHERE query_id = ?")
+                .bind(&id)
+                .fetch_one()
+                .await
+                .unwrap();
+            if rows > 0 {
+                break;
+            }
+        }
+    })
+    .await;
+
+    let mut broken = std::pin::pin!(break_a_part(&db, "tags"));
+    within("the DETACH waits for the read", async {
+        loop {
+            tokio::select! {
+                reason = &mut broken => panic!("break_a_part ended while the read ran: {reason}"),
+                waits = db
+                    .clickhouse()
+                    .query(
+                        "SELECT count() FROM system.processes \
+                         WHERE current_database = ? AND startsWith(query, 'DETACH TABLE tags')",
+                    )
+                    .bind(db.name())
+                    .fetch_one::<u64>() => if waits.unwrap() > 0 { break },
+            }
+        }
+    })
+    .await;
+    kill(&db, &id).await;
+    let reason = within("break_a_part after the read", broken).await;
+    assert!(reason.starts_with("broken"), "{reason}");
+    assert!(
+        read.await.unwrap().is_err(),
+        "the read ended before it was stopped"
+    );
 }
 
 /// Records the active parts of the record tables in `part_snapshot`, as maintain's daily snapshot does.
