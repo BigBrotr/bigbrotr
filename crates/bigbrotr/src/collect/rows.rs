@@ -364,7 +364,7 @@ impl Rows {
         let at_ms = unix_ms(at);
         let since: HashMap<i32, i64> = rows
             .iter()
-            .filter_map(|l| Some((l.row.tick.relay, unix_ms(l.row.tick.refused_since?))))
+            .filter_map(|l| Some((l.row.tick.relay, unix_ms(l.row.refused_since?))))
             .collect();
         let mut seen = Seen::default();
         for (relay, s) in snapshots {
@@ -690,6 +690,7 @@ mod tests {
                 tick,
                 refused_until: None,
                 refused_wait: None,
+                refused_since: None,
                 hour_start: None,
                 conns_hour: 0,
                 day: None,
