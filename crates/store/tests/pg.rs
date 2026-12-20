@@ -1572,6 +1572,75 @@ async fn unwant_statements_empty_and_huge() {
     assert_eq!(keys(&db).await, kept);
 }
 
+// Property: a call stopped between two statements keeps the statements that committed, and the same call again
+// deletes the rest, each row once. The test holds the first key of the second statement, so the call waits there.
+// A drop of the call (its task ends): the statement already sent runs to its end in the backend, before the next
+// statement of the same store, so the call again deletes only the 200 rows of the third statement. A kill of the
+// process (its connection ends, and the database takes no new one meanwhile, so the store cannot send the statement
+// again): the rows of the first statement (the 500 lowest ids) are gone and the other 700 stay; the call again of a new
+// store deletes those 700. No row of another relay goes. Source of truth: #1923, Design (no transaction over two
+// statements; a call again deletes what is left), docs/spec/flow.md#wanted-delete (500 keys a statement), and the rows
+// by SQL.
+#[tokio::test]
+async fn unwant_stopped_between_statements() {
+    let db = TempDb::new().await;
+    let r = relays(&db, 2).await;
+    let (relay, b) = (r[0], r[1]);
+    let all = ids(0..1_200);
+    put_rows(&db, b, &all).await;
+    let others: Vec<wanted::Key> = all.iter().map(|&i| k(i, b)).collect();
+    let pg = db.postgres();
+    let hold = async || {
+        pg.batch_execute("BEGIN").await.unwrap();
+        pg.execute(
+            "SELECT 1 FROM wanted WHERE id = $1 AND relay = $2 FOR UPDATE",
+            &[&&id(500).0[..], &key(relay)],
+        )
+        .await
+        .unwrap();
+    };
+
+    put_rows(&db, relay, &all).await;
+    let stopped = db.store_as("collect").await;
+    hold().await;
+    {
+        let mut call = pin!(stopped.unwant(relay, &all));
+        until_blocked(&db, &mut call).await;
+    }
+    pg.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(stopped.unwant(relay, &all).await.unwrap(), 200);
+    assert_eq!(keys(&db).await, others);
+
+    put_rows(&db, relay, &all).await;
+    hold().await;
+    {
+        let killed = db.store_as("collect").await;
+        let mut call = pin!(killed.unwant(relay, &all));
+        until_blocked(&db, &mut call).await;
+        db.allow_connections(false).await;
+        let ended: i64 = pg
+            .query_one(
+                "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = $1 \
+                 AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'",
+                &[&db.name()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(ended, 1);
+        assert!(call.await.is_err());
+        db.allow_connections(true).await;
+    }
+    pg.batch_execute("ROLLBACK").await.unwrap();
+    let mut left: Vec<wanted::Key> = ids(500..1_200).into_iter().map(|i| k(i, relay)).collect();
+    left.extend_from_slice(&others);
+    left.sort_unstable();
+    assert_eq!(keys(&db).await, left);
+    let restarted = db.store_as("collect").await;
+    assert_eq!(restarted.unwant(relay, &all).await.unwrap(), 700);
+    assert_eq!(keys(&db).await, others);
+}
+
 /// Whether `e` is the end of a statement by the deadlock check of PostgreSQL.
 fn deadlock(e: &Error) -> bool {
     matches!(e, Error::Postgres { source, .. }
