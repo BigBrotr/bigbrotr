@@ -38,9 +38,10 @@ pub const LOCATORS: [Locator; 4] = [
     Locator::ByAuthor,
 ];
 
-/// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and that passed its check
-/// (`config check`): its path and its `[resources] disk_free_min`. One value, so `backup run` copies the file whose
-/// `disk_free_min` it runs with: the `BIGBROTR_CONFIG` of the process names another file when `-c` is given.
+/// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
+/// found no error other than the refusal of collect of this build (`this-build`; docs/spec/deploy.md#backup): its path
+/// and its `[resources] disk_free_min`. One value, so `backup run` copies the file whose `disk_free_min` it runs with:
+/// the `BIGBROTR_CONFIG` of the process names another file when `-c` is given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub path: PathBuf,
