@@ -52,7 +52,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
             .values
             .iter()
             .map(|v| {
-                // The sockets are one sentence in both forms: their total and its parts.
+                // The sockets and the pace are one sentence in both forms: a total and its parts.
                 let value = if style.tty || v.value.is_object() {
                     value_text(&v.key, &v.value, relays)
                 } else {
@@ -65,6 +65,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                 (v.key.as_str(), value, origin)
             })
             .collect();
+        let keys = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
         let width = rows
             .iter()
             .map(|r| r.1.chars().count())
@@ -72,11 +73,11 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
             .unwrap_or(0)
             .max(5);
         if style.tty && !rows.is_empty() {
-            let _ = writeln!(s, "{:<30} {:<width$}  origin", "key", "value");
+            let _ = writeln!(s, "{:<keys$}  {:<width$}  origin", "key", "value");
         }
         for (key, value, origin) in &rows {
             if style.tty {
-                let _ = writeln!(s, "{key:<30} {value:<width$}  {origin}");
+                let _ = writeln!(s, "{key:<keys$}  {value:<width$}  {origin}");
             } else {
                 let _ = writeln!(s, "{key}\t{value}\t{origin}");
             }
@@ -340,6 +341,15 @@ fn value_text(key: &str, value: &Value, relays: u64) -> String {
                 n("sockets"),
                 n("live"),
                 n("history")
+            )
+        }
+        ("resources.new_connections_per_second", Value::Object(o)) => {
+            let n = |k: &str| thousands(o.get(k).and_then(Value::as_u64).unwrap_or(0));
+            format!(
+                "{}/s → collect {} ms · census {} ms between opens",
+                n("per_second"),
+                n("collect_gap_ms"),
+                n("census_gap_ms")
             )
         }
         ("resources.disk_free_min", Value::Number(n)) => {

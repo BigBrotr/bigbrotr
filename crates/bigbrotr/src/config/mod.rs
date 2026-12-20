@@ -13,6 +13,7 @@ mod size;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::KindClass;
@@ -137,6 +138,10 @@ pub(crate) struct Derived {
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) new_connections_per_second: usize,
+    /// The gaps between two opens of collect and of the census (`derived::collect_gap`, `derived::census_gap`): the
+    /// one place of their parts of `new_connections_per_second`.
+    pub(crate) collect_gap: Duration,
+    pub(crate) census_gap: Duration,
     pub(crate) since: Window,
     pub(crate) filters: Filters,
     /// The `# date:` of the seed list the estimates read.
@@ -169,6 +174,8 @@ impl Derived {
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
+            collect_gap: derived::collect_gap(config.new_connections_per_second),
+            census_gap: derived::census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
             filters: Filters::of(&config.kinds),
             seeds_date: seeds.date.clone(),
@@ -388,7 +395,7 @@ const RESOURCES_KEYS: &[&str] = &[
     "connections",
     "new_connections_per_second",
 ];
-/// The most of `new_connections_per_second`: it opens the 2,200 sockets of a start with `"discovered"` in about 2 s,
+/// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).

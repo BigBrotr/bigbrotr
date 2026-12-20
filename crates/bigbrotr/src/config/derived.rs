@@ -2,6 +2,8 @@
 //! docs/spec/flow.md#permits, docs/spec/flow.md#disk). Pure functions of their inputs, so a case table can give them
 //! any rate of events, also one that the file cannot name.
 
+use std::time::Duration;
+
 use super::seeds::{self, Seeds};
 use super::size::{GB, GIB, KIB, MIB};
 
@@ -27,7 +29,7 @@ const LIVE_POOL_MIN: u64 = 16 * MB;
 const HISTORY_CAP_MAX: u64 = GB;
 const COLD_TOTAL_MAX: u64 = 512 * MB;
 /// The most cold bytes of one relay. collect still stops a relay at this cap until it reads `Collect::cold_per_relay`
-/// (#1803).
+/// (#1918).
 pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
 /// The least: four events of the largest size (`max_event_size` is at most 512 KiB), so a relay over its quota has
 /// sent more than a few events of old months.
@@ -38,6 +40,24 @@ const MAP_DAYS: u64 = 2;
 /// The traffic model of docs/spec/deploy.md#sizing: 2,500 B per copy, 30.4 days a month.
 const COPY_BYTES: u64 = 2_500;
 const DAYS_A_MONTH_X10: u64 = 304;
+
+/// The gap between two opens of collect over all its addresses: 3/4 of `[resources] new_connections_per_second`
+/// (docs/spec/config.md#resources).
+pub(crate) fn collect_gap(per_second: usize) -> Duration {
+    gap(per_second, 3)
+}
+
+/// The gap between two opens of the census, and of a `relay add` of more than one URL: 1/4 of the key.
+pub(crate) fn census_gap(per_second: usize) -> Duration {
+    gap(per_second, 1)
+}
+
+/// ⌈4,000 / (`quarters` × `per_second`)⌉ ms. Whole milliseconds, rounded up: 66.67 ms cut to whole nanoseconds lets
+/// 16 opens into one second where the part is 15. The load check keeps `per_second` from 1 to 1,000.
+fn gap(per_second: usize, quarters: u64) -> Duration {
+    let per_second = u64::try_from(per_second).unwrap_or(u64::MAX);
+    Duration::from_millis(4_000_u64.div_ceil(quarters.saturating_mul(per_second)))
+}
 
 /// How the sockets are counted: one live socket per listed relay first, then the history pool, or a cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

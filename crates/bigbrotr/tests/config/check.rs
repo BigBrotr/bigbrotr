@@ -171,9 +171,9 @@ fn shares_match_spec() {
 }
 
 // Property (#1828): `[resources] new_connections_per_second` is 20 by default, a whole number from 1 to 1,000 from the
-// file with its line as origin, and marked as not applied by collect of this build; 0, a negative number, 1,001, a
-// string and a float are each one `type` error on the key (exit 2). The collect plan holds the cold quota of one relay:
-// 1/8 of the cold total. Source of truth: docs/spec/config.md#resources (the row of the key) and #defaults,
+// file with its line as origin, and marked as not applied by collect of this build (#1918); 0, a negative number,
+// 1,001, a string and a float are each one `type` error on the key (exit 2). The collect plan holds the cold quota of
+// one relay: 1/8 of the cold total. Source of truth: docs/spec/config.md#resources (the row of the key) and #defaults,
 // docs/spec/flow.md#permits (row "cold per relay"), `bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND` (the start value
 // of the pace).
 #[test]
@@ -191,10 +191,13 @@ fn new_connections_pace_is_checked() {
     let (code, doc) = check(&file("pace-default", head), &[]);
     assert_eq!(code, 0, "{doc}");
     let row = value(&doc);
-    assert_eq!(row["value"], bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND);
+    assert_eq!(
+        row["value"]["per_second"],
+        bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND
+    );
     assert_eq!(row["origin"], "default");
     assert!(
-        row["not_applied"].as_str().unwrap().contains("#1803"),
+        row["not_applied"].as_str().unwrap().contains("#1918"),
         "{row}"
     );
     let plan = &doc["collect"];
@@ -207,7 +210,7 @@ fn new_connections_pace_is_checked() {
     );
     assert_eq!(code, 0, "{doc}");
     let row = value(&doc);
-    assert_eq!(row["value"], 7);
+    assert_eq!(row["value"]["per_second"], 7);
     assert_eq!(row["origin"], "bigbrotr.toml:5");
     let (code, doc) = check(
         &file(
@@ -217,7 +220,7 @@ fn new_connections_pace_is_checked() {
         &[],
     );
     assert_eq!(
-        (code, value(&doc)["value"].as_u64()),
+        (code, value(&doc)["value"]["per_second"].as_u64()),
         (0, Some(1000)),
         "{doc}"
     );
@@ -242,6 +245,118 @@ fn new_connections_pace_is_checked() {
         assert_eq!(errors[0]["key"], "resources.new_connections_per_second");
         assert_eq!(errors[0]["rule"], "type");
         assert_eq!(errors[0]["line"], 5);
+    }
+}
+
+// Property (#1828): the collect gap of `Derived` is ⌈4,000 / (3 × value)⌉ ms and its census gap ⌈4,000 / value⌉ ms of
+// `[resources] new_connections_per_second`, and `config check` prints both on the row of the key, in `--json` and in
+// the text. Source of truth: at 20 and at 1 the columns of the table of docs/spec/config.md#resources, read from the
+// spec text (its `relay add` row has the census gap); at 5 and at 1,000 the formula by hand: 4,000 / 15 = 266.7, so
+// 267, and 4,000 / 5 = 800; 4,000 / 3,000 = 1.3, so 2, and 4,000 / 1,000 = 4.
+#[test]
+fn pace_gaps_match_spec() {
+    let text = spec("config.md");
+    let part = text.split("<a id=\"resources\"></a>").nth(1).unwrap();
+    let part = &part[..part.find("\nRelease:").unwrap()];
+    let spec_row = |first: &str| -> Vec<&str> {
+        let line = part
+            .lines()
+            .find(|l| l.starts_with(&format!("| {first} |")))
+            .unwrap_or_else(|| panic!("no row {first:?} in config.md#resources"));
+        line.split('|').map(str::trim).collect()
+    };
+    let header = spec_row("Process");
+    // The cell of `process` in the column "At `value`", without its unit: "1,334".
+    let cell = |process: &str, value: &str| -> String {
+        let column = header
+            .iter()
+            .position(|h| *h == format!("At {value}"))
+            .unwrap_or_else(|| panic!("no column \"At {value}\": {header:?}"));
+        let census = spec_row("census")[column];
+        assert_eq!(spec_row("`relay add` of more than one URL")[column], census);
+        spec_row(process)[column]
+            .strip_suffix(" ms")
+            .unwrap()
+            .to_owned()
+    };
+    let cases = [
+        ("20", cell("collect", "20"), cell("census", "20")),
+        ("1", cell("collect", "1"), cell("census", "1")),
+        ("5", "267".to_owned(), "800".to_owned()),
+        ("1,000", "2".to_owned(), "4".to_owned()),
+    ];
+    let ms = |shown: &str| -> u64 { shown.replace(',', "").parse().unwrap() };
+    for (written, collect, census) in &cases {
+        let path = file(
+            &format!("pace-gaps-{}", ms(written)),
+            &format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n\
+                 new_connections_per_second = {}\n",
+                ms(written)
+            ),
+        );
+        let checked = crate::config::check(
+            &path,
+            crate::date::Date::today(),
+            Some(Ok(fixture(3_000_000))),
+        );
+        let (_, derived) = checked.valid.unwrap();
+        assert_eq!(
+            (derived.collect_gap, derived.census_gap),
+            (
+                std::time::Duration::from_millis(ms(collect)),
+                std::time::Duration::from_millis(ms(census))
+            ),
+            "at {written}"
+        );
+        let (code, doc) = check(&path, &[]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(
+            value(&doc, "resources.new_connections_per_second"),
+            &serde_json::json!({
+                "per_second": ms(written),
+                "collect_gap_ms": ms(collect),
+                "census_gap_ms": ms(census),
+            }),
+            "at {written}"
+        );
+        let (_, shown) = shown(&path, &[]);
+        let line = shown
+            .lines()
+            .find(|l| l.starts_with("resources.new_connections_per_second\t"))
+            .unwrap_or_else(|| panic!("no row of the key: {shown}"));
+        assert!(
+            line.contains(&format!(
+                "\t{written}/s → collect {collect} ms · census {census} ms between opens\t"
+            )),
+            "{line}"
+        );
+    }
+    // On a terminal each value starts in the column of the header `value`, also after the longest key.
+    let path = file(
+        "pace-gaps-tty",
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n",
+    );
+    let doc = crate::config_check(&path, Some(Ok(fixture(3_000_000))), |_| None, false, &[]);
+    let tty = Style {
+        tty: true,
+        color: false,
+        quiet: false,
+    };
+    let text = crate::render::config_check(&doc, &tty);
+    let mut table = text.lines().skip_while(|l| !l.starts_with("key "));
+    let column = table.next().unwrap().find("value").unwrap();
+    let rows: Vec<&str> = table.take_while(|l| !l.starts_with("memory ")).collect();
+    assert!(
+        rows.iter()
+            .any(|l| l.starts_with("resources.new_connections_per_second  ")),
+        "{text}"
+    );
+    for l in rows {
+        assert!(
+            l[..column].ends_with("  ") && !l[column..].starts_with(' '),
+            "{l}"
+        );
     }
 }
 

@@ -452,7 +452,11 @@ impl File {
             ),
             setting(
                 "resources.new_connections_per_second",
-                json!(config.new_connections_per_second),
+                json!({
+                    "per_second": config.new_connections_per_second,
+                    "collect_gap_ms": derived.collect_gap.as_millis(),
+                    "census_gap_ms": derived.census_gap.as_millis(),
+                }),
                 origin("resources.new_connections_per_second"),
             ),
         ]);

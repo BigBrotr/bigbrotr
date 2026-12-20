@@ -43,7 +43,7 @@ pub(super) fn not_applied(key: &str, value: &Value) -> Option<&'static str> {
         ),
         "resources.disk_free_min" => Some("collect of this build has no disk guard"),
         "resources.new_connections_per_second" => {
-            Some("collect of this build paces new connections per address only (#1803)")
+            Some("collect of this build paces new connections per address only (#1918)")
         }
         "resources.bandwidth" | "resources.transfer_per_month" => {
             Some("collect of this build reads no history, the traffic that this limit bounds")
