@@ -2,7 +2,7 @@ Title: store::Error makes its own problem document and its whole exit code, so t
 Type: Feature
 Labels: critical
 Milestone: v0.3
-Lane: store, app
+Lane: store, app, collect
 
 Replaces: #1117
 
@@ -10,7 +10,7 @@ Replaces: #1117
 
 **Context.** #1117 and the runner-up of the `DECISIONS.md` row "The compile rule" (adopted by this plan PR): `ProblemDoc` is a type of `core` since #552, so the store can make it. Today `crates/bigbrotr/src/main.rs` holds `store_problem`, a `match` with no wildcard arm that took arms from 5 PRs of other lanes, and `store_exit` (a refused login or a missing grant: 2), with their text tests `clickhouse_refused`, `clickhouse_denied`, `postgres_refused` and `missing_grant`. 16 calls in 8 files use them, and collect exits with `exit_code()` alone (`crates/bigbrotr/src/collect/mod.rs`), so its refused login exits 1 where every command exits 2 (`docs/spec/cli.md#exit-codes`). `docs/spec/code.md#errors` states the rule this changes.
 
-**Design.** The arms of `store_problem` and `store_exit` and their text tests move into `crates/store` as `Error::problem()` and `Error::exit_code()`; every caller calls the two methods, and `store_problem` and `store_exit` go. Every type, title, status, fix and exit code stays as it is; only collect's refused login changes, from exit 1 to 2. The two calls of lane `collect` (`collect/mod.rs`, `collect/health.rs`) change under the compile rule (`docs/spec/code.md#compile-rule`). `Spec change: docs/spec/code.md#errors` names both methods. Out of scope: the census errors (#v03-census-error-problem), other crates.
+**Design.** The arms of `store_problem` and `store_exit` and their text tests move into `crates/store` as `Error::problem()` and `Error::exit_code()`; every caller calls the two methods, and `store_problem` and `store_exit` go. Every type, title, status and fix stays as it is, and so does each exit code that goes through `store_exit` today. A refused login or a missing grant gives 2 on every path that called `exit_code()` alone: collect, and the callers of `LookupError::exit_code` and `UserError::exit_code`, which return it for their `Store` and `Engine` cases. The two calls of lane `collect` (`collect/mod.rs`, `collect/health.rs`) and its new test are part of this issue, so it names lane `collect`. `Spec change: docs/spec/code.md#errors` names both methods. Out of scope: the census errors (#v03-census-error-problem), other crates.
 
 **Acceptance**
 - [ ] `errors::every_store_problem` (oracle: a table by hand from `docs/spec/cli.md#exit-codes`, `docs/spec/api.md#errors` and the arms of `store_problem` before this change): each variant of `store::Error`, with a refused ClickHouse login, a refused PostgreSQL login and a missing grant, gives its type, title, status, fix and exit code
