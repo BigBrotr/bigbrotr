@@ -597,6 +597,13 @@ async fn tables_match_data_md() {
             "CREATE TABLE level_raised (",
             &["level_raise: no CREATE of level_raise in data.md"],
         ),
+        (
+            "  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields",
+            "  fields jsonb NOT NULL  -- the fields",
+            &[
+                "role_status: constraint CHECK ((jsonb_typeof(fields) = 'object'::text)) in the migrated table only",
+            ],
+        ),
     ] {
         assert_eq!(md.matches(from).count(), 1, "{from}");
         assert_eq!(pg_differences(&db, &md.replacen(from, to, 1)).await, found);
@@ -605,7 +612,7 @@ async fn tables_match_data_md() {
 
 /// The PostgreSQL tables of v0.3, the two `relay_status` columns that v0.3 reads and the samples columns of
 /// `epoch_journal`. Source of truth: the release line of docs/spec/data.md#postgresql.
-const V03_PG: [&str; 17] = [
+const V03_PG: [&str; 18] = [
     "alert_state",
     "backup_proof",
     "candidate",
@@ -623,6 +630,7 @@ const V03_PG: [&str; 17] = [
     "relay_status.live_event_at",
     "relay_status.refused_since",
     "repeats",
+    "role_status",
 ];
 
 /// One table of the schema `public` as the PostgreSQL catalog gives it.
