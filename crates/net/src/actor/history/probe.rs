@@ -78,8 +78,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 1,
                 |copy| {
                     events = events.saturating_add(1);
-                    let Ok(copy) = copy else { return };
-                    let at = copy.event().created_at;
+                    // An event of a kind at `skip` is an answer of the relay as any other: its `created_at` shows
+                    // whether the relay keeps history and obeys `until`, whatever this installation keeps.
+                    let at = match copy {
+                        Ok(copy) => copy.event().created_at,
+                        Err(Reject::Skipped { created_at, .. }) => created_at,
+                        Err(_) => return,
+                    };
                     created_at.get_or_insert(at);
                     if at <= until {
                         below = below.saturating_add(1);

@@ -62,10 +62,10 @@ pub enum Step {
         end: End,
         /// The `EVENT`s of the subscription, also the ones that failed admission.
         events: u32,
-        /// The admitted events at or below `until`, and above it.
+        /// The events at or below `until`, and above it, that were admitted or are of a kind at `skip`.
         below: u32,
         above: u32,
-        /// The `created_at` of the first admitted event.
+        /// The `created_at` of the first of them.
         created_at: Option<u64>,
         ms: u64,
     },
