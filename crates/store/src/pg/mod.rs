@@ -26,8 +26,9 @@ use rows::{collect_fence, collect_stop, epoch_journal, relay_status, repeats, te
 
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
 const SESSION_BLOCK: u64 = 1_000;
-/// The longest wait for the last backend of the writer of collect to release the collect lock as it ends: the
-/// `statement_timeout` of an epoch transaction (`commit_epoch`).
+/// The longest wait for the last backend of the writer of collect to release the collect lock as it ends. That backend
+/// ends at the latest at the `statement_timeout` of its statement, the limit of its epoch transaction
+/// (`commit_epoch`): 5 s unless commits are slow. A take that waits longer fails, and the chain sends the epoch again.
 const LOCK_WAIT_MS: u32 = 5_000;
 /// The need ids of one INSERT of `Store::want`: 360 kB of parameters. A session brings up to 1,000,000
 /// (`net::neg::SET_MAX`), and one statement of them would hold the one connection of the store for seconds.
@@ -915,8 +916,8 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
 /// key on the PostgreSQL share of staging with 5,000,000 rows (measured, #1782) a statement ends in about 0.5 s.
 const WANTED_STATEMENT_KEYS: usize = 500;
 /// An epoch transaction sends no `wanted` statement after its first once it is this old, in milliseconds of the chain's
-/// clock: with the last statement, the rest of the transaction and its COMMIT it ends inside the 5 s of
-/// `statement_timeout` and of the writer's wait. The keys that it does not reach wait for the next epoch transactions
+/// clock: with the last statement, the rest of the transaction and its COMMIT it ends inside the limit of
+/// `statement_timeout` and of the writer's wait, at least 5 s (`writer::COMMIT_FLOOR`). The keys that it does not reach wait for the next epoch transactions
 /// (docs/spec/flow.md#epoch, step 5).
 const WANTED_BUDGET_MS: i64 = 1_500;
 
@@ -938,7 +939,9 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
     Ok(keys)
 }
 
-/// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, the
+/// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's wait
+/// for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned` times
+/// that moved, the
 /// first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert day of each locator
 /// in `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of the epoch. Returns
 /// how many keys of `wanted` it deleted: in statements of `WANTED_STATEMENT_KEYS`, the first one always and the next
@@ -952,6 +955,7 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
     clock: &dyn Clock,
+    limit: std::time::Duration,
     ack: &Ack,
     epoch: &Epoch,
     wanted: &[wanted::Key],
@@ -974,9 +978,12 @@ pub(crate) async fn commit_epoch(
         }
     }
     let begun = clock.now_ms();
-    pg.batch_execute("BEGIN; SET LOCAL statement_timeout = 5000")
-        .await
-        .map_err(pg_error(at))?;
+    pg.batch_execute(&format!(
+        "BEGIN; SET LOCAL statement_timeout = {}",
+        limit.as_millis()
+    ))
+    .await
+    .map_err(pg_error(at))?;
     let number = i64::try_from(ack.epoch).unwrap_or(i64::MAX);
     let ins = i32::from(epoch.ins());
     let rows = i64::try_from(ack.rows).unwrap_or(i64::MAX);

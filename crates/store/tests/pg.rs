@@ -2062,3 +2062,95 @@ async fn hung_server_one_connect_for_the_calls_that_wait() {
     c.count_connection(a, at).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
 }
+
+/// How long each `INSERT` into `batch` waits in the test of slow commits: above the 5 s floor of the limit, under the
+/// 15 s that one transaction that did not answer gives.
+const SLOW_COMMIT_S: u32 = 7;
+
+// Property: on a server where every epoch transaction takes 7 s, the epoch confirms once the limit adapts: the first
+// attempt ends at the 5 s floor with `Timeout` and confirms nothing, the second runs under 15 s (3 x the 5 s it waited)
+// and confirms the epoch once; the metric `bb_store_epoch_commit_limit_seconds` follows (5 s, then 15 s, then 3 x the
+// time of the confirmed one), and the transaction that timed out left no `batch` row. With the fixed 5 s, every attempt
+// ended with `Timeout`. Commits are made slow by a trigger that waits in each `INSERT` into `batch`, the row the epoch
+// writes first: a lock held once would slow only the first attempt. Source of truth: the `batch` rows read by SQL, the
+// errors of `Writer::commit`, and docs/spec/flow.md#commit-limit.
+#[tokio::test]
+async fn slow_commits_confirm_once_the_limit_adapts() {
+    let db = TempDb::new().await;
+    db.postgres()
+        .batch_execute(&format!(
+            "CREATE FUNCTION slow_batch() RETURNS trigger LANGUAGE plpgsql AS \
+               $$ BEGIN PERFORM pg_sleep({SLOW_COMMIT_S}); RETURN NEW; END $$; \
+             CREATE TRIGGER slow_batch BEFORE INSERT ON batch FOR EACH ROW EXECUTE FUNCTION slow_batch()"
+        ))
+        .await
+        .unwrap();
+    let m = StoreMetrics::default();
+    let mut w = db.writer().await.with_metrics(m.clone());
+    let mut epoch = bigbrotr_store::testkit::epoch(1);
+    bigbrotr_store::testkit::seal(&mut epoch, 1_796_860_799_900, 1_796_860_499_900);
+    let batch_rows = || async {
+        db.postgres()
+            .query_one("SELECT count(*) FROM batch", &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    match w.commit(&epoch).await {
+        Err(Error::Timeout { at, after_s: 5 }) => assert_eq!(at, "epoch transaction"),
+        other => panic!("the first attempt: {other:?}"),
+    }
+    assert_eq!(batch_rows().await, 0);
+    let after_timeout = m.epoch_commit_limit_seconds.get();
+    let ack = w.commit(&epoch).await.unwrap();
+    assert_eq!(ack.epoch, 1);
+    assert_eq!(batch_rows().await, 1);
+    assert_eq!(after_timeout, 15.0);
+    let limit = m.epoch_commit_limit_seconds.get();
+    assert!(
+        (f64::from(3 * SLOW_COMMIT_S)..45.0).contains(&limit),
+        "3 x the time of the confirmed transaction: {limit}"
+    );
+}
+
+// Property: the `governor` row carries the limit of the epoch transaction as `stages.store.commit_limit_ms`, the value
+// that the writer set on the metrics that collect gives both, and no such key while no transaction ran (0). Source of
+// truth: the value set on the metric handle, the row read by SQL.
+#[tokio::test]
+async fn governor_row_carries_the_commit_limit() {
+    let db = TempDb::new().await;
+    let m = StoreMetrics::default();
+    let pool = Pool::new(1_000_000, 1_000_000_000, 1_000_000);
+    let (_ended, ended) = mpsc::channel(1);
+    let (_running, running) = watch::channel(None);
+    let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
+    let (_collect, collect) = watch::channel(serde_json::Value::Null);
+    let mut g = Governor::new(
+        pool.credit(),
+        Limits {
+            max: 1_000_000_000,
+            disk_free_min: DiskFreeMin::Bytes(0),
+            transfer_per_month: 0,
+        },
+        Received::default(),
+        ended,
+        running,
+        epoch_tx,
+        collect,
+        m.clone(),
+    );
+    let store_part = || async {
+        let stages: String = db
+            .postgres()
+            .query_one("SELECT stages::text FROM governor", &[])
+            .await
+            .unwrap()
+            .get(0);
+        serde_json::from_str::<serde_json::Value>(&stages).unwrap()["store"].clone()
+    };
+    g.tick(db.store(), t(DAY_START)).await.unwrap();
+    assert_eq!(store_part().await.get("commit_limit_ms"), None);
+    m.epoch_commit_limit_seconds.set(21.042);
+    g.tick(db.store(), t(DAY_START + 10)).await.unwrap();
+    assert_eq!(store_part().await["commit_limit_ms"], 21_042);
+}

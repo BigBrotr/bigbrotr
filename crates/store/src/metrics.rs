@@ -35,6 +35,7 @@ pub struct StoreMetrics {
     pub epoch_rows_total: Family<TableLabel, Counter>,
     pub governor_credit_ratio: Gauge<f64, AtomicU64>,
     pub epoch_seconds: Gauge<f64, AtomicU64>,
+    pub epoch_commit_limit_seconds: Gauge<f64, AtomicU64>,
     pub parts_max: Family<TableLabel, Gauge>,
     pub merge_pool_ratio: Gauge<f64, AtomicU64>,
     pub inserts_delayed_total: Counter,
@@ -53,6 +54,7 @@ impl Default for StoreMetrics {
             epoch_rows_total: Family::default(),
             governor_credit_ratio: Gauge::default(),
             epoch_seconds: Gauge::default(),
+            epoch_commit_limit_seconds: Gauge::default(),
             parts_max: Family::default(),
             merge_pool_ratio: Gauge::default(),
             inserts_delayed_total: Counter::default(),
@@ -90,6 +92,11 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         "epoch_seconds",
         "The epoch length that the governor sends to the writer",
         m.epoch_seconds.clone(),
+    );
+    r.register(
+        "epoch_commit_limit_seconds",
+        "The time limit of the epoch transaction in PostgreSQL: 3 x the p99 of the last 100, 5 to 60 s",
+        m.epoch_commit_limit_seconds.clone(),
     );
     r.register(
         "parts_max",

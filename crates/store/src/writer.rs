@@ -9,7 +9,7 @@ mod chain_id;
 mod cold;
 mod samples;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -49,8 +49,13 @@ use crate::{Error, ch_error, count, pg, pg_error};
 const EPOCH_BYTES: usize = 128_000_000;
 /// Or at 1,000,000 rows in one buffer. As many `wanted` keys wait at most (docs/spec/flow.md#wanted-delete).
 const EPOCH_ROWS: usize = 1_000_000;
-/// The PostgreSQL transaction of an epoch that does not answer in this time does not confirm it.
-const PG_TIMEOUT: Duration = Duration::from_secs(5);
+/// The time limit of the PostgreSQL transaction of an epoch follows its measured time (docs/spec/flow.md#commit-limit):
+/// `COMMIT_FACTOR` × the p99 of the last `COMMIT_WINDOW` attempts, between `COMMIT_FLOOR` and `COMMIT_CEILING`. A
+/// transaction that does not answer in it does not confirm its epoch, and the epoch is sent again (at least once).
+const COMMIT_WINDOW: usize = 100;
+const COMMIT_FACTOR: u32 = 3;
+const COMMIT_FLOOR: Duration = Duration::from_secs(5);
+const COMMIT_CEILING: Duration = Duration::from_secs(60);
 /// A locator insert that does not answer in this time is skipped, and its insert day marked (docs/spec/flow.md#epoch,
 /// step 3).
 const LOCATOR_DEADLINE: Duration = Duration::from_secs(2);
@@ -593,6 +598,9 @@ pub struct Writer {
     /// The last epoch that `commit` acknowledged: the same epoch sent again deletes no key and leaves the list as is.
     acked: Option<u64>,
     next_epoch: u64,
+    /// The time of the last `COMMIT_WINDOW` epoch transactions, oldest first: until the answer, or the limit of one
+    /// that did not answer in it. They give the limit of the next one (`commit_limit`).
+    commits: VecDeque<Duration>,
     metrics: StoreMetrics,
     /// What the chain reads besides the rows (`chain::run`).
     pub(crate) inputs: Inputs,
@@ -767,6 +775,7 @@ impl Writer {
             }),
             acked: None,
             next_epoch: last + 1,
+            commits: VecDeque::with_capacity(COMMIT_WINDOW),
             metrics: StoreMetrics::default(),
             inputs: Inputs::default(),
             provenance: Provenance::All,
@@ -1004,14 +1013,18 @@ impl Writer {
         let client = connection.client().await?;
         let wanted = pg::wanted_keys(&self.wanted_left, epoch)?;
         let clock = &*self.inputs.clock;
+        let limit = commit_limit(&self.commits);
+        m.epoch_commit_limit_seconds.set(limit.as_secs_f64());
+        let begun = Instant::now();
         let done = timed(
             &m,
             "postgres",
             tokio::time::timeout(
-                PG_TIMEOUT,
+                limit,
                 pg::commit_epoch(
                     client,
                     clock,
+                    limit,
                     &ack,
                     epoch,
                     &wanted,
@@ -1022,6 +1035,21 @@ impl Writer {
             ),
         )
         .await;
+        // A transaction that failed tells nothing of the time of a commit; one that did not answer took at least the
+        // limit.
+        let took = match &done {
+            Ok(Ok(_)) => Some(begun.elapsed()),
+            Ok(Err(_)) => None,
+            Err(_) => Some(limit),
+        };
+        if let Some(t) = took {
+            if self.commits.len() == COMMIT_WINDOW {
+                self.commits.pop_front();
+            }
+            self.commits.push_back(t);
+            m.epoch_commit_limit_seconds
+                .set(commit_limit(&self.commits).as_secs_f64());
+        }
         match done {
             Ok(Ok(deleted)) => {
                 // An epoch sent again after its ack: its keys left the list at that ack.
@@ -1059,7 +1087,7 @@ impl Writer {
                 connection.reset();
                 return Err(Error::Timeout {
                     at: "epoch transaction".to_owned(),
-                    after_s: PG_TIMEOUT.as_secs(),
+                    after_s: limit.as_secs(),
                 });
             }
         }
@@ -1750,6 +1778,22 @@ async fn pinned(pg: &tokio_postgres::Client) -> Result<HashMap<RelayId, i64>, Er
 }
 
 /// Runs one step of the chain and observes its time in `bb_store_chain_seconds{step}`, also when it fails.
+/// The time limit of the next epoch transaction after the transaction times `commits` (docs/spec/flow.md#commit-limit):
+/// `COMMIT_FACTOR` × their p99 (the nearest rank), between `COMMIT_FLOOR` and `COMMIT_CEILING`. Under 100 times the
+/// p99 is the slowest one, so one transaction that did not answer raises the limit of the next at once: with a fixed
+/// limit, a disk on which each commit takes longer would never confirm an epoch.
+fn commit_limit(commits: &VecDeque<Duration>) -> Duration {
+    let mut sorted: Vec<Duration> = commits.iter().copied().collect();
+    sorted.sort_unstable();
+    let rank = (sorted.len() * 99).div_ceil(100);
+    let p99 = rank
+        .checked_sub(1)
+        .and_then(|i| sorted.get(i))
+        .copied()
+        .unwrap_or_default();
+    (p99 * COMMIT_FACTOR).clamp(COMMIT_FLOOR, COMMIT_CEILING)
+}
+
 async fn timed<F: Future>(m: &StoreMetrics, step: &str, f: F) -> F::Output {
     let start = Instant::now();
     let out = f.await;
@@ -1957,5 +2001,47 @@ fn network_value(network: Option<Network>) -> i8 {
         Some(Network::I2p) => 3,
         Some(Network::Loki) => 4,
         None => 5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    use super::commit_limit;
+
+    // Property: the limit of the next epoch transaction is 3 x the nearest-rank p99 of the last transaction times,
+    // within 5 s and 60 s: 5 s with no time; one transaction that did not answer in 5 s gives 15 s, then 45 s, then the
+    // 60 s that a hung server never passes; among 100 times the slowest one alone does not move it, two do.
+    // Source of truth: the nearest-rank definition (for 100 values the 99th) and docs/spec/flow.md#commit-limit, by hand.
+    #[test]
+    fn commit_limit_cases() {
+        let times = |parts: &[(usize, u64)]| -> VecDeque<Duration> {
+            parts
+                .iter()
+                .flat_map(|&(n, ms)| std::iter::repeat_n(Duration::from_millis(ms), n))
+                .collect()
+        };
+        // (transaction times, limit in ms)
+        let cases: [(VecDeque<Duration>, u64); 10] = [
+            (times(&[]), 5_000),
+            (times(&[(1, 8)]), 5_000),
+            (times(&[(1, 1_666)]), 5_000),
+            (times(&[(1, 2_000)]), 6_000),
+            (times(&[(1, 5_000)]), 15_000),
+            (times(&[(1, 5_000), (1, 15_000)]), 45_000),
+            (times(&[(1, 5_000), (1, 15_000), (1, 45_000)]), 60_000),
+            (times(&[(50, 10), (1, 7_000)]), 21_000),
+            (times(&[(99, 10), (1, 20_000)]), 5_000),
+            (times(&[(98, 10), (2, 20_000)]), 60_000),
+        ];
+        for (commits, want) in cases {
+            assert_eq!(
+                commit_limit(&commits),
+                Duration::from_millis(want),
+                "{commits:?}"
+            );
+        }
     }
 }
