@@ -3665,13 +3665,67 @@ mod chain {
         }
     }
 
-    // Property: while the writer holds 1,000,000 `wanted` keys that no transaction has deleted, the chain takes no
-    // new row: a watermark sent then waits on the channel, the next epoch is sealed without it, and once that epoch's
-    // transaction has deleted keys the chain takes it. Source of truth: the channel, the `Ack` of each epoch, and the
-    // limit of docs/spec/flow.md#epoch, step 5 (as many keys as one buffer of an epoch); each transaction deletes 500
-    // keys, one statement, as with `Ticking`.
+    /// `n` ids in byte order: the 4 bytes of each number of `from..to`, big-endian, then zeros. No `wanted` row has
+    /// them unless the test writes one.
+    fn counted_ids(from: u32, to: u32) -> Vec<EventId> {
+        (from..to)
+            .map(|n| {
+                let mut id = [0; 32];
+                id[..4].copy_from_slice(&n.to_be_bytes());
+                EventId(id)
+            })
+            .collect()
+    }
+
+    // Property: at most 1,000,000 `wanted` keys wait in the writer, as many as one buffer of an epoch holds: of an
+    // epoch with 1,000,600 keys, the transaction deletes the first 500, and the next 1,000,000 wait; the newest 100 are
+    // dropped, and their rows stay. The next transaction deletes the next 500 keys. Source of truth: the count of the
+    // waiting keys (`Writer::wanted_left`) and the `wanted` rows by SQL; docs/spec/flow.md#wanted-delete.
     #[tokio::test]
-    async fn wanted_full_holds_new_rows() {
+    async fn wanted_keys_past_the_limit_are_dropped() {
+        let db = TempDb::new().await;
+        let a = relays(&db, 1).await[0];
+        let ids = counted_ids(0, 1_000_600);
+        // Rows of the first 10 keys and of the last 10.
+        let rows: Vec<[u8; 32]> = ids[..10]
+            .iter()
+            .chain(&ids[1_000_590..])
+            .map(|i| i.0)
+            .collect();
+        wanted::insert(
+            db.postgres(),
+            i32::try_from(a.0).unwrap(),
+            std::time::SystemTime::UNIX_EPOCH,
+            &rows,
+        )
+        .await
+        .unwrap();
+        let mut w = db.writer().await.with_inputs(Ticking::inputs());
+        let mut first = testkit::epoch(1);
+        first.push_cursor(CursorMove {
+            wanted: ids.clone(),
+            ..history(a, 1_700_000_000)
+        });
+        testkit::seal(&mut first, SEAL_MS, W_MS);
+        w.commit(&first).await.unwrap();
+        assert_eq!(w.wanted_left(), 1_000_000);
+        assert_eq!(wanted_ids(&db, a).await, ids[1_000_590..]);
+        let mut second = testkit::epoch(2);
+        testkit::seal(&mut second, SEAL_MS, W_MS);
+        w.commit(&second).await.unwrap();
+        assert_eq!(w.wanted_left(), 999_500);
+        assert_eq!(wanted_ids(&db, a).await, ids[1_000_590..]);
+    }
+
+    // Property: a stop does not wait for the `wanted` keys that wait in the writer, also when 1,000,000 of them wait:
+    // with 1,004,500 keys left by the first epoch, the chain takes a watermark, and at the close of the producer it
+    // commits one more epoch, with that watermark, and returns. Each transaction deletes 500 keys (`Gated`, as
+    // `Ticking`), so a chain that took no row until fewer than 1,000,000 keys were left would commit 10 more epochs
+    // first, and here, with no deadline passed, none. Source of truth: the `batch`
+    // rows by SQL and the last `Ack`; docs/spec/flow.md#wanted-delete ("a stop never waits for a key") and the 30 s of
+    // docs/spec/collect.md#start-stop-crash.
+    #[tokio::test]
+    async fn stop_with_a_million_keys_waiting() {
         let db = TempDb::new().await;
         let a = relays(&db, 1).await[0];
         let clock = Arc::new(Gated {
@@ -3685,51 +3739,46 @@ mod chain {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (acks_tx, mut acks) = tokio::sync::watch::channel(None);
         let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx));
-        let settled = async || {
-            while tx.capacity() < tx.max_capacity() {
-                tokio::task::yield_now().await;
-            }
-        };
-        // Keys with no row: a delete of one counts as done.
-        let ids: Vec<EventId> = (0..1_000_500u32)
-            .map(|n| {
-                let mut id = [0; 32];
-                id[..4].copy_from_slice(&n.to_be_bytes());
-                EventId(id)
-            })
-            .collect();
         tx.send(Item::Cursor(CursorMove {
-            wanted: ids,
+            wanted: counted_ids(0, 1_005_000),
             ..history(a, 1_700_000_000)
         }))
         .await
         .unwrap();
-        settled().await;
-        let mut acked = async |epoch: u64| {
-            clock.release();
-            acks.wait_for(|a| a.as_ref().is_some_and(|a: &Ack| a.epoch == epoch))
-                .await
-                .unwrap()
-                .unwrap()
-        };
-        acked(1).await;
-        tx.send(Item::Watermark(W_MS)).await.unwrap();
-        for _ in 0..100 {
+        // The chain has taken the cursor: the epoch that it opened holds it.
+        while tx.capacity() < tx.max_capacity() {
             tokio::task::yield_now().await;
         }
-        assert_eq!(tx.capacity(), tx.max_capacity() - 1, "taken while full");
-        assert_eq!(acked(2).await.w_ms, 0);
-        settled().await;
-        assert_eq!(acked(3).await.w_ms, W_MS);
-        chain.abort();
+        clock.release();
+        acks.wait_for(|a| a.is_some_and(|a: Ack| a.epoch == 1))
+            .await
+            .unwrap();
+        // The chain takes the watermark while 1,000,000 keys wait; the deadline only ends a test that hangs.
+        tx.send(Item::Watermark(W_MS)).await.unwrap();
+        let taken = async {
+            while tx.capacity() < tx.max_capacity() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(300), taken)
+            .await
+            .expect("no row taken while keys wait");
+        drop(tx);
+        chain.await.unwrap().unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 2);
+        let last = acks.borrow().unwrap();
+        assert_eq!((last.epoch, last.w_ms), (2, W_MS));
     }
 
-    /// A PostgreSQL of the test's own: the image of the `postgres` service of compose.yaml, with the `mem_limit` and
-    /// the `shared_buffers` of that service in deploy/staging/compose.override.yaml. `Drop` removes the container.
+    /// A PostgreSQL of the test's own: the image of the `postgres` service of compose.yaml, with the `shared_buffers`
+    /// of that service in deploy/staging/compose.override.yaml, and its `mem_limit` from `limit` on. `Drop` removes the
+    /// container.
     struct Share {
         name: String,
         /// The admin URL, with no database.
         url: String,
+        /// The `mem_limit` of staging, in bytes.
+        memory: u64,
     }
 
     impl Share {
@@ -3781,8 +3830,6 @@ mod chain {
                 "-d",
                 "--name",
                 &name,
-                "--memory",
-                &memory,
                 "-p",
                 "127.0.0.1::5432",
                 "-e",
@@ -3797,6 +3844,7 @@ mod chain {
             let mut share = Share {
                 url: String::new(),
                 name,
+                memory: memory.parse().unwrap(),
             };
             assert!(ran, "docker run {}", share.name);
             let (_, port) = docker(&["port", &share.name, "5432/tcp"]);
@@ -3824,6 +3872,76 @@ mod chain {
             }
             share.url = format!("postgres://bigbrotr:bigbrotr@{port}/postgres");
             share
+        }
+
+        /// The plans that auto_explain logged of the statements whose text starts with `text`, from the log of the
+        /// container, once at least `n` are there. The log of a statement comes after its answer, so the read waits
+        /// for them; the deadline only ends a hang.
+        fn plans(&self, text: &str, n: usize) -> Vec<String> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(300);
+            loop {
+                let out = std::process::Command::new("docker")
+                    .args(["logs", &self.name])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "logs of {}", self.name);
+                // The server logs on stderr; an entry starts with its time, and its next lines start with a tab.
+                let log = String::from_utf8_lossy(&out.stderr).into_owned();
+                let mut entries: Vec<String> = Vec::new();
+                for line in log.lines() {
+                    match entries.last_mut() {
+                        Some(entry) if line.starts_with('\t') => {
+                            entry.push('\n');
+                            entry.push_str(line);
+                        }
+                        _ => entries.push(line.to_owned()),
+                    }
+                }
+                let query = format!("Query Text: {text}");
+                let plans: Vec<String> = entries
+                    .into_iter()
+                    .filter(|e| e.contains(" plan:") && e.contains(&query))
+                    .collect();
+                if plans.len() >= n {
+                    return plans;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{} plans of {text}",
+                    plans.len()
+                );
+            }
+        }
+
+        /// Sets the `mem_limit` of staging on the running container, with swap as Compose gives it (as much again).
+        /// Before it the server loads the rows of a test with no limit: a bulk load and an index build fill the cgroup
+        /// with dirty pages faster than a busy disk writes them, and at the limit the kernel killed the server in the
+        /// index build, 42 MB of anonymous memory (measured on this host in a full run of these tests). Call it after a
+        /// `CHECKPOINT`: the pages it leaves are clean, and the kernel drops them to fit the limit.
+        fn limit(&self) {
+            let out = std::process::Command::new("docker")
+                .args([
+                    "update",
+                    "--memory",
+                    &self.memory.to_string(),
+                    "--memory-swap",
+                    &(2 * self.memory).to_string(),
+                    &self.name,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            // The limit that the server runs under, as its cgroup reads it: the kernel rounds it down to a page.
+            let max = std::process::Command::new("docker")
+                .args(["exec", &self.name, "cat", "/sys/fs/cgroup/memory.max"])
+                .output()
+                .unwrap();
+            let max: u64 = String::from_utf8_lossy(&max.stdout).trim().parse().unwrap();
+            assert!(max <= self.memory && self.memory - max < 65_536, "{max}");
         }
 
         /// `oom_kill` of `memory.events` in the cgroup of the container, as the container reads its own.
@@ -3877,11 +3995,14 @@ mod chain {
 
     // Property: on a PostgreSQL with the memory limit and the `shared_buffers` of staging and 5,000,000 `wanted` rows
     // in random key order, an epoch with 1,000,000 `wanted` keys, as many as one buffer of an epoch holds, commits at
-    // its first attempt: its transaction ends inside its 5 s `statement_timeout`. It deletes the first keys in its
-    // order, none after them, and leaves the rest to the next epoch, whose transaction deletes the next ones. The
-    // kernel kills no process of that server: `oom_kill` stays 0 in its cgroup. Source of truth: the `wanted` rows by
-    // SQL, `memory.events` of the cgroup; #1782 (at this limit three backends were killed, each in one delete of the
-    // keys of an epoch, and 22 such deletes ended at the timeout); docs/spec/flow.md#epoch, step 5.
+    // its first attempt. Its transaction sends one `wanted` statement, of the first 500 keys in its order (the clock
+    // `Ticking` is past the 1.5 s after it), and PostgreSQL runs it by the primary key of `wanted`: an index lookup per
+    // key, no scan of the table and no hash (the plan that auto_explain logs). Those 500 rows go and no other; the next
+    // epoch deletes the next 500 the same way. The kernel kills no process of that server: `oom_kill` stays 0 in its
+    // cgroup. No time is judged here: the time of a statement on that share is measured outside the gate (#1782, its
+    // PR). Source of truth: the `wanted` rows by SQL, the plans in the log of the server, `memory.events` of the
+    // cgroup; #1782 (at this limit three backends were killed, each in one delete of the keys of an epoch, planned as a
+    // hash of the whole table); docs/spec/flow.md#wanted-delete.
     #[tokio::test]
     async fn wanted_delete_inside_the_staging_share() {
         let share = Share::start();
@@ -3914,6 +4035,25 @@ mod chain {
             .batch_execute("VACUUM ANALYZE wanted")
             .await
             .unwrap();
+        // The sessions opened after this, the writer's, log the plan of each statement. Then the limit of staging.
+        let name: String = db
+            .postgres()
+            .query_one("SELECT current_database()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        for set in [
+            "session_preload_libraries = auto_explain",
+            "auto_explain.log_min_duration = 0",
+            "auto_explain.log_parameter_max_length = 0",
+        ] {
+            db.postgres()
+                .batch_execute(&format!("ALTER DATABASE \"{name}\" SET {set}"))
+                .await
+                .unwrap();
+        }
+        db.postgres().batch_execute("CHECKPOINT").await.unwrap();
+        share.limit();
         assert_eq!(
             pg_count(&db, "SELECT count(*) FROM wanted").await,
             5_000_000
@@ -3934,23 +4074,36 @@ mod chain {
             });
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        let mut w = db.writer().await;
+        let mut w = db.writer().await.with_inputs(Ticking::inputs());
         w.commit(&epoch).await.unwrap();
-        let first = 1_000_000 - w.wanted_left();
-        assert!(first > 0, "no key deleted");
-        assert_eq!(wanted_of(&db, &keys[..first]).await, 0);
-        assert_eq!(wanted_of(&db, &keys[first..first + 1_000]).await, 1_000);
-
+        assert_eq!(w.wanted_left(), 999_500);
+        assert_eq!(wanted_of(&db, &keys[..500]).await, 0);
+        assert_eq!(wanted_of(&db, &keys[500..1_500]).await, 1_000);
         let mut next = testkit::epoch(2);
         testkit::seal(&mut next, SEAL_MS, W_MS);
         w.commit(&next).await.unwrap();
-        let second = 1_000_000 - w.wanted_left();
-        assert!(second > first, "{first} then {second}");
-        assert_eq!(wanted_of(&db, &keys[first..second]).await, 0);
+        assert_eq!(w.wanted_left(), 999_000);
+        assert_eq!(wanted_of(&db, &keys[500..1_000]).await, 0);
         assert_eq!(
             pg_count(&db, "SELECT count(*) FROM wanted").await,
-            5_000_000 - i64::try_from(second).unwrap()
+            4_999_000
         );
+
+        let plans = share.plans("DELETE FROM wanted", 2);
+        assert_eq!(plans.len(), 2, "{plans:#?}");
+        for plan in &plans {
+            // The keys of the statement: the rows of `unnest`, which the planner counts from the array it got.
+            let keys = plan.lines().find(|l| l.contains("Function Scan on d "));
+            assert!(keys.is_some_and(|l| l.contains(" rows=500 ")), "{plan}");
+            assert!(
+                plan.contains("Index Scan using wanted_pkey on wanted"),
+                "{plan}"
+            );
+            assert!(
+                !plan.contains("Seq Scan") && !plan.contains("Hash"),
+                "{plan}"
+            );
+        }
         assert_eq!(share.oom_kill(), 0);
     }
 

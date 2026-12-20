@@ -559,8 +559,8 @@ pub struct Writer {
     /// keys it deleted. A retry asks PostgreSQL whether that transaction committed, so a lost answer is never taken for
     /// the `batch` row of another writer with the same epoch number.
     sent: Option<pg::Sent>,
-    /// The `wanted` keys of acknowledged epochs whose rows no epoch transaction has deleted yet, oldest first: the
-    /// next transactions delete them before their own (docs/spec/flow.md#epoch, step 5).
+    /// The `wanted` keys of acknowledged epochs whose rows no epoch transaction has deleted yet, oldest first, at most
+    /// `EPOCH_ROWS`: the next transactions delete them before their own (docs/spec/flow.md#wanted-delete).
     wanted_left: Vec<pg::rows::wanted::Key>,
     /// The last epoch that `commit` acknowledged: the same epoch sent again deletes no key and leaves the list as is.
     acked: Option<u64>,
@@ -890,12 +890,6 @@ impl Writer {
         self.wanted_left.len()
     }
 
-    /// As many keys wait as one buffer of an epoch holds: the chain takes no new row until a transaction deletes some,
-    /// so the keys in RAM stay bounded (docs/spec/flow.md#epoch, step 5).
-    pub(crate) fn wanted_full(&self) -> bool {
-        self.wanted_left.len() >= EPOCH_ROWS
-    }
-
     /// hosts and relays copies and the `epoch_journal` row in parallel -> events (one INSERT per month partition) ->
     /// sightings, checks, id_index, tags, by_time and by_author in parallel -> sessions and samples in parallel, each
     /// step acknowledged before the next; then the `batch` row, the cursors, the repeated rows, the marks of the
@@ -978,6 +972,9 @@ impl Writer {
                 if self.acked != Some(epoch.number) {
                     self.wanted_left = wanted;
                     self.wanted_left.drain(..deleted);
+                    // At most as many keys wait as one buffer of an epoch holds: the newest past them are dropped,
+                    // and their rows stay, as at a stop (docs/spec/flow.md#wanted-delete).
+                    self.wanted_left.truncate(EPOCH_ROWS);
                 }
                 self.acked = Some(epoch.number);
             }
