@@ -19,3 +19,4 @@ Replaces: #686
 - [ ] `schema::stats_tables_sync`: `system.tables` shows `fsync_after_insert = 1` and `fsync_part_directory = 1` on every statistics table, on `imports` and on `by_arrival`, and `non_replicated_deduplication_window = 10000` on `author_kind`, `current` and `retention`
 - [ ] `schema::v04_grants`: as `collect` an `INSERT` into `by_arrival` and `retention` is acknowledged; as `census` and `reader` it is refused and no row lands (the test's own count)
 - [ ] `pg::import_id_bounds`: the 65,536th `nextval('import_id')` fails
+- [ ] Part of `docs/EXIT.md#v0.4` row 7: Coverage and statistics
