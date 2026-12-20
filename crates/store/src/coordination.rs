@@ -1,6 +1,7 @@
 //! `Coordination`: the status rows, from PostgreSQL alone, so `status` works while ClickHouse is down and shows the
-//! last state while collect is stopped (docs/spec/flow.md#status, DECISIONS.md "The status rows"): their reads, and
-//! the writes of collect into `relay_status`, the tick and the host pause (docs/spec/collect.md#backoff).
+//! last state while collect is stopped (docs/spec/flow.md#status, DECISIONS.md "The status rows"): their reads, the
+//! writes of collect into `relay_status`, the tick and the host pause (docs/spec/collect.md#backoff), and the row of
+//! each other role at its tick (`role_status`, docs/spec/data.md#postgresql).
 //!
 //! One connection, opened again after it ended (a restart of PostgreSQL, a terminated backend): a read or an
 //! idempotent write runs again once on the new connection, a count only when PostgreSQL answered that it ended the
@@ -22,6 +23,7 @@ use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::relay_status::{self, Listed, RelayStatus, Tick};
+use crate::pg::rows::role_status::{self, RoleStatus};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::{Error, pg, pg_error};
 
@@ -42,6 +44,8 @@ pub struct Snapshot {
     pub epochs: Vec<Batch>,
     /// The insert days marked for a locator rebuild, by table and day.
     pub marked_days: Vec<Mark>,
+    /// The `role_status` row of each role but collect that ever ran, in role order.
+    pub roles: Vec<RoleStatus>,
 }
 
 /// The answer for one relay URL. "Not found" and "cannot answer" are different exits (docs/spec/cli.md#exit-codes).
@@ -62,8 +66,8 @@ impl Coordination {
         Ok(Coordination { pg: Slot::new(pg) })
     }
 
-    /// The governor row, the newest `n` epochs of collect and the marked days, from one snapshot: a tick that commits
-    /// while the read runs is in all three or in none.
+    /// The governor row, the newest `n` epochs of collect, the marked days and the role rows, from one snapshot: a
+    /// tick that commits while the read runs is in all four or in none (docs/spec/data.md#postgresql, `role_status`).
     pub async fn snapshot(&mut self, n: u32) -> Result<Snapshot, Error> {
         self.run(Again::Always, |mut c| async move {
             let snapshot = snapshot(&mut c, n).await;
@@ -149,6 +153,17 @@ impl Coordination {
         .await
     }
 
+    /// Writes the row of `row.role` at its tick: the first tick inserts it, each later one replaces every column
+    /// (docs/spec/data.md#postgresql, `role_status`). One statement that gives the same row again: after an end of the
+    /// connection it runs again whole on a new one.
+    pub async fn upsert_role_status(&self, row: &RoleStatus) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = role_status::upsert(&c, row).await;
+            (c, written)
+        })
+        .await
+    }
+
     /// Counts one new connection attempt to `relay` at `at`, in its hour and its day (docs/spec/collect.md#limits). A
     /// count whose connection ended with no answer is not sent again: it can have counted. Its error is the answer,
     /// and the next call opens a new connection.
@@ -171,7 +186,7 @@ impl Coordination {
     }
 }
 
-/// The three reads of `Coordination::snapshot`, in one REPEATABLE READ READ ONLY transaction.
+/// The four reads of `Coordination::snapshot`, in one REPEATABLE READ READ ONLY transaction.
 async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
     let tx = c
         .build_transaction()
@@ -184,6 +199,7 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
         governor: governor::read(&tx).await?,
         epochs: batch::newest(&tx, COLLECT, n).await?,
         marked_days: marked_day::list(&tx).await?,
+        roles: role_status::list(&tx).await?,
     };
     end(tx).await?;
     Ok(snapshot)
