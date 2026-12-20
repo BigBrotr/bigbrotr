@@ -150,9 +150,9 @@ async fn write_relays_at_created_at() {
 // mark of another locator changes nothing. Provenance off for the insert day gives null sightings, presence and
 // write_relays with the word "not recorded", a sightings page with no item and no summary, never 0, and no word on one
 // relay, not even an `absent` from a session that covered the event; an insert day
-// with an off period and a sighting of this installation written on it reads all. A body with no sighting yet (an
-// epoch between its steps) has null sighting counts, never 0. Source of truth: docs/spec/api.md#res-event and
-// docs/spec/flow.md#epoch.
+// with an off period and a sighting of this installation written on it reads all, also after a later day wrote the
+// same sighting key again. A body with no sighting yet (an epoch between its steps) has null sighting counts, never 0.
+// Source of truth: docs/spec/api.md#res-event and docs/spec/flow.md#epoch.
 #[tokio::test]
 async fn miss_is_index_incomplete() {
     let db = fixture::database().await;
@@ -253,6 +253,21 @@ async fn miss_is_index_incomplete() {
     assert_eq!(doc.provenance, Provenance::All);
     assert_eq!(doc.sightings.map(|s| s.rows), Some(1));
     assert_eq!(doc.presence.map(|p| p.counts.served), Some(1));
+    // the same sighting key written again on a later day, in a part of its own: the key keeps its first insert day,
+    // so the insert day of `on` still has its recorded sighting
+    let mut again = Sg::of(&on, 1, "live", day + 3 * DAY + 5 * HOUR);
+    again.ins = INS + 3;
+    let copy = Rec {
+        sightings: vec![again],
+        ..Rec::default()
+    };
+    copy.write(&db).await;
+    let doc = lookup::event(&store, &Input::Event(id(&on.id)), Some(S0 + 5 * DAY))
+        .await
+        .unwrap()
+        .doc;
+    assert_eq!(doc.provenance, Provenance::All);
+    assert_eq!(doc.sightings.map(|s| s.rows), Some(1));
 
     // the insert day of `pending` holds the off period too, but read as all after a later sighting of another day
     // would be wrong: it has none, so it is off

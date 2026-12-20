@@ -193,9 +193,11 @@ impl Reads<'_> {
         if !off {
             return Ok(Provenance::All);
         }
+        // FINAL: each sighting key once, with its least `ins`, at any number of unmerged rows
+        // (docs/spec/data.md#exact-counts)
         let recorded: u64 = self
             .query(&format!(
-                "SELECT count() FROM bigbrotr.sightings \
+                "SELECT count() FROM bigbrotr.sightings FINAL \
                  WHERE created_at = {} AND id = unhex('{}') AND src = 0 AND ins = {}",
                 body.created_at, body.id, body.ins
             ))
