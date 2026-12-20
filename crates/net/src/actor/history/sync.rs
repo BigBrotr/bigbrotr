@@ -116,8 +116,9 @@ pub(super) enum Reconciled {
 impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One window of a NIP-77 relay against `local`: its session opens, the pieces are reconciled newest first, as
     /// a walk goes back from the end of its window, and the session ends with `remote_ids` summed over its pieces.
-    /// The local set holds a history permit to the end; a set that leaves no room in the whole history pool for one
-    /// answer beside it can never run: `budget`, as with no credit at the start.
+    /// The local set holds a history permit to the end, and with `Shared::samples` so do the answers of its samples;
+    /// a set that leaves no room in the whole history pool for one answer beside them can never run: `budget`, as
+    /// with no credit at the start.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, local: LocalSet) {
         // Every kind: the local set has no kinds, so a listed filter would make each local id of another kind a `have`
         // id (finding on #611).
@@ -143,16 +144,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         } else {
             match self.reserve(held.saturating_add(answers)).await {
                 Some(mut permit) => {
-                    self.local = permit.bytes();
                     // `reserve` gave the whole of it: with `no_room` false it is below the pool.
                     let answers = permit.split(u64::try_from(answers).unwrap_or(u64::MAX));
+                    self.local = permit.bytes();
                     let status = self.pieces(w, &local, session, &mut s).await;
-                    // The set is read no more: its bytes return before the samples, which wait for collect.
-                    drop(permit);
-                    drop(local);
-                    self.local = 0;
                     self.set_max(self.ctx.shared.limits.message_max);
-                    match answers {
+                    let status = match answers {
                         Some(answers)
                             if self.ctx.shared.samples
                                 && status == Status::Ok
@@ -161,7 +158,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             self.spot(session, &mut s, answers).await
                         }
                         _ => status,
-                    }
+                    };
+                    // The set holds its permit for the life of the session (docs/spec/collect.md#nip77).
+                    drop(permit);
+                    self.local = 0;
+                    status
                 }
                 None => Status::Interrupted,
             }

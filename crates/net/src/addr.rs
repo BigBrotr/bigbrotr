@@ -26,8 +26,9 @@ pub use cdn::{CdnError, CdnRanges};
 
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
-/// The start value of the global pace of new connections (`Table::pace`): the path of the development host broke at
-/// 20 new IPv4 connections a second (DECISIONS.md, the row of the probe budget of the host).
+/// The start value of the global pace of new connections (`Table::pace`): the path of the development host carried
+/// 600 of 600 new IPv4 connections at 20 a second, and 1,500 of 1,500 at 50 a second (the owner's measurement on
+/// #1072, after the tunnel; before it the path broke at 20 a second, `DECISIONS.md`, the row of the probe budget).
 pub const NEW_CONNECTIONS_PER_SECOND: usize = 20;
 /// Live sockets of collect per address; the relays beyond get socket state `revisit`.
 pub const LIVE_SOCKETS: usize = 32;
@@ -376,9 +377,9 @@ impl Table {
     }
 
     /// From now on at most `per_s` connection opens in any second over every address of the table, beside the limit
-    /// of each address (docs/spec/collect.md#limits): a start that dials thousands of relays at once never opens
-    /// more new connections a second than the path of the host carries. `NEW_CONNECTIONS_PER_SECOND` is the start
-    /// value; a table never paced has no global pace.
+    /// of each address: a start that dials thousands of relays at once never opens more new connections a second
+    /// than the path of the host carries. `NEW_CONNECTIONS_PER_SECOND` is the start value; a table never paced has
+    /// no global pace. `per_s` 0 opens nothing: the caller refuses it.
     pub fn pace(&self, per_s: usize) {
         self.inner.state().pace = Some(per_s);
     }

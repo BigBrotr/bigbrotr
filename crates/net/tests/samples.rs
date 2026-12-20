@@ -368,8 +368,9 @@ async fn no_ids_pass() {
     assert!(asked(&net).is_empty());
 }
 
-/// The session reserves the answers of its samples at its start, and the local set returns its bytes after the last
-/// piece: at the samples the history pool holds the reservation alone. At credit 0 the samples still go out and are
+/// The session reserves the answers of its samples at its start beside its local set, and holds both for its life: at
+/// the samples the history pool holds the reservation and 40 B per local id (docs/spec/flow.md#permits, item 4),
+/// and at its end nothing. At credit 0 the samples still go out and are
 /// read from it: a served need id passes and a served have id ends the session `inconsistent`. A relay whose first
 /// message is larger than the reservation (`Huge`) ends a session at credit 0 `budget`; with credit the same answer
 /// takes a top-up and the session passes.
@@ -385,7 +386,8 @@ async fn samples_read_the_reservation_at_credit_0() {
     run.actor
         .history(W, Class::Nip77, SessionId(101), Some(local(&seen)));
     let (_, reply) = to_samples(&mut run, SessionId(101)).await;
-    assert_eq!(run.pool.in_use(PoolKind::History), ANSWERS);
+    let set_bytes = 40 * u64::try_from(seen.len()).unwrap();
+    assert_eq!(run.pool.in_use(PoolKind::History), ANSWERS + set_bytes);
     run.pool.credit().set(0);
     reply
         .send(Samples {

@@ -80,15 +80,37 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// `answer` at `at`, when the live `REQ` waits for its first one (`Report::Answered`).
+    /// Whether `text`, read at `at`, is the first answer of the live `REQ` that waits for one (`answered`). Decided
+    /// when the frame is read, before it waits for its live permit: a wait of ours is no delay of the relay.
+    pub(super) async fn first_answer(&mut self, c: &mut Conn, text: &[u8], at: i64) {
+        if c.live.awaits.is_none() {
+            return;
+        }
+        let answer = match RelayMsg::parse(text) {
+            Ok(RelayMsg::Event { sub, .. }) if sub == c.live.sub => FirstAnswer::Event,
+            Ok(RelayMsg::Eose { sub }) if sub == c.live.sub => FirstAnswer::Eose,
+            Ok(RelayMsg::Closed { sub, message, .. }) if sub == c.live.sub => {
+                FirstAnswer::Closed(message)
+            }
+            Ok(RelayMsg::Other) if RelayMsg::kind(text).as_deref() == Some("AUTH") => {
+                FirstAnswer::Auth
+            }
+            _ => return,
+        };
+        self.answered(c, answer, at).await;
+    }
+
+    /// `answer` at `at`, when the live `REQ` waits for its first one (`Report::Answered`). Its delay counts only the
+    /// time in which the socket was read.
     pub(super) async fn answered(&mut self, c: &mut Conn, answer: FirstAnswer, at: i64) {
-        let Some(asked_ms) = c.live.awaits.take() else {
+        let Some(a) = c.live.awaits.take() else {
             return;
         };
+        let unread = i64::try_from(a.unread.as_millis()).unwrap_or(i64::MAX);
         let report = Report::Answered {
             relay: self.ctx.relay,
-            asked_ms,
-            ms: at.saturating_sub(asked_ms),
+            asked_ms: a.asked_ms,
+            ms: at.saturating_sub(a.asked_ms).saturating_sub(unread).max(0),
             answer,
         };
         self.emit(c, report).await;
@@ -129,22 +151,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             return None;
         };
-        if c.live.awaits.is_some() {
-            let first = match &msg {
-                RelayMsg::Event { sub, .. } if *sub == c.live.sub => Some(FirstAnswer::Event),
-                RelayMsg::Eose { sub } if *sub == c.live.sub => Some(FirstAnswer::Eose),
-                RelayMsg::Closed { sub, message, .. } if *sub == c.live.sub => {
-                    Some(FirstAnswer::Closed(message.clone()))
-                }
-                RelayMsg::Other => {
-                    (RelayMsg::kind(text).as_deref() == Some("AUTH")).then_some(FirstAnswer::Auth)
-                }
-                _ => None,
-            };
-            if let Some(answer) = first {
-                self.answered(c, answer, at).await;
-            }
-        }
         match msg {
             RelayMsg::Event { sub, event } => {
                 let now = self.ctx.shared.clock.now();

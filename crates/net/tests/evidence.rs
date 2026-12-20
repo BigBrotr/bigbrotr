@@ -17,6 +17,7 @@ use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bigbrotr_core::permit::PoolKind;
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::{Class, EventId, Method, RelayId, SessionId, Window};
 use bigbrotr_net::actor::{Delivered, Dial, FirstAnswer, LocalSet, Report, Stop};
@@ -25,7 +26,9 @@ use bigbrotr_net::dial::{DialError, Dns, Family, Kept};
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic};
 use bigbrotr_replay::{Class as ReplayClass, Header, Hostile, Nip77, Refusal};
 use common::DAY;
-use common::actor::{BASE_MS, Run, config, most_within, replay, spawn_evidence};
+use common::actor::{
+    BASE_MS, Run, config, most_within, replay, spawn_evidence, spawn_history_evidence,
+};
 use common::tap::{Play, Tap, Up};
 use tokio::time::Instant;
 
@@ -323,6 +326,142 @@ async fn a_lost_socket_gives_no_first_answer() {
     }
     // Only the second connection got its live `REQ` to the relay.
     assert_eq!(net.counters(0).reqs.len(), 1);
+}
+
+/// Restricted (review of #1850, must-fix 2): the `EOSE` that answers the live `REQ` after 1 s waits for its live
+/// permit, because the test holds the whole live pool. A wait of ours is no delay of the relay: the first answer is
+/// the `EOSE` after 1,000 ms, not 30 s of silence. Source of truth: the wait that the tap plays, and the pool that
+/// the test holds.
+#[tokio::test(start_paused = true)]
+async fn a_first_answer_that_waits_for_its_permit_is_no_silence() {
+    let net = replay(config(Vec::new(), 1, Vec::new())).await;
+    let tap = Tap::play(
+        net.addr(0),
+        answer_live(vec![(1, r#"["EOSE","live"]"#.to_owned())]),
+    )
+    .await;
+    let mut run = spawn_evidence(tap.addr);
+    let size = run.pool.size(PoolKind::Live);
+    let held = run.pool.try_take(PoolKind::Live, size).unwrap();
+    loop {
+        if let Report::Answered { answer, ms, .. } = next_evidence(&mut run).await {
+            assert_eq!((answer, ms), (FirstAnswer::Eose, 1_000));
+            break;
+        }
+    }
+    drop(held);
+    run.stop(Stop::Removed).await;
+}
+
+/// Restricted (review of #1850, must-fix 2): collect holds the reads of the relay (`Handle::hold_reads`) for 60 s, so
+/// the `EOSE` that the relay sends 1 s after the live `REQ` waits unread. That is no silence of the relay: when the
+/// hold ends the first answer is the `EOSE`, and its delay counts only the time the socket was read, so it is not
+/// above the 1 s of the relay. Source of truth: the wait that the tap plays and the test's own paused clock, which
+/// only `advance` moves past the hold.
+#[tokio::test(start_paused = true)]
+async fn a_first_answer_held_unread_is_no_silence() {
+    let net = replay(config(Vec::new(), 1, Vec::new())).await;
+    let tap = Tap::play(
+        net.addr(0),
+        answer_live(vec![(1, r#"["EOSE","live"]"#.to_owned())]),
+    )
+    .await;
+    let mut run = spawn_evidence(tap.addr);
+    run.actor.hold_reads(true);
+    assert!(matches!(next_evidence(&mut run).await, Report::Dial(_)));
+    // The live `REQ` goes out while the reads are held.
+    for _ in 0..TURNS {
+        if tap.log().iter().any(|f| f.out && live_req(&f.text)) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(tap.log().iter().any(|f| f.out && live_req(&f.text)));
+    tokio::time::advance(Duration::from_secs(60)).await;
+    run.actor.hold_reads(false);
+    match next_evidence(&mut run).await {
+        Report::Answered { answer, ms, .. } => {
+            assert_eq!(answer, FirstAnswer::Eose);
+            assert!(ms <= 1_000, "{ms}");
+        }
+        other => panic!("want the first answer, got {other:?}"),
+    }
+    run.stop(Stop::Removed).await;
+}
+
+/// Restricted (review of #1850, must-fix 1): on the history socket the count of a bucket that ended waits 20 s for
+/// room in the report channel (64 places, full of the copies of the answer), because collect reads nothing then.
+/// That wait is our own brake, not silence of the relay (docs/spec/collect.md#req-walk, rule 7): the last event,
+/// which the relay sends 25 s after the copies before it and 20 s past the 30 s silence limit, is read, and the body
+/// fetch misses no id. Source of truth: the waits that the tap plays and the test's own paused clock, which only
+/// `advance` moves past the blocked report.
+#[tokio::test(start_paused = true)]
+async fn a_blocked_count_is_no_silence() {
+    let corpus = synthetic(64);
+    let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+    let events: Vec<String> = corpus
+        .iter()
+        .map(|e| String::from_utf8(e.to_json()).unwrap())
+        .collect();
+    let ok = format!(r#"["OK","{}",true,""]"#, "0".repeat(64));
+    let ok_down = ok.clone();
+    let play = Play {
+        up: Box::new(move |text| {
+            if !text.starts_with(r#"["REQ""#) {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let event = |e: &String| format!(r#"["EVENT","{sub}",{e}]"#);
+            let mut answer: Vec<(Duration, String)> = events[..63]
+                .iter()
+                .map(|e| (Duration::ZERO, event(e)))
+                .collect();
+            answer.push((Duration::from_secs(20), ok.clone()));
+            answer.push((Duration::from_secs(45), event(&events[63])));
+            answer.push((Duration::from_secs(46), format!(r#"["EOSE","{sub}"]"#)));
+            Up::Later(answer)
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_history_evidence(tap.addr);
+    // The bucket of the paused clock ends 40 s after its start: the request goes out at 25 s, the `OK` at 45 s is in
+    // the next bucket.
+    assert_eq!((BASE_MS + 40_000).rem_euclid(BUCKET_MS), 0);
+    tokio::time::advance(Duration::from_secs(25)).await;
+    run.actor
+        .fetch(corpus.iter().map(|e| e.id).collect(), SessionId(100));
+    // The dial and 63 copies fill the 64 places.
+    for _ in 0..10 * TURNS {
+        if run.reports.len() == 64 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(run.reports.len(), 64);
+    tokio::time::advance(Duration::from_secs(20)).await;
+    for _ in 0..TURNS {
+        if tap.log().iter().any(|f| !f.out && f.text == ok_down) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    // The `OK` came: the count of the bucket before it waits for room.
+    for _ in 0..TURNS {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(run.reports.len(), 64);
+    tokio::time::advance(Duration::from_secs(20)).await;
+    let mut copies = 0;
+    let missed = loop {
+        match run.next().await {
+            Report::Copy { .. } => copies += 1,
+            Report::Fetched { missed, .. } => break missed,
+            _ => {}
+        }
+    };
+    assert_eq!((missed, copies), (Vec::new(), 64));
+    assert_eq!(run.actor.status().silence_closes, 0);
 }
 
 /// Every `EVENT`, `EOSE`, `OK` and `NEG-MSG` that the live and the history socket received counts, at its receive

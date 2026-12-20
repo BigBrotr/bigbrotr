@@ -369,9 +369,18 @@ pub(crate) fn spawn_sampling(at: SocketAddr, limits: Limits) -> Run {
 /// The actor of the relay at `at` (both parts, no live gap) that reports its dials, the first answer of each live
 /// `REQ` and the deliveries of its sockets (`Shared::evidence`); so does each actor `beside` it.
 pub(crate) fn spawn_evidence(at: SocketAddr) -> Run {
+    spawn_evidence_parts(at, Parts::Both(None))
+}
+
+/// `spawn_evidence`, the history part alone: no report of a live socket shares the channel.
+pub(crate) fn spawn_history_evidence(at: SocketAddr) -> Run {
+    spawn_evidence_parts(at, Parts::Probe)
+}
+
+fn spawn_evidence_parts(at: SocketAddr, parts: Parts) -> Run {
     spawn_shared(
         Some(at),
-        Parts::Both(None),
+        parts,
         limits(),
         "ws://replay.test",
         Guard::default(),

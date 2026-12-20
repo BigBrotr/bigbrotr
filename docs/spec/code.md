@@ -296,7 +296,8 @@ pub enum Report {
     Dial(Box<Dial>),              // with Shared::evidence: each dial of the live or history socket; a revisit (no live
                                   // place) tried no connection and gives none (collect.md#backoff, the `open` row)
     Answered { relay: RelayId, asked_ms: i64, ms: i64, answer: FirstAnswer },  // with Shared::evidence: the first
-                                  // answer of each live REQ; a socket that ends before one and before 30 s gives none
+                                  // answer of each live REQ, decided when its frame is read; `ms` and the 30 s of
+                                  // Silence count only the time the socket was read; a socket that ends first gives none
     Delivered(Delivered),         // with Shared::evidence: what one socket part (live, history) received in one bucket;
                                   // live at the bucket end, history at its next message or the end of its work item,
                                   // each at the end of its socket or of the actor; two of one relay and bucket add up
@@ -333,8 +334,9 @@ pub type Fingerprints = Arc<dyn Fn(&EventId) -> Option<[u8; 8]> + Send + Sync>;
 /// takes: the kind policy, fixed for the life of the process (config.md#reload), and the fingerprints (v0.2).
 /// `samples`: each NIP-77 session asks for its samples (`Report::Samples`); `false` asks none, as with
 /// `provenance = "off"` (collect.md#nip77). `evidence`: the actor reports `Dial`, `Answered` and `Delivered`
-/// (from v0.3); `false`: none of them. The table of the process takes the global pace of new connections from the
-/// caller (`Table::pace(per_s)`, start value `NEW_CONNECTIONS_PER_SECOND` = 20; collect.md#limits).
+/// (from v0.3); `false`: none of them. The table offers a global pace of new connections over all its addresses
+/// (`Table::pace(per_s)`, start value `NEW_CONNECTIONS_PER_SECOND` = 20, never 0); a table that no caller paced
+/// has none.
 pub struct Shared<R: dial::Resolve> { pub guard: dial::Guard, pub resolver: Arc<R>, pub table: addr::Table,
                                       pub clock: Arc<dyn addr::Clock>, pub ids: Arc<dyn Ids>, pub limits: Limits,
                                       pub policy: Arc<KindPolicy>, pub fingerprints: Fingerprints,

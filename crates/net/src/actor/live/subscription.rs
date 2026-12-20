@@ -9,7 +9,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{Method, SessionId, Window};
 
 use super::{
-    Actor, Cause, Conn, GAP, LIVE, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE, THRASH_PASSES,
+    Actor, Awaits, Cause, Conn, GAP, LIVE, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE, THRASH_PASSES,
     THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
 };
 use crate::actor::status::Socket as SocketState;
@@ -252,11 +252,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             req(c, slot, &sub, filter.clone()).await?;
             c.live.unanswered = 1;
             c.live.asked_at = self.ctx.shared.clock.now();
-            c.live.awaits = self
-                .ctx
-                .shared
-                .evidence
-                .then(|| self.ctx.shared.clock.unix_ms());
+            c.live.awaits = self.ctx.shared.evidence.then(|| Awaits {
+                asked_ms: self.ctx.shared.clock.unix_ms(),
+                unread: Duration::ZERO,
+            });
             c.live.filter = filter;
             c.live.refused = false;
             // A `REQ` after a `CLOSE` (the renewal) or with no subscription out is a new subscription; the one that

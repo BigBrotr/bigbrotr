@@ -179,9 +179,8 @@ struct Live {
     unanswered: u32,
     /// The clock time of the last `REQ` (`EOSE_WAIT`).
     asked_at: Duration,
-    /// With `Shared::evidence`: the Unix milliseconds of the last `REQ` while it has no first answer
-    /// (`Report::Answered`).
-    awaits: Option<i64>,
+    /// With `Shared::evidence`: the last `REQ` while it has no first answer (`Report::Answered`).
+    awaits: Option<Awaits>,
     filter: Filter,
     session: Option<Running>,
     /// The `req` session of the events that came before `EOSE`.
@@ -217,6 +216,16 @@ impl Live {
     fn owns(&self, sub: &str) -> bool {
         sub == self.sub || (self.unanswered > 0 && self.old_sub.as_deref() == Some(sub))
     }
+}
+
+/// A live `REQ` that waits for its first answer (`Report::Answered`).
+#[derive(Clone, Copy)]
+struct Awaits {
+    /// The Unix milliseconds of the `REQ`.
+    asked_ms: i64,
+    /// The time since the `REQ` in which the socket was not read: a brake of ours, which neither the delay of the
+    /// answer nor the silence limit counts.
+    unread: Duration,
 }
 
 /// The keepalive of one socket.
@@ -601,6 +610,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 Message::Ping(_) | Message::Frame(_) => continue,
             };
             self.deliver(c, Some(&text), at).await;
+            self.first_answer(c, &text, at).await;
             // The bytes of the message hold a live permit from here on; without room the socket is not read until
             // one is free (`Next::Permit`).
             let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
@@ -643,6 +653,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 && let Some(span) = c.pauses.resume(now)
             {
                 self.count_pause(span);
+                let since_req = now.saturating_sub(c.live.asked_at);
+                if let Some(a) = c.live.awaits.as_mut() {
+                    a.unread += span.min(since_req);
+                }
             }
             // A report that waited past the pause limit: the limit decides before the next frame is read.
             if c.pauses.unread(now) <= PAUSE_LIMIT {
@@ -650,7 +664,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
         };
         let now_ms = self.ctx.shared.clock.unix_ms();
-        if c.live.awaits.is_some() && now >= c.live.asked_at + EOSE_WAIT {
+        if silence_at(c).is_some_and(|at| now >= at) {
             self.answered(c, FirstAnswer::Silence, now_ms).await;
         }
         if let Some(done) = self.delivered.ended(now_ms) {
@@ -697,7 +711,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         });
         let times = [
             bucket_end,
-            c.live.awaits.map(|_| c.live.asked_at + EOSE_WAIT),
+            silence_at(c),
             c.resubscribe_at,
             self.quiet_until.filter(|_| !c.live.subscribed),
             c.renew_at,
@@ -713,6 +727,16 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             .filter(|&t| t > now)
             .fold(c.ping.next, Duration::min)
     }
+}
+
+/// While the socket is read: the clock time at which the live `REQ` that waits for its first answer has had 30 s of
+/// reading with none, the silence limit. Reading that stopped is no silence of the relay: an answer can wait unread.
+fn silence_at(c: &Conn) -> Option<Duration> {
+    let a = c.live.awaits?;
+    c.pauses
+        .stopped_ms()
+        .is_none()
+        .then(|| c.live.asked_at + a.unread + EOSE_WAIT)
 }
 
 /// Reading stops at `now`, when it ran.
