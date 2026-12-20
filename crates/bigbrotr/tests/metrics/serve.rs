@@ -319,13 +319,11 @@ async fn readyz_follows_the_engine() {
     assert_eq!(status, 503);
     assert!(body.starts_with("collect is not ready: W is 31,"), "{body}");
 
-    // PostgreSQL on a port that nobody listens on: every connection is refused, the same way each time.
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    // PostgreSQL at port 0, where no socket can listen: every connection is refused, the same way each time, also
+    // while other tests take ports.
     let urls = (
         format!("{}/{}", ch.trim_end_matches('/'), db.name()),
-        format!("{login}@127.0.0.1:{port}/{}", db.name()),
+        format!("{login}@127.0.0.1:0/{}", db.name()),
     );
     let (addr, _stop, _task) = server(Readiness::new(Ok(urls.clone()))).await;
     let (status, body) = get(addr, "/readyz").await;
