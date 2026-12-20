@@ -1392,7 +1392,8 @@ async fn detached_record_part() {
 // doctor or the repair of a parallel test makes it: the read holds every MergeTree table of the server, the DETACH
 // waits until the read ends, and the ATTACH after it passes (#1858). Source of truth: `system.processes` as the admin
 // user (the read has read rows, the DETACH still runs), and the reason the engine gives for the part cut here. The read
-// keeps running on 1,200 blocks of 100 rows, 0.1 s of engine time each, until the test stops it.
+// runs until the test stops it: 1,200 blocks of 100 rows, each block 0.1 s of engine time, so the read of a failed
+// test ends.
 #[tokio::test]
 async fn break_a_part_waits_for_a_detached_parts_read() {
     let db = TempDb::new().await;
