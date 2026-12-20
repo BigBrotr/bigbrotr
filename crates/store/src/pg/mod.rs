@@ -67,13 +67,22 @@ impl Store {
         .await
     }
 
-    /// The registry id of `url`: the `host` and `relay` rows are inserted when missing, with `source` as the
-    /// discovery source (docs/spec/data.md#postgresql). The writer copies the row into `relays` in the first step of
-    /// the first epoch that cites the id, so the copy is in ClickHouse before any row of the relay.
+    /// The registry id of `url`, as `relay_host` gives it.
     pub async fn relay_id(&self, url: &RelayUrl, source: &str) -> Result<RelayId, Error> {
+        self.relay_host(url, source).await.map(|(relay, _)| relay)
+    }
+
+    /// The registry id of `url` and the id of its host: the `host` and `relay` rows are inserted when missing, with
+    /// `source` as the discovery source (docs/spec/data.md#postgresql). The writer copies the row into `relays` in the
+    /// first step of the first epoch that cites the id, so the copy is in ClickHouse before any row of the relay.
+    /// Collect writes the host into each `checks` row of its own connections (docs/spec/census.md#check-result). A
+    /// relay row that is there keeps its host, also none: the host is then 0 (`host_id`), which `Epoch::push_check`
+    /// refuses.
+    pub async fn relay_host(&self, url: &RelayUrl, source: &str) -> Result<(RelayId, u32), Error> {
         let network = url.network().as_str();
-        // Both statements keep a row that is there: the call runs again whole.
-        let id: i32 = self
+        let at = "insert the relay row";
+        // Each statement keeps a row that is there: the call runs again whole.
+        let (id, host): (i32, Option<i32>) = self
             .postgres_run(Again::Always, |pg| async move {
                 pg.execute(
                     "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
@@ -82,29 +91,41 @@ impl Store {
                 .await
                 .map_err(pg_error("insert the host row"))?;
                 // norm_version 1: the URL rules v1 of core::url (docs/spec/census.md#url-rules).
-                pg.query_one(
-                    "WITH new AS (\
-                       INSERT INTO relay (url, norm_version, host, network, state, state_at, secret_path, \
-                                          discovered_at, discovered_source) \
-                       SELECT $1, 1, h.id, $2, 'active', now(), $3, now(), $4 FROM host h WHERE h.name = $5 \
-                       ON CONFLICT (url) DO NOTHING RETURNING id) \
-                     SELECT id FROM new UNION ALL SELECT id FROM relay WHERE url = $1",
-                    &[
-                        &url.as_str(),
-                        &network,
-                        &url.secret_path(),
-                        &source,
-                        &url.host(),
-                    ],
-                )
-                .await
-                .map(|r| r.get(0))
-                .map_err(pg_error("insert the relay row"))
+                let row = pg
+                    .query_opt(
+                        "WITH new AS (\
+                           INSERT INTO relay (url, norm_version, host, network, state, state_at, secret_path, \
+                                              discovered_at, discovered_source) \
+                           SELECT $1, 1, h.id, $2, 'active', now(), $3, now(), $4 FROM host h WHERE h.name = $5 \
+                           ON CONFLICT (url) DO NOTHING RETURNING id, host) \
+                         SELECT id, host FROM new UNION ALL SELECT id, host FROM relay WHERE url = $1",
+                        &[
+                            &url.as_str(),
+                            &network,
+                            &url.secret_path(),
+                            &source,
+                            &url.host(),
+                        ],
+                    )
+                    .await
+                    .map_err(pg_error(at))?;
+                // No row: another session inserted the URL and committed after this statement read its snapshot, so
+                // the insert did nothing and the read did not see the row. A new statement sees it.
+                let row = match row {
+                    Some(row) => row,
+                    None => pg
+                        .query_one("SELECT id, host FROM relay WHERE url = $1", &[&url.as_str()])
+                        .await
+                        .map_err(pg_error(at))?,
+                };
+                Ok((
+                    row.try_get(0).map_err(pg_error(at))?,
+                    row.try_get(1).map_err(pg_error(at))?,
+                ))
             })
             .await?;
-        u32::try_from(id)
-            .map(RelayId)
-            .map_err(|_| Error::NoRelay { relay: 0 })
+        let id = u32::try_from(id).map_err(|_| Error::NoRelay { relay: 0 })?;
+        Ok((RelayId(id), host_id(host)))
     }
 
     /// The position of a cursor; `None` before its first move.
@@ -168,7 +189,7 @@ impl Store {
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
-                    "SELECT id, url, network, state FROM relay WHERE id >= 0 ORDER BY id",
+                    "SELECT id, url, network, state, host FROM relay WHERE id >= 0 ORDER BY id",
                     &[],
                 )
                 .await
@@ -183,6 +204,7 @@ impl Store {
                     url: r.try_get(1).map_err(pg_error(at))?,
                     network: r.try_get(2).map_err(pg_error(at))?,
                     state: r.try_get(3).map_err(pg_error(at))?,
+                    host: host_id(r.try_get(4).map_err(pg_error(at))?),
                 })
             })
             .collect()
@@ -490,6 +512,14 @@ pub struct Registered {
     pub url: String,
     pub network: Network,
     pub state: State,
+    /// The id of its host row; 0 for a row with none, as an import pseudo relay (`host_id`).
+    pub host: u32,
+}
+
+/// The host id of a `relay` row as its `relays` copy holds it (`Writer::copy_registry`): 0 for none, the host of an
+/// import pseudo relay, and for an id below 0, which no `hosts` copy can name.
+fn host_id(host: Option<i32>) -> u32 {
+    host.and_then(|h| u32::try_from(h).ok()).unwrap_or(0)
 }
 
 text_enum! {
