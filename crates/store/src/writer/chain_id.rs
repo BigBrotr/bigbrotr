@@ -2,6 +2,8 @@
 //! that builds them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row
 //! `chain_token`, which no ClickHouse user can read, so no other user can hold a chain id and stop collect.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::{Error, ch_error, pg_error};
 
 /// The tables of the inserts that the chain of collect waits for with no deadline: the inserts with a chain id.
@@ -27,6 +29,10 @@ pub(crate) struct ChainIds {
     start: String,
     /// `:<token>`
     end: String,
+    /// Per table of `TABLES`: every request of this writer with its id was answered, so no query of it with that id
+    /// runs. The server still lists an answered query for a moment (#1518), so the next request with that id would
+    /// get code 216 from the writer's own ended query (#1834).
+    answered: [AtomicBool; TABLES.len()],
 }
 
 impl ChainIds {
@@ -48,12 +54,49 @@ impl ChainIds {
         Ok(ChainIds {
             start: format!("chain:{database}:"),
             end: format!(":{token}"),
+            answered: std::array::from_fn(|_| AtomicBool::new(false)),
         })
     }
 
     /// The id of the inserts into `table`, one of `TABLES`.
-    pub(crate) fn id(&self, table: &str) -> String {
+    fn id(&self, table: &str) -> String {
         format!("{}{table}{}", self.start, self.end)
+    }
+
+    /// `insert` with the chain id of `table` (docs/spec/data.md#writer-stopped). When every earlier request of this
+    /// writer with that id was answered, the insert also replaces a query of its user with that id: the only one left
+    /// is the writer's own ended query, which the server still lists, and the replace waits until it is gone. Else
+    /// (a new writer with no stop, a request that failed or was dropped) an earlier insert can still run, and the
+    /// insert gets code 216 beside it, as the retry rule needs. Call `answered` after its end.
+    pub(crate) fn insert<T>(
+        &self,
+        insert: clickhouse::insert::Insert<T>,
+        table: &str,
+    ) -> clickhouse::insert::Insert<T> {
+        let insert = insert.with_setting("query_id", self.id(table));
+        if self
+            .flag(table)
+            .is_some_and(|f| f.swap(false, Ordering::SeqCst))
+        {
+            insert
+                .with_setting("replace_running_query", "1")
+                .with_setting("replace_running_query_max_wait_ms", STOP_WAIT_MS)
+        } else {
+            insert
+        }
+    }
+
+    /// The request with the chain id of `table` was answered.
+    pub(crate) fn answered(&self, table: &str) {
+        if let Some(f) = self.flag(table) {
+            f.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The flag of `table` in `answered`; none for a table outside `TABLES`, whose insert then never replaces.
+    fn flag(&self, table: &str) -> Option<&AtomicBool> {
+        let i = TABLES.iter().position(|t| *t == table)?;
+        self.answered.get(i)
     }
 
     /// Sends `SELECT 1` with each chain id and `replace_running_query = 1`: the engine cancels a running query of the
@@ -62,6 +105,9 @@ impl ChainIds {
     /// answer (#1518), so `running` just after can count it; it writes nothing.
     pub(crate) async fn stop(&self, ch: &clickhouse::Client) -> Result<(), Error> {
         for table in TABLES {
+            if let Some(f) = self.flag(table) {
+                f.store(false, Ordering::SeqCst);
+            }
             ch.query("SELECT 1")
                 .with_setting("query_id", self.id(table))
                 .with_setting("replace_running_query", "1")
@@ -71,6 +117,7 @@ impl ChainIds {
                 .map_err(|e| {
                     self.error(table, &format!("stop an earlier insert into {table}"), e)
                 })?;
+            self.answered(table);
         }
         Ok(())
     }

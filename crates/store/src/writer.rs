@@ -1345,16 +1345,17 @@ impl Writer {
         for (month, rows) in months {
             let at = format!("insert events of partition {month}");
             let fail = |e| self.chain.error("events", &at, e);
-            let mut insert = self
+            let insert = self
                 .ch
                 .insert::<EventRow>("events")
                 .await
-                .map_err(ch_error(at.clone()))?
-                .with_setting("query_id", self.chain.id("events"));
+                .map_err(ch_error(at.clone()))?;
+            let mut insert = self.chain.insert(insert, "events");
             for r in rows {
                 insert.write(r).await.map_err(fail)?;
             }
             insert.end().await.map_err(fail)?;
+            self.chain.answered("events");
         }
         Ok(count(epoch.bodies.len()))
     }
@@ -1477,7 +1478,7 @@ async fn insert_all<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
     let mut insert = ch.insert::<T>(table).await.map_err(ch_error(at.clone()))?;
     if let Some(c) = chain {
         // On the insert, not the client: the describe query of the insert then gets an id of its own.
-        insert = insert.with_setting("query_id", c.id(table));
+        insert = c.insert(insert, table);
     }
     let mut n = 0;
     for r in rows {
@@ -1485,6 +1486,9 @@ async fn insert_all<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
         n += 1;
     }
     insert.end().await.map_err(fail)?;
+    if let Some(c) = chain {
+        c.answered(table);
+    }
     Ok(n)
 }
 

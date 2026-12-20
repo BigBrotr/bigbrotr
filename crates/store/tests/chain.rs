@@ -6562,6 +6562,115 @@ mod chain {
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
     }
 
+    /// `n` events in each of `months` months from 2023-01-01 plus `shift` seconds on, so an epoch of them sends one
+    /// `events` insert per month. Each start is 31 days after the one before, so with a shift under a day the drift
+    /// stays under 28 days and no month is skipped.
+    fn months(months: u64, n: usize, shift: u64) -> Vec<Event> {
+        (0..months)
+            .flat_map(|m| {
+                bigbrotr_replay::fixtures::synthetic_at(n, 1_672_531_200 + shift + m * 31 * 86_400)
+            })
+            .collect()
+    }
+
+    // Property: epochs whose bodies span 40 months, committed one after another by one writer with no retry, are each
+    // acknowledged by their first `commit`. The 40 `events` inserts of an epoch carry one chain id and go back to back,
+    // and the server lists an answered insert until a moment after its answer (#1518); without the replace, the next
+    // insert met that ended insert with code 216, `ChainHeld` (the red hosted runs of #1834). The window is wide only
+    // on a loaded server, so on an idle one this test passes without the fix too. Source of truth: the batch rows and
+    // the months of `events`, read by SQL.
+    #[tokio::test]
+    async fn epochs_of_many_months_acknowledged_at_once() {
+        let db = TempDb::new().await;
+        let relays = relays(&db, 2).await;
+        let mut w = db.writer().await;
+        for number in 1..=5_u64 {
+            let events = months(40, 2, number * 1_000);
+            w.commit(&walk(number, &events, &relays, number * 100))
+                .await
+                .unwrap();
+        }
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 5);
+        assert_eq!(
+            ch_count(
+                &db,
+                "SELECT uniqExact(toYYYYMM(toDateTime(created_at))) FROM events"
+            )
+            .await,
+            40
+        );
+        assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, 400);
+    }
+
+    // Property: an insert with a chain id replaces a query of the writer's own user with that id only when every
+    // earlier request of the writer with that id was answered; such a query then is the writer's own ended one, which
+    // the server still lists (#1518, #1834), and a held query stands in for it here. A new writer, and a writer whose
+    // request with that id failed, leave the query running and fail with `ChainHeld`: an earlier insert of a lost
+    // connection may still write, and the retry rule needs that error (docs/spec/data.md#writer-stopped). A query of
+    // another user is never replaced, also after an answered insert. Source of truth: the token read by SQL,
+    // `system.processes` as the admin user, and the batch rows read by SQL.
+    #[tokio::test]
+    async fn only_an_answered_id_replaces_its_query() {
+        let db = TempDb::new().await;
+        let token = token(&db).await;
+        let id = chain_id(&db, "events", &token);
+        let relays = relays(&db, 2).await;
+        let epochs: Vec<Epoch> = (1..=3_u64)
+            .map(|n| walk(n, &months(2, 10, n * 1_000), &relays, n * 100))
+            .collect();
+        let mut w = db.writer().await;
+
+        // A new writer: no request with the id was answered.
+        let held = hold(db.clickhouse_as("collect"), &id);
+        until_running(&db, &id, &held).await;
+        let e = w.commit(&epochs[0]).await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            "{e}"
+        );
+        assert_eq!(running(&db, &id).await, 1, "the new writer replaced it");
+        // The stop is answered for every id, and it stops the held query.
+        w.stop_earlier_inserts().await.unwrap();
+        assert!(held.await.unwrap().is_err());
+        w.commit(&epochs[0]).await.unwrap();
+
+        // Every request with the id was answered: the query of its user is replaced, and the epoch goes on.
+        let held = hold(db.clickhouse_as("collect"), &id);
+        until_running(&db, &id, &held).await;
+        w.commit(&epochs[1]).await.unwrap();
+        assert!(
+            held.await.unwrap().is_err(),
+            "the held query was not stopped"
+        );
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 2);
+
+        // Hostile: a query of another user with the true id is never replaced.
+        let held = hold(db.clickhouse_as("reader"), &id);
+        until_running(&db, &id, &held).await;
+        let e = w.commit(&epochs[2]).await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            "{e}"
+        );
+        assert_eq!(running(&db, &id).await, 1);
+        kill(&db, &id).await;
+        assert!(held.await.unwrap().is_err());
+
+        // That request failed: the next one with the id does not replace a query of its own user.
+        let held = hold(db.clickhouse_as("collect"), &id);
+        until_running(&db, &id, &held).await;
+        let e = w.commit(&epochs[2]).await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            "{e}"
+        );
+        assert_eq!(running(&db, &id).await, 1, "a failed id replaced its query");
+        kill(&db, &id).await;
+        assert!(held.await.unwrap().is_err());
+        w.commit(&epochs[2]).await.unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 3);
+    }
+
     /// One journal entry as docs/spec/data.md#postgresql lays out `epoch_journal.rows`: kind, pubkey, created_at, id,
     /// relay, method, first_seen (ms).
     type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64);

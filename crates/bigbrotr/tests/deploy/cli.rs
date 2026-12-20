@@ -242,10 +242,13 @@ fn restore_sets_each_user_from_its_file() {
         None => cli["secrets"] = json!(["backup_credentials"]),
     }
     // The data of each engine on a tmpfs, so a new container is an empty engine; the S3 server on the Compose network,
-    // so it keeps its data and its address while the engines are made again. Nothing is published.
+    // so it keeps its data and its address while the engines are made again. Nothing is published. The ClickHouse tmpfs
+    // has a size of its own: by default a tmpfs is half the RAM of the host (8 GB on a hosted runner of 16 GB), and
+    // backup run restores a piece only above the history guard of the default disk_free_min, 10 GB × 5/3 (#1834). A size
+    // is a limit, not memory that the tmpfs takes.
     project.set_overrides(&format!(
         "services:
-  clickhouse: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/clickhouse]}}
+  clickhouse: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/clickhouse:size=64g]}}
   postgres: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/postgresql]}}
   s3: {{network_mode: !reset null}}
   cli: {cli}
