@@ -49,6 +49,12 @@ impl CensusCmd {
 pub enum Error {
     /// The census chain ended before the loop: its task stopped, so no row of the census can be written.
     ChainEnded,
+    /// The PostgreSQL session that held the census lock ended (a terminated backend, a PostgreSQL restart): another
+    /// census can hold the lock from then on, so this one stops at once and commits nothing more
+    /// (docs/spec/census.md#life-cycle).
+    LockLost,
+    /// A read or the writer of the store failed.
+    Store(bigbrotr_store::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -57,11 +63,22 @@ impl std::fmt::Display for Error {
             Error::ChainEnded => {
                 f.write_str("the census chain ended: no row of the census is written")
             }
+            Error::LockLost => f.write_str(
+                "the session of the census lock ended: another census can hold this database",
+            ),
+            Error::Store(e) => std::fmt::Display::fmt(e, f),
         }
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Store(e) => Some(e),
+            Error::ChainEnded | Error::LockLost => None,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

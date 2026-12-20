@@ -13,6 +13,7 @@ macro_rules! site {
     expect(dead_code, reason = "maintain evaluates the rules with #558")
 )]
 mod alerts;
+mod census;
 mod cli;
 mod collect;
 mod config;
@@ -100,23 +101,14 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             out,
         ),
         // collect counts into the handles with #1286 (lane collect).
-        Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
+        Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
-        // The census role, `census status` and `health census` need the census lock and the reads of the census rows:
-        // doors of lane store that do not exist yet (#563). The role never runs without its lock.
-        Command::Census(cmd) => ended(
-            unbuilt(if cmd.is_role() {
-                "census"
-            } else {
-                "census status"
-            }),
-            out,
-        ),
-        Command::Health { role: Role::Census } => ended(unbuilt("health census"), out),
+        Command::Census(cmd) => census::command(&cmd, out),
+        Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
         Command::Status(args) => status::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(), out),

@@ -19,7 +19,7 @@ use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
 
-pub(crate) use serve::{COLLECT_PORT, serving};
+pub(crate) use serve::serving;
 
 /// The handles that the `register` of each crate returns. Clones count into the same series.
 #[derive(Clone, Debug)]

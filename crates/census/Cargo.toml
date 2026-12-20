@@ -14,7 +14,8 @@ clap.workspace = true
 prometheus-client.workspace = true
 schemars.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["macros", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
 
 [dev-dependencies]
 # TempDb and the census writer as the user census (docs/spec/code.md#integration).

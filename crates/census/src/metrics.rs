@@ -3,6 +3,7 @@
 //! metric has a relay label.
 
 use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_store::census::RelayCount;
 use prometheus_client::encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder};
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
@@ -50,8 +51,8 @@ impl RelaysLabel {
 /// The handles of the census metrics. Clones share the same series.
 #[derive(Clone, Debug, Default)]
 pub struct CensusMetrics {
-    /// The relays of the registry per state and health, at the end of the last round; a pair with no relay has no
-    /// series.
+    /// The relays of the registry per state and health, as read at the start and after each stored round; a pair with
+    /// no relay has no series.
     pub relays: Family<RelaysLabel, Gauge>,
     /// The end of the last finished round, in Unix seconds; 0 before the first.
     pub last_round_timestamp_seconds: Gauge,
@@ -59,7 +60,39 @@ pub struct CensusMetrics {
     pub canary_ok: Gauge,
 }
 
+/// Every state and every health of the registry: the pairs that `bb_census_relays` can have.
+const STATES: [RelayState; 4] = [
+    RelayState::Active,
+    RelayState::Dormant,
+    RelayState::Alias,
+    RelayState::Blocked,
+];
+const HEALTHS: [Health; 4] = [Health::Up, Health::Flaky, Health::Down, Health::Unknown];
+
 impl CensusMetrics {
+    /// The registry counts of a read: each pair with relays gets its count, and the series of a pair with none goes,
+    /// so a pair that dropped to 0 shows no old value. No pair is ever missing in between: a scrape sees the last
+    /// count or the new one.
+    pub fn set_relays(&self, counts: &[RelayCount]) {
+        for state in STATES {
+            for health in HEALTHS {
+                let label = RelaysLabel::new(state, health);
+                let n = counts
+                    .iter()
+                    .filter(|c| c.state == state && c.health == health)
+                    .map(|c| c.relays)
+                    .sum::<u64>();
+                if n == 0 {
+                    self.relays.remove(&label);
+                } else {
+                    self.relays
+                        .get_or_create(&label)
+                        .set(i64::try_from(n).unwrap_or(i64::MAX));
+                }
+            }
+        }
+    }
+
     /// A round that ended at `finished_ms`, with its canary result.
     pub fn round_closed(&self, finished_ms: i64, canary_ok: bool) {
         self.last_round_timestamp_seconds
@@ -74,7 +107,7 @@ pub fn register(r: &mut Registry) -> CensusMetrics {
     let r = r.sub_registry_with_prefix("bb_census");
     r.register(
         "relays",
-        "Relays of the registry per state and health, at the end of the last round",
+        "Relays of the registry per state and health, read at the start and after each stored census round",
         m.relays.clone(),
     );
     r.register(
@@ -129,5 +162,49 @@ mod tests {
         let mut text = String::new();
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         assert!(text.lines().any(|l| l == "bb_census_canary_ok 0"), "{text}");
+    }
+    // Property: a read of the registry sets one series per pair with relays, with its count, and a pair that has no
+    // relay at the next read has no series, also when two reads name the same pair twice (summed). Source of truth:
+    // the HELP line ("a pair with no relay has no series"), the counts typed here.
+    #[test]
+    fn relays_follow_each_read() {
+        let mut registry = Registry::default();
+        let m = register(&mut registry);
+        let pair = |state, health, relays| RelayCount {
+            state,
+            health,
+            relays,
+        };
+        let scrape = |registry: &Registry| {
+            let mut text = String::new();
+            prometheus_client::encoding::text::encode(&mut text, registry).unwrap();
+            text.lines()
+                .filter(|l| l.starts_with("bb_census_relays{"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        m.set_relays(&[
+            pair(RelayState::Active, Health::Up, 4),
+            pair(RelayState::Dormant, Health::Down, 2),
+        ]);
+        let mut first = scrape(&registry);
+        first.sort();
+        assert_eq!(
+            first,
+            [
+                "bb_census_relays{state=\"active\",health=\"up\"} 4",
+                "bb_census_relays{state=\"dormant\",health=\"down\"} 2"
+            ]
+        );
+        m.set_relays(&[
+            pair(RelayState::Dormant, Health::Down, 1),
+            pair(RelayState::Dormant, Health::Down, 2),
+        ]);
+        assert_eq!(
+            scrape(&registry),
+            ["bb_census_relays{state=\"dormant\",health=\"down\"} 3"]
+        );
+        m.set_relays(&[]);
+        assert!(scrape(&registry).is_empty());
     }
 }

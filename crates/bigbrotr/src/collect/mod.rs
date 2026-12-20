@@ -53,7 +53,7 @@ use crate::config::{self, Relays, seeds::Seeds};
 use crate::date::Date;
 use crate::metrics::Handles;
 
-pub(crate) use health::{health, readiness};
+pub(crate) use health::{cause, health, readiness};
 
 /// The reports of the actors and the rows of the chain wait in channels of this many messages; a full channel stops
 /// the reads of the actors. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
@@ -74,8 +74,8 @@ const MAP_HOLD_MS: i64 = 48 * 3_600_000;
 const DAY_MS: i64 = 86_400_000;
 
 /// How the role ended after a signal: SIGTERM is the clean stop of Compose (exit 0), SIGINT a Ctrl-C (exit 130,
-/// docs/spec/cli.md#exit-codes). Both stop the same way.
-enum Stopped {
+/// docs/spec/cli.md#exit-codes). Both stop the same way. The census role stops on the same signals.
+pub(crate) enum Stopped {
     Term,
     Interrupt,
 }
@@ -191,7 +191,7 @@ async fn run(
 ) -> Result<Stopped, Ended> {
     let provenance = setup.provenance;
     // Before any step: a SIGTERM during the start ends the role with nothing written.
-    let mut signals = Signals::new()?;
+    let mut signals = Signals::new().map_err(|e| Ended::Host("a signal handler", e))?;
     let resolver = Resolver::new().map_err(|e| Ended::Host("the DNS resolver", e))?;
     let begun = async {
         let started = start(ch, pg, urls, provenance, &handles.store).await?;
@@ -761,21 +761,21 @@ impl Resolve for Resolver {
     }
 }
 
-struct Signals {
+/// SIGTERM and SIGINT of a role, from the start of its runtime on.
+pub(crate) struct Signals {
     term: Signal,
     interrupt: Signal,
 }
 
 impl Signals {
-    fn new() -> Result<Signals, Ended> {
-        let handler = |kind| signal(kind).map_err(|e| Ended::Host("a signal handler", e));
+    pub(crate) fn new() -> std::io::Result<Signals> {
         Ok(Signals {
-            term: handler(SignalKind::terminate())?,
-            interrupt: handler(SignalKind::interrupt())?,
+            term: signal(SignalKind::terminate())?,
+            interrupt: signal(SignalKind::interrupt())?,
         })
     }
 
-    async fn next(&mut self) -> Stopped {
+    pub(crate) async fn next(&mut self) -> Stopped {
         tokio::select! {
             _ = self.term.recv() => Stopped::Term,
             _ = self.interrupt.recv() => Stopped::Interrupt,

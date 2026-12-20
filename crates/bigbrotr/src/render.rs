@@ -16,6 +16,7 @@ use crate::cli::Style;
 use crate::config::{Finding, kinds};
 use crate::doc::{ConfigCheckDoc, Threshold};
 
+pub(crate) mod census;
 pub(crate) mod event;
 pub(crate) mod form;
 mod inert;

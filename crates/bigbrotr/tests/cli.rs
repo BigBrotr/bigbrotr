@@ -424,10 +424,6 @@ fn v03_tree() {
         &["completions", "bash"],
         &["completions", "zsh"],
         &["completions", "fish"],
-        // Flattened from the census crate: the role and its status wait for the census doors of lane store (#563).
-        &["census"],
-        &["census", "status"],
-        &["health", "census"],
     ] {
         reads_its_arguments(args);
     }
