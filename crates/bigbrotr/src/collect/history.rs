@@ -60,6 +60,7 @@ use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::registry;
+use super::spot;
 use crate::date::{now_ms, unix_ms, unix_s};
 
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
@@ -145,6 +146,8 @@ struct Run {
     own_close: bool,
     /// The registry or the stop of collect ended it.
     stopped: bool,
+    /// The plan's window that holds it.
+    map: WindowId,
     /// A window loaded only for its local set: the plan's window was loaded before the session had a place in it.
     local_map: Option<WindowId>,
 }
@@ -649,8 +652,8 @@ impl Runner {
             return Ok(());
         };
         let mut local_map = None;
+        let map_id = self.windows[at].map;
         let local = if class == Class::Nip77 {
-            let map_id = self.windows[at].map;
             let set = super::admit::read_map(&self.parts.map).local_set(map_id, relay);
             Some(match set {
                 Some(set) => set,
@@ -706,6 +709,7 @@ impl Runner {
                 ended: None,
                 own_close: false,
                 stopped: false,
+                map: map_id,
                 local_map,
             },
         );
@@ -719,12 +723,28 @@ impl Runner {
                     run.wanted.extend(wanted);
                 }
             }
-            Toward::Checkpoint { session } => {
-                // The samples of the checks come with #586: no ids, the check passes.
+            Toward::Checkpoint { session, stretch } => {
+                let ids = match self.known(session).await {
+                    Ok(known) => {
+                        let map = super::admit::read_map(&self.parts.map);
+                        let seed = self.spread.hash_one((session.0, stretch.window.t_from));
+                        spot::missing_known(
+                            &known,
+                            &stretch,
+                            |id| Some(map.known_id(id)?.kind()),
+                            seed,
+                        )
+                    }
+                    Err(e) => {
+                        // Nothing to test is a passed check: the stretch claims no absence that a known id disproves.
+                        tracing::warn!(error = %e, session = session.0, "local set not read; the check asks no id");
+                        Vec::new()
+                    }
+                };
                 if let Some(run) = self.runs.get(&session)
                     && let Some(h) = read_actors(&self.parts.actors).get(&run.relay)
                 {
-                    h.check(session, Vec::new());
+                    h.check(session, ids);
                 }
             }
             Toward::Fetched {
@@ -746,6 +766,46 @@ impl Runner {
                 }
             }
         }
+    }
+
+    /// The ids that the relay of the walk `session` gave this installation in its window, with their `created_at`,
+    /// for its spot checks (docs/spec/collect.md#spot-checks): its local set, read once more for a relay that had no
+    /// session in the window when the plan loaded it. None with provenance `off`, which keeps no relay's ids.
+    async fn known(
+        &mut self,
+        session: SessionId,
+    ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
+        let Some(run) = self.runs.get(&session) else {
+            return Ok(Vec::new());
+        };
+        if !self.setup.provenance {
+            return Ok(Vec::new());
+        }
+        let (relay, window, loaded) = (run.relay, run.window, run.local_map);
+        let held =
+            super::admit::read_map(&self.parts.map).local_set(loaded.unwrap_or(run.map), relay);
+        if let Some(set) = held {
+            return Ok(set);
+        }
+        if loaded.is_some() {
+            return Ok(Vec::new());
+        }
+        let read = dedupe::Window::read(
+            &self.parts.store,
+            window.t_from,
+            window.t_to,
+            &[relay],
+            true,
+        )
+        .await?;
+        let mut map = super::admit::write_map(&self.parts.map);
+        let id = map.load_window(read);
+        if let Some(run) = self.runs.get_mut(&session) {
+            run.local_map = Some(id);
+        } else {
+            map.close_window(id);
+        }
+        Ok(map.local_set(id, relay).unwrap_or_default())
     }
 
     /// The actor ended a session. A NEG session that reconciled `ok` with wanted ids waits on them; every other
@@ -771,7 +831,7 @@ impl Runner {
         }
         let (relay, ids) = (run.relay, run.wanted.clone());
         run.ended = Some(e);
-        let wanted = match self.wanted(relay, &ids).await {
+        let wanted = match session_wanted(&self.parts.store, &self.parts.map, relay, &ids).await {
             Ok(w) => w,
             Err(err) => {
                 tracing::warn!(error = %err, relay = relay.0, "wanted rows not read; the session ends interrupted");
@@ -782,46 +842,6 @@ impl Runner {
         self.fetch.add(session, relay, &wanted);
         self.pump();
         self.drain().await;
-    }
-
-    /// The wanted ids of a session with the attempts of their rows and the relays that want each.
-    async fn wanted(
-        &self,
-        relay: RelayId,
-        ids: &[EventId],
-    ) -> Result<Vec<Wanted>, bigbrotr_store::Error> {
-        let attempts: HashMap<EventId, i16> = self
-            .parts
-            .store
-            .wanted(relay, ids)
-            .await?
-            .into_iter()
-            .map(|w| (EventId(w.key.id), w.attempts))
-            .collect();
-        let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
-        for (id, r) in self.parts.store.announcers(ids).await? {
-            holders.entry(id).or_default().push(r);
-        }
-        let mut seen = HashSet::new();
-        let map = super::admit::read_map(&self.parts.map);
-        Ok(ids
-            .iter()
-            .filter(|id| seen.insert(**id))
-            .filter_map(|id| {
-                let attempts = match attempts.get(id) {
-                    Some(&a) => u8::try_from(a).unwrap_or(fetch::ATTEMPTS),
-                    // Its body came since, and its row went with it: nothing to fetch.
-                    None if map.known_id(id).is_some() => return None,
-                    // Its third failure in another session deleted its rows: it failed here too.
-                    None => fetch::ATTEMPTS,
-                };
-                Some(Wanted {
-                    id: *id,
-                    holders: holders.remove(id).unwrap_or_default(),
-                    attempts,
-                })
-            })
-            .collect())
     }
 
     /// The body requests that the free connections take, the ids that failed and the sessions that wait on nothing.
@@ -879,6 +899,21 @@ impl Runner {
         };
         // Out of the hub first: no failure and no sighting reaches the Tally after its count.
         let tally = self.parts.hub.tally(session).unwrap_or_default();
+        let mut moves = Vec::new();
+        // A failed check of the actor: the session covers nothing and its wanted rows go, unfetched; its held `neg`
+        // sightings went with its end in the stage (docs/spec/collect.md#spot-checks, "What a failed check does").
+        if e.method == Method::Neg
+            && matches!(e.status, Status::Violation | Status::Inconsistent)
+            && !run.wanted.is_empty()
+        {
+            moves.push(CursorMove {
+                relay: run.relay,
+                stream: Stream::History,
+                pos: Change::Keep,
+                pinned: Change::Keep,
+                wanted: run.wanted.clone(),
+            });
+        }
         if e.method == Method::Neg {
             let end = tally.end(e.status, e.window, &self.parts.unserved);
             e.status = end.status;
@@ -901,7 +936,6 @@ impl Runner {
                 at_ms,
             })
             .collect();
-        let mut moves = Vec::new();
         let covered = !e.window.is_empty();
         if matches!(
             e.status,
@@ -1036,6 +1070,50 @@ impl Runner {
         self.pump();
         self.drain().await;
     }
+}
+
+/// The wanted ids `ids` of a NEG session of `relay` at its end, with the attempts of their rows and the relays that
+/// want each. It reads the rows of these ids only, never every row of the relay, which can be 1,000,000
+/// (docs/spec/collect.md#nip77; the memory kill of #1781).
+async fn session_wanted(
+    store: &Store,
+    map: &SharedMap,
+    relay: RelayId,
+    ids: &[EventId],
+) -> Result<Vec<Wanted>, bigbrotr_store::Error> {
+    let attempts: HashMap<EventId, i16> = store
+        .wanted(relay, ids)
+        .await?
+        .into_iter()
+        .map(|w| (EventId(w.key.id), w.attempts))
+        .collect();
+    let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
+    for (id, r) in store.announcers(ids).await? {
+        holders.entry(id).or_default().push(r);
+    }
+    let mut seen = HashSet::new();
+    let map = super::admit::read_map(map);
+    Ok(ids
+        .iter()
+        .filter(|id| seen.insert(**id))
+        .filter_map(|id| {
+            // Its body came since: nothing to fetch. Its row goes with its sighting, which can still wait for the
+            // samples of the session (`spot::Claims::arrived`), so the row can still be there.
+            if map.known_id(id).is_some() {
+                return None;
+            }
+            let attempts = match attempts.get(id) {
+                Some(&a) => u8::try_from(a).unwrap_or(fetch::ATTEMPTS),
+                // Its third failure in another session deleted its rows: it failed here too.
+                None => fetch::ATTEMPTS,
+            };
+            Some(Wanted {
+                id: *id,
+                holders: holders.remove(id).unwrap_or_default(),
+                attempts,
+            })
+        })
+        .collect())
 }
 
 /// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;

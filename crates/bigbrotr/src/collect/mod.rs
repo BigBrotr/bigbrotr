@@ -6,7 +6,8 @@
 //! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
 //! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
 //! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`); the
-//! bandwidth budget of history, and the relay status rows with the host pauses they share (`rows`).
+//! bandwidth budget of history, and the relay status rows with the host pauses they share (`rows`); the ids of the
+//! spot checks (`spot`).
 
 mod admit;
 mod flow;
@@ -15,6 +16,7 @@ mod history;
 pub(crate) mod metrics;
 mod rows;
 mod scheduler;
+mod spot;
 
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
@@ -223,7 +225,7 @@ async fn run(
         }),
         (limits, Arc::new(policy)),
         admit::fingerprints(&map),
-        bandwidth,
+        (bandwidth, provenance),
         &handles.net,
     );
 
@@ -394,16 +396,17 @@ async fn run(
     Ok(how)
 }
 
-/// What the actors of the role share (`net::actor::Shared`), with the bandwidth budget of `bandwidth`, bytes a second,
-/// `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the start, on the
-/// clock of the table. The role and the tests build it here.
+/// What the actors of the role share (`net::actor::Shared`). History: the bandwidth budget of `bandwidth`, bytes a
+/// second, `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the start,
+/// on the clock of the table; and with `samples` each NIP-77 session asks the samples of its spot checks, which
+/// provenance `off` has not (docs/spec/collect.md#nip77). The role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
     (limits, policy): (Limits, Arc<KindPolicy>),
     fingerprints: Fingerprints,
-    bandwidth: Option<u64>,
+    (bandwidth, samples): (Option<u64>, bool),
     net: &NetMetrics,
 ) -> Shared<R> {
     let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
@@ -417,7 +420,7 @@ pub(super) fn shared<R>(
         limits,
         policy,
         fingerprints,
-        samples: false,
+        samples,
         evidence: false,
     }
 }
