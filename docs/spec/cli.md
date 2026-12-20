@@ -492,6 +492,7 @@ notify    on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off
 | credit | history credit set by the governor every 10 s |
 | wanted | ids announced by NIP-77 whose body is still missing |
 | disk | the data folder's file system; the free space where history stops, and the days left at the growth of the last 7 days |
+| keep removes | on the maintain line from v0.4: the month that `keep` removes next, when, and the value that chose it, announced 24 h before ([config.md#keep](config.md#keep)); no text while none is announced |
 | backup | the target kind, the last good backup, the verify cycle ([deploy.md#backup-verify](deploy.md#backup-verify)) |
 | alerts | each firing alert with its fix and docs link |
 | notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert and heartbeat sent; `off` is a setup gap, never a warning |
