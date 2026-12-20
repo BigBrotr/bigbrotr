@@ -384,6 +384,15 @@ impl Out {
         }
     }
 
+    /// A line of a command that runs long, printed when its step ends (docs/spec/cli.md#output, "one line per
+    /// phase"): text for people only, so nothing with `--json`, whose stdout holds one document, or with `-q`, which
+    /// prints the result only.
+    pub(crate) fn step(&self, text: impl FnOnce(&Style) -> String) {
+        if !self.json && !self.style.quiet {
+            self.stdout(&self.people(text(&self.style)));
+        }
+    }
+
     /// Text that is the result as it is (a JSON Schema).
     pub(crate) fn raw(&self, text: &str) -> u8 {
         self.stdout(text)

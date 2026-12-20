@@ -810,24 +810,25 @@ Example, the default installation:
 ```
 $ bigbrotr config check
 ✓ bigbrotr.toml · hash 5e1d07c2
-key                            value                                              origin
-collect.relays                 discovered → 1,812 active relays                   bigbrotr.toml:9
-collect.networks               clearnet                                           default
-collect.since                  all                                                default
-collect.keep                   off                                                default
-collect.provenance             all                                                default
-collect.default                full                                               default
-collect.kinds.encrypted        lean → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234   default
-ephemeral kinds                skip → 20000-29999                                 default
-collect.auth                   off                                                default
-census.publish.enabled         false                                              default
-rank.seeds                     none: no ranking                                   default
-rank.publish.enabled           false                                              default
-resources.memory               11GB                                               bigbrotr.toml:44
-resources.connections          2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
-resources.disk_free_min        10 GB                                              computed: auto, the 10 GB floor (no partition yet)
-resources.bandwidth            5MB/s                                              default
-resources.transfer_per_month   no limit                                           default
+key                                   value                                              origin
+collect.relays                        discovered → 1,812 active relays                   bigbrotr.toml:9
+collect.networks                      clearnet                                           default
+collect.since                         all                                                default
+collect.keep                          off                                                default
+collect.provenance                    all                                                default
+collect.default                       full                                               default
+collect.kinds.encrypted               lean → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234   default
+ephemeral kinds                       skip → 20000-29999                                 default
+collect.auth                          off                                                default
+census.publish.enabled                false                                              default
+rank.seeds                            none: no ranking                                   default
+rank.publish.enabled                  false                                              default
+resources.memory                      11GB                                               bigbrotr.toml:44
+resources.connections                 2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
+resources.disk_free_min               10 GB                                              computed: auto, the 10 GB floor (no partition yet)
+resources.bandwidth                   5MB/s                                              default
+resources.transfer_per_month          no limit                                           default
+resources.new_connections_per_second  20/s → collect 67 ms · census 200 ms between opens  default
 filters   live and history ask for all kinds; skipped kinds are dropped at admission
 relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators), no operator contact
 memory    11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62 · postgres 0.27 · fixed first: census 1.07 · maintain 1.07
@@ -1136,6 +1137,7 @@ memory = "11GB"                      # the whole installation; computed need for
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
+# new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 
 [serve]
 # access = "private"                 # every request needs a token (bigbrotr open); "public": anonymous reads of pages and /v1

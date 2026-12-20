@@ -22,6 +22,26 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::probe::ProbeDoc),
         },
         Document {
+            name: "key.show",
+            major: 1,
+            schema: || schemars::schema_for!(crate::key::ShowDoc),
+        },
+        Document {
+            name: "key.new",
+            major: 1,
+            schema: || schemars::schema_for!(crate::key::WrittenDoc<crate::key::NewFormat>),
+        },
+        Document {
+            name: "key.import",
+            major: 1,
+            schema: || schemars::schema_for!(crate::key::WrittenDoc<crate::key::ImportFormat>),
+        },
+        Document {
+            name: "maintain.rebuild",
+            major: 1,
+            schema: || schemars::schema_for!(crate::maintain::RebuildDoc),
+        },
+        Document {
             name: "status.relay",
             major: 1,
             schema: || schemars::schema_for!(crate::status::RelayDoc),
@@ -147,6 +167,7 @@ pub(crate) struct CollectPlan {
     pub(crate) history_cap_bytes: u64,
     /// The total cold buffer quota: 1/8 of the rest, at most 512 MB.
     pub(crate) cold_total_bytes: u64,
+    /// The cold quota of one relay: 1/8 of the total, from 2 MiB to 32 MB.
     pub(crate) cold_per_relay_bytes: u64,
     pub(crate) max_event_size_bytes: u64,
     /// The WebSocket message limit: `max_event_size` + 1 KiB.
@@ -267,7 +288,7 @@ impl ConfigCheckDoc {
                     live_pool_bytes: k.live_bytes,
                     history_cap_bytes: k.history_cap,
                     cold_total_bytes: k.cold_total,
-                    cold_per_relay_bytes: config::COLD_PER_RELAY,
+                    cold_per_relay_bytes: k.cold_per_relay,
                     max_event_size_bytes: c.max_event_size,
                     message_limit_bytes: d.message_limit,
                 },

@@ -887,7 +887,7 @@ Shared CDN addresses are exempt from the socket caps, not from the open rate, be
 | Keepalive | ping every 60 s; 2 missed pongs | socket closed, session `interrupted` |
 | Invalid ids or signatures | > 1% of copies and ≥ 10, per session | close, `violation`, violation wait |
 | Out of filter | > 1% of a page | `violation` |
-| Cold rows in RAM | 32 MB per relay; at most 512 MB in total | that relay is not read; its live cursor stays pinned; a pause over the limit ends its live session; at the total: no new history permit ([flow.md#cold-quota](flow.md#cold-quota)) |
+| Cold rows in RAM | per relay 1/8 of the cold total, from 2 MiB to 32 MB ([flow.md#permits](flow.md#permits)); at most 512 MB in total | that relay is not read; its live cursor stays pinned; a pause over the limit ends its live session; at the total: no new history permit ([flow.md#cold-quota](flow.md#cold-quota)) |
 | Ids without body | 1,000,000 wanted rows per relay | no NIP-77 credit for that relay until they go down |
 | Credit share | to the relay with the fewest bytes served in 24 h | large relays wait their turn |
 | New bodies | no cap | alert `SoleSourceHigh`; past the history guard its live subscription closes first ([flow.md#give-up-order](flow.md#give-up-order)) |
