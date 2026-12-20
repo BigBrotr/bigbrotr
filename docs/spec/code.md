@@ -609,21 +609,22 @@ Release: v0.1.
 
 Load, speed, a flaky result or a clash with another test is never a reason for a test of the gate to start an engine of its own: on the shared pair each one is a defect of the test or of the product ([test groups](#test-groups)). The rules for each container and Compose project that such a test or measurement starts:
 
-- An engine service (ClickHouse, PostgreSQL) runs the image that `compose.yaml` names for it.
-- The name of a Compose project, or of a container that outlives one foreground command (`docker run -d`), starts with `t_<unix>_`, the unix seconds of its start, as the name of a test database does.
-- A container that runs an engine server (the entry point of an engine image) runs under a memory limit from its start: the `mem_limit` of the Compose file it runs, or, for a container of the image alone, at most the `mem_limit` of its service in `compose.yaml`. A lower limit of a target (case 3) is set on the running container (`docker update`), with memory and swap as the target's Compose file gives them, and read back from its cgroup (`memory.max`).
+- A service that runs an engine server (ClickHouse, PostgreSQL) runs the image that `compose.yaml` names for it.
+- The name of a Compose project, or of a container that outlives one foreground command (`docker run -d`), starts with `t_<unix>_`, the unix seconds of its start, as the name of a test database does. The one exception is the BuildKit builder that `deploy/staging/install` starts for the project of a test (`docker buildx create --name <project>`): buildx names its container `buildx_buildkit_<project>0` and its named volume `buildx_buildkit_<project>0_state`, and `docker buildx rm --force <project>` removes both.
+- A container that runs the server of an engine image (its default command) runs under a memory limit from its start: the `mem_limit` of the Compose file it runs, or, for a container of the image alone, at most the `mem_limit` of its service in `compose.yaml`. A lower limit of a target (case 3) is set on the running container (`docker update`), with memory and swap as the target's Compose file gives them, and read back from its cgroup (`memory.max`).
 - It publishes no port, or a port on 127.0.0.1 that Docker chooses, or, to make a start fail, a port that the test holds open itself. It never takes a fixed port or one that another program can take first, so never a port of the shared pair or of staging. A Compose project of `compose.yaml` that needs ports sets them with `ports: !override [...]`: Compose adds the ports of an override file to the fixed ports of `compose.yaml`.
 - The test changes only its own containers: it updates, restarts or stops no shared engine and nothing of staging.
-- It is removed with its volumes when the test ends, also when the test fails (`Drop`: `docker rm -f -v <name>`, or `docker compose -p <name> down -v`). With no `-v`, each container of an image that declares a `VOLUME` (both engine images do) leaves an anonymous volume.
+- It is removed with its volumes when the test ends, also when the test fails (`Drop`: `docker rm -f -v <name>`, or `docker compose -p <name> down -v`). With no `-v`, each container of an image that declares a `VOLUME` (both engine images do) leaves an anonymous volume. A container that the test removes before it ends leaves no volume either: it is removed with `-v` (`docker rm -f -v`, `docker compose rm -s -f -v`), or each `VOLUME` path of its image holds a tmpfs or a named volume that the test removes itself. The `down -v` at the end does not reach the volume of a container that is already gone.
 - An agent runs at most one engine pair of its own at a time outside a test (a case-4 measurement, or the stack of an issue that changes `compose.yaml` or the engine config), names its project as above, and removes it before its run ends.
 
 The tests of case 2 that do not meet these rules yet, each with a finding line that gives its fix:
 
 - the tests of `crates/replay/tests/loadtest.rs` that remove their containers with `docker rm -f` and no `-v` (#605);
+- `every_start_of_a_service_changes_its_reading` in that file: it removes `collect` with `docker compose rm -s -f` and no `-v`, so the anonymous volume of that container stays after `down -v` (#605);
 - `readload::clients_are_reader` in that file: a ClickHouse server with no memory limit, on a port that `free_port` picks, not Docker (#605);
 - `install_switch_ends_the_run` (`crates/bigbrotr/tests/deploy/install.rs`): it removes its project with no `Drop` and no `-v` (#602).
 
-A test that a kill ends before its `Drop` leaves its containers and volumes, and nothing removes them yet: the full gate drops only the test databases (#612). A new test of this kind outside the files of case 2 adds its name to this list in its PR, with a `Spec change:` line when its issue cites this section; else the PR is a `Spec conflict:` on this section.
+A test that a kill ends before its `Drop` leaves its containers, volumes and builder, and nothing removes them yet: the full gate drops only the test databases (#612). A new test of this kind outside the files of case 2 adds its name to this list in its PR, with a `Spec change:` line when its issue cites this section; else the PR is a `Spec conflict:` on this section.
 
 ```rust
 // crates/store/tests/chain.rs
