@@ -683,9 +683,10 @@ mod chain {
         assert_eq!((last.epoch, last.w_ms), (2, W_MS));
     }
 
-    /// A PostgreSQL of the test's own: the image of the `postgres` service of compose.yaml, with the `shared_buffers`
-    /// of that service in deploy/staging/compose.override.yaml, and its `mem_limit` from `limit` on. `Drop` removes the
-    /// container.
+    /// A PostgreSQL of the test's own (docs/spec/code.md#own-engine, case 3): a container `t_<unix>_<random>` of the
+    /// image of the `postgres` service of compose.yaml, on a port of 127.0.0.1 that Docker chooses, with the
+    /// `shared_buffers` of that service in deploy/staging/compose.override.yaml. It starts under the `mem_limit` of
+    /// compose.yaml and runs under the one of staging from `limit` on. `Drop` removes the container and its volume.
     struct Share {
         name: String,
         /// The admin URL, with no database.
@@ -714,6 +715,7 @@ mod chain {
                     .to_owned()
             };
             let image = value(&dev, "image:");
+            let start_memory = value(&dev, "mem_limit:");
             let memory = value(&staging, "mem_limit:");
             let buffers = staging
                 .split("shared_buffers=")
@@ -723,11 +725,7 @@ mod chain {
                 .next()
                 .unwrap()
                 .to_owned();
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let name = format!("t_share_{}_{nanos}", std::process::id());
+            let name = testkit::fresh_name();
             let docker = |args: &[&str]| {
                 let out = std::process::Command::new("docker")
                     .args(args)
@@ -743,6 +741,8 @@ mod chain {
                 "-d",
                 "--name",
                 &name,
+                "--memory",
+                &start_memory,
                 "-p",
                 "127.0.0.1::5432",
                 "-e",
@@ -784,7 +784,21 @@ mod chain {
                 );
             }
             share.url = format!("postgres://bigbrotr:bigbrotr@{port}/postgres");
+            // The server has a limit from its start (`memory.max` is a number), above the one of staging.
+            let max = share.memory_max();
+            assert!(max > share.memory, "{max}");
             share
+        }
+
+        /// The memory limit that the server runs under, in bytes, as its cgroup reads it.
+        fn memory_max(&self) -> u64 {
+            let out = std::process::Command::new("docker")
+                .args(["exec", &self.name, "cat", "/sys/fs/cgroup/memory.max"])
+                .output()
+                .unwrap();
+            let max = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            max.parse()
+                .unwrap_or_else(|_| panic!("memory.max of {}: {max:?}", self.name))
         }
 
         /// The plans that auto_explain logged of the statements whose text starts with `text`, from the log of the
@@ -827,10 +841,11 @@ mod chain {
         }
 
         /// Sets the `mem_limit` of staging on the running container, with swap as Compose gives it (as much again).
-        /// Before it the server loads the rows of a test with no limit: a bulk load and an index build fill the cgroup
-        /// with dirty pages faster than a busy disk writes them, and at the limit the kernel killed the server in the
-        /// index build, 42 MB of anonymous memory (measured on this host in a full run of these tests). Call it after a
-        /// `CHECKPOINT`: the pages it leaves are clean, and the kernel drops them to fit the limit.
+        /// Before it the server loads the rows of a test under the limit of compose.yaml: a bulk load and an index
+        /// build fill the cgroup with dirty pages faster than a busy disk writes them, and at the limit of staging the
+        /// kernel killed the server in the index build, 42 MB of anonymous memory (measured on this host in a full run
+        /// of these tests). Call it after a `CHECKPOINT`: the pages it leaves are clean, and the kernel drops them to
+        /// fit the limit.
         fn limit(&self) {
             let out = std::process::Command::new("docker")
                 .args([
@@ -848,12 +863,8 @@ mod chain {
                 "{}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            // The limit that the server runs under, as its cgroup reads it: the kernel rounds it down to a page.
-            let max = std::process::Command::new("docker")
-                .args(["exec", &self.name, "cat", "/sys/fs/cgroup/memory.max"])
-                .output()
-                .unwrap();
-            let max: u64 = String::from_utf8_lossy(&max.stdout).trim().parse().unwrap();
+            // The kernel rounds the limit down to a page.
+            let max = self.memory_max();
             assert!(max <= self.memory && self.memory - max < 65_536, "{max}");
         }
 

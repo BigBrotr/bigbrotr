@@ -471,9 +471,10 @@ async fn remove(name: &str, ch: &ClickHouseUrl, pg: &tokio_postgres::Config) -> 
     dropped.map_err(|e| e.to_string())
 }
 
-/// `t_<unix seconds>_<16 hex digits>`, from the standard library only: the random keys of `RandomState` (new keys per
+/// `t_<unix seconds>_<16 hex digits>`, the name of a test database or of a container of a test's own
+/// (docs/spec/code.md#own-engine). From the standard library only: the random keys of `RandomState` (new keys per
 /// process, a different hasher per call) over a counter of this process.
-fn fresh_name() -> String {
+pub fn fresh_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
