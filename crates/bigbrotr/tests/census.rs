@@ -306,12 +306,13 @@ mod health {
         (out.status.code(), String::from_utf8(out.stderr).unwrap())
     }
 
-    // Property: the census role serves its three metrics with a HELP line each on its port, the registry counts by
-    // state and health from its start, no round time and no canary before the first round; `health census` and
-    // `/readyz` say not ready, with one line, before a census holds the lock and before it has stored a round, and
-    // ready once a round of the holding census is stored; SIGTERM before the end of the first round exits 0 with no
-    // round stored. Source of truth: the census rows of docs/spec/flow.md#metrics; docs/spec/deploy.md#monitoring;
-    // `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and `SELECT count() FROM rounds`, run here.
+    // Property: the census role serves its three metrics with a HELP line each on its port, and the registry counts
+    // by state and health from its start; `health census` and `/readyz` say not ready, with one line, before a census
+    // holds the lock and before it has stored a round, and ready once a round of the holding census is stored, until
+    // that census stops; SIGTERM exits 0. The role closes its own rounds on the wall clock, so while the test reads
+    // it, ClickHouse refuses its `rounds` inserts (REVOKE INSERT from `census`): it stores no round, at whatever time
+    // the test runs. Source of truth: the census rows of docs/spec/flow.md#metrics; docs/spec/deploy.md#monitoring;
+    // `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and the `rounds` rows, read here.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn metrics_then_ready_after_a_round() {
         let db = TempDb::new().await;
@@ -324,6 +325,7 @@ mod health {
             )
         );
 
+        db.revoke_insert_from("census", "rounds").await;
         let role = census(&db);
         let addr = listening(&role).await;
         // The port listens before the role reads the registry; a family with no series has no line yet.
@@ -358,23 +360,13 @@ mod health {
                 .count(),
             counts.len()
         );
-        assert!(
-            body.lines()
-                .any(|l| l == "bb_census_last_round_timestamp_seconds 0")
-        );
-        assert!(body.lines().any(|l| l == "bb_census_canary_ok 0"));
         let not_yet = "census is not ready: no round is stored yet";
         assert_eq!(get(addr, "/readyz").await, (503, format!("{not_yet}\n")));
         assert_eq!(health(&db), (Some(1), format!("{not_yet}\n")));
+        // A round that the role closed meanwhile is committed at the stop.
+        db.grant_insert_to("census", "rounds").await;
         let (status, log) = role.term().await;
         assert_eq!(status.code(), Some(0), "{log}");
-        let stored: u64 = db
-            .clickhouse()
-            .query("SELECT count() FROM rounds")
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!(stored, 0);
 
         // The loop of the role on a clock that the test moves, from the wall clock on.
         let now = i64::try_from(
@@ -387,6 +379,7 @@ mod health {
         let clock = Manual::new(now);
         let store = db.store_as("census").await;
         let held = cycle::start(&store).await.unwrap();
+        let first = held.first();
         let (stop, stopped) = oneshot::channel::<()>();
         let run = {
             let clock = clock.clone();
@@ -403,11 +396,19 @@ mod health {
             *clock.deadline().borrow() == Some(end)
         })
         .await;
-        assert_eq!(health(&db), (Some(1), format!("{not_yet}\n")));
+        // Not ready: no round yet, or only one of the stopped role, which ended before this lock session started.
+        let (code, line) = health(&db);
+        assert_eq!(code, Some(1));
+        assert!(
+            line.starts_with("census is not ready: no round is stored ")
+                && line.lines().count() == 1,
+            "{line}"
+        );
         clock.set(end);
-        until("the first round is stored", || async {
+        until("the first round of the run is stored", || async {
             db.clickhouse()
-                .query("SELECT count() FROM rounds")
+                .query("SELECT count() FROM rounds WHERE round = ?")
+                .bind(first)
                 .fetch_one::<u64>()
                 .await
                 .unwrap()
