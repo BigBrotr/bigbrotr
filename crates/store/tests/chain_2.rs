@@ -27,7 +27,7 @@ mod chain {
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, EPOCH_MIN, Inputs, Item};
     use bigbrotr_store::dedupe::Map;
     use bigbrotr_store::pg::rows::wanted;
-    use bigbrotr_store::writer::{Cold, ColdBytes, Hot, Writer};
+    use bigbrotr_store::writer::{Cold, ColdBytes, Hot, WantedKeys, Writer};
     use proptest::prelude::*;
     use proptest::test_runner::{Config, TestRunner};
     use sha2::{Digest, Sha256};
@@ -434,9 +434,10 @@ mod chain {
     // keys it did not reach go in the next epoch transactions, before their own and oldest first: of 1,200 keys of relay a, the first
     // transaction deletes the first 500 in key order, an empty epoch the next 500, and an epoch with 5 keys of relay b
     // the last 200 and those 5. No row of a key that no epoch named leaves. The same epoch sent again after its ack
-    // deletes nothing more and leaves the waiting keys as they are. Each transaction is past its 1.5 s when it would
-    // send its first statement, as on a slow engine, and still sends it. Source of truth: the `wanted` rows by SQL;
-    // the clock gives each transaction one statement of 500 keys (`Ticking`); docs/spec/flow.md#epoch, step 5.
+    // deletes nothing more and leaves the waiting keys as they are: their watch does not change. Each transaction is
+    // past its 1.5 s when it would send its first statement, as on a slow engine, and still sends it. Source of truth:
+    // the `wanted` rows by SQL; the clock gives each transaction one statement of 500 keys (`Ticking`);
+    // docs/spec/flow.md#epoch, step 5.
     #[tokio::test]
     async fn wanted_keys_wait_for_the_next_epochs() {
         let db = TempDb::without_fsync().await;
@@ -453,6 +454,7 @@ mod chain {
             .await
             .unwrap();
         let mut w = db.writer().await.with_inputs(Ticking::inputs());
+        let mut keys = w.wanted_keys();
         let epoch = |n: u64, relay: RelayId, wanted: &[EventId]| {
             let mut e = testkit::epoch(n);
             e.push_cursor(CursorMove {
@@ -467,16 +469,18 @@ mod chain {
         let mut asked = ids[..1_200].to_vec();
         asked.reverse();
         w.commit(&epoch(1, a, &asked)).await.unwrap();
-        assert_eq!(w.wanted_left(), 700);
+        assert_eq!(keys.borrow_and_update().waiting, 700);
         assert_eq!(wanted_ids(&db, a).await, ids[500..1_210]);
         let second = epoch(2, a, &[]);
         w.commit(&second).await.unwrap();
+        assert_eq!(keys.borrow_and_update().waiting, 200);
         assert_eq!(wanted_ids(&db, a).await, ids[1_000..1_210]);
         w.commit(&second).await.unwrap();
-        assert_eq!(w.wanted_left(), 200);
+        assert!(!keys.has_changed().unwrap(), "sent again after its ack");
+        assert_eq!(keys.borrow().waiting, 200);
         assert_eq!(wanted_ids(&db, a).await, ids[1_000..1_210]);
         w.commit(&epoch(3, b, &ids[..5])).await.unwrap();
-        assert_eq!(w.wanted_left(), 0);
+        assert_eq!(keys.borrow_and_update().waiting, 0);
         assert_eq!(wanted_ids(&db, a).await, ids[1_200..1_210]);
         assert_eq!(wanted_ids(&db, b).await, ids[5..10]);
     }
@@ -573,7 +577,7 @@ mod chain {
     // sort before every id of A: its transaction deletes the next 500 of A, 1,000,000 keys wait, and the 100 dropped
     // are of B, so the next transaction deletes the next 500 of A, the oldest that wait. A writer that dropped the
     // oldest keys, or those with the highest ids, would leave rows of A[1,000..1,010] there. The rows of the dropped
-    // keys stay. Source of truth: the count of the waiting keys (`Writer::wanted_left`) and the `wanted` rows by SQL;
+    // keys stay. Source of truth: the count of the waiting keys (`Writer::wanted_keys`) and the `wanted` rows by SQL;
     // docs/spec/flow.md#wanted-delete.
     #[tokio::test]
     async fn wanted_keys_past_the_limit_are_dropped() {
@@ -614,19 +618,19 @@ mod chain {
             e
         };
         w.commit(&epoch(1, a_keys)).await.unwrap();
-        assert_eq!(w.wanted_left(), 999_900);
+        assert_eq!(w.wanted_keys().borrow().waiting, 999_900);
         assert_eq!(
             wanted_ids(&db, a).await,
             [&b_keys[690..], &a_keys[500..510], &a_keys[1_000..1_010]].concat()
         );
         w.commit(&epoch(2, b_keys)).await.unwrap();
-        assert_eq!(w.wanted_left(), 1_000_000);
+        assert_eq!(w.wanted_keys().borrow().waiting, 1_000_000);
         assert_eq!(
             wanted_ids(&db, a).await,
             [&b_keys[690..], &a_keys[1_000..1_010]].concat()
         );
         w.commit(&epoch(3, &[])).await.unwrap();
-        assert_eq!(w.wanted_left(), 999_500);
+        assert_eq!(w.wanted_keys().borrow().waiting, 999_500);
         assert_eq!(wanted_ids(&db, a).await, b_keys[690..]);
     }
 
@@ -681,6 +685,102 @@ mod chain {
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 2);
         let last = acks.borrow().unwrap();
         assert_eq!((last.epoch, last.w_ms), (2, W_MS));
+    }
+
+    // Property: what collect reads on `Writer::wanted_keys` at each acknowledgement of a running chain is the number of
+    // `wanted` keys that its epochs sent, less those whose rows the transactions deleted and those dropped past the
+    // limit, and the limit that the writer was given. Bodies come faster than the keys go, the hostile case of #1855:
+    // epochs of 1,200, 600 and 900 keys, one statement of 500 keys per transaction (`Gated`), a limit lowered to 1,000.
+    // The third ack drops the newest 200 keys, two empty epochs take the waiting keys to 0, and the rows of the dropped
+    // keys stay. The value of an epoch is there when its ack is, and an ack that leaves the number as it was does not
+    // change the watch. The sender ends with the chain. Source of truth: the keys the test sent, and the rows that left
+    // `wanted`, by SQL; docs/spec/flow.md#wanted-delete.
+    #[tokio::test]
+    async fn wanted_keys_on_the_watch_at_each_ack() {
+        const LIMIT: usize = 1_000;
+        let db = TempDb::without_fsync().await;
+        let a = relays(&db, 1).await[0];
+        let ids = counted_ids(0, 2_700);
+        let raw: Vec<[u8; 32]> = ids.iter().map(|i| i.0).collect();
+        wanted::insert(
+            db.postgres(),
+            i32::try_from(a.0).unwrap(),
+            std::time::SystemTime::UNIX_EPOCH,
+            &raw,
+        )
+        .await
+        .unwrap();
+        let clock = Arc::new(Gated {
+            now: std::sync::atomic::AtomicI64::new(SEAL_MS),
+            released: tokio::sync::watch::Sender::new(0),
+        });
+        let w = db
+            .writer()
+            .await
+            .with_inputs(Inputs {
+                clock: clock.clone(),
+                ..Inputs::default()
+            })
+            .with_wanted_limit(LIMIT);
+        let mut keys = w.wanted_keys();
+        assert_eq!(
+            *keys.borrow_and_update(),
+            WantedKeys {
+                waiting: 0,
+                limit: LIMIT
+            }
+        );
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (acks_tx, mut acks) = tokio::sync::watch::channel(None);
+        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx));
+        // (the keys of the epoch, the keys dropped at its ack, the keys that wait after it)
+        let epochs: [(&[EventId], usize, usize); 6] = [
+            (&ids[..1_200], 0, 700),
+            (&ids[1_200..1_800], 0, 800),
+            (&ids[1_800..], 200, LIMIT),
+            (&[], 0, 500),
+            (&[], 0, 0),
+            (&[], 0, 0),
+        ];
+        let (mut sent, mut dropped) = (0, 0);
+        for (n, (wanted, drops, waiting)) in (1_u64..).zip(epochs) {
+            if !wanted.is_empty() {
+                tx.send(Item::Cursor(CursorMove {
+                    wanted: wanted.to_vec(),
+                    ..history(a, 1_700_000_000 - n)
+                }))
+                .await
+                .unwrap();
+                // The open epoch holds the keys before its deadline passes.
+                while tx.capacity() < tx.max_capacity() {
+                    tokio::task::yield_now().await;
+                }
+            }
+            clock.release();
+            acks.wait_for(|a| a.is_some_and(|a: Ack| a.epoch == n))
+                .await
+                .unwrap();
+            sent += wanted.len();
+            dropped += drops;
+            let left = wanted_ids(&db, a).await.len();
+            let deleted = ids.len() - left;
+            assert_eq!(keys.has_changed().unwrap(), n <= 5, "epoch {n}");
+            let got = *keys.borrow_and_update();
+            assert_eq!(
+                got,
+                WantedKeys {
+                    waiting,
+                    limit: LIMIT
+                },
+                "epoch {n}"
+            );
+            assert_eq!(got.waiting, sent - deleted - dropped, "epoch {n}");
+        }
+        // Only the rows of the dropped keys, the newest 200 of the third epoch, stay.
+        assert_eq!(wanted_ids(&db, a).await, ids[2_500..]);
+        drop(tx);
+        chain.await.unwrap().unwrap();
+        assert!(keys.changed().await.is_err(), "the sender ended");
     }
 
     /// A PostgreSQL of the test's own (docs/spec/code.md#own-engine, case 3): a container `t_<unix>_<random>` of the
@@ -1000,13 +1100,13 @@ mod chain {
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         let mut w = db.writer().await.with_inputs(Ticking::inputs());
         w.commit(&epoch).await.unwrap();
-        assert_eq!(w.wanted_left(), 999_500);
+        assert_eq!(w.wanted_keys().borrow().waiting, 999_500);
         assert_eq!(wanted_of(&db, &keys[..500]).await, 0);
         assert_eq!(wanted_of(&db, &keys[500..1_500]).await, 1_000);
         let mut next = testkit::epoch(2);
         testkit::seal(&mut next, SEAL_MS, W_MS);
         w.commit(&next).await.unwrap();
-        assert_eq!(w.wanted_left(), 999_000);
+        assert_eq!(w.wanted_keys().borrow().waiting, 999_000);
         assert_eq!(wanted_of(&db, &keys[500..1_000]).await, 0);
         assert_eq!(
             pg_count(&db, "SELECT count(*) FROM wanted").await,
