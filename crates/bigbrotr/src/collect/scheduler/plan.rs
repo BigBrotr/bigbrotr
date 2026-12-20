@@ -230,7 +230,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
 /// `since`, the depth limit and the highest top of a refused window that stops history; a recovery window is clipped
 /// to the same bottom and to the clock. A `refused_auth` or `refused_size` window that started before `probed_at`
 /// stops nothing: a new probe asks it once more. `None`: the relay is done.
-fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
+pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
     let stop = relay
         .refused
         .iter()

@@ -1,0 +1,837 @@
+//! The stage summary of collect (docs/spec/flow.md#status): the `collect` part of the `governor` row, which collect
+//! builds at its own 10 s tick and gives the governor on a `watch` channel, so `bigbrotr status` reads every number of
+//! collect from PostgreSQL alone. `status::stages::Collect` is its shape; this file fills it.
+//!
+//! One `Tally` per process; its clones share it. Each part of collect tells it what only that part sees:
+//!
+//! - the admission stage: each copy it sends to the chain, with how the dedupe map decided it (`Tally::copy`), and
+//!   the copies that wait in it (`Tally::queue`);
+//! - the governor flow: each acknowledged epoch, with its W and its slowest locator step (`Tally::ack`);
+//! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
+//!   the plan (docs/spec/collect.md#history-asks), with the hosts whose pause holds one (`Tally::history`); the
+//!   months of its open windows (`Tally::windows`); and its body fetch (`Tally::fetched`, `Tally::wanted_since`).
+//!
+//! The tick reads the rest at its own instant (`Reading`): the socket states that the relay status rows of the same
+//! tick hold, the host pauses, the pools, the cold bytes, the chain in flight, the byte counters of the sockets and the
+//! cgroup. A rate or a share of copies is of the last minute, each lag a nearest-rank p95 of the last minute, and the
+//! two dedupe shares are since the start.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use bigbrotr_core::doc::{CollectRelays, Ingest};
+use bigbrotr_core::{Method, RelayId, Window};
+
+use super::rows::Seen;
+use super::scheduler::plan::partition;
+use crate::config::{Since, Unit};
+use crate::date::Date;
+use crate::render::form::{float, ratio};
+use crate::status::stages::{
+    Admission, Collect, Dedupe, Derived, History, Hosts, Lag, Memory, Permits, Sockets, Stages,
+    Wanted, Writer,
+};
+
+/// Rates, the shares of the last minute and the lags span this much.
+const MINUTE_MS: i64 = 60_000;
+/// The read pauses of the `sockets` row span the last 10 min.
+const PAUSES_MS: i64 = 600_000;
+/// A host refused in the last 24 h counts in `hosts.refusing_24h`.
+const DAY_MS: i64 = 86_400_000;
+/// A run of refused rounds of 7 days or more is `refusing`, a shorter one `paused` (docs/spec/census.md#refusals).
+const REFUSING_MS: i64 = 7 * DAY_MS;
+/// Besides the current and the previous month, the writer keeps this many months of history windows hot
+/// (`store::writer::Hot`).
+const HISTORY_HOT: usize = 2;
+
+/// How the admission stage decided a copy that it sent to the chain (docs/spec/collect.md#dedupe-map).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Decided {
+    /// The map knew the id: no read of the engine.
+    Map,
+    /// The fallback read found the body: a known id that needed a read.
+    Read,
+    /// A new body: the fallback read found none.
+    New,
+    /// A live copy of an id that the map did not know, written as new while the fallback queue was full: no read
+    /// checked it, so its body can repeat a stored one.
+    Unchecked,
+}
+
+/// The copies that wait in the admission stage at one instant (the rows `admission` and `dedupe` of
+/// `status --stages`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Queue {
+    /// Ids that wait for a fallback answer, the read in flight included.
+    pub(super) fallback: u64,
+    /// The receive time of the first of them in line, Unix ms.
+    pub(super) fallback_first_ms: Option<i64>,
+    /// Bytes of every copy that waits in the stage: the fallback ids and the history copies that wait for room.
+    pub(super) bytes: u64,
+    /// The receive time of the first of them in line, Unix ms.
+    pub(super) first_ms: Option<i64>,
+}
+
+/// What the tick reads at its own instant, beside the tally.
+#[derive(Debug, Default)]
+pub(super) struct Reading {
+    /// What the relay status rows of the same tick hold of the running relays.
+    pub(super) seen: Seen,
+    /// Bytes in use of the live pool and of the history pool.
+    pub(super) live_bytes: u64,
+    pub(super) history_bytes: u64,
+    /// The total of the cold buffers on its quota, and the oldest `pinned` time, Unix ms.
+    pub(super) cold_bytes: u64,
+    pub(super) pinned_ms: Option<i64>,
+    /// The time at which the chain took the epoch in flight, Unix ms; `None` with none in flight.
+    pub(super) chain_ms: Option<i64>,
+    /// The counters of the sockets since the start: bytes received live, bytes received by every other method,
+    /// seconds of read pauses.
+    pub(super) received_live: u64,
+    pub(super) received_other: u64,
+    pub(super) read_pause_s: f64,
+    /// The memory in use and its limit, in bytes (`memory`).
+    pub(super) memory: (u64, u64),
+}
+
+/// The relays by socket state (docs/spec/collect.md#backoff), as their status rows hold it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct States {
+    pub(super) connected: u32,
+    pub(super) revisit: u32,
+    pub(super) probe: u32,
+    pub(super) backoff: u32,
+    /// `refused` with a run of refused rounds shorter than 7 days, or with none known.
+    pub(super) paused: u32,
+    /// `refused` with a run of 7 days or more.
+    pub(super) refusing: u32,
+}
+
+impl States {
+    /// Counts one relay: its socket state and the start of its run of refused rounds, at `at_ms`.
+    pub(super) fn count(&mut self, socket: &str, refused_since_ms: Option<i64>, at_ms: i64) {
+        let n = match socket {
+            "connected" => &mut self.connected,
+            "revisit" => &mut self.revisit,
+            "backoff" => &mut self.backoff,
+            "refused" if refused_since_ms.is_some_and(|s| at_ms - s >= REFUSING_MS) => {
+                &mut self.refusing
+            }
+            "refused" => &mut self.paused,
+            _ => &mut self.probe,
+        };
+        *n += 1;
+    }
+}
+
+/// What the parts of collect tell the stage summary between two ticks. Clones share it.
+#[derive(Clone)]
+pub(super) struct Tally(Arc<Mutex<Inner>>);
+
+struct Inner {
+    since_ms: i64,
+    /// `since` as the file writes it.
+    since: String,
+    share: u64,
+    copies_total: u64,
+    /// Copies of known ids, by the map and by a read; new bodies, and those that no read checked.
+    by_map: u64,
+    by_read: u64,
+    bodies: u64,
+    unchecked: u64,
+    copies: Counts,
+    new: Counts,
+    admit: Lags,
+    /// Live copies sent to the chain that no acknowledged W covers yet, by receive time.
+    live_waiting: BTreeMap<i64, u64>,
+    live: Lags,
+    derived: Lags,
+    queue: Queue,
+    history: BTreeSet<RelayId>,
+    left: BTreeSet<RelayId>,
+    holding: u32,
+    windows: Vec<Window>,
+    fetched: Counts,
+    wanted_since_ms: Option<i64>,
+    /// The hosts that refused collect, with the time of the last refusal.
+    refused: HashMap<String, i64>,
+    /// The counters of the sockets at each tick of the last 10 min and the one before, oldest first; before the
+    /// first, the start reads 0.
+    samples: VecDeque<Sample>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    at_ms: i64,
+    live: u64,
+    other: u64,
+    pause_s: f64,
+}
+
+/// Counts by second, of the last minute.
+#[derive(Default)]
+struct Counts(VecDeque<(i64, u64)>);
+
+impl Counts {
+    fn add(&mut self, at_ms: i64, n: u64) {
+        let s = at_ms.div_euclid(1000);
+        match self.0.back_mut() {
+            // A time a little behind the last (another thread's clock read) counts in the last second.
+            Some((last, c)) if *last >= s => *c += n,
+            _ => self.0.push_back((s, n)),
+        }
+        while self
+            .0
+            .front()
+            .is_some_and(|(f, _)| *f <= s - MINUTE_MS / 1000)
+        {
+            self.0.pop_front();
+        }
+    }
+
+    /// The count of the minute that ends at `now_ms`.
+    fn minute(&self, now_ms: i64) -> u64 {
+        let from = now_ms.div_euclid(1000) - MINUTE_MS / 1000;
+        self.0
+            .iter()
+            .filter(|(s, _)| *s > from)
+            .map(|(_, n)| n)
+            .sum()
+    }
+}
+
+/// Lags in ms by second, of the last minute: each second holds how many samples had each lag.
+#[derive(Default)]
+struct Lags(VecDeque<(i64, BTreeMap<u64, u64>)>);
+
+impl Lags {
+    fn add(&mut self, at_ms: i64, lag_ms: u64, n: u64) {
+        let s = at_ms.div_euclid(1000);
+        match self.0.back_mut() {
+            Some((last, m)) if *last >= s => *m.entry(lag_ms).or_default() += n,
+            _ => self.0.push_back((s, BTreeMap::from([(lag_ms, n)]))),
+        }
+        while self
+            .0
+            .front()
+            .is_some_and(|(f, _)| *f <= s - MINUTE_MS / 1000)
+        {
+            self.0.pop_front();
+        }
+    }
+
+    /// The nearest-rank p95 of the samples of the minute that ends at `now_ms`, in seconds; 0 with none.
+    fn p95(&self, now_ms: i64) -> f64 {
+        let from = now_ms.div_euclid(1000) - MINUTE_MS / 1000;
+        let mut all: BTreeMap<u64, u64> = BTreeMap::new();
+        for (_, m) in self.0.iter().filter(|(s, _)| *s > from) {
+            for (lag, n) in m {
+                *all.entry(*lag).or_default() += n;
+            }
+        }
+        let total: u64 = all.values().sum();
+        let rank = (total * 95).div_ceil(100).max(1);
+        let mut seen = 0;
+        for (lag, n) in all {
+            seen += n;
+            if seen >= rank {
+                return float(lag) / 1000.0;
+            }
+        }
+        0.0
+    }
+}
+
+impl Tally {
+    /// The tally of a collect that started at `since_ms`, with `since` as the file writes it and the collect share of
+    /// the memory, the limit when the cgroup has none.
+    pub(super) fn new(since_ms: i64, since: &str, share: u64) -> Tally {
+        Tally(Arc::new(Mutex::new(Inner {
+            since_ms,
+            since: since.to_owned(),
+            share,
+            copies_total: 0,
+            by_map: 0,
+            by_read: 0,
+            bodies: 0,
+            unchecked: 0,
+            copies: Counts::default(),
+            new: Counts::default(),
+            admit: Lags::default(),
+            live_waiting: BTreeMap::new(),
+            live: Lags::default(),
+            derived: Lags::default(),
+            queue: Queue::default(),
+            history: BTreeSet::new(),
+            left: BTreeSet::new(),
+            holding: 0,
+            windows: Vec::new(),
+            fetched: Counts::default(),
+            wanted_since_ms: None,
+            refused: HashMap::new(),
+            samples: VecDeque::new(),
+        })))
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A copy received at `recv_ms` by `method` that the stage sends to the chain at `now_ms`, decided by `how`. A live
+    /// copy waits for the first acknowledged W at or after its receive time; the stage tells the copy before it sends
+    /// the W that covers it, so no acknowledgement comes first.
+    pub(super) fn copy(&self, now_ms: i64, recv_ms: i64, method: Method, how: Decided) {
+        let mut t = self.inner();
+        t.copies_total += 1;
+        t.copies.add(now_ms, 1);
+        match how {
+            Decided::Map => t.by_map += 1,
+            Decided::Read => t.by_read += 1,
+            Decided::New | Decided::Unchecked => {
+                t.bodies += 1;
+                t.new.add(now_ms, 1);
+                if how == Decided::Unchecked {
+                    t.unchecked += 1;
+                }
+            }
+        }
+        t.admit.add(now_ms, lag(recv_ms, now_ms), 1);
+        if method == Method::Live {
+            *t.live_waiting.entry(recv_ms).or_default() += 1;
+        }
+    }
+
+    /// The copies that wait in the stage now.
+    pub(super) fn queue(&self, q: Queue) {
+        self.inner().queue = q;
+    }
+
+    /// An epoch acknowledged at `at_ms` with `w_ms` and the time of its slowest locator step: each live copy that its W
+    /// covers is acknowledged now (docs/spec/flow.md#metrics, the stage `record`).
+    pub(super) fn ack(&self, at_ms: i64, w_ms: i64, locators_ms: u32) {
+        let mut t = self.inner();
+        let later = t.live_waiting.split_off(&w_ms.saturating_add(1));
+        let covered = std::mem::replace(&mut t.live_waiting, later);
+        for (recv_ms, n) in covered {
+            t.live.add(at_ms, lag(recv_ms, at_ms), n);
+        }
+        t.derived.add(at_ms, u64::from(locators_ms), 1);
+    }
+
+    /// At a step of the plan: the relays of the history classes, those of them with a second left to ask
+    /// (`plan::left`), and the hosts whose refusal pause holds one of those.
+    pub(super) fn history(
+        &self,
+        history: BTreeSet<RelayId>,
+        left: BTreeSet<RelayId>,
+        holding: &BTreeSet<String>,
+    ) {
+        let mut t = self.inner();
+        t.history = history;
+        t.left = left;
+        t.holding = count(holding.len());
+    }
+
+    /// The open windows of the plan.
+    pub(super) fn windows(&self, windows: Vec<Window>) {
+        self.inner().windows = windows;
+    }
+
+    /// `n` bodies came for the body fetch at `at_ms`.
+    pub(super) fn fetched(&self, at_ms: i64, n: u64) {
+        if n > 0 {
+            self.inner().fetched.add(at_ms, n);
+        }
+    }
+
+    /// Since when the oldest session that waits on its wanted ids waits; `None` with none.
+    pub(super) fn wanted_since(&self, since_ms: Option<i64>) {
+        self.inner().wanted_since_ms = since_ms;
+    }
+
+    /// The hosts of `hosts` refused collect at `at_ms`.
+    pub(super) fn refused(&self, at_ms: i64, hosts: impl IntoIterator<Item = String>) {
+        let mut t = self.inner();
+        for h in hosts {
+            t.refused.insert(h, at_ms);
+        }
+        t.refused.retain(|_, at| at_ms - *at < DAY_MS);
+    }
+
+    /// The summary of the tick at `at_ms`, from the tally and the `reading` of the same instant. The counters of the
+    /// reading are kept, so the next ticks take their differences.
+    pub(super) fn collect(&self, at_ms: i64, reading: &Reading) -> Collect {
+        let mut t = self.inner();
+        t.samples.push_back(Sample {
+            at_ms,
+            live: reading.received_live,
+            other: reading.received_other,
+            pause_s: reading.read_pause_s,
+        });
+        // The newest reading at or before 10 min ago stays: it is the base of the read pauses.
+        while t
+            .samples
+            .get(1)
+            .is_some_and(|s| s.at_ms <= at_ms - PAUSES_MS)
+        {
+            t.samples.pop_front();
+        }
+        // The counters of the sockets start at 0 with the process.
+        let start = Sample {
+            at_ms: t.since_ms,
+            live: 0,
+            other: 0,
+            pause_s: 0.0,
+        };
+        let base = |span: i64| {
+            t.samples
+                .iter()
+                .rev()
+                .find(|s| s.at_ms <= at_ms - span)
+                .copied()
+                .unwrap_or(start)
+        };
+        let (minute, ten) = (base(MINUTE_MS), base(PAUSES_MS));
+        let seconds = |from: i64| float(u64::try_from(at_ms - from).unwrap_or(0).max(1)) / 1000.0;
+        let minute_s = seconds(minute.at_ms);
+        let history_60s = reading.received_other.saturating_sub(minute.other);
+        let copies = t.copies.minute(at_ms);
+        let new = t.new.minute(at_ms);
+        // Copies and bodies of the minute, over its part since the start.
+        let per_s = seconds(at_ms - MINUTE_MS.min(at_ms - t.since_ms));
+        let s = reading.seen.states;
+        let age = |ms: Option<i64>| ms.map_or(0, |m| lag(m, at_ms));
+        Collect {
+            at_ms,
+            since_ms: t.since_ms,
+            relays: CollectRelays {
+                live: s.connected,
+                beyond_live_budget: s.revisit,
+                connecting: s.probe,
+                backoff: s.backoff,
+                paused: s.paused,
+                refusing: s.refusing,
+                history: count(t.history.len()),
+                history_done: count(t.history.difference(&t.left).count()),
+            },
+            ingest: Ingest {
+                events_per_s: float(new) / per_s,
+                copies_per_s: float(copies) / per_s,
+                // Of the copies of known ids, none needed a read while none came.
+                dedupe_hit_ratio: if t.by_map + t.by_read == 0 {
+                    1.0
+                } else {
+                    ratio(t.by_map, t.by_map + t.by_read)
+                },
+                // Every body that no read checked: the repeated bodies are among them, the only source of one
+                // (docs/spec/collect.md#dedupe-map). Which of them repeat a stored key: #1892.
+                repeated_bodies_ratio: ratio(t.unchecked, t.bodies),
+            },
+            lag: Lag {
+                admit_s: t.admit.p95(at_ms),
+                derived_s: t.derived.p95(at_ms),
+                live_p95_s: t.live.p95(at_ms),
+            },
+            memory: Memory {
+                used_bytes: reading.memory.0,
+                limit_bytes: reading.memory.1,
+            },
+            history: History {
+                since: t.since.clone(),
+                open_from: t.windows.iter().map(|w| w.t_from).min().map(month),
+                open_to: t
+                    .windows
+                    .iter()
+                    .map(|w| w.t_to.saturating_sub(1))
+                    .max()
+                    .map(month),
+            },
+            stages: Stages {
+                sockets: Sockets {
+                    live: s.connected,
+                    live_bytes_per_s: float(reading.received_live.saturating_sub(minute.live))
+                        / minute_s,
+                    read_pause_s: (reading.read_pause_s - ten.pause_s).max(0.0),
+                    out_of_live: s.revisit,
+                    history_requests: reading.seen.requests,
+                    history_bytes_per_s: float(history_60s) / minute_s,
+                    history_bytes_60s: history_60s,
+                },
+                hosts: Hosts {
+                    paused: count(reading.seen.paused.len()),
+                    refusing_24h: count(
+                        t.refused
+                            .values()
+                            .filter(|at| at_ms - **at < DAY_MS)
+                            .count(),
+                    ),
+                    hosts: count(reading.seen.hosts.len()),
+                    // The request ceiling and the connection budget of a host hold requests too: #1874.
+                    holding: t.holding,
+                },
+                permits: Permits {
+                    live_bytes: reading.live_bytes,
+                    history_bytes: reading.history_bytes,
+                },
+                admission: Admission {
+                    queue_bytes: t.queue.bytes,
+                    oldest_ms: age(t.queue.first_ms),
+                    copies_per_s: float(copies) / per_s,
+                    new_ratio: ratio(new, copies),
+                    // The verify pool that measures its busy time comes with #1874.
+                    verify_busy_ratio: 0.0,
+                },
+                dedupe: Dedupe {
+                    fallback: u32::try_from(t.queue.fallback).unwrap_or(u32::MAX),
+                    oldest_ms: age(t.queue.fallback_first_ms),
+                },
+                writer: Writer {
+                    hot_months: hot_months(&t.windows, at_ms),
+                    oldest_ms: age(reading.pinned_ms),
+                    cold_bytes: reading.cold_bytes,
+                },
+                wanted: Wanted {
+                    oldest_ms: age(t.wanted_since_ms),
+                    fetch_per_s: float(t.fetched.minute(at_ms)) / per_s,
+                },
+                derived: Derived {
+                    tables: if reading.chain_ms.is_some() {
+                        bigbrotr_store::ops::LOCATORS
+                            .iter()
+                            .map(|l| l.as_str().to_owned())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                    oldest_ms: age(reading.chain_ms),
+                },
+            },
+        }
+    }
+
+    /// The copies sent to the chain since the start.
+    #[cfg(test)]
+    pub(super) fn copies(&self) -> u64 {
+        self.inner().copies_total
+    }
+
+    /// The memory limit when the cgroup has none: the collect share.
+    pub(super) fn share(&self) -> u64 {
+        self.inner().share
+    }
+}
+
+/// The tally of a collect with history of all time that starts now, for a test that reads no memory limit.
+#[cfg(test)]
+impl Default for Tally {
+    fn default() -> Tally {
+        Tally::new(crate::date::now_ms(), "all", 0)
+    }
+}
+
+/// `since` as the file writes it (docs/spec/config.md#time-window): `all`, `none`, a day, or a duration in its long
+/// form, singular for 1.
+pub(super) fn since_text(since: Since) -> String {
+    match since {
+        Since::All => "all".to_owned(),
+        Since::None => "none".to_owned(),
+        Since::Day(d) => d.to_string(),
+        Since::Back(n, unit) => {
+            let unit = match unit {
+                Unit::Days => "day",
+                Unit::Months => "month",
+                Unit::Years => "year",
+            };
+            format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+        }
+    }
+}
+
+/// From `from_ms` to `to_ms`, 0 when `to_ms` is earlier.
+fn lag(from_ms: i64, to_ms: i64) -> u64 {
+    u64::try_from(to_ms - from_ms).unwrap_or(0)
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// `YYYY-MM` of the UTC month of `t`.
+fn month(t: u64) -> String {
+    let day = Date::from_days(i64::try_from(t / 86_400).unwrap_or(i64::MAX)).to_string();
+    day.get(..7).unwrap_or(&day).to_owned()
+}
+
+/// The months whose rows go out in every epoch at `at_ms`, as the writer keeps them (`store::writer::Hot`): the
+/// current and the previous month, and the newest `HISTORY_HOT` other months of the open windows.
+fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
+    let now = u64::try_from(at_ms.div_euclid(1000)).unwrap_or(0);
+    let first = Date::from_days(at_ms.div_euclid(DAY_MS))
+        .next_month()
+        .months_ago(1);
+    let first_s = u64::try_from(first.days()).unwrap_or(0) * 86_400;
+    let (current, previous) = (partition(now), partition(first_s.saturating_sub(1)));
+    let others: BTreeSet<u32> = windows
+        .iter()
+        .map(|w| partition(w.t_from))
+        .filter(|m| *m != current && *m != previous)
+        .collect();
+    2 + count(others.len().min(HISTORY_HOT))
+}
+
+/// The memory of collect (docs/spec/flow.md#status): `memory.current` and `memory.max` of the cgroup of the process
+/// (cgroup v2); with no limit (`max`) the collect `share`. Where the cgroup has no reading (a host with cgroup v1), the
+/// resident memory of the process.
+pub(super) fn memory(share: u64) -> (u64, u64) {
+    let dir = cgroup_dir(std::fs::read_to_string("/proc/self/cgroup").ok().as_deref());
+    let read = |name: &str| {
+        number(
+            std::fs::read_to_string(format!("{dir}/{name}"))
+                .ok()
+                .as_deref(),
+        )
+    };
+    let used = read("memory.current").or_else(|| {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| resident(&s))
+    });
+    (used.unwrap_or(0), read("memory.max").unwrap_or(share))
+}
+
+/// A cgroup file of one number; `max`, no limit, is none.
+fn number(text: Option<&str>) -> Option<u64> {
+    text?.trim().parse().ok()
+}
+
+/// The folder of the cgroup v2 of a process whose `/proc/self/cgroup` is `cgroup`: `/sys/fs/cgroup` and the path of
+/// its `0::` line; inside a container with its own cgroup namespace that path is `/`.
+fn cgroup_dir(cgroup: Option<&str>) -> String {
+    let path = cgroup
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("0::")))
+        .unwrap_or("/");
+    format!("/sys/fs/cgroup{}", path.trim_end_matches('/'))
+}
+
+/// `VmRSS` of `/proc/self/status`, in bytes.
+fn resident(status: &str) -> Option<u64> {
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn tally() -> Tally {
+        Tally::new(1_700_000_000_000, "all", 1 << 30)
+    }
+
+    /// The nearest-rank p95 of `lags`, by hand: the value at rank ceil(0.95 n) of the sorted list.
+    fn p95_by_hand(lags: &[i64]) -> f64 {
+        let mut sorted = lags.to_vec();
+        sorted.sort_unstable();
+        let rank = (sorted.len() * 95).div_ceil(100);
+        float(u64::try_from(sorted[rank - 1]).unwrap()) / 1000.0
+    }
+
+    // stages::lag_p95. Property: a tally fed 100 live copies with known receive times, and the acknowledgements whose
+    // W covers them, gives the nearest-rank p95 of receipt to acknowledgement: each copy counts at the first
+    // acknowledgement whose W is at or after its receipt, and a copy of another method counts in no live lag. Source of
+    // truth: the receive times and the four acknowledgements written here, each lag taken by that rule, sorted, rank
+    // ceil(0.95 × 100) = 95. Race: a copy received after the W of an acknowledgement waits for the next one.
+    #[test]
+    fn lag_p95() {
+        let t = tally();
+        let base = 1_700_000_100_000;
+        let recv: Vec<i64> = (0..100).map(|i| base + i * 10 + (i * 7) % 13).collect();
+        // (time, W) of each acknowledgement, in order.
+        let acks = [
+            (base + 1_200, base + 230),
+            (base + 1_900, base + 480),
+            (base + 2_700, base + 761),
+            (base + 4_100, base + 5_000),
+        ];
+        for r in &recv {
+            t.copy(r + 5, *r, Method::Live, Decided::Map);
+            t.copy(r + 5, r - 50_000, Method::Req, Decided::New);
+        }
+        for (at, w) in acks {
+            t.ack(at, w, 40);
+        }
+        let lags: Vec<i64> = recv
+            .iter()
+            .map(|r| {
+                let (at, _) = acks.iter().find(|(_, w)| w >= r).unwrap();
+                at - r
+            })
+            .collect();
+        let at = base + 4_100;
+        let c = t.collect(at, &Reading::default());
+        assert_eq!(c.lag.live_p95_s, p95_by_hand(&lags));
+        assert_eq!(c.lag.derived_s, 0.04);
+        // A minute later no sample is left.
+        let c = t.collect(at + 61_000, &Reading::default());
+        assert_eq!((c.lag.live_p95_s, c.lag.admit_s), (0.0, 0.0));
+    }
+
+    // Property: the dedupe shares are since the start: the share of copies of known ids that the map answered without
+    // a read, and the share of bodies that no read checked; the rates are of the last minute. Source of truth: the
+    // counts by hand (6 by the map, 2 by a read, 3 new bodies of which 1 unchecked).
+    #[test]
+    fn shares_and_rates() {
+        let t = tally();
+        let now = 1_700_000_100_000;
+        let none = t.collect(now, &Reading::default());
+        assert_eq!(
+            (
+                none.ingest.dedupe_hit_ratio,
+                none.ingest.repeated_bodies_ratio
+            ),
+            (1.0, 0.0)
+        );
+        for (how, n) in [
+            (Decided::Map, 6),
+            (Decided::Read, 2),
+            (Decided::New, 2),
+            (Decided::Unchecked, 1),
+        ] {
+            for _ in 0..n {
+                t.copy(now, now - 3, Method::Live, how);
+            }
+        }
+        let c = t.collect(now + 1_000, &Reading::default());
+        assert_eq!(c.ingest.dedupe_hit_ratio, 0.75);
+        assert_eq!(c.ingest.repeated_bodies_ratio, 1.0 / 3.0);
+        assert_eq!(c.stages.admission.new_ratio, 3.0 / 11.0);
+        assert_eq!(c.ingest.copies_per_s, 11.0 / 60.0);
+        assert_eq!(c.ingest.events_per_s, 3.0 / 60.0);
+        let later = t.collect(now + 61_000, &Reading::default());
+        assert_eq!(
+            (later.ingest.copies_per_s, later.ingest.dedupe_hit_ratio),
+            (0.0, 0.75)
+        );
+    }
+
+    // Property: the bytes of history in the 60 s before the tick are the difference of the counter of the sockets to
+    // its reading of 60 s before, or to 0 at the start; the read pauses are those of the last 10 min. Source of
+    // truth: counter readings by hand.
+    #[test]
+    fn socket_counters_by_difference() {
+        let t = tally();
+        let since = 1_700_000_000_000;
+        let reading = |other: u64, pause: f64| Reading {
+            received_other: other,
+            read_pause_s: pause,
+            ..Reading::default()
+        };
+        let c = t.collect(since + 30_000, &reading(1_000, 2.0));
+        assert_eq!(c.stages.sockets.history_bytes_60s, 1_000);
+        let c = t.collect(since + 60_000, &reading(1_500, 2.0));
+        assert_eq!(c.stages.sockets.history_bytes_60s, 1_500);
+        let c = t.collect(since + 90_000, &reading(4_000, 5.0));
+        assert_eq!(c.stages.sockets.history_bytes_60s, 3_000);
+        assert_eq!(c.stages.sockets.read_pause_s, 5.0);
+        let c = t.collect(since + 700_000, &reading(4_000, 9.0));
+        assert_eq!(c.stages.sockets.history_bytes_60s, 0);
+        assert_eq!(c.stages.sockets.read_pause_s, 4.0);
+    }
+
+    // Property: a relay is `refusing` when its run of refused rounds is 7 days or more, else `paused`. Source of
+    // truth: docs/spec/census.md#refusals, the 7 days by hand.
+    #[test]
+    fn refused_split_at_seven_days() {
+        let at = 1_700_000_000_000;
+        let mut s = States::default();
+        s.count("refused", Some(at - REFUSING_MS), at);
+        s.count("refused", Some(at - REFUSING_MS + 1), at);
+        s.count("refused", None, at);
+        s.count("probe", None, at);
+        assert_eq!((s.refusing, s.paused, s.probe), (1, 2, 1));
+    }
+
+    // Property: the months of the open windows and the hot months of the writer. Source of truth: the calendar by hand
+    // (1,698,796,800 s is 2023-11-01, 1,701,388,800 s is 2023-12-01); a window before 2020 is in partition 0.
+    #[test]
+    fn months_of_the_windows() {
+        let nov = 1_698_796_800;
+        let dec = 1_701_388_800;
+        let t = tally();
+        t.windows(vec![
+            Window {
+                t_from: nov,
+                t_to: dec,
+            },
+            Window {
+                t_from: 0,
+                t_to: 1_000,
+            },
+        ]);
+        let at = i64::try_from(dec + 4 * 86_400).unwrap() * 1000;
+        let c = t.collect(at, &Reading::default());
+        assert_eq!(
+            (c.history.open_from.as_deref(), c.history.open_to.as_deref()),
+            (Some("1970-01"), Some("2023-11"))
+        );
+        // November is the previous month: partition 0 is the one hot month of history.
+        assert_eq!(c.stages.writer.hot_months, 3);
+    }
+
+    // Property: the cgroup folder is the path of the `0::` line (cgroup v2) under `/sys/fs/cgroup`, the root with no such
+    // line (cgroup v1, or no file); a limit of `max` is none, so the collect share stands in. Source of truth: the
+    // cgroup v2 file formats of the Linux kernel documentation (`/proc/self/cgroup`, `memory.max`), written by hand.
+    #[test]
+    fn cgroup_files() {
+        assert_eq!(
+            cgroup_dir(Some("0::/system.slice/docker-1.scope\n")),
+            "/sys/fs/cgroup/system.slice/docker-1.scope"
+        );
+        assert_eq!(cgroup_dir(Some("0::/\n")), "/sys/fs/cgroup");
+        assert_eq!(cgroup_dir(Some("12:memory:/docker/1\n")), "/sys/fs/cgroup");
+        assert_eq!(cgroup_dir(None), "/sys/fs/cgroup");
+        assert_eq!(number(Some("1073741824\n")), Some(1 << 30));
+        assert_eq!(number(Some("max\n")), None);
+        assert_eq!(number(None), None);
+        let (used, limit) = memory(7);
+        assert!(used > 0);
+        let max = std::fs::read_to_string(format!(
+            "{}/memory.max",
+            cgroup_dir(std::fs::read_to_string("/proc/self/cgroup").ok().as_deref())
+        ));
+        assert_eq!(
+            limit,
+            max.ok().and_then(|m| m.trim().parse().ok()).unwrap_or(7)
+        );
+    }
+
+    // Property: the history line gives `since` in the long form that the file holds. Source of truth:
+    // docs/spec/config.md#time-window (`"all"`, `"none"`, a date, `"180 days"`; the singular for 1), by hand.
+    #[test]
+    fn since_as_the_file_writes_it() {
+        let day = Date::parse_day("2025-01-01").unwrap();
+        let cases = [
+            (Since::All, "all"),
+            (Since::None, "none"),
+            (Since::Day(day), "2025-01-01"),
+            (Since::Back(180, Unit::Days), "180 days"),
+            (Since::Back(1, Unit::Months), "1 month"),
+            (Since::Back(2, Unit::Years), "2 years"),
+        ];
+        for (since, text) in cases {
+            assert_eq!(since_text(since), text);
+        }
+    }
+
+    // Property: the resident memory is read from `VmRSS` in kB. Source of truth: a status file written by hand.
+    #[test]
+    fn resident_of_status() {
+        assert_eq!(
+            resident("Name:\tbigbrotr\nVmRSS:\t  2048 kB\nThreads:\t9\n"),
+            Some(2 * 1024 * 1024)
+        );
+        assert_eq!(resident("Name:\tbigbrotr\n"), None);
+    }
+}
