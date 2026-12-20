@@ -1699,3 +1699,71 @@ async fn announcement_during_gap_keeps_its_start() {
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert_invariants_zero(&invariants(&db).await, &log);
 }
+
+// Property: collect that loses its schema lock with its connection and finds another session holding it in exclusive
+// mode at the next tick, as a `migrate` that applies, ends at once with exit 1 and no clean stop
+// (docs/spec/collect.md#start-stop-crash, "An upgrade"): no "paused" line, and its live sessions keep their `open`
+// rows, which a clean stop would close at W; so no last epoch is written beside that hold. The next start, after the
+// hold, repairs as after a crash and runs. Hostile: the backend of the hold ended by `pg_terminate_backend`. Race: the
+// exclusive hold taken before the tick that would take the lock again. Restricted: collect reads as the ClickHouse
+// user `collect`. Sources of truth: pg_locks and pg_stat_activity; the exit code and the log of the process; the
+// `sessions` rows by SQL; the key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema"). The epochs
+// between the end of the connection and that tick are #1898, so the `batch` rows are not compared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lost_schema_lock_ends_collect() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 2).await;
+    let key = 0x6262_7363_6865_6d61_i64;
+    // A tick that takes the lock again between the end and the take of the test: that hold is ended too.
+    loop {
+        db.postgres()
+            .execute(
+                "SELECT pg_terminate_backend(l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                 WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND a.application_name = 'bigbrotr collect' \
+                 AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                &[],
+            )
+            .await
+            .unwrap();
+        let held: bool = db
+            .postgres()
+            .query_one("SELECT pg_try_advisory_lock($1)", &[&key])
+            .await
+            .unwrap()
+            .get(0);
+        if held {
+            break;
+        }
+    }
+    let (status, log) = exited(c).await;
+    assert_eq!(status.code(), Some(1), "log:\n{log}");
+    assert!(
+        log.contains("collect lost its schema lock and ended with no clean stop"),
+        "{log}"
+    );
+    assert!(!log.contains("collect pause"), "{log}");
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count() FROM sessions FINAL WHERE method = 'live' AND status = 'open'"
+        )
+        .await,
+        2,
+        "no clean stop closed the live sessions"
+    );
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&key])
+        .await
+        .unwrap();
+
+    // The open rows of the first process stand until the repair of the next start closes them.
+    let c = live_only(&db, &urls(&net));
+    logged(&c, "collect starts", 1).await;
+    live_open(&db, &c, 2).await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_invariants_zero(&invariants(&db).await, &log);
+    assert_doctor_zero(&db);
+}

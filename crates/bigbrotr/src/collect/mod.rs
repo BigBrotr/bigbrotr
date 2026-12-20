@@ -99,6 +99,9 @@ enum Ended {
     /// This host of an engine URL had no address for `ENGINES_WAIT`: collect dials no relay without the addresses of
     /// its engines (docs/spec/collect.md#dial-guard).
     Engine(String),
+    /// The schema lock was lost with its connection and its hold cannot be proven again (`flow::Asked::Lost`): collect
+    /// ends with no clean stop (docs/spec/collect.md#start-stop-crash, "An upgrade").
+    SchemaLost(&'static str),
 }
 
 impl From<Error> for Ended {
@@ -173,6 +176,15 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             Failure::internal(format!("{what} does not start"), e.to_string()).print(out)
         }
         Err(Ended::Engine(host)) => no_address(&host, "collect").print(out),
+        Err(Ended::SchemaLost(why)) => Failure::unavailable(
+            "schema-lost",
+            "collect lost its schema lock and ended with no clean stop".into(),
+            format!(
+                "{why}; its last epoch would be written with no hold of the schema lock (docs/spec/deploy.md#upgrade)"
+            ),
+            vec!["docker compose ps collect migrate".into()],
+        )
+        .print(out),
     }
 }
 
@@ -349,7 +361,7 @@ impl Inputs<'_> {
             })
             .collect();
         let (flow_stop, flow_stopped) = oneshot::channel();
-        let (pause, mut paused) = oneshot::channel();
+        let (ask, mut asked) = oneshot::channel();
         let flow = tokio::spawn(
             governed_flow(
                 governed,
@@ -357,7 +369,7 @@ impl Inputs<'_> {
                 Arc::clone(&actors),
                 shares,
                 (chain_out, epoch),
-                (rows, refused_rx, flow::Schema::new(schema, pause)),
+                (rows, refused_rx, flow::Schema::new(schema, ask)),
                 &handles.store,
             )
             .run(of_governor, Until(governor::Every::new(), flow_stopped)),
@@ -408,7 +420,16 @@ impl Inputs<'_> {
         // flow read a live announcement.
         let how = tokio::select! {
             how = signals.next() => Some(how),
-            Ok(()) = &mut paused => None,
+            Ok(asked) = &mut asked => match asked {
+                flow::Asked::Pause => None,
+                // As beside another holder of the collect lock: no last epoch. The chain goes first, with the writer
+                // and its collect lock; the rest ends with the process.
+                flow::Asked::Lost(why) => {
+                    chain.abort();
+                    let _ = chain.await;
+                    return Err(Ended::SchemaLost(why));
+                }
+            },
             ended = &mut chain => return Err(lost(ended)),
         };
         // The clean stop (docs/spec/collect.md#start-stop-crash), also for the pause: stop reading, close every

@@ -354,21 +354,32 @@ pub(super) struct Flow {
 /// The name of the role on the connection of its schema lock: `migrate` names the holders (docs/spec/deploy.md#upgrade).
 pub(super) const ROLE: &str = "collect";
 /// The longest wait to take the schema lock again on a new connection. A take that waits has a `migrate` in front of
-/// it, which holds the lock in exclusive mode: the role pauses instead of writing beside it.
+/// it, which holds the lock in exclusive mode and applies: the role ends instead of writing beside it.
 const RETAKE: Duration = Duration::from_secs(2);
 
-/// The schema lock in shared mode while the role writes, and the pause that a live announcement asks for, once
+/// What a read of the schema lock at a tick asks of the role, once.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Asked {
+    /// A live announcement, read on a connection that holds the lock: the clean stop, then the release
+    /// (docs/spec/collect.md#start-stop-crash, "An upgrade").
+    Pause,
+    /// The hold was lost with its connection and cannot be proven again: the role ends at once with no clean stop
+    /// (exit 1), whose last epoch would be written with no hold. The text says why.
+    Lost(&'static str),
+}
+
+/// The schema lock in shared mode while the role writes, and what a tick asks of the role
 /// (docs/spec/deploy.md#upgrade, "Two versions never write at the same time").
 pub(super) struct Schema {
     lock: SchemaLock,
-    pause: Option<oneshot::Sender<()>>,
+    ask: Option<oneshot::Sender<Asked>>,
 }
 
 impl Schema {
-    pub(super) fn new(lock: SchemaLock, pause: oneshot::Sender<()>) -> Schema {
+    pub(super) fn new(lock: SchemaLock, ask: oneshot::Sender<Asked>) -> Schema {
         Schema {
             lock,
-            pause: Some(pause),
+            ask: Some(ask),
         }
     }
 
@@ -377,35 +388,58 @@ impl Schema {
         self.lock.release().await
     }
 
-    /// Reads the announcement on the connection of the lock, at a governor tick. A read that fails may have lost the
-    /// lock with its connection: the lock is taken again on a new one. A live announcement, or no lock within `RETAKE`,
-    /// asks the role to pause: no row is written while the role cannot prove its hold.
+    /// Reads the announcement on the connection of the lock, at a governor tick. A live one asks for the pause. A read
+    /// that fails may have lost the lock with its connection: the lock is taken again on a new one (`retake`), and a
+    /// hold that cannot be proven asks the role to end. The epochs between the end of the connection and this tick
+    /// are #1898.
     async fn read(&mut self, store: &Store) {
-        let why = match self.lock.announced().await {
+        let asked = match self.lock.announced().await {
             Ok(None) => return,
-            Ok(Some(_)) => "a migration is announced",
+            Ok(Some(_)) => Asked::Pause,
             Err(e) => {
                 tracing::warn!(error = %e, "the schema lock is not read; it is taken again on a new connection");
-                match tokio::time::timeout(RETAKE, SchemaLock::shared(store, ROLE)).await {
-                    Ok(Ok(Some(lock))) => {
-                        self.lock = lock;
-                        // A `migrate` may have applied while no hold was there.
-                        match migrations::migrate(store, Mode::Check).await {
-                            Ok(pending) if pending.is_empty() => return,
-                            _ => "the schema may have changed while the lock was lost",
-                        }
-                    }
-                    Ok(Ok(None)) => "a migration is announced",
-                    Ok(Err(_)) | Err(_) => "the schema lock is lost",
+                match self.retake(store).await {
+                    Ok(false) => return,
+                    Ok(true) => Asked::Pause,
+                    Err(why) => Asked::Lost(why),
                 }
             }
         };
-        if let Some(pause) = self.pause.take() {
-            tracing::warn!(
-                why,
-                "collect pauses: it stops reading, writes its last epoch and releases the schema lock"
-            );
-            let _ = pause.send(());
+        if let Some(ask) = self.ask.take() {
+            match &asked {
+                Asked::Pause => tracing::warn!(
+                    "collect pauses: it stops reading, writes its last epoch and releases the schema lock"
+                ),
+                Asked::Lost(why) => tracing::error!(why, "collect ends with no clean stop"),
+            }
+            let _ = ask.send(asked);
+        }
+    }
+
+    /// The lock taken again within `RETAKE` on a new connection that keeps it also through an announcement
+    /// (`SchemaLock::read`), so a pause asked now has its hold. Under it the ledgers must be those of the start: a
+    /// `migrate` that applied while no hold was there leaves a schema that this binary may not know. `Ok`: the hold,
+    /// and whether a migration is announced; `Err`: why the hold cannot be proven.
+    async fn retake(&mut self, store: &Store) -> Result<bool, &'static str> {
+        let lock = match tokio::time::timeout(RETAKE, SchemaLock::read(store, ROLE)).await {
+            Ok(Ok(lock)) => lock,
+            Ok(Err(_)) => return Err("the schema lock cannot be taken again"),
+            Err(_) => {
+                return Err(
+                    "no hold within 2 s: another session holds the schema lock in exclusive mode (a migrate applies), or \
+                     PostgreSQL does not answer",
+                );
+            }
+        };
+        match migrations::migrate(store, Mode::Check).await {
+            Ok(pending) if pending.is_empty() => {}
+            // The new lock goes with its connection when `lock` drops.
+            _ => return Err("the schema changed, or cannot be read, while the lock was lost"),
+        }
+        self.lock = lock;
+        match self.lock.announced().await {
+            Ok(announced) => Ok(announced.is_some()),
+            Err(_) => Err("the schema lock is lost again"),
         }
     }
 }
