@@ -1,8 +1,9 @@
 //! Property: a NIP-77 session whose pieces all completed asks the three samples that collect gives by id before it
 //! ends (docs/spec/collect.md#spot-checks): the need sample up to 3 times, the have and the held-elsewhere samples
-//! once, each answer read out of the reservation of the session, also at credit 0, never during a host pause. A need
-//! id never served ends it `violation`, a served have or held-elsewhere id `inconsistent`; a `CLOSED` that refuses
-//! nothing and an answer with no `EOSE` are not checkable; no ids pass.
+//! once, each answer read out of the reservation of the session, also at credit 0 on the socket that the session
+//! holds, never during a host pause. A request that must dial at credit 0 does not go out: the session ends `budget`.
+//! A need id never served ends it `violation`, a served have or held-elsewhere id `inconsistent`; a `CLOSED` that
+//! refuses nothing and an answer with no `EOSE` are not checkable; no ids pass.
 //! Source of truth: what each replay relay holds and serves (its hostile mode), the `REQ` filters that it logged, and
 //! the frames of the tap; never the code of the actor.
 
@@ -13,6 +14,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bigbrotr_core::permit::PoolKind;
 use bigbrotr_core::refusal::Pause;
@@ -25,7 +27,7 @@ use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77};
 use common::DAY;
 use common::actor::{POOL_BYTES, Run, config, limits, replay, spawn_sampling};
 use common::tap::{Play, Tap, Up};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 /// The window of every session: the generated events lie in its first hour after `SYNTHETIC_BASE`.
 const W: Window = Window {
@@ -429,6 +431,60 @@ async fn samples_read_the_reservation_at_credit_0() {
     let (copies, end) = sampled(&mut run, SessionId(102), local(&seen), given).await;
     assert_eq!((end.status, end.window), (Status::Ok, W));
     assert_eq!(copies, set(&[need]));
+}
+
+/// The second request of the samples must dial: the host of the relay resets the history connection right after the
+/// answer to the first one, so the `CLOSE` before the second fails and the socket is gone. The governor removed the
+/// credit while the session waited for collect. The dial gives the reservation of the answers and the permit of the
+/// local set back, and at credit 0 they do not come back: the second request does not go out, and the session ends
+/// `budget` with no wait for credit (docs/spec/collect.md#spot-checks), holding no permit. Before the fix the
+/// session waited for credit with no end. The need id is one that the relay lacks, so it is asked again.
+#[tokio::test(start_paused = true)]
+async fn samples_that_must_dial_at_credit_0() {
+    let corpus = synthetic(10);
+    // The subscription of the first `REQ` by ids, and the reset of the tap, which exists only after `play`.
+    let first: Arc<Mutex<Option<String>>> = Arc::default();
+    let reset: Arc<OnceLock<Arc<Notify>>> = Arc::default();
+    let (asked_on, answered_on, resets) = (first.clone(), first.clone(), reset.clone());
+    let play = Play {
+        up: Box::new(move |text| {
+            if text.starts_with(r#"["REQ""#) && text.contains(r#""ids""#) {
+                let sub = text.split('"').nth(3).unwrap().to_owned();
+                asked_on.lock().unwrap().get_or_insert(sub);
+            }
+            Up::Pass(text.to_owned())
+        }),
+        down: Box::new(move |text| {
+            let first = answered_on.lock().unwrap().clone();
+            if first.is_some_and(|sub| text.starts_with(&format!(r#"["EOSE","{sub}""#))) {
+                resets.get().unwrap().notify_waiters();
+            }
+            Some(text.to_owned())
+        }),
+    };
+    let (net, tap, mut run) = relay(&corpus, None, play).await;
+    assert!(reset.set(tap.reset.clone()).is_ok());
+    let seen: Vec<&Event> = corpus.iter().collect();
+    run.actor
+        .history(W, Class::Nip77, SessionId(101), Some(local(&seen)));
+    let (_, reply) = to_samples(&mut run, SessionId(101)).await;
+    run.pool.credit().set(0);
+    let need = made_up(0xa1).1;
+    reply
+        .send(Samples {
+            need: vec![need],
+            ..Samples::default()
+        })
+        .unwrap();
+    let (copies, end) = after_samples(&mut run, SessionId(101)).await;
+    assert_eq!(end.status, Status::Budget);
+    assert!(copies.is_empty());
+    assert_eq!(
+        asked(&net),
+        vec![set(&[need])],
+        "one request of the samples"
+    );
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
 /// A host pause that begins while the session waits for collect: no sample goes out, and the session ends

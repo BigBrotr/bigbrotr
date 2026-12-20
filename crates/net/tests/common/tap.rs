@@ -6,7 +6,9 @@
 //!
 //! `Tap::play` gives the other answers of real relays that the replay server does not play (findings on the same
 //! issue): each frame of the actor goes through `Play::up`, which can pass it, answer it in place of the relay, or
-//! close the connection; each frame of the relay goes through `Play::down`, which can change or drop it.
+//! close the connection; each frame of the relay goes through `Play::down`, which can change or drop it. `Tap.reset`
+//! ends the open connections with a TCP reset, as a host that drops a connection: the next write of the actor on it
+//! fails.
 
 // Test code: clippy.toml allows these in #[test] functions only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -18,7 +20,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
 /// What the tap does with a text frame of the actor.
@@ -138,6 +140,10 @@ impl Frame {
 pub(crate) struct Tap {
     pub(crate) addr: SocketAddr,
     log: Arc<Mutex<Vec<Frame>>>,
+    /// `notify_waiters` ends each connection of the tap that is open with a reset (RST) to the actor, after the
+    /// frames that the tap sent it; a connection accepted after the call stays. A hook of `Play` that holds a clone
+    /// ends its connection right after the frame that it passes.
+    pub(crate) reset: Arc<Notify>,
 }
 
 impl Tap {
@@ -157,15 +163,18 @@ impl Tap {
         let addr = listener.local_addr().unwrap();
         let log = Arc::new(Mutex::new(Vec::new()));
         let shared = log.clone();
+        let reset = Arc::new(Notify::new());
+        let resets = reset.clone();
         tokio::spawn(async move {
             for conn in 0.. {
                 let Ok((tcp, _)) = listener.accept().await else {
                     return;
                 };
-                tokio::spawn(forward(tcp, relay, conn, play.clone(), shared.clone()));
+                let ends = (play.clone(), shared.clone(), resets.clone());
+                tokio::spawn(forward(tcp, relay, conn, ends));
             }
         });
-        Self { addr, log }
+        Self { addr, log, reset }
     }
 
     pub(crate) fn log(&self) -> Vec<Frame> {
@@ -221,17 +230,28 @@ impl Tap {
     }
 }
 
-/// Forwards one connection both ways until either side ends, or `play` closes it.
+/// Forwards one connection both ways until either side ends, `play` closes it, or `reset` ends it.
 async fn forward(
     tcp: TcpStream,
     relay: SocketAddr,
     conn: usize,
-    play: Arc<Play>,
-    log: Arc<Mutex<Vec<Frame>>>,
+    (play, log, reset): (Arc<Play>, Arc<Mutex<Vec<Frame>>>, Arc<Notify>),
 ) {
     // No Nagle delay, as the replay relay: a delayed segment waits on a kernel timer of the wall clock, which the
     // paused clock does not see, so a silence limit would fire with the bytes still held.
     tcp.set_nodelay(true).unwrap();
+    // A second handle on the socket, for its linger at a reset: the WebSocket below owns the first.
+    let tcp = tcp.into_std().unwrap();
+    let linger = tcp.try_clone().unwrap();
+    let tcp = TcpStream::from_std(tcp).unwrap();
+    let reset = async move {
+        reset.notified().await;
+        // With a linger of 0 the last close of the socket, when `forward` returns, is a reset.
+        TcpStream::from_std(linger)
+            .unwrap()
+            .set_zero_linger()
+            .unwrap();
+    };
     let Ok(actor) = tokio_tungstenite::accept_async(tcp).await else {
         return;
     };
@@ -300,9 +320,13 @@ async fn forward(
         }
         let _ = to_actor.close().await;
     };
+    // In this order: a hook of `down` that resets passes its frame first, and the reset follows it in the same turn,
+    // before the actor can answer it.
     tokio::select! {
+        biased;
         () = up => {}
         () = down => {}
+        () = reset => {}
     }
 }
 

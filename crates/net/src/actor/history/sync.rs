@@ -116,9 +116,9 @@ pub(super) enum Reconciled {
 impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One window of a NIP-77 relay against `local`: its session opens, the pieces are reconciled newest first, as
     /// a walk goes back from the end of its window, and the session ends with `remote_ids` summed over its pieces.
-    /// The local set holds a history permit to the end, and with `Shared::samples` so do the answers of its samples;
-    /// a set that leaves no room in the whole history pool for one answer beside them can never run: `budget`, as
-    /// with no credit at the start.
+    /// The local set holds a history permit to the end, and with `Shared::samples` so do the answers of its samples,
+    /// but for the dials of the history socket (`History::open`); a set that leaves no room in the whole history pool
+    /// for one answer beside them can never run: `budget`, as with no credit at the start.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, local: LocalSet) {
         // Every kind: the local set has no kinds, so a listed filter would make each local id of another kind a `have`
         // id (finding on #611).
@@ -128,7 +128,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         local.sort_unstable();
         local.dedup();
         let held = local.len().saturating_mul(LOCAL_ID_BYTES);
-        // The answers of the samples are reserved with the set, so the checks go out at credit 0 too.
+        // The answers of the samples are reserved with the set, so the checks go out at credit 0 too, on a socket
+        // that needs no dial (docs/spec/collect.md#spot-checks).
         let answers = if self.ctx.shared.samples {
             SAMPLE_BYTES
         } else {
@@ -141,31 +142,31 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             > pool;
         let status = if no_room || self.ctx.pool.credit().get() == 0 {
             Status::Budget
-        } else {
-            match self.reserve(held.saturating_add(answers)).await {
-                Some(mut permit) => {
-                    // `reserve` gave the whole of it: with `no_room` false it is below the pool.
-                    let answers = permit.split(u64::try_from(answers).unwrap_or(u64::MAX));
-                    self.local = permit.bytes();
-                    let status = self.pieces(w, &local, session, &mut s).await;
-                    self.set_max(self.ctx.shared.limits.message_max);
-                    let status = match answers {
-                        Some(answers)
-                            if self.ctx.shared.samples
-                                && status == Status::Ok
-                                && w.t_from < w.t_to =>
-                        {
-                            self.spot(session, &mut s, answers).await
-                        }
-                        _ => status,
-                    };
-                    // The set holds its permit for the life of the session (docs/spec/collect.md#nip77).
-                    drop(permit);
-                    self.local = 0;
-                    status
+        } else if let Some(permit) = self.reserve(held.saturating_add(answers)).await {
+            // The permit of the set and of the answers is the actor's, so that a dial of the history socket gives it
+            // back while the dial waits (`History::open`).
+            self.local = Some(permit);
+            let status = self.pieces(w, &local, session, &mut s).await;
+            self.set_max(self.ctx.shared.limits.message_max);
+            // The answers leave the permit, which `reserve` gave whole: with `no_room` false it is below the pool.
+            // None when `stop` kept the permit from coming back after a dial: the pieces ended `interrupted`.
+            let answers = self
+                .local
+                .as_mut()
+                .and_then(|p| p.split(u64::try_from(answers).unwrap_or(u64::MAX)));
+            let status = match answers {
+                Some(answers)
+                    if self.ctx.shared.samples && status == Status::Ok && w.t_from < w.t_to =>
+                {
+                    self.spot(session, &mut s, answers).await
                 }
-                None => Status::Interrupted,
-            }
+                _ => status,
+            };
+            // The session ends: the set gives its permit back (docs/spec/collect.md#nip77).
+            self.local = None;
+            status
+        } else {
+            Status::Interrupted
         };
         // The memory of the set goes back on every path before the end of the session waits for room in the channel
         // of collect.
@@ -295,7 +296,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             since: p.w.t_from,
             until: p.w.t_to - 1,
         };
-        let mut socket = match self.request(msg.encode(), 0).await {
+        let mut socket = match self.request(msg.encode(), &mut None).await {
             Ok(socket) => socket,
             Err(status) => return Counted::End(status),
         };
@@ -394,10 +395,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut reserve = Some(permit);
         let open = client.open().encode();
         let sent = open.len();
-        let mut socket = match self
-            .request(open, reserve.as_ref().map_or(0, Permit::bytes))
-            .await
-        {
+        let mut socket = match self.request(open, &mut reserve).await {
             Ok(socket) => socket,
             Err(status) => return Reconciled::End(status),
         };
@@ -565,8 +563,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// the request not checkable. The copies are `req` copies of the session, as the bodies of a fetch: their
     /// sightings stay whatever the status. The status of the session: `violation` for a need id still not served,
     /// else `inconsistent` for a served have or held-elsewhere id, else `ok`. A request that cannot go out ends it
-    /// as one of the walk: `refused` in a host pause or at a refusal, `budget` at credit 0 with the reservation spent,
-    /// `interrupted` for a failed dial or send and at `stop`; the 1% rule `violation`.
+    /// as one of the walk: `refused` in a host pause or at a refusal, `budget` at credit 0 with the reservation spent
+    /// or given back for a dial (`History::open`), `interrupted` for a failed dial or send and at `stop`; the 1% rule
+    /// `violation`.
     async fn spot(&mut self, session: SessionId, s: &mut Running, answers: Permit) -> Status {
         let (reply, given) = oneshot::channel();
         self.ctx.report(Report::Samples { session, reply }).await;
@@ -641,7 +640,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Answer::Lost | Answer::Unsent => Some(Status::Interrupted),
                 Answer::Violation => Some(Status::Violation),
                 Answer::Refused { .. } | Answer::Paused => Some(Status::Refused),
-                Answer::Budget => Some(Status::Budget),
+                Answer::Budget | Answer::NoPermit => Some(Status::Budget),
             };
             if ended.is_some() {
                 break;
@@ -681,18 +680,25 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// A `COUNT` or a `NEG-OPEN`: on the history socket, dialled when there is none, with the NIP-77 message limit,
-    /// after its first take of `reserved` bytes from the bandwidth budget and the slot of the host ceiling. `Err`:
-    /// `refused` for a refused upgrade (the host pause began), or for a pause that began while the request waited for
-    /// its slot (the socket stays); else `interrupted`: the dial or the send failed, or `stop`, and the socket is gone.
-    async fn request(&mut self, text: String, reserved: u64) -> Result<Socket, Status> {
-        let mut socket = match self.socket.take() {
-            Some(socket) => socket,
-            None => self.dial().await.map_err(|answer| match answer {
-                Answer::Refused { .. } => Status::Refused,
-                _ => Status::Interrupted,
-            })?,
-        };
+    /// A `COUNT` or a `NEG-OPEN` that reads its answer from `reserve`: on the history socket, dialled when there is
+    /// none (`History::open`), with the NIP-77 message limit, after its first take of the bytes of `reserve` from the
+    /// bandwidth budget and the slot of the host ceiling. `Err`: `refused` for a refused upgrade (the host pause
+    /// began), for a pause that the dial met, or for one that began while the request waited for its slot (the socket
+    /// stays); `budget` when the permits that the dial gave back do not come back at credit 0, as a new request does
+    /// not go out at credit 0 (`may_ask`; the socket stays); else `interrupted`: the dial or the send failed, or
+    /// `stop`, and the socket is gone.
+    async fn request(
+        &mut self,
+        text: String,
+        reserve: &mut Option<Permit>,
+    ) -> Result<Socket, Status> {
+        let opened = self.open(reserve, AtZero::End).await;
+        let mut socket = opened.map_err(|answer| match answer {
+            Answer::Refused { .. } | Answer::Paused => Status::Refused,
+            Answer::NoPermit => Status::Budget,
+            _ => Status::Interrupted,
+        })?;
+        let reserved = reserve.as_ref().map_or(0, Permit::bytes);
         let most = self.ctx.shared.limits.neg_message_max;
         let received = self.ctx.shared.table.metrics().received(Method::Neg);
         let limit = socket.ws.get_mut();
