@@ -95,7 +95,7 @@ fn status_command(out: &Out) -> u8 {
     let read = runtime.block_on(async { Store::connect(&ch, &pg).await?.census_status().await });
     match read {
         Ok(s) => {
-            let doc = status::document(&s, now_ms());
+            let doc = status::document(&s, &status::Addresses::default(), now_ms());
             out.document(&doc, |style| crate::render::census::status(&doc, style))
         }
         Err(e) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
