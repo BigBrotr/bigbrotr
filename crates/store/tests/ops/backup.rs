@@ -12,10 +12,10 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::Error;
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::ops::Facts;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::{BackupCmd, ConfigFile, Expired, Report, Run, run};
+use bigbrotr_store::ops::{Checked, Facts};
 use bigbrotr_store::testkit::TempDb;
 use bytes::Bytes;
 use http_body_util::Full;
@@ -2188,6 +2188,39 @@ async fn backup_jobs(db: &TempDb) -> i64 {
         .get(0)
 }
 
+/// The `Facts` that the binary gives `backup run` for the target of `db`, with no configuration file, and the
+/// credentials file that they name, written here; the caller removes it.
+fn binary_facts(db: &TempDb) -> (Facts, std::path::PathBuf) {
+    let credentials_file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{}-credentials", db.name()));
+    std::fs::write(&credentials_file, credentials()).unwrap();
+    let facts = Facts {
+        backup_url: Some(target_url(db)),
+        credentials: credentials_file.clone(),
+        ..Facts::default()
+    };
+    (facts, credentials_file)
+}
+
+/// `backup run` of the binary with `facts`.
+fn backup_run(facts: &Facts) -> BackupCmd {
+    BackupCmd::Run {
+        tag: None,
+        facts: facts.clone(),
+    }
+}
+
+/// `facts` with the configuration file `path`, checked, with a `disk_free_min` of 1 byte.
+fn checked(facts: &Facts, path: &std::path::Path) -> Facts {
+    Facts {
+        config: Some(Checked {
+            path: path.to_owned(),
+            disk_free_min: DiskFreeMin::Bytes(1),
+        }),
+        ..facts.clone()
+    }
+}
+
 // Property (restricted; docs/spec/deploy.md#backup, "The rows of a piece"): `backup run` of the binary (`BackupCmd`)
 // with no `disk_free_min`, because the app did not read the configuration file, never guesses one: it is refused with
 // exit 2 and names the key, before the job lock and before any write at the target. Given the key, the same command
@@ -2197,19 +2230,8 @@ async fn backup_run_needs_disk_free_min() {
     let db = TempDb::new().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
-    let credentials_file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{}-credentials", db.name()));
-    std::fs::write(&credentials_file, credentials()).unwrap();
-    let facts = Facts {
-        backup_url: Some(target_url(&db)),
-        credentials: credentials_file.clone(),
-        ..Facts::default()
-    };
-    let cmd = |facts: &Facts| BackupCmd::Run {
-        tag: None,
-        facts: facts.clone(),
-    };
-    let e = cmd(&facts).run(db.store()).await.unwrap_err();
+    let (facts, credentials_file) = binary_facts(&db);
+    let e = backup_run(&facts).run(db.store()).await.unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
     assert!(
         e.to_string().contains("backup run needs disk_free_min"),
@@ -2218,11 +2240,14 @@ async fn backup_run_needs_disk_free_min() {
     assert!(files(&target).await.is_empty());
     assert_eq!(backup_jobs(&db).await, 0);
 
-    let given = Facts {
-        disk_free_min: Some(DiskFreeMin::Bytes(1)),
-        ..facts
-    };
-    let Report::Run(done) = cmd(&given).run(db.store()).await.unwrap() else {
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{}-bigbrotr.toml", db.name()));
+    std::fs::write(&file, "[collect]\n").unwrap();
+    let Report::Run(done) = backup_run(&checked(&facts, &file))
+        .run(db.store())
+        .await
+        .unwrap()
+    else {
         panic!("not the document of backup run")
     };
     assert!(done.ok);
@@ -2231,6 +2256,72 @@ async fn backup_run_needs_disk_free_min() {
         2
     );
     assert_eq!(backup_jobs(&db).await, 1);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_file(&credentials_file).unwrap();
+    clean(&target).await;
+}
+
+// Property (review of #1813, finding on #607; docs/spec/deploy.md#backup: `backup run` takes `disk_free_min` from the
+// configuration file and copies `bigbrotr.toml`; docs/spec/cli.md, the global option `-c`): `backup run` of the binary
+// copies into the backup the file whose `disk_free_min` the app checked (`Checked::path`), byte for byte, and no other
+// file: not the `BIGBROTR_CONFIG` of the process or `/etc/bigbrotr/bigbrotr.toml`, which `-c` overrides. Hostile: the
+// file is gone when the copy reads it (removed after the check). Restricted: it is of mode 000 then. Each is refused
+// with exit 2 and names the file, before the job lock and before any write at the target. Source of truth: the bytes
+// written here, read back from the target, and the `job` rows of PostgreSQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_run_copies_the_checked_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let (facts, credentials_file) = binary_facts(&db);
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{}-bigbrotr.toml", db.name()));
+    let refused = |e: Error, kind: std::io::ErrorKind| {
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert!(
+            e.to_string()
+                .contains(&format!("{} cannot be read: {kind}", file.display())),
+            "{e}"
+        );
+    };
+
+    let gone = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    refused(gone.unwrap_err(), std::io::ErrorKind::NotFound);
+    let bytes = format!("# the file of -c, {}\n[collect]\n", db.name()).into_bytes();
+    std::fs::write(&file, &bytes).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    refused(
+        unreadable.unwrap_err(),
+        std::io::ErrorKind::PermissionDenied,
+    );
+    assert!(files(&target).await.is_empty());
+    assert_eq!(backup_jobs(&db).await, 0);
+
+    let Report::Run(done) = backup_run(&checked(&facts, &file))
+        .run(db.store())
+        .await
+        .unwrap()
+    else {
+        panic!("not the document of backup run")
+    };
+    assert!(done.ok);
+    assert!(
+        manifest(&target, &done.id)
+            .await
+            .config
+            .contains(&"config/bigbrotr.toml".to_owned())
+    );
+    assert_eq!(
+        target
+            .get(&format!("backups/{}/config/bigbrotr.toml", done.id))
+            .await
+            .unwrap(),
+        Some(bytes)
+    );
+    std::fs::remove_file(&file).unwrap();
     std::fs::remove_file(&credentials_file).unwrap();
     clean(&target).await;
 }
