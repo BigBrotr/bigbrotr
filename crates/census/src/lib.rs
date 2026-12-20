@@ -50,8 +50,8 @@ pub enum Error {
     /// The census chain ended before the loop: its task stopped, so no row of the census can be written.
     ChainEnded,
     /// The PostgreSQL session that held the census lock ended (a terminated backend, a PostgreSQL restart): another
-    /// census can hold the lock from then on, so this one stops at once and commits nothing more
-    /// (docs/spec/census.md#life-cycle).
+    /// census can hold the lock from then on, so this one stops at once and sends no further insert
+    /// (docs/spec/census.md#life-cycle). An insert that the server already took still lands.
     LockLost,
     /// A read or the writer of the store failed.
     Store(bigbrotr_store::Error),

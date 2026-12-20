@@ -180,6 +180,50 @@ mod cycle {
         assert!(log.contains("the census lost its lock"), "{log}");
         assert_eq!(holder(&db).await, None);
     }
+
+    // Property: a lost lock ends the role at once also while it waits for a read of the registry counts. The read
+    // waits on a table lock that the test holds until the role has ended; the role exits 1 on its lock, and it did
+    // not wait for the bound of the read, whose log line it never writes. Source of truth: `LOCK TABLE relay IN
+    // ACCESS EXCLUSIVE MODE` (the PostgreSQL manual, "Table-level locks": it conflicts with every read of the
+    // table), the read that waits in `pg_stat_activity`, `pg_terminate_backend` of the holder pid of `pg_locks`,
+    // and the log of the role.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lost_lock_ends_a_read_of_the_counts() {
+        let db = TempDb::new().await;
+        let pg = db.postgres();
+        pg.batch_execute("BEGIN; LOCK TABLE relay IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let role = census(&db);
+        listening(&role).await;
+        until("the read of the registry counts waits", || async {
+            assert!(!role.ended(), "the census ended:\n{}", role.log());
+            let waiting: i64 = pg
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                     AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE '%FROM relay%'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            waiting == 1
+        })
+        .await;
+        let pid = holder(&db).await.expect("the census holds the lock");
+        let ended: bool = pg
+            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(ended);
+        until("the census exits", || async { role.ended() }).await;
+        let (status, log) = role.term().await;
+        assert_eq!(status.code(), Some(1), "{log}");
+        assert!(log.contains("the census lost its lock"), "{log}");
+        assert!(!log.contains("the registry counts are not read"), "{log}");
+        pg.batch_execute("ROLLBACK").await.unwrap();
+    }
 }
 
 mod status {
@@ -369,6 +413,12 @@ mod health {
         assert_eq!(status.code(), Some(0), "{log}");
 
         // The loop of the role on a clock that the test moves, from the wall clock on.
+        let store = db.store_as("census").await;
+        let held = cycle::start(&store).await.unwrap();
+        let first = held.first();
+        // Read after the take: the first round ends after this time, so after the start of the lock session, which
+        // is what the readiness asks of a round. Read before the take, a 5-minute boundary of the wall clock between
+        // the two would end the round before that session started, and the census would never be ready.
         let now = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -377,9 +427,6 @@ mod health {
         )
         .unwrap();
         let clock = Manual::new(now);
-        let store = db.store_as("census").await;
-        let held = cycle::start(&store).await.unwrap();
-        let first = held.first();
         let (stop, stopped) = oneshot::channel::<()>();
         let run = {
             let clock = clock.clone();
@@ -418,6 +465,11 @@ mod health {
         assert_eq!(health(&db), (Some(0), String::new()));
         stop.send(()).unwrap();
         run.await.unwrap().unwrap();
+        // PostgreSQL frees the key when its backend has read the end of the dropped session, not when the run returns.
+        until("the census key is free", || async {
+            holder(&db).await.is_none()
+        })
+        .await;
         assert_eq!(
             health(&db),
             (

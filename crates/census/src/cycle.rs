@@ -9,7 +9,7 @@
 //! each round is stored `ok`; the checks, the life cycle and the canary of later issues fill the round.
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
-//! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the loop
+//! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
 //! waits for.
 
 use std::future::Future;
@@ -90,8 +90,8 @@ pub async fn rounds(
     }
 }
 
-/// A read of the registry counts for `bb_census_relays` that takes longer is dropped: the loop and the watch on the
-/// lock wait for it.
+/// A read of the registry counts for `bb_census_relays` that takes longer is dropped: the loop of rounds waits for
+/// it.
 const COUNTS_WAIT: Duration = Duration::from_secs(5);
 
 /// The census lock of a database and the number of the first round of the run that holds it.
@@ -111,10 +111,11 @@ impl Held {
 /// when another census holds the lock: the census exits 1.
 pub async fn start(store: &Store) -> Result<Held, bigbrotr_store::Error> {
     let lock = store.census_lock().await?;
-    // After the take: no other census of this database writes a round from here on. A census that lost the lock just
-    // before can still have a round insert on its way to the server; two census roles on one database are not
-    // supported (docs/spec/deploy.md#more-than-one-host), and a census of the same Compose service starts only after
-    // the old process ended.
+    // After the take: no other census of this database holds the lock. That does not end an insert of an earlier
+    // census: ClickHouse finishes an INSERT that it took, also after its client was killed or lost the lock
+    // (docs/spec/data.md#writer-stopped). So a start right after a crash or a lost lock, also of the same Compose
+    // service, can read the last round before that row lands and use its number again. The store has no wait for
+    // such an insert yet (#1912).
     let last = store.last_round().await?;
     Ok(Held {
         lock,
@@ -125,9 +126,10 @@ pub async fn start(store: &Store) -> Result<Held, bigbrotr_store::Error> {
 
 /// Runs the rounds of `held` on `clock` until `stop` resolves, through a census chain on the writer of `store`, and
 /// sets the census metrics: the registry counts at the start and after each stored epoch. After the stop the chain
-/// commits the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock ends, also
-/// while the loop waits on a held chain or the chain sends an epoch again: the chain is stopped first, so the run
-/// commits nothing after it.
+/// commits the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock ends,
+/// whatever the run waits for then: an open round, a held chain, a read of the registry counts, or the chain that
+/// sends an epoch again. The chain is stopped first, so the run sends no insert after the loss; an insert that the
+/// server took before it still lands (docs/spec/data.md#writer-stopped).
 pub async fn run(
     store: &Store,
     held: Held,
@@ -140,20 +142,20 @@ pub async fn run(
     let (acks, mut acked) = watch::channel(None);
     let (rows, rows_rx) = mpsc::channel(1);
     let mut chain = Chain(tokio::spawn(chain::census::run(rows_rx, writer, acks)));
-    counts(store, metrics).await;
-    {
+    let until_stop = async {
+        counts(store, metrics).await;
         let looped = rounds(clock, first, &rows, metrics, stop);
         tokio::pin!(looped);
         loop {
             tokio::select! {
-                ended = &mut looped => {
-                    ended?;
-                    break;
-                }
-                () = lock.lost() => return Err(chain.lost().await),
+                ended = &mut looped => return ended,
                 Ok(()) = acked.changed() => counts(store, metrics).await,
             }
         }
+    };
+    tokio::select! {
+        ended = until_stop => ended?,
+        () = lock.lost() => return Err(chain.lost().await),
     }
     // The clean stop: the chain commits what it holds once the sender is gone.
     drop(rows);
@@ -168,7 +170,8 @@ pub async fn run(
 struct Chain(JoinHandle<()>);
 
 impl Chain {
-    /// Stops the chain and waits until it has stopped, so no epoch of it is sent after the lock is lost.
+    /// Stops the chain and waits until it has stopped, so it sends no insert after the lock is lost. This does not
+    /// stop an insert that the server already took.
     async fn lost(&mut self) -> Error {
         self.0.abort();
         let _ = (&mut self.0).await;

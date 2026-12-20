@@ -142,8 +142,15 @@ async fn end_lock_session(db: &TempDb) {
         .unwrap()
         .get(0);
     assert!(ended);
+    key_free(db).await;
+}
+
+/// Returns once no session holds the census key. PostgreSQL frees it when the backend of the session has ended: after
+/// the answer of `pg_terminate_backend`, and after a run that dropped its lock has returned.
+async fn key_free(db: &TempDb) {
     let first = Instant::now();
-    while pg
+    while db
+        .postgres()
         .query_opt(&format!("SELECT pid FROM {HOLDER}"), &[&KEY])
         .await
         .unwrap()
@@ -253,6 +260,7 @@ async fn rounds_tile_time() {
         close_at(&clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS).await;
     }
     first.stop().await.unwrap();
+    key_free(&db).await;
     clock.set(T0 + 70 * MIN);
     assert_eq!(
         sources(&db).await,
