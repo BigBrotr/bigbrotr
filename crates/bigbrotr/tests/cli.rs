@@ -266,8 +266,9 @@ async fn as_user(db: &TempDb, user: &str, password: &str, sql: &str) -> Option<S
 const MARKER: &str = "s3cret-marker";
 
 // Property: `migrate` runs the user step after its migrations, at every start but `--plan`, which writes nothing and
-// exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations, then exits 2 with a
-// `config` problem that names `<dir>/ch_census`, and sets no password; so it does with `ch_census` of mode 0644, a link
+// exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations (which set the password
+// of reader to the one of the engine URL), then exits 2 with a `config` problem that names `<dir>/ch_census` and says
+// that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link
 // to that file, and an empty file (hostile), each named by its rule and with no byte of the file in any output; and
 // without BIGBROTR_SECRETS_DIR the folder is /run/secrets. With every file (`ch_reader` a link to a file of mode 0600)
 // it exits 0 with nothing on stderr, and once more with nothing pending: each run sets the password of each user once,
@@ -301,7 +302,7 @@ async fn migrate_sets_each_user_from_its_file() {
         let detail = doc["detail"].as_str().unwrap();
         assert!(
             detail.starts_with(&format!("secret file {file}: {rule}"))
-                && detail.ends_with("; the schema is migrated, and no SQL user was changed"),
+                && detail.ends_with("; the migrations ran, and the user step set no password"),
             "{detail}"
         );
         assert!(
@@ -337,6 +338,10 @@ async fn migrate_sets_each_user_from_its_file() {
         u64::try_from(clickhouse_files).unwrap(),
         "the migrations ran first"
     );
+    // The migrations of the refused run set the password of reader to the one of the engine URL (review of #1943), so
+    // the problem says only that the step set none.
+    let migrations = sets_after(0);
+    assert_eq!(password_sets(&db, migrations.len()).await, migrations);
 
     let marked = format!("{MARKER}\n");
     secrets.file("loose", marked.as_bytes(), 0o644);
@@ -428,10 +433,45 @@ async fn migrate_sets_each_user_from_its_file() {
     }
 }
 
-// Property (race): two `migrate` at once on one empty database with the same secret files both exit 0; exactly one
-// applies the migration files, and each runs the user step, so each user gets its password twice and logs in with the
-// password of its file. Sources of truth: the documents of the two runs, the files of migrations/, ClickHouse's own
-// system.query_log of this database, and the logins that the engine accepts.
+/// The lock of `migrate`, "bbmigrat": the `pg_advisory_lock` key that every run takes before it reads the ledgers
+/// (`LOCK` of crates/store/src/migrations/mod.rs).
+const MIGRATE_LOCK: i64 = 0x6262_6d69_6772_6174;
+
+/// The sessions of other backends on the lock of `migrate` in the database of `db`, from `pg_locks`: (holding it,
+/// waiting for it). `pg_locks` gives a key of 64 bits as `classid` (the high half) and `objid`, with `objsubid` 1.
+async fn migrate_lock(db: &TempDb) -> (i64, i64) {
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FILTER (WHERE granted), count(*) FILTER (WHERE NOT granted) FROM pg_locks \
+             WHERE locktype = 'advisory' AND objsubid = 1 AND pid <> pg_backend_pid() \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((classid::text::bigint << 32) | objid::text::bigint) = $1",
+            &[&MIGRATE_LOCK],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+/// Reads `migrate_lock` until it gives `want`, while every run of `runs` still runs: a run that ends first fails the
+/// test. No clock: each try is one read of `pg_locks`.
+async fn until_lock(db: &TempDb, runs: &mut [std::process::Child], want: (i64, i64)) {
+    while migrate_lock(db).await != want {
+        for run in runs.iter_mut() {
+            if let Some(status) = run.try_wait().unwrap() {
+                panic!("a migrate ended ({status}) before the lock of migrate showed {want:?}");
+            }
+        }
+    }
+}
+
+// Property (race): two `migrate` at once on one empty database with the same secret files overlap, and both exit 0;
+// exactly one applies the migration files, and each runs the user step, so each user gets its password twice and logs
+// in with the password of its file. The overlap is the state of the lock of `migrate`, not a time: while the test holds
+// the lock, both runs wait for it; once the test lets it go, one run holds it while the other waits. Sources of truth:
+// `pg_locks` of PostgreSQL, the documents of the two runs, the files of migrations/, ClickHouse's own system.query_log
+// of this database, and the logins that the engine accepts.
 #[tokio::test]
 async fn two_migrates_at_once_set_the_users() {
     let db = TempDb::unmigrated().await;
@@ -449,7 +489,22 @@ async fn two_migrates_at_once_set_the_users() {
             .spawn()
             .unwrap()
     };
-    let runs = [spawn(), spawn()].map(|child| child.wait_with_output().unwrap());
+    let held: bool = db
+        .postgres()
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&MIGRATE_LOCK])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(held, "the lock of migrate is free on a new database");
+    let mut runs = [spawn(), spawn()];
+    until_lock(&db, &mut runs, (0, 2)).await;
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&MIGRATE_LOCK])
+        .await
+        .unwrap();
+    until_lock(&db, &mut runs, (1, 1)).await;
+
+    let runs = runs.map(|run| run.wait_with_output().unwrap());
     let mut applied: Vec<usize> = runs
         .iter()
         .map(|out| {

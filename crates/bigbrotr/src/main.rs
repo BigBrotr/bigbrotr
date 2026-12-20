@@ -293,10 +293,12 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
         },
         Err(UserError::Engine(e)) => out.problem(&store_problem(&e), store_exit(&e)),
         // A file that is missing or breaks the file rules: a retry without a change fails again, exit 2. The text
-        // names the path and the rule, never a byte of the file (`secret::read_secret`).
+        // names the path and the rule, never a byte of the file (`secret::read_secret`). It claims nothing about the
+        // users: the migrations of this run may have created one, or set the password of `reader`, with the password
+        // of the engine URL (docs/spec/code.md#isolation).
         Err(e @ UserError::Secret { .. }) => Failure::config(
             "a secret file of the user step cannot be used".into(),
-            format!("{e}; the schema is migrated, and no SQL user was changed"),
+            format!("{e}; the migrations ran, and the user step set no password"),
             vec![
                 "write the secret file (one line, the password; owned by the uid that runs bigbrotr, mode 0600), \
                  then run bigbrotr migrate again"
