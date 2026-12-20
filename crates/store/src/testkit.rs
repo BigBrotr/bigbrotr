@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use crate::chain::Clock;
 
-use crate::migrations::{Mode, migrate};
+use crate::migrations::{CLICKHOUSE, Mode, Target, migrate, statements};
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
 use crate::writer::{Epoch, Writer};
@@ -32,9 +32,10 @@ const POSTGRES_URL: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgre
 const REPAIR: &str =
     "git show origin/dev:compose.yaml | docker compose -f - up -d --wait clickhouse";
 
-/// The database `t_<unix>_<random>` in both engines. `Drop` removes that pair and the grants on it, never a user or a
-/// role. It holds one PostgreSQL connection and one ClickHouse client; the admin connections live only while the pair
-/// is made or removed, so a test holds at most 2 connections per engine.
+/// The database `t_<unix>_<random>` in both engines. `Drop` removes that pair, the grants on it and the reader of the
+/// test (`TempDb::reader`), never another user or a role. It holds one PostgreSQL connection and one ClickHouse
+/// client; the admin connections live only while the pair is made or removed, so a test holds at most 2 connections
+/// per engine.
 pub struct TempDb {
     name: String,
     store: Store,
@@ -43,6 +44,9 @@ pub struct TempDb {
     pg_admin: tokio_postgres::Config,
     /// The PostgreSQL URL of the admin user as given: `postgres_url` names this database in it.
     pg_url: String,
+    /// Whether the test asked for its reader: then `Drop` removes that user. Set before the first statement that makes
+    /// it, so a make that fails half way leaves no user either.
+    reader_asked: tokio::sync::Mutex<bool>,
 }
 
 impl TempDb {
@@ -157,6 +161,7 @@ impl TempDb {
             ch_admin,
             pg_admin,
             pg_url,
+            reader_asked: tokio::sync::Mutex::new(false),
         }
     }
 
@@ -269,6 +274,90 @@ impl TempDb {
             Ok(s) => s,
             Err(e) => panic!("store of {} as {user}: {e}", self.name),
         }
+    }
+
+    /// The reader of this test, for `clickhouse_as` and `store_as`: the user `<database>_reader`, made at the first
+    /// call by the statements of the ClickHouse migrations that make `reader`, with its name in their place, as
+    /// `migrate` runs them. So in this database it has what `reader` has: the grants, the profiles and the login with
+    /// the password of the engine URL. Its query slots are its own: the engine counts the 16 of
+    /// `max_concurrent_queries_for_user` (docs/spec/api.md#sql-limits) by user over the whole server, and on the shared
+    /// engines every test of every checkout and gate that read as the one `reader` took from them, so a read failed
+    /// with code 202 (#1928, #1937). `Drop` removes the user. A test killed before its `Drop` leaves its user; the
+    /// first reader made after its database is gone removes it.
+    pub async fn reader(&self) -> String {
+        let user = format!("{}_reader", self.name);
+        let mut asked = self.reader_asked.lock().await;
+        if !*asked {
+            *asked = true;
+            self.remove_left_readers().await;
+            self.make_reader(&user).await;
+        }
+        user
+    }
+
+    /// Removes the readers of the tests whose database is gone. The users first, then the databases: a test makes its
+    /// database before its reader, so a user read here whose database the next read does not show belongs to a test
+    /// that ended.
+    async fn remove_left_readers(&self) {
+        let ch = self.clickhouse();
+        let users: Vec<String> = ch
+            .query("SELECT name FROM system.users WHERE match(name, '^t_[0-9]+_[0-9a-f]+_reader$')")
+            .fetch_all()
+            .await
+            .expect("read system.users");
+        let databases: Vec<String> = ch
+            .query("SELECT name FROM system.databases WHERE match(name, '^t_[0-9]+_[0-9a-f]+$')")
+            .fetch_all()
+            .await
+            .expect("read system.databases");
+        for user in users {
+            if user
+                .strip_suffix("_reader")
+                .is_some_and(|d| !databases.iter().any(|x| x == d))
+            {
+                ch.query_raw(&format!("DROP USER IF EXISTS `{user}`"))
+                    .execute()
+                    .await
+                    .unwrap_or_else(|e| panic!("DROP USER {user}: {e}"));
+            }
+        }
+    }
+
+    /// Runs the statements of the ClickHouse migrations that make `reader` (a user statement that names it), in the
+    /// order of the files, with `user` in its place, as `migrate` runs them in this database.
+    async fn make_reader(&self, user: &str) {
+        let ch = self.clickhouse();
+        let target = Target::of(ch)
+            .await
+            .expect("the database and the cores of ClickHouse");
+        let mut made = 0;
+        for m in CLICKHOUSE {
+            for statement in statements(m.parts().0) {
+                // The word `reader`, not the profile `bb_reader`; the comment lines before a statement are no code.
+                let code: Vec<&str> = statement
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("--"))
+                    .collect();
+                let code = code.join("\n");
+                let code = code.trim();
+                let named = rename(code, "reader", user);
+                if named == code
+                    || !["CREATE USER", "ALTER USER", "GRANT", "REVOKE"]
+                        .iter()
+                        .any(|k| code.starts_with(k))
+                {
+                    continue;
+                }
+                let sql = target.statement(&named);
+                ch.query_raw(&sql)
+                    .param("password", self.clickhouse_password())
+                    .execute()
+                    .await
+                    .unwrap_or_else(|e| panic!("the reader of {}: {sql}: {e}", self.name));
+                made += 1;
+            }
+        }
+        assert!(made > 0, "no statement of the migrations makes reader");
     }
 
     /// The writer as the user `collect`, the user of the role that writes the record, with its own PostgreSQL
@@ -407,6 +496,25 @@ pub fn provenance_off(epoch: &mut Epoch) {
     epoch.set_provenance_off();
 }
 
+/// `text` with each word `from` in it, a name with no letter, digit or `_` on either side, replaced by `to`: the profile
+/// `bb_reader` keeps its name where `reader` becomes the reader of a test.
+fn rename(text: &str, from: &str, to: &str) -> String {
+    let word = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (i, _) in text.match_indices(from) {
+        if word(i.checked_sub(1).and_then(|j| b.get(j))) || word(b.get(i + from.len())) {
+            continue;
+        }
+        out.push_str(&text[last..i]);
+        out.push_str(to);
+        last = i + from.len();
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 impl Drop for TempDb {
     fn drop(&mut self) {
         let (name, ch, pg) = (
@@ -414,6 +522,7 @@ impl Drop for TempDb {
             self.ch_admin.clone(),
             self.pg_admin.clone(),
         );
+        let reader = (*self.reader_asked.get_mut()).then(|| format!("{name}_reader"));
         // Drop cannot await, and the runtime of a test is often single-threaded: the pair is removed on a thread with a
         // runtime of its own. A failure only leaves the pair for the full gate, which drops it after 24 h.
         let removed = std::thread::spawn(move || {
@@ -421,7 +530,7 @@ impl Drop for TempDb {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
-            rt.block_on(remove(&name, &ch, &pg))
+            rt.block_on(remove(&name, reader.as_deref(), &ch, &pg))
         })
         .join();
         match removed {
@@ -435,8 +544,21 @@ impl Drop for TempDb {
     }
 }
 
-async fn remove(name: &str, ch: &ClickHouseUrl, pg: &tokio_postgres::Config) -> Result<(), String> {
+async fn remove(
+    name: &str,
+    reader: Option<&str>,
+    ch: &ClickHouseUrl,
+    pg: &tokio_postgres::Config,
+) -> Result<(), String> {
     let admin = clickhouse_client(ch);
+    // The reader before its database: no user of a live test is ever without its database (`TempDb::reader`).
+    if let Some(user) = reader {
+        admin
+            .query_raw(&format!("DROP USER IF EXISTS `{user}`"))
+            .execute()
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     admin
         .query_raw(&format!("DROP DATABASE IF EXISTS {name} SYNC"))
         .execute()

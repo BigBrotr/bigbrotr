@@ -332,43 +332,63 @@ impl Store {
         Ok(out)
     }
 
-    /// At most `limit` `wanted` rows in `(id, relay)` order after `after`, from the first row with `None`: collect
-    /// pages through `wanted` on the primary key and holds one page at a time (docs/spec/collect.md#nip77). Each page
-    /// reads the committed rows, so a row present at two reads comes once, in its place, whatever is added or deleted
-    /// between them. A row whose id is not 32 bytes (no door writes one) is left out in the statement: it is no wanted
-    /// id, and as it never ends a page, no such row can hold the pages back.
+    /// At most `limit` `wanted` rows in `(id, relay)` order after `after`, from the first row with `None`; fewer only
+    /// at the end of the table: collect pages through `wanted` on the primary key and holds one page at a time
+    /// (docs/spec/collect.md#nip77). Each statement reads the committed rows on the primary key and stops at its
+    /// `LIMIT`, so a page costs its own rows at any size of the table; a row present at two reads comes once, in its
+    /// place, whatever is added or deleted between them. A row whose id is not 32 bytes (no door writes one) is no
+    /// wanted id: it is skipped here, never in the statement, where a test of the id makes PostgreSQL scan and sort
+    /// the whole table for each page (#1931). The next statement reads on after the last row read, kept or not, so such
+    /// rows neither end a page early nor hold the pages back.
     pub async fn wanted_after(
         &self,
         after: Option<wanted::Key>,
         limit: u32,
     ) -> Result<Vec<wanted::Wanted>, Error> {
-        let limit = i64::from(limit);
-        let rows = self
-            .postgres_run(Again::Always, |pg| async move {
-                let page = match after {
-                    None => {
-                        pg.query(
-                            "SELECT id, relay, at, attempts FROM wanted WHERE octet_length(id) = 32 \
-                             ORDER BY id, relay LIMIT $1",
-                            &[&limit],
-                        )
-                        .await
-                    }
-                    Some(k) => {
-                        pg.query(
-                            "SELECT id, relay, at, attempts FROM wanted \
-                             WHERE (id, relay) > ($1, $2) AND octet_length(id) = 32 ORDER BY id, relay LIMIT $3",
-                            &[&&k.id[..], &k.relay, &limit],
-                        )
-                        .await
-                    }
-                };
-                page.map_err(pg_error(WANTED_READ))
-            })
-            .await?;
-        rows.iter()
-            .filter_map(|r| wanted_row(r).transpose())
-            .collect()
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut out = Vec::new();
+        // The key of the last row read: its id can have any length.
+        let mut from: Option<(Vec<u8>, i32)> = after.map(|k| (k.id.to_vec(), k.relay));
+        while out.len() < limit {
+            let ask = limit - out.len();
+            let (from_key, n) = (&from, i64::try_from(ask).unwrap_or(i64::MAX));
+            let rows = self
+                .postgres_run(Again::Always, |pg| async move {
+                    let page = match from_key {
+                        None => {
+                            pg.query(
+                                "SELECT id, relay, at, attempts FROM wanted ORDER BY id, relay LIMIT $1",
+                                &[&n],
+                            )
+                            .await
+                        }
+                        Some((id, relay)) => {
+                            pg.query(
+                                "SELECT id, relay, at, attempts FROM wanted \
+                                 WHERE (id, relay) > ($1, $2) ORDER BY id, relay LIMIT $3",
+                                &[id, relay, &n],
+                            )
+                            .await
+                        }
+                    };
+                    page.map_err(pg_error(WANTED_READ))
+                })
+                .await?;
+            for r in &rows {
+                out.extend(wanted_row(r)?);
+            }
+            let Some(last) = rows.last() else {
+                break;
+            };
+            from = Some((
+                last.try_get(0).map_err(pg_error(WANTED_READ))?,
+                last.try_get(1).map_err(pg_error(WANTED_READ))?,
+            ));
+            if rows.len() < ask {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// The number of `wanted` rows of `relay`, one count in the engine: the history runner reads it at each plan step,

@@ -1,7 +1,7 @@
 //! `TempDb` on the shared engines of compose.yaml (docs/spec/code.md#integration, docs/spec/code.md#isolation).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 use tokio::task::JoinSet;
 
 // Property: the user collect that the migration creates can insert into events and cannot drop it.
@@ -155,4 +155,202 @@ async fn without_fsync_writes_parts_with_no_fsync() {
         "new: {seen:?}"
     );
     assert_eq!(seen[1], (0, vec![0]), "without_fsync");
+}
+
+/// The rows of `sql` with its one `?` bound to `user`, each row as one text: the access state of a user.
+async fn access(db: &TempDb, sql: &str, user: &str) -> Vec<String> {
+    db.clickhouse()
+        .query(sql)
+        .bind(user)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// How many users of the server are named `name`.
+async fn users_named(db: &TempDb, name: &str) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM system.users WHERE name = ?")
+        .bind(name)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: the reader of a test has what `reader` has in the test database and nothing more: the same grants, each on
+// this database; the same roles; the same settings profiles, in their order; the same login (storage, the kind of
+// password, the hosts, the default roles); and it logs in with the password of the engine URL, as the current user of
+// its queries, and reads the record. Two calls at once give the same user. Source of truth: system.grants,
+// system.role_grants, system.settings_profile_elements and system.users for `reader`, which migrate made in this
+// database (docs/spec/api.md#sql-limits, docs/spec/code.md#isolation).
+#[tokio::test]
+async fn reader_has_what_reader_has() {
+    let db = TempDb::new().await;
+    // Race: two calls at once.
+    let (user, again) = tokio::join!(db.reader(), db.reader());
+    assert_eq!(user, format!("{}_reader", db.name()));
+    assert_eq!(again, user);
+
+    let grants = "SELECT toString(tuple(access_type, database, table, column, is_partial_revoke, grant_option)) \
+                  FROM system.grants WHERE user_name = ? ORDER BY 1";
+    let mine = access(&db, grants, &user).await;
+    let of_reader: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT toString(tuple(access_type, database, table, column, is_partial_revoke, grant_option)) \
+             FROM system.grants WHERE user_name = 'reader' AND database = ? ORDER BY 1",
+        )
+        .bind(db.name())
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(!mine.is_empty());
+    assert_eq!(mine, of_reader, "grants");
+    for (what, sql) in [
+        (
+            "roles",
+            "SELECT toString(tuple(granted_role_name, granted_role_is_default, with_admin_option)) \
+             FROM system.role_grants WHERE user_name = ? ORDER BY 1",
+        ),
+        (
+            "profiles",
+            "SELECT toString(tuple(index, inherit_profile, setting_name, value, min, max, writability)) \
+             FROM system.settings_profile_elements WHERE user_name = ? ORDER BY index",
+        ),
+        (
+            "login",
+            "SELECT toString(tuple(storage, auth_type, valid_until, host_ip, host_names, host_names_regexp, \
+             host_names_like, default_roles_all, default_roles_list, default_roles_except, grantees_any, \
+             grantees_list, grantees_except, default_database)) FROM system.users WHERE name = ?",
+        ),
+    ] {
+        let mine = access(&db, sql, &user).await;
+        assert_eq!(mine, access(&db, sql, "reader").await, "{what}");
+        assert!(what == "roles" || !mine.is_empty(), "{what}");
+    }
+
+    let reader = db.clickhouse_as(&user);
+    let me: String = reader
+        .query("SELECT currentUser()")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(me, user);
+    let events: u64 = reader
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+}
+
+/// A query of `user` in `db` that runs until it is killed, or until its client goes: a test that fails ends it.
+fn hold(db: &TempDb, user: &str) -> tokio::task::JoinHandle<Result<(), clickhouse::error::Error>> {
+    let ch = db.clickhouse_as(user);
+    tokio::spawn(async move {
+        ch.query(
+            "SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100",
+        )
+        .with_setting("cancel_http_readonly_queries_on_client_close", "1")
+        .execute()
+        .await
+    })
+}
+
+// Property: the reader of a test has query slots of its own. While it holds 16 queries, its 17th fails with code 202
+// (TOO_MANY_SIMULTANEOUS_QUERIES): the limit of `reader` is in force for it; and the reader of another test runs a
+// query at once. The shared `reader` takes no part; the queries read no table, so the pairs are not migrated. Source of
+// truth: the 16 slots of `max_concurrent_queries_for_user` of docs/spec/api.md#sql-limits, the code that ClickHouse
+// answers, and system.processes read as the admin user.
+#[tokio::test]
+async fn reader_has_query_slots_of_its_own() {
+    let (a, b) = tokio::join!(TempDb::unmigrated(), TempDb::unmigrated());
+    let (user, other) = (a.reader().await, b.reader().await);
+    let held: Vec<_> = (0..16).map(|_| hold(&a, &user)).collect();
+    loop {
+        let running: u64 = a
+            .clickhouse()
+            .query("SELECT count() FROM system.processes WHERE user = ?")
+            .bind(&user)
+            .fetch_one()
+            .await
+            .unwrap();
+        assert!(running <= 16, "{running}");
+        if running == 16 {
+            break;
+        }
+    }
+    let e = a
+        .clickhouse_as(&user)
+        .query("SELECT 1")
+        .fetch_one::<u8>()
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("TOO_MANY_SIMULTANEOUS_QUERIES"), "{e}");
+    let one: u8 = b
+        .clickhouse_as(&other)
+        .query("SELECT 1")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(one, 1);
+
+    a.clickhouse()
+        .query("KILL QUERY WHERE user = ? SYNC")
+        .bind(&user)
+        .execute()
+        .await
+        .unwrap();
+    for h in held {
+        assert!(h.await.unwrap().is_err());
+    }
+}
+
+// Property: no reader of a test outlives the test. Its user goes with the pair at the drop, also when the test panics;
+// a reader that a killed test left (a user `t_<unix>_<hex>_reader` whose database is gone) goes when the next reader is
+// made, and the reader of a live test and a user of another name stay. The pairs are not migrated: the grants of a
+// reader name their objects, which need not exist. Source of truth: system.users, read through a pair that lives on.
+#[tokio::test]
+async fn reader_leaves_no_user() {
+    let probe = TempDb::unmigrated().await;
+    let db = TempDb::unmigrated().await;
+    let user = db.reader().await;
+    assert_eq!(users_named(&probe, &user).await, 1);
+    drop(db);
+    assert_eq!(users_named(&probe, &user).await, 0, "after the drop");
+
+    let (made, user) = tokio::sync::oneshot::channel();
+    let failed = tokio::spawn(async move {
+        let db = TempDb::unmigrated().await;
+        made.send(db.reader().await).unwrap();
+        panic!("a test that fails with its reader made");
+    });
+    let user = user.await.unwrap();
+    assert!(failed.await.unwrap_err().is_panic());
+    assert_eq!(users_named(&probe, &user).await, 0, "after the panic");
+
+    let live = TempDb::unmigrated().await;
+    let live_user = live.reader().await;
+    let left = format!("{}_reader", testkit::fresh_name());
+    let other = format!("{}_readers", testkit::fresh_name());
+    for name in [&left, &other] {
+        probe
+            .clickhouse()
+            .query(&format!("CREATE USER `{name}` HOST NONE"))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let next = TempDb::unmigrated().await;
+    next.reader().await;
+    assert_eq!(users_named(&probe, &left).await, 0, "left by a killed test");
+    assert_eq!(users_named(&probe, &live_user).await, 1, "of a live test");
+    assert_eq!(users_named(&probe, &other).await, 1, "of another name");
+    probe
+        .clickhouse()
+        .query(&format!("DROP USER `{other}`"))
+        .execute()
+        .await
+        .unwrap();
 }
