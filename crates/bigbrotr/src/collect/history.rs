@@ -32,6 +32,11 @@
 //! The months of the open windows go to the chain as its hot months of history (`Hot::History`,
 //! docs/spec/flow.md#epoch, "Hot and cold months"): a window's month is hot before its first session starts and stays
 //! hot until the window closes, so the rows of its sessions never wait in a cold buffer.
+//!
+//! At each step the stage summary gets the relays of the history classes and those that `plan::left` gives a window,
+//! also a relay that this step gives no session (paused, in the wait of the ladder, probed); the months of the open
+//! windows; and of the body fetch, the bodies that came and since when the oldest session waits on its wanted ids
+//! (docs/spec/flow.md#status).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -60,6 +65,7 @@ use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::registry;
+use super::stages;
 use crate::date::{now_ms, unix_ms, unix_s};
 
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
@@ -120,6 +126,8 @@ pub(super) struct Parts {
     pub(super) unserved: Counter,
     /// The hot months of the chain: the months of the open windows.
     pub(super) hot: watch::Sender<Hot>,
+    /// The tally of the stage summary.
+    pub(super) tally: stages::Tally,
 }
 
 /// A window that the dedupe map holds for the plan.
@@ -139,8 +147,9 @@ struct Run {
     wanted: Vec<EventId>,
     /// Each body that came for this session: the relay that served it and when its request ended, in ms.
     arrived: BTreeMap<EventId, (RelayId, i64)>,
-    /// The end the actor reported, once it did: the session then waits on its wanted ids.
+    /// The end the actor reported, once it did: the session then waits on its wanted ids, since `waits_ms`.
     ended: Option<SessionEnd>,
+    waits_ms: i64,
     /// A request of its own relay did not go out, or its actor reported its end `interrupted`.
     own_close: bool,
     /// The registry or the stop of collect ended it.
@@ -503,6 +512,9 @@ impl Runner {
             .filter_map(|&r| Some((r, refused.get(&r)?.iter().map(|x| x.top).min()?)))
             .collect();
         let mut relays = Vec::new();
+        // The relays that this step may give a session: none in its host pause, in the wait of the ladder or probed.
+        let mut asked = HashSet::new();
+        let mut paused_hosts = HashMap::new();
         for relay in actors {
             let Some(p) = probes.get(&relay) else {
                 continue;
@@ -510,17 +522,20 @@ impl Runner {
             let Some(class) = p.probe.class else {
                 continue;
             };
+            if class == Class::Live {
+                continue;
+            }
             let paused = self
                 .parts
                 .board
                 .url(relay)
-                .is_some_and(|u| self.parts.table.paused(&u).is_some());
-            if class == Class::Live
-                || paused
-                || self.probing.contains(&relay)
-                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0))
+                .filter(|u| self.parts.table.paused(u).is_some());
+            if let Some(u) = &paused {
+                paused_hosts.insert(relay, u.host().to_owned());
+            } else if !(self.probing.contains(&relay)
+                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
             {
-                continue;
+                asked.insert(relay);
             }
             let stored = self.parts.store.cursor(relay, Stream::History).await?;
             let cursor = stored
@@ -552,7 +567,7 @@ impl Runner {
                 recovered: recovered.remove(&relay).unwrap_or_default(),
             });
         }
-        let inputs = Inputs {
+        let mut inputs = Inputs {
             clock,
             since,
             relays,
@@ -570,6 +585,21 @@ impl Runner {
             memory: u64::MAX,
             density: Vec::new(),
         };
+        // One function says what is left, for the plan and for `relays.history_done` (docs/spec/collect.md#history-asks).
+        let left: BTreeSet<RelayId> = inputs
+            .relays
+            .iter()
+            .filter(|r| plan::left(r, &inputs).is_some())
+            .map(|r| r.id)
+            .collect();
+        let holding = left
+            .iter()
+            .filter_map(|r| paused_hosts.get(r).cloned())
+            .collect();
+        self.parts
+            .tally
+            .history(inputs.relays.iter().map(|r| r.id).collect(), left, &holding);
+        inputs.relays.retain(|r| asked.contains(&r.id));
         let steps = plan::next(&inputs);
         for (i, s) in steps.iter().enumerate() {
             match *s {
@@ -619,8 +649,12 @@ impl Runner {
         }
     }
 
-    /// The months of the open windows to the chain, when they changed. Each window lies in one month.
+    /// The months of the open windows to the chain, when they changed, and the windows to the tally. Each window lies
+    /// in one month.
     fn publish_hot(&self) {
+        self.parts
+            .tally
+            .windows(self.windows.iter().map(|w| w.window).collect());
         let months = self
             .windows
             .iter()
@@ -704,6 +738,7 @@ impl Runner {
                 wanted: Vec::new(),
                 arrived: BTreeMap::new(),
                 ended: None,
+                waits_ms: 0,
                 own_close: false,
                 stopped: false,
                 local_map,
@@ -771,6 +806,7 @@ impl Runner {
         }
         let (relay, ids) = (run.relay, run.wanted.clone());
         run.ended = Some(e);
+        run.waits_ms = now_ms();
         let wanted = match self.wanted(relay, &ids).await {
             Ok(w) => w,
             Err(err) => {
@@ -852,13 +888,21 @@ impl Runner {
         }
     }
 
-    /// Writes the final row of each session that `pump` found done.
+    /// Writes the final row of each session that `pump` found done, then tells the tally since when the oldest
+    /// session left waits on its wanted ids.
     async fn drain(&mut self) {
         for session in std::mem::take(&mut self.ready) {
             if let Some(e) = self.runs.get_mut(&session).and_then(|r| r.ended.take()) {
                 self.finish(session, e).await;
             }
         }
+        let waits = self
+            .runs
+            .values()
+            .filter(|r| r.ended.is_some())
+            .map(|r| r.waits_ms)
+            .min();
+        self.parts.tally.wanted_since(waits);
     }
 
     /// Ends a session that waits on its wanted ids `interrupted` at `at_ms`: its open ids keep their rows.
@@ -1013,12 +1057,17 @@ impl Runner {
             (missed.iter().collect(), unsent.iter().collect());
         if let Some(run) = self.runs.get_mut(&session) {
             let at_ms = now_ms();
+            let came = run.arrived.len();
             run.arrived.extend(
                 req.ids
                     .iter()
                     .filter(|id| !miss.contains(id) && !gone.contains(id))
                     .map(|id| (*id, (relay, at_ms))),
             );
+            let came = run.arrived.len().saturating_sub(came);
+            self.parts
+                .tally
+                .fetched(at_ms, u64::try_from(came).unwrap_or(u64::MAX));
             if !unsent.is_empty() && relay == run.relay && !refused {
                 run.own_close = true;
             }
