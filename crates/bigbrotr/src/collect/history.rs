@@ -81,6 +81,9 @@ const SWEEP_PAGE: usize = FETCH_SLOTS * fetch::IDS_PER_REQUEST;
 /// The pages that the sweep reads at most at one call, so the runner waits for at most this many reads: a pass goes on
 /// past the rows that it leaves, and does not wait 30 s for each page of them.
 const SWEEP_READS: usize = 16;
+/// After a pass that asked no id, the next pass starts this long after its end (docs/spec/collect.md#sweep): rows that
+/// every pass leaves (relays with a running NEG session, no actor or a host pause) are not read again at each step.
+const SWEEP_REST: Duration = Duration::from_secs(600);
 /// NIP-77 sessions in a row that end `interrupted` by the relay: the relay is probed again
 /// (docs/spec/collect.md#class).
 const NEG_ERRORS: u32 = 3;
@@ -149,6 +152,10 @@ pub(super) struct Parts {
 struct Sweep {
     /// `None` while no pass runs; else the key after which the next page starts, `None` before the first row.
     at: Option<Option<wanted::Key>>,
+    /// The pass that runs gave the fetch an id.
+    asked: bool,
+    /// No pass starts before this time of the plan clock: the last pass asked no id.
+    rest: Option<SystemTime>,
     /// One session for each relay, for the life of the runner: the stage deletes the rows of each body of it
     /// (`Hub::sweep`).
     sessions: HashMap<RelayId, SessionId>,
@@ -295,7 +302,7 @@ impl Runner {
                 tracing::warn!(error = %e, "the plan did not run in this step");
             }
             // After the plan: a relay whose NEG session starts now keeps its rows for it.
-            if self.sweep.at.is_none() {
+            if self.sweep.at.is_none() && self.sweep.rest.is_none_or(|t| now >= t) {
                 self.sweep.at = Some(None);
             }
             self.sweep().await;
@@ -1128,9 +1135,12 @@ impl Runner {
             }
         }
         // A sweep session that this report stopped, with no other request open, leaves the fetch first: an id that the
-        // sweep gave it would wait for its end only.
+        // sweep gave it would wait for its end only. Only a report of the sweep frees rows of its own: after any other,
+        // the sweep reads at the next plan step, so the reports of NEG sessions never wait for its pages.
         self.pump();
-        self.sweep().await;
+        if self.sweep.sessions.values().any(|s| *s == req.session) {
+            self.sweep().await;
+        }
         self.pump();
         self.drain().await;
     }
@@ -1149,17 +1159,19 @@ impl Runner {
     /// that has an actor and no host pause, one open row each, so the fetch asks them in its usual order. An id is left
     /// to a NEG session of one of its relays, which may want it; to the fetch that holds it; and to a delete on the way
     /// (`Hub::leave`): so the sweep asks no body twice for one row. A page ends before its last id, whose rows may go
-    /// on in the next one; a short page ends the pass.
+    /// on in the next one; a short page ends the pass, and a pass that asked no id rests (`SWEEP_REST`).
     async fn sweep_page(&mut self) -> bool {
         let Some(after) = self.sweep.at else {
+            return false;
+        };
+        // `leave` before the waiting keys: the writer publishes its waiting keys before the Ack that takes a relay out
+        // of `leave`, so a key that a delete left waiting is in one of the two reads.
+        let Some(leave) = self.parts.hub.leave() else {
             return false;
         };
         if self.parts.keys.borrow().waiting > 0 {
             return false;
         }
-        let Some(leave) = self.parts.hub.leave() else {
-            return false;
-        };
         let open: usize = self
             .sweep
             .sessions
@@ -1177,7 +1189,9 @@ impl Runner {
                 return false;
             }
         };
-        if page.len() < SWEEP_PAGE {
+        let read = page.len();
+        let ends = read < SWEEP_PAGE;
+        if ends {
             self.sweep.at = None;
         } else {
             let last = page.last().map(|w| w.key.id);
@@ -1204,6 +1218,7 @@ impl Runner {
                     .is_some_and(|u| self.parts.table.paused(&u).is_none())
         };
         let mut by_relay: BTreeMap<RelayId, Vec<Wanted>> = BTreeMap::new();
+        let mut asked = 0usize;
         for rows in page.chunk_by(|a, b| a.key.id == b.key.id) {
             let id = EventId(rows[0].key.id);
             let relays: Vec<RelayId> = rows
@@ -1227,9 +1242,18 @@ impl Runner {
                 attempts: u8::try_from(attempts.clamp(0, i16::from(fetch::ATTEMPTS) - 1))
                     .unwrap_or(0),
             };
+            asked += usize::from(!holders.is_empty());
             for relay in holders {
                 by_relay.entry(relay).or_default().push(w.clone());
             }
+        }
+        tracing::debug!(rows = read, asked, "sweep page");
+        self.sweep.asked |= asked > 0;
+        if ends {
+            if !self.sweep.asked {
+                self.sweep.rest = Some(self.now + SWEEP_REST);
+            }
+            self.sweep.asked = false;
         }
         for (relay, wanted) in by_relay {
             let session = match self.sweep.sessions.get(&relay) {

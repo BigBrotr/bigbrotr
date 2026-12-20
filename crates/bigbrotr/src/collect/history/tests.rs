@@ -31,6 +31,8 @@ use bigbrotr_store::writer::{Ack, Hot, SessionMethod, SessionRow};
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tracing::instrument::WithSubscriber;
+use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::StoreIds;
 use super::super::admit::{self, Admission, Hub};
@@ -234,6 +236,45 @@ struct Tapped {
     ended: Vec<(RelayId, Status, u64)>,
     /// Each change of the governor's `neg` (`Wiring::wanted_max`), with the plan step at which the runner got it.
     neg: Vec<(governor::Neg, u64)>,
+    /// The relay of each body fetch end (`Report::Fetched`) that the tap passed, with the plan step then.
+    fetched: Vec<(RelayId, u64)>,
+    /// Each page of the sweep that the runner read (its event `sweep page`): the plan step, the rows read, the ids
+    /// that it gave the fetch.
+    pages: Vec<(u64, u64, u64)>,
+}
+
+/// Gives `Tapped::pages` each `sweep page` event of the runner, with the plan step at that event.
+struct Pages {
+    tapped: Arc<Mutex<Tapped>>,
+    steps: Arc<AtomicU64>,
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Pages {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        /// The message and the `rows` and `asked` fields of an event.
+        #[derive(Default)]
+        struct Fields(bool, u64, u64);
+        impl tracing::field::Visit for Fields {
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                match field.name() {
+                    "rows" => self.1 = value,
+                    "asked" => self.2 = value,
+                    _ => {}
+                }
+            }
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" && format!("{value:?}") == "sweep page" {
+                    self.0 = true;
+                }
+            }
+        }
+        let mut f = Fields::default();
+        event.record(&mut f);
+        if f.0 {
+            let step = self.steps.load(Ordering::SeqCst);
+            self.tapped.lock().unwrap().pages.push((step, f.1, f.2));
+        }
+    }
 }
 
 impl Tapped {
@@ -457,8 +498,9 @@ impl Role {
                         }
                     }
                     match &r {
-                        Report::Fetched { missed, .. } => {
+                        Report::Fetched { missed, relay, .. } => {
                             let mut t = tapped.lock().unwrap();
+                            t.fetched.push((*relay, step));
                             if let Some((id, n)) = t.hold_fetched
                                 && missed.contains(&id)
                             {
@@ -673,7 +715,11 @@ impl Role {
         );
         drop(sink);
         let (runner_stop, runner_stopped) = oneshot::channel();
-        let runner = tokio::spawn(runner.run(runner_stopped));
+        let pages = tracing_subscriber::registry().with(Pages {
+            tapped: Arc::clone(&tapped),
+            steps: Arc::clone(&steps),
+        });
+        let runner = tokio::spawn(runner.run(runner_stopped).with_subscriber(pages));
         Role {
             acks,
             keys: waiting,

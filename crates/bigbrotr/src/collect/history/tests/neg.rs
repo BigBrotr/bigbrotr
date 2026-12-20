@@ -654,3 +654,118 @@ async fn dropped_wanted_keys_leave() {
     assert_eq!(twice, EVENTS - fetch::IDS_PER_REQUEST - LIMIT, "{asked:?}");
     assert!(asked.values().all(|n| *n <= 2));
 }
+
+// neg::sweep_reads_at_steps (review of PR #1924, must-fix 2). Property: the sweep reads `wanted` at the plan steps and
+// after the reports of its own requests only, at most `SWEEP_READS` pages from one step to the next, also while the
+// fetch reports of a NEG session come; and after a pass that asked no id, the next pass starts at least `SWEEP_REST` of
+// plan time after its end. A relay with no actor has 600,000 `wanted` rows (75 pages, 5 steps), which every pass
+// leaves. A NIP-77 replay relay C announces 2,000 made-up ids that it never serves, so its NEG session sends fetch
+// reports that bring no body, and no `wanted` key waits in the writer for them: on such a report the sweep could read.
+// A step lasts 2 s, so C's session runs inside the first pass; the plan moves 300 s a step, so the rest is 2 steps.
+// Hostile: C announces what it never serves; rows that no pass can ask, in every page. Race: the fetch reports of C's
+// session during a pass. Restricted: a relay with no actor is asked nothing. Oracles: the `sweep page` events of the
+// runner, each with the plan step then; the fetch ends that the tap passed; `wanted` read with SQL of this test;
+// docs/spec/collect.md#sweep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sweep_reads_at_steps() {
+    const LEFT: i64 = 600_000;
+    const STEP: u64 = 300;
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(10),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::Advertise {
+            ids: 2_000,
+            serve: false,
+        }],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let c = relays[0].0;
+    let gone = db
+        .store()
+        .relay_id(&canonical("ws://gone.replay.test").unwrap(), "operator")
+        .await
+        .unwrap();
+    db.postgres()
+        .execute(
+            "INSERT INTO wanted (id, relay, at) SELECT decode(md5(i::text) || md5((-i)::text), 'hex'), $1, now() \
+             FROM generate_series(1, $2::bigint) i",
+            &[&i32::try_from(gone.0).unwrap(), &LEFT],
+        )
+        .await
+        .unwrap();
+    let wiring = Wiring {
+        step_s: STEP,
+        every: Duration::from_secs(2),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    let page = u64::try_from(SWEEP_PAGE).unwrap();
+    role.until("a page of the third pass", || async {
+        let t = tapped.lock().unwrap();
+        let second_end = t
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.1 < page)
+            .nth(1);
+        second_end.is_some_and(|(i, _)| t.pages.len() > i + 1)
+    })
+    .await;
+    role.stop().await;
+
+    let (pages, fetched) = {
+        let t = tapped.lock().unwrap();
+        let fetched: Vec<u64> = t
+            .fetched
+            .iter()
+            .filter(|(r, _)| *r == c)
+            .map(|(_, step)| *step)
+            .collect();
+        (t.pages.clone(), fetched)
+    };
+    let mut by_step: BTreeMap<u64, usize> = BTreeMap::new();
+    for (step, _, _) in &pages {
+        *by_step.entry(*step).or_default() += 1;
+    }
+    assert!(
+        by_step.values().all(|n| *n <= SWEEP_READS),
+        "more than {SWEEP_READS} pages from one step to the next: {by_step:?}"
+    );
+    // The passes, each as (its first step, its last step, the ids it asked).
+    let mut passes: Vec<(u64, u64, u64)> = Vec::new();
+    let mut open = true;
+    for &(step, rows, asked) in &pages {
+        if open {
+            passes.push((step, step, 0));
+        }
+        let pass = passes.last_mut().unwrap();
+        pass.1 = step;
+        pass.2 += asked;
+        open = rows < page;
+    }
+    assert!(
+        fetched
+            .iter()
+            .any(|step| passes.iter().any(|p| (p.0..p.1).contains(step))),
+        "no fetch report of C while a pass ran: {passes:?}, {fetched:?}"
+    );
+    let rest = SWEEP_REST.as_secs().div_ceil(STEP);
+    let rested: Vec<_> = passes
+        .windows(2)
+        .filter(|w| w[0].2 == 0)
+        .map(|w| (w[0].1, w[1].0))
+        .collect();
+    assert!(!rested.is_empty(), "no pass asked nothing: {passes:?}");
+    assert!(
+        rested.iter().all(|(end, next)| next - end >= rest),
+        "a pass less than {rest} steps after a pass that asked nothing: {passes:?}"
+    );
+    assert_eq!(wanted_rows(&db, gone).await, LEFT);
+}
