@@ -14,7 +14,7 @@ use bigbrotr_replay::loadtest::ch::Ch;
 use bigbrotr_replay::loadtest::pass::{self, Item, Op, ROW5_PARTS, ROWS, Verdict};
 use bigbrotr_replay::loadtest::report::Measure;
 use bigbrotr_replay::loadtest::stack::Container;
-use bigbrotr_replay::loadtest::{oom, row4, stack};
+use bigbrotr_replay::loadtest::{oom, row4, row7, stack};
 use serde_json::json;
 
 const EXIT: &str = include_str!("../../../docs/EXIT.md");
@@ -77,7 +77,7 @@ fn numbers(cell: &str) -> Vec<f64> {
     out
 }
 
-// Property: every pass value and setup number the harness uses for rows 0 to 5 is the number of the cell of
+// Property: every pass value and setup number the harness uses for rows 0 to 7 is the number of the cell of
 // docs/EXIT.md#load-test at the same place, and the stage is the cell's. Source of truth: the table, read here by a
 // parser that shares no code with the harness.
 #[test]
@@ -180,8 +180,8 @@ fn measures(row: u8, failing: &str) -> Vec<Measure> {
 // Property: the harness holds one named check per part of row 5 of docs/EXIT.md#load-test: the cell, split at `;`,
 // has the parts of `ROW5_PARTS` in their order, their measures are those of the items of row 5 in that order and
 // the names of row 5 of docs/spec/code.md#load-report; each measure at its pass value passes the row, and each one
-// alone at a failing value fails the row with its name and no other. The same for row 4. Source of truth: the two
-// documents, read here by a parser that shares no code with the harness.
+// alone at a failing value fails the row with its name and no other. The same for rows 4, 6 and 7. Source of truth:
+// the two documents, read here by a parser that shares no code with the harness.
 #[test]
 fn row5_checks_every_part() {
     let (_, _, cell) = exit_rows().into_iter().find(|(r, _, _)| *r == 5).unwrap();
@@ -194,7 +194,7 @@ fn row5_checks_every_part() {
         .iter()
         .flat_map(|(_, m)| m.iter().copied())
         .collect();
-    for row in [4, 5] {
+    for row in [4, 5, 6, 7] {
         let r = ROWS.iter().find(|r| r.row == row).unwrap();
         let names = pass::measures_of(r);
         assert_eq!(names, code_md_measures(&row.to_string()), "row {row}");
@@ -1214,6 +1214,189 @@ fn oom_kill_skips_a_start_the_harness_made() {
     docker(&["stop", id]);
     docker(&["start", id]);
     assert_eq!(watch.end(now_ms(), &[made, other]).unwrap(), 1);
+}
+
+// Property: an insert that ClickHouse refuses because free disk is under `min_free_disk_bytes_to_perform_insert`
+// counts as a rejected insert of row 7, and fails row 7 with that measure named alone, while every other measure of
+// the row is at its pass value; the same row with no rejected insert passes; an insert of another database or of
+// before the window counts not. Source of truth: the engine setting of a table of the migration raised above the
+// free disk by hand, and the refusal (`NOT_ENOUGH_SPACE`) that ClickHouse answers to the insert.
+// Property: the bytes that the prune frees are those of the active parts of the months before its month: a month
+// before it counts, its own month never, and a dropped month no more. Source of truth: `bytes_on_disk` of
+// `system.parts`, summed per partition here.
+#[test]
+fn the_freed_bytes_are_the_months_before_the_prune() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    // In 2023-11, 2023-12 and 2024-01.
+    for created_at in [1_700_000_000_u64, 1_702_600_000, 1_705_300_000] {
+        ch.query(&format!(
+            "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {created_at}, unhex(lpad(hex(number), 64, '0')), 1, 'live', 0, now64(3), 1, 1 FROM numbers(1000)"
+        ))
+        .unwrap();
+    }
+    let part = |p: &str| -> u64 {
+        ch.query(&format!(
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = '{name}' AND partition_id = '{p}'"
+        ))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+    };
+    let (nov, dec) = (part("202311"), part("202312"));
+    assert!(nov > 0 && dec > 0, "{nov} {dec}");
+    assert_eq!(row7::month_bytes(ch, name, 202_312).unwrap(), nov);
+    assert_eq!(row7::month_bytes(ch, name, 202_401).unwrap(), nov + dec);
+    ch.query(&format!(
+        "ALTER TABLE {name}.sightings DROP PARTITION ID '202311'"
+    ))
+    .unwrap();
+    assert_eq!(row7::month_bytes(ch, name, 202_401).unwrap(), dec);
+}
+
+#[test]
+fn row7_fails_on_a_rejected_insert() {
+    let db = TempCh::new();
+    let other = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    other.table("sightings");
+    // The clock of the server, which writes the times of `system.query_log`.
+    let now = || -> u64 {
+        ch.query("SELECT toUnixTimestamp64Milli(now64(3))")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    // Before the window: a refusal that the count leaves out.
+    let raise = |db: &str| {
+        ch.query(&format!(
+            "ALTER TABLE {db}.sightings MODIFY SETTING min_free_disk_bytes_to_perform_insert = 1000000000000000000"
+        ))
+        .unwrap();
+    };
+    raise(name);
+    assert!(ch.query(&sighting(name, 1, 1, "live", T0)).is_err());
+    // The window opens at the next millisecond of the server, after the refusal before it.
+    let from = now() + 1;
+    while now() < from {}
+    let refused = ch.query(&sighting(name, 1, 2, "live", T0)).unwrap_err();
+    assert!(
+        refused.to_string().contains("NOT_ENOUGH_SPACE"),
+        "{refused}"
+    );
+    raise(&other.name);
+    assert!(ch.query(&sighting(&other.name, 1, 3, "live", T0)).is_err());
+    let n = row7::rejected_inserts(ch, name, from).unwrap();
+    assert_eq!(n, 1);
+
+    let mut facts = row7::Facts {
+        volume_bytes: row7::VOLUME_BYTES,
+        judged: row7::Judged {
+            history: Some((1, 4_900_000_000)),
+            collection: Some((2, 3_900_000_000)),
+            credit_zero_tick: Some(3),
+            credit_zero_ticks: Some(1),
+            live_held_at_guard: Some(0),
+            live_before: 10,
+        },
+        inserts_rejected: n,
+        prune_freed_bytes: 1,
+        resume_s: 1.0,
+        gaps_not_req: 0,
+    };
+    let row = ROWS.iter().find(|r| r.row == 7).unwrap();
+    let judged = |f: &row7::Facts| {
+        let m: Vec<Measure> = row7::measures(f)
+            .into_iter()
+            .map(|(name, v)| Measure::new(7, None, name, json!(v)))
+            .collect();
+        pass::judge(row, &m, None)
+    };
+    assert_eq!(
+        judged(&facts),
+        Verdict::Fail(vec!["inserts_rejected 1 against 0".to_owned()])
+    );
+    facts.inserts_rejected = 0;
+    assert_eq!(judged(&facts), Verdict::Pass);
+}
+
+// Property: a live session that ended `interrupted` in the window returns as `req` only through a recovery of
+// docs/spec/collect.md#live: a `req` session of the same relay that started at or after the end of the live
+// session, with no `limit`, whose `since` and `until` hold that end. A gap with no `req`, with a page of history
+// (`limit` 500), with a `req` that started before the gap, with a `req` from after the gap start or of another relay
+// counts; a live session that ended `ok` or outside the window counts not. Source of truth: the session rows planted
+// here.
+#[test]
+fn gaps_return_only_as_a_recovery() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sessions");
+    let gap = T0;
+    let s = gap / 1000;
+    let req = |id: u64, relay: u32, started: u64, filter: String| {
+        ch.query(&format!(
+            "INSERT INTO {name}.sessions (id, relay, access, method, filter, started, ended, status) VALUES              ({id}, {relay}, 'anon', 'req', '{filter}', fromUnixTimestamp64Milli({started}),              fromUnixTimestamp64Milli({}), 'interrupted')",
+            started + 100
+        ))
+        .unwrap();
+    };
+    for relay in 1..=7 {
+        ch.query(&live_session(
+            name,
+            relay,
+            u64::from(relay),
+            gap - 60_000,
+            gap,
+            "interrupted",
+        ))
+        .unwrap();
+    }
+    ch.query(&live_session(name, 8, 8, gap - 60_000, gap, "ok"))
+        .unwrap();
+    ch.query(&live_session(
+        name,
+        9,
+        9,
+        gap - 600_000,
+        gap - 300_000,
+        "interrupted",
+    ))
+    .unwrap();
+    let window = |since: u64, until: u64| format!("{{\"since\":{since},\"until\":{until}}}");
+    // Relay 1: its recovery. Relay 2: none.
+    req(101, 1, gap + 5_000, window(s - 120, s + 5));
+    // Relay 3: a page of history over the gap.
+    req(
+        103,
+        3,
+        gap + 5_000,
+        format!(
+            "{{\"since\":{},\"until\":{},\"limit\":500}}",
+            s - 120,
+            s + 5
+        ),
+    );
+    // Relay 4: a recovery that started before the gap.
+    req(104, 4, gap - 10_000, window(s - 130, s - 10));
+    // Relay 5: a later request that does not reach back to the gap start.
+    req(105, 5, gap + 5_000, window(s + 1, s + 5));
+    // Relay 6: the recovery of relay 7, not its own. Relay 7: its recovery.
+    req(106, 7, gap + 5_000, window(s - 120, s + 5));
+    assert_eq!(
+        row7::gaps_not_req(ch, name, gap - 120_000, gap + 1).unwrap(),
+        5
+    );
+    req(107, 6, gap + 6_000, window(s - 120, s + 6));
+    req(108, 2, gap + 6_000, window(s - 120, s + 6));
+    assert_eq!(
+        row7::gaps_not_req(ch, name, gap - 120_000, gap + 1).unwrap(),
+        3
+    );
 }
 
 /// A live session row of `relay` with key `id`, written as collect writes its final row (ReplacingMergeTree by

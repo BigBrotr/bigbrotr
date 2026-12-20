@@ -20,6 +20,8 @@ pub mod row0;
 pub mod row3;
 pub mod row4;
 pub mod row5;
+pub mod row6;
+pub mod row7;
 mod sample;
 mod scale;
 pub mod stack;
@@ -102,7 +104,8 @@ pub struct Args {
     /// The steps, in × live.
     #[arg(long, value_delimiter = ',', default_value = "1,10,50,100")]
     pub steps: Vec<u32>,
-    /// Load test rows to judge: `0-5`, `0,1,3`. Row 0 runs after every step whatever the list.
+    /// Load test rows to judge: `0-5`, `0,1,3`, `6,7`. Row 0 runs after every step and during rows 3 to 7 whatever
+    /// the list; the steps run for a list that holds row 0, 1 or 2.
     #[arg(long, default_value = "0-5")]
     pub rows: String,
     /// `memory` of the bigbrotr.toml of the stack.
@@ -490,11 +493,12 @@ pub fn remove_dead_work(runs: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
-/// What a run does, in its order: the steps, row 4, row 5 (with its corpus).
+/// What a run does on the stack of the steps, in its order: the steps, row 4, row 6, row 5 (with its corpus).
 struct Plan<'a> {
     steps: &'a [u32],
     step_s: u64,
     row4: bool,
+    row6: bool,
     row5: Option<Row5Plan>,
 }
 
@@ -505,13 +509,28 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     } else {
         (args.steps.clone(), args.minutes)
     };
+    // The steps carry rows 0 to 2; a run of other rows only runs no step.
+    let steps = if wanted.iter().any(|r| *r <= 2) {
+        steps
+    } else {
+        Vec::new()
+    };
     let compose = std::fs::canonicalize(&args.compose)?;
     let step_s = minutes * 60;
-    let (row4, row5) = (wanted.contains(&4), wanted.contains(&5));
-    // Seconds at 1 × live beside the steps: row 5 and its baseline, row 4.
+    let (row4, row5, row6) = (
+        wanted.contains(&4),
+        wanted.contains(&5),
+        wanted.contains(&6),
+    );
+    // Seconds at 1 × live beside the steps: row 5 and its baseline, row 4, and the most that row 6 feeds.
     let one_x_s = if row5 { 2 * step_s } else { 0 }
         + if row4 {
             (row4::BEFORE + row4::DOWN + row4::AFTER).as_secs()
+        } else {
+            0
+        }
+        + if row6 {
+            u64::from(row6::X) * 2 * step_s
         } else {
             0
         };
@@ -580,6 +599,12 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     } else {
         None
     };
+    // Row 7 next, on a stack of its own with its 8 GiB volume (docs/spec/code.md#load-row7).
+    let row7 = if wanted.contains(&7) {
+        Some(row7::run(args, work, &compose, &shape).await?)
+    } else {
+        None
+    };
 
     let (mut source, corpus_line) = match &args.corpus {
         Some(dir) if !args.quick => {
@@ -618,9 +643,11 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         steps: &steps,
         step_s,
         row4,
+        row6,
         row5: plan5,
     };
-    let earlier = row3.as_ref().map_or_else(Vec::new, |r| r.samples.clone());
+    let mut earlier = row3.as_ref().map_or_else(Vec::new, |r| r.samples.clone());
+    earlier.extend(row7.as_ref().map_or_else(Vec::new, |r| r.samples.clone()));
     let result = measure(&stack, &net, &hostiles, &mut source, &plan, earlier).await;
     let ended_ms = now_ms();
     let made = result.as_ref().map_or(&[][..], |m| m.restarts.as_slice());
@@ -650,6 +677,7 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         corpus_skipped: source.skipped.counts(),
         folder,
         row3: row3.as_ref(),
+        row7: row7.as_ref(),
         machine: machine_setup,
     };
     let (doc, md, passed) = render(&report, &wanted);
@@ -777,6 +805,8 @@ struct Report<'a> {
     folder: &'a Path,
     /// Row 3 on its own stack, when the run holds it.
     row3: Option<&'a row3::Ran>,
+    /// Row 7 on its own stack, when the run holds it.
+    row7: Option<&'a row7::Ran>,
     /// `setup.machine` of a run on the small machine.
     machine: Option<Value>,
 }
@@ -798,11 +828,13 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         corpus_skipped,
         folder,
         row3,
+        row7,
         machine,
     } = run;
     let Measured {
         steps: steps_done,
         row4,
+        row6,
         row5,
         restarts,
         idle,
@@ -810,10 +842,14 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
     } = measured;
     let errors = stack::memory_errors(first, last, restarts);
     let memory_errors = memory_error_count(&errors, *oom);
-    // The OOM kills of the run: of both stacks.
-    let kills = row3.map_or(*oom, |r| (oom.0 + r.oom.0, oom.1 + r.oom.1));
+    // The OOM kills of the run: of every stack.
+    let kills = [row3.map(|r| r.oom), row7.map(|r| r.oom)]
+        .into_iter()
+        .flatten()
+        .fold(*oom, |a, b| (a.0 + b.0, a.1 + b.1));
 
     let mut measures = row3.map_or_else(Vec::new, row3::report_measures);
+    measures.extend(row7.map_or_else(Vec::new, row7::report_measures));
     for s in steps_done {
         let step = Some(s.x);
         measures.push(Measure::new(
@@ -884,15 +920,30 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         }
         measures.push(Measure::new(4, None, "epochs_lost", json!(r.epochs_lost)));
     }
+    if let Some(r) = row6 {
+        measures.extend(during(6, &r.completeness));
+        if let Some(v) = r.live_p95_s {
+            measures.push(Measure::new(6, None, "live_p95_s", json!(round(v, 3))));
+        }
+        measures.push(Measure::new(6, None, "live_x", json!(round(r.live_x, 3))));
+        measures.push(Measure::new(
+            6,
+            None,
+            "rebuild_covered",
+            json!(u8::from(r.covered)),
+        ));
+    }
     if let Some(r) = row5 {
         measures.extend(during(5, &r.completeness));
         for (name, v) in &r.measures {
             measures.push(Measure::new(5, None, name, json!(round(*v, 3))));
         }
     }
-    // The last row of the run; the steps carry rows 1 and 2.
+    // The last row on the stack of the steps, in the order they run; the steps carry rows 1 and 2.
     let last_row = if row5.is_some() {
         Some(5)
+    } else if row6.is_some() {
+        Some(6)
     } else if row4.is_some() {
         Some(4)
     } else {
@@ -928,6 +979,24 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
             row3::report_line(r),
             r.oom.0,
             r.oom.1
+        );
+    }
+    if let Some(r) = row7 {
+        let _ = writeln!(
+            md,
+            "row 7  {} · oom_kill collect {} · clickhouse {}",
+            row7::report_line(r),
+            r.oom.0,
+            r.oom.1
+        );
+    }
+    if let Some(r) = row6 {
+        let _ = writeln!(
+            md,
+            "row 6  rebuild of id_index at {} x live: {} · window {:.1} s",
+            row6::X,
+            r.ended,
+            r.window_s
         );
     }
     let _ = writeln!(
@@ -971,14 +1040,16 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
                     },
                     4 if row4.is_none() => Some("row 4 did not run".to_owned()),
                     5 if row5.is_none() => Some("row 5 did not run".to_owned()),
+                    6 if row6.is_none() => Some("row 6 did not run".to_owned()),
+                    7 => match row7 {
+                        None => Some("row 7 did not run".to_owned()),
+                        Some(r) => r.measures.as_ref().err().cloned(),
+                    },
                     _ => None,
                 };
                 (r.test, pass::judge(r, &measures, missing.as_deref()))
             }
-            None => (
-                "v0.3 row",
-                Verdict::NotRun("its harness is the issue of the row (#665)".into()),
-            ),
+            None => ("no row", Verdict::NotRun("no such row".into())),
         };
         // Rows 4 and 5 name their row 0 on their own line.
         let row0 = match (row, row4, row5) {
@@ -988,6 +1059,14 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
             ),
             (4, Some(r), _) => format!(" · row 0 {}", row0::summary(&[r.completeness])),
             (5, _, Some(r)) => format!(" · row 0 {}", row0::summary(&[r.completeness])),
+            (6, _, _) if row6.is_some() => format!(
+                " · row 0 {}",
+                row0::summary(&row6.iter().map(|r| r.completeness).collect::<Vec<_>>())
+            ),
+            (7, _, _) if row7.is_some() => format!(
+                " · row 0 {}",
+                row0::summary(&row7.iter().map(|r| r.completeness).collect::<Vec<_>>())
+            ),
             _ => String::new(),
         };
         let text = match &verdict {
@@ -1031,11 +1110,15 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
             errors.join(", ")
         }
     );
-    for (during, start, idle) in row3.map(|r| (3, &r.start, &r.idle)).into_iter().chain([(
-        last_row.unwrap_or(0),
-        *start,
-        idle,
-    )]) {
+    let own = [
+        row3.map(|r| (3, &r.start, &r.idle)),
+        row7.map(|r| (7, &r.start, &r.idle)),
+    ];
+    for (during, start, idle) in
+        own.into_iter()
+            .flatten()
+            .chain([(last_row.unwrap_or(0), *start, idle)])
+    {
         let _ = writeln!(
             md,
             "idle  stack of row {during}: live {} · history {} · message {} · started {} {}",
@@ -1063,6 +1146,9 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         setup["history"] = json!({
             "events": r.held.events, "pairs": r.held.pairs, "least_bytes": r.held.least_bytes,
         });
+    }
+    if let Some(r) = row7 {
+        setup["row7"] = row7::setup(r);
     }
     let doc = json!({
         "format": "loadtest/1",
@@ -1377,6 +1463,7 @@ struct Measured {
     steps: Vec<Step>,
     samples_parquet: Vec<u8>,
     row4: Option<Row4>,
+    row6: Option<row6::Row6>,
     row5: Option<Row5>,
     /// The stops and starts of services that rows made.
     restarts: Vec<stack::Restart>,
@@ -1578,7 +1665,7 @@ fn live_lag(ch: &Ch, q: f64, from: u64, to: u64, keep: &str) -> io::Result<Optio
     .map(Some)
 }
 
-/// The steps, then row 4, then row 5 on the running stack (the order of docs/spec/code.md#load-test).
+/// The steps, then row 4, then row 6, then row 5 on the running stack (the order of docs/spec/code.md#load-test).
 async fn measure(
     stack: &Stack,
     net: &Relays,
@@ -1600,6 +1687,11 @@ async fn measure(
     } else {
         None
     };
+    let row6 = if plan.row6 {
+        Some(row6::run(&mut run, source, plan.step_s).await?)
+    } else {
+        None
+    };
     let row5 = match &plan.row5 {
         Some(r5) => Some(row5_run(&mut run, source, r5, plan.step_s).await?),
         None => None,
@@ -1613,6 +1705,7 @@ async fn measure(
         steps: done,
         samples_parquet,
         row4,
+        row6,
         row5,
         restarts,
         idle,
@@ -2014,6 +2107,17 @@ mod tests {
         row3: Option<&row3::Ran>,
         wanted: &[u8],
     ) -> (Value, String, u32) {
+        rendered_rows(steps, row3, None, None, wanted)
+    }
+
+    /// `rendered_with` with row 6 on the stack of the steps and row 7 on its own stack.
+    fn rendered_rows(
+        steps: &[Step],
+        row3: Option<&row3::Ran>,
+        row6: Option<row6::Row6>,
+        row7: Option<&row7::Ran>,
+        wanted: &[u8],
+    ) -> (Value, String, u32) {
         let args = Args {
             compose: "tests/load/compose.yaml".into(),
             corpus: None,
@@ -2039,6 +2143,7 @@ mod tests {
             steps: steps.to_vec(),
             samples_parquet: Vec::new(),
             row4: None,
+            row6,
             row5: None,
             restarts: Vec::new(),
             idle: idle::Idle {
@@ -2061,6 +2166,7 @@ mod tests {
             corpus_skipped: Vec::new(),
             folder: Path::new("."),
             row3,
+            row7,
             machine: None,
         };
         render(&report, wanted)
@@ -2227,6 +2333,144 @@ mod tests {
                 .iter()
                 .all(|m| m["row"] != "3")
         );
+    }
+
+    // Property: a run of rows 6 and 7 reports each: the three measures of row 6 and row 0 `during` 6 on the stack of
+    // the steps, the nine measures of row 7, row 0 `during` 7 and the row `idle` of its own stack (`during` 7, its own
+    // collect); `setup.row7` holds the thresholds and the tick of each guard, report.md a line per row with the guard
+    // ticks, credit 0, the live subscriptions, the rejected inserts, the bytes freed and the resume; `oom_kill` adds
+    // the kills of the stack of row 7. Each row passes at its pass values, fails naming the one measure that fails,
+    // and is `not run` with its reason when its setup did not hold. Source of truth: the tables of
+    // docs/spec/code.md#load-report and docs/EXIT.md#load-test, and the values given here.
+    #[test]
+    fn the_rows_6_and_7_are_in_the_report() {
+        let own = idle::Reading {
+            container: "c7".into(),
+            started_ms: 1_797_588_000_000,
+        };
+        let six = row6::Row6 {
+            live_p95_s: Some(2.5),
+            live_x: 10.2,
+            covered: true,
+            window_s: 31.0,
+            ended: "exit 0".into(),
+            completeness: row0::Completeness::default(),
+        };
+        let mut seven = row7::Ran {
+            measures: Ok(Vec::new()),
+            completeness: row0::Completeness::default(),
+            facts: row7::Facts {
+                volume_bytes: row7::VOLUME_BYTES,
+                judged: row7::Judged {
+                    history: Some((1_797_588_100_000, 4_990_000_000)),
+                    collection: Some((1_797_588_160_000, 3_990_000_000)),
+                    credit_zero_tick: Some(1_797_588_105_000),
+                    credit_zero_ticks: Some(1),
+                    live_held_at_guard: Some(0),
+                    live_before: 1984,
+                },
+                inserts_rejected: 0,
+                prune_freed_bytes: 2_500_000_000,
+                resume_s: 12.5,
+                gaps_not_req: 0,
+            },
+            prune: "prune --before 2026-10: exit 0 in 3.2 s".into(),
+            resumed: true,
+            start: own.clone(),
+            idle: idle::Idle {
+                pools: [0, 0, 0],
+                collect: own,
+            },
+            oom: (0, 1),
+            samples: Vec::new(),
+        };
+        seven.measures = Ok(row7::measures(&seven.facts));
+        let (doc, md, passed) = rendered_rows(&[], None, Some(six.clone()), Some(&seven), &[6, 7]);
+        assert_eq!(passed, 2, "{md}");
+        let find = |doc: &Value, row: &str, name: &str| -> Vec<Value> {
+            doc["measures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["row"] == row && m["name"] == name)
+                // Numbers as floats, as the report writes them; a text as it is.
+                .map(|m| {
+                    let v = m["value"].as_f64().map_or(m["value"].clone(), |v| json!(v));
+                    json!([m.get("during"), v])
+                })
+                .collect()
+        };
+        assert_eq!(find(&doc, "6", "live_x"), [json!([null, 10.2])]);
+        assert_eq!(find(&doc, "6", "rebuild_covered"), [json!([null, 1.0])]);
+        assert_eq!(
+            find(&doc, "7", "volume_bytes"),
+            [json!([null, 8_589_934_592.0])]
+        );
+        assert_eq!(
+            find(&doc, "7", "prune_freed_bytes"),
+            [json!([null, 2_500_000_000.0])]
+        );
+        assert_eq!(
+            find(&doc, "0", "missing"),
+            [json!([7, 0.0]), json!([6, 0.0])]
+        );
+        let names: Vec<&str> = doc["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["row"] == "7")
+            .map(|m| m["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, pass::measures_of(&ROWS[7]));
+        assert_eq!(
+            find(&doc, "idle", "collect_container")
+                .iter()
+                .map(|v| v[0].clone())
+                .collect::<Vec<_>>(),
+            [json!(7), json!(7), json!(6), json!(6)]
+        );
+        assert_eq!(
+            doc["setup"]["row7"]["collection_guard_ms"],
+            json!(1_797_588_160_000_u64)
+        );
+        assert_eq!(
+            doc["setup"]["row7"]["history_guard_bytes"],
+            json!(5_000_000_000_u64)
+        );
+        assert_eq!(doc["oom_kill"], json!({ "collect": 0, "clickhouse": 1 }));
+        for part in [
+            "history guard at 1797588100000 ms, free 4.99 GB",
+            "collection guard at 1797588160000 ms, free 3.99 GB",
+            "credit 0 at tick 1797588105000 ms (1 ticks)",
+            "live subscriptions 1984 before, 0 held at a guard",
+            "0 inserts rejected",
+            "freed 2.50 GB",
+            "resume 12.5 s",
+            "row 6  rebuild of id_index at 10 x live: exit 0",
+        ] {
+            assert!(md.contains(part), "{part:?} not in {md}");
+        }
+
+        seven.facts.inserts_rejected = 1;
+        seven.measures = Ok(row7::measures(&seven.facts));
+        let failed = Some(row6::Row6 {
+            covered: false,
+            ..six.clone()
+        });
+        let (_, md, passed) = rendered_rows(&[], None, failed, Some(&seven), &[6, 7]);
+        assert_eq!(passed, 0, "{md}");
+        assert!(md.contains("FAIL   rebuild_covered 0 against 1"), "{md}");
+        assert!(md.contains("FAIL   inserts_rejected 1 against 0"), "{md}");
+
+        seven.measures = Err("free disk did not fall under the history guard".into());
+        let (doc, md, passed) = rendered_rows(&[], None, None, Some(&seven), &[6, 7]);
+        assert_eq!(passed, 0);
+        assert!(md.contains("not run: row 6 did not run"), "{md}");
+        assert!(
+            md.contains("not run: free disk did not fall under the history guard"),
+            "{md}"
+        );
+        assert!(find(&doc, "7", "volume_bytes").is_empty());
     }
 
     // Property: a copy that a load test relay skips, because the unsent copies fill the budget, is counted, has no
