@@ -58,7 +58,7 @@
 # counts one full gate as its measured peak (gate_kb of tools/project.json, tools/profile --measure-host) x 1.25,
 # and as LIMIT while nothing is measured. Engines run in containers with their own limits (compose.yaml). At most
 # gate_slots of tools/profile full gates run at once: host_slots of tools/project.json, lowered so that the gates,
-# the worker builds, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and
+# the worker builds, a running tools/longrun job, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and
 # builds (tools/tick pins the agent session there); 16-23 for tools/longrun; 24-27 for staging. A full gate
 # sets RUST_TEST_THREADS=8 (the tests at a time, of nextest in full and in a share: they do not
 # take every core of the shared engines) and unsets the CARGO_BUILD_JOBS of the agents' environment (2): the gate

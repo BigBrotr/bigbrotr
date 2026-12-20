@@ -30,8 +30,8 @@ check needs them, with STACK_KB in step; the product limits of a path that the j
 else it stays queued, the runner stops, "status" says the KB it waits for, and the next "start" tries again ("late"
 reports a job that waits over twice its cadence). Each change of .git/longrun/queue reads and writes it under the
 flock of .git/longrun/queue.lock, so a line added while the runner changes it stays. One runner at a time (the directory .git/longrun/lock) runs one job
-at a time, so two queued jobs never take their memory together. While it runs, .git/longrun/hold holds "<job> <KB> <pid of the runner>": tools/profile lowers the workers
-by the full-gate slots that the job takes, and "start" does not queue that job again while that pid is alive (a job
+at a time, so two queued jobs never take their memory together. While it runs, .git/longrun/hold holds "<job> <KB> <pid of the runner>": tools/profile counts that KB
+as one more term of the memory budget (the workers that fit beside the job, then the gate slots), and "start" does not queue that job again while that pid is alive (a job
 with no result line is due, and its result line comes only at its end). The runner takes the oldest queued job, a
 mutants entry only when no job of another name is queued, runs it in a clean checkout of origin/dev (an entry: of its
 commit) under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
@@ -64,7 +64,8 @@ removes such a line with no result line before it takes a job, and "status" name
 A job of a study (STUDY: job -> issue): once its result line is written, the labels needs-time and blocked leave the
 study issue and a comment gives the line; the study is READY again and its next planner run writes the result.
 tools/profile --check: the worker builds, the gate slots, the development engines and staging fit in 90% of RAM, and
-the largest job fits beside one full gate, the engines and staging; a running job takes worker builds (.git/longrun/hold).
+the largest job fits beside one full gate, the engines and staging; a running job takes the gate slots and then the
+workers that do not fit beside it (.git/longrun/hold).
 Disk: /work is one disk, and a job of PAUSE (the jobs that load it) beside a full gate made that gate over 7 times slower
 (#1135). So every POLL seconds the runner reads the gate slots: while a full gate holds the flock of a
 $CACHE/gate-slot-<i>.lock (seen in /proc/locks, so the check takes no slot), it pauses the running containers of the
