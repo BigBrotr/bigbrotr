@@ -113,6 +113,21 @@ pub fn check_where(
     to_ms: u64,
     keep: &str,
 ) -> io::Result<Completeness> {
+    check_in_pieces(ch, record, harness, step, from_ms, to_ms, keep, CHECK_PIECE)
+}
+
+/// `check_where`, in pieces of the ids of at most about `per_piece` served lines each.
+#[allow(clippy::too_many_arguments)]
+pub fn check_in_pieces(
+    ch: &Ch,
+    record: &str,
+    harness: &str,
+    step: u32,
+    from_ms: u64,
+    to_ms: u64,
+    keep: &str,
+    per_piece: f64,
+) -> io::Result<Completeness> {
     let served = |filter: &str| {
         format!(
             "SELECT DISTINCT m.relay AS relay, s.id AS id, s.method AS method FROM {harness}.served AS s \
@@ -120,13 +135,32 @@ pub fn check_where(
         )
     };
     let sighted = sighted(record);
-    let lost = format!(
-        "SELECT v.relay AS relay, v.id AS id FROM (SELECT DISTINCT relay, id FROM ({}) WHERE {keep}) AS v \
-         LEFT ANTI JOIN ({sighted}) AS g ON v.relay = g.relay AND v.id = g.id",
-        served(&format!("WHERE s.step = {step}"))
-    );
-    let lost_n = count(ch.number(&format!("SELECT count() FROM ({lost})"))?);
-    // Only a pair that its relay announced and never served can be exempt: with none lost, no session is read.
+    // The pairs of the step with no sighting, of the ids in `piece` (a condition on `id`).
+    let lost_in = |piece: &str| {
+        format!(
+            "SELECT v.relay AS relay, v.id AS id FROM (SELECT DISTINCT relay, id FROM ({}) WHERE {keep} \
+             AND {piece}) AS v LEFT ANTI JOIN ({sighted} AND {piece}) AS g ON v.relay = g.relay AND v.id = g.id",
+            served(&format!("WHERE s.step = {step}"))
+        )
+    };
+    // The check runs in pieces of the ids, so that its hash tables hold at most about `CHECK_PIECE` pairs.
+    let lines = ch.number(&format!("SELECT count() FROM {harness}.served"))?;
+    let pieces = count((lines / per_piece).ceil()).max(1);
+    let (mut lost_n, mut extra) = (0, 0);
+    for k in 0..pieces {
+        let piece = format!("cityHash64(id) % {pieces} = {k}");
+        lost_n += count(ch.number(&format!("SELECT count() FROM ({})", lost_in(&piece)))?);
+        extra += count(ch.number(&format!(
+            "SELECT count() FROM (SELECT DISTINCT relay, id FROM {record}.sightings FINAL \
+             WHERE src = 0 AND first_seen >= fromUnixTimestamp64Milli({from_ms}) \
+             AND first_seen < fromUnixTimestamp64Milli({to_ms}) AND {piece}) AS g LEFT ANTI JOIN \
+             (SELECT relay, id FROM ({}) WHERE {piece}) AS v ON v.relay = g.relay AND v.id = g.id",
+            served("")
+        ))?);
+    }
+    // Only a pair that its relay announced and never served can be exempt: with none lost, no session is read. The
+    // sessions hold their ids whole, so this part runs in one piece: only rows 3 and 5 have `neg` lines.
+    let lost = lost_in("1");
     let only_announced = only_announced(harness);
     let semi = |set: &str| {
         format!(
@@ -138,19 +172,16 @@ pub fn check_where(
     } else {
         0
     };
-    let extra = ch.number(&format!(
-        "SELECT count() FROM (SELECT DISTINCT relay, id FROM {record}.sightings FINAL \
-         WHERE src = 0 AND first_seen >= fromUnixTimestamp64Milli({from_ms}) \
-         AND first_seen < fromUnixTimestamp64Milli({to_ms})) AS g LEFT ANTI JOIN ({}) AS v \
-         ON v.relay = g.relay AND v.id = g.id",
-        served("")
-    ))?;
     Ok(Completeness {
         missing: lost_n - unserved,
-        extra: count(extra),
+        extra,
         unserved,
     })
 }
+
+/// The served lines per piece of `check_where`: a phase of the read load serves 90 M copies with `--quick`, whose
+/// check in one piece passed the 11 GB of the ClickHouse of the stack.
+pub const CHECK_PIECE: f64 = 20_000_000.0;
 
 /// The pairs `(relay, id)` of the record: the local sightings.
 fn sighted(record: &str) -> String {

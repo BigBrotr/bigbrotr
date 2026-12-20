@@ -449,6 +449,19 @@ fn row0_finds_a_missing_copy() {
             .missing
     };
     assert_eq!((at3("1"), at3("method != 'neg'")), (2, 1));
+
+    // In pieces of one served line each (the run checks a step of 90 M copies in pieces), every step gives the
+    // same counts.
+    for (step, from, to) in [
+        (1, T0, T0 + 60_000),
+        (1, T0 + 31, T0 + 60_000),
+        (2, T0 + 60_000, T0 + 120_000),
+        (3, T0, T0 + 60_000),
+    ] {
+        let whole = row0::check(ch, name, name, step, from, to).unwrap();
+        let pieces = row0::check_in_pieces(ch, name, name, step, from, to, "1", 1.0).unwrap();
+        assert_eq!(pieces, whole, "step {step}");
+    }
 }
 
 /// One `neg` session of relay 1 over `[T0, T0 + 20 ms]`, planted with `status`, `missing` and `unserved`, and the
