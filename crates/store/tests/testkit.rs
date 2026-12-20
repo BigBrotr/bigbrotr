@@ -1,7 +1,10 @@
 //! `TempDb` on the shared engines of compose.yaml (docs/spec/code.md#integration, docs/spec/code.md#isolation).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::panic::AssertUnwindSafe;
+
 use bigbrotr_store::testkit::{self, TempDb};
+use futures_util::FutureExt;
 use tokio::task::JoinSet;
 
 // Property: the user collect that the migration creates can insert into events and cannot drop it.
@@ -259,15 +262,16 @@ fn hold(db: &TempDb, user: &str) -> tokio::task::JoinHandle<Result<(), clickhous
 
 // Property: the reader of a test has query slots of its own. While it holds 16 queries, its 17th fails with code 202
 // (TOO_MANY_SIMULTANEOUS_QUERIES): the limit of `reader` is in force for it; and the reader of another test runs a
-// query at once. The shared `reader` takes no part; the queries read no table, so the pairs are not migrated. Source of
-// truth: the 16 slots of `max_concurrent_queries_for_user` of docs/spec/api.md#sql-limits, the code that ClickHouse
-// answers, and system.processes read as the admin user.
+// query at once. The shared `reader` takes no part. Source of truth: the 16 slots of `max_concurrent_queries_for_user`
+// of docs/spec/api.md#sql-limits, the code that ClickHouse answers, and system.processes read as the admin user.
 #[tokio::test]
 async fn reader_has_query_slots_of_its_own() {
-    let (a, b) = tokio::join!(TempDb::unmigrated(), TempDb::unmigrated());
+    let (a, b) = tokio::join!(TempDb::new(), TempDb::new());
     let (user, other) = (a.reader().await, b.reader().await);
     let held: Vec<_> = (0..16).map(|_| hold(&a, &user)).collect();
     loop {
+        // A hold that ended early never comes back: the test fails here, not at the timeout of the runner.
+        assert!(held.iter().all(|h| !h.is_finished()), "a hold ended");
         let running: u64 = a
             .clickhouse()
             .query("SELECT count() FROM system.processes WHERE user = ?")
@@ -309,12 +313,12 @@ async fn reader_has_query_slots_of_its_own() {
 
 // Property: no reader of a test outlives the test. Its user goes with the pair at the drop, also when the test panics;
 // a reader that a killed test left (a user `t_<unix>_<hex>_reader` whose database is gone) goes when the next reader is
-// made, and the reader of a live test and a user of another name stay. The pairs are not migrated: the grants of a
-// reader name their objects, which need not exist. Source of truth: system.users, read through a pair that lives on.
+// made, and the reader of a live test and a user of another name stay. Source of truth: system.users, read through a
+// pair that lives on.
 #[tokio::test]
 async fn reader_leaves_no_user() {
     let probe = TempDb::unmigrated().await;
-    let db = TempDb::unmigrated().await;
+    let db = TempDb::new().await;
     let user = db.reader().await;
     assert_eq!(users_named(&probe, &user).await, 1);
     drop(db);
@@ -322,7 +326,7 @@ async fn reader_leaves_no_user() {
 
     let (made, user) = tokio::sync::oneshot::channel();
     let failed = tokio::spawn(async move {
-        let db = TempDb::unmigrated().await;
+        let db = TempDb::new().await;
         made.send(db.reader().await).unwrap();
         panic!("a test that fails with its reader made");
     });
@@ -330,7 +334,7 @@ async fn reader_leaves_no_user() {
     assert!(failed.await.unwrap_err().is_panic());
     assert_eq!(users_named(&probe, &user).await, 0, "after the panic");
 
-    let live = TempDb::unmigrated().await;
+    let live = TempDb::new().await;
     let live_user = live.reader().await;
     let left = format!("{}_reader", testkit::fresh_name());
     let other = format!("{}_readers", testkit::fresh_name());
@@ -342,7 +346,7 @@ async fn reader_leaves_no_user() {
             .await
             .unwrap();
     }
-    let next = TempDb::unmigrated().await;
+    let next = TempDb::new().await;
     next.reader().await;
     assert_eq!(users_named(&probe, &left).await, 0, "left by a killed test");
     assert_eq!(users_named(&probe, &live_user).await, 1, "of a live test");
@@ -353,4 +357,18 @@ async fn reader_leaves_no_user() {
         .execute()
         .await
         .unwrap();
+}
+
+// Property: a reader is made only of a migrated pair. It takes the settings profiles that migrate makes for the whole
+// server, so on an unmigrated pair it would be made only where an earlier test had migrated, and on a fresh engine
+// its CREATE USER fails with code 180 (THERE_IS_NO_PROFILE). The call fails on every engine, says what to use, and
+// makes no user. Source of truth: system.users, read while the pair lives.
+#[tokio::test]
+async fn reader_needs_a_migrated_pair() {
+    let db = TempDb::unmigrated().await;
+    let asked = AssertUnwindSafe(db.reader()).catch_unwind().await;
+    let e = asked.unwrap_err();
+    let e = e.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(e.contains("needs a migrated pair (TempDb::new)"), "{e}");
+    assert_eq!(users_named(&db, &format!("{}_reader", db.name())).await, 0);
 }

@@ -47,25 +47,29 @@ pub struct TempDb {
     /// Whether the test asked for its reader: then `Drop` removes that user. Set before the first statement that makes
     /// it, so a make that fails half way leaves no user either.
     reader_asked: tokio::sync::Mutex<bool>,
+    /// Whether `migrate` ran on this pair: the reader takes the settings profiles that it makes (`TempDb::reader`).
+    migrated: bool,
 }
 
 impl TempDb {
     /// A pair with every migration of this binary applied.
     pub async fn new() -> TempDb {
-        let db = TempDb::unmigrated().await;
+        let mut db = TempDb::unmigrated().await;
         if let Err(e) = migrate(&db.store, Mode::Apply).await {
             panic!("migrate {}: {e}", db.name);
         }
+        db.migrated = true;
         db
     }
 
     /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
     /// admin URL with no database: a server of the test's own, with limits that the shared one has not.
     pub async fn on_postgres(pg_url: &str) -> TempDb {
-        let db = TempDb::unmigrated_on(pg_url.to_owned()).await;
+        let mut db = TempDb::unmigrated_on(pg_url.to_owned()).await;
         if let Err(e) = migrate(&db.store, Mode::Apply).await {
             panic!("migrate {}: {e}", db.name);
         }
+        db.migrated = true;
         db
     }
 
@@ -162,6 +166,7 @@ impl TempDb {
             pg_admin,
             pg_url,
             reader_asked: tokio::sync::Mutex::new(false),
+            migrated: false,
         }
     }
 
@@ -284,7 +289,16 @@ impl TempDb {
     /// engines every test of every checkout and gate that read as the one `reader` took from them, so a read failed
     /// with code 202 (#1928, #1937). `Drop` removes the user. A test killed before its `Drop` leaves its user; the
     /// first reader made after its database is gone removes it.
+    ///
+    /// Only of a migrated pair: the user takes the settings profiles `bb_reader` and `bb_reader_modes`, which
+    /// migrations 0006 and 0009 make for the whole server. On an unmigrated pair it would be made only where an earlier
+    /// test had migrated, and on a fresh engine its `CREATE USER` fails with code 180 (`THERE_IS_NO_PROFILE`).
     pub async fn reader(&self) -> String {
+        assert!(
+            self.migrated,
+            "the reader of {} needs a migrated pair (TempDb::new)",
+            self.name
+        );
         let user = format!("{}_reader", self.name);
         let mut asked = self.reader_asked.lock().await;
         if !*asked {

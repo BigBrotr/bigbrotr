@@ -1089,8 +1089,8 @@ impl Moves {
 
 const WANTED_READ: &str = "read wanted rows";
 
-/// One row of `SELECT id, relay, at, attempts FROM wanted`; `None` for an id that is not 32 bytes, which the
-/// statements of the reads leave out.
+/// One row of `SELECT id, relay, at, attempts FROM wanted`; `None` for an id that is not 32 bytes: the reads skip
+/// such a row here, never in their statements (#1931).
 fn wanted_row(r: &tokio_postgres::Row) -> Result<Option<wanted::Wanted>, Error> {
     let id: Vec<u8> = r.try_get(0).map_err(pg_error(WANTED_READ))?;
     let Ok(id) = <[u8; 32]>::try_from(id) else {
