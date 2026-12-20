@@ -584,10 +584,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.ctx.shared.table.paused(&self.ctx.url).is_some()
     }
 
-    /// The slot of the next request under the ceiling of the host (`Ctx::slot`), taken only while collect does not
-    /// hold the relay (docs/spec/flow.md#path, step 6): a hold that begins while the slot waits drops the wait, which
-    /// counts no request, and the wait starts again when the hold ends. `None`: `stop`, or the end of the `Handle`.
+    /// The slot of the next request under the ceiling of the host (`Table::history_request`), taken only while
+    /// collect does not hold the relay (docs/spec/flow.md#path, step 6): a hold that begins while the slot waits drops
+    /// the wait, which counts no request, and the wait starts again when the hold ends. While the slot waits for the
+    /// ceiling, and only then, the relay counts in `Table::holding` (`Status::host_wait`). `None`: `stop`, or the end
+    /// of the `Handle`.
     async fn slot(&mut self) -> Option<Result<RequestSlot, Pause>> {
+        let (table, url) = (&self.ctx.shared.table, &self.ctx.url);
         loop {
             tokio::select! {
                 biased;
@@ -598,7 +601,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 biased;
                 () = stop_signal(&mut self.stopped) => return None,
                 _ = self.control.wait_for(|c| c.hold) => {}
-                slot = self.ctx.slot() => return Some(slot),
+                slot = table.history_request(url) => return Some(slot),
             }
         }
     }
@@ -715,18 +718,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         recv_ms: at,
                         permit,
                     };
-                    let Ok(verdict) = s.admit(&r, &self.ctx.shared) else {
+                    let Ok(verdict) = s.admit(r, &self.ctx.shared).await else {
                         return Answer::Violation;
                     };
-                    match (fate(verdict.as_ref().map_err(|reject| *reject)), verdict) {
-                        (Fate::New, Ok(copy)) => {
+                    let decided = verdict
+                        .as_ref()
+                        .map(|(copy, _)| copy)
+                        .map_err(|reject| *reject);
+                    match (fate(decided), verdict) {
+                        (Fate::New, Ok((copy, permit))) => {
                             s.found += 1;
-                            self.ctx
-                                .report(Report::Copy {
-                                    copy,
-                                    permit: r.permit,
-                                })
-                                .await;
+                            self.ctx.report(Report::Copy { copy, permit }).await;
                         }
                         (Fate::Out, Ok(_)) => {
                             *s.rejected.entry("out_of_filter".to_owned()).or_default() += 1;

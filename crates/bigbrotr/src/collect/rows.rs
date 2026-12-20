@@ -539,6 +539,7 @@ mod tests {
                 served_today: 0,
                 silence_closes: 0,
                 read_pause: Duration::ZERO,
+                host_wait: false,
             };
             let ours = Ours {
                 cold: 5,

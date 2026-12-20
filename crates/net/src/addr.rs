@@ -168,6 +168,25 @@ pub struct RequestSlot {
     _given: (),
 }
 
+/// One history request or dial of a relay that waits for its host: the relay counts in `Table::holding` until it
+/// drops.
+struct Holding {
+    table: Arc<Inner>,
+    relay: String,
+}
+
+impl Drop for Holding {
+    fn drop(&mut self) {
+        let mut state = self.table.state();
+        if let Some(n) = state.holding.get_mut(&self.relay) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                state.holding.remove(&self.relay);
+            }
+        }
+    }
+}
+
 /// The stamps of one count in its span, oldest first.
 #[derive(Default)]
 struct Window {
@@ -273,6 +292,8 @@ struct State {
     /// The pause ends of the hosts that count in `bb_net_hosts_paused`, the first on top; an end that a longer
     /// pause replaced stays until it is due.
     ends: BinaryHeap<Reverse<(i64, String)>>,
+    /// The history requests and dials that wait for their host now, per relay (`Table::holding`).
+    holding: HashMap<String, usize>,
 }
 
 impl State {
@@ -468,11 +489,13 @@ impl Table {
         addrs: &[SocketAddr],
         kind: Kind,
     ) -> Result<Vec<(SocketAddr, SocketSlot)>, Option<Duration>> {
-        self.step(relay, addrs, kind, &mut Waiter::Not)
+        self.step(relay, addrs, kind, &mut Waiter::Other(&mut false))
     }
 
     /// Waits until `step` gives its answer. A live connection that waits on the host count alone keeps a place of
-    /// that count from the other connections of its host: it goes before them.
+    /// that count from the other connections of its host: it goes before them. A connection that is not live (the
+    /// history socket of an actor; in the census, its dials) counts its relay in `holding` while it waits on the new
+    /// connections of the hour of its relay or of its host.
     pub async fn admit(
         &self,
         relay: &RelayUrl,
@@ -484,11 +507,18 @@ impl Table {
             host: relay.host(),
             keeps: false,
         };
-        let mut role = match kind {
-            Kind::Live => Waiter::Live(&mut waiter.keeps),
-            Kind::Other => Waiter::Not,
-        };
-        self.wait(|| self.step(relay, addrs, kind, &mut role)).await
+        let mut held = None;
+        self.wait(|| {
+            let mut budget = false;
+            let mut role = match kind {
+                Kind::Live => Waiter::Live(&mut waiter.keeps),
+                Kind::Other => Waiter::Other(&mut budget),
+            };
+            let answer = self.step(relay, addrs, kind, &mut role);
+            self.hold_while(budget, &mut held, relay);
+            answer
+        })
+        .await
     }
 
     /// The places and the new connection of one dial of `relay` to `addrs`, in one step, or the wait. Nothing is
@@ -527,6 +557,7 @@ impl Table {
         let ours = state.relays.entry(relay.as_str().to_owned()).or_default();
         if let Err(wait) = ours.room(now, HOUR, CONNECTIONS_PER_RELAY) {
             waiter.keep(host, false, &self.inner.room);
+            waiter.budget();
             return Err(Some(wait));
         }
         let kept = match kind {
@@ -540,6 +571,7 @@ impl Table {
         if let Err(wait) = counted {
             // Only here does a live connection wait on the host count alone: here it keeps its place.
             waiter.keep(host, true, &self.inner.room);
+            waiter.budget();
             return Err(wait);
         }
         if no_place {
@@ -576,10 +608,25 @@ impl Table {
     /// `Err`: the pause of the host, when it runs at the call or begins during the wait: the request cannot go out
     /// (docs/spec/collect.md#backoff, rule 3).
     pub async fn request(&self, relay: &RelayUrl) -> Result<RequestSlot, Pause> {
-        self.wait(|| match self.take_request(relay) {
-            Ok(slot) => Ok(Ok(slot)),
-            Err(NoRequest::Paused(pause)) => Ok(Err(pause)),
-            Err(NoRequest::Full(wait)) => Err(Some(wait)),
+        self.request_as(relay, false).await
+    }
+
+    /// `request` for a history request of an actor: while it waits for the ceiling, its relay counts in `holding`.
+    pub(crate) async fn history_request(&self, relay: &RelayUrl) -> Result<RequestSlot, Pause> {
+        self.request_as(relay, true).await
+    }
+
+    /// `request`; `history`: the wait for the ceiling counts the relay in `holding`.
+    async fn request_as(&self, relay: &RelayUrl, history: bool) -> Result<RequestSlot, Pause> {
+        let mut held = None;
+        self.wait(|| {
+            let answer = match self.take_request(relay) {
+                Ok(slot) => Ok(Ok(slot)),
+                Err(NoRequest::Paused(pause)) => Ok(Err(pause)),
+                Err(NoRequest::Full(wait)) => Err(Some(wait)),
+            };
+            self.hold_while(history && answer.is_err(), &mut held, relay);
+            answer
         })
         .await
     }
@@ -691,6 +738,31 @@ impl Table {
         host.paused_for(unix_ms).and(host.pause)
     }
 
+    /// Whether a history request of `relay` waits for its host now: for the request ceiling of the host
+    /// (`history_request`), or in the dial of its socket for the new connections of the hour of the relay or of the
+    /// host (`admit`). The input of the bottleneck rule, step 3 (docs/spec/flow.md#status); the refusal pause is not in
+    /// it: `paused` tells it.
+    pub fn holding(&self, relay: &RelayUrl) -> bool {
+        self.inner.state().holding.contains_key(relay.as_str())
+    }
+
+    /// `relay` counts in `holding` through `held` while `waits`, and from the first try only once. Called after a try,
+    /// with the lock of the state free.
+    fn hold_while(&self, waits: bool, held: &mut Option<Holding>, relay: &RelayUrl) {
+        match (waits, held.is_some()) {
+            (true, false) => {
+                let name = relay.as_str().to_owned();
+                *self.inner.state().holding.entry(name.clone()).or_default() += 1;
+                *held = Some(Holding {
+                    table: Arc::clone(&self.inner),
+                    relay: name,
+                });
+            }
+            (false, true) => *held = None,
+            _ => {}
+        }
+    }
+
     /// Runs `attempt` until it gives a value; between tries it sleeps for the wait it names, or until a place
     /// returns. The notification is armed before each try, so a place that returns during the try is not missed.
     async fn wait<T>(&self, mut attempt: impl FnMut() -> Result<T, Option<Duration>>) -> T {
@@ -712,13 +784,20 @@ impl Table {
 }
 
 /// Whether a try of `step` is the wait of a live connection, which keeps a place of its host while it waits on the
-/// host count alone.
+/// host count alone; or any other try, which notes whether it waits on the hourly counts.
 enum Waiter<'a> {
-    Not,
     Live(&'a mut bool),
+    Other(&'a mut bool),
 }
 
 impl Waiter<'_> {
+    /// The try waits on the new connections of the hour of the relay or of its host (`Table::holding`).
+    fn budget(&mut self) {
+        if let Waiter::Other(waits) = self {
+            **waits = true;
+        }
+    }
+
     /// Sets whether this live connection keeps a place of `host`. A place it gives back wakes the waiting others.
     fn keep(&mut self, host: &mut Host, keeps: bool, room: &Notify) {
         let Waiter::Live(kept) = self else { return };
