@@ -100,17 +100,16 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         self.answered(c, answer, at).await;
     }
 
-    /// `answer` at `at`, when the live `REQ` waits for its first one (`Report::Answered`). Its delay counts only the
-    /// time in which the socket was read.
+    /// `answer` at `at`, when the live `REQ` waits for its first one (`Report::Answered`). Its delay is known only
+    /// when the socket was read all the time since the `REQ`.
     pub(super) async fn answered(&mut self, c: &mut Conn, answer: FirstAnswer, at: i64) {
         let Some(a) = c.live.awaits.take() else {
             return;
         };
-        let unread = i64::try_from(a.unread.as_millis()).unwrap_or(i64::MAX);
         let report = Report::Answered {
             relay: self.ctx.relay,
             asked_ms: a.asked_ms,
-            ms: at.saturating_sub(a.asked_ms).saturating_sub(unread).max(0),
+            ms: a.unread.is_zero().then(|| at.saturating_sub(a.asked_ms)),
             answer,
         };
         self.emit(c, report).await;

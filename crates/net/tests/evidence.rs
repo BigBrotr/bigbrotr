@@ -261,7 +261,7 @@ async fn first_answer_of_the_live_req() {
             } => {
                 assert_eq!(
                     (relay, answer, got),
-                    (RelayId(7), want.clone(), ms),
+                    (RelayId(7), want.clone(), Some(ms)),
                     "{case}"
                 );
                 assert!(asked_ms >= BASE_MS, "{case}");
@@ -345,7 +345,7 @@ async fn a_first_answer_that_waits_for_its_permit_is_no_silence() {
     let held = run.pool.try_take(PoolKind::Live, size).unwrap();
     loop {
         if let Report::Answered { answer, ms, .. } = next_evidence(&mut run).await {
-            assert_eq!((answer, ms), (FirstAnswer::Eose, 1_000));
+            assert_eq!((answer, ms), (FirstAnswer::Eose, Some(1_000)));
             break;
         }
     }
@@ -353,40 +353,72 @@ async fn a_first_answer_that_waits_for_its_permit_is_no_silence() {
     run.stop(Stop::Removed).await;
 }
 
-/// Restricted (review of #1850, must-fix 2): collect holds the reads of the relay (`Handle::hold_reads`) for 60 s, so
-/// the `EOSE` that the relay sends 1 s after the live `REQ` waits unread. That is no silence of the relay: when the
-/// hold ends the first answer is the `EOSE`, and its delay counts only the time the socket was read, so it is not
-/// above the 1 s of the relay. Source of truth: the wait that the tap plays and the test's own paused clock, which
-/// only `advance` moves past the hold.
+/// Restricted (review of #1850, must-fix 2, and round 2, must-fix 1): collect holds the reads of the relay
+/// (`Handle::hold_reads`) for 60 s, and the answer that the relay sends in that time waits unread. That is no silence
+/// of the relay: when the hold ends the first answer is the one that the relay sent. Its time is not known, so it has
+/// no delay (docs/spec/census.md#check-result): never 0 ms, also not for a `CLOSED` failure. The cases: the `REQ` goes
+/// out while the reads are held, the relay answers 1 s later with `EOSE`, or with `CLOSED` and an error; the `REQ`
+/// goes out before the hold, the hold starts 2 s later, and the relay answers 5 s after the `REQ`. Source of truth:
+/// the waits that the tap plays and the test's own paused clock, which only `advance` moves past the hold.
 #[tokio::test(start_paused = true)]
-async fn a_first_answer_held_unread_is_no_silence() {
-    let net = replay(config(Vec::new(), 1, Vec::new())).await;
-    let tap = Tap::play(
-        net.addr(0),
-        answer_live(vec![(1, r#"["EOSE","live"]"#.to_owned())]),
-    )
-    .await;
-    let mut run = spawn_evidence(tap.addr);
-    run.actor.hold_reads(true);
-    assert!(matches!(next_evidence(&mut run).await, Report::Dial(_)));
-    // The live `REQ` goes out while the reads are held.
-    for _ in 0..TURNS {
-        if tap.log().iter().any(|f| f.out && live_req(&f.text)) {
-            break;
+async fn a_first_answer_held_unread_has_no_delay() {
+    // The case, whether the hold starts before the `REQ`, the answer of the relay (after its wait in seconds), the
+    // first answer.
+    type Case = (&'static str, bool, (u64, String), FirstAnswer);
+    let cases: Vec<Case> = vec![
+        (
+            "eose in the hold",
+            true,
+            (1, r#"["EOSE","live"]"#.to_owned()),
+            FirstAnswer::Eose,
+        ),
+        (
+            "closed in the hold",
+            true,
+            (1, r#"["CLOSED","live","error: boom"]"#.to_owned()),
+            FirstAnswer::Closed("error: boom".to_owned()),
+        ),
+        (
+            "hold after the req",
+            false,
+            (5, r#"["EOSE","live"]"#.to_owned()),
+            FirstAnswer::Eose,
+        ),
+    ];
+    for (case, held_at_req, answer, want) in cases {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let tap = Tap::play(net.addr(0), answer_live(vec![answer])).await;
+        let mut run = spawn_evidence(tap.addr);
+        run.actor.hold_reads(held_at_req);
+        assert!(
+            matches!(next_evidence(&mut run).await, Report::Dial(_)),
+            "{case}"
+        );
+        for _ in 0..TURNS {
+            if tap.log().iter().any(|f| f.out && live_req(&f.text)) {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
-        tokio::task::yield_now().await;
-    }
-    assert!(tap.log().iter().any(|f| f.out && live_req(&f.text)));
-    tokio::time::advance(Duration::from_secs(60)).await;
-    run.actor.hold_reads(false);
-    match next_evidence(&mut run).await {
-        Report::Answered { answer, ms, .. } => {
-            assert_eq!(answer, FirstAnswer::Eose);
-            assert!(ms <= 1_000, "{ms}");
+        assert!(
+            tap.log().iter().any(|f| f.out && live_req(&f.text)),
+            "{case}"
+        );
+        if !held_at_req {
+            tokio::time::advance(Duration::from_secs(2)).await;
+            run.actor.hold_reads(true);
+            for _ in 0..TURNS {
+                tokio::task::yield_now().await;
+            }
         }
-        other => panic!("want the first answer, got {other:?}"),
+        tokio::time::advance(Duration::from_secs(60)).await;
+        run.actor.hold_reads(false);
+        match next_evidence(&mut run).await {
+            Report::Answered { answer, ms, .. } => assert_eq!((answer, ms), (want, None), "{case}"),
+            other => panic!("{case}: want the first answer, got {other:?}"),
+        }
+        run.stop(Stop::Removed).await;
     }
-    run.stop(Stop::Removed).await;
 }
 
 /// Restricted (review of #1850, must-fix 1): on the history socket the count of a bucket that ended waits 20 s for

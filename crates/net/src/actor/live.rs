@@ -223,8 +223,8 @@ impl Live {
 struct Awaits {
     /// The Unix milliseconds of the `REQ`.
     asked_ms: i64,
-    /// The time since the `REQ` in which the socket was not read: a brake of ours, which neither the delay of the
-    /// answer nor the silence limit counts.
+    /// The time since the `REQ` in which the socket was not read: a brake of ours, which the silence limit does not
+    /// count, and after which the delay of the answer is not known.
     unread: Duration,
 }
 

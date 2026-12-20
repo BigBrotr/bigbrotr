@@ -295,9 +295,10 @@ pub enum Report {
                                   // dropped unanswered gives no ids (collect.md#spot-checks)
     Dial(Box<Dial>),              // with Shared::evidence: each dial of the live or history socket; a revisit (no live
                                   // place) tried no connection and gives none (collect.md#backoff, the `open` row)
-    Answered { relay: RelayId, asked_ms: i64, ms: i64, answer: FirstAnswer },  // with Shared::evidence: the first
-                                  // answer of each live REQ, decided when its frame is read; `ms` and the 30 s of
-                                  // Silence count only the time the socket was read; a socket that ends first gives none
+    Answered { relay: RelayId, asked_ms: i64, ms: Option<i64>, answer: FirstAnswer },  // with Shared::evidence: the
+                                  // first answer of each live REQ, decided when its frame is read; `ms` from the REQ,
+                                  // None when reading stopped in between (census.md#check-result); the 30 s of Silence
+                                  // count only the time the socket was read; a socket that ends first gives none
     Delivered(Delivered),         // with Shared::evidence: what one socket part (live, history) received in one bucket;
                                   // live at the bucket end, history at its next message or the end of its work item,
                                   // each at the end of its socket or of the actor; two of one relay and bucket add up

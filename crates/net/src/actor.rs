@@ -221,13 +221,14 @@ pub enum Report {
     /// tried no connection and gives none.
     Dial(Box<Dial>),
     /// With `Shared::evidence`: the first answer of a live `REQ` that went out at `asked_ms`, decided when its frame
-    /// is read, before it waits for its permit. `ms` and the 30 s of `Silence` count only the time in which the
-    /// socket was read: a hold of collect or another brake of ours is no delay of the relay. A socket that ends
-    /// before any answer and before the silence limit gives none.
+    /// is read, before it waits for its permit. `ms`: from the `REQ` to the answer; `None` when reading stopped in
+    /// between (a hold of collect or another brake of ours), as the time of the answer is then not known
+    /// (docs/spec/census.md#check-result). The 30 s of `Silence` count only the time in which the socket was read. A
+    /// socket that ends before any answer and before the silence limit gives none.
     Answered {
         relay: RelayId,
         asked_ms: i64,
-        ms: i64,
+        ms: Option<i64>,
         answer: FirstAnswer,
     },
     /// With `Shared::evidence`: what one socket part of the actor (live, or history) received in one bucket. The
