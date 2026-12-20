@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
-use bigbrotr_store::governor::{self as gov, Bulk, Disk, Governor, Limits, Live, Signals, State};
+use bigbrotr_store::governor::{
+    self as gov, Bulk, Disk, Governor, Limits, Live, Signals, State, WANTED_MAX,
+};
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
@@ -141,7 +143,7 @@ fn no_flip_at_the_edge() {
                 disk_free: free * GB,
                 wanted: 0,
             };
-            let next = gov::decide(&s, &now, GB, &g);
+            let next = gov::decide(&s, &now, GB, WANTED_MAX, &g);
             if (next.disk, next.live) != (now.disk, now.live) {
                 changes.push((tick, next.disk));
             }
@@ -334,7 +336,7 @@ fn auto_value() {
     for (month, want) in [(100, Disk::None), (160, Disk::Collection)] {
         let parts = [partition("events", month * GB, true)];
         let g = disk::thresholds(DiskFreeMin::Auto.value(v, &parts));
-        now = gov::decide(&calm, &now, GB, &g);
+        now = gov::decide(&calm, &now, GB, WANTED_MAX, &g);
         assert_eq!(now.disk, want, "a {month} GB month");
     }
 }

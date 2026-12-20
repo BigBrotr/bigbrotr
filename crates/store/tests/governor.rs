@@ -9,11 +9,13 @@ use bigbrotr_core::permit::Pool;
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::disk::{DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
-    self as gov, Bulk, Disk, EPOCH_MIN, Governor, Limits, Live, Signals, State, step,
+    self as gov, Bulk, Disk, EPOCH_MIN, Governor, Limits, Live, Neg, Signals, State, WANTED_MAX,
+    step,
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::transfer::{MonthCount, Received};
 use prometheus_client::registry::Registry;
@@ -46,20 +48,31 @@ fn sig(parts: u64, merge_pool: f64, chain_ratio: f64) -> Signals {
     }
 }
 
+/// A state after a read of `wanted` under its bound.
 fn state(credit: u64, epoch_s: u64, bulk: Bulk) -> State {
     State {
         credit,
         epoch: Duration::from_secs(epoch_s),
         bulk,
+        neg: Neg::MayStart,
         ..State::START
+    }
+}
+
+/// `now` with new NIP-77 sessions held.
+fn held(now: State) -> State {
+    State {
+        neg: Neg::Hold,
+        ..now
     }
 }
 
 // Property: each branch of the rule gives the state the spec names for it: calm adds 5% of the cap (up to the cap)
 // and lets bulk start, the dead band changes nothing, each hot signal alone halves, P > 600 stops history and bulk,
-// a halving below 1% of the cap is 0 and pauses bulk, a calm tick with a long epoch halves the epoch first.
+// a halving below 1% of the cap is 0 and pauses bulk, a calm tick with a long epoch halves the epoch first. The
+// first read after the start lets NIP-77 sessions start when `wanted` is under its bound.
 // Source of truth: the sketch and the credit law of docs/spec/flow.md#governor; thresholds 150/300/600 parts,
-// 0.7/0.9 merges, 0.25/0.5 chain, delayed > 0, wanted > 5,000,000.
+// 0.7/0.9 merges, 0.25/0.5 chain, delayed > 0.
 #[test]
 fn decide() {
     let calm = sig(100, 0.5, 0.1);
@@ -101,7 +114,7 @@ fn decide() {
             "dead band keeps a pause",
             with(|s| s.parts = 300),
             State::START,
-            State::START,
+            state(0, 2, Bulk::Pause),
         ),
         (
             "hot by parts",
@@ -126,18 +139,6 @@ fn decide() {
             with(|s| s.delayed_inserts = 1),
             at(400 * MB),
             at(200 * MB),
-        ),
-        (
-            "hot by wanted",
-            with(|s| s.wanted = 5_000_001),
-            at(400 * MB),
-            at(200 * MB),
-        ),
-        (
-            "wanted at the limit",
-            with(|s| s.wanted = 5_000_000),
-            at(400 * MB),
-            at(450 * MB),
         ),
         (
             "rejected inserts alone",
@@ -182,12 +183,143 @@ fn decide() {
                 epoch: Duration::from_millis(2_500),
                 ..State::START
             },
-            State::START,
+            state(0, 2, Bulk::Pause),
         ),
     ];
     for (name, s, now, want) in cases {
-        assert_eq!(gov::decide(&s, &now, MAX, &GUARDS), want, "{name}");
+        assert_eq!(
+            gov::decide(&s, &now, MAX, WANTED_MAX, &GUARDS),
+            want,
+            "{name}"
+        );
     }
+}
+
+// Property: `wanted` above its bound holds new NIP-77 sessions and never lowers the credit: with every other signal
+// calm the credit rises by 5% of the cap, also from 0, so the body fetch that lowers `wanted` gets credit; the other
+// signals act as without it; at or under the bound sessions may start again. A lower bound acts the same at its own
+// value. Each change of the hold names its reason; a tick that changes nothing has none.
+// Source of truth: docs/spec/flow.md#governor (the rule, `neg`) and row 11 of the limits table of docs/spec/flow.md
+// (5,000,000 rows); the staging state of #1783 (credit 0 for 3 h at 5,274,600 rows: before this rule a calm tick there
+// gave credit 0, after it 50 MB).
+#[test]
+fn wanted_holds_nip77_not_the_credit() {
+    let calm = sig(100, 0.5, 0.1);
+    let at = |c| state(c, 2, Bulk::MayStart);
+    let with = |parts: u64, wanted: u64| Signals {
+        parts,
+        wanted,
+        ..calm
+    };
+    let sole = State {
+        live: Live::SoleClosed,
+        disk: Disk::History,
+        ..state(0, 2, Bulk::Pause)
+    };
+    // (name, signals, state before, bound, state after)
+    let cases: Vec<(&str, Signals, State, u64, State)> = vec![
+        (
+            "above the bound, calm",
+            with(100, 5_000_001),
+            at(400 * MB),
+            WANTED_MAX,
+            held(at(450 * MB)),
+        ),
+        (
+            "at the bound",
+            with(100, 5_000_000),
+            at(400 * MB),
+            WANTED_MAX,
+            at(450 * MB),
+        ),
+        (
+            "the staging state of #1783: credit 0",
+            with(100, 5_274_600),
+            held(state(0, 2, Bulk::Pause)),
+            WANTED_MAX,
+            held(at(50 * MB)),
+        ),
+        (
+            "the start, above the bound",
+            with(100, 5_274_600),
+            State::START,
+            WANTED_MAX,
+            held(at(50 * MB)),
+        ),
+        (
+            "above the bound at the cap",
+            with(100, u64::MAX),
+            held(at(MAX)),
+            WANTED_MAX,
+            held(at(MAX)),
+        ),
+        (
+            "held, then under the bound",
+            with(100, 4_999_999),
+            held(at(400 * MB)),
+            WANTED_MAX,
+            at(450 * MB),
+        ),
+        (
+            "above the bound in the dead band",
+            with(200, 6_000_000),
+            at(400 * MB),
+            WANTED_MAX,
+            held(at(400 * MB)),
+        ),
+        (
+            "above the bound and hot by parts",
+            with(301, 6_000_000),
+            at(400 * MB),
+            WANTED_MAX,
+            held(at(200 * MB)),
+        ),
+        (
+            "above the bound and P > 600",
+            with(601, 6_000_000),
+            at(400 * MB),
+            WANTED_MAX,
+            held(state(0, 2, Bulk::Pause)),
+        ),
+        (
+            "above the bound past the history guard",
+            Signals {
+                disk_free: 299 * GB,
+                ..with(100, 6_000_000)
+            },
+            at(400 * MB),
+            WANTED_MAX,
+            held(sole),
+        ),
+        (
+            "a lower bound, above it",
+            with(100, 11),
+            at(400 * MB),
+            10,
+            held(at(450 * MB)),
+        ),
+        (
+            "a lower bound, at it",
+            with(100, 10),
+            held(at(400 * MB)),
+            10,
+            at(450 * MB),
+        ),
+    ];
+    for (name, s, now, bound, want) in cases {
+        assert_eq!(gov::decide(&s, &now, MAX, bound, &GUARDS), want, "{name}");
+    }
+
+    let reason =
+        |s: Signals, now: State| step(&s, &now, false, MAX, WANTED_MAX, &GUARDS, false).reason;
+    let up = reason(with(100, 5_000_001), at(400 * MB)).unwrap();
+    assert!(
+        up.contains("+5%") && up.contains("wanted 5000001 > 5000000: no new NIP-77 session"),
+        "{up}"
+    );
+    assert_eq!(reason(with(100, 5_000_001), held(at(MAX))), None);
+    let back = reason(with(200, 4_000_000), held(at(400 * MB))).unwrap();
+    assert_eq!(back, "wanted 4000000 <= 5000000: NIP-77 sessions may start");
 }
 
 // Property: the caller doubles the epoch when the credit is 0 and P > 300 for two ticks in a row, up to 10 s; one
@@ -198,16 +330,24 @@ fn decide() {
 fn decide_epoch_rule() {
     let hot = sig(400, 0.95, 0.3);
     let zero = state(0, 2, Bulk::Pause);
-    let first = step(&hot, &zero, false, MAX, &GUARDS, false);
+    let first = step(&hot, &zero, false, MAX, WANTED_MAX, &GUARDS, false);
     assert_eq!((first.state.epoch, first.pressed), (EPOCH_MIN, true));
     let mut now = first.state;
     for want in [4, 8, 10, 10] {
-        let s = step(&hot, &now, true, MAX, &GUARDS, false);
+        let s = step(&hot, &now, true, MAX, WANTED_MAX, &GUARDS, false);
         assert_eq!(s.state.epoch, Duration::from_secs(want));
         now = s.state;
     }
     // A pressed tick, then one at 300 parts: no doubling.
-    let s = step(&sig(300, 0.95, 0.3), &zero, true, MAX, &GUARDS, false);
+    let s = step(
+        &sig(300, 0.95, 0.3),
+        &zero,
+        true,
+        MAX,
+        WANTED_MAX,
+        &GUARDS,
+        false,
+    );
     assert_eq!((s.state.epoch, s.pressed), (EPOCH_MIN, false));
     // Credit above 0 after the halving: not pressed.
     let s = step(
@@ -215,6 +355,7 @@ fn decide_epoch_rule() {
         &state(400 * MB, 2, Bulk::MayStart),
         true,
         MAX,
+        WANTED_MAX,
         &GUARDS,
         false,
     );
@@ -223,10 +364,10 @@ fn decide_epoch_rule() {
     let calm = sig(100, 0.5, 0.1);
     let mut now = state(0, 10, Bulk::Pause);
     for want in [5_000, 2_500, 2_000] {
-        now = step(&calm, &now, false, MAX, &GUARDS, false).state;
+        now = step(&calm, &now, false, MAX, WANTED_MAX, &GUARDS, false).state;
         assert_eq!((now.epoch.as_millis(), now.credit), (want, 0));
     }
-    now = step(&calm, &now, false, MAX, &GUARDS, false).state;
+    now = step(&calm, &now, false, MAX, WANTED_MAX, &GUARDS, false).state;
     assert_eq!(now, state(50 * MB, 2, Bulk::MayStart));
 }
 
@@ -353,7 +494,15 @@ fn decide_worked_example() {
     let mut now = state(MAX, 2, Bulk::Pause);
     let mut pressed = false;
     for (tick, p, m, l, credit, epoch, bulk, reason) in table {
-        let s = step(&sig(p, m, l), &now, pressed, MAX, &GUARDS, false);
+        let s = step(
+            &sig(p, m, l),
+            &now,
+            pressed,
+            MAX,
+            WANTED_MAX,
+            &GUARDS,
+            false,
+        );
         assert_eq!(s.state, state(credit, epoch, bulk), "tick {tick}");
         match (reason, &s.reason) {
             (None, None) => {}
@@ -401,7 +550,7 @@ fn sole_source_closes_first() {
     ];
     for (gb, now, want) in cases {
         assert_eq!(
-            gov::decide(&free(gb), &now, MAX, &GUARDS),
+            gov::decide(&free(gb), &now, MAX, WANTED_MAX, &GUARDS),
             want,
             "{gb} GB free after {now:?}"
         );
@@ -411,12 +560,12 @@ fn sole_source_closes_first() {
         parts: 1_000,
         ..free(239)
     };
-    assert_eq!(gov::decide(&flood, &full, MAX, &GUARDS), closed);
-    let reason = step(&free(299), &full, false, MAX, &GUARDS, false)
+    assert_eq!(gov::decide(&flood, &full, MAX, WANTED_MAX, &GUARDS), closed);
+    let reason = step(&free(299), &full, false, MAX, WANTED_MAX, &GUARDS, false)
         .reason
         .unwrap();
     assert!(reason.contains("history guard"), "{reason}");
-    let reason = step(&free(239), &sole, false, MAX, &GUARDS, false)
+    let reason = step(&free(239), &sole, false, MAX, WANTED_MAX, &GUARDS, false)
         .reason
         .unwrap();
     assert!(reason.contains("collection guard"), "{reason}");
@@ -491,6 +640,11 @@ async fn raise_credit(g: &mut Governor, pool: &Pool, db: &TempDb, mut t: u64) ->
         "no calm tick in 20: the engine is busy"
     );
     t
+}
+
+/// One tick of the governor at `at` s, and the state that it gives collect.
+async fn tick(g: &mut Governor, db: &TempDb, at: u64) -> State {
+    g.tick(db.store(), time(at)).await.unwrap()
 }
 
 /// Runs the governor on an injected clock of the ticks `at`, then the clock ends.
@@ -662,6 +816,67 @@ async fn first_tick_unreadable_writes_no_row() {
     assert_eq!(state, State::START);
     assert_eq!(pool.credit().get(), 0);
     assert_eq!(row::read(db.postgres()).await.unwrap(), None);
+}
+
+// Property: the governor counts the `wanted` rows at each tick and, above the bound it was given, holds new NIP-77
+// sessions in the state that collect reads, while its credit still rises from 0: before the rule of #1877 a count above
+// the bound halved the credit at every tick, so it stayed 0 for good. At the bound sessions may start, above it they
+// hold again, each change with its reason in the row; a tick that cannot read the engines holds them.
+// Source of truth: the `wanted` rows the test writes and deletes by SQL, the `governor` row by SQL, the bound the test
+// sets (`with_wanted_max`, as a test of collect lowers it), docs/spec/flow.md#governor.
+#[tokio::test]
+async fn wanted_above_the_bound_holds_nip77() {
+    let db = TempDb::new().await;
+    let url = bigbrotr_core::url::canonical("wss://wanted.example.com").unwrap();
+    let relay = i32::try_from(db.store().relay_id(&url, "operator").await.unwrap().0).unwrap();
+    let id = |n: u8| [n; 32];
+    let ids: Vec<[u8; 32]> = (0..11).map(id).collect();
+    wanted::insert(db.postgres(), relay, UNIX_EPOCH, &ids)
+        .await
+        .unwrap();
+    let pool = Pool::new(MB, MAX, MB);
+    let (g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
+    let mut g = g.with_wanted_max(10);
+    let t = raise_credit(&mut g, &pool, &db, 7_000).await;
+    let held = tick(&mut g, &db, t).await;
+    assert_eq!(held.neg, Neg::Hold);
+    // From at least 5% of the cap, a hot tick of the shared engine halves it to 2.5% at the lowest: never to 0.
+    assert!(held.credit > 0 && pool.credit().get() == held.credit);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.wanted, 11);
+
+    let last = [wanted::Key { id: id(10), relay }];
+    assert_eq!(wanted::delete_in(db.postgres(), &last).await.unwrap(), 1);
+    assert_eq!(tick(&mut g, &db, t + 10).await.neg, Neg::MayStart);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert!(
+        r.reason
+            .contains("wanted 10 <= 10: NIP-77 sessions may start"),
+        "{}",
+        r.reason
+    );
+    wanted::insert(db.postgres(), relay, UNIX_EPOCH, &[id(10)])
+        .await
+        .unwrap();
+    assert_eq!(tick(&mut g, &db, t + 20).await.neg, Neg::Hold);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert!(
+        r.reason.contains("wanted 11 > 10: no new NIP-77 session"),
+        "{}",
+        r.reason
+    );
+
+    assert_eq!(wanted::delete_in(db.postgres(), &last).await.unwrap(), 1);
+    assert_eq!(tick(&mut g, &db, t + 30).await.neg, Neg::MayStart);
+    db.clickhouse()
+        .query(&format!("DROP DATABASE {} SYNC", db.name()))
+        .execute()
+        .await
+        .unwrap();
+    let unread = tick(&mut g, &db, t + 40).await;
+    assert_eq!(unread.neg, Neg::Hold);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert!(r.reason.contains("engine read failed"), "{}", r.reason);
 }
 
 // Property: a chain that runs on past a tick is not calm. L is the age of the chain in flight / the epoch length: the
@@ -878,10 +1093,20 @@ fn bulk_go_ahead() {
         ),
     ];
     for (name, s, now, want) in cases {
-        assert_eq!(gov::decide(&s, &now, MAX, &GUARDS).bulk, want, "{name}");
+        assert_eq!(
+            gov::decide(&s, &now, MAX, WANTED_MAX, &GUARDS).bulk,
+            want,
+            "{name}"
+        );
     }
     // After the collection guard, 400 GB free: a dead band, an epoch halving, then a calm tick at 2 s.
-    let closed = gov::decide(&on(calm, 239), &state(0, 4, Bulk::Pause), MAX, &GUARDS);
+    let closed = gov::decide(
+        &on(calm, 239),
+        &state(0, 4, Bulk::Pause),
+        MAX,
+        WANTED_MAX,
+        &GUARDS,
+    );
     assert_eq!((closed.bulk, closed.disk), (Bulk::Stop, Disk::Collection));
     let mut now = closed;
     for (s, want) in [
@@ -889,7 +1114,7 @@ fn bulk_go_ahead() {
         (calm, Bulk::Pause),
         (calm, Bulk::MayStart),
     ] {
-        now = gov::decide(&on(s, 400), &now, MAX, &GUARDS);
+        now = gov::decide(&on(s, 400), &now, MAX, WANTED_MAX, &GUARDS);
         assert_eq!(now.bulk, want, "{now:?}");
     }
     assert_eq!(now.epoch, EPOCH_MIN);
@@ -978,19 +1203,19 @@ async fn go_ahead_needs_a_fresh_row() {
 fn day_spent_cuts_the_credit() {
     let calm = sig(100, 0.5, 0.1);
     let going = state(400 * MB, 2, Bulk::MayStart);
-    let first = step(&calm, &going, false, MAX, &GUARDS, true);
+    let first = step(&calm, &going, false, MAX, WANTED_MAX, &GUARDS, true);
     assert_eq!(first.state, state(0, 2, Bulk::MayStart));
     let reason = first.reason.unwrap();
     assert!(reason.contains("transfer_per_month"), "{reason}");
     assert!(!reason.contains("+5%"), "{reason}");
-    let again = step(&calm, &first.state, false, MAX, &GUARDS, true);
+    let again = step(&calm, &first.state, false, MAX, WANTED_MAX, &GUARDS, true);
     assert_eq!((again.state, again.reason), (first.state, None));
     let hot = sig(400, 0.5, 0.1);
-    let pressed = step(&hot, &going, false, MAX, &GUARDS, true);
+    let pressed = step(&hot, &going, false, MAX, WANTED_MAX, &GUARDS, true);
     assert!(pressed.pressed);
-    let doubled = step(&hot, &pressed.state, true, MAX, &GUARDS, true);
+    let doubled = step(&hot, &pressed.state, true, MAX, WANTED_MAX, &GUARDS, true);
     assert_eq!(doubled.state.epoch, Duration::from_secs(4));
-    let free = step(&calm, &first.state, false, MAX, &GUARDS, false);
+    let free = step(&calm, &first.state, false, MAX, WANTED_MAX, &GUARDS, false);
     assert_eq!(free.state.credit, 50 * MB);
 }
 
