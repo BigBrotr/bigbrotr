@@ -1228,6 +1228,7 @@ async fn sigterm_closes_history_at_w() {
     // An id leaves `wanted` at its third failed attempt (docs/spec/collect.md#nip77, "Unserved ids"): one not asked
     // yet cannot get there in the instant before SIGTERM, inside the 18 requests a minute of its host.
     let waits = wanted(0).await;
+    assert!(!waits.is_empty(), "no wanted id of B waits unasked");
     // `term` fails the test when the exit takes more than 30 s (`common::role::CLEAN_STOP`).
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");

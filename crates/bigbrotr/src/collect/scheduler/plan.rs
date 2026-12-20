@@ -598,11 +598,11 @@ mod tests {
             .any(|a| !all_covered(&r.covered, a.t_from, a.t_to))
     }
 
-    /// The union of `covered` holds every second of `[from, to)`: a sweep over the windows, not the merge of the plan.
-    fn all_covered(covered: &[Window], from: u64, to: u64) -> bool {
+    /// The union of `windows` holds every second of `[from, to)`: a sweep over the windows, not the merge of the plan.
+    fn all_covered(windows: &[Window], from: u64, to: u64) -> bool {
         let mut at = from;
         while at < to {
-            match covered
+            match windows
                 .iter()
                 .filter(|c| c.contains(at))
                 .map(|c| c.t_to)
@@ -715,10 +715,9 @@ mod tests {
                         "{window:?} in no open window"
                     );
                     let asked = asked_seconds(r, inputs);
+                    // Each second, not one window of `asked`: a gap can span two recovery windows that overlap.
                     assert!(
-                        asked
-                            .iter()
-                            .any(|a| a.t_from <= window.t_from && window.t_to <= a.t_to),
+                        all_covered(&asked, window.t_from, window.t_to),
                         "{window:?} outside what history asks, {asked:?}"
                     );
                     for c in &r.covered {
@@ -1646,6 +1645,89 @@ mod tests {
         }
     }
 
+    /// One run of `plan::recovery_window_asked`, from one seed.
+    fn recovery_run(seed: u64, start: u64) -> Result<(), TestCaseError> {
+        let mut rng = seed;
+        let since = start - 40 * DAY - draw(&mut rng) % (80 * DAY);
+        let stop = since + draw(&mut rng) % (30 * DAY);
+        let refused = |status, top| Refused {
+            status,
+            top,
+            started_ms: 0,
+        };
+        let fresh = relay(0, Class::Paged, 0);
+        let mut stopped = relay(1, Class::Nip77, 1);
+        stopped.cursor = Some(stop);
+        stopped.covered = vec![w(stop, start)];
+        stopped.refused = vec![refused(Status::RefusedAge, stop)];
+        let first_top = start - draw(&mut rng) % (10 * DAY);
+        let mut first = relay(2, Class::Paged, 2);
+        first.refused = vec![refused(Status::RefusedAuth, first_top)];
+        let cursor = start - draw(&mut rng) % (20 * DAY);
+        let mut walked = relay(3, Class::Nip77, 3);
+        walked.cursor = Some(cursor);
+        walked.covered = vec![w(cursor, start)];
+        let mut run = Run {
+            input: Inputs {
+                clock: start,
+                since,
+                ..inputs(vec![fresh, stopped, first, walked])
+            },
+            rng: draw(&mut rng),
+        };
+        for _ in 0..1_000 {
+            if draw(&mut rng).is_multiple_of(25) {
+                let clock = run.input.clock;
+                let at = usize::try_from(draw(&mut rng) % 4).unwrap();
+                let r = &mut run.input.relays[at];
+                let top = r
+                    .cursor
+                    .or(r.refused.iter().map(|f| f.top).min())
+                    .unwrap_or(clock)
+                    .min(clock);
+                let low = r.refused.iter().map(|f| f.top).max().unwrap_or(since);
+                // Above the top, across it, or across the highest stop and `since`.
+                let (a, b) = match draw(&mut rng) % 3 {
+                    0 => (top, clock),
+                    1 => (top.saturating_sub(5 * DAY), clock),
+                    _ => (low.saturating_sub(10 * DAY), low + 3 * DAY),
+                };
+                let from = a + draw(&mut rng) % (b.saturating_sub(a) / 2 + 1);
+                let to = (from + 1 + draw(&mut rng) % (2 * DAY)).min(clock);
+                r.recovered.push(w(from, to));
+            }
+            run.step(&|_, _, _| None);
+        }
+        // The run ends when the plan gives no step, not at the first step that asks nothing: a step that closes the
+        // idle window of a relay's next gap asks that relay only at the step after it.
+        let mut steps = 0;
+        while !next(&run.input).is_empty() {
+            run.step(&|_, _, _| None);
+            steps += 1;
+            prop_assert!(steps < 5_000, "the plan did not end");
+        }
+        for r in &run.input.relays {
+            prop_assert_eq!(left(r, &run.input), None, "{:?}", r.id);
+            let bottom = r
+                .refused
+                .iter()
+                .map(|f| f.top)
+                .max()
+                .unwrap_or(0)
+                .max(since);
+            for v in &r.recovered {
+                prop_assert!(
+                    all_covered(&r.covered, v.t_from.max(bottom), v.t_to),
+                    "{:?}: the recovery window {:?} above {} is not covered",
+                    r.id,
+                    v,
+                    bottom
+                );
+            }
+        }
+        Ok(())
+    }
+
     proptest! {
         // Property (plan::recovery_window_asked): over 1,000 steps of the plan with a moving clock, recovery windows
         // come at random steps above, across and below the top of the range and the stops of four relays: a fresh
@@ -1657,61 +1739,33 @@ mod tests {
         // #history-asks, read into `asked_seconds`; the windows that the test gave.
         #[test]
         fn recovery_window_asked(seed in any::<u64>(), start in 1_600_000_000_u64..2_100_000_000) {
-            let mut rng = seed;
-            let since = start - 40 * DAY - draw(&mut rng) % (80 * DAY);
-            let stop = since + draw(&mut rng) % (30 * DAY);
-            let refused = |status, top| Refused { status, top, started_ms: 0 };
-            let fresh = relay(0, Class::Paged, 0);
-            let mut stopped = relay(1, Class::Nip77, 1);
-            stopped.cursor = Some(stop);
-            stopped.covered = vec![w(stop, start)];
-            stopped.refused = vec![refused(Status::RefusedAge, stop)];
-            let first_top = start - draw(&mut rng) % (10 * DAY);
-            let mut first = relay(2, Class::Paged, 2);
-            first.refused = vec![refused(Status::RefusedAuth, first_top)];
-            let cursor = start - draw(&mut rng) % (20 * DAY);
-            let mut walked = relay(3, Class::Nip77, 3);
-            walked.cursor = Some(cursor);
-            walked.covered = vec![w(cursor, start)];
-            let mut run = Run {
-                input: Inputs { clock: start, since, ..inputs(vec![fresh, stopped, first, walked]) },
-                rng: draw(&mut rng),
-            };
-            for _ in 0..1_000 {
-                if draw(&mut rng).is_multiple_of(25) {
-                    let clock = run.input.clock;
-                    let at = usize::try_from(draw(&mut rng) % 4).unwrap();
-                    let r = &mut run.input.relays[at];
-                    let top = r.cursor.or(r.refused.iter().map(|f| f.top).min()).unwrap_or(clock).min(clock);
-                    let low = r.refused.iter().map(|f| f.top).max().unwrap_or(since);
-                    // Above the top, across it, or across the highest stop and `since`.
-                    let (a, b) = match draw(&mut rng) % 3 {
-                        0 => (top, clock),
-                        1 => (top.saturating_sub(5 * DAY), clock),
-                        _ => (low.saturating_sub(10 * DAY), low + 3 * DAY),
-                    };
-                    let from = a + draw(&mut rng) % (b.saturating_sub(a) / 2 + 1);
-                    let to = (from + 1 + draw(&mut rng) % (2 * DAY)).min(clock);
-                    r.recovered.push(w(from, to));
-                }
-                run.step(&|_, _, _| None);
-            }
-            let mut steps = 0;
-            while !(run.step(&|_, _, _| None).is_empty() && run.input.open.is_empty()) {
-                steps += 1;
-                prop_assert!(steps < 5_000, "the plan did not end");
-            }
-            for r in &run.input.relays {
-                prop_assert_eq!(left(r, &run.input), None, "{:?}", r.id);
-                let bottom = r.refused.iter().map(|f| f.top).max().unwrap_or(0).max(since);
-                for v in &r.recovered {
-                    prop_assert!(
-                        all_covered(&r.covered, v.t_from.max(bottom), v.t_to),
-                        "{:?}: the recovery window {:?} above {} is not covered", r.id, v, bottom
-                    );
-                }
-            }
+            recovery_run(seed, start)?;
         }
+    }
+
+    // Property (plan::recovery_window_asked, pinned runs). The first four: near the end of the run a step asks nothing
+    // and leaves no window open while relay 2 has a gap left: the step closes the idle window that holds the top of
+    // that gap, and a late relay waits for the next step (`next`). The relay gets its session one step later, and the
+    // run ends covered. The fifth: two recovery windows of one relay overlap, and one session asks a gap that lies in
+    // both and in neither alone; each of its seconds is asked. Source of truth: as `recovery_window_asked`.
+    #[test]
+    fn recovery_window_asked_pinned_runs() {
+        let failed: Vec<String> = [
+            543_788_626_845_098_489,
+            2_575_774_546_207_543_807,
+            10_055_939_517_485_689_911,
+            7_362_748_826_916_430_885,
+            15_909_466_004_319_094_338,
+        ]
+        .into_iter()
+        .filter_map(|seed| {
+            Some(format!(
+                "seed {seed}: {}",
+                recovery_run(seed, 1_600_000_000).err()?
+            ))
+        })
+        .collect();
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 
     // Property: hostile refused windows keep the rules of `check_step` and the stops: a refused top above the clock,
