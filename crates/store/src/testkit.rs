@@ -55,6 +55,16 @@ impl TempDb {
         db
     }
 
+    /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
+    /// admin URL with no database: a server of the test's own, with limits that the shared one has not.
+    pub async fn on_postgres(pg_url: &str) -> TempDb {
+        let db = TempDb::unmigrated_on(pg_url.to_owned()).await;
+        if let Err(e) = migrate(&db.store, Mode::Apply).await {
+            panic!("migrate {}: {e}", db.name);
+        }
+        db
+    }
+
     /// A pair as `new` makes it, whose ClickHouse tables write each part with no fsync: `fsync_after_insert` and
     /// `fsync_part_directory` are 0 where the migrations set 1. For the tests of what the writer and the chain write,
     /// not of how durably: a page cache that is lost is the crash drill's case. The test PostgreSQL of `compose.yaml`
@@ -87,9 +97,15 @@ impl TempDb {
 
     /// An empty pair, for the tests of `migrate` itself.
     pub async fn unmigrated() -> TempDb {
+        TempDb::unmigrated_on(
+            std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned()),
+        )
+        .await
+    }
+
+    async fn unmigrated_on(pg_url: String) -> TempDb {
         let ch_url =
             std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE_URL.to_owned());
-        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
         let ch_admin = ClickHouseUrl {
             database: None,
             ..ClickHouseUrl::parse(&ch_url).expect("BB_TEST_CLICKHOUSE")
@@ -455,9 +471,10 @@ async fn remove(name: &str, ch: &ClickHouseUrl, pg: &tokio_postgres::Config) -> 
     dropped.map_err(|e| e.to_string())
 }
 
-/// `t_<unix seconds>_<16 hex digits>`, from the standard library only: the random keys of `RandomState` (new keys per
+/// `t_<unix seconds>_<16 hex digits>`, the name of a test database or of a container of a test's own
+/// (docs/spec/code.md#own-engine). From the standard library only: the random keys of `RandomState` (new keys per
 /// process, a different hasher per call) over a counter of this process.
-fn fresh_name() -> String {
+pub fn fresh_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)

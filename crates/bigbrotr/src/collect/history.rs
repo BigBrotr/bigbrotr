@@ -793,7 +793,7 @@ impl Runner {
         let attempts: HashMap<EventId, i16> = self
             .parts
             .store
-            .wanted(relay)
+            .wanted(relay, ids)
             .await?
             .into_iter()
             .map(|w| (EventId(w.key.id), w.attempts))

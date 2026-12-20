@@ -2522,7 +2522,7 @@ mod tests {
             "one write, ended when report returns"
         );
         let mut wanted: Vec<(EventId, i16)> = store
-            .wanted(a)
+            .wanted(a, &[stored.id, unknown, fresh.id, skipped.id, made_up])
             .await
             .unwrap()
             .into_iter()
@@ -2587,7 +2587,7 @@ mod tests {
 
         let store = db.store_as("collect").await;
         let wanted: Vec<EventId> = store
-            .wanted(a)
+            .wanted(a, &ids)
             .await
             .unwrap()
             .into_iter()
