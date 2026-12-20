@@ -612,7 +612,7 @@ fn recipe(db: &TempDb, f: &Fixture, n: u32) -> String {
 /// The rows of `sql` as `reader`, as tab-separated fields, in the time zone UTC.
 async fn run(db: &TempDb, sql: &str) -> Vec<Vec<String>> {
     let bytes = db
-        .clickhouse_as("reader")
+        .clickhouse_as(&db.reader().await)
         .query(sql)
         .with_setting("session_timezone", "UTC")
         .fetch_bytes("TSV")

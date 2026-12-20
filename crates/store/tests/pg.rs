@@ -536,8 +536,10 @@ async fn wanted_gives_the_rows_of_given_ids() {
 // and after the last row read: a row present at the first and the last read comes exactly once, a row deleted before
 // the pages reach it never comes, and a row added after the last row read comes. A page read while another writer
 // holds an open transaction gives the committed rows: a row that it deleted still comes, one that it added does not.
-// Ids of 31 and 33 bytes, more than one page of them, never come and hold no page back; a limit of 0 gives no row.
-// Read by the SQL user collect. Source of truth: the rows by SQL, and the key order of docs/spec/data.md#postgresql.
+// Ids of 31 and 33 bytes never come and hold no page back: 9 of them in a row, more than a page, between the rows of
+// id(4) and id(5), so a statement reads only such rows; the page with them still has 7 rows, up to id(6). A limit of 0
+// gives no row. Read by the SQL user collect. Source of truth: the rows by SQL, and the key order of
+// docs/spec/data.md#postgresql.
 #[tokio::test]
 async fn wanted_after_pages_each_row_once() {
     let db = TempDb::new().await;
@@ -561,14 +563,14 @@ async fn wanted_after_pages_each_row_once() {
     )
     .await
     .unwrap();
-    // 9 odd ids around id(5): more than one page of 7.
+    // 9 odd ids in a row, more than a page of 7: 4 of 33 bytes after id(4), then 5 of 31 bytes before id(5).
     for k in 0..9u8 {
-        let mut odd = id(5).0.to_vec();
-        if k < 4 {
-            odd.truncate(31 - usize::from(k));
+        let mut odd = if k < 4 {
+            id(4).0.to_vec()
         } else {
-            odd.push(k);
-        }
+            id(5).0[..30].to_vec()
+        };
+        odd.push(k);
         db.postgres()
             .execute(
                 "INSERT INTO wanted (id, relay, at) VALUES ($1, $2, $3)",
@@ -590,6 +592,10 @@ async fn wanted_after_pages_each_row_once() {
     loop {
         let page = collect.wanted_after(after, 7).await.unwrap();
         assert!(page.len() <= 7, "page {pages}: {}", page.len());
+        if pages == 0 {
+            let keys: Vec<wanted::Key> = page.iter().map(|w| w.key).collect();
+            assert_eq!(keys, (0..7).map(|n| k(n, 0)).collect::<Vec<_>>());
+        }
         let Some(last) = page.last().map(|w| w.key) else {
             break;
         };
@@ -660,6 +666,99 @@ async fn wanted_after_pages_each_row_once() {
         assert!(keys.contains(key), "{key:?} added after the last row read");
     }
     assert!(keys.contains(&k(12, 1)));
+}
+
+/// The plan of PostgreSQL for the last statement of the connection named `name`: its text as `pg_stat_activity` shows
+/// it, which the client sent, planned again with `params`, the values that the client bound to it.
+async fn plan_of_last(
+    db: &TempDb,
+    name: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> String {
+    let text: String = db
+        .postgres()
+        .query_one(
+            "SELECT query FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1 \
+             ORDER BY query_start DESC NULLS LAST LIMIT 1",
+            &[&name],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let plan = db
+        .postgres()
+        .query(&format!("EXPLAIN {text}"), params)
+        .await
+        .unwrap_or_else(|e| panic!("EXPLAIN {text}: {e}"));
+    let lines: Vec<String> = plan.iter().map(|r| r.get(0)).collect();
+    lines.join("\n")
+}
+
+// Property: each statement that `Store::wanted_after` sends reads its page on the primary key of `wanted`: PostgreSQL
+// plans it as an index scan of `wanted_pkey` under the LIMIT, with no Seq Scan and no Sort, for the first page and for
+// a page after a key. The table holds 100,000 rows in random key order with fresh statistics, so a page of 8,000 (the
+// page of the sweep of collect) is 8% of it, and a statement that the planner cannot run on the key order is planned
+// as a scan of the whole table and a sort: so it was with the test of the id length in the statement (#1931; 5.27 M
+// rows: 423 MB read and up to 887 ms a page). The two pages are the first 16,000 keys. Read by the SQL user collect.
+// Source of truth: the plan of PostgreSQL (`EXPLAIN`) for the text that `pg_stat_activity` shows for the connection
+// of the store, with the values of the call; the keys by SQL.
+#[tokio::test]
+async fn wanted_after_reads_on_the_primary_key() {
+    const PAGE: u32 = 8_000;
+    let db = TempDb::new().await;
+    let r: Vec<i32> = relays(&db, 20).await.into_iter().map(key).collect();
+    db.postgres()
+        .execute(
+            "INSERT INTO wanted (id, relay, at) \
+             SELECT sha256(int4send(n)), ($1::integer[])[n % 20 + 1], now() FROM generate_series(0, 99999) AS n",
+            &[&r],
+        )
+        .await
+        .unwrap();
+    db.postgres()
+        .batch_execute("VACUUM ANALYZE wanted")
+        .await
+        .unwrap();
+    let store = Store::connect(&ch_url(&db, Some("collect")), &pg_url_as(&db, "pages"))
+        .await
+        .unwrap();
+    let limit = i64::from(PAGE);
+    let by_key = |plan: &str| {
+        assert!(
+            plan.contains("Index Scan using wanted_pkey on wanted"),
+            "{plan}"
+        );
+        assert!(
+            !plan.contains("Seq Scan") && !plan.contains("Sort"),
+            "{plan}"
+        );
+    };
+
+    let first = store.wanted_after(None, PAGE).await.unwrap();
+    by_key(&plan_of_last(&db, "pages", &[&limit]).await);
+    let last = first.last().unwrap().key;
+    let second = store.wanted_after(Some(last), PAGE).await.unwrap();
+    by_key(&plan_of_last(&db, "pages", &[&&last.id[..], &last.relay, &limit]).await);
+
+    let keys: Vec<wanted::Key> = first.iter().chain(&second).map(|w| w.key).collect();
+    let by_sql: Vec<wanted::Key> = db
+        .postgres()
+        .query(
+            "SELECT id, relay FROM wanted ORDER BY id, relay LIMIT $1",
+            &[&(2 * limit)],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let id: Vec<u8> = r.get(0);
+            wanted::Key {
+                id: id.try_into().unwrap(),
+                relay: r.get(1),
+            }
+        })
+        .collect();
+    assert_eq!(keys, by_sql);
 }
 
 /// A connection of its own to the PostgreSQL database of `db`: another process.

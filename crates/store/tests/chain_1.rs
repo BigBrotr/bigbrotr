@@ -1762,9 +1762,9 @@ mod writer {
             let want = NegRow::of("ok", 100, *missing, unserved);
             let admin = neg_row(db.clickhouse(), id).await;
             assert_eq!(admin, [want], "missing {missing}");
-            for user in ["collect", "reader"] {
+            for user in ["collect".to_owned(), db.reader().await] {
                 assert_eq!(
-                    neg_row(&db.clickhouse_as(user), id).await,
+                    neg_row(&db.clickhouse_as(&user), id).await,
                     admin,
                     "{user}: missing {missing}"
                 );

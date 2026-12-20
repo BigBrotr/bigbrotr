@@ -95,7 +95,7 @@ async fn write_relays_at_created_at() {
         .push(Ss::ok(2_002, 3, "req", C0 - 10, C0 + 10, S0 + HOUR));
     rec.sightings.push(Sg::of(&e, 3, "req", S0));
     rec.write(&db).await;
-    let store = db.store_as("reader").await;
+    let store = db.store_as(&db.reader().await).await;
     let want = WriteRelayCounts {
         relay_list: list.id.clone(),
         list_created_at: list.created_at,
@@ -158,7 +158,7 @@ async fn write_relays_at_created_at() {
 #[tokio::test]
 async fn miss_is_index_incomplete() {
     let db = fixture::database().await;
-    let store = db.store_as("reader").await;
+    let store = db.store_as(&db.reader().await).await;
     let missing = Input::Event(id(&hex_of(9, 9)));
     let err = |r: Result<lookup::Found, LookupError>| r.err().map(|e| e.exit_code());
     assert_eq!(
@@ -288,7 +288,7 @@ async fn miss_is_index_incomplete() {
         ..Rec::default()
     };
     rec.write(&db2).await;
-    let store2 = db2.store_as("reader").await;
+    let store2 = db2.store_as(&db2.reader().await).await;
     let doc = lookup::event(&store2, &Input::Event(id(&off.id)), Some(S0 + DAY))
         .await
         .unwrap()
@@ -318,7 +318,7 @@ async fn event_scan() {
         ..Rec::default()
     };
     rec.write(&db).await;
-    let store = db.store_as("reader").await;
+    let store = db.store_as(&db.reader().await).await;
     assert!(matches!(
         lookup::event(&store, &Input::Event(id(&late.id)), None).await,
         Err(LookupError::NotFound)
@@ -391,7 +391,7 @@ async fn address_gives_the_current_version() {
         ..Rec::default()
     };
     rec.write(&db).await;
-    let store = db.store_as("reader").await;
+    let store = db.store_as(&db.reader().await).await;
     let address = |kind: u16, d: &str| {
         Input::Address(Coordinate {
             kind: Kind(kind),
@@ -491,7 +491,7 @@ async fn prefix_twins_are_told_apart() {
         ..Rec::default()
     };
     rec.write(&db).await;
-    let store = db.store_as("reader").await;
+    let store = db.store_as(&db.reader().await).await;
     for (e, method) in [(&a, "live"), (&b, "req")] {
         let doc = lookup::event(&store, &Input::Event(id(&e.id)), Some(S0 + DAY))
             .await
@@ -549,7 +549,7 @@ async fn served_page_items() {
         ..Rec::default()
     };
     rec.write(&db).await;
-    let store = db.store_as("reader").await;
+    let store = db.store_as(&db.reader().await).await;
     let want = [
         (
             "wss://w1.example",
@@ -648,7 +648,7 @@ async fn rebuild_between_the_reads() {
         )
         .await
         .unwrap();
-    let reader = db.store_as("reader").await;
+    let reader = db.store_as(&db.reader().await).await;
     let input = Input::Event(id(&e.id));
     let rebuild = async {
         assert_eq!(repair::rebuild_marked(db.store()).await.unwrap().len(), 1);
@@ -707,7 +707,7 @@ async fn cursor_is_bound_to_its_page() {
         ..Rec::default()
     };
     rec.write(&db).await;
-    let store = db.store_as("reader").await;
+    let store = db.store_as(&db.reader().await).await;
     let at = S0 + DAY;
     let (ia, ib) = (id(&a.id), id(&b.id));
     let page = |e, at, word, after: Option<String>| {
