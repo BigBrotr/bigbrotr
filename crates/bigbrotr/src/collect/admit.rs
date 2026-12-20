@@ -24,7 +24,7 @@ use bigbrotr_net::actor::{Fingerprints, Report, SessionEnd, SessionOpen};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
-use bigbrotr_store::dedupe::{KnownId, Map, Seen, WindowId};
+use bigbrotr_store::dedupe::{KnownId, Map, Seen};
 use bigbrotr_store::writer::{Ack, Change, CursorMove, SessionMethod, SessionRow, Stream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
@@ -108,6 +108,11 @@ pub(super) enum Toward {
     },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
     End(SessionEnd),
+    /// A live recovery of `relay` ended: history asks its asked window (docs/spec/collect.md#recovery-windows).
+    Recovered {
+        relay: RelayId,
+        window: bigbrotr_core::Window,
+    },
 }
 
 /// A body that came for a session of the runner: `server` served it, at `at_ms`.
@@ -203,6 +208,14 @@ impl Hub {
         s.tallies = Tallies::default();
     }
 
+    /// A live recovery of `relay` that asked `window` ended: the runner reads it before its row is acknowledged.
+    fn recovered(&self, relay: RelayId, window: bigbrotr_core::Window) {
+        if !self.state().closed {
+            // A runner that has ended reads nothing.
+            let _ = self.tx.send(Toward::Recovered { relay, window });
+        }
+    }
+
     /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
     fn give(&self, session: SessionId, t: Toward) {
         let s = self.state();
@@ -266,8 +279,6 @@ pub(super) struct Admission {
     pub(super) queue_max: usize,
     /// The dedupe map as the start loaded it (docs/spec/collect.md#start-stop-crash, step 4).
     pub(super) map: SharedMap,
-    /// The window of that load and the Unix millisecond at which the stage closes it.
-    pub(super) loaded: Option<(WindowId, i64)>,
     /// The sole-source share of each relay: the live state `sole_closed` closes the relays above its value.
     pub(super) shares: Shares,
     /// The history runner, when one runs.
@@ -454,7 +465,6 @@ struct Stage {
     held: Vec<(SessionRow, Change)>,
     last_end_ms: i64,
     map: SharedMap,
-    loaded: Option<(WindowId, i64)>,
     /// The highest epoch acknowledged in this run, 0 before the first. A copy enters the map with the tag
     /// `acked + 1`: no epoch acknowledged before it carries the copy.
     acked: u64,
@@ -490,7 +500,6 @@ impl Stage {
             held: Vec::new(),
             last_end_ms: 0,
             map: admission.map,
-            loaded: admission.loaded,
             acked: 0,
             read: admission.read,
             want: admission.want,
@@ -570,6 +579,21 @@ impl Stage {
                 }
             }
             Report::SessionEnd(e) => {
+                // A live recovery: its asked window `[since, t_to)` goes to history (`store::Store::recoveries`).
+                if e.method == Method::Req
+                    && e.gap_from_ms.is_some()
+                    && let Some(hub) = &self.hub
+                    && let Some(since) = Asked::parse(&e.filter).since
+                    && since < e.window.t_to
+                {
+                    hub.recovered(
+                        e.relay,
+                        bigbrotr_core::Window {
+                            t_from: since,
+                            t_to: e.window.t_to,
+                        },
+                    );
+                }
                 // A history session of the runner: it writes the final row when its wanted ids are done.
                 let e = match &self.hub {
                     Some(hub) => match hub.ended(e) {
@@ -798,13 +822,6 @@ impl Stage {
     async fn tick(&mut self, now: i64) -> Result<(), Closed> {
         if self.lookups > 0.0 {
             self.metrics.dedupe_hit_ratio.set(self.hits / self.lookups);
-        }
-        // From now on the ids of the start load leave by the fill rules: one that arrived again holds 48 h from that copy.
-        if let Some((window, close_ms)) = self.loaded
-            && now >= close_ms
-        {
-            write_map(&self.map).close_window(window);
-            self.loaded = None;
         }
         if now - self.expired_ms >= EXPIRE_EVERY_MS {
             write_map(&self.map).expire(now);
@@ -1087,7 +1104,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::super::metrics::Verdict;
-    use super::super::{Resolver, load_map};
+    use super::super::{MAP_HOLD_MS, Resolver, load_map};
     use super::*;
 
     /// The event size limit of the start values (docs/spec/config.md#event-size).
@@ -1238,7 +1255,6 @@ mod tests {
                     metrics: metrics.clone(),
                     queue_max,
                     map: Arc::clone(&map),
-                    loaded: None,
                     shares: Shares::default(),
                     hub: None,
                     refused: None,
@@ -1377,7 +1393,6 @@ mod tests {
                 metrics: AdmitMetrics::default(),
                 queue_max: 8,
                 map: Arc::clone(&map),
-                loaded: None,
                 hub: Some(hub.clone()),
                 refused: None,
                 board: Board::default(),
@@ -1542,7 +1557,6 @@ mod tests {
             metrics: AdmitMetrics::default(),
             queue_max: 8,
             map: Arc::default(),
-            loaded: None,
             hub: None,
             refused: None,
             board: Board::default(),
@@ -2391,6 +2405,48 @@ mod tests {
         assert_eq!(count(&db, "SELECT count() FROM events").await, 0);
     }
 
+    // Property: the start load holds each id of the last 48 h as an id that arrives (fill rule 1), to 48 h after the
+    // load, and keeps no window: the id is known until the second before that end, and the first expiry from that
+    // second removes it, which no open window that covers its `created_at` would. An id older than 48 h is not loaded.
+    // Source of truth: docs/spec/collect.md#start-stop-crash (step 4: "they hold for 48 h, as the ids that arrive")
+    // and #dedupe-map (fill rule 1); the bodies this test writes and their times.
+    #[tokio::test]
+    async fn start_load_held_by_arrival() {
+        let db = TempDb::new().await;
+        let a = relay(&db, "wss://a.example").await;
+        let now = now_ms();
+        let now_s = u64::try_from(now / 1_000).unwrap();
+        let fresh = synthetic_at(1, now_s - 3_600).remove(0);
+        let old = synthetic_at(1, now_s - 49 * 3_600).remove(0);
+        let run = Run::start(&db, 8, None, Vec::new()).await;
+        run.send(open(1, a, Method::Live, "{}", now)).await;
+        run.send(copy(&fresh, a, 1, Method::Live, now)).await;
+        run.send(copy(&old, a, 1, Method::Live, now)).await;
+        run.send(end_with(
+            1,
+            a,
+            Method::Live,
+            (now, now + 1),
+            2,
+            BTreeMap::new(),
+        ))
+        .await;
+        let (stage, chain, _) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        let store = db.store_as("collect").await;
+        let loaded_at = now_ms();
+        let mut map = load_map(&store, loaded_at, true).await.unwrap();
+        assert!(map.known_id(&fresh.id).is_some());
+        assert!(map.known_id(&old.id).is_none(), "an id older than 48 h");
+        let end = (loaded_at + MAP_HOLD_MS).div_euclid(1_000) * 1_000;
+        map.expire(end - 1_000);
+        assert!(map.known_id(&fresh.id).is_some(), "the second before 48 h");
+        map.expire(end);
+        assert!(map.known_id(&fresh.id).is_none(), "held by a window");
+    }
+
     // Property: the need list of a NIP-77 piece splits by the dedupe map. An id whose body is stored (the start
     // loaded it, as the user `collect`) or in an epoch not yet acknowledged is one `KnownId` held by its session, with
     // the `created_at` and kind of its body; a skipped id is present and gets nothing; every other id is one `wanted`
@@ -2425,7 +2481,7 @@ mod tests {
         chain.await.unwrap().unwrap();
 
         let store = Arc::new(db.store_as("collect").await);
-        let (map, loaded) = load_map(&store, now_ms(), true).await.unwrap();
+        let map = load_map(&store, now_ms(), true).await.unwrap();
         // No chain takes the rows: the epoch of `fresh` is never acknowledged. With no room in the fallback queue its
         // live copy is written at once, so the map knows it before the next report.
         let (items, mut rows) = mpsc::channel(64);
@@ -2452,7 +2508,6 @@ mod tests {
                 hub: None,
                 refused: None,
                 board: Board::default(),
-                loaded: Some(loaded),
                 shares: Shares::default(),
             },
         );

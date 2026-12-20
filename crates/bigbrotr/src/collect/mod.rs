@@ -22,7 +22,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::permit::Pool;
@@ -34,11 +34,11 @@ use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::dedupe::{Map, Window, WindowId, fallback};
+use bigbrotr_store::dedupe::{Map, fallback};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode};
-use bigbrotr_store::ops::reconcile;
+use bigbrotr_store::ops::{LOCATORS, reconcile};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Hot, Writer};
@@ -68,8 +68,11 @@ const SCHEMA_WAIT: Duration = Duration::from_secs(5);
 /// A session id that PostgreSQL did not give is asked again after this wait; the actor waits for it.
 const IDS_RETRY: Duration = Duration::from_secs(1);
 /// The dedupe map holds the ids of the last 48 h (docs/spec/collect.md#dedupe-map, fill rule 1): the start loads them,
-/// and the window of that load closes 48 h later.
+/// each held 48 h from the load.
 const MAP_HOLD_MS: i64 = 48 * 3_600_000;
+/// After an unclean stop, the start marks the insert days of this span for a rebuild of the locators
+/// (docs/spec/collect.md#start-stop-crash, step 3.2).
+const DAY_MS: i64 = 86_400_000;
 
 /// How the role ended after a signal: SIGTERM is the clean stop of Compose (exit 0), SIGINT a Ctrl-C (exit 130,
 /// docs/spec/cli.md#exit-codes). Both stop the same way.
@@ -203,15 +206,13 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
 }
 
 /// What the start path leaves for the run: the store that holds the lock, the writer, the relays with their ids, the
-/// start of the live gap that each relay asks first (its live `pos`), and the dedupe map with the window of its load
-/// and the time at which that window closes.
+/// start of the live gap that each relay asks first (its live `pos`), and the dedupe map of the start load.
 struct Started {
     store: Store,
     writer: Writer,
     relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
     gaps: HashMap<bigbrotr_core::RelayId, i64>,
     map: Map,
-    loaded: (WindowId, i64),
 }
 
 /// `admitting`: what each actor admits its copies with beside the map, the limits and the kind policy. `pools`: the
@@ -248,7 +249,6 @@ async fn run(
         relays,
         gaps,
         map,
-        loaded,
     } = started;
     let store = Arc::new(store);
     let map: admit::SharedMap = Arc::new(RwLock::new(map));
@@ -299,7 +299,6 @@ async fn run(
         metrics: metrics::register(&mut registry),
         queue_max: fallback::BATCH,
         map,
-        loaded: Some(loaded),
         shares: shares.clone(),
         hub: Some(hub.clone()),
         refused: Some(refused),
@@ -528,7 +527,7 @@ async fn start(
         .await?
         .with_metrics(metrics.clone());
     repair(&store, &mut writer).await?;
-    let (map, loaded) = load_map(&store, admit::now_ms(), provenance).await?;
+    let map = load_map(&store, admit::now_ms(), provenance).await?;
     let mut relays = Vec::with_capacity(urls.len());
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
@@ -545,7 +544,6 @@ async fn start(
         relays,
         gaps,
         map,
-        loaded,
     })
 }
 
@@ -568,6 +566,20 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
         );
     }
     let moved = reconcile::cursors(store, None).await?;
+    // Step 3.2: an `open` row is the sign of an unclean stop, which can lose the locator rows of acknowledged epochs.
+    if writer.open_sessions().await? > 0 {
+        let now = SystemTime::now();
+        let now_ms = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let marked = writer
+            .mark_days(&LOCATORS, now_ms - DAY_MS, now_ms + 1, now)
+            .await?;
+        tracing::warn!(
+            marked,
+            "start repair: the locator days of the last 24 h marked for a rebuild"
+        );
+    }
     let closed = writer.close_open_sessions().await?;
     if closed > 0 || !moved.back.is_empty() {
         tracing::warn!(
@@ -579,19 +591,16 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
     Ok(())
 }
 
-/// Step 4: one read of the ids with a `created_at` from 48 h before `now_ms` on, into a new map. Its window stays open
-/// for 48 h, so a copy of those ids that arrives again is known in RAM, never asked of the fallback read. With
-/// provenance `off` the read is on `events` (docs/spec/collect.md#dedupe-map).
-async fn load_map(
-    store: &Store,
-    now_ms: i64,
-    provenance: bool,
-) -> Result<(Map, (WindowId, i64)), Error> {
+/// Step 4: one read of the ids with a `created_at` from 48 h before `now_ms` on, into a new map. They hold for 48 h as
+/// the ids that arrive (fill rule 1), so a copy of one that arrives again is known in RAM, never asked of the fallback
+/// read; the load keeps no window, so no sorted list beside the entries. With provenance `off` the read is on `events`
+/// (docs/spec/collect.md#dedupe-map).
+async fn load_map(store: &Store, now_ms: i64, provenance: bool) -> Result<Map, Error> {
     let from = u64::try_from((now_ms - MAP_HOLD_MS).div_euclid(1_000)).unwrap_or(0);
-    let window = Window::read(store, from, u64::MAX, &[], provenance).await?;
     let mut map = Map::new();
-    let id = map.load_window(window);
-    Ok((map, (id, now_ms + MAP_HOLD_MS)))
+    map.load_held(store, from, now_ms + MAP_HOLD_MS, provenance)
+        .await?;
+    Ok(map)
 }
 
 /// Step 8 of the dial guard: every address of every host of the two engine URLs (docs/spec/collect.md#dial-guard).
