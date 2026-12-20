@@ -414,6 +414,51 @@ impl Store {
         Ok(gone.into_iter().map(EventId).collect())
     }
 
+    /// Deletes the `wanted` rows `(id, relay)` of each id of `ids`, outside the chain: the rows of the own ids of a
+    /// NIP-77 session that ends `inconsistent` or `violation` (docs/spec/collect.md#spot-checks). Returns the rows
+    /// deleted; a row of another relay stays, also of the same id. The ids go sorted, each once, in statements of
+    /// `WANTED_STATEMENT_KEYS`, each in key order: the statements and the lock order of the epoch delete
+    /// (docs/spec/flow.md#wanted-delete) and of `fetch_failed`. Each statement commits alone, so no row is held past
+    /// its statement, and a call of the 1,000,000 rows of a relay (about 1,000 s at 1 ms a key on the share of
+    /// staging) holds no transaction. An epoch transaction sorts its keys per statement only, so it can hold a key of
+    /// a statement of this call and wait on another that the statement holds: PostgreSQL then ends one of the two
+    /// (40P01) and rolls it back whole. A statement so ended runs again, `UNWANT_TRIES` times in all. A call that
+    /// failed or stopped (its future dropped, its process killed) keeps the statements that committed, and the same
+    /// call again deletes what is left. A statement whose connection ended runs again on a new one: when the first run
+    /// committed, its rows count as gone, not deleted.
+    ///
+    /// The order of the caller. The key has no session: a `want` of the same key that runs before the statement keeps
+    /// the old row, which the statement then deletes; one that runs while the statement holds the row waits for it and
+    /// then writes its own row. So the relay stays out of the plan until a call returns `Ok`, a failed call is made
+    /// again only before that, and the final row of the session goes only after the `Ok`. A call on a task of its own
+    /// frees the caller, not the relay.
+    pub async fn unwant(&self, relay: RelayId, ids: &[EventId]) -> Result<u64, Error> {
+        let relay = relay_key(relay)?;
+        let mut ids: Vec<&[u8; 32]> = ids.iter().map(|id| &id.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut deleted = 0;
+        for part in ids.chunks(WANTED_STATEMENT_KEYS) {
+            let keys: &[wanted::Key] = &part
+                .iter()
+                .map(|&&id| wanted::Key { id, relay })
+                .collect::<Vec<_>>();
+            let mut tries = 1;
+            deleted += loop {
+                match self
+                    .postgres_run(Again::Always, |pg| async move {
+                        wanted::delete_in(pg, keys).await
+                    })
+                    .await
+                {
+                    Err(e) if tries < UNWANT_TRIES && deadlock(&e) => tries += 1,
+                    done => break done?,
+                }
+            };
+        }
+        Ok(deleted)
+    }
+
     /// Whether a process holds the collect lock of this database: `relay probe` writes the class of a relay only
     /// while no collect uses it (docs/spec/collect.md#class). Any holder of the key counts, also a shared one: a
     /// collect could not take the lock then either.
@@ -892,6 +937,11 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
 /// The `wanted` keys of one epoch transaction, in statements of this many: 18 kB of parameters, and at about 1 ms a
 /// key on the PostgreSQL share of staging with 5,000,000 rows (measured, #1782) a statement ends in about 0.5 s.
 const WANTED_STATEMENT_KEYS: usize = 500;
+/// The runs of one statement of `Store::unwant` when PostgreSQL ends each run to break a deadlock. After the rollback
+/// of the statement the epoch transaction goes on to its end, and the next run waits for it. A further deadlock of
+/// the same statement needs a later epoch transaction with keys of the statement in the other order: the third is an
+/// error of the call.
+const UNWANT_TRIES: u32 = 3;
 /// An epoch transaction sends no `wanted` statement after its first once it is this old, in milliseconds of the chain's
 /// clock: with the last statement, the rest of the transaction and its COMMIT it ends inside the limit of
 /// `statement_timeout` and of the writer's wait, at least 5 s (`writer::COMMIT_FLOOR`). The keys that it does not
@@ -1084,6 +1134,12 @@ fn wanted_row(r: &tokio_postgres::Row) -> Result<Option<wanted::Wanted>, Error> 
         at: r.try_get(2).map_err(pg_error(WANTED_READ))?,
         attempts: r.try_get(3).map_err(pg_error(WANTED_READ))?,
     }))
+}
+
+/// Whether PostgreSQL ended the statement of `e` to break a deadlock (40P01): it rolled the statement back whole.
+fn deadlock(e: &Error) -> bool {
+    matches!(e, Error::Postgres { source, .. }
+        if source.code() == Some(&tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED))
 }
 
 pub(crate) fn relay_key(relay: RelayId) -> Result<i32, Error> {
