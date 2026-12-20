@@ -1,16 +1,18 @@
 //! What the history of each relay holds, as collect's scheduler reads it from `sessions FINAL`: the written windows
 //! of its closed history sessions, its history sessions that ended refused, the asked windows of its closed live
 //! recoveries, and the bytes of its sessions of the last 24 h (docs/spec/collect.md#history-asks, #recovery-windows,
-//! #sessions, #scheduler rule 3), and the newest id that a relay served, which its class probe asks for
-//! (docs/spec/collect.md#class). Each read is one statement, with the ClickHouse user of the store: `collect` in the
-//! role.
+//! #sessions, #scheduler rule 3), the history ends of a relay since its probe (docs/spec/collect.md#spot-checks, "3 in
+//! a row" and "Depth limit"); and from `sightings`, the newest id that a relay served, which its class probe asks for
+//! (docs/spec/collect.md#class), and the ids held elsewhere, which the spot check "absence of ids held elsewhere" and
+//! probe step 4 ask (docs/spec/collect.md#spot-checks). Each read is one statement, with the ClickHouse user of the
+//! store: `collect` in the role.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{EventId, Method, RelayId, Window};
+use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
 use serde::Deserialize;
 
 use crate::{Error, Store, ch_error};
@@ -44,6 +46,74 @@ pub struct Refused {
 #[derive(clickhouse::Row, Deserialize)]
 struct Id {
     id: [u8; 32],
+}
+
+/// An id that this installation holds from other relays and never from the relay asked: the pool of the spot check
+/// "absence of ids held elsewhere" and of probe step 4 (docs/spec/collect.md#spot-checks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub id: EventId,
+    pub kind: Kind,
+    pub created_at: u64,
+    /// The relays that gave it to this installation (`src = 0`).
+    pub copies: u32,
+}
+
+/// One row of the statement of `held_elsewhere`: `held_kind` is `any(kind)`, an alias that is not the column `kind`
+/// of its `WHERE`.
+#[derive(clickhouse::Row, Deserialize)]
+struct HeldRow {
+    id: [u8; 32],
+    held_kind: u16,
+    created_at: u64,
+    copies: u32,
+}
+
+/// A closed history session of one relay, as the rules "3 in a row" and "Depth limit" read it
+/// (docs/spec/collect.md#spot-checks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryEnd {
+    pub method: Method,
+    pub status: Status,
+    /// The written window; when it is empty, `[since, until + 1)` of `filter`, the window the session asked.
+    pub asked: Window,
+    /// When it ended, Unix seconds.
+    pub ended: u64,
+}
+
+/// One row of the statement of `history_ends`.
+struct EndRow {
+    method: u8,
+    status: u8,
+    t_from: u64,
+    t_to: u64,
+    since: Option<u64>,
+    until: Option<u64>,
+    ended_ms: i64,
+}
+
+impl EndRow {
+    /// The asked window: the written one, else the filter's, else the written empty one; false only in the last case,
+    /// which the caller counts: collect writes `since` and `until` into the filter of each history session.
+    fn asked(&self) -> (Window, bool) {
+        let written = Window {
+            t_from: self.t_from,
+            t_to: self.t_to,
+        };
+        if !written.is_empty() {
+            return (written, true);
+        }
+        match (self.since, self.until) {
+            (Some(t_from), Some(until)) if t_from <= until => (
+                Window {
+                    t_from,
+                    t_to: until.saturating_add(1),
+                },
+                true,
+            ),
+            _ => (written, false),
+        }
+    }
 }
 
 impl Store {
@@ -167,13 +237,125 @@ impl Store {
         Ok(row.map(|r| EventId(r.id)))
     }
 
+    /// The ids of `sightings` with `created_at` in `window` that this installation got (`src = 0`) from other relays and
+    /// never from `relay`, each with its kind, `created_at` and the number of relays that gave it, the most replicated
+    /// first, at most `limit`. No id of a kind of the restricted set: no sample asks one (docs/spec/collect.md#restricted,
+    /// rule 1), and kind 1059, which clients send to many relays, would fill the most replicated first. Ties are in the
+    /// order of a hash of the id under `seed`, so the cut at `limit` is one that the relay cannot guess, as the sample
+    /// itself (docs/spec/collect.md#spot-checks). The statement groups the window in the key order of `sightings`, so
+    /// it holds one id at a time and the `limit` best; it reads every sighting of the window.
+    pub async fn held_elsewhere(
+        &self,
+        relay: RelayId,
+        window: Window,
+        limit: u32,
+        seed: u64,
+    ) -> Result<Vec<Held>, Error> {
+        let rows: Vec<HeldRow> = self
+            .clickhouse()
+            .query(
+                "SELECT id, any(kind) AS held_kind, created_at, toUInt32(uniqExact(relay)) AS copies FROM sightings \
+                 WHERE created_at >= ? AND created_at < ? AND src = 0 AND kind NOT IN ? \
+                 GROUP BY created_at, id HAVING countIf(relay = ?) = 0 \
+                 ORDER BY copies DESC, sipHash64(id, toUInt64(?)) LIMIT ? \
+                 SETTINGS optimize_aggregation_in_order = 1",
+            )
+            .bind(window.t_from)
+            .bind(window.t_to)
+            .bind(RESTRICTED.map(|k| k.0))
+            .bind(relay.0)
+            .bind(seed)
+            .bind(limit)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the ids held elsewhere"))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| Held {
+                id: EventId(r.id),
+                kind: Kind(r.held_kind),
+                created_at: r.created_at,
+                copies: r.copies,
+            })
+            .collect())
+    }
+
+    /// The closed `req` and `neg` sessions of `relay` that ended at or after `since` and are not a live recovery
+    /// (docs/spec/collect.md#live, "The session of a recovery"), in the order of their end: what the rules "3 in a row"
+    /// and "Depth limit" read since the last probe (docs/spec/collect.md#spot-checks). A session that covers nothing
+    /// gives the window of its `filter`, `[since, until + 1)` of a filter that collect writes with both members as JSON
+    /// integers; a row with neither a written window nor such a filter keeps its empty written window, counted in one
+    /// log line, so it never claims a window from 0. The statement reads the rows of one relay, by the key of
+    /// `sessions`.
+    pub async fn history_ends(
+        &self,
+        relay: RelayId,
+        since: SystemTime,
+    ) -> Result<Vec<HistoryEnd>, Error> {
+        type Raw = (u8, u8, u64, u64, Option<u64>, Option<u64>, i64);
+        let rows: Vec<Raw> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT toUInt8(method), toUInt8(status), t_from, t_to, \
+                   if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
+                     JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL), \
+                   if(JSONType(filter, 'until') IN ('Int64', 'UInt64'), \
+                     JSONExtract(filter, 'until', 'Nullable(UInt64)'), NULL), \
+                   toUnixTimestamp64Milli(ended) AS ended_ms \
+                 FROM sessions FINAL WHERE relay = ? AND {HISTORY} AND status != 'open' AND ended_ms >= ? \
+                 ORDER BY ended_ms, id"
+            ))
+            .bind(relay.0)
+            .bind(unix_ms(since))
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the history ends of a relay"))?;
+        let mut out = Vec::with_capacity(rows.len());
+        let mut bad = 0_usize;
+        for (method, status, t_from, t_to, since, until, ended_ms) in rows {
+            let r = EndRow {
+                method,
+                status,
+                t_from,
+                t_to,
+                since,
+                until,
+                ended_ms,
+            };
+            // The statement reads only the two methods (`req` 2, `neg` 3) and closed statuses.
+            let method = match r.method {
+                2 => Method::Req,
+                3 => Method::Neg,
+                _ => continue,
+            };
+            let Ok(status) = Status::try_from(r.status) else {
+                continue;
+            };
+            let (asked, read) = r.asked();
+            if !read {
+                bad += 1;
+            }
+            out.push(HistoryEnd {
+                method,
+                status,
+                asked,
+                ended: u64::try_from(r.ended_ms.div_euclid(1000)).unwrap_or(0),
+            });
+        }
+        if bad > 0 {
+            tracing::warn!(
+                relay = relay.0,
+                rows = bad,
+                "history sessions with no written window and no `since` and `until` in `filter`"
+            );
+        }
+        Ok(out)
+    }
+
     /// Per relay with one, the `bytes` of its sessions of every method that ended in the 24 h up to `at`, both ends
     /// in: the order of history credit (docs/spec/collect.md#scheduler, rule 3). The sum stops at `u64::MAX`.
     pub async fn served(&self, at: SystemTime) -> Result<BTreeMap<RelayId, u64>, Error> {
-        let to_ms = at
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-            .unwrap_or(0);
+        let to_ms = unix_ms(at);
         let rows: Vec<(u32, u64)> = self
             .clickhouse()
             .query(
@@ -192,4 +374,11 @@ impl Store {
             .map(|(relay, bytes)| (RelayId(relay), bytes))
             .collect())
     }
+}
+
+/// `at` in Unix milliseconds; 0 before 1970.
+fn unix_ms(at: SystemTime) -> i64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
