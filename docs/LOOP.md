@@ -52,7 +52,7 @@ A `model=` on a line is the model and effort to pass to that agent
 | `plan M: lanes` | Start the `planner` with the milestone and the lanes, or "all" |
 | `sweep T #N` | Start the `sweeper` with target T, issue N and the word `Sweep T:` |
 | `FLIGHT ... stale`; `FLIGHT ... assigned` on a session's first turn; an implementer ended with no PR | Dead worker: `gh issue edit N --remove-assignee @me` at once; the next implementer goes on with its pushed branch |
-| `fixes`, `OWNER`, `blocked`, `held`, `LOOSE`, `dry`, `inversion`, `later`, `lanes` | Nothing |
+| `fixes`, `OWNER`, `blocked`, `held`, `LOOSE`, `dry`, `inversion`, `later`, `lint`, `lanes` | Nothing |
 
 Your judgement: the reason you give a fix, and the first
 line of a review comment. A subagent that ends on its model's usage limit
