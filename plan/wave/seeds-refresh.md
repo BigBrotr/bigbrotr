@@ -1,18 +1,19 @@
-Title: Run: a refresh of the seed list over 48 hours of staging record lands before the tag and passes EXIT v1.0 row 10
+Title: The seed list of v1.0: a refresh from 48 hours of the soak before the v0.10 close, judged over its window at once
 Type: Task
-Milestone: v1.0
+Milestone: v0.10
 Lane: deploy
-Depends on: #651, run-7d, owner-proof-paths
+Locks: staging
+Depends on: #651, owner-proof-verdict
 
 Replaces: #926
 
-**Goal.** `config/seeds.txt` and `config/cdn-ranges.txt` of the v1.0 tag come from the newest refresh of `gates/seeds/` with a window of 48 hours of staging record, each seed met the criteria over that window and over the 7 days of the 7-day run, and `v1.0-seeds.sh` passes (`docs/EXIT.md#v1.0` row 10).
+**Goal.** Before the v0.10 close, `config/seeds.txt` and `config/cdn-ranges.txt` are written again by `gates/seeds/` from a window of 48 hours of staging record, and `v1.0-seeds.sh window` passes on that window and keeps its verdict, so the long runs of v1.0 measure the list that v1.0 ships (`docs/EXIT.md#v1.0` row 10).
 
-**Context.** `docs/EXIT.md#v1.0` row 10 holds the pass values (the 48-hour window, the owner, 2026-12-20, in place of 30 days; the criteria over that window and over the 7 days of row 2; both files dated at most 60 days before the tag, start value; each range names its source). `docs/spec/census.md#seeds`: source (staging only, never a CI runner), criteria, order, header, per-line numbers, refresh ("for v1.0 at the end of a 7-day run"). `docs/spec/deploy.md#staging` and `docs/spec/data.md#kind-groups` (the bytes per kind of the header). The tool and the first list: #651. The 7 days: #run-7d. `docs/EXIT.md#early-proofs`: the list counts at v1.0 while `gates/seeds/` has not changed since the commit that wrote it, and while its date is within 60 days of the tag; else the refresh runs again. `v1.0-seeds.sh` reads the 48-hour window after #owner-proof-paths. The first plan (#926) waited 30 days of soak.
+**Context.** `docs/EXIT.md#v1.0` row 10 (the 48-hour window, the owner, 2026-12-20, in place of 30 days; the criteria over that window and over the 7 days of row 2; both files dated at most 60 days before the tag, start value; each range names its source). `docs/EXIT.md#early-proofs`: `config/` is in the build set (`crates/bigbrotr/build.rs`, `crates/net/build.rs`), so a refresh runs again every proof of the binary; this one comes before the v0.10 close, so the runs of v1.0 come after it, and its date leaves the v1.0 tag inside 60 days. The 7 days: the next run of #run-7d (`v1.0-seeds.sh days`). `docs/spec/census.md#seeds` (source, criteria, order, header, refresh). The tool and the first list: #651. The verdicts: #owner-proof-verdict. The first plan (#926) waited 30 days of soak after the 7-day run.
 
-**Design.** At the end of the 7-day run, on this VM: `gates/seeds/` reads the staging registry, sessions, census rounds and `write_relay_span` of the last 48 hours, writes both files, and a PR in the deploy lane changes only `config/seeds.txt` and `config/cdn-ranges.txt`; its body lists the lines that left and joined the list. Out of scope: the tool itself (v0.3), the first list of v0.3.
+**Design.** Lock `staging`: no install drops the window before its check. The window is the last 48 hours of the soak on every relay of the registry; a run of fewer relays in it (rows 1 and 17) moves the window after that run. On this VM: `gates/seeds/` reads the staging registry, sessions, census rounds and `write_relay_span` of the window and writes both files; one PR in the lane `deploy` changes only `config/seeds.txt` and `config/cdn-ranges.txt`, and its body lists the lines that left and joined. Once it merges, before any install: `COMMIT=<its commit> sh tests/acceptance/v1.0-seeds.sh window`. Out of scope: the tool itself; the first list (#651).
 
 **Acceptance**
 - [ ] The refresh PR is merged on `dev`; the header of `config/seeds.txt` names the staging instance, its version, the criteria, a window of 48 hours, the network rate, the relays per event and the bytes per kind
-- [ ] `sh tests/acceptance/v1.0-seeds.sh` exits 0: `docs/EXIT.md#v1.0` row 10 (Seed list validated over days)
-- [ ] A comment whose first line is `Proof: v1.0 row 10: ok commit=<the commit that wrote config/seeds.txt>` gives the number of lines, the coverage of lines 20 and 100, the window dates and the 7-day check result
+- [ ] `COMMIT=<its commit> sh tests/acceptance/v1.0-seeds.sh window` exits 0 and keeps its verdict in `/work/staging/seeds/`
+- [ ] A comment gives the commit, the number of lines, the coverage of lines 20 and 100, the window dates and the lines that left and joined
