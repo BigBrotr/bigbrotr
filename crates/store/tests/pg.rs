@@ -2075,3 +2075,126 @@ async fn hung_server_one_connect_for_the_calls_that_wait() {
     c.count_connection(a, at).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
 }
+
+// Property: an epoch transaction that does not commit within its limit confirms nothing and raises the limit of the
+// next attempt from 5 s to 15 s, whichever stops it first: the writer's wait (`Timeout`) or PostgreSQL's
+// `statement_timeout` (57014), both at the limit; the next attempt confirms the epoch once, and its commit keeps the
+// limit at 15 s or more while the 5 s stays among the last times. A lock on `batch`, the row that the epoch writes
+// first, holds the first attempt until the test ends the lock: past the limit, whatever the speed of the engine. Which
+// timer reaches the writer first is a race of the two: both must give the same limit (the review of PR #1908 saw the
+// server first in 1 of 10 runs; `writer::tests::commit_time_cases` holds that input). Source of truth: the `batch` rows
+// read by SQL, the errors of `Writer::commit`, and docs/spec/flow.md#commit-limit (5 s, then 3 x the 5 s waited).
+#[tokio::test]
+async fn held_commit_raises_the_limit() {
+    let db = TempDb::new().await;
+    let m = StoreMetrics::default();
+    let mut w = db.writer().await.with_metrics(m.clone());
+    let mut epoch = bigbrotr_store::testkit::epoch(1);
+    bigbrotr_store::testkit::seal(&mut epoch, 1_796_860_799_900, 1_796_860_499_900);
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    match w.commit(&epoch).await {
+        Err(Error::Timeout { at, after_s: 5 }) => assert_eq!(at, "epoch transaction"),
+        Err(Error::Postgres { source, .. })
+            if source.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {}
+        other => panic!("the held attempt: {other:?}"),
+    }
+    assert_eq!(m.epoch_commit_limit_seconds.get(), 15.0);
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    let ack = w.commit(&epoch).await.unwrap();
+    assert_eq!(ack.epoch, 1);
+    let batch: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(batch, 1, "the held attempt confirmed nothing");
+    assert!(
+        m.epoch_commit_limit_seconds.get() >= 15.0,
+        "{}",
+        m.epoch_commit_limit_seconds.get()
+    );
+}
+
+// Property: a limit that follows a committed time is one whole number of ms for both timers, rounded up: after a
+// commit of 1.666999667 s the limit is 5.001 s (3 x it is 5.000999001 s), and a transaction held past it raises the
+// limit to 3 x 5.001 s = 15.003 s, whichever timer stops it. Before the fix of the review of PR #1908 (round 2) the
+// writer waited 5.000999001 s and PostgreSQL got 5,000 ms: when its 57014 reached the writer before the writer's
+// limit, the attempt added no time and the limit stayed (the review lost the time in 6 of 20 runs, each with such a
+// part of 0.71 ms or more); when the writer's wait ended first, the limit was 15.002997003 s. The committed time is
+// given (`Writer::with_commit_times`): no wait makes it. A lock on `batch` holds the attempt until the test ends the
+// lock. Source of truth: the arithmetic above, by hand, the error of `Writer::commit`, and
+// docs/spec/flow.md#commit-limit.
+#[tokio::test]
+async fn held_commit_past_a_limit_rounded_up() {
+    let db = TempDb::new().await;
+    let m = StoreMetrics::default();
+    let mut w = db
+        .writer()
+        .await
+        .with_metrics(m.clone())
+        .with_commit_times(&[Duration::from_nanos(1_666_999_667)]);
+    let mut epoch = bigbrotr_store::testkit::epoch(1);
+    bigbrotr_store::testkit::seal(&mut epoch, 1_796_860_799_900, 1_796_860_499_900);
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    match w.commit(&epoch).await {
+        Err(Error::Timeout { at, after_s: 5 }) => assert_eq!(at, "epoch transaction"),
+        Err(Error::Postgres { source, .. })
+            if source.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {}
+        other => panic!("the held attempt: {other:?}"),
+    }
+    assert_eq!(
+        m.epoch_commit_limit_seconds.get(),
+        Duration::from_millis(15_003).as_secs_f64()
+    );
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    assert_eq!(w.commit(&epoch).await.unwrap().epoch, 1);
+}
+
+// Property: the `governor` row carries the limit of the epoch transaction as `stages.store.commit_limit_ms`, the value
+// that the writer set on the metrics that collect gives both, and no such key while no transaction ran (0). Source of
+// truth: the value set on the metric handle, the row read by SQL.
+#[tokio::test]
+async fn governor_row_carries_the_commit_limit() {
+    let db = TempDb::new().await;
+    let m = StoreMetrics::default();
+    let pool = Pool::new(1_000_000, 1_000_000_000, 1_000_000);
+    let (_ended, ended) = mpsc::channel(1);
+    let (_running, running) = watch::channel(None);
+    let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
+    let (_collect, collect) = watch::channel(serde_json::Value::Null);
+    let mut g = Governor::new(
+        pool.credit(),
+        Limits {
+            max: 1_000_000_000,
+            disk_free_min: DiskFreeMin::Bytes(0),
+            transfer_per_month: 0,
+        },
+        Received::default(),
+        ended,
+        running,
+        epoch_tx,
+        collect,
+        m.clone(),
+    );
+    let store_part = || async {
+        let stages: String = db
+            .postgres()
+            .query_one("SELECT stages::text FROM governor", &[])
+            .await
+            .unwrap()
+            .get(0);
+        serde_json::from_str::<serde_json::Value>(&stages).unwrap()["store"].clone()
+    };
+    g.tick(db.store(), t(DAY_START)).await.unwrap();
+    assert_eq!(store_part().await.get("commit_limit_ms"), None);
+    m.epoch_commit_limit_seconds.set(21.042);
+    g.tick(db.store(), t(DAY_START + 10)).await.unwrap();
+    assert_eq!(store_part().await["commit_limit_ms"], 21_042);
+}

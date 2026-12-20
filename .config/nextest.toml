@@ -1,24 +1,49 @@
-# cargo-nextest, the test runner of the full gate (tools/gate full, docs/spec/code.md#test-runner). nextest runs each
-# test in a process of its own and the tests of every test binary at once. A step that a test binary did once for
-# all of its tests (a OnceCell, a Once) now runs once per test, in several processes at the same time.
+# cargo-nextest, the test runner of the gate (tools/gate full and the shares of tools/gate tests,
+# docs/spec/code.md#test-runner). nextest runs each test in a process of its own and the tests of every test binary at
+# once. A step that a test binary did once for all of its tests (a OnceCell, a Once) now runs once per test, in several
+# processes at the same time.
 #
 # This file holds only test groups: tests that must not run beside each other, each with its reason. tools/gate
-# refuses every other key (retries, a default filter, a timeout that passes a test). A new group needs a measured
-# reason; a test that fails beside other tests for another reason is a defect of the test or of the product.
+# refuses every other key (retries, a default filter, a timeout that passes a test) and gives nextest the one retry
+# that names a flaky test itself (docs/spec/code.md#flaky). A new group, or a new test in a group, needs its reason
+# here: the state of the whole server or host that the test changes, with what was measured. A test that fails beside
+# other tests for another reason (load, a short timeout, a name that two tests share) is a defect of the test or of
+# the product, and a group would hide it. A group is also the floor of the gate that runs it: the seconds of its
+# tests, one after the other. No group for the backup tests (the modules backup, list, restore and verify of the ops
+# tests): tools/gate starts the service s3 before the tests, which was their one clash, and as a group of one at a
+# time they were the floor of their share (345 and 484 s on a hosted runner, run 50659198376 and 50660402627).
 
-# The tests of an s3:// backup target (the modules backup, list, restore and verify of the ops tests: each calls
-# backup::target or s3_up) start the service s3 of compose.yaml when it is not up:
-# "docker compose up -d --wait --no-recreate s3" (crates/store/tests/ops/backup.rs, s3_up). Two such commands at once
-# for a service that is not there both create the container, and all but one fail with "Conflict. The container name
-# is already in use" (measured with 8 at once, Docker Compose 5.8.1: 7 of 8 failed, in each of 3 rounds). This happens
-# wherever s3 is not up: a new host, a host after its s3 was removed, a hosted runner. One at a time: the first test
-# starts s3, the next ones find it (measured on a hosted runner, run 50370628850: the first test 35 s, no conflict).
-# priority: the group starts first, beside the other tests; in the order of the names it would start near the end
-# and could run on alone after the last other test.
-[test-groups.s3-start]
+# server-global: the tests that take a table off the shared ClickHouse server and put it back (DETACH TABLE, ATTACH
+# TABLE: break_a_part of crates/store/tests/ops/doctor.rs), after they cut a file of a part inside the container of
+# the shared engine. One at a time. A detached table is held by the server, not by its database: an ATTACH fails with
+# code 57 while any query of the server still holds the table, and a read of system.detached_parts holds every
+# MergeTree table of the server (#1858: repair::broken_derived_part failed so in the gate of a train, 1 of 106
+# ATTACHes; alone 20 of 20 passed). The fix is in the test (DETACH ... SYNC waits for those reads). The group adds
+# that no two of these tests run at the same time; it does not keep the read of another test away. Their seconds: 4
+# on a hosted runner, 47 on a busy development host (2026-12-20).
+[test-groups.server-global]
 max-threads = 1
 
 [[profile.default.overrides]]
-filter = "binary_id(bigbrotr-store::ops) & test(/^(backup|list|restore|verify)::/)"
-test-group = "s3-start"
+filter = "binary_id(bigbrotr-store::ops) & test(/^(doctor::detached_record_part|doctor::break_a_part_waits_for_a_detached_parts_read|repair::broken_derived_part)$/)"
+test-group = "server-global"
+
+# own-engines: the deploy tests (crates/bigbrotr/tests/deploy/). A test of this binary starts servers of its own: a
+# Compose project with ClickHouse, PostgreSQL and the test S3 server, a container of an engine image, an image build
+# (docs/spec/code.md#own-engine, case 2). They share no server with another test, and they share the cores and the
+# memory of the host: one such test is several server processes, and each waits for its servers with a time limit.
+# Measured on hosted runners (4 cores, 2026-12-20), the seconds of cli::restore_sets_each_user_from_its_file and of
+# install::install_failure_keeps_the_old_stack: 168 and 87 with no group (8 tests at a time, run 50659198376), 65
+# and 28 one at a time (run 50660402627), 58 and 24 two at a time (run 50661960866). Two at a time: one at a time
+# the tests of the group wait behind postgres::tcp_answers_right_after_up_wait, which starts 120 PostgreSQL servers
+# and takes 137 to 262 s.
+# The whole binary is in the group: its other tests take milliseconds, and a new deploy test is in the group at
+# once. priority: the group starts first, beside the other tests; in the order of the names it would start late and
+# run on alone after the last other test.
+[test-groups.own-engines]
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = "binary_id(bigbrotr::deploy)"
+test-group = "own-engines"
 priority = 100

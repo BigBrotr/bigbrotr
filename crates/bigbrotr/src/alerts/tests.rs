@@ -71,12 +71,13 @@ enum Start {
     Any,
 }
 
-/// Clause `index` of `cell` (clauses are split at ", or "): its start value and its hold time in seconds. A multiple
-/// of `disk_free_min` is in bytes of `disk_free_min`.
+/// Clause `index` of `cell` (clauses are split at ", or "): its start value and its hold time in seconds, which a
+/// parenthesis may follow. A multiple of `disk_free_min` is in bytes of `disk_free_min`.
 fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
     let clause = cell.split(", or ").nth(index).unwrap();
     let (clause, hold_s) = match clause.split_once(" for ") {
         Some((c, held)) => {
+            let held = held.split(" (").next().unwrap();
             let min: u64 = held.strip_suffix(" min").unwrap().parse().unwrap();
             (c, min * 60)
         }
@@ -129,10 +130,10 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
     (start, hold_s)
 }
 
-/// Each v0.2 rule of #556 (eight alerts, two warnings): the clause of its condition cell that v0.2 holds, and the
-/// input that the clause names, set in the units of `Start`.
+/// Each rule: the eight alerts and two warnings of v0.2 (#556) and `CommitSlow` of v0.3 (#1895). The clause of its
+/// condition cell that the rule holds, and the input that the clause names, set in the units of `Start`.
 type Set = fn(&mut Inputs, f64);
-const PROBES: [(&str, usize, Set); 10] = [
+const PROBES: [(&str, usize, Set); 11] = [
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("HistoryCreditZero", 0, |i, v| i.credit = v as u64),
     ("InsertRejected", 0, |i, v| {
@@ -147,6 +148,9 @@ const PROBES: [(&str, usize, Set); 10] = [
     }),
     ("PartsHigh", 0, |i, v| i.parts = Some(v)),
     ("ChainSlow", 0, |i, v| i.chain = Some(v)),
+    ("CommitSlow", 0, |i, v| {
+        i.commit_limit_ms = Some((v * 1000.0) as u64)
+    }),
 ];
 
 /// The names of the rules that hold on `i`, in the order of `RULES`.
@@ -167,16 +171,22 @@ fn calm() -> Inputs {
     inputs(&rows(governor(NOW, Some(part(NOW)))), &[], &derived(), NOW).unwrap()
 }
 
-// Property: the list holds exactly the eight alerts and two warnings of v0.2, once each; each has the severity, what
-// it says and the fix of its row, and the hold time and the start value of the clause of its condition that v0.2
-// holds: at the start value the condition does not hold, 1% past it, it does. Source of truth: the alerts table and
-// the warnings table of docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556.
+// Property: the list holds exactly the eight alerts and two warnings of v0.2 and `CommitSlow`, once each; each has
+// the severity, what it says and the fix of its row, and the hold time and the start value of the clause of its
+// condition that it holds: at the start value the condition does not hold, 1% past it, it does. Source of truth: the
+// alerts table and the warnings table of docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556 and
+// #1895.
 #[test]
-fn v02_rules_match_spec() {
-    // The parser on the forms of the table: a hold time, a second clause, a multiple, the seconds of the ticks.
+fn rules_match_spec() {
+    // The parser on the forms of the table: a hold time, one before a parenthesis, a second clause, a multiple, the
+    // seconds of the ticks.
     assert_eq!(
         clause("live lag p95 > 5 s for 5 min", 0, 1.0),
         (Start::Above(5.0), 300)
+    );
+    assert_eq!(
+        clause("a limit above 5 s for 10 min (`a_ms` of b, c)", 0, 1.0),
+        (Start::Above(5.0), 600)
     );
     assert_eq!(
         clause(
@@ -191,10 +201,10 @@ fn v02_rules_match_spec() {
         (Start::Above(30.0), 0)
     );
     let spec = spec_rows(&flow_md());
-    let v02: BTreeSet<&str> = PROBES.iter().map(|p| p.0).collect();
+    let probed: BTreeSet<&str> = PROBES.iter().map(|p| p.0).collect();
     let names: Vec<&str> = RULES.iter().map(|r| r.name).collect();
-    assert_eq!(names.iter().copied().collect::<BTreeSet<_>>(), v02);
-    assert_eq!(names.len(), v02.len(), "a rule twice: {names:?}");
+    assert_eq!(names.iter().copied().collect::<BTreeSet<_>>(), probed);
+    assert_eq!(names.len(), probed.len(), "a rule twice: {names:?}");
     let warnings: BTreeSet<&str> = spec
         .iter()
         .filter(|r| r.severity.is_none())
@@ -258,13 +268,14 @@ fn anchor_is_kebab() {
 
 // Property: for each rule one input past its start value makes that rule, and no other, hold, with its value; the
 // same input at the start value makes none hold. `InsertRejected` holds for one rejected insert, `RepeatedBodies`
-// above 1%, `ClockOffset` on the absolute offset; no rule holds on a value that the rows do not hold (no part of
-// collect, an engine that the governor could not read, no relay with a share). Source of truth: the start values
-// of docs/spec/flow.md#alerts and of docs/spec/flow.md#disk, written here by hand.
+// above 1%, `ClockOffset` on the absolute offset, `CommitSlow` from 5001 ms; no rule holds on a value that the rows
+// do not hold (no part of collect, an engine that the governor could not read, no relay with a share, no epoch
+// transaction yet). Source of truth: the start values of docs/spec/flow.md#alerts and of docs/spec/flow.md#disk,
+// written here by hand.
 #[test]
 fn conditions_at_start_values() {
     type Edit = fn(&mut Inputs);
-    let cases: [(&str, Edit, Edit, &str); 11] = [
+    let cases: [(&str, Edit, Edit, &str); 12] = [
         (
             "LiveLagHigh",
             |i| i.live_lag_p95_s = Some(5.01),
@@ -331,6 +342,12 @@ fn conditions_at_start_values() {
             |i| i.chain = Some(0.5),
             "chain 51% of the epoch",
         ),
+        (
+            "CommitSlow",
+            |i| i.commit_limit_ms = Some(5_001),
+            |i| i.commit_limit_ms = Some(5_000),
+            "epoch transaction limit 5001 ms",
+        ),
     ];
     let base = calm();
     // The limit of the shipped example file: `disk_free_min = "auto"`, 10 GB before the first partition.
@@ -353,6 +370,7 @@ fn conditions_at_start_values() {
         roles: Vec::new(),
         parts: None,
         chain: None,
+        commit_limit_ms: None,
         ..base
     };
     assert_eq!(holding(&unread), Vec::<&str>::new());
@@ -403,8 +421,8 @@ async fn relay(db: &TempDb, url: &str, share: Option<f32>) -> i32 {
 }
 
 // Property: from the status rows in PostgreSQL, read by a login that may only read, a `governor` row with one
-// rejected insert in its tick and credit 0 gives inputs on which `InsertRejected` and `HistoryCreditZero` hold and no
-// other rule, and no `alert_state` row is written: relay shares of NULL (not measured), of NaN and of 0.4% hold
+// rejected insert in its tick, credit 0 and an epoch transaction limit of 15 s gives inputs on which
+// `InsertRejected`, `HistoryCreditZero` and `CommitSlow` hold and no other rule, and no `alert_state` row is written: relay shares of NULL (not measured), of NaN and of 0.4% hold
 // nothing. Source of truth: docs/spec/flow.md#alerts (the rules, and Release: v0.2 evaluates no rule) and #status
 // (`rejected_inserts`), the rows written here.
 #[tokio::test]
@@ -414,6 +432,7 @@ async fn inputs_from_status_rows() {
     g.credit = 0;
     g.rejected = 1;
     g.stages["store"]["rejected_inserts"] = 1.into();
+    g.stages["store"]["commit_limit_ms"] = 15_000.into();
     row::upsert(db.postgres(), &g).await.unwrap();
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://unmeasured.example.org", None).await;
@@ -452,7 +471,10 @@ async fn inputs_from_status_rows() {
             vec![("collect", 2_000)]
         )
     );
-    assert_eq!(holding(&i), ["HistoryCreditZero", "InsertRejected"]);
+    assert_eq!(
+        holding(&i),
+        ["HistoryCreditZero", "InsertRejected", "CommitSlow"]
+    );
     let written: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM alert_state", &[])
@@ -521,5 +543,131 @@ async fn inputs_hostile_and_race() {
         for url in [hostile.as_str(), "wss://flood.example.net"] {
             assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
         }
+    }
+}
+
+/// The `governor` row of collect at `row_ms`, with `limit` as `stages.store.commit_limit_ms` (no key for `None`).
+fn with_limit(row_ms: i64, limit: Option<serde_json::Value>) -> row::Governor {
+    let mut g = governor(row_ms, Some(part(row_ms)));
+    if let Some(v) = limit {
+        g.stages["store"]["commit_limit_ms"] = v;
+    }
+    g
+}
+
+// Property: `CommitSlow` reads `commit_limit_ms` of the `store` part of the `governor` row in PostgreSQL. It holds
+// exactly while the limit is above 5000 ms, so at 5000 it ends; it waits 10 min. A row with no key (no epoch
+// transaction yet), and a key that is no whole number of ms (a string, a negative, a fraction, past u64, null), never
+// makes it hold, nor any other rule. Over 10 min of rows at their own instants, with 3.5 min between two of them,
+// it holds at every row, and at the first row at 5000 it no longer holds. A job's tick after collect stopped
+// writes a `store` part with no key: the rule does not hold on a limit that no writer uses. Two readers racing an
+// upsert each read one whole row, never the time of one row with the limit of another. Source of truth:
+// docs/spec/flow.md#alerts (`CommitSlow`: above 5 s for 10 min), #commit-limit (the floor of 5 s, whole ms) and
+// #status (`commit_limit_ms` in `store`; the upsert keeps only the part of collect), the rows written here.
+#[tokio::test]
+async fn commit_slow_reads_the_governor_row() {
+    let db = TempDb::new().await;
+    let d = derived();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let r = rule("CommitSlow");
+    assert_eq!((r.severity, r.hold_s), (Severity::Warn, 600));
+
+    let cases: [(Option<serde_json::Value>, Option<u64>); 11] = [
+        (None, None),
+        (Some(serde_json::Value::Null), None),
+        (Some("15000".into()), None),
+        (Some((-15_000).into()), None),
+        (Some(5_000.5.into()), None),
+        (Some(15_000.0.into()), None),
+        (Some(serde_json::json!(1e30)), None),
+        (Some(0.into()), Some(0)),
+        (Some(5_000.into()), Some(5_000)),
+        (Some(5_001.into()), Some(5_001)),
+        (Some(u64::MAX.into()), Some(u64::MAX)),
+    ];
+    for (key, read_back) in cases {
+        row::upsert(db.postgres(), &with_limit(NOW, key.clone()))
+            .await
+            .unwrap();
+        let i = inputs(&read(&mut c).await.unwrap(), &[], &d, NOW).unwrap();
+        assert_eq!(i.commit_limit_ms, read_back, "{key:?}");
+        let want: &[&str] = if read_back.is_some_and(|ms| ms > 5_000) {
+            &["CommitSlow"]
+        } else {
+            &[]
+        };
+        assert_eq!(holding(&i), want, "{key:?}");
+    }
+    let i = inputs(&read(&mut c).await.unwrap(), &[], &d, NOW).unwrap();
+    assert_eq!(
+        (r.condition)(&i).as_deref(),
+        Some(format!("epoch transaction limit {} ms", u64::MAX).as_str())
+    );
+
+    // 10 min of rows, each read at its own instant; 210 s from the row at +190 s to the next.
+    let start = NOW - 700_000;
+    let instants = (0..=60)
+        .map(|n| start + n * 10_000)
+        .filter(|ms| !(start + 200_000..start + 400_000).contains(ms));
+    for ms in instants {
+        row::upsert(db.postgres(), &with_limit(ms, Some(15_000.into())))
+            .await
+            .unwrap();
+        let i = inputs(&read(&mut c).await.unwrap(), &[], &d, ms).unwrap();
+        assert_eq!(holding(&i), ["CommitSlow"], "at +{} ms", ms - start);
+    }
+    let back = start + 610_000;
+    row::upsert(db.postgres(), &with_limit(back, Some(5_000.into())))
+        .await
+        .unwrap();
+    let i = inputs(&read(&mut c).await.unwrap(), &[], &d, back).unwrap();
+    assert_eq!(holding(&i), Vec::<&str>::new());
+
+    // collect's last tick, then a job's tick with no part of collect: the row keeps the part, not the limit.
+    row::upsert(
+        db.postgres(),
+        &with_limit(NOW - 20_000, Some(15_000.into())),
+    )
+    .await
+    .unwrap();
+    row::upsert(db.postgres(), &governor(NOW - 1_000, None))
+        .await
+        .unwrap();
+    let rows = read(&mut c).await.unwrap();
+    assert!(
+        rows.governor
+            .as_ref()
+            .unwrap()
+            .stages
+            .get("collect")
+            .is_some()
+    );
+    let i = inputs(&rows, &[], &d, NOW).unwrap();
+    assert_eq!((i.commit_limit_ms, holding(&i)), (None, Vec::new()));
+
+    // Two readers race an upsert from 15000 ms at NOW - 10 s to 5000 ms at NOW.
+    row::upsert(
+        db.postgres(),
+        &with_limit(NOW - 10_000, Some(15_000.into())),
+    )
+    .await
+    .unwrap();
+    let mut other = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let after = with_limit(NOW, Some(5_000.into()));
+    let (wrote, first, second) = tokio::join!(
+        row::upsert(db.postgres(), &after),
+        read(&mut c),
+        read(&mut other)
+    );
+    wrote.unwrap();
+    for rows in [first.unwrap(), second.unwrap()] {
+        let i = inputs(&rows, &[], &d, NOW).unwrap();
+        let at_ms = status::build(&rows, &d, NOW).unwrap().governor.at_ms;
+        assert!(
+            [(NOW - 10_000, Some(15_000)), (NOW, Some(5_000))]
+                .contains(&(at_ms, i.commit_limit_ms)),
+            "{at_ms} {:?}",
+            i.commit_limit_ms
+        );
     }
 }

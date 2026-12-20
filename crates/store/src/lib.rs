@@ -6,6 +6,7 @@
 mod calendar;
 pub mod canon;
 pub mod census;
+pub mod census_reads;
 pub mod chain;
 pub mod config_log;
 pub mod coordination;

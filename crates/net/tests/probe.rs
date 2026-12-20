@@ -1354,14 +1354,16 @@ async fn steps_reserve_their_worst_case() {
 /// What happens while step 4 waits for room: the credit dropped, at step 3, below the 50,000 B of its 20 ids. Nothing
 /// goes out and nothing is held for an hour; then more credit sends step 4 and flags the relay; `stop` ends the probe
 /// with no result; a pause of the host that began during the wait ends it with no result when the room comes, and the
-/// permit goes back. Source of truth: the tap log, the pool's count of bytes in use, and the replay relay, which holds
-/// the known id.
+/// permit goes back; a credit that falls to 0 during the wait ends it with no result at once, as a step does not go
+/// out at credit 0 (docs/spec/collect.md#scheduler, "Budget"; before the fix it waited for credit with no end, the
+/// finding of #606 on round 2 of the review of #1878). Source of truth: the tap log, the pool's count of bytes in use,
+/// and the replay relay, which holds the known id.
 #[tokio::test(start_paused = true)]
 async fn credit_too_small_waits_for_room() {
     let corpus = old_events(3);
     let known = corpus[0].id;
     let net = replay(config(corpus, 1, Vec::new())).await;
-    for then in ["room", "stop", "pause"] {
+    for then in ["room", "stop", "pause", "zero"] {
         let pool = roomy_pool();
         let lowered = pool.clone();
         let mut play = Play::pass();
@@ -1387,6 +1389,9 @@ async fn credit_too_small_waits_for_room() {
             "stop" => {
                 run.stop(Stop::Clean).await;
             }
+            "zero" => {
+                pool.credit().set(0);
+            }
             _ => {
                 let now_ms = run.clock.unix_ms_at(tokio::time::Instant::now());
                 run.table.pause(
@@ -1399,11 +1404,15 @@ async fn credit_too_small_waits_for_room() {
                 pool.credit().set(POOL_BYTES);
             }
         }
+        let start = tokio::time::Instant::now();
         let got = tokio::time::timeout(LOST, result)
             .await
             .unwrap()
             .ok()
             .map(|p| p.probe);
+        if then == "zero" {
+            assert_eq!(tokio::time::Instant::now(), start, "zero: the probe waited");
+        }
         if then == "room" {
             let got = got.unwrap();
             assert!(got.broad_filters_refused);
@@ -1437,6 +1446,41 @@ async fn credit_gone_between_steps() {
         assert!(run.table.paused(&run.url).is_none());
         assert_eq!(run.pool.in_use(PoolKind::History), 0, "step {held}");
     }
+}
+
+/// Hostile: the credit falls to 0 as step 1 reaches the relay, and its answer is past the reservation of the step
+/// (`limit` 0 reserves 0 B). At credit 0 no top-up comes and the step does not wait for credit
+/// (docs/spec/collect.md#scheduler, "Budget"): the probe gives no result at once, not at the silence of the step, with
+/// no step after it, no pause of the host and every byte back in the pool. Before the fix the step waited for credit
+/// with no end (the finding of #606 from #1501). Source of truth: the tap log, the pool's count, the tokio clock.
+#[tokio::test(start_paused = true)]
+async fn answer_at_credit_0() {
+    let net = replay(config(old_events(3), 1, Vec::new())).await;
+    let pool = roomy_pool();
+    let lowered = pool.clone();
+    let mut play = Play::pass();
+    play.up = Box::new(move |text| {
+        if step_of(text) == Some(1) {
+            lowered.credit().set(0);
+        }
+        Up::Pass(text.to_owned())
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_with(tap.addr, pool.clone(), Arc::new(Counter::default()));
+    assert_eq!(run.open().await.method, Method::Live);
+    let result = run.actor.probe(vec![EventId([0xee; 32])]);
+    let start = tokio::time::Instant::now();
+    assert!(
+        tokio::time::timeout(LOST, result).await.unwrap().is_err(),
+        "a result at credit 0"
+    );
+    assert!(
+        tokio::time::Instant::now() - start < Duration::from_secs(1),
+        "the step waited"
+    );
+    assert_eq!(steps_sent(&tap), [1]);
+    assert!(run.table.paused(&run.url).is_none());
+    assert_eq!(pool.in_use(PoolKind::History), 0);
 }
 
 /// `stop`, or a pause of the host, while step 3 waits for its answer with its reservation of 2,500 B held: the probe

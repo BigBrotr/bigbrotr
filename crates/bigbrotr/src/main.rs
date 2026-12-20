@@ -13,6 +13,7 @@ macro_rules! site {
     expect(dead_code, reason = "maintain evaluates the rules with #558")
 )]
 mod alerts;
+mod census;
 mod cli;
 mod collect;
 mod config;
@@ -31,7 +32,8 @@ mod status;
 use std::process::ExitCode;
 
 use bigbrotr_core::doc::ProblemDoc;
-use bigbrotr_store::ops::OpsCmd;
+use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
+use bigbrotr_store::ops::{Facts, OpsCmd};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
@@ -100,12 +102,14 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             out,
         ),
         // collect counts into the handles with #1286 (lane collect).
-        Command::Collect => metrics::serving(metrics::COLLECT_PORT, out, |handles| {
+        Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
+        Command::Census(cmd) => census::command(&cmd, out),
+        Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
         Command::Status(args) => status::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(), out),
@@ -261,15 +265,24 @@ fn with_disk_free_min(
 }
 
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
-/// (docs/spec/config.md#tables).
+/// (docs/spec/config.md#tables). After its migrations, `migrate` runs the user step (docs/spec/deploy.md#secrets):
+/// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, at every start but
+/// `--plan`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
+/// test database, and SQL users are global on the shared engine (docs/spec/code.md#isolation).
 fn store(cmd: StoreCmd, out: &Out) -> u8 {
+    let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.plan);
     let ((ch, pg), runtime) = match engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
+    // Every error of the command is a `UserError::Engine`; only the user step gives a `UserError::Secret`.
     let report = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg).await?;
-        cmd.run(&store).await
+        let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
+        let report = cmd.run(&store).await.map_err(UserError::Engine)?;
+        if users {
+            set_users(&store, &Facts::default().secrets, &USERS).await?;
+        }
+        Ok(report)
     });
     match report {
         Ok(Report::Migrate(doc)) => out.document(&doc, |style| render::migrate(&doc, style)),
@@ -282,7 +295,21 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             Ok(code) => code,
             Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
         },
-        Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
+        Err(UserError::Engine(e)) => out.problem(&store_problem(&e), store_exit(&e)),
+        // A file that is missing or breaks the file rules: a retry without a change fails again, exit 2. The text
+        // names the path and the rule, never a byte of the file (`secret::read_secret`). It claims nothing about the
+        // users: the migrations of this run may have created one, or set the password of `reader`, with the password
+        // of the engine URL (docs/spec/code.md#isolation).
+        Err(e @ UserError::Secret { .. }) => Failure::config(
+            "a secret file of the user step cannot be used".into(),
+            format!("{e}; the migrations ran, and the user step set no password"),
+            vec![
+                "write the secret file (one line, the password; owned by the uid that runs bigbrotr, mode 0600), \
+                 then run bigbrotr migrate again"
+                    .into(),
+            ],
+        )
+        .print(out),
     }
 }
 

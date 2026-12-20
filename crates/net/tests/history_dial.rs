@@ -4,9 +4,10 @@
 //! that meets the pause does not wait for its end: the request ends `Paused`, its session `refused`
 //! (docs/spec/collect.md#backoff, rule 3). Once the socket is open the request goes out with the permit of its
 //! answer, as every history request does. One case for each history request of #1861: a page of a REQ walk, a body
-//! fetch, a NIP-77 session with its local set. Taking the permits again is a new take under the credit: at credit 0
-//! a request whose session stops at credit 0 (a walk page or check, a `COUNT`) does not go out, and its session ends
-//! `budget` with no wait for credit (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks).
+//! fetch, a NIP-77 session with its local set. Taking the permits again is a new take under the credit, and no
+//! history wait outlasts the credit: at credit 0 a request does not go out, its session ends `budget` and a fetch names
+//! its ids unsent, with no wait for credit (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks;
+//! docs/spec/collect.md#nip77), whether the credit falls to 0 during the dial or during the wait for room before it.
 //! Sources of truth: the pool's own count of the bytes in use (`Pool::in_use`); the per-address table, filled by the
 //! test by hand (`OTHER_SOCKETS` places of the address, `CONNECTIONS_PER_RELAY` connections of the hour); the replay
 //! relay's count of upgrades; the tap, which reads the pool when each request of the actor reaches it; and the start
@@ -104,6 +105,7 @@ mod history_dial {
                     missed: 0,
                     unsent: 0,
                     refused: false,
+                    budget: false,
                 },
             }
         }
@@ -117,6 +119,22 @@ mod history_dial {
                     missed: 0,
                     unsent: EVENTS,
                     refused: true,
+                    budget: false,
+                },
+            }
+        }
+
+        /// The end of the work whose first request could not go out at credit 0: the session ends `budget`, and a
+        /// fetch names each id unsent, stopped by the credit and not by a refusal: the relay failed no attempt
+        /// (docs/spec/collect.md#nip77).
+        fn budget(self) -> Ended {
+            match self {
+                Work::Walk | Work::Sync => Ended::Session(Status::Budget),
+                Work::Fetch => Ended::Fetched {
+                    missed: 0,
+                    unsent: EVENTS,
+                    refused: false,
+                    budget: true,
                 },
             }
         }
@@ -154,11 +172,13 @@ mod history_dial {
     enum Ended {
         /// The status of its session.
         Session(Status),
-        /// The `Fetched` of a body fetch: the sizes of its lists, and whether a refusal or a pause stopped it.
+        /// The `Fetched` of a body fetch: the sizes of its lists, whether a refusal or a pause stopped it, and whether
+        /// credit 0 did.
         Fetched {
             missed: usize,
             unsent: usize,
             refused: bool,
+            budget: bool,
         },
     }
 
@@ -263,12 +283,14 @@ mod history_dial {
                     missed,
                     unsent,
                     refused,
+                    budget,
                     ..
                 } if session == SESSION => {
                     return Ended::Fetched {
                         missed: missed.len(),
                         unsent: unsent.len(),
                         refused,
+                        budget,
                     };
                 }
                 _ => {}
@@ -305,7 +327,9 @@ mod history_dial {
     /// Box 2 of #1861: the refusal pause of the host begins while the dial waits for a place or for the hour. The
     /// request ends `Paused` while the pause runs, with no connection and no history permit; the session ends
     /// `refused`, and a fetch names each id unsent. The places that the test holds are still held: the dial did not
-    /// wait for one either.
+    /// wait for one either. The relay waits for its host while its dial waits for the hour, not for a place
+    /// (`Status::host_wait`, `Table::holding`), and no longer once the pause ended the dial (the finding of #606 on
+    /// the review of the merge in #1887).
     #[tokio::test(start_paused = true)]
     async fn dial_meets_pause() {
         for wait in [Wait::Place, Wait::Hour] {
@@ -316,8 +340,17 @@ mod history_dial {
                 work.give(&s);
                 s.run.lookups.recv().await.unwrap();
                 settle(&s.run).await;
+                assert_eq!(
+                    s.run.actor.status().host_wait,
+                    matches!(wait, Wait::Hour),
+                    "{case}: the wait for the host before the pause"
+                );
                 let pause = s.pause();
                 assert_eq!(ended(&mut s.run).await, work.paused(), "{case}");
+                assert!(
+                    !s.run.actor.status().host_wait,
+                    "{case}: a wait for the host after the pause"
+                );
                 assert_eq!(
                     s.run.table.paused(&s.run.url),
                     Some(pause),
@@ -350,6 +383,49 @@ mod history_dial {
             assert_eq!(ended(&mut s.run).await, work.paused(), "{case}");
             assert_eq!(s.run.table.paused(&s.run.url), Some(pause), "{case}");
             assert_eq!((s.upgrades(), s.held()), (0, 0), "{case}");
+        }
+    }
+
+    /// The credit falls to 0 after the request checked it and before its dial, while it waits for room in the history
+    /// pool (the finding of #606 on round 2 of the review of #1878): the walk page, the local set of the NIP-77
+    /// session and the body fetch wait no longer. The work ends at once, with no dial and no permit held: `budget`,
+    /// or each id unsent. Before the fix each waited for credit with no end (no end in 48 h of the paused clock).
+    /// Restricted: a credit of 1 B is no credit 0, and the work waits for room with no end. Race: a credit that falls
+    /// to 0 and comes back before the wait reads it ends nothing, and the work is served. Source of truth: the credit
+    /// that the test sets, the pool's own count, the lookups of the actor's resolver (one per dial).
+    #[tokio::test(start_paused = true)]
+    async fn credit_0_before_the_dial() {
+        for blink in [false, true] {
+            for work in Work::ALL {
+                let case = format!("{work:?}, back at once: {blink}");
+                let mut s = Setup::new().await;
+                s.run.pool.credit().set(1);
+                work.give(&s);
+                settle(&s.run).await;
+                assert!(
+                    s.run.lookups.try_recv().is_err(),
+                    "{case}: a dial without room"
+                );
+                let mut reports = Vec::new();
+                while let Ok(r) = s.run.reports.try_recv() {
+                    reports.push(r);
+                }
+                assert!(
+                    reports.iter().all(|r| matches!(r, Report::SessionOpen(_))),
+                    "{case}: an end at credit 1 B: {reports:?}"
+                );
+                s.run.pool.credit().set(0);
+                if blink {
+                    s.run.pool.credit().set(POOL_BYTES);
+                    assert_eq!(ended(&mut s.run).await, work.served(), "{case}");
+                    assert_eq!(s.upgrades(), 1, "{case}");
+                } else {
+                    assert_eq!(ended(&mut s.run).await, work.budget(), "{case}");
+                    assert!(s.run.lookups.try_recv().is_err(), "{case}: a dial");
+                    assert_eq!(s.upgrades(), 0, "{case}");
+                }
+                assert_eq!(s.held(), 0, "{case}");
+            }
         }
     }
 
@@ -423,11 +499,12 @@ mod history_dial {
     }
 
     /// The governor removes the credit while the dial of a history request waits for a place of a full address
-    /// (the failing input of the review of #1878). A walk page and the `COUNT` of a NIP-77 session stop at credit 0:
-    /// the permits that the dial gave back do not come back, nothing goes out, and the session ends `budget` at once,
-    /// also when the credit falls to 0 while they wait for room. Before the fix the walk waited for credit with no
-    /// end (no session end in 48 h of the paused clock). A body fetch waits for credit and holds no permit while it
-    /// waits. The socket stays: when the credit comes back, the work goes out on it, with no second connection.
+    /// (the failing input of the review of #1878). No request waits for credit: the permits that the dial gave back do
+    /// not come back, nothing goes out, and the work ends at once, also when the credit falls to 0 while they wait for
+    /// room: the walk and the NIP-77 session end `budget`, and the body fetch names each id unsent. Before the fix the
+    /// walk waited for credit with no end (no session end in 48 h of the paused clock), and so did the fetch (the
+    /// finding of #606 on round 2 of that review), which held the place of its socket for as long as the credit
+    /// stayed 0. The socket stays: when the credit comes back, the work goes out on it, with no second connection.
     #[tokio::test(start_paused = true)]
     async fn credit_falls_to_zero_during_the_dial() {
         for zero in [Zero::AtTheOpen, Zero::WhileTheyWait] {
@@ -447,23 +524,14 @@ mod history_dial {
                 settle(&s.run).await;
                 assert_eq!(s.held(), 0, "{case}: a permit at the open");
                 s.run.pool.credit().set(0);
-                match work {
-                    Work::Walk | Work::Sync => assert_eq!(
-                        ended(&mut s.run).await,
-                        Ended::Session(Status::Budget),
-                        "{case}"
-                    ),
-                    Work::Fetch => settle(&s.run).await,
-                }
+                assert_eq!(ended(&mut s.run).await, work.budget(), "{case}");
                 assert!(
                     s.seen.lock().unwrap().is_empty(),
                     "{case}: a request at credit 0"
                 );
                 assert_eq!(s.held(), 0, "{case}: at credit 0");
                 s.run.pool.credit().set(POOL_BYTES);
-                if !matches!(work, Work::Fetch) {
-                    work.give(&s);
-                }
+                work.give(&s);
                 assert_eq!(ended(&mut s.run).await, work.served(), "{case}");
                 assert_eq!(s.upgrades(), 1, "{case}: a second connection");
                 assert_eq!(s.first(), Some(work.reserved()), "{case}");
@@ -545,6 +613,7 @@ mod history_dial {
                     missed: 0,
                     unsent: EVENTS,
                     refused: false,
+                    budget: false,
                 },
             };
             assert_eq!(ended(&mut s.run).await, want, "{case}");
