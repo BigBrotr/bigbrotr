@@ -3,7 +3,7 @@ Type: Feature
 Labels: critical
 Milestone: v0.3
 Lane: store
-Depends on: #627, #552, #629, #557, v03-store-address-counts
+Depends on: #627, #552, #629, #557, v03-store-address-counts, v03-census-checks-address-read
 
 Replaces: #630
 
