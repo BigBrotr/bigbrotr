@@ -1,11 +1,14 @@
 //! The harness of the actor tests: one actor against a replay relay on real loopback sockets, on a paused tokio
 //! clock. The clock moves only when the runtime has nothing else to do, so every wait is on an event and no test
 //! waits on the wall clock (docs/spec/code.md#tests). The wall clock of the actor is the same paused clock from a
-//! fixed Unix time, so the times of the replay counters convert to the times the actor writes.
+//! fixed Unix time, so the times of the replay counters convert to the times the actor writes. The actor checks its
+//! copies on a verify pool, in real time on threads of its own: tokio holds the paused clock while a check runs, and a
+//! test that holds the clock for a number of turns counts them with `turn`, which waits for the checks.
 
 // Test code: clippy.toml allows these in #[test] functions only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::cell::RefCell;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -23,6 +26,7 @@ use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_net::verify::Verify;
 use bigbrotr_replay::{Config, Rate};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::Instant;
@@ -36,6 +40,29 @@ pub(crate) const POOL_BYTES: u64 = 64 << 20;
 /// The Unix time of the paused clock at its start: one minute after the `created_at` of the generated events
 /// (`fixtures::SYNTHETIC_BASE`), so they fall in a recovery window.
 pub(crate) const BASE_MS: i64 = (1_700_000_000 + 60) * 1_000;
+
+thread_local! {
+    /// The verify pools of the actors of the test that runs on this thread (`turn`).
+    static POOLS: RefCell<Vec<Verify>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A new verify pool for the actors of this test, one thread per core as in the role.
+fn new_pool() -> Verify {
+    let verify = Verify::per_core();
+    POOLS.with(|pools| pools.borrow_mut().push(verify.clone()));
+    verify
+}
+
+/// One turn of the runtime with the clock held, then more until no check runs on a verify pool of this test: a
+/// check takes real time on a thread of the pool, which a loop that holds the clock for a number of turns must wait
+/// for, as it waited for a check on the task of the actor.
+pub(crate) async fn turn() {
+    tokio::task::yield_now().await;
+    while POOLS.with(|pools| pools.borrow().iter().any(|v| !v.idle())) {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// A test that waits longer than this on the paused clock for a report has lost its actor.
 const LOST: Duration = Duration::from_secs(48 * 3_600);
 /// Turns of the runtime that `Run::held` gives the actor: a frame on loopback takes a few.
@@ -151,6 +178,8 @@ pub(crate) struct Run {
     pub(crate) address: Arc<Mutex<Option<IpAddr>>>,
     /// The bandwidth budget of the actor; an actor `beside` it takes from the same one.
     pub(crate) bandwidth: Option<Bandwidth>,
+    /// The verify pool of the actor; an actor `beside` it checks on the same one.
+    pub(crate) verify: Verify,
     /// The reports beyond the sessions that the actor gives; an actor `beside` it gives the same.
     asks: Asks,
 }
@@ -423,6 +452,7 @@ fn spawn_shared(
     let address = Arc::new(Mutex::new(ip));
     let metrics = NetMetrics::default();
     let table = Table::new(clock.clone(), &metrics);
+    let verify = new_pool();
     let shared = Shared {
         guard,
         resolver: Arc::new(Answer {
@@ -435,6 +465,7 @@ fn spawn_shared(
         limits,
         policy,
         fingerprints,
+        verify: verify.clone(),
         bandwidth: bandwidth.clone(),
         samples: asks.samples,
         evidence: asks.evidence,
@@ -459,6 +490,7 @@ fn spawn_shared(
         metrics,
         address,
         bandwidth,
+        verify,
         asks,
     }
 }
@@ -480,7 +512,7 @@ impl Run {
             if let Ok(r) = self.reports.try_recv() {
                 return r;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         panic!("no report while the clock was held");
     }
@@ -557,6 +589,7 @@ impl Run {
             limits: limits(),
             policy,
             fingerprints,
+            verify: self.verify.clone(),
             bandwidth: self.bandwidth.clone(),
             samples: self.asks.samples,
             evidence: self.asks.evidence,
@@ -575,6 +608,7 @@ impl Run {
             metrics: self.metrics.clone(),
             address,
             bandwidth: self.bandwidth.clone(),
+            verify: self.verify.clone(),
             asks: self.asks,
         }
     }

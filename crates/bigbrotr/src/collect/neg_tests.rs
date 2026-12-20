@@ -228,6 +228,7 @@ impl<'a> Harness<'a> {
                 limits: Limits::start(512 << 10),
                 policy: Arc::new(KindPolicy::all(Level::Full)),
                 fingerprints: admit::fingerprints(&self.map),
+                verify: bigbrotr_net::verify::Verify::per_core(),
                 bandwidth: None,
                 samples: false,
                 evidence: false,

@@ -2044,6 +2044,7 @@ mod tests {
                 limits: Limits::start(MAX_EVENT_SIZE),
                 policy: Arc::new(policy),
                 fingerprints: fingerprints(&run.map),
+                verify: bigbrotr_net::verify::Verify::per_core(),
                 bandwidth: None,
                 samples: false,
                 evidence: false,

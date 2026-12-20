@@ -25,7 +25,7 @@ use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77, Over, Refusal as Mode};
 use common::actor::{
     BASE_MS, Counter, POOL_BYTES, Run, config, replay, spawn, spawn_admitting, spawn_at,
-    spawn_probe, spawn_with,
+    spawn_probe, spawn_with, turn,
 };
 use common::tap::{Frame, Play, Tap, Up};
 
@@ -787,7 +787,7 @@ async fn flagged_relay_has_no_live_req() {
     };
     let before = lives(&net);
     tokio::time::advance(Duration::from_secs(HOUR)).await;
-    tokio::task::yield_now().await;
+    turn().await;
     assert_eq!(lives(&net), before, "a live REQ after the flag");
     assert_eq!(net.counters(0).requests.len() - asked, 4);
 
@@ -1114,7 +1114,7 @@ async fn until_seen(seen: &AtomicUsize, n: usize) {
         if seen.load(Ordering::SeqCst) >= n {
             return;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
     panic!("the tap saw {} steps", seen.load(Ordering::SeqCst));
 }

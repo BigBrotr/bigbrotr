@@ -417,6 +417,7 @@ pub(super) fn shared<R>(
         limits,
         policy,
         fingerprints,
+        verify: bigbrotr_net::verify::Verify::per_core(),
         samples: false,
         evidence: false,
     }
