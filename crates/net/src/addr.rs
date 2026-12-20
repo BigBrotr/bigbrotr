@@ -303,8 +303,14 @@ impl State {
 
     /// Sets the pause of the host of `relay`. An end goes onto `ends` only when the host does not count yet or its
     /// end changes: a counted host has its end there already, so refusals that leave the end as it was, a flood of
-    /// them too, add nothing.
-    fn set_pause(&mut self, relay: &RelayUrl, pause: Pause, unix_ms: i64, metrics: &NetMetrics) {
+    /// them too, add nothing. Whether the end went onto `ends`: a pause that began, or one that moved.
+    fn set_pause(
+        &mut self,
+        relay: &RelayUrl,
+        pause: Pause,
+        unix_ms: i64,
+        metrics: &NetMetrics,
+    ) -> bool {
         let host = self.host(relay, unix_ms, metrics);
         let moved = !host.counted || host.pause.is_none_or(|p| p.until_ms != pause.until_ms);
         host.pause = Some(pause);
@@ -318,6 +324,7 @@ impl State {
         }
         // A pause that is already over leaves the gauge at once.
         self.sweep(unix_ms, metrics);
+        moved
     }
 }
 
@@ -331,7 +338,8 @@ enum NoRequest {
 
 struct Inner {
     state: Mutex<State>,
-    /// Woken when a place returns: a socket slot drops, or a live connection stops waiting.
+    /// Woken when a place returns: a socket slot drops, or a live connection stops waiting; and when the pause of a
+    /// host begins or moves, which ends the waits of `admit` (not live) and `request` on that host.
     room: Notify,
     clock: Arc<dyn Clock>,
     metrics: NetMetrics,
@@ -472,13 +480,15 @@ impl Table {
     }
 
     /// Waits until `step` gives its answer. A live connection that waits on the host count alone keeps a place of
-    /// that count from the other connections of its host: it goes before them.
+    /// that count from the other connections of its host: it goes before them. A live connection waits for the end
+    /// of the refusal pause of its host; any other ends with the pause (`Err`) when the pause runs at the call or
+    /// begins during the wait: its request cannot go out in the pause (docs/spec/collect.md#backoff, rule 3).
     pub async fn admit(
         &self,
         relay: &RelayUrl,
         addrs: &[SocketAddr],
         kind: Kind,
-    ) -> Vec<(SocketAddr, SocketSlot)> {
+    ) -> Result<Vec<(SocketAddr, SocketSlot)>, Pause> {
         let mut waiter = LiveWaiting {
             table: self,
             host: relay.host(),
@@ -488,7 +498,11 @@ impl Table {
             Kind::Live => Waiter::Live(&mut waiter.keeps),
             Kind::Other => Waiter::Not,
         };
-        self.wait(|| self.step(relay, addrs, kind, &mut role)).await
+        self.wait(|| match (kind, self.paused(relay)) {
+            (Kind::Other, Some(pause)) => Ok(Err(pause)),
+            _ => self.step(relay, addrs, kind, &mut role).map(Ok),
+        })
+        .await
     }
 
     /// The places and the new connection of one dial of `relay` to `addrs`, in one step, or the wait. Nothing is
@@ -656,7 +670,9 @@ impl Table {
                 Pause::next(refusal, own_s, prev, unix_ms, spread)
             }
         };
-        state.set_pause(relay, pause, unix_ms, metrics);
+        if state.set_pause(relay, pause, unix_ms, metrics) {
+            self.inner.room.notify_waiters();
+        }
         pause
     }
 
@@ -678,9 +694,13 @@ impl Table {
     /// whatever budget is left.
     pub fn pause(&self, relay: &RelayUrl, pause: Pause) {
         let unix_ms = self.inner.clock.unix_ms();
-        self.inner
+        let moved = self
+            .inner
             .state()
             .set_pause(relay, pause, unix_ms, &self.inner.metrics);
+        if moved {
+            self.inner.room.notify_waiters();
+        }
     }
 
     /// The refusal pause of the host of `relay`, while it runs.
@@ -692,7 +712,8 @@ impl Table {
     }
 
     /// Runs `attempt` until it gives a value; between tries it sleeps for the wait it names, or until a place
-    /// returns. The notification is armed before each try, so a place that returns during the try is not missed.
+    /// returns or a pause begins (`Inner::room`). The notification is armed before each try, so a place that returns
+    /// during the try is not missed.
     async fn wait<T>(&self, mut attempt: impl FnMut() -> Result<T, Option<Duration>>) -> T {
         loop {
             let mut returned = pin!(self.inner.room.notified());

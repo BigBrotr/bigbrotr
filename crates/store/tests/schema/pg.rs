@@ -40,7 +40,7 @@ pub(crate) async fn second(db: &TempDb) -> tokio_postgres::Client {
 }
 
 /// The SQLSTATE of a PostgreSQL error, else `None`.
-fn sqlstate<T: std::fmt::Debug>(r: &Result<T, Error>) -> Option<String> {
+pub(crate) fn sqlstate<T: std::fmt::Debug>(r: &Result<T, Error>) -> Option<String> {
     match r {
         Err(Error::Postgres { source, .. }) => source.code().map(|c| c.code().to_owned()),
         _ => None,
@@ -48,7 +48,7 @@ fn sqlstate<T: std::fmt::Debug>(r: &Result<T, Error>) -> Option<String> {
 }
 
 /// Every row of `table` as text, times in UTC, in byte order: what a failed call must leave as it was.
-async fn dump(pg: &tokio_postgres::Client, table: &str) -> Vec<String> {
+pub(crate) async fn dump(pg: &tokio_postgres::Client, table: &str) -> Vec<String> {
     pg.batch_execute("SET TimeZone = 'UTC'").await.unwrap();
     pg.query(
         &format!("SELECT t::text FROM {table} t ORDER BY t::text COLLATE \"C\""),
@@ -63,7 +63,7 @@ async fn dump(pg: &tokio_postgres::Client, table: &str) -> Vec<String> {
 
 /// Waits until a backend of this database other than `pg` waits on a lock that the open transaction of `pg` holds.
 /// No sleep: each round is one query. Panics if `call` ends first.
-async fn until_blocked<T: std::fmt::Debug>(
+pub(crate) async fn until_blocked<T: std::fmt::Debug>(
     pg: &tokio_postgres::Client,
     call: &mut Pin<&mut impl Future<Output = T>>,
 ) {

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::{Mutex, watch};
 use tracing::Instrument;
 
+pub(crate) use census::COLLECT_METHOD;
 pub use census::{
     CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, Families, Family, HostCopy, ProbeSlot,
     Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
@@ -46,7 +47,7 @@ use crate::{Error, ch_error, count, pg, pg_error};
 
 /// An epoch is sealed at 128 MB of `events` rows (docs/spec/flow.md#epoch).
 const EPOCH_BYTES: usize = 128_000_000;
-/// Or at 1,000,000 rows in one buffer.
+/// Or at 1,000,000 rows in one buffer. As many `wanted` keys wait at most (docs/spec/flow.md#wanted-delete).
 const EPOCH_ROWS: usize = 1_000_000;
 /// The PostgreSQL transaction of an epoch that does not answer in this time does not confirm it.
 const PG_TIMEOUT: Duration = Duration::from_secs(5);
@@ -559,6 +560,14 @@ pub struct Ack {
     pub locators_ms: u32,
 }
 
+/// The `wanted` keys that wait in a writer for the next epoch transactions (docs/spec/flow.md#wanted-delete).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WantedKeys {
+    pub waiting: usize,
+    /// At most this many keys wait: an acknowledgement drops the newest keys past it, and their rows stay in `wanted`.
+    pub limit: usize,
+}
+
 /// The writer of one process: a ClickHouse client and a PostgreSQL connection of its own.
 pub struct Writer {
     ch: clickhouse::Client,
@@ -576,8 +585,11 @@ pub struct Writer {
     /// the `batch` row of another writer with the same epoch number.
     sent: Option<pg::Sent>,
     /// The `wanted` keys of acknowledged epochs whose rows no epoch transaction has deleted yet, oldest first, at most
-    /// `EPOCH_ROWS`: the next transactions delete them before their own (docs/spec/flow.md#wanted-delete).
+    /// the limit of `waiting`: the next transactions delete them before their own (docs/spec/flow.md#wanted-delete).
     wanted_left: Vec<pg::rows::wanted::Key>,
+    /// The number of keys of `wanted_left` and their limit, as `wanted_keys` gives them. The limit is `EPOCH_ROWS` but
+    /// in a test (`with_wanted_limit`).
+    waiting: watch::Sender<WantedKeys>,
     /// The last epoch that `commit` acknowledged: the same epoch sent again deletes no key and leaves the list as is.
     acked: Option<u64>,
     next_epoch: u64,
@@ -749,6 +761,10 @@ impl Writer {
             written: None,
             sent: None,
             wanted_left: Vec::new(),
+            waiting: watch::Sender::new(WantedKeys {
+                waiting: 0,
+                limit: EPOCH_ROWS,
+            }),
             acked: None,
             next_epoch: last + 1,
             metrics: StoreMetrics::default(),
@@ -914,9 +930,20 @@ impl Writer {
         self.next_epoch
     }
 
-    /// The `wanted` keys that acknowledged epochs left to the next epoch transactions (`commit`).
-    pub fn wanted_left(&self) -> usize {
-        self.wanted_left.len()
+    /// The number of `wanted` keys that acknowledged epochs left to the next epoch transactions (`commit`), at each
+    /// acknowledgement that changes it, and their limit. Collect reads it beside the chain, as the governor reads
+    /// `chain_running`: the value of an acknowledged epoch is there before its `Ack` goes out on the channel of
+    /// `chain::run`. The sender ends with the writer, at the end of that run.
+    pub fn wanted_keys(&self) -> watch::Receiver<WantedKeys> {
+        self.waiting.subscribe()
+    }
+
+    /// The writer at which at most `keys` `wanted` keys wait, not `EPOCH_ROWS`: a test reaches the limit with a few
+    /// keys.
+    #[cfg(feature = "testkit")]
+    pub fn with_wanted_limit(self, keys: usize) -> Writer {
+        self.waiting.send_modify(|w| w.limit = keys);
+        self
     }
 
     /// hosts and relays copies and the `epoch_journal` row in parallel -> events (one INSERT per month partition) ->
@@ -1003,14 +1030,22 @@ impl Writer {
                     self.wanted_left.drain(..deleted);
                     // At most as many keys wait as one buffer of an epoch holds: the newest past them are dropped,
                     // and their rows stay in `wanted` (docs/spec/flow.md#wanted-delete).
-                    let dropped = self.wanted_left.len().saturating_sub(EPOCH_ROWS);
+                    let limit = self.waiting.borrow().limit;
+                    let dropped = self.wanted_left.len().saturating_sub(limit);
                     if dropped > 0 {
                         tracing::warn!(
                             dropped,
                             "wanted keys past the limit dropped; their rows stay"
                         );
                     }
-                    self.wanted_left.truncate(EPOCH_ROWS);
+                    self.wanted_left.truncate(limit);
+                    let waiting = self.wanted_left.len();
+                    // A reader wakes only for a new number.
+                    self.waiting.send_if_modified(|w| {
+                        let changed = w.waiting != waiting;
+                        w.waiting = waiting;
+                        changed
+                    });
                 }
                 self.acked = Some(epoch.number);
             }

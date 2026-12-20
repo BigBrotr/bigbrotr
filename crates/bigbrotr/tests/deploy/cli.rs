@@ -194,7 +194,8 @@ fn logged_in(project: &Project, passwords: &[(&str, String)]) -> Vec<String> {
 // `bigbrotr.toml.restored` there, owned by that uid. After the drop of the project, no container or network of it is
 // left. Sources of truth: the login and the grants of
 // ClickHouse, USERS of the user step, the files the test writes, the exit codes of docs/spec/cli.md#exit-codes, the
-// files that the S3 server lists under the target, and the containers and networks that Docker lists.
+// reason that docs/spec/deploy.md#backup names for a backup run without disk_free_min, the files that the S3 server
+// lists under the target, and the containers and networks that Docker lists.
 #[test]
 fn restore_sets_each_user_from_its_file() {
     let project = Project::new("services: {}\n");
@@ -312,8 +313,8 @@ secrets:
         assert_eq!(code, Some(2), "backup run with {case}: {text}");
         assert!(
             text.contains(
-                "backup run needs disk_free_min of [resources], and the configuration file was not read; nothing \
-                 was written"
+                "backup run needs disk_free_min of [resources], and the configuration file was not read or did not \
+                 pass its check; nothing was written"
             ),
             "backup run with {case}: {text}"
         );

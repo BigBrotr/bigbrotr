@@ -243,7 +243,7 @@ mod addr {
         for (n, kind) in [(100, Kind::Other), (101, Kind::Live)] {
             let table = table.clone();
             waiting.spawn(async move {
-                drop(table.admit(&relay(n, 0), &at(0), kind).await);
+                drop(table.admit(&relay(n, 0), &at(0), kind).await.unwrap());
                 kind
             });
         }
@@ -578,7 +578,13 @@ mod addr {
         assert_eq!(metrics.connections_opened.get(), 59);
         let waiting = {
             let table = table.clone();
-            tokio::spawn(async move { table.admit(&relay(1, 0), &at(0), Kind::Live).await.len() })
+            tokio::spawn(async move {
+                table
+                    .admit(&relay(1, 0), &at(0), Kind::Live)
+                    .await
+                    .unwrap()
+                    .len()
+            })
         };
         // On this one-thread runtime each yield runs the waiting task once: it is in its wait.
         for _ in 0..10 {
@@ -805,6 +811,65 @@ mod addr {
         clock.advance(Duration::from_secs(50));
         assert_eq!(waiting.await.unwrap(), Some(pause));
         assert!(table.request(&r).await.is_err());
+    }
+
+    /// A connection that is not live and waits for a place of its address, or for the new connections of the hour of
+    /// its relay, ends with the pause of its host when the pause begins, with the clock where it was: not at the end
+    /// of the pause, and not when a place or the hour comes back. So does a request that waits for the ceiling of its
+    /// host. One that meets a pause that runs ends at once, with no place and no count. A live connection waits for
+    /// the end (`paused_host_holds_no_place`). Source of truth: docs/spec/collect.md#backoff, rule 3 (a request
+    /// cannot go out in the pause), and the counters of the table. The tokio clock, paused, moves only the hang guard.
+    #[tokio::test(start_paused = true)]
+    async fn pause_ends_a_waiting_dial() {
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        let (r, by_place, by_hour) = (relay(0, 0), relay(1, 0), relay(2, 0));
+        let places: Vec<SocketSlot> = (0..OTHER_SOCKETS)
+            .map(|_| table.socket(ip(0), Kind::Other).unwrap())
+            .collect();
+        for _ in 0..CONNECTIONS_PER_RELAY {
+            drop(table.try_admit(&by_hour, &at(1), Kind::Other).unwrap());
+        }
+        for _ in 0..REQUESTS_PER_MINUTE {
+            let _slot = table.try_request(&r).unwrap();
+        }
+        let opened = metrics.connections_opened.get();
+        let mut waiting = JoinSet::new();
+        for (relay, addr) in [(by_place, at(0)), (by_hour, at(1))] {
+            let table = table.clone();
+            waiting.spawn(async move { table.admit(&relay, &addr, Kind::Other).await.err() });
+        }
+        let request = tokio::spawn({
+            let (table, r) = (table.clone(), r.clone());
+            async move { table.request(&r).await.err() }
+        });
+        // On this one-thread runtime each yield runs every waiting task once: all three are in their waits.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting.try_join_next().is_none() && !request.is_finished());
+        let pause = table.refused(&r, Refusal::Http(429), None, 0);
+        let ended = async {
+            let first = waiting.join_next().await.unwrap().unwrap();
+            let second = waiting.join_next().await.unwrap().unwrap();
+            [first, second, request.await.unwrap()]
+        };
+        let ended = tokio::time::timeout(HOUR, ended).await;
+        assert_eq!(
+            ended.unwrap(),
+            [Some(pause); 3],
+            "a wait outlived the pause"
+        );
+        assert_eq!(
+            table.admit(&r, &at(2), Kind::Other).await.err(),
+            Some(pause)
+        );
+        assert_eq!(clock.now(), Duration::ZERO);
+        assert_eq!(metrics.connections_opened.get(), opened);
+        // The places of the address are as the test holds them: the dials took none.
+        assert!(table.socket(ip(0), Kind::Other).is_none());
+        drop(places);
     }
 
     /// The ranges of the test file, in the form that `gates/seeds/` writes.
