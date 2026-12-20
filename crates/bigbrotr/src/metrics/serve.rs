@@ -16,13 +16,14 @@ use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::cli::{Class, Failure, Out};
+use crate::cli::{Class, Failure, Out, Role};
 
 use super::Handles;
 
-/// The metrics port of collect (docs/spec/deploy.md, the table of services). Above 1023: a role binds it with no
-/// capability.
+/// The metrics ports of collect and census (docs/spec/deploy.md, the table of services). Above 1023: a role binds
+/// them with no capability.
 pub(crate) const COLLECT_PORT: u16 = 9464;
+pub(crate) const CENSUS_PORT: u16 = 9465;
 const LISTEN: &str = "BIGBROTR_METRICS_LISTEN";
 /// A request head over this many bytes gets 431 and the connection ends.
 const HEAD_MAX: usize = 8 * 1024;
@@ -37,10 +38,11 @@ const CHECK_WAIT: Duration = Duration::from_secs(5);
 /// At the stop, the connections in flight get this long to end.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
-/// Runs `role` with the endpoints on `port` beside it, and stops them after it. The role gets the handles of the
-/// registry that `/metrics` serves. A listen address that cannot be read exits 2 and one that cannot be bound exits 1,
-/// before the role starts.
-pub(crate) fn serving(port: u16, out: &Out, role: impl FnOnce(Handles) -> u8) -> u8 {
+/// Runs `run`, the role `role`, with the endpoints on the port of the role beside it, and stops them after it. The
+/// role gets the handles of the registry that `/metrics` serves; `/readyz` is the check of `bigbrotr health <role>`.
+/// A listen address that cannot be read exits 2 and one that cannot be bound exits 1, before the role starts.
+pub(crate) fn serving(role: Role, out: &Out, run: impl FnOnce(Handles) -> u8) -> u8 {
+    let port = port(role);
     let text = std::env::var(LISTEN).ok();
     let Some(addr) = listen_addr(text.as_deref(), port) else {
         return Failure::usage(
@@ -70,7 +72,7 @@ pub(crate) fn serving(port: u16, out: &Out, role: impl FnOnce(Handles) -> u8) ->
     if let Ok(local) = listener.local_addr() {
         tracing::info!(addr = %local, "metrics endpoints listen");
     }
-    beside(listener, Readiness::from_env(), role)
+    beside(listener, Readiness::from_env(role), run)
 }
 
 /// Serves the endpoints on `listener` on a thread of their own while `role` runs, with the handles of the served
@@ -109,6 +111,14 @@ fn beside(
         let _ = thread.join();
     }
     code
+}
+
+/// The metrics port of a role.
+fn port(role: Role) -> u16 {
+    match role {
+        Role::Collect => COLLECT_PORT,
+        Role::Census => CENSUS_PORT,
+    }
 }
 
 /// The address of `BIGBROTR_METRICS_LISTEN`, or every address of the container on `port`.
@@ -289,8 +299,10 @@ impl Answer {
     }
 }
 
-/// The readiness of collect, by the check of `bigbrotr health collect` with its text (`collect::readiness`).
+/// The readiness of a role, by the check of `bigbrotr health <role>` with its text (`collect::readiness`,
+/// `census::readiness`).
 struct Readiness {
+    role: Role,
     /// The engine URLs, or the line that says which is not set.
     urls: Result<(String, String), String>,
     /// One check at a time: a flood of requests opens no more than one pair of engine connections.
@@ -298,15 +310,17 @@ struct Readiness {
 }
 
 impl Readiness {
-    fn from_env() -> Readiness {
+    fn from_env(role: Role) -> Readiness {
         let get = |name: &str| std::env::var(name).map_err(|_| format!("{name} not set"));
         Readiness::new(
+            role,
             get("BIGBROTR_CLICKHOUSE_URL").and_then(|ch| Ok((ch, get("BIGBROTR_POSTGRES_URL")?))),
         )
     }
 
-    fn new(urls: Result<(String, String), String>) -> Readiness {
+    fn new(role: Role, urls: Result<(String, String), String>) -> Readiness {
         Readiness {
+            role,
             urls,
             one: Mutex::new(()),
         }
@@ -315,10 +329,19 @@ impl Readiness {
     async fn check(&self) -> Result<(), String> {
         let (ch, pg) = self.urls.as_ref().map_err(Clone::clone)?;
         let _one = self.one.lock().await;
-        let checked = timeout(CHECK_WAIT, crate::collect::readiness(ch, pg)).await;
+        let (checked, name) = match self.role {
+            Role::Collect => (
+                timeout(CHECK_WAIT, crate::collect::readiness(ch, pg)).await,
+                "collect",
+            ),
+            Role::Census => (
+                timeout(CHECK_WAIT, crate::census::readiness(ch, pg)).await,
+                "census",
+            ),
+        };
         checked.unwrap_or_else(|_| {
             Err(format!(
-                "collect is not ready: an engine does not answer within {} s",
+                "{name} is not ready: an engine does not answer within {} s",
                 CHECK_WAIT.as_secs()
             ))
         })

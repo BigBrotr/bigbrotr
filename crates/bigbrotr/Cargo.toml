@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bigbrotr-census.workspace = true
 bigbrotr-core.workspace = true
 bigbrotr-net.workspace = true
 bigbrotr-store.workspace = true

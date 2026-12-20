@@ -64,8 +64,8 @@ fn ready(w_ms: Option<i64>, now_ms: i64) -> Result<(), String> {
 }
 
 /// The error and each cause under it whose last part its text does not hold yet, on one line: "error connecting to
-/// server" alone does not say that the port is closed.
-fn cause(e: &Error) -> String {
+/// server" alone does not say that the port is closed. The readiness of the census says its causes the same way.
+pub(crate) fn cause(e: &Error) -> String {
     let mut text = e.to_string();
     let mut next = std::error::Error::source(e);
     while let Some(source) = next {

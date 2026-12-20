@@ -37,7 +37,7 @@ pub(crate) fn recent(n: usize) -> Vec<Event> {
     synthetic_at(n, now - u64::try_from(n).unwrap())
 }
 
-/// One `bigbrotr collect` process with the lines of its stderr.
+/// One `bigbrotr collect` process, or another role, with the lines of its stderr.
 pub(crate) struct Collect {
     child: Child,
     log: Arc<Mutex<Vec<String>>>,
@@ -65,9 +65,19 @@ impl Collect {
 
     /// Starts collect with the environment `env`, the global options `args` and its stdout to `stdout`.
     pub(crate) fn spawn(env: &[(&str, String)], args: &[&str], stdout: Stdio) -> Collect {
+        Self::role("collect", env, args, stdout)
+    }
+
+    /// Starts the role `role` (`collect`, `census`) the same way: a census process is one of this type too.
+    pub(crate) fn role(
+        role: &str,
+        env: &[(&str, String)],
+        args: &[&str],
+        stdout: Stdio,
+    ) -> Collect {
         let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
             .args(args)
-            .arg("collect")
+            .arg(role)
             .envs(env.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null())
             .stdout(stdout)

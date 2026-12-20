@@ -51,6 +51,7 @@ pub(crate) fn documents() -> Vec<Document> {
         .iter()
         .copied()
         .chain(StoreCmd::documents())
+        .chain(bigbrotr_census::CensusCmd::documents())
         .chain(own)
         .collect()
 }
