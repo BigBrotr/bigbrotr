@@ -108,10 +108,10 @@ MUTANT_SETS = [
     ("core", "core", ["crates/core/"], None, 15, 11),
     ("net", "net", ["crates/net/"], None, 180, 43),
     ("store-writer", "store", ["crates/store/src/writer.rs", "crates/store/src/writer/", "crates/store/src/chain.rs",
-                               "crates/store/src/chain/"], ("only", ["census_epoch", "chain", "collect_lock"]), 1178, 73),
+                               "crates/store/src/chain/"], ("only", ["census_epoch", "chain_1", "chain_2", "chain_3", "chain_4", "collect_lock"]), 1178, 73),
     ("store-ops", "store", ["crates/store/src/ops/"], ("only", ["ops"]), 822, 73),
     ("store-migrate", "store", ["crates/store/src/migrations/"], ("only", ["migrate", "schema"]), 464, 73),
-    ("store-rest", "store", ["crates/store/"], ("but", ["census_epoch", "chain", "migrate", "ops", "schema"]), 696, 73),
+    ("store-rest", "store", ["crates/store/"], ("but", ["census_epoch", "chain_1", "chain_2", "chain_3", "chain_4", "migrate", "ops", "schema"]), 696, 73),
 ]
 ENTRY_SECONDS = 36000  # an entry ends in 10 h of the 12 h of the job when each mutant runs its test set once
 ENGINE_HEALTH = ("for s in clickhouse postgres s3; do\n"  # a dead engine turns survivors into caught mutants
@@ -1249,7 +1249,18 @@ def self_test():
             subprocess.run(["git", "-C", ROOT, "add", "crates"], check=True)
             subprocess.run(["git", "-C", ROOT, "commit", "-qm", msg], check=True)
             return git("rev-parse", "HEAD")
-        store = ["crates/store/tests/%s" % n for n in ("census_epoch.rs", "chain.rs", "ops.rs", "transfer.rs", "kit/main.rs", "kit/a.rs")]
+        # The test binaries of the store as the real tree has them (Cargo finds tests/<name>.rs and tests/<name>/main.rs): the
+        # sets must name only binaries that exist (an "only" or a "but" list), and the fake commit holds the chain ones, whatever their number.
+        tests_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "crates", "store", "tests")
+        real = sorted(n[:-3] if n.endswith(".rs") else n for n in os.listdir(tests_dir)
+                      if n.endswith(".rs") or os.path.isfile(os.path.join(tests_dir, n, "main.rs")))
+        chain = [n for n in real if n.startswith("chain")]
+        assert chain and all(n in real for ms in MUTANT_SETS if ms[1] == "store" and ms[3] for n in ms[3][1]), \
+            "a set names a test binary that crates/store/tests lacks: %s" % real
+        for ms in MUTANT_SETS:
+            if ms[0] in ("store-writer", "store-rest"):
+                assert all(n in ms[3][1] for n in chain), "%s lacks a chain binary of crates/store/tests: %s" % (ms[0], chain)
+        store = ["crates/store/tests/%s.rs" % n for n in ["census_epoch"] + chain + ["ops", "transfer"]] + ["crates/store/tests/kit/main.rs", "crates/store/tests/kit/a.rs"]
         c1 = commit(["crates/core/src/a.rs", "crates/core/src/b.rs", "crates/store/src/writer.rs", "crates/store/src/url.rs"] + store, "m1")
         c2 = commit(["crates/store/tests/collect_lock.rs", "crates/store/src/writer.rs"], "m2")
         side = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
@@ -1280,8 +1291,8 @@ def self_test():
             [("store-writer", [k, 3], 120, 528, None, c2) for k in range(3)] + [("core", [0, 1], 5, 528, None, c2)] + \
             [("store-rest", [k, 2], 120, 528, None, c2) for k in range(2)], queued
         assert queued[0]["files"] == ["crates/store/src/writer.rs"] and queued[3]["files"] == ["crates/core/src/a.rs", "crates/core/src/b.rs"]
-        assert queued[0]["tests"] == ["--lib", "--test=census_epoch", "--test=chain", "--test=collect_lock"] and queued[3]["tests"] == [], queued
-        assert queued[4]["tests"] == ["--lib", "--test=collect_lock", "--test=kit", "--test=transfer"], "the rest: every binary but five"
+        assert queued[0]["tests"] == ["--lib"] + ["--test=" + n for n in sorted(["census_epoch", "collect_lock"] + chain)] and queued[3]["tests"] == [], queued
+        assert queued[4]["tests"] == ["--lib", "--test=collect_lock", "--test=kit", "--test=transfer"], "the rest: every binary but those of its list"
         assert "mutants --list -p bigbrotr-core -f crates/core/src/a.rs -f crates/core/src/b.rs" in open(m_list).read()
         assert [entry_size(e) for e in queued] == [40, 40, 40, 5, 60, 60] and n_max(1178, 73) == 55 and n_max(696, 73) == 91
         print("--- mutants: --base lists the diff only; a set with no mutant queues nothing")
@@ -1359,7 +1370,7 @@ def self_test():
         assert lines("results")[-1].endswith("entry=core:0/1 commit=" + c2), lines("results")[-1]
         writer = dict(queued[0], n=120)
         st, dock, carg, posted = m_run(dict(writer, base=c1), FAKE_EXIT="3")
-        assert st == "ok" and "--in-diff ../mutants.diff" in carg[0] and carg[0].count("--cargo-test-arg=") == 4, (st, carg)
+        assert st == "ok" and "--in-diff ../mutants.diff" in carg[0] and carg[0].count("--cargo-test-arg=") == 2 + len(chain) + 1, (st, carg)
         assert "--timeout" not in carg[0] and "--cargo-test-arg=--test=collect_lock" in carg[0], "exit 3 is ok; the writer set runs its binaries"
         print("--- mutants: failed when the baseline fails, an engine is not healthy or restarted at the end, nothing was "
               "tested, or the comment cannot be posted; the issue names the entry")
