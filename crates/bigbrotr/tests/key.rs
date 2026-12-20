@@ -206,10 +206,12 @@ fn key_file_rules() {
 }
 
 // Property (`key::new_keeps_old`): `key new identity --confirm=identity` writes a new key with mode 0600 and keeps the
-// old file, its bytes and mode 0600, as `identity_key.old-<UTC date>`; outside a terminal without the confirmation, or
-// with another name, it exits 2 and changes nothing; a second run on the same day exits 2 and changes nothing, so no
-// old key is ever overwritten. Source of truth: docs/spec/cli.md#key, docs/spec/security.md#secrets ("keeps the old
-// file as <name>.old-<UTC date> (mode 0600)", "--confirm=<name> in a script"), `date -u` for the day.
+// old file, its bytes and mode 0600, as `identity_key.old-<UTC date>`, and warns that relays which allow-listed the
+// old key must be told, since no question did; with no key file it writes one and has nothing to warn of; outside a
+// terminal without the confirmation, or with another name, it exits 2 and changes nothing; a second run on the same
+// day exits 2 and changes nothing, so no old key is ever overwritten. Source of truth: docs/spec/cli.md#key,
+// docs/spec/security.md#secrets ("keeps the old file as <name>.old-<UTC date> (mode 0600), warns that relays which
+// allow-listed the old key must be told", "--confirm=<name> in a script"), `date -u` before and after the run.
 #[test]
 fn new_keeps_old() {
     let dir = install("new");
@@ -232,15 +234,34 @@ fn new_keeps_old() {
         assert_eq!(std::fs::read_to_string(&key).unwrap(), format!("{THREE}\n"));
         assert_eq!(names(), ["identity_key"]);
     }
+    let before = today();
     let out = bigbrotr(
         &dir,
         &["key", "new", "identity", "--confirm=identity", "--json"],
     );
+    let after = today();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["format"], "bigbrotr.key.new/1");
-    let old = format!("identity_key.old-{}", today());
-    assert_eq!(doc["old_file"], format!("secrets/{old}"));
+    // The run may cross 00:00 UTC: the day is the one before it or the one after it.
+    let old = doc["old_file"]
+        .as_str()
+        .and_then(|f| f.strip_prefix("secrets/"))
+        .unwrap()
+        .to_owned();
+    assert!(
+        [&before, &after]
+            .iter()
+            .any(|day| old == format!("identity_key.old-{day}")),
+        "{old}: {before} or {after}"
+    );
+    assert!(
+        doc["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("allow-listed the old key"),
+        "the warning that no question gave: {doc}"
+    );
     assert_eq!(names(), ["identity_key".to_owned(), old.clone()]);
     let new = std::fs::read_to_string(&key).unwrap();
     assert!(
@@ -267,6 +288,19 @@ fn new_keeps_old() {
     assert_eq!(std::fs::read_to_string(&key).unwrap(), new);
     assert_eq!(names(), ["identity_key".to_owned(), old]);
     std::fs::remove_dir_all(&dir).unwrap();
+
+    let first = install("new-first");
+    let out = bigbrotr(
+        &first,
+        &["key", "new", "identity", "--confirm=identity", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["old_file"], Value::Null);
+    assert!(!doc["notes"].to_string().contains("allow-listed"), "{doc}");
+    let meta = std::fs::metadata(first.join("secrets/identity_key")).unwrap();
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    std::fs::remove_dir_all(&first).unwrap();
 }
 
 // Property: `key show --json` prints one line `bigbrotr.key.show/1`, `"format"` then `"ok"`, with the npub of the key

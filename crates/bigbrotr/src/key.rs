@@ -29,6 +29,9 @@ const KEY_MODE: u32 = 0o600;
 const IDENTITY_USES: [&str; 2] = ["AUTH", "NIP-66"];
 const USED_FROM: &str = "v0.5";
 const OFF_HOST: &str = "keep a copy off this host: it is never in a backup";
+/// The warning of a replaced identity key that no question gave.
+const ALLOW_LISTED: &str =
+    "relays that allow-listed the old key (paid or member relays) must be told the new npub";
 /// The notes of a new key (docs/spec/cli.md#key): a key that no role reads yet is read at the next start of a role.
 const NEW_NOTES: [&str; 2] = [
     "keep a copy off this host",
@@ -60,7 +63,8 @@ impl fmt::Debug for Secret {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
     Missing,
-    /// A FIFO, a socket, a device or a folder. A FIFO is never opened, so the check never blocks on it.
+    /// A FIFO, a socket, a device or a folder. A FIFO in place at the check is never opened, so the check does not
+    /// block on it; only the owner of the folder could swap one in before the open.
     NotRegular(&'static str),
     Owner {
         owner: u32,
@@ -284,14 +288,17 @@ fn nibble(b: u8) -> u8 {
     }
 }
 
-/// A new secret key from 32 bytes of the kernel's random source; a number outside the range of a key (one draw in
-/// about 2^128) draws again.
+/// `N` bytes of the kernel's random source.
+fn random<const N: usize>() -> std::io::Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// A new secret key from 32 random bytes; a number outside the range of a key (one draw in about 2^128) draws again.
 fn random_key() -> std::io::Result<SecretKey> {
-    let mut source = File::open("/dev/urandom")?;
     loop {
-        let mut bytes = [0u8; 32];
-        source.read_exact(&mut bytes)?;
-        if let Some(key) = SecretKey::from_bytes(bytes) {
+        if let Some(key) = SecretKey::from_bytes(random()?) {
             return Ok(key);
         }
     }
@@ -302,6 +309,9 @@ fn random_key() -> std::io::Result<SecretKey> {
 pub(crate) enum NotWritten {
     /// An old copy of the same day is in the way: it is never overwritten.
     OldExists(PathBuf),
+    /// The key file is a symbolic link: the old copy would be the link, not the key, and its mode would change a file
+    /// outside the folder.
+    Link,
     Io(&'static str, std::io::Error),
 }
 
@@ -322,7 +332,15 @@ pub(crate) fn install(
         || "identity_key".into(),
         |n| n.to_string_lossy().into_owned(),
     );
-    let temp = dir.join(format!(".{name}.new-{}", std::process::id()));
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(NotWritten::Link);
+    }
+    // Random, not the pid: in the `cli` container bigbrotr is always pid 1, so the file of a killed run would block
+    // every later one. A file of that name is never deleted first: it may be the new file of a run going on now.
+    let tag =
+        random::<8>().map_err(|e| NotWritten::Io("read the random source of the kernel", e))?;
+    let tag: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+    let temp = dir.join(format!(".{name}.new-{tag}"));
     let written = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -498,6 +516,12 @@ fn new(path: &Path, given: Option<&str>, out: &Out) -> Result<u8, Failure> {
     let mut text = nsec::encode(&key);
     text.push('\n');
     let old = install(path, text.as_bytes(), today).map_err(|e| not_written(path, e))?;
+    let mut notes = Vec::new();
+    if given.is_some() && old.is_some() {
+        // No question said it (docs/spec/security.md#secrets: `key new` warns of the relays to tell).
+        notes.push(ALLOW_LISTED.to_owned());
+    }
+    notes.extend(NEW_NOTES.map(str::to_owned));
     let doc = WrittenDoc {
         format: NewFormat::V1,
         ok: true,
@@ -508,7 +532,7 @@ fn new(path: &Path, given: Option<&str>, out: &Out) -> Result<u8, Failure> {
         form: Form::Nsec.as_str().into(),
         source_mode: None,
         old_file: old.as_deref().map(shown),
-        notes: NEW_NOTES.map(str::to_owned).to_vec(),
+        notes,
     };
     Ok(out.document(&doc, |style| written_text(&doc, style)))
 }
@@ -693,6 +717,16 @@ fn not_written(path: &Path, e: NotWritten) -> Failure {
                 shown(&old)
             ),
             vec![format!("move {} off this host first", shown(&old))],
+        ),
+        NotWritten::Link => Failure::usage(
+            format!("the key file {} is a symbolic link", shown(path)),
+            "a new key file would take the place of the link, so the old copy would be the link, not the key; \
+             nothing was changed"
+                .into(),
+            vec![format!(
+                "put the key file itself at {}, then run the command again",
+                shown(path)
+            )],
         ),
         NotWritten::Io(step, e) => Failure::usage(
             format!("the key file {} was not written", shown(path)),

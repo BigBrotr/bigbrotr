@@ -224,6 +224,76 @@ fn install_keeps_the_old_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Property: the new file of a run killed before its rename blocks no later run and is never deleted: with files of
+// the names that the pid gave (in the `cli` container each run is pid 1) in the folder, the next run writes its key
+// and keeps the old one, and the files stay as they were, as the new file of a run going on now must (hostile: a
+// kill mid-write; race: two runs at once); the second run of the day still refuses and leaves no file. Source of
+// truth: docs/spec/security.md#secrets ("keeps the old file as <name>.old-<UTC date>"), docs/spec/cli.md#key ("a
+// second `key new` or `key import` on the same UTC day exits 2"), the files planted here.
+#[test]
+fn killed_runs_do_not_block() {
+    let dir = folder("killed");
+    let day = Date::parse_day("2027-05-18").unwrap();
+    let path = file(&dir, "identity_key", b"old\n", 0o600);
+    let stale = [
+        format!(".identity_key.new-{}", std::process::id()),
+        ".identity_key.new-1".to_owned(),
+    ];
+    for name in &stale {
+        file(&dir, name, b"stale\n", 0o600);
+    }
+    let old = dir.join("identity_key.old-2027-05-18");
+    assert_eq!(install(&path, b"new\n", day).unwrap(), Some(old.clone()));
+    assert_eq!(std::fs::read(&path).unwrap(), b"new\n");
+    assert_eq!(std::fs::read(&old).unwrap(), b"old\n");
+    let names = || {
+        let mut n: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        n.sort();
+        n
+    };
+    let mut want: Vec<String> = stale.to_vec();
+    want.extend(["identity_key".into(), "identity_key.old-2027-05-18".into()]);
+    want.sort();
+    assert_eq!(names(), want);
+    for name in &stale {
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"stale\n", "{name}");
+    }
+    let again = install(&path, b"third\n", day);
+    assert!(matches!(again, Err(NotWritten::OldExists(_))), "{again:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"new\n");
+    assert_eq!(names(), want);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Property: a key file that is a symbolic link is not replaced: `install` refuses, and the link, the file it names
+// (its bytes and mode 0400) and the folder stay as they were (hostile: a link to a file outside the folder, whose
+// mode a copy through the link would change). Source of truth: docs/spec/cli.md#key ("a key file that is a symbolic
+// link is not replaced"), the files made here.
+#[test]
+fn a_linked_key_file_is_not_replaced() {
+    let dir = folder("link");
+    let outside = folder("outside");
+    let target = file(&outside, "key", b"old\n", 0o400);
+    let path = dir.join("identity_key");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let refused = install(&path, b"new\n", Date::parse_day("2027-05-18").unwrap());
+    assert!(matches!(refused, Err(NotWritten::Link)), "{refused:?}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"old\n");
+    assert_eq!(std::fs::metadata(&target).unwrap().mode() & 0o777, 0o400);
+    assert!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&outside).unwrap();
+}
+
 // Property: a new key is a valid key of its own each time: two draws differ, and the nsec form of each reads back to
 // it through the key file format. Source of truth: docs/spec/census.md#keys ("`init` and `key new` write the `nsec`
 // form").
