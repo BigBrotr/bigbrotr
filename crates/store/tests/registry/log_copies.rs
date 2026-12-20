@@ -277,6 +277,90 @@ async fn each_row_once() {
     assert_eq!(unmarked(&pg).await, 0);
 }
 
+// Property: every row of a round not yet copied goes into the epoch of the copy, before that epoch's rounds row
+// (docs/spec/statistics.md#reach-cut, "after that no row with at before {t1} can arrive"), however many rows sort
+// before it: a backlog of an import (round 0) or of the first copy after migration 0010 (rows of rounds) puts no row
+// of a round after its rounds row. Hostile input: 10,000 rows of round 0 and 10,001 rows of round 6 of a relay with
+// a lower id, both larger than one read, and one row of round 7 of a relay with a higher id. The last two rows of
+// round 6 are equal in one ms and fall in two reads; ClickHouse holds one of them already, as a stopped epoch leaves
+// it, so one of the two goes. Source of truth: the ClickHouse rows of each round counted with SQL after the commit of
+// the epoch with the rounds row of round 7, and both engines read with SQL after the backlog is copied.
+#[tokio::test]
+async fn backlog_keeps_the_round_first() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+    let low = relay(&pg, "wss://low.example.com", "active", "up").await;
+    let high = relay(&pg, "wss://high.example.com", "active", "up").await;
+    assert!(low < high);
+    let day = 86_400;
+    for (round, reason, from) in [(None::<i32>, "import:1", t(0)), (Some(6), "round", t(day))] {
+        pg.execute(
+            "INSERT INTO relay_state_log (relay, at, to_state, health, reason, round) \
+             SELECT $1, $2::timestamptz + g * interval '1 second', 'active', 'up', $3, $4 \
+             FROM generate_series(1, 10000) AS g",
+            &[&low, &from, &reason, &round],
+        )
+        .await
+        .unwrap();
+    }
+    // The 10,000th row of round 6 is at T0 + 1 day + 10,000 s; this one falls in the same ms.
+    log(
+        &pg,
+        low,
+        t(day + 10_000) + Duration::from_micros(500),
+        None,
+        "active",
+        Some("up"),
+        None,
+        "round",
+        Some(6),
+    )
+    .await;
+    db.clickhouse()
+        .query(
+            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, alias_of, reason, \
+               round) VALUES (?, fromUnixTimestamp64Milli(?), '', 'active', 'up', '', 0, 'round', 6)",
+        )
+        .bind(u32::try_from(low).unwrap())
+        .bind(T0_MS + (day + 10_000) * 1_000)
+        .execute()
+        .await
+        .unwrap();
+    log(
+        &pg,
+        high,
+        t(1),
+        Some("active"),
+        "active",
+        Some("flaky"),
+        Some("failed"),
+        "round",
+        Some(7),
+    )
+    .await;
+
+    let census = db.store_as("census").await;
+    let lock = census.census_lock().await.unwrap();
+    let mut writer = db.census_writer().await;
+    let mut epoch = CensusEpoch::new();
+    lock.copy_missing(&census, &mut epoch).await.unwrap();
+    epoch.push_round(Round::open(7, 1), round_row(7));
+    writer.commit_census(&mut epoch).await.unwrap();
+    let of_round =
+        |table: &str, round: u32| format!("SELECT count() FROM {table} WHERE round = {round}");
+    assert_eq!(
+        (
+            ch_count(&db, &of_round("rounds", 7)).await,
+            ch_count(&db, &of_round("relay_state_log", 7)).await,
+            ch_count(&db, &of_round("relay_state_log", 6)).await,
+        ),
+        (1, 1, 10_001)
+    );
+    while copy(&lock, &census, &mut writer).await > 0 {}
+    assert_eq!(in_clickhouse(&db).await, in_postgres(&pg).await);
+    assert_eq!(unmarked(&pg).await, 0);
+}
+
 /// An answered round of `relay` at `s` seconds.
 async fn answered(pg: &Client, relay: i32, s: i64) {
     log(

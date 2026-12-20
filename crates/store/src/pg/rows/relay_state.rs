@@ -240,15 +240,23 @@ fn logged(r: &tokio_postgres::Row, at: &str) -> Result<Logged, Error> {
     })
 }
 
-/// The first `limit` rows that are not copied, in key order, through the partial index of those rows.
-pub async fn not_copied(c: &impl GenericClient, limit: i64) -> Result<Vec<Logged>, Error> {
+/// The first `limit` rows that are not copied with a key after `after`, in key order, through the partial index of
+/// those rows: the rows of rounds (`round` set) or the rows of no round.
+pub async fn not_copied(
+    c: &impl GenericClient,
+    of_rounds: bool,
+    after: (i32, SystemTime),
+    limit: usize,
+) -> Result<Vec<Logged>, Error> {
     let at = "read the log rows not copied";
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let rows = c
         .query(
             &format!(
-                "SELECT {LOGGED} FROM relay_state_log WHERE NOT copied ORDER BY relay, at LIMIT $1"
+                "SELECT {LOGGED} FROM relay_state_log WHERE NOT copied AND (round IS NOT NULL) = $1 \
+                   AND (relay, at) > ($2, $3) ORDER BY relay, at LIMIT $4"
             ),
-            &[&limit],
+            &[&of_rounds, &after.0, &after.1, &limit],
         )
         .await
         .map_err(pg_error(at))?;
