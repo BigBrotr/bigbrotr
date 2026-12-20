@@ -17,4 +17,4 @@ Replaces: #918
 - [ ] `COMMIT=<RUN_COMMIT> sh tests/acceptance/v1.0-estimate.sh` exits 0 and keeps its verdict: `docs/EXIT.md#v1.0` row 4
 - [ ] `COMMIT=<RUN_COMMIT> sh tests/acceptance/v1.0-seeds.sh days` kept its verdict in the run folder; each seed that missed a criterion is in the comment
 - [ ] `no_other_outbound` over the 7 days: every destination is a relay, an alert URL or the backup target
-- [ ] A comment whose first line is `Proof: v1.0 rows 2, 3, 4: ok commit=<RUN_COMMIT>` gives each value of rows 2 to 4 with its measured number, each fired alert with its cause, and the life-cycle and cadence values
+- [ ] A comment whose first line is `Proof: v1.0 rows 2, 3, 4: ok commit=<RUN_COMMIT> judge=<judge>` gives each value of rows 2 to 4 with its measured number, each fired alert with its cause, and the life-cycle and cadence values

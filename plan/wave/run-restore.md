@@ -15,4 +15,4 @@ Replaces: #923
 **Acceptance**
 - [ ] `./bigbrotr backup verify` exits 0 on the backup of the 7-day record
 - [ ] `COMMIT=<sha> sh tests/acceptance/v1.0-restore.sh` exits 0 and keeps its verdict: `docs/EXIT.md#v1.0` row 9 (Restore drill at size)
-- [ ] A comment whose first line is `Proof: v1.0 row 9: ok commit=<sha>` gives the backup size, the time of backup, verify and restore, the events removed with no restored sighting and the counts against `BACKUP.json`
+- [ ] A comment whose first line is `Proof: v1.0 row 9: ok commit=<sha> judge=<judge>` gives the backup size, the time of backup, verify and restore, the events removed with no restored sighting and the counts against `BACKUP.json`

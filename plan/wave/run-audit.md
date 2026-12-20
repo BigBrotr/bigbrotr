@@ -15,4 +15,4 @@ Replaces: #945
 **Acceptance**
 - [ ] `COMMIT=<RUN_COMMIT> sh tests/acceptance/v1.0-audit.sh` exits 0 and keeps its verdict: `docs/EXIT.md#v1.0` row 15 (Audit round)
 - [ ] `gates/v0l` prints, per day of the run, the dump ids, the ids missing from the record and their share
-- [ ] A comment whose first line is `Proof: v1.0 row 15: ok commit=<RUN_COMMIT>` gives the round time, the missing share, the `gone` rows and retention facts per sighting, and the size and day-step time of `relay_removal_month`
+- [ ] A comment whose first line is `Proof: v1.0 row 15: ok commit=<RUN_COMMIT> judge=<judge>` gives the round time, the missing share, the `gone` rows and retention facts per sighting, and the size and day-step time of `relay_removal_month`

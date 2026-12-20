@@ -15,4 +15,4 @@ Replaces: #947
 **Acceptance**
 - [ ] The run folder holds `RUN_START` and 72 h of memory samples of the build of `RUN_COMMIT`, at `memory = "6GB"`
 - [ ] `COMMIT=<RUN_COMMIT> sh tests/acceptance/v1.0-smallmem.sh` exits 0 and keeps its verdict: `docs/EXIT.md#v1.0` row 17 (Smallest memory over 72 h)
-- [ ] A comment whose first line is `Proof: v1.0 row 17: ok commit=<RUN_COMMIT>` gives each value of row 17 with its measured number
+- [ ] A comment whose first line is `Proof: v1.0 row 17: ok commit=<RUN_COMMIT> judge=<judge>` gives each value of row 17 with its measured number

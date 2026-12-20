@@ -14,4 +14,4 @@ Replaces: #924
 **Acceptance**
 - [ ] `COMMIT=<C> sh tests/acceptance/v1.0-upgrade.sh` exits 0 and keeps its verdict: `docs/EXIT.md#v1.0` row 11 (Upgrade and rollback with data kept, from the v0.10 tag)
 - [ ] `COMMIT=<C> sh tests/acceptance/v1.0-upgrade-busy.sh` exits 0 and keeps its verdict: `docs/EXIT.md#v1.0` row 12 (Upgrade during a backup, at size)
-- [ ] A comment whose first line is `Proof: v1.0 rows 11, 12: ok commit=<C>` gives the `bb.*` counts after each step, the `migrate --plan` output, the resume time of collect and the candidate image digest
+- [ ] A comment whose first line is `Proof: v1.0 rows 11, 12: ok commit=<C> judge=<judge>` gives the `bb.*` counts after each step, the `migrate --plan` output, the resume time of collect and the candidate image digest

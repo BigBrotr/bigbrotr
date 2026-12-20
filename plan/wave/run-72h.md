@@ -15,4 +15,4 @@ Replaces: #917
 **Acceptance**
 - [ ] `/work/staging/run72h/RUN_START` exists and `memory.tsv` covers 72 h of the build of `RUN_COMMIT`
 - [ ] `COMMIT=<RUN_COMMIT> sh tests/acceptance/v1.0-run72h.sh` exits 0 and keeps its verdict: `docs/EXIT.md#v1.0` row 1 (72 h run on staging)
-- [ ] A comment whose first line is `Proof: v1.0 row 1: ok commit=<RUN_COMMIT>` gives each value of row 1 with its measured number, the reported shares per family, the `sessions` bytes per day and the cause of each `HistoryCreditZero`
+- [ ] A comment whose first line is `Proof: v1.0 row 1: ok commit=<RUN_COMMIT> judge=<judge>` gives each value of row 1 with its measured number, the reported shares per family, the `sessions` bytes per day and the cause of each `HistoryCreditZero`
