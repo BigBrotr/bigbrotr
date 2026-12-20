@@ -7,14 +7,17 @@
 #                                    of this checkout), then the commit status "gate/full" on GitHub.
 #   tools/gate full --no-status [commit]   the same, with no status (tools/merge-train).
 #   tools/gate checks [commit]       full without the engines and the tests, with no status: hosted CI runs it beside
-#                                    the shares. It builds the test binaries, for the check of the shares.
+#                                    the shares. It builds no test binary.
 #   tools/gate tests --part I/N [commit]   share I of N of the test binaries of full, with its engines, no status.
 #   tools/gate tests --list N        the N shares, from cargo metadata of this checkout (no build).
 #   tools/gate weights [log]         the test seconds of each slow test binary in a log of the shares (default
 #                                    .git/gate-tests.log), as lines for WEIGHTS below.
 #   tools/gate flaky [log]           the flaky tests of a gate log (default .git/gate-tests.log), one per line.
+#   tools/gate budget [log]          the test time of a gate log (default .git/gate-tests.log): the test seconds, the
+#                                    tests over the budget of one test, the 10 slowest tests.
 #   tools/gate self-test             the slot locks, the signal traps, the removal of stale checkouts, the split, the
-#                                    test runner and its file, the test count and the flaky tests of a log, the priority.
+#                                    test runner and its file, the test count, the flaky tests and the test time of a
+#                                    log, the hard limit of one test, the priority.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
 # fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml), no tracked home path, the design site check when design/ differs from origin/dev. Under one minute when warm.
@@ -22,8 +25,13 @@
 # of the whole workspace (unit, property, integration on the engines, the layer table), the doc tests, the check that
 # each test binary is in a share of "tests", the profile caps and every tool self-test. No release build: hosted
 # CI builds the artefact once (release-build). The last line says the seconds, the tests run ("N passed" of
-# the test runner, summed) and the flaky tests, when there are any; tools/merge-train logs them, and tools/profile
-# compares seconds per test.
+# the test runner, summed), the test seconds and the flaky tests, when there are any; tools/merge-train logs them,
+# tools/profile compares seconds per test, and tools/signs holds the test seconds against a ceiling.
+# The test time (docs/spec/code.md#test-budget): before its last line every gate that ran tests prints three lines,
+# from the test lines of nextest (units budget): the test seconds (every try of every test, summed) with the number of
+# tests and the seconds per test; the tests over BUDGET seconds; the 10 slowest tests. On hosted CI a test that
+# runs over HARD seconds is stopped and has failed (nextest, slow-timeout), as any failed test: it runs once more,
+# and a test that is stopped twice makes the gate red. Its fix is a correctness issue; the limit is not raised for it.
 # The test runner of full and of the shares of "tests" is cargo-nextest (nextest below): each test in a process of its
 # own, the tests of every binary at once. nextest runs no doc test: cargo test --doc runs them after it.
 # A flaky test: a test that fails runs once more (--retries 1). Red twice: the gate is red, as with no retry. Red, then
@@ -56,7 +64,7 @@
 # Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there); a red run also
 # keeps .git/gate-red-<UTC time>-<commit>.log, the last 20. checks and tests write .git/gate-checks.log and
 # .git/gate-tests.log the same way. On hosted CI the log also goes to stdout as it is written (follow), so that a
-# job that hangs or is cancelled shows its last tests (nextest names a test that runs over 60 s: SLOW).
+# job that hangs or is cancelled shows its last tests (there nextest names a test at each 30 s that it runs: SLOW).
 # checks and the N shares of tests together run what full runs, each test binary in exactly one share: hosted CI runs
 # them as parallel jobs, each on its own runner and engines (one engine pair with more test threads gave timeouts).
 # Priority: the train gate is the serial step of every merge. tools/merge-train sets GATE_TRAIN=1: that gate keeps
@@ -140,7 +148,7 @@ checkout() {
 
 # Wait for the background process $child, whose output goes to the file $1, and return its exit status. On hosted
 # CI the lines of $1 also go to stdout as they are written: a job that hangs or is cancelled then shows the last
-# tests in its log (nextest names a test that runs over 60 s). No pipe, so no lost exit status. Outside hosted CI,
+# tests in its log (nextest names a test at each 30 s that it runs). No pipe, so no lost exit status. Outside hosted CI,
 # only the file.
 follow() {
   follower=
@@ -227,8 +235,8 @@ prune() {
 # doctest = false), an example or bench with test = true, and required-features stop the gate: a share would run
 # them differently from full.
 # The units come from cargo metadata of the checkout when the gate runs, never from a list of binaries: a test binary
-# added later is in a share at once, and full fails if it built a test binary that is in no unit (nextest runs the
-# test binaries that cargo test --no-run builds).
+# added later is in a share at once, and full and checks fail on a target that cargo takes as a test and that is in
+# no unit (covered; nextest runs the test binaries of those targets).
 # The split: the units by weight, heaviest first (ties by name), each into the share with the least weight so far
 # (ties: the lower share). Greedy on weights, not round robin: a few binaries hold most of the time (collect, ops and
 # chain: 40 % of the test seconds on 2026-12-18), and round robin by name can put two in one share. No state and no clock: every runner computes the same
@@ -296,10 +304,10 @@ WEIGHTS='
 --test replay 5
 '
 
-# $1: list N | part I N | covered FILE (the JSON of cargo test --no-run) | weights LOG | flaky LOG | config. In the
-# root of a checkout (flaky: anywhere).
+# $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | budget LOG |
+# config. In the root of a checkout (flaky and budget: anywhere).
 units() {
-  WEIGHTS=$WEIGHTS python3 - "$@" <<'EOF'
+  WEIGHTS=$WEIGHTS BUDGET=$BUDGET python3 - "$@" <<'EOF'
 import json, os, re, subprocess, sys
 
 
@@ -369,7 +377,8 @@ def split(found, n):
 # m::flaky" (the place is a rule of U+2500 while the test has a try left); after the line "Summary" the final lines
 # "   FLAKY 2/2 [   0.004s] (4/4) a::t m::flaky" and "  TRY 2 FAIL [...] ...". Groups: the status, the seconds, the
 # binary id, the test. The status column is 12 wide and what a test prints is indented by 4 more, so no line of a
-# test is read as one. "SLOW [> 60.000s]" has no seconds of a try: it is not one either.
+# test is read as one. "SLOW [> 30.000s]" and "TRY 1 TRMNTG [>240.000s]" (a test at the hard limit) have no seconds of
+# a try: they are not one either; "TRY 1 TMT [ 240.008s]" is the try that was stopped there.
 TEST = re.compile(r"^ {0,8}(?:TRY \d+ )?([A-Z][A-Z-]*)(?: \d+/\d+)? \[ *([0-9.]+)s\] \((?: *\d+/ *\d+|\u2500+)\) (\S+) (.+)$")
 SUMMARY = re.compile(r"^ {5}Summary \[[^]]*\] [0-9/]+ tests? run: (.*)$")
 STARTING = re.compile(r"^ {4}Starting \d+ tests? across ")
@@ -425,11 +434,11 @@ elif mode == "covered":
     ran = set()
     for line in open(sys.argv[2]):
         a = json.loads(line)
-        if a.get("reason") == "compiler-artifact" and a["profile"]["test"] and a.get("executable"):
+        if a.get("reason") == "compiler-artifact" and a["profile"]["test"]:  # a target that cargo compiles as a test
             ran.add(selector(a["target"]["kind"][0], a["target"]["name"]))
     found = set(all_units()) - {"--doc"}
     if ran != found:
-        die("the test units of the shares are not the binaries of cargo test: in no unit %s, not built %s" % (
+        die("the test units of the shares are not the test targets of cargo: in no unit %s, no test target %s" % (
             sorted(ran - found), sorted(found - ran)))
 elif mode == "weights":
     # A gate log of the shares. The seconds of a unit: those of each of its tests, summed, each try of a test (the
@@ -460,6 +469,21 @@ elif mode == "flaky":
         die("the summaries of nextest count %d flaky tests and the log names %d: %s" % (counted, len(names), names))
     for name in sorted(set(names)):
         print(name)
+elif mode == "budget":
+    # The test time of a gate log, three lines (docs/spec/code.md#test-budget); nothing for a log with no test line.
+    # The test seconds: every try of every test, summed, as the runner paid them. A test counts once, with the
+    # seconds of its longest try: for the tests over the budget of one test and for the 10 slowest.
+    # FLAKY is a line of the list after a summary only: before one, a test printed it.
+    budget, total, longest = int(os.environ["BUDGET"]), 0.0, {}
+    for status, took, binary, test, final in test_lines(sys.argv[2])[0]:
+        if not final and status != "FLAKY":
+            total += took
+            longest[(binary, test)] = max(took, longest.get((binary, test), 0))
+    if longest:
+        over = [s for s in longest.values() if s > budget]
+        print("test time: %d test-s in %d tests, %.1f s per test" % (round(total), len(longest), total / len(longest)))
+        print("over %d s: %d tests, %d test-s" % (budget, len(over), round(sum(over))))
+        print("slowest: " + "; ".join("%d s %s %s" % (round(s), b, t) for (b, t), s in sorted(longest.items(), key=lambda kv: (-kv[1], kv[0]))[:10]))
 elif mode == "config":
     # .config/nextest.toml of the checkout may only put tests into test groups, which bound how many of them run at
     # a time, and say which start first. Every other key is refused: some leave a test out, run it again or pass one
@@ -510,9 +534,29 @@ passed() {
 # flaky test.
 # The shares ran under cargo test until 2026-12-20: with no test groups, so the tests of one binary that change the
 # state of the whole server ran beside each other, and with no retry, so a flaky test was a red run with no name.
+# The time of one test (docs/spec/code.md#test-budget). BUDGET: the seconds that one test may take on a hosted runner;
+# a test over it is counted and named (units budget), never red for it. HARD: BUDGET x PERIODS seconds, the hard limit
+# on hosted CI: nextest names a test SLOW at each BUDGET seconds and stops it at HARD ("TMT", "1 timed out" in the
+# summary), and a stopped test has failed. The gate gives nextest the limit in a file of its own (--tool-config-file,
+# which no key of .config/nextest.toml can take away: units config refuses every key there but test groups), so no
+# pull request moves it. 240 s on 2026-12-20: the slowest test of the 3 newest hosted runs took 164 to 168 s
+# (backup::backup_expiry_keeps_bases), and 236 and 238 s were seen once, in a run with other shares (50667027669).
+# Not on the development host: beside the workers the same test takes up to 3 times its hosted seconds
+# (backup_expiry_keeps_bases: 242 and 252 s in two full gates of 2026-12-20), so a limit there would be red by the
+# load of the host, and the gate of a merge is the hosted run. A full gate on the host prints the same budget lines.
+BUDGET=30
+PERIODS=8
+HARD=$(( BUDGET * PERIODS ))
 nextest() {
+  limit=
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    limits=$(mktemp)
+    printf '[profile.default]\nslow-timeout = { period = "%ss", terminate-after = %s }\n' "$BUDGET" "$PERIODS" > "$limits"
+    limit="--tool-config-file gate:$limits"
+  fi
+  # shellcheck disable=SC2086 # the option and its file, two words, or none
   cargo nextest run --workspace --locked --profile default --retries 1 --flaky-result pass --ignore-default-filter \
-    --status-level pass --final-status-level flaky --test-threads "$RUST_TEST_THREADS" "$@"
+    --status-level pass --final-status-level flaky --test-threads "$RUST_TEST_THREADS" $limit "$@"
 }
 
 # The test runner is there and its file holds only test groups: before any test, and before the build of a share.
@@ -538,12 +582,19 @@ full() {
   rest
 }
 
-# Every test binary that cargo test builds, and so nextest runs, is a unit of the shares of "tests": none falls out of
-# hosted CI. After the tests of full it is fresh: no build. In checks it builds the test binaries: a merge train is
-# gated by checks and the shares, with no full, so checks runs this too.
+# Every target that cargo takes as a test, and so nextest runs, is a unit of the shares of "tests": none falls out of
+# hosted CI. A merge train is gated by checks and the shares, with no full, so checks runs this too.
+# The list comes from cargo, with no build of a test binary: the clippy of fast once more, on the test targets alone
+# (--tests: the targets with test = true, the ones that cargo test builds as test binaries) and with the messages as
+# JSON. After fast every unit of it is fresh, so cargo compiles nothing and names each target: 0.3 s for the 92
+# test targets on the development host, 0.1 s on a hosted runner (2026-12-20). Each "compiler-artifact" message of a
+# target that cargo compiles as a test ("profile": {"test": true}) is one test target.
+# Until 2026-12-20 the list came from cargo test --no-run: fresh after the tests of full, but in checks, whose
+# cache holds clippy artefacts and no test build, a cold build of every test binary only for the list: 193 to 248 s
+# of a job of 256 to 437 s (hosted runs of 2026-12-19 and 2026-12-20); with the new list the job took 155 s.
 covered() {
   built=$(mktemp)
-  cargo test --workspace --locked --no-run --message-format=json > "$built"
+  cargo clippy --workspace --tests --locked --message-format=json -- -D warnings > "$built"
   units covered "$built"
   rm -f "$built"
 }
@@ -585,7 +636,7 @@ rest() {
   sh gates/wait-healthy self-test > /dev/null  # a harness waits through the pause of a gate (#1307)
 }
 
-usage() { sed -n '2,15p' "$0"; exit 2; }
+usage() { sed -n '2,20p' "$0"; exit 2; }
 
 # The cases of "tools/gate self-test", in a temporary $CACHE with two slots.
 self_test() {
@@ -640,10 +691,21 @@ self_test() {
     [ "$(echo "$parts" | tr ' ' '\n' | grep -cx -- --doc)" = 1 ] || fail "6. --doc is not in exactly one of $n shares"
   done
   if (cd "$ws" && units part 3 2) 2> /dev/null; then fail "6. share 3 of 2"; fi
-  echo '{"reason":"compiler-artifact","profile":{"test":true},"executable":"/x","target":{"kind":["test"],"name":"new"}}' > "$ws/built"
-  if (cd "$ws" && units covered "$ws/built") 2> /dev/null; then fail "7. a binary in no unit passed"; fi
+  # covered reads the messages of cargo clippy --tests --message-format=json: a target that cargo compiles as a test
+  # has "test": true in its profile and no executable (clippy links nothing). The units of this workspace pass; a
+  # test target in no unit fails; a library that a test target needs (not compiled as a test) is no test target.
+  artifact() { printf '{"reason":"compiler-artifact","profile":{"test":%s},"executable":null,"target":{"kind":["%s"],"name":"%s"},"fresh":true}\n' "$@"; }
+  { artifact false lib a; artifact true lib a; artifact true bin b; artifact true test both; artifact true test both
+    artifact true test only_a; artifact true test only_b; echo '{"reason":"build-finished","success":true}'; } > "$ws/built"
+  (cd "$ws" && units covered "$ws/built") || fail "7. the test targets of the workspace are not its units"
+  artifact true test new >> "$ws/built"
+  if (cd "$ws" && units covered "$ws/built") 2> /dev/null; then fail "7. a test target in no unit passed"; fi
+  { artifact true lib a; artifact true bin b; artifact true test both; artifact true test only_a; } > "$ws/built"
+  if (cd "$ws" && units covered "$ws/built") 2> /dev/null; then fail "7. a unit that is no test target of cargo passed"; fi
   sed -n '/^full() {/,/^}/p' "$self" | grep -q '^  covered$' || fail "7. full does not run covered"
   sed -n '/^covered() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. covered does not run units covered"
+  sed -n '/^fast() {/,/^}/p' "$self" | grep -q '^  cargo clippy --workspace --all-targets --locked -- -D warnings$' \
+    || fail "7. fast does not run the clippy that covered runs again on the test targets"
   grep -q '^      checks) fast; units config; covered; rest ;;' "$self" || fail "7. checks does not run the nextest file check and covered"
   # A target that opts out of cargo test: full skips it, a selector would run it, so the units refuse it.
   for opt in 'doctest = false' 'test = false'; do
@@ -672,8 +734,8 @@ self_test() {
   [ ! -e "$ws/rest" ] || fail "7. full ran on after a failing units covered"
   # The runner: a share, then full, with cargo as a function that writes its arguments. Both run under nextest, with
   # one retry, no default filter and 8 tests at a time: the share its units, with --no-fail-fast, full every test;
-  # then the doc tests under cargo test.
-  ( cd "$ws"; start_engines() { :; }; fast() { :; }; engines() { :; }; prune() { :; }
+  # then the doc tests under cargo test. Not on hosted CI (the self-test runs there too): no hard limit, see 16.
+  ( cd "$ws"; unset GITHUB_ACTIONS; start_engines() { :; }; fast() { :; }; engines() { :; }; prune() { :; }
     cargo() { echo "$*" >> "$ws/calls"; }; rest() { : > "$ws/rest"; }
     share 1/1 > /dev/null; units() { :; }; full ) 2> /dev/null &
   wait $! || fail "12. a share or full failed with every check green"
@@ -681,12 +743,12 @@ self_test() {
   sel="--bin b --lib --test both --test only_a --test only_b"
   nx="nextest run --workspace --locked --profile default --retries 1 --flaky-result pass --ignore-default-filter --status-level pass --final-status-level flaky --test-threads 8"
   want=$(printf '%s\n' "nextest --version" "test --workspace --locked --no-run $sel" "$nx --no-fail-fast $sel" "test --workspace --locked --no-fail-fast --doc" \
-    "nextest --version" "$nx" "test --workspace --locked --doc" "test --workspace --locked --no-run --message-format=json")
+    "nextest --version" "$nx" "test --workspace --locked --doc" "clippy --workspace --tests --locked --message-format=json -- -D warnings")
   [ "$(cat "$ws/calls")" = "$want" ] || fail "12. a share and full ran: $(cat "$ws/calls")"
   # A red test stops no share: nextest runs the others (--no-fail-fast), the doc tests run after it, and the share
   # is red. A build that fails stops the share at once.
   : > "$ws/calls"
-  ( cd "$ws"; start_engines() { :; }; engines() { :; }; prune() { :; }
+  ( cd "$ws"; unset GITHUB_ACTIONS; start_engines() { :; }; engines() { :; }; prune() { :; }
     cargo() { echo "$*" >> "$ws/calls"; case "$*" in "nextest --version"|*--no-run*|*--doc) ;; *) return 100 ;; esac; }; share 1/1 > /dev/null ) 2> /dev/null &
   if wait $!; then fail "12. a share with a red test passed"; fi
   [ "$(sed -n 3p "$ws/calls")" = "$nx --no-fail-fast $sel" ] && [ "$(tail -n 1 "$ws/calls")" = "test --workspace --locked --no-fail-fast --doc" ] \
@@ -696,6 +758,15 @@ self_test() {
     cargo() { echo "$*" >> "$ws/calls"; [ "$*" = "nextest --version" ]; }; share 1/1 > /dev/null ) 2> /dev/null &
   if wait $!; then fail "12. a share whose build failed passed"; fi
   [ "$(tail -n 1 "$ws/calls")" = "test --workspace --locked --no-run $sel" ] || fail "12. a share ran tests after its build failed: $(cat "$ws/calls")"
+  # The hard limit of one test: on hosted CI the gate gives nextest a file of its own with it, 30 s x 8; on this
+  # host none. nextest 0.9.154 reads that file (by hand, 2026-12-20: a test of 30 s under a limit of 4 s printed
+  # "TRY 1 TMT [   4.008s]", ran once more, and the summary counted "1 timed out").
+  ( GITHUB_ACTIONS=true
+    cargo() { echo "$*" > "$ws/hosted"; for a in "$@"; do case "$a" in gate:*) cp "${a#gate:}" "$ws/limits" ;; esac; done; }
+    nextest --no-fail-fast; rm -f "$limits" ) || fail "16. nextest on hosted CI failed"
+  case "$(cat "$ws/hosted")" in "$nx --tool-config-file gate:/"*" --no-fail-fast") ;; *) fail "16. hosted CI runs nextest with no limit file: $(cat "$ws/hosted")" ;; esac
+  [ "$(cat "$ws/limits")" = "$(printf '[profile.default]\nslow-timeout = { period = "30s", terminate-after = 8 }')" ] && [ "$HARD" = 240 ] \
+    || fail "16. the hard limit of one test is not 240 s: $(cat "$ws/limits")"
   out=$( (cargo() { [ "$1" != nextest ]; }; run_tests) 2>&1) && fail "12. the tests ran with no cargo-nextest"
   case "$out" in *"cargo install cargo-nextest --locked"*) ;; *) fail "12. a missing cargo-nextest gave: $out" ;; esac
   # The test count of a log: the summary of nextest, also of a run that stopped at a failure, and the result lines
@@ -719,6 +790,18 @@ self_test() {
   [ "$(units flaky "$ws/log")" = "a::t m::flaky" ] || fail "15. the flaky tests of a log: $(units flaky "$ws/log")"
   [ "$(passed "$ws/log")" = 5 ] || fail "15. the tests that passed in a log with a failed and a flaky test: $(passed "$ws/log")"
   [ "$(cd "$ws" && units weights "$ws/log" | tr '\n' ' ')" = "--test t 9 --bin b 7 --doc 5 " ] || fail "15. the seconds of each unit: $(cd "$ws" && units weights "$ws/log")"
+  # The test time of that log: every try counts in the test seconds (6.004 + 1.250 + 2.004 + 0.005 + 7.003 + 0.504),
+  # a test counts once with its longest try; a test that nextest stopped at the hard limit is a test line too.
+  want=$(printf '%s\n' "test time: 17 test-s in 4 tests, 4.2 s per test" "over 30 s: 0 tests, 0 test-s" \
+    "slowest: 7 s a::bin/b m::red; 6 s a::t m::ok; 2 s a::t m::flaky; 1 s a tests::unit_ok")
+  [ "$(units budget "$ws/log")" = "$want" ] || fail "15. the test time of a log: $(units budget "$ws/log")"
+  printf '%b\n' "    Starting 2 tests across 1 binary" "        SLOW [> 30.000s] (\0342\0224\0200) a::t m::long" "TRY 1 TRMNTG [>240.000s] (\0342\0224\0200) a::t m::long" \
+    "   TRY 1 TMT [ 240.008s] (\0342\0224\0200) a::t m::long" "        PASS [  31.500s] (1/2) a::t m::ok" "   TRY 2 TMT [ 240.006s] (2/2) a::t m::long" \
+    "     Summary [ 480.016s] 2 tests run: 1 passed (1 slow), 1 timed out, 0 skipped" "   TRY 2 TMT [ 240.006s] (2/2) a::t m::long" > "$ws/slow"
+  want=$(printf '%s\n' "test time: 512 test-s in 2 tests, 255.8 s per test" "over 30 s: 2 tests, 272 test-s" "slowest: 240 s a::t m::long; 32 s a::t m::ok")
+  [ "$(units budget "$ws/slow")" = "$want" ] || fail "15. the test time of a log with a test over the hard limit: $(units budget "$ws/slow")"
+  [ "$(passed "$ws/slow")" = 1 ] && [ -z "$(units flaky "$ws/slow")" ] || fail "15. a test that was stopped twice is no passed and no flaky test"
+  [ -z "$(units budget /dev/null)" ] || fail "15. a log with no test line has a test time"
   sed -i 's/(1 slow, 1 flaky)/(1 slow, 2 flaky)/' "$ws/log"
   if units flaky "$ws/log" 2> /dev/null; then fail "15. a log that counts 2 flaky tests and names 1 was read"; fi
   echo "     Summary [  61.100s] 6 tests run: 6 passed (1 slow), 1 skipped" > "$ws/log"
@@ -761,7 +844,7 @@ self_test() {
     done
   done
   rm -f "$f"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, the test count and the flaky tests of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the log on stdout only on hosted CI with the exit status kept"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the log on stdout only on hosted CI with the exit status kept"
 }
 
 mode=${1:-}
@@ -775,7 +858,7 @@ case "$mode" in
     if [ -z "${CI:-}" ] && [ -z "${GATE_PINNED:-}" ] && command -v taskset > /dev/null; then
       GATE_PINNED=1 exec taskset -c "$GATE_CPUS" sh "$0" __full "$@"
     fi
-    trap 'rm -f "${up_log:-}" "${built:-}"' EXIT  # the temporary files of start_engines and full, also on a red exit
+    trap 'rm -f "${up_log:-}" "${built:-}" "${limits:-}"' EXIT  # the temporary files of start_engines, full and nextest, also on a red exit
     unset RUSTC_WRAPPER
     export RUST_TEST_THREADS=8   # the gate owns its cores: not the 4 of the agents' environment
     unset CARGO_BUILD_JOBS        # nor their 2 build jobs
@@ -797,7 +880,7 @@ case "$mode" in
     sleep 5 & wait $! ;;
   self-test)
     self_test ;;
-  weights|flaky)
+  weights|flaky|budget)
     log=${1:-$(git rev-parse --git-common-dir)/gate-tests.log}
     log=$(cd "$(dirname "$log")" && pwd)/$(basename "$log")
     cd "$(git rev-parse --show-toplevel)" && units "$mode" "$log" ;;
@@ -844,7 +927,11 @@ case "$mode" in
     [ "$state" = success ] || [ "${GITHUB_ACTIONS:-}" = true ] || tail -n 30 "$dir.log"  # hosted CI: follow printed it
     count=0
     if [ -n "$flaky" ]; then echo "$flaky" | sed 's/^/flaky: /'; count=$(echo "$flaky" | wc -l); fi
-    echo "gate/$name $state for $sha in ${took}s, $tests tests$([ "$count" -eq 0 ] || echo ", $count flaky")"
+    # The test time: three lines, and the test seconds in the last line. No test line in the log: nothing.
+    budget=$(units budget "$dir.log") || budget=
+    if [ -n "$budget" ]; then echo "$budget"; fi
+    seconds=$(echo "$budget" | sed -n 's/^test time: \([0-9][0-9]*\) test-s .*/\1/p')
+    echo "gate/$name $state for $sha in ${took}s, $tests tests${seconds:+, $seconds test-s}$([ "$count" -eq 0 ] || echo ", $count flaky")"
     if [ "$status" = yes ]; then
       (cd "$root" && gh api "repos/{owner}/{repo}/statuses/$sha" -f state="$state" \
         -f context=gate/full -f description="tools/gate full, ${took}s" > /dev/null)
