@@ -156,14 +156,15 @@ fn read(file: &File, name: &str, at: u64, len: u64) -> io::Result<Vec<u8>> {
 }
 
 impl Store {
-    /// Builds the store in `dir` from `lines`, `relays TAB event JSON` lines sorted by `created_at`, then `id` (the
-    /// history export), with the skip rules of `feed::read_line`, checked on `workers` threads. The lines of one id
-    /// are one event on the union of their relays; a line before the one above it in that order is an error. Each
+    /// Builds the store in `dir` from the files `lines`, read in their order, of `relays TAB event JSON` lines sorted
+    /// by `created_at`, then `id` (the history export, in parts), with the skip rules of `feed::read_line`, checked on
+    /// `workers` threads. The lines of one id are one event on the union of their relays; a line before the one above
+    /// it in that order, also across files, is an error. Each
     /// file is on disk (`sync_all`) when it returns. In RAM: 32 KiB per relay, and the ids of 1/256 of the events
     /// while `ids.bin` is sorted. `paged` names the relays that serve history by `REQ` pages only: `Built::least_bytes`
     /// counts by it.
-    pub fn build(
-        lines: &Path,
+    pub fn build<P: AsRef<Path>>(
+        lines: &[P],
         dir: &Path,
         relays: usize,
         max_event_size: usize,
@@ -173,7 +174,13 @@ impl Store {
         fs::create_dir_all(dir)?;
         let mut out = Writer::create(dir, (0..relays).map(paged).collect())?;
         let skipped = Skipped::default();
-        let mut input = BufReader::new(File::open(lines)?).split(b'\n');
+        // Each file splits on its own, so a part without a last newline never joins two lines.
+        let mut input = lines
+            .iter()
+            .map(|p| File::open(p).map(|f| BufReader::new(f).split(b'\n')))
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten();
         loop {
             let block = input
                 .by_ref()
@@ -911,8 +918,9 @@ mod tests {
     }
 
     // Property: a build refuses lines out of the order of `(created_at, id)`, since a relay's pairs would then be out
-    // of the order its binary searches need; two lines of one id hold one event on the union of their relays; a store
-    // built from no event opens with every relay empty. Source of truth: the order and the relays of the lines
+    // of the order its binary searches need, also across the files of an export in parts; two lines of one id hold
+    // one event on the union of their relays, also when a file ends between them with no newline; a store built from
+    // no event opens with every relay empty. Source of truth: the order and the relays of the lines
     // written here by hand.
     #[test]
     fn build_refuses_unsorted_lines_and_merges_one_id() {
@@ -922,7 +930,8 @@ mod tests {
         let at = dir("unsorted");
         let lines = at.join("lines.tsv");
         fs::write(&lines, [line("0", &late), line("1", &early)].concat()).unwrap();
-        let err = Store::build(&lines, &at.join("store"), 2, 1 << 20, 2, &|_| false).unwrap_err();
+        let err =
+            Store::build(&[&lines], &at.join("store"), 2, 1 << 20, 2, &|_| false).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("not sorted"), "{err}");
 
@@ -932,7 +941,7 @@ mod tests {
         )
         .unwrap();
         let (store, built) =
-            Store::build(&lines, &at.join("store"), 2, 1 << 20, 2, &|r| r == 1).unwrap();
+            Store::build(&[&lines], &at.join("store"), 2, 1 << 20, 2, &|r| r == 1).unwrap();
         assert_eq!((built.events, built.pairs), (2, 3));
         // Relay 1 is paged: `early` costs an id on relay 0 and its JSON on relay 1, which also gives its body;
         // `late` its JSON on relay 1.
@@ -960,9 +969,30 @@ mod tests {
             !name.to_string_lossy().ends_with(".tmp")
         }));
 
+        // In parts: the same lines over two files, the first with no last newline, build the same store; a part
+        // whose line is before the last line of the part above is refused.
+        let (head, tail) = (at.join("head.tsv"), at.join("tail.tsv"));
+        let first = [line("0", &early), line("1", &early)].concat();
+        fs::write(&head, first.strip_suffix(b"\n").unwrap()).unwrap();
+        fs::write(&tail, line("1", &late)).unwrap();
+        let (_, parted) = Store::build(&[&head, &tail], &at.join("parts"), 2, 1 << 20, 2, &|r| {
+            r == 1
+        })
+        .unwrap();
+        assert_eq!(
+            (parted.events, parted.pairs, parted.least_bytes),
+            (2, 3, built.least_bytes)
+        );
+        let err = Store::build(&[&tail, &head], &at.join("parts"), 2, 1 << 20, 2, &|_| {
+            false
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("not sorted"), "{err}");
+
         fs::write(&lines, b"").unwrap();
         let (empty, built) =
-            Store::build(&lines, &at.join("empty"), 3, 1 << 20, 2, &|_| false).unwrap();
+            Store::build(&[&lines], &at.join("empty"), 3, 1 << 20, 2, &|_| false).unwrap();
         assert_eq!((built.events, built.pairs, empty.relays()), (0, 0, 3));
         assert!(empty.req(2, &[Filter::default()]).unwrap().is_empty());
         fs::remove_dir_all(&at).unwrap();
@@ -986,7 +1016,7 @@ mod tests {
             .collect();
         fs::write(&lines, events.concat()).unwrap();
         let (store, _) =
-            Store::build(&lines, &at.join("store"), 1, 1 << 20, 1, &|_| false).unwrap();
+            Store::build(&[&lines], &at.join("store"), 1, 1 << 20, 1, &|_| false).unwrap();
         let store = Arc::new(store);
         let above = Bound::with_timestamp(u64::MAX);
         let whole = Run::new(Arc::clone(&store), 0..10);

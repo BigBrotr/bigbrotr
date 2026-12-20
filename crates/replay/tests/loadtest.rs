@@ -2273,7 +2273,7 @@ mod row0 {
                 .collect();
             std::fs::write(dir.join("export.tsv"), lines).unwrap();
             let (store, _) = Store::build(
-                &dir.join("export.tsv"),
+                &[dir.join("export.tsv")],
                 &dir.join("store"),
                 relays,
                 MAX_EVENT_SIZE,
@@ -3493,11 +3493,13 @@ fn history_export_least_bytes() {
         (8, 64 + j),
     ];
     let at = |id: u8| rows.iter().find(|r| r.0 == id).unwrap().1;
-    let run = |target: u64, live: u64, name: &str| {
+    let parted = |target: u64, live: u64, name: &str, part_bytes: u64| {
         let work = dir.join(name);
         std::fs::create_dir_all(&work).unwrap();
-        row3::export(&dir, &work, live, target, 4, 524_288, 3)
+        row3::export(&dir, &work, live, target, 4, 524_288, 3, part_bytes)
     };
+    let run =
+        |target: u64, live: u64, name: &str| parted(target, live, name, row3::HISTORY_PART_BYTES);
     let lines = |path: &Path| -> Vec<String> {
         std::fs::read_to_string(path)
             .unwrap()
@@ -3505,6 +3507,11 @@ fn history_export_least_bytes() {
             .map(str::to_owned)
             .collect()
     };
+    // The lines of each part of the history, in the order of the parts.
+    let parts = |paths: &[std::path::PathBuf]| -> Vec<Vec<String>> {
+        paths.iter().map(|p| lines(p)).collect()
+    };
+    let history = |paths: &[std::path::PathBuf]| -> Vec<String> { parts(paths).concat() };
     let line = |id: u8, ranks: &str| format!("{ranks}\t{}", row3_kit::json(id, at(id), 1));
     // Through 3 and 6, one byte short: 5 reaches it, 4 (the same second, a lower id) is left out.
     let target = least[0].1 + least[1].1 + 1;
@@ -3515,7 +3522,7 @@ fn history_export_least_bytes() {
     want.sort();
     assert_eq!(live, want);
     assert_eq!(
-        lines(&got.history),
+        history(&got.history),
         [line(5, "0,1,2"), line(6, "2"), line(3, "0,2")]
     );
     assert_eq!(got.least_bytes, least[..3].iter().map(|l| l.1).sum::<u64>());
@@ -3523,7 +3530,7 @@ fn history_export_least_bytes() {
     let all: u64 = least.iter().map(|l| l.1).sum();
     let got = run(all, 2, "every").unwrap();
     assert_eq!(
-        lines(&got.history),
+        history(&got.history),
         [
             line(8, "0"),
             line(7, "0,3"),
@@ -3534,6 +3541,40 @@ fn history_export_least_bytes() {
         ]
     );
     assert_eq!(got.least_bytes, all);
+    // The five hours of the history fit one part of the default bytes.
+    assert_eq!(got.history.len(), 1);
+    // Restricted: a part of 1 B. Each hour is a part of its own, oldest first; the three events of one second stay
+    // in one part over its bytes; the hour of the live cut, with no history event, is an empty last part.
+    let got = parted(all, 2, "parts", 1).unwrap();
+    assert_eq!(
+        parts(&got.history),
+        [
+            vec![line(8, "0")],
+            vec![line(7, "0,3")],
+            vec![line(4, "1"), line(5, "0,1,2"), line(6, "2")],
+            vec![line(3, "0,2")],
+            vec![]
+        ]
+    );
+    assert_eq!(got.least_bytes, all);
+    // The staged history and the counts are gone; the parts and the live file are what is left.
+    let mut left: Vec<String> = std::fs::read_dir(dir.join("parts"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with("duckdb.tmp"))
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "history-0.tsv",
+            "history-1.tsv",
+            "history-2.tsv",
+            "history-3.tsv",
+            "history-4.tsv",
+            "live.tsv"
+        ]
+    );
     // Hostile: one byte more than the files hold, then more live events than they hold.
     let err = run(all + 1, 2, "above").unwrap_err().to_string();
     assert!(
