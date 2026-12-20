@@ -1275,7 +1275,7 @@ Release: v0.1 onward.
 <a id="lanes"></a>
 ## Lanes
 
-A lane is a set of paths. Lanes do not share files, and a lane takes at most two issues at a time, `store-schema` one ([DECISIONS.md](../../DECISIONS.md#code-and-process), lane capacity). A shared interface has one owner lane. Files outside every lane change only under a lock. The process around lanes is in `AGENTS.md` and `docs/LOOP.md`.
+A lane is a set of paths. Lanes do not share files, and a lane takes at most its `lane_cap` of `tools/project.json` in workers at a time (default two, `store-schema` one; [DECISIONS.md](../../DECISIONS.md#code-and-process), lane capacity). In a lane a `correctness` issue goes before any other issue: the next free place of the lane takes the oldest one, with its bundle. While it waits only for that place or for a lock, it stops no other lane ([DECISIONS.md](../../DECISIONS.md#code-and-process), fixes first). A shared interface has one owner lane. Files outside every lane change only under a lock. The process around lanes is in `AGENTS.md` and `docs/LOOP.md`.
 
 | Lane | Paths | Owns | From |
 |---|---|---|---|
