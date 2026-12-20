@@ -10,12 +10,12 @@
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
 //! asks it; its `unserved::Tally`, which the hub holds, gives its final row. The runner gives the hub the third failure
 //! of each id, the stage each wanted id and each sighting. A session that a request that did not go out ends writes
-//! `t_from = t_to`, `refused` or `interrupted` by `Fetched.refused`. The runner writes the final row through the
-//! stage, with the cursor move of its written window and the bodies that came: the stage sends after the row the
-//! `neg` sighting of each other relay that announced a body, then the delete of the body's `wanted` rows and the
-//! cursor move, so they commit in the epoch transaction that holds the row or a later one, never before. The plan
-//! reads the cursor that the runner moved in RAM from the moment the row goes out, so no window is asked twice while
-//! its epoch waits for its acknowledgement.
+//! `t_from = t_to`, `refused`, `budget` or `interrupted` by `Fetched.refused` and `Fetched.budget`. The runner writes
+//! the final row through the stage, with the cursor move of its written window and the bodies that came: the stage
+//! sends after the row the `neg` sighting of each other relay that announced a body, then the delete of the body's
+//! `wanted` rows and the cursor move, so they commit in the epoch transaction that holds the row or a later one, never
+//! before. The plan reads the cursor that the runner moved in RAM from the moment the row goes out, so no window is
+//! asked twice while its epoch waits for its acknowledgement.
 //!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
@@ -102,6 +102,7 @@ pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// What the runner reads beside the store: the relays of `[collect] relays`, the networks, `since` and provenance,
 /// and how often it reads and plans, on which clock.
+#[derive(Clone)]
 pub(super) struct Setup {
     pub(super) listed: BTreeSet<String>,
     pub(super) networks: Vec<Network>,
@@ -801,8 +802,9 @@ impl Runner {
                 missed,
                 unsent,
                 refused,
+                budget,
             } => {
-                self.fetched(session, relay, &missed, &unsent, refused)
+                self.fetched(session, relay, &missed, &unsent, refused, budget)
                     .await
             }
             Toward::End(e) => self.ended(e).await,
@@ -914,6 +916,7 @@ impl Runner {
                 e.status = match end {
                     fetch::End::Done => e.status,
                     fetch::End::Interrupted => Status::Interrupted,
+                    fetch::End::Budget => Status::Budget,
                     fetch::End::Refused => Status::Refused,
                 };
                 self.ready.push(session);
@@ -1073,7 +1076,9 @@ impl Runner {
         i32::try_from(h).unwrap_or(0) - refusal::SPREAD_PERMILLE
     }
 
-    /// The end of a body request: its counts go to `Fetch` and to the `wanted` rows.
+    /// The end of a body request: its counts go to `Fetch` and to the `wanted` rows. A request that credit 0 stopped
+    /// ends its session `budget`, and its relay failed nothing (docs/spec/collect.md#scheduler, "Budget";
+    /// docs/spec/collect.md#history-wait).
     async fn fetched(
         &mut self,
         session: SessionId,
@@ -1081,31 +1086,37 @@ impl Runner {
         missed: &[EventId],
         unsent: &[EventId],
         refused: bool,
+        budget: bool,
     ) {
         let Some(req) = self.asked.remove(&relay) else {
             return;
         };
         self.fetch.report(req.no, missed, unsent, refused);
+        if budget && !unsent.is_empty() {
+            self.fetch.stop(req.session, fetch::End::Budget);
+        }
         let (miss, gone): (HashSet<&EventId>, HashSet<&EventId>) =
             (missed.iter().collect(), unsent.iter().collect());
         let at_ms = now_ms();
-        let came: Vec<EventId> = req
+        let came = req
             .ids
             .iter()
             .filter(|id| !miss.contains(id) && !gone.contains(id))
-            .copied()
-            .collect();
-        self.parts
-            .tally
-            .fetched(at_ms, u64::try_from(came.len()).unwrap_or(u64::MAX));
+            .map(|id| (*id, (relay, at_ms)));
         // A body of the sweep needs no session: the stage deletes its rows as it comes.
-        if let Some(run) = self.runs.get_mut(&session) {
-            run.arrived
-                .extend(came.into_iter().map(|id| (id, (relay, at_ms))));
-            if !unsent.is_empty() && relay == run.relay && !refused {
+        let fetched = if let Some(run) = self.runs.get_mut(&session) {
+            let before = run.arrived.len();
+            run.arrived.extend(came);
+            if !unsent.is_empty() && relay == run.relay && !refused && !budget {
                 run.own_close = true;
             }
-        }
+            run.arrived.len().saturating_sub(before)
+        } else {
+            came.count()
+        };
+        self.parts
+            .tally
+            .fetched(at_ms, u64::try_from(fetched).unwrap_or(u64::MAX));
         if !missed.is_empty() {
             match self.parts.store.fetch_failed(missed).await {
                 // The third failure deleted every row of these ids: it fails in each session that holds one open,

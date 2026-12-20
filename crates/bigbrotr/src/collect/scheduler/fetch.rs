@@ -56,6 +56,8 @@ pub(crate) enum End {
     Done,
     /// A request did not go out, and no refusal stopped it (a failed dial).
     Interrupted,
+    /// Credit 0 stopped a request (docs/spec/collect.md#scheduler, "Budget"): it did not go out, or its answer was cut.
+    Budget,
     /// A refusal or the host pause stopped a request.
     Refused,
 }
@@ -348,12 +350,13 @@ impl Fetch {
     }
 
     /// The session sends no new request and ends with `end` once its open requests are back. Its queued ids go to a
-    /// session that can still ask, or wait idle for its end.
-    fn stop(&mut self, session: SessionId, end: End) {
+    /// session that can still ask, or wait idle for its end. The role stops a session `budget` (`End::Budget`).
+    pub(crate) fn stop(&mut self, session: SessionId, end: End) {
         let Some(s) = self.sessions.get_mut(&session) else {
             return;
         };
-        // A refusal explains the stop better than a failed dial of another request, or a lost actor.
+        // A refusal explains the stop better than credit 0, and credit 0 better than a failed dial of another request
+        // or a lost actor: at credit 0 no request goes out.
         s.stop = Some(s.stop.map_or(end, |e| e.max(end)));
         for id in self.dequeue_session(session) {
             self.release(id);

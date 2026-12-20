@@ -24,6 +24,7 @@ use self::target::{Target, failed, safe_segment};
 use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
 use super::{Facts, Hooks};
 use crate::disk::DiskFreeMin;
+use crate::migrations::secret::read_secret;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::backup_proof;
 use crate::{Error, Store, ch_error, pg_error};
@@ -186,17 +187,22 @@ pub(crate) fn credentials_file() -> PathBuf {
     )
 }
 
-/// The text of the S3 credentials file `path`.
+/// The way on from a refused credentials file.
+const FIX_CREDENTIALS: &str = "write secrets/backup_credentials as a regular file of the user that runs bigbrotr, mode \
+                               0600: one line <key id> <secret>";
+
+/// The text of the S3 credentials file `path`, read under the file rules of docs/spec/security.md#secrets
+/// (`secret::read_secret`): a FIFO there never blocks a command. A refusal names the file and the rule, never a byte of
+/// it.
 pub(crate) fn credentials_in(path: &Path) -> Result<String, Error> {
-    // The error names the file and the kind of failure, never a byte of it.
-    std::fs::read_to_string(path).map_err(|e| Error::BackupRefused {
-        reason: format!(
-            "the backup credentials file {} cannot be read: {}",
-            path.display(),
-            e.kind()
-        ),
-        fix: "write secrets/backup_credentials: one line <key id> <secret>, mode 0600".to_owned(),
-    })
+    let refused = |rule: String| Error::BackupRefused {
+        reason: format!("the backup credentials file {}: {rule}", path.display()),
+        fix: FIX_CREDENTIALS.to_owned(),
+    };
+    let secret = read_secret(path).map_err(|why| refused(why.to_string()))?;
+    std::str::from_utf8(secret.bytes())
+        .map(str::to_owned)
+        .map_err(|_| refused("not UTF-8 text".to_owned()))
 }
 
 /// The bytes of the checked configuration file `path`, which the check of the app has read once already. Only a
@@ -1309,7 +1315,202 @@ async fn backup_piece(
 
 #[cfg(test)]
 mod tests {
-    use super::{SAME_FS_SLACK, env_lines, one_file_system};
+    use std::fs::Permissions;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::{SAME_FS_SLACK, Target, credentials_in, env_lines, one_file_system};
+    use crate::Error;
+
+    /// Credentials of the right form, whose secret is a marker that no refusal may hold.
+    const MARKED: &[u8] = b"key-id s3cret-marker\n";
+
+    /// A new empty folder of the test `name`.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bigbrotr-credentials-{}-{name}",
+            std::process::id()
+        ));
+        // A folder of an earlier process with the same id, which failed before its end.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `bytes` as the file `name` of `dir`, with `mode`.
+    fn file(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    /// The rule of the refusal `read` of the credentials file `path`: exit 2, a text that names the file and holds no
+    /// byte of it. Text that was used is never printed.
+    fn rule(path: &Path, read: Result<String, Error>) -> String {
+        let Err(e) = read else {
+            panic!("{}: used", path.display())
+        };
+        assert_eq!(e.exit_code(), 2, "{e}");
+        let text = e.to_string();
+        assert!(
+            !text.contains("s3cret") && !format!("{e:?}").contains("s3cret"),
+            "{}: the error holds a byte of the file",
+            path.display()
+        );
+        let head = format!("the backup credentials file {}: ", path.display());
+        text.strip_prefix(&head)
+            .and_then(|rest| rest.strip_suffix("; nothing was written"))
+            .unwrap_or_else(|| panic!("{text}"))
+            .to_owned()
+    }
+
+    fn refused(path: &Path) -> String {
+        rule(path, credentials_in(path))
+    }
+
+    /// The text of the credentials file `path`, which passes the rules.
+    fn used(path: &Path) -> String {
+        credentials_in(path).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    // Property (hostile; `key_file_rules` for the backup credentials, docs/spec/security.md#secrets "File rules"):
+    // the credentials file is read under the file rules. A link is held to the file it names: a link to a file of mode
+    // 0600 is used, a link to a file of mode 0644 is refused. Non-UTF-8 bytes, a device, a file of another uid (root's
+    // /etc/passwd), a link to a FIFO (never opened: with no writer an open would never return) and a sparse file of
+    // 1 GiB (at most 4097 bytes read) are refused. Each refusal is exit 2, names the file and the rule, and holds no byte
+    // of the file. An empty file gives no text, which the target refuses: no line `<key id> <secret>`. Before the fix
+    // the link to the 0644 file was used. Source of truth: the rules of the spec, the modes and types of the files made
+    // here, and the owner that the kernel gives a new file. Not as root, which owns /etc/passwd.
+    #[test]
+    fn credentials_hostile_files() {
+        let dir = folder("hostile");
+        let link = |name: &str, target: &Path| {
+            let path = dir.join(name);
+            symlink(target, &path).unwrap();
+            path
+        };
+        let good = file(&dir, "good", MARKED, 0o600);
+        assert!(used(&link("to-good", &good)).as_bytes() == MARKED);
+        let world = refused(&link("to-world", &file(&dir, "world", MARKED, 0o644)));
+        assert!(world.starts_with("mode 0644: "), "{world}");
+        let text = file(&dir, "not-text", b"key-id s3cret\xff\xfe\n", 0o600);
+        assert_eq!(refused(&text), "not UTF-8 text");
+        let null = Path::new("/dev/null");
+        assert_eq!(refused(null), "a device, not a regular file");
+        let uid = std::fs::metadata(&good).unwrap().uid();
+        assert_ne!(uid, 0, "run the tests as a user that is not root");
+        let passwd = Path::new("/etc/passwd");
+        assert_eq!(std::fs::metadata(passwd).unwrap().uid(), 0);
+        assert_eq!(
+            refused(passwd),
+            format!("owned by uid 0, not by uid {uid}, which runs bigbrotr")
+        );
+        let fifo = dir.join("fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo: {made}");
+        std::fs::set_permissions(&fifo, Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            refused(&link("to-fifo", &fifo)),
+            "a FIFO, not a regular file"
+        );
+        let sparse = file(&dir, "sparse", b"", 0o600);
+        std::fs::File::options()
+            .write(true)
+            .open(&sparse)
+            .unwrap()
+            .set_len(1 << 30)
+            .unwrap();
+        assert_eq!(refused(&sparse), "more than 4096 bytes");
+        let empty = file(&dir, "empty", b"", 0o600);
+        assert_eq!(used(&empty), "");
+        let e = Target::parse("s3://bucket", || credentials_in(&empty))
+            .err()
+            .unwrap();
+        assert_eq!(e.exit_code(), 2);
+        assert!(e.to_string().contains("holds one line"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Property (restricted): a credentials file of mode 0000, and a file of mode 0600 in a folder of mode 0000, are
+    // refused with exit 2 and the error of the system, which names the file and no byte of it; with the folder 0700
+    // the file is used. Before the fix the text was `cannot be read: permission denied`, with no rule of the loader.
+    // Source of truth: the permissions set here. Not as root, which may open any file.
+    #[test]
+    fn credentials_unreadable_files() {
+        let dir = folder("closed");
+        let path = file(&dir, "backup_credentials", MARKED, 0o000);
+        let denied = "Permission denied (os error 13)";
+        assert_eq!(refused(&path), denied);
+        std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o000)).unwrap();
+        let inside = credentials_in(&path);
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(rule(&path, inside), denied);
+        assert!(used(&path).as_bytes() == MARKED);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Sets its flag when dropped, also when the reads of the test panic: the swapper then ends, and the scope returns.
+    struct Stop<'a>(&'a AtomicBool);
+
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // Property (race): another thread puts, again and again, a file of mode 0600 and a group-readable file (0640) at
+    // the path of the credentials file, each by the atomic rename of a hard link. Every read gives the text of the 0600
+    // file, or a refusal: of the mode, or of a file replaced between the check of the path and the open. The bytes of
+    // the 0640 file are never used; before the fix they were. The reads go on until 1,000 are done and both the 0600
+    // file and the 0640 file were seen: no time decides it. Source of truth: the two files made here, and rename(2),
+    // which replaces the path at once.
+    #[test]
+    fn credentials_swapped_while_read() {
+        let dir = folder("swap");
+        let right = b"key-id right-secret\n";
+        let good = file(&dir, "good", right, 0o600);
+        let bad = file(&dir, "bad", MARKED, 0o640);
+        let path = dir.join("backup_credentials");
+        std::fs::hard_link(&good, &path).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let swapper = s.spawn(|| {
+                let next = dir.join("next");
+                while !done.load(Ordering::Relaxed) {
+                    for from in [&bad, &good] {
+                        std::fs::hard_link(from, &next).unwrap();
+                        std::fs::rename(&next, &path).unwrap();
+                    }
+                }
+            });
+            let _stop = Stop(&done);
+            let (mut reads, mut used, mut mode) = (0, 0, 0);
+            while reads < 1_000 || used == 0 || mode == 0 {
+                assert!(!swapper.is_finished(), "the swapper ended");
+                reads += 1;
+                match credentials_in(&path) {
+                    Ok(text) => {
+                        assert!(
+                            text.as_bytes() == right,
+                            "the bytes of the 0640 file were used"
+                        );
+                        used += 1;
+                    }
+                    Err(e) => match rule(&path, Err(e)) {
+                        r if r.starts_with("mode 0640: ") => mode += 1,
+                        r => assert_eq!(r, "replaced while it was read"),
+                    },
+                }
+            }
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     // Property: one file system is found although a write between the two disk reads moved its free bytes, and two
     // file systems of different size are never one. Source of truth: the reads of system.disks measured on one file

@@ -128,6 +128,28 @@ async fn twice_is_noop() {
     assert_eq!(tables(&db).await, before);
 }
 
+// Property: `migrate` in `Mode::Check` after the PostgreSQL connection of the store ended (its backend terminated, the
+// engine up) reads the ledgers on a new connection and finds nothing pending, as before the end: a role that takes
+// its schema lock again checks the schema with it, and a failed check ends the role (collect, #1942). Source of truth:
+// `pg_terminate_backend` of the backend of the store, whose answer ends the session (SQLSTATE 57P01); the ledgers
+// that `twice_is_noop` proves equal to the files.
+#[tokio::test]
+async fn check_after_the_connection_ended() {
+    let db = TempDb::new().await;
+    assert_eq!(migrate(db.store(), Mode::Check).await.unwrap(), []);
+    let ended = db
+        .postgres()
+        .batch_execute("SELECT pg_terminate_backend(pg_backend_pid())")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        ended.code(),
+        Some(&tokio_postgres::error::SqlState::ADMIN_SHUTDOWN),
+        "{ended}"
+    );
+    assert_eq!(migrate(db.store(), Mode::Check).await.unwrap(), []);
+}
+
 // Property: a ledger whose SHA-256 differs from the file is refused with exit 2 and a message that names the file,
 // in each engine, by Apply and by Check. Source of truth: the file names of migrations/.
 #[tokio::test]

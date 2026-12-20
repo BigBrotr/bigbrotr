@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bigbrotr-census.workspace = true
 bigbrotr-core.workspace = true
 bigbrotr-net.workspace = true
 bigbrotr-store.workspace = true
@@ -16,6 +17,7 @@ prometheus-client.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true

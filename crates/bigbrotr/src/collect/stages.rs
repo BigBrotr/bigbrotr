@@ -141,22 +141,30 @@ struct Inner {
     copies: Counts,
     new: Counts,
     admit: Lags,
-    /// Live copies sent to the chain that no acknowledged W covers yet, by receive time.
-    live_waiting: BTreeMap<i64, u64>,
     live: Lags,
     derived: Lags,
-    queue: Queue,
-    history: BTreeSet<RelayId>,
-    left: BTreeSet<RelayId>,
-    holding: u32,
-    windows: Vec<Window>,
     fetched: Counts,
-    wanted_since_ms: Option<i64>,
+    run: Run,
     /// The hosts that refused collect, with the time of the last refusal.
     refused: HashMap<String, i64>,
     /// The counters of the sockets at each tick of the last 10 min and the one before, in the order of their times.
     /// At first the 0 of the start is among them.
     samples: VecDeque<Sample>,
+}
+
+/// What the parts of one run of the role tell of their own state: the stage, the runner and the acknowledgements of the
+/// chain. A run after a pause starts with none of it (`Tally::next_run`); the rest of the tally is by time or since the
+/// start of the process.
+#[derive(Default)]
+struct Run {
+    /// Live copies sent to the chain that no acknowledged W covers yet, by receive time.
+    live_waiting: BTreeMap<i64, u64>,
+    queue: Queue,
+    history: BTreeSet<RelayId>,
+    left: BTreeSet<RelayId>,
+    holding: u32,
+    windows: Vec<Window>,
+    wanted_since_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -294,16 +302,10 @@ impl Tally {
             copies: Counts::default(),
             new: Counts::default(),
             admit: Lags::default(),
-            live_waiting: BTreeMap::new(),
             live: Lags::default(),
             derived: Lags::default(),
-            queue: Queue::default(),
-            history: BTreeSet::new(),
-            left: BTreeSet::new(),
-            holding: 0,
-            windows: Vec::new(),
             fetched: Counts::default(),
-            wanted_since_ms: None,
+            run: Run::default(),
             refused: HashMap::new(),
             samples: VecDeque::from([Sample {
                 at_ms: since_ms,
@@ -316,6 +318,16 @@ impl Tally {
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The tally for the run of the role that starts now, the first or one after a pause: this tally, without what the
+    /// parts of the run before told of their own state. The clean stop of a pause ends the flow first, so no
+    /// acknowledgement of its last epochs comes here: their live copies would wait for the first acknowledgement after
+    /// the resume, which would add the pause to their lag. The runner tells nothing at its stop either, so its windows
+    /// would stay open in the summary.
+    pub(super) fn next_run(&self) -> Tally {
+        self.inner().run = Run::default();
+        self.clone()
     }
 
     /// A copy received at `recv_ms` by `method` that the stage sends to the chain at `now_ms`, decided by `how`. A live
@@ -338,21 +350,21 @@ impl Tally {
         }
         t.admit.add(now_ms, lag(recv_ms, now_ms), 1);
         if method == Method::Live {
-            *t.live_waiting.entry(recv_ms).or_default() += 1;
+            *t.run.live_waiting.entry(recv_ms).or_default() += 1;
         }
     }
 
     /// The copies that wait in the stage now.
     pub(super) fn queue(&self, q: Queue) {
-        self.inner().queue = q;
+        self.inner().run.queue = q;
     }
 
     /// An epoch acknowledged at `at_ms` with `w_ms` and the time of its slowest locator step: each live copy that its W
     /// covers is acknowledged now (docs/spec/flow.md#metrics, the stage `record`).
     pub(super) fn ack(&self, at_ms: i64, w_ms: i64, locators_ms: u32) {
         let mut t = self.inner();
-        let later = t.live_waiting.split_off(&w_ms.saturating_add(1));
-        let covered = std::mem::replace(&mut t.live_waiting, later);
+        let later = t.run.live_waiting.split_off(&w_ms.saturating_add(1));
+        let covered = std::mem::replace(&mut t.run.live_waiting, later);
         for (recv_ms, n) in covered {
             t.live.add(at_ms, lag(recv_ms, at_ms), n);
         }
@@ -368,14 +380,14 @@ impl Tally {
         holding: &BTreeSet<String>,
     ) {
         let mut t = self.inner();
-        t.history = history;
-        t.left = left;
-        t.holding = count(holding.len());
+        t.run.history = history;
+        t.run.left = left;
+        t.run.holding = count(holding.len());
     }
 
     /// The open windows of the plan.
     pub(super) fn windows(&self, windows: Vec<Window>) {
-        self.inner().windows = windows;
+        self.inner().run.windows = windows;
     }
 
     /// `n` bodies came for the body fetch at `at_ms`.
@@ -387,7 +399,7 @@ impl Tally {
 
     /// Since when the oldest session that waits on its wanted ids waits; `None` with none.
     pub(super) fn wanted_since(&self, since_ms: Option<i64>) {
-        self.inner().wanted_since_ms = since_ms;
+        self.inner().run.wanted_since_ms = since_ms;
     }
 
     /// The hosts of `hosts` refused collect at `at_ms`.
@@ -460,8 +472,8 @@ impl Tally {
                 backoff: s.backoff,
                 paused: s.paused,
                 refusing: s.refusing,
-                history: count(t.history.len()),
-                history_done: count(t.history.difference(&t.left).count()),
+                history: count(t.run.history.len()),
+                history_done: count(t.run.history.difference(&t.run.left).count()),
             },
             ingest: Ingest {
                 events_per_s: float(new) / per_s,
@@ -487,8 +499,9 @@ impl Tally {
             },
             history: History {
                 since: t.since.clone(),
-                open_from: t.windows.iter().map(|w| w.t_from).min().map(month),
+                open_from: t.run.windows.iter().map(|w| w.t_from).min().map(month),
                 open_to: t
+                    .run
                     .windows
                     .iter()
                     .map(|w| w.t_to.saturating_sub(1))
@@ -515,31 +528,31 @@ impl Tally {
                     ),
                     hosts: count(reading.seen.hosts.len()),
                     // The request ceiling and the connection budget of a host hold requests too: #1874.
-                    holding: t.holding,
+                    holding: t.run.holding,
                 },
                 permits: Permits {
                     live_bytes: reading.live_bytes,
                     history_bytes: reading.history_bytes,
                 },
                 admission: Admission {
-                    queue_bytes: t.queue.bytes,
-                    oldest_ms: age(t.queue.first_ms),
+                    queue_bytes: t.run.queue.bytes,
+                    oldest_ms: age(t.run.queue.first_ms),
                     copies_per_s: float(copies) / per_s,
                     new_ratio: ratio(new, copies),
                     // The verify pool that measures its busy time comes with #1874.
                     verify_busy_ratio: 0.0,
                 },
                 dedupe: Dedupe {
-                    fallback: u32::try_from(t.queue.fallback).unwrap_or(u32::MAX),
-                    oldest_ms: age(t.queue.fallback_first_ms),
+                    fallback: u32::try_from(t.run.queue.fallback).unwrap_or(u32::MAX),
+                    oldest_ms: age(t.run.queue.fallback_first_ms),
                 },
                 writer: Writer {
-                    hot_months: hot_months(&t.windows, at_ms),
+                    hot_months: hot_months(&t.run.windows, at_ms),
                     oldest_ms: age(reading.pinned_ms),
                     cold_bytes: reading.cold_bytes,
                 },
                 wanted: Wanted {
-                    oldest_ms: age(t.wanted_since_ms),
+                    oldest_ms: age(t.run.wanted_since_ms),
                     fetch_per_s: float(t.fetched.minute(at_ms)) / per_s,
                 },
                 derived: Derived {
@@ -724,6 +737,78 @@ mod tests {
         // A minute later no sample is left.
         let c = t.collect(at + 61_000, &Reading::default());
         assert_eq!((c.lag.live_p95_s, c.lag.admit_s), (0.0, 0.0));
+    }
+
+    // Property: a run of the role after a pause starts with none of what the parts of the run before told of their
+    // own state, on the one tally of the process: the live copies of the last epochs of the clean stop, whose
+    // acknowledgement came after the flow ended, count in no lag of the next run; the open windows, the copies that
+    // waited in the stage, the plan counts and the wait of the wanted ids are gone. What is since the start of the
+    // process stays: its start and its copies. Source of truth: the receive times and the acknowledgement of the
+    // second run written here, each lag by hand (the acknowledgement at 191 s less the receipt), rank 95 of 100; a
+    // tally that no run told anything, for the values of no state. Race: the acknowledgement of the tail never comes
+    // here, as in the clean stop of a pause. Hostile: the pause of 120 s is 60 times the real lag; with the tail
+    // counted, 20 of 120 copies have a lag of 132 s and the p95 is 131.994 s.
+    #[test]
+    fn next_run_forgets_the_run_before() {
+        let t = tally();
+        let base = 1_700_000_100_000;
+        for i in 0..100 {
+            let r = base + 50_000 + i * 10;
+            t.copy(r + 5, r, Method::Live, Decided::Map);
+        }
+        t.ack(base + 52_000, base + 51_500, 40);
+        // The tail of the clean stop, and the state of the stage and of the runner at that stop.
+        for i in 0..20 {
+            let r = base + 59_000 + i;
+            t.copy(r + 5, r, Method::Live, Decided::Map);
+        }
+        t.queue(Queue {
+            fallback: 3,
+            fallback_first_ms: Some(base + 58_000),
+            bytes: 4_096,
+            first_ms: Some(base + 58_000),
+        });
+        t.history(
+            BTreeSet::from([RelayId(1), RelayId(2)]),
+            BTreeSet::from([RelayId(2)]),
+            &BTreeSet::from(["a.example".to_owned()]),
+        );
+        t.windows(vec![Window {
+            t_from: 0,
+            t_to: 1_000,
+        }]);
+        t.wanted_since(Some(base + 57_000));
+
+        // The pause, then the next run: 100 live copies that one acknowledgement covers.
+        let next = t.next_run();
+        let recv: Vec<i64> = (0..100).map(|i| base + 189_000 + i * 10).collect();
+        for r in &recv {
+            next.copy(r + 5, *r, Method::Live, Decided::Map);
+        }
+        next.ack(base + 191_000, base + 190_000, 40);
+        let lags: Vec<i64> = recv.iter().map(|r| base + 191_000 - r).collect();
+        let at = base + 195_000;
+        let c = t.collect(at, &Reading::default());
+        assert_eq!(c.lag.live_p95_s, p95_by_hand(&lags));
+        assert_eq!(c.lag.live_p95_s, 1.95);
+        let none = tally().collect(at, &Reading::default());
+        assert_eq!(
+            (c.history.open_from.as_deref(), c.history.open_to.as_deref()),
+            (None, None)
+        );
+        assert_eq!(c.stages.writer.hot_months, none.stages.writer.hot_months);
+        assert_eq!((c.relays.history, c.relays.history_done), (0, 0));
+        assert_eq!(c.stages.hosts.holding, 0);
+        assert_eq!(
+            (c.stages.admission.queue_bytes, c.stages.admission.oldest_ms),
+            (0, 0)
+        );
+        assert_eq!(
+            (c.stages.dedupe.fallback, c.stages.dedupe.oldest_ms),
+            (0, 0)
+        );
+        assert_eq!(c.stages.wanted.oldest_ms, 0);
+        assert_eq!((c.since_ms, next.copies()), (1_700_000_000_000, 220));
     }
 
     // Property: the dedupe shares are since the start: the share of copies of known ids that the map answered without

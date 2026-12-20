@@ -237,8 +237,9 @@ const MEMBER_CRATES: &[(&str, Option<&str>, &[&str])] = &[
     (
         "bigbrotr",
         NORMAL,
-        // serde: toml and --json (#507, #549, #555); prometheus-client: the one registry (#593).
-        &["prometheus-client", "serde", "serde_json"],
+        // serde: toml and --json (#507, #549, #555); prometheus-client: the one registry (#593); sha2: the config_log
+        // hash (#1703).
+        &["prometheus-client", "serde", "serde_json", "sha2"],
     ),
     (
         "bigbrotr",

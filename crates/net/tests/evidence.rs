@@ -4,7 +4,7 @@
 //! when the dial started); one report of the first answer of each live `REQ` (`EOSE`, an event, `CLOSED`, `AUTH`,
 //! or 30 s of silence), with its delay; and the `EVENT`, `EOSE`, `OK` and `NEG-MSG` messages and the pongs that its
 //! sockets received, per 5-min bucket at their receive time, never a `NOTICE`, a `CLOSED` or an `AUTH`. The new
-//! connections of a table keep its global pace.
+//! connections of a table keep the gap of its global pace.
 //! Source of truth: the replay relays (their addresses, their accept log, the pings they answered), the frames of the
 //! tap and the waits that it plays on the tokio clock; never the code of the actor.
 
@@ -760,26 +760,27 @@ const STEP: Duration = Duration::from_millis(100);
 /// Steps before the test gives up: a hang guard.
 const STEPS: usize = 6_000;
 
-/// 40 relays on 4 addresses start at once, all beside one table, paced at `pace` when given: the times at which their
-/// relays accepted the upgrades. The test moves the paused clock itself, so no timer fires while a handshake runs.
-async fn start_many(pace: Option<usize>) -> Vec<Instant> {
+/// `per` relays on each of `addrs` addresses start at once, all beside one table, paced at `gap` when given: the
+/// times at which their relays accepted the upgrades, in order. The test moves the paused clock itself, so no timer
+/// fires while a handshake runs.
+async fn start_many(addrs: u8, per: usize, gap: Option<Duration>) -> Vec<Instant> {
     let mut nets = Vec::new();
-    for k in 1..=4 {
+    for k in 1..=addrs {
         let ip = Ipv4Addr::new(127, 0, 0, k);
-        let net = bigbrotr_replay::Server::spawn_on(ip, config(Vec::new(), 10, Vec::new()))
+        let net = bigbrotr_replay::Server::spawn_on(ip, config(Vec::new(), per, Vec::new()))
             .await
             .unwrap();
         nets.push(net);
     }
-    let addrs: Vec<_> = nets
+    let at: Vec<_> = nets
         .iter()
-        .flat_map(|n| (0..10).map(|r| n.addr(r)))
+        .flat_map(|n| (0..per).map(|r| n.addr(r)))
         .collect();
-    let first = spawn_evidence(addrs[0]);
-    if let Some(pace) = pace {
-        first.table.pace(pace);
+    let first = spawn_evidence(at[0]);
+    if let Some(gap) = gap {
+        first.table.pace(gap);
     }
-    let mut runs: Vec<Run> = addrs[1..]
+    let mut runs: Vec<Run> = at[1..]
         .iter()
         .zip(8..)
         .map(|(at, id)| first.beside(*at, RelayId(id)))
@@ -799,11 +800,12 @@ async fn start_many(pace: Option<usize>) -> Vec<Instant> {
             }
         }
         if dialled.iter().all(|d| *d) {
-            let accepted: Vec<Instant> = nets
+            let mut accepted: Vec<Instant> = nets
                 .iter()
-                .flat_map(|n| (0..10).flat_map(|r| n.counters(r).upgrades))
+                .flat_map(|n| (0..per).flat_map(|r| n.counters(r).upgrades))
                 .collect();
             assert_eq!(accepted.len(), runs.len());
+            accepted.sort();
             return accepted;
         }
         tokio::time::advance(STEP).await;
@@ -811,13 +813,31 @@ async fn start_many(pace: Option<usize>) -> Vec<Instant> {
     panic!("not every actor dialled");
 }
 
-/// Restricted: the new connections of a process keep the global pace that the caller gives, over all hosts and
-/// addresses: 40 relays on 4 addresses that start at once open at most 5 in any second; without the pace the limit
-/// of each address alone lets 16 through in the first second.
+/// Restricted: the new connections of a process keep the gap that the caller gives, over all hosts and addresses:
+/// 40 relays on 4 addresses that start at once, at a gap of 200 ms (the census part at the default key, 20), open at
+/// least 200 ms apart and at most 5 in any second; without the pace the limit of each address alone lets 16 through
+/// in the first second.
 #[tokio::test(start_paused = true)]
 async fn new_connections_keep_the_global_pace() {
-    let paced = start_many(Some(5)).await;
+    let gap = Duration::from_millis(200);
+    let paced = start_many(4, 10, Some(gap)).await;
+    let closest = paced.windows(2).map(|w| w[1] - w[0]).min().unwrap();
+    assert!(closest >= gap, "two opens {closest:?} apart");
     assert_eq!(most_within(&paced, Duration::from_secs(1)), 5);
-    let free = start_many(None).await;
+    let free = start_many(4, 10, None).await;
     assert_eq!(most_within(&free, Duration::from_secs(1)), 16);
+}
+
+/// Restricted: a part under one open a second holds: at a gap of 4 s (the census part at a key of 1), 6 relays on 6
+/// addresses that start at once open at 0, 4, 8, 12, 16 and 20 s, each at its turn and none early.
+#[tokio::test(start_paused = true)]
+async fn pace_below_one_a_second() {
+    let start = Instant::now();
+    let opened: Vec<Duration> = start_many(6, 1, Some(Duration::from_secs(4)))
+        .await
+        .into_iter()
+        .map(|t| t - start)
+        .collect();
+    let want: Vec<Duration> = (0..6).map(|k| Duration::from_secs(4 * k)).collect();
+    assert_eq!(opened, want);
 }

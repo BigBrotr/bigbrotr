@@ -62,9 +62,10 @@ threshold is a finding); the "gate:" and "flaky" lines of `.git/loop.log`;
 build and gate times against the last close; hosted runs: runner-minutes,
 queue wait, hours `dev` had no verdict; what each check
 caught since the last close (caught nothing: a finding with its cost, never
-a deletion); tests that failed then passed with no change. A test flaky
-twice or more: one PR that puts it in quarantine and a box "fix or delete
-<test> within 25 merged PRs". The gate is the owner's: a change to it is a
+a deletion); tests that failed then passed with no change (the `flaky:`
+issues and the "K flaky" of the "gate:" lines). A flaky test whose issue
+nobody fixes: one PR that puts it in quarantine (at most 48 h:
+`docs/spec/code.md#flaky`). The gate is the owner's: a change to it is a
 box; the workflows change under the lock `ci`.
 
 **soak** (no PR): read the staging instance, never change it:
