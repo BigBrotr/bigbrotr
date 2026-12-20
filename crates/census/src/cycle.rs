@@ -13,7 +13,6 @@
 //! waits for.
 
 use std::future::Future;
-use std::time::Duration;
 
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
@@ -90,10 +89,6 @@ pub async fn rounds(
     }
 }
 
-/// A read of the registry counts for `bb_census_relays` that takes longer is dropped: the loop of rounds waits for
-/// it.
-const COUNTS_WAIT: Duration = Duration::from_secs(5);
-
 /// The census lock of a database and the number of the first round of the run that holds it.
 pub struct Held {
     lock: CensusLock,
@@ -125,11 +120,13 @@ pub async fn start(store: &Store) -> Result<Held, bigbrotr_store::Error> {
 }
 
 /// Runs the rounds of `held` on `clock` until `stop` resolves, through a census chain on the writer of `store`, and
-/// sets the census metrics: the registry counts at the start and after each stored epoch. After the stop the chain
-/// commits the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock ends,
-/// whatever the run waits for then: an open round, a held chain, a read of the registry counts, or the chain that
-/// sends an epoch again. The chain is stopped first, so the run sends no insert after the loss; an insert that the
-/// server took before it still lands (docs/spec/data.md#writer-stopped).
+/// sets the census metrics: the registry counts from a read at the start and one after each stored epoch. A read
+/// runs beside the rounds, which never wait for it, and it has no timer: an epoch stored while a read still runs
+/// drops that read for a new one. After the stop the chain commits the last closed round, then the run ends.
+/// `Err(LockLost)` as soon as the session of the lock ends, whatever the run waits for then: an open round, a held
+/// chain, a read of the registry counts, or the chain that sends an epoch again. The chain is stopped first, so the
+/// run sends no insert after the loss; an insert that the server took before it still lands
+/// (docs/spec/data.md#writer-stopped).
 pub async fn run(
     store: &Store,
     held: Held,
@@ -143,13 +140,18 @@ pub async fn run(
     let (rows, rows_rx) = mpsc::channel(1);
     let mut chain = Chain(tokio::spawn(chain::census::run(rows_rx, writer, acks)));
     let until_stop = async {
-        counts(store, metrics).await;
         let looped = rounds(clock, first, &rows, metrics, stop);
-        tokio::pin!(looped);
+        let read = counts(store, metrics);
+        tokio::pin!(looped, read);
+        let mut reading = true;
         loop {
             tokio::select! {
                 ended = &mut looped => return ended,
-                Ok(()) = acked.changed() => counts(store, metrics).await,
+                () = &mut read, if reading => reading = false,
+                Ok(()) = acked.changed() => {
+                    read.set(counts(store, metrics));
+                    reading = true;
+                }
             }
         }
     };
@@ -185,16 +187,12 @@ impl Drop for Chain {
     }
 }
 
-/// Reads the registry counts into `bb_census_relays`. A read that fails or takes over `COUNTS_WAIT` keeps the last
-/// counts: the metric waits for the next stored round, and the rounds never wait for it.
+/// Reads the registry counts into `bb_census_relays`. A read that fails keeps the last counts: the metric waits for
+/// the read after the next stored epoch.
 async fn counts(store: &Store, metrics: &CensusMetrics) {
-    match tokio::time::timeout(COUNTS_WAIT, store.census_status()).await {
-        Ok(Ok(status)) => metrics.set_relays(&status.relays),
-        Ok(Err(e)) => tracing::warn!(error = %e, "the registry counts are not read"),
-        Err(_) => tracing::warn!(
-            wait_s = COUNTS_WAIT.as_secs(),
-            "the registry counts are not read in time"
-        ),
+    match store.census_status().await {
+        Ok(status) => metrics.set_relays(&status.relays),
+        Err(e) => tracing::warn!(error = %e, "the registry counts are not read"),
     }
 }
 

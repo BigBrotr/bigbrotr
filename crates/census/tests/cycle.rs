@@ -214,13 +214,23 @@ async fn registry_counts(db: &TempDb) -> Vec<(String, String, u64)> {
     counts
 }
 
-/// Waits until the loop on `clock` waits for the end `end` of its open round.
+/// Waits until the loop on `clock` waits for the end `end` of its open round; a round that never opens fails the test
+/// at `DEADLINE`.
 async fn open_until(clock: &Manual, end: i64) {
-    clock
-        .deadline()
-        .wait_for(|d| *d == Some(end))
+    let mut asked = clock.deadline();
+    tokio::time::timeout(DEADLINE, asked.wait_for(|d| *d == Some(end)))
         .await
+        .unwrap_or_else(|_| panic!("no round that ends at {end} opened in {DEADLINE:?}"))
         .unwrap();
+}
+
+/// Waits until `bb_census_relays` in `registry` has `pairs` series: a read of the registry counts has ended.
+async fn series(registry: &Registry, pairs: usize) {
+    let first = Instant::now();
+    while relay_series(registry).len() != pairs {
+        assert!(first.elapsed() < DEADLINE, "{:?}", relay_series(registry));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Moves `clock` to `at_ms`, where a round closes, and waits until the loop has sent it and opened the round that
@@ -350,6 +360,42 @@ async fn lost_lock_ends_the_run() {
     again.stop().await.unwrap();
 }
 
+// Property: a lost lock ends a run at once also while a read of the registry counts waits, and the rounds do not wait
+// for that read: the first round opens while the read waits on a table lock that the test holds to its end, and the
+// run ends with `LockLost` when the session of its lock ends. The clock never moves and the read has no timer, so a
+// run that waited for the read would never end. Source of truth: `LOCK TABLE relay IN ACCESS EXCLUSIVE MODE` (the
+// PostgreSQL manual, "Table-level Locks": it conflicts with every read of the table), the lock on `relay` that
+// `pg_locks` shows as not granted, and `pg_terminate_backend` of the pid that holds the census key.
+#[tokio::test]
+async fn lost_lock_ends_a_read_of_the_counts() {
+    let db = TempDb::new().await;
+    let clock = Manual::new(T0);
+    let pg = db.postgres();
+    pg.batch_execute("BEGIN; LOCK TABLE relay IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+
+    let run = Run::start(&db, &clock).await;
+    let first = Instant::now();
+    while pg
+        .query_one(
+            "SELECT count(*) FROM pg_locks WHERE relation = 'relay'::regclass AND NOT granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+        != 1
+    {
+        assert!(first.elapsed() < DEADLINE, "no read waits on relay");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    end_lock_session(&db).await;
+    assert!(matches!(run.ended().await, Err(Error::LockLost)));
+    pg.batch_execute("ROLLBACK").await.unwrap();
+}
+
 // Property: `bb_census_relays` holds the registry counts from the start of a run, and after a stored round the counts
 // of that time: a pair that has no relay any more has no series. Source of truth: the census rows of
 // docs/spec/flow.md#metrics; `SELECT state, health, count(*) FROM relay GROUP BY 1, 2`, run here on the seeded rows.
@@ -372,6 +418,7 @@ async fn relay_counts_follow_the_registry() {
     let mut registry = Registry::default();
     let metrics = bigbrotr_census::metrics::register(&mut registry);
     let run = Run::start_with(&db, &clock, metrics).await;
+    series(&registry, 3).await;
     assert_eq!(relay_series(&registry), registry_counts(&db).await);
     assert_eq!(
         relay_series(&registry),
@@ -388,11 +435,7 @@ async fn relay_counts_follow_the_registry() {
         .unwrap();
     close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
     // The chain stores the round within its 10 s epoch, then the run reads the registry again.
-    let first = Instant::now();
-    while relay_series(&registry).len() != 2 {
-        assert!(first.elapsed() < DEADLINE, "{:?}", relay_series(&registry));
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    series(&registry, 2).await;
     assert_eq!(rounds(&db).await.len(), 1);
     assert_eq!(relay_series(&registry), registry_counts(&db).await);
     run.stop().await.unwrap();
