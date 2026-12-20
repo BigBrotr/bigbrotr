@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
@@ -42,6 +42,7 @@ use super::scheduler::fetch::{self, Fetch, Wanted};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::samples::{self, Held};
 use super::scheduler::unserved::Tally;
+use crate::date::now_ms;
 
 /// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01 and 2023-12-01 at 00:00.
 const OCT_1: u64 = 1_696_118_400;
@@ -61,11 +62,6 @@ impl Resolve for Loopback {
     async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
         Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
     }
-}
-
-fn now_ms() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    i64::try_from(since.as_millis()).unwrap()
 }
 
 /// The reports of the actors, taken in order; each that the test does not keep goes to the admission stage, as the

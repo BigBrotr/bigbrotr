@@ -10,12 +10,12 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::relay_state::Words;
 
+use super::form::thousands;
 use super::form::{
     DOT, between, count, day, hour_minute, labelled, minute, or_dash, percent, second, secs_ms,
     table, window, word,
 };
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
-use super::thousands;
 use crate::cli::Style;
 
 /// The widest URL in the column of a table on a terminal; the view of one relay cuts it at `LINE_CHARS`.

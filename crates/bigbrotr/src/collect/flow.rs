@@ -25,6 +25,8 @@ use tokio::sync::{mpsc, watch};
 
 use super::rows::Rows;
 use crate::config::{self, Derived};
+use crate::date::unix_ms;
+use crate::render::form::ratio;
 
 /// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
 /// subscription first past the history guard (start value).
@@ -232,12 +234,6 @@ impl Sampled {
     }
 }
 
-// The lint guards against a silent cut; a share needs a float, and its last bits change no comparison.
-#[allow(clippy::as_conversions)]
-fn ratio(a: u64, b: u64) -> f64 {
-    if b == 0 { 0.0 } else { a as f64 / b as f64 }
-}
-
 /// The running actors of the role, by relay. The history runner adds and removes them at each read of the registry
 /// (docs/spec/collect.md#relays); the steering reads them. No guard lives across an await.
 pub(super) type Actors = Arc<RwLock<BTreeMap<RelayId, Handle>>>;
@@ -415,13 +411,6 @@ impl Flow {
         self.steer.credit(&self.cold.borrow());
         self.rows.tick(at).await;
     }
-}
-
-fn unix_ms(at: SystemTime) -> i64 {
-    at.duration_since(SystemTime::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_millis()).ok())
-        .unwrap_or(0)
 }
 
 /// The channel of the chain times, sized as the governor takes them.

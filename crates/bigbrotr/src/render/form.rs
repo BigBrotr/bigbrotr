@@ -1,13 +1,14 @@
-//! The forms of values for people (docs/spec/cli.md#output): times in UTC, durations, counts, the words of the
-//! documents, and one table that aligns on a terminal and is tab-separated in a pipe.
+//! The forms of values for people (docs/spec/cli.md#output): times in UTC, durations, counts, sizes, the words of the
+//! documents, and one table that aligns on a terminal and is tab-separated in a pipe. Every text of the binary takes
+//! its numbers from here.
 
 use std::fmt::Write;
 
 use serde::Serialize;
 
 use super::inert::inert_line;
-use super::thousands;
 use crate::cli::Style;
+use crate::config::GB;
 use crate::date::Date;
 
 /// `—`: a value that is not measured (docs/spec/cli.md#output, "Not measured").
@@ -17,6 +18,88 @@ pub(crate) const DASH: &str = "—";
 pub(crate) const DOT: &str = " · ";
 
 const DAY_MS: i64 = 86_400_000;
+
+/// 2212 as `2,212`.
+pub(crate) fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `3.0 M`.
+pub(crate) fn millions(n: u64) -> String {
+    let tenths = (n + 50_000) / 100_000;
+    format!("{}.{} M", tenths / 10, tenths % 10)
+}
+
+/// Bytes as GB with two decimals, the form of the shares table (docs/spec/config.md#shares).
+pub(crate) fn gb(bytes: impl Into<u128>) -> String {
+    let hundredths = (bytes.into() * 100 + u128::from(GB / 2)) / u128::from(GB);
+    format!("{}.{:02}", hundredths / 100, hundredths % 100)
+}
+
+/// GB with one decimal: the computed need.
+pub(crate) fn gb1(bytes: u64) -> String {
+    let tenths = (bytes + GB / 20) / (GB / 10);
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+/// GB with no decimals when whole: `"6GB"`, `10 GB`.
+pub(crate) fn gb_short(bytes: u64) -> String {
+    if bytes.is_multiple_of(GB) {
+        (bytes / GB).to_string()
+    } else {
+        gb(bytes)
+    }
+}
+
+/// Bytes as whole MB (10^6 B), rounded.
+pub(crate) fn mb(bytes: u64) -> String {
+    thousands((bytes + 500_000) / 1_000_000)
+}
+
+/// A size for people: TB from 10^12 B, else GB, two decimals.
+pub(crate) fn size(bytes: u64) -> String {
+    if bytes >= 1_000_000_000_000 {
+        format!("{} TB", gb(bytes / 1000))
+    } else {
+        format!("{} GB", gb(bytes))
+    }
+}
+
+/// Bytes for people: MB below 1 GB, with one decimal below 10 MB; else as `size`.
+pub(crate) fn bytes(b: u64) -> String {
+    if b < 10_000_000 {
+        format!("{:.1} MB", float(b) / 1e6)
+    } else if b < 1_000_000_000 {
+        format!("{} MB", mb(b))
+    } else {
+        size(b)
+    }
+}
+
+/// A count or a size as a float, for a ratio or a text: above 2^53 it loses digits that no reader sees.
+#[allow(clippy::as_conversions)]
+pub(crate) fn float(x: u64) -> f64 {
+    x as f64
+}
+
+/// A non-negative float rounded to a whole number; `as` saturates, and NaN gives 0.
+#[allow(clippy::as_conversions)]
+pub(crate) fn whole(x: f64) -> u64 {
+    x.max(0.0).round() as u64
+}
+
+/// `a / b`; 0 when `b` is 0.
+pub(crate) fn ratio(a: u64, b: u64) -> f64 {
+    if b == 0 { 0.0 } else { float(a) / float(b) }
+}
 
 /// A count: separators on a terminal, bare digits in a pipe.
 pub(crate) fn count(style: &Style, n: u64) -> String {
@@ -191,7 +274,27 @@ pub(crate) fn table(
 
 #[cfg(test)]
 mod tests {
-    use super::{between, milli, second, span, window};
+    use super::{
+        between, bytes, gb, gb_short, gb1, milli, millions, second, size, span, thousands, window,
+    };
+
+    // Property: sizes and counts round to their last digit, half up, in the units of 10^3: GB = 10^9 B. Source of truth:
+    // the rows of docs/spec/config.md#shares (2,388,517,662 B = 2.39 GB) and the examples of docs/spec/cli.md#output,
+    // worked by hand.
+    #[test]
+    fn sizes_and_counts() {
+        assert_eq!(gb(2_388_517_662_u64), "2.39");
+        assert_eq!(gb1(2_350_000_000), "2.4");
+        assert_eq!(gb_short(6_000_000_000), "6");
+        assert_eq!(gb_short(6_500_000_000), "6.50");
+        assert_eq!(size(3_190_000_000_000), "3.19 TB");
+        assert_eq!(bytes(4_150_000), "4.2 MB");
+        assert_eq!(bytes(41_499_999), "41 MB");
+        assert_eq!(bytes(2_400_000_000), "2.40 GB");
+        assert_eq!(millions(2_950_000), "3.0 M");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        assert_eq!(thousands(999), "999");
+    }
 
     // Property: a duration keeps two units at most and rounds to the smaller one. Source of truth: the durations of
     // docs/spec/cli.md (`1.8 s`, `41 s`, `2 h 10 min`, `31 h`, `6 d 3 h` for 6 d 2 h 53 min 1 s), worked by hand.

@@ -6,13 +6,13 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::url::RelayUrl;
 use serde_json::{Value, json};
 
-use crate::render::thousands;
+use crate::render::form::{gb, gb_short, gb1, millions, thousands};
 
 use super::kinds::{Left, Rule};
 use super::{
     AUTO_FLOOR, Collect, Config, Connections, Derived, DiskFreeMin, File, Finding, GB,
     HISTORY_FLOOR, Load, MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split,
-    WORKING_MEMORY, Window, build, derived, gb, gb_short, gb1, kinds, millions,
+    WORKING_MEMORY, Window, build, derived, kinds,
 };
 
 impl File {
@@ -147,8 +147,9 @@ impl File {
             Relays::Listed(l) => l.iter().map(RelayUrl::as_str).collect(),
             Relays::Discovered => Vec::new(),
         };
+        let shorter_lists = Load::prefixes(seeds, listed.iter().copied());
         let fits = (1..listed.len()).rev().find(|&k| {
-            let shorter = Load::listed(seeds, listed[..k].iter().copied());
+            let shorter = &shorter_lists[k - 1];
             let room = derived::room_for(share, shorter.events_per_day);
             match config.connections {
                 Connections::Auto => {

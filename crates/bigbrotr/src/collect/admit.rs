@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
@@ -33,6 +33,7 @@ use super::flow::Shares;
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
 use super::scheduler::unserved::{Tallies, Tally};
+use crate::date::now_ms;
 
 /// How often the stage tries to move W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
@@ -278,23 +279,33 @@ pub(super) struct Admission {
     pub(super) board: Board,
 }
 
+/// `step` until it succeeds: after each error a warning with `failed` and the wait, which doubles from
+/// `READ_RETRY_FIRST` up to `READ_RETRY_MAX`. The stage waits on an engine that is away, as the epochs do.
+async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>>>(
+    ids: usize,
+    failed: &'static str,
+    mut step: impl FnMut() -> F,
+) -> T {
+    let mut wait = READ_RETRY_FIRST;
+    loop {
+        match step().await {
+            Ok(done) => return done,
+            Err(e) => {
+                tracing::warn!(error = %e, ids, wait_ms = wait.as_millis(), "{failed}");
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(READ_RETRY_MAX);
+            }
+        }
+    }
+}
+
 /// The fallback read of the role, as the user of the store: sent again until ClickHouse answers.
 pub(super) fn read_of(store: Arc<Store>) -> Read {
     Arc::new(move |keys: Vec<Key>| {
         let store = Arc::clone(&store);
         Box::pin(async move {
-            let mut wait = READ_RETRY_FIRST;
-            loop {
-                match fallback::resolve(&store, &keys).await {
-                    Ok(found) => return found,
-                    Err(e) => {
-                        tracing::warn!(error = %e, ids = keys.len(), wait_ms = wait.as_millis(),
-                            "fallback read failed; read again after the wait");
-                        tokio::time::sleep(wait).await;
-                        wait = (wait * 2).min(READ_RETRY_MAX);
-                    }
-                }
-            }
+            let failed = "fallback read failed; read again after the wait";
+            retry(keys.len(), failed, || fallback::resolve(&store, &keys)).await
         })
     })
 }
@@ -305,14 +316,9 @@ pub(super) fn want_of(store: Arc<Store>) -> Want {
     Arc::new(move |relay: RelayId, ids: Vec<EventId>| {
         let store = Arc::clone(&store);
         Box::pin(async move {
-            let mut wait = READ_RETRY_FIRST;
             let at = SystemTime::now();
-            while let Err(e) = store.want(relay, at, &ids).await {
-                tracing::warn!(error = %e, ids = ids.len(), wait_ms = wait.as_millis(),
-                    "wanted rows not written; written again after the wait");
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(READ_RETRY_MAX);
-            }
+            let failed = "wanted rows not written; written again after the wait";
+            retry(ids.len(), failed, || store.want(relay, at, &ids)).await;
         })
     })
 }
@@ -322,18 +328,8 @@ pub(super) fn announcers_of(store: Arc<Store>) -> Announcers {
     Arc::new(move |ids: Vec<EventId>| {
         let store = Arc::clone(&store);
         Box::pin(async move {
-            let mut wait = READ_RETRY_FIRST;
-            loop {
-                match store.announcers(&ids).await {
-                    Ok(pairs) => return pairs,
-                    Err(e) => {
-                        tracing::warn!(error = %e, ids = ids.len(), wait_ms = wait.as_millis(),
-                            "announcers of bodies not read; read again after the wait");
-                        tokio::time::sleep(wait).await;
-                        wait = (wait * 2).min(READ_RETRY_MAX);
-                    }
-                }
-            }
+            let failed = "announcers of bodies not read; read again after the wait";
+            retry(ids.len(), failed, || store.announcers(&ids)).await
         })
     })
 }
@@ -1050,13 +1046,6 @@ fn session_method(m: Method) -> Option<SessionMethod> {
         Method::Neg => Some(SessionMethod::Neg),
         Method::Import => None,
     }
-}
-
-/// The clock of collect, in Unix milliseconds: W is a time of it.
-pub(super) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]

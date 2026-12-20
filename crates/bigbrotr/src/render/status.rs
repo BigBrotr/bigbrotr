@@ -8,7 +8,9 @@ use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectStatus, Delivery, MaintainStatus, MemoryUse, RoleState, StatusDoc,
 };
 
-use super::form::{DASH, DOT, between, count, labelled, minute, or_dash, percent, span, word};
+use super::form::{
+    DASH, DOT, between, count, gb, gb1, labelled, minute, or_dash, percent, span, word,
+};
 use super::inert::inert_line;
 use crate::cli::Style;
 
@@ -318,21 +320,9 @@ fn disk_size(bytes: u64) -> String {
     } else if bytes >= 10_000_000_000 {
         format!("{} GB", (bytes + 500_000_000) / 1_000_000_000)
     } else if bytes >= 1_000_000_000 {
-        format!("{} GB", gb(bytes, 1))
+        format!("{} GB", gb1(bytes))
     } else {
         format!("{} MB", (bytes + 500_000) / 1_000_000)
-    }
-}
-
-/// GB with one or two decimals.
-fn gb(bytes: u64, decimals: u32) -> String {
-    let unit = 10u64.pow(9 - decimals);
-    let n = (bytes + unit / 2) / unit;
-    let scale = 10u64.pow(decimals);
-    if decimals == 1 {
-        format!("{}.{}", n / scale, n % scale)
-    } else {
-        format!("{}.{:02}", n / scale, n % scale)
     }
 }
 
@@ -349,7 +339,7 @@ fn disk(doc: &StatusDoc) -> Vec<String> {
             format!(
                 "{guard}: about {} at +{} GB/day",
                 days_words(days),
-                gb(growth, 1)
+                gb1(growth)
             )
         }
     };
@@ -379,11 +369,7 @@ fn days_words(days: u32) -> String {
 
 /// `2.1 / 2.48 GB`: the reading with one decimal, the limit with two.
 fn memory(m: &MemoryUse) -> String {
-    format!(
-        "{} / {} GB",
-        or_dash(m.used_bytes, |u| gb(u, 1)),
-        gb(m.limit_bytes, 2)
-    )
+    format!("{} / {} GB", or_dash(m.used_bytes, gb1), gb(m.limit_bytes))
 }
 
 /// `s3 · last ok 31 h ago ! · verified 41 of 112 partitions this cycle · last failure none`; `!` while `BackupLate`

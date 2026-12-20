@@ -1,13 +1,14 @@
-//! `bigbrotr health collect` at v0.1 (docs/spec/cli.md#short-commands): ready when the last epoch was acknowledged in
-//! the last 30 s (docs/spec/collect.md#start-stop-crash). A `batch` row has no time of its acknowledgement, so W
-//! stands for it: the admission stage moves W to 1 s before its clock every 500 ms, also with no event, while no
-//! report waits (`admit`). W is a time of collect's clock, and the check runs in its container. `/readyz` replaces
-//! the rule at v0.3.
+//! The readiness of collect (docs/spec/collect.md#start-stop-crash, "Ready"; docs/spec/deploy.md#monitoring): both
+//! engines answer and the last epoch was acknowledged in the last 30 s. One check for `bigbrotr health collect` and
+//! `/readyz`, with one text. A `batch` row has no time of its acknowledgement, so W stands for it: the admission stage
+//! moves W to 1 s before its clock every 500 ms, also with no event, while no report waits (`admit`). W is a time of
+//! collect's clock, and the check runs in its container.
 
 use bigbrotr_store::{Error, Store};
 
 use crate::cli::Out;
-use crate::render::thousands;
+use crate::date::now_ms;
+use crate::render::form::thousands;
 
 /// The oldest W that is still ready, as an age in milliseconds.
 const READY_MS: i64 = 30_000;
@@ -15,33 +16,35 @@ const READY_MS: i64 = 30_000;
 /// Exit 0 when ready; 1 with one line on stderr when not ready or an engine does not answer. One try: Compose runs
 /// the check again.
 pub(crate) fn health(out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match crate::engines(out).and_then(|e| Ok((e, crate::runtime(out)?)))
-    {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let verdict = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg).await.map_err(|e| {
-            format!(
-                "collect is not reachable: {}: {}",
-                crate::store_problem(&e).title,
-                cause(&e)
-            )
-        })?;
-        // An engine that answers but cannot give W (no schema, no grant) is the cause as the engine says it.
-        let w_ms = store
-            .w_ms()
-            .await
-            .map_err(|e| format!("collect is not ready: {}", cause(&e)))?;
-        ready(w_ms, super::admit::now_ms()).map_err(|why| format!("collect is not ready: {why}"))
-    });
-    match verdict {
+    match runtime.block_on(readiness(&ch, &pg)) {
         Ok(()) => 0,
         Err(line) => {
             out.line(&line);
             1
         }
     }
+}
+
+/// The check: `Err` is the line that says why collect is not ready, with each cause under an engine error. Each check
+/// connects anew, so an engine that went away and came back is seen at the next check.
+pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
+    let store = Store::connect(ch, pg).await.map_err(|e| {
+        format!(
+            "collect is not reachable: {}: {}",
+            crate::store_problem(&e).title,
+            cause(&e)
+        )
+    })?;
+    // An engine that answers but cannot give W (no schema, no grant) is the cause as the engine says it.
+    let w_ms = store
+        .w_ms()
+        .await
+        .map_err(|e| format!("collect is not ready: {}", cause(&e)))?;
+    ready(w_ms, now_ms()).map_err(|why| format!("collect is not ready: {why}"))
 }
 
 /// The rule: ready when W is at most `READY_MS` before `now_ms`, a time of the same clock.

@@ -44,7 +44,12 @@ impl Seeds {
     /// The list of `BIGBROTR_SEEDS`, else the shipped one; `None` when there is neither. `Err` names the file and the
     /// line that cannot be read.
     pub(crate) fn load() -> Option<Result<Seeds, String>> {
-        if let Some(path) = std::env::var_os(ENV).filter(|p| !p.is_empty()) {
+        Seeds::load_from(std::env::var_os(ENV))
+    }
+
+    /// `load` with `var` as the value of `BIGBROTR_SEEDS`.
+    pub(crate) fn load_from(var: Option<std::ffi::OsString>) -> Option<Result<Seeds, String>> {
+        if let Some(path) = var.filter(|p| !p.is_empty()) {
             let name = path.to_string_lossy().into_owned();
             return Some(
                 std::fs::read_to_string(&path)

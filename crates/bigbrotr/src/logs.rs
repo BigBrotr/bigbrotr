@@ -7,7 +7,7 @@
 //! crates of other projects log at `warn` at most: their debug lines can hold frames and close reasons.
 
 use std::io::{IsTerminal, Write};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
@@ -20,7 +20,8 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::cli::{Color, Global};
-use crate::date::Date;
+use crate::date::unix_ms;
+use crate::render::form::{clock, day};
 
 /// Sets the global subscriber; `main` calls it once, before the dispatch. A role logs from `info`, a command from
 /// `warn`; each `-v` adds one level, `-q` keeps only errors.
@@ -170,23 +171,14 @@ impl Visit for Fields {
 
 /// RFC 3339 in UTC with milliseconds: `2026-12-14T09:05:03.042Z`.
 fn ts(at: SystemTime) -> String {
-    let ms = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let secs = u64::try_from(ms / 1000).unwrap_or(u64::MAX);
-    let day = Date::from_days(i64::try_from(secs / 86_400).unwrap_or(i64::MAX));
-    let s = secs % 86_400;
-    format!(
-        "{day}T{:02}:{:02}:{:02}.{:03}Z",
-        s / 3600,
-        s / 60 % 60,
-        s % 60,
-        ms % 1000
-    )
+    let ms = unix_ms(at).max(0);
+    format!("{}T{}.{:03}Z", day(ms), clock(ms), ms % 1000)
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
 

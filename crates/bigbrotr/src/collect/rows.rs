@@ -35,6 +35,7 @@ use tokio::sync::watch;
 
 use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
+use crate::date::unix_ms;
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
 pub(super) type Urls = Arc<RwLock<BTreeMap<RelayId, RelayUrl>>>;
@@ -472,11 +473,6 @@ fn time(unix_ms: i64) -> Option<SystemTime> {
     u64::try_from(unix_ms)
         .ok()
         .map(|ms| UNIX_EPOCH + Duration::from_millis(ms))
-}
-
-fn unix_ms(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn int(x: u64) -> i64 {

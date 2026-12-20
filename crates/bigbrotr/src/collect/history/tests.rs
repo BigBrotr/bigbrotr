@@ -602,6 +602,20 @@ impl Role {
         assert!(waited.is_ok(), "not reached: {what}");
     }
 
+    /// A crash of the role, as a SIGKILL leaves it: each task ends at the await where it is, so nothing more is written
+    /// and no row is closed; the actors lose their sockets.
+    fn crash(self) {
+        for t in self.tasks {
+            t.abort();
+        }
+        self.runner.abort();
+        self.stage.abort();
+        self.chain.abort();
+        for a in std::mem::take(&mut *self.actors.write().unwrap()).into_values() {
+            drop(a);
+        }
+    }
+
     /// The clean stop of the role: the runner, then the actors, then the stage and the chain.
     async fn stop(self) {
         let Role {
@@ -934,7 +948,7 @@ async fn registry_change_interrupts() {
     .await;
     // A step reads the clock, then takes the instant of its registry read: a step that begins after `t0` has that
     // instant at or after `t0`, and every step that reads the block begins after this one.
-    let t0 = admit::now_ms();
+    let t0 = crate::date::now_ms();
     let counter = Arc::clone(&role.steps);
     let s = role.steps();
     role.until("a step that begins after t0", || async {
@@ -1016,13 +1030,13 @@ async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
             session: SessionId(1),
             method: Method::Req,
             raw: e.to_json().into(),
-            recv_ms: admit::now_ms(),
+            recv_ms: crate::date::now_ms(),
             permit: pool.try_take(PoolKind::Live, 1).unwrap(),
         };
         let copy = verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
         epoch.push(copy, Seen::New);
     }
-    let now = admit::now_ms();
+    let now = crate::date::now_ms();
     testkit::seal(&mut epoch, now, now);
     writer.commit(&epoch).await.unwrap();
 }
@@ -1240,6 +1254,98 @@ async fn november_neg(db: &TempDb, relay: RelayId) -> Option<(String, u64, u64, 
         .fetch_optional()
         .await
         .unwrap()
+}
+
+// neg::wanted_survives_crash. Property: the announcement of a body that no relay gave yet survives a crash of the role,
+// and is fetched after the restart. One NIP-77 replay relay holds 20 events of 2023-11, none in the record. The tap
+// holds the end of its NEG session, so its body fetch never starts: the role crashes when the 20 `wanted` rows and the
+// `open` row of the session are on disk. The rows stay, all 20. The second role closes the open row of the first
+// (`interrupted`, its start repair), asks the window again and fetches each body: each id has its `req` sighting on the
+// relay, every `wanted` row is deleted, no row stays `open`, and a `neg` row ends `ok` with its window. Race: the crash
+// comes while the session waits on its bodies. The SIGKILL of the process is `kill_9_then_restart`. Source of truth:
+// the 20 ids of the corpus given to the replay relay; docs/spec/collect.md#nip77 ("After a crash the open NEG sessions
+// close `interrupted`; their wanted rows stay and are still fetched"); the rows read with SQL of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wanted_survives_crash() {
+    let db = TempDb::new().await;
+    let events = synthetic(20);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let a = relays[0].0;
+    let wanted = || pg_count(&db, "SELECT count(*) FROM wanted WHERE relay = $1", a);
+
+    let mut first = Role::start(&db, &relays, NOV_1).await;
+    first.hold_neg_end.send_replace(true);
+    let tapped = Arc::clone(&first.tapped);
+    first
+        .until(
+            "20 wanted rows, the NEG end held, its open row written",
+            || async {
+                wanted().await == 20
+                    && tapped.lock().unwrap().held.len() == 1
+                    && neg_rows(&db, a).await.iter().any(|(s, ..)| s == "open")
+            },
+        )
+        .await;
+    first.crash();
+    let open: Vec<u64> = db
+        .clickhouse()
+        .query("SELECT id FROM sessions FINAL WHERE method = 'neg' AND status = 'open'")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(!open.is_empty());
+    assert_eq!(wanted().await, 20);
+
+    let mut second = Role::start(&db, &relays, NOV_1).await;
+    let ids = hex_ids(&events);
+    let req_sighted = || async {
+        db.clickhouse()
+            .query(
+                "SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ? AND method = 'req'",
+            )
+            .bind(a.0)
+            .fetch_all::<String>()
+            .await
+            .unwrap()
+            .into_iter()
+            .collect::<BTreeSet<String>>()
+    };
+    second
+        .until(
+            "each body fetched, every wanted row deleted, a NEG session ok",
+            || async {
+                wanted().await == 0
+                    && req_sighted().await == ids
+                    && neg_rows(&db, a)
+                        .await
+                        .iter()
+                        .any(|(s, f, t)| s == "ok" && f < t)
+            },
+        )
+        .await;
+    second.stop().await;
+    let rows = neg_rows(&db, a).await;
+    assert!(!rows.iter().any(|(s, ..)| s == "open"), "{rows:?}");
+    for id in open {
+        let status: String = db
+            .clickhouse()
+            .query("SELECT toString(status) FROM sessions FINAL WHERE id = ?")
+            .bind(id)
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(status, "interrupted", "session {id}");
+    }
 }
 
 // scheduler::body_fetch_order, with the rows of a body that came (docs/spec/collect.md#nip77, "Wanted rows and the

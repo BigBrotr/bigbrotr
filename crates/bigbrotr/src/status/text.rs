@@ -10,10 +10,12 @@ use super::stages::{
     CHAIN_CALM, CHAIN_HOT, Collect, DEDUPE_FALLBACK, MERGES_CALM, MERGES_HOT, PARTS_CALM,
     PARTS_HOT, PARTS_STOP, WANTED_HOT,
 };
-use super::{RelayDoc, Variant, View, float, whole};
+use super::{RelayDoc, Variant, View};
 use crate::cli::Style;
-use crate::date::Date;
-use crate::render::{inert, size, thousands};
+use crate::render::form::{
+    DASH, bytes, count as n, float, labelled, or_dash, percent as pct, ratio, second, whole,
+};
+use crate::render::inert;
 
 pub(crate) fn status(view: &View, variant: Variant, style: &Style) -> String {
     if style.quiet {
@@ -29,11 +31,7 @@ pub(crate) fn status(view: &View, variant: Variant, style: &Style) -> String {
 
 /// A line with its label: aligned on a terminal, tab-separated in a pipe.
 fn row(s: &mut String, style: &Style, label: &str, text: &str) {
-    let _ = if style.tty {
-        writeln!(s, "{label:<10}{text}")
-    } else {
-        writeln!(s, "{label}\t{text}")
-    };
+    labelled(s, style, 10, label, text);
 }
 
 /// A line under the role line, indented by one column on a terminal.
@@ -45,56 +43,12 @@ fn sub(s: &mut String, style: &Style, label: &str, text: &str) {
     };
 }
 
-/// A count: separators on a terminal, bare digits in a pipe.
-fn n(style: &Style, v: u64) -> String {
-    if style.tty {
-        thousands(v)
-    } else {
-        v.to_string()
-    }
-}
-
-/// A value that `status` did not read, in a line of the default text (docs/spec/api.md#res-status).
-const DASH: &str = "—";
-/// The same, in a line of `--why`.
+/// A value of `--why` that `status` did not read (docs/spec/api.md#res-status); the default text has `DASH`.
 const NOT_READ: &str = "not read";
-
-/// `v` by `f`, or `—` when it was not read.
-fn or_dash<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
-    v.map_or_else(|| DASH.to_owned(), f)
-}
-
-/// A ratio as a percent with one decimal.
-fn pct(r: f64) -> String {
-    format!("{:.1} %", r * 100.0)
-}
-
-fn ratio(a: u64, b: u64) -> f64 {
-    if b == 0 { 0.0 } else { float(a) / float(b) }
-}
-
-/// Bytes for people: MB below 1 GB, with one decimal below 10 MB; else GB or TB.
-fn bytes(b: u64) -> String {
-    if b < 10_000_000 {
-        format!("{:.1} MB", float(b) / 1e6)
-    } else if b < 1_000_000_000 {
-        format!("{} MB", thousands((b + 500_000) / 1_000_000))
-    } else {
-        size(b)
-    }
-}
 
 /// A time of the rows: `YYYY-MM-DD HH:MM:SSZ`, UTC.
 fn time(ms: i64) -> String {
-    let secs = ms.div_euclid(1000);
-    let (day, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    format!(
-        "{} {:02}:{:02}:{:02}Z",
-        Date::from_days(day),
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+    format!("{}Z", second(ms))
 }
 
 /// An age or a wait: ms below 1 s, s below 1 min, then min.

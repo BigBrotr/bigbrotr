@@ -35,7 +35,7 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    fn new(
+    pub(crate) fn new(
         class: Class,
         name: &'static str,
         title: String,
@@ -51,6 +51,32 @@ impl Failure {
 
     pub(crate) fn usage(title: String, detail: String, fix: Vec<String>) -> Failure {
         Failure::new(Class::Usage, "usage", title, 400, detail, fix)
+    }
+
+    /// A file of `-c` that the command cannot run with: a retry without a change of the file fails again.
+    pub(crate) fn config(title: String, detail: String, fix: Vec<String>) -> Failure {
+        Failure::new(Class::Usage, "config", title, 400, detail, fix)
+    }
+
+    /// A fault of this process or its host (a runtime, a resolver, a port): no fix but the logs.
+    pub(crate) fn internal(title: String, detail: String) -> Failure {
+        Failure::new(Class::Runtime, "internal", title, 500, detail, Vec::new())
+    }
+
+    /// Something that the command needs does not answer or is not there yet, so a retry later can succeed: `name` is
+    /// the type of docs/spec/api.md#errors (`store-unavailable`, `no-status`, ...).
+    pub(crate) fn unavailable(
+        name: &'static str,
+        title: String,
+        detail: String,
+        fix: Vec<String>,
+    ) -> Failure {
+        Failure::new(Class::Runtime, name, title, 503, detail, fix)
+    }
+
+    /// Prints the problem and gives the exit code of its class.
+    pub(crate) fn print(self, out: &crate::cli::Out) -> u8 {
+        out.problem(&self.problem, crate::exit_code(self.class))
     }
 
     /// A command whose arguments this build reads but whose work is not in it yet: nothing done.
