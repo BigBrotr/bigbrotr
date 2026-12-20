@@ -277,21 +277,39 @@ async fn each_row_once() {
     assert_eq!(unmarked(&pg).await, 0);
 }
 
-// Property: every row of a round not yet copied goes into the epoch of the copy, before that epoch's rounds row
-// (docs/spec/statistics.md#reach-cut, "after that no row with at before {t1} can arrive"), however many rows sort
-// before it: a backlog of an import (round 0) or of the first copy after migration 0010 (rows of rounds) puts no row
-// of a round after its rounds row. Hostile input: 10,000 rows of round 0 and 10,001 rows of round 6 of a relay with
-// a lower id, both larger than one read, and one row of round 7 of a relay with a higher id. The last two rows of
-// round 6 are equal in one ms and fall in two reads; ClickHouse holds one of them already, as a stopped epoch leaves
-// it, so one of the two goes. Source of truth: the ClickHouse rows of each round counted with SQL after the commit of
-// the epoch with the rounds row of round 7, and both engines read with SQL after the backlog is copied.
+// Property: every row not yet copied goes into the epoch of the copy, before that epoch's rounds row
+// (docs/spec/statistics.md#reach-cut, "after that no row with at before {t1} can arrive": the rows of rounds up to
+// {R}, and the rows with round = 0, "written at once"), however many rows sort before it: a backlog of an import
+// (round 0) or of the first copy after migration 0010 (rows of rounds) puts no row after the rounds row. Hostile
+// input, each larger than or equal to one read: 10,000 rows of a relay with no host and the lowest id, which have no
+// census copy and stay unmarked; 10,000 rows of round 0 and 10,001 rows of round 6 of a relay with a lower id; one
+// row of round 7 of a relay with a higher id. The last two rows of round 6 are equal in one ms and fall in two reads;
+// ClickHouse holds one of them already, as a stopped epoch leaves it, so one of the two goes. Source of truth: the
+// ClickHouse rows of each round counted with SQL after the commit of the epoch with the rounds row of round 7, and
+// both engines read with SQL.
 #[tokio::test]
 async fn backlog_keeps_the_round_first() {
     let db = TempDb::new().await;
     let pg = session(&db).await;
+    let pseudo: i32 = pg
+        .query_one(
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             VALUES ('import:1', 1, 'import', 'active', $1, $1, 'import:1') RETURNING id",
+            &[&t(0)],
+        )
+        .await
+        .unwrap()
+        .get(0);
     let low = relay(&pg, "wss://low.example.com", "active", "up").await;
     let high = relay(&pg, "wss://high.example.com", "active", "up").await;
-    assert!(low < high);
+    assert!(pseudo < low && low < high);
+    pg.execute(
+        "INSERT INTO relay_state_log (relay, at, to_state, reason) \
+         SELECT $1, $2::timestamptz + g * interval '1 second', 'active', 'import:1' FROM generate_series(1, 10000) AS g",
+        &[&pseudo, &t(0)],
+    )
+    .await
+    .unwrap();
     let day = 86_400;
     for (round, reason, from) in [(None::<i32>, "import:1", t(0)), (Some(6), "round", t(day))] {
         pg.execute(
@@ -353,10 +371,119 @@ async fn backlog_keeps_the_round_first() {
             ch_count(&db, &of_round("rounds", 7)).await,
             ch_count(&db, &of_round("relay_state_log", 7)).await,
             ch_count(&db, &of_round("relay_state_log", 6)).await,
+            ch_count(&db, &of_round("relay_state_log", 0)).await,
         ),
-        (1, 1, 10_001)
+        (1, 1, 10_001, 10_000)
     );
-    while copy(&lock, &census, &mut writer).await > 0 {}
+    // Only the rows with no census copy are left, and a later call puts nothing.
+    let with_copy = |rows: Vec<Row>| -> Vec<Row> {
+        rows.into_iter()
+            .filter(|r| i64::from(r.0) != i64::from(pseudo))
+            .collect()
+    };
+    assert_eq!(in_clickhouse(&db).await, with_copy(in_postgres(&pg).await));
+    assert_eq!(unmarked(&pg).await, 10_000);
+    assert_eq!(copy(&lock, &census, &mut writer).await, 0);
+    assert_eq!(in_clickhouse(&db).await, with_copy(in_postgres(&pg).await));
+}
+
+// Property: a call that fails leaves the caller's epoch as it was, so the call made again puts each row once
+// (docs/spec/census.md#registry-writes, "each row once"; the round end never skips a call, so it makes a failed call
+// again). Hostile input: 10,000 rows of round 6, one read, and a later row whose health is no health word, so the
+// second read of the call fails after the copies of the first read are built. Restricted: before that, the engine
+// refuses the census's read of the ClickHouse copies. After each failure the epoch holds no row and no mark, and
+// neither engine changed. With the row repaired, a second call on the same epoch and one commit: ClickHouse equals
+// PostgreSQL, every row marked. Source of truth: both engines read with SQL here; the engine's refusal
+// (ACCESS_DENIED) and PostgreSQL's own text of the row for the failures.
+#[tokio::test]
+async fn failed_call_leaves_the_epoch() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+    let r = relay(&pg, "wss://failed.example.com", "active", "up").await;
+    pg.execute(
+        "INSERT INTO relay_state_log (relay, at, to_state, health, reason, round) \
+         SELECT $1, $2::timestamptz + g * interval '1 second', 'active', 'up', 'round', 6 \
+         FROM generate_series(1, 10000) AS g",
+        &[&r, &t(0)],
+    )
+    .await
+    .unwrap();
+    log(
+        &pg,
+        r,
+        t(20_000),
+        None,
+        "active",
+        Some("bogus"),
+        None,
+        "round",
+        Some(6),
+    )
+    .await;
+    let census = db.store_as("census").await;
+    let lock = census.census_lock().await.unwrap();
+    let mut writer = db.census_writer().await;
+    let mut epoch = CensusEpoch::new();
+
+    let on_copies = format!("SELECT ON {}.relay_state_log", db.name());
+    let admin = db.clickhouse();
+    let revoke = format!("REVOKE {on_copies} FROM census");
+    admin.query(&revoke).execute().await.unwrap();
+    let refused = lock.copy_missing(&census, &mut epoch).await.unwrap_err();
+    assert!(refused.to_string().contains("ACCESS_DENIED"), "{refused}");
+    assert!(epoch.is_empty());
+    let grant = format!("GRANT {on_copies} TO census");
+    admin.query(&grant).execute().await.unwrap();
+
+    assert!(lock.copy_missing(&census, &mut epoch).await.is_err());
+    assert!(epoch.is_empty());
+    assert!(in_clickhouse(&db).await.is_empty());
+    assert_eq!(unmarked(&pg).await, 10_001);
+
+    pg.execute(
+        "UPDATE relay_state_log SET health = 'up' WHERE health = 'bogus'",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        lock.copy_missing(&census, &mut epoch).await.unwrap(),
+        10_001
+    );
+    epoch.push_round(Round::open(6, 1), round_row(6));
+    writer.commit_census(&mut epoch).await.unwrap();
+    assert_eq!(in_clickhouse(&db).await.len(), 10_001);
+    assert_eq!(in_clickhouse(&db).await, in_postgres(&pg).await);
+    assert_eq!(unmarked(&pg).await, 0);
+    assert_eq!(copy(&lock, &census, &mut writer).await, 0);
+}
+
+// Property: two calls at once on one lock put each row once (docs/spec/census.md#registry-writes, "each row once"):
+// the second reads the rows of the first as rows of an epoch not acknowledged yet, because the first holds the
+// session of the lock from before its read of those rows until its own rows are among them. Race: both calls are
+// polled before either reads a row. Source of truth: both engines read with SQL here.
+#[tokio::test]
+async fn two_calls_at_once() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+    let r = relay(&pg, "wss://at-once.example.com", "active", "up").await;
+    for s in 1..=3 {
+        answered(&pg, r, s).await;
+    }
+    let census = db.store_as("census").await;
+    let lock = census.census_lock().await.unwrap();
+    let mut writer = db.census_writer().await;
+    let (mut a, mut b) = (CensusEpoch::new(), CensusEpoch::new());
+    let (in_a, in_b) = tokio::join!(
+        lock.copy_missing(&census, &mut a),
+        lock.copy_missing(&census, &mut b)
+    );
+    assert_eq!(in_a.unwrap() + in_b.unwrap(), 3);
+    for epoch in [&mut a, &mut b] {
+        if !epoch.is_empty() {
+            writer.commit_census(epoch).await.unwrap();
+        }
+    }
     assert_eq!(in_clickhouse(&db).await, in_postgres(&pg).await);
     assert_eq!(unmarked(&pg).await, 0);
 }

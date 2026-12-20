@@ -21,9 +21,11 @@ use crate::pg::rows::relay_state::{self, Logged};
 use crate::writer::{CensusEpoch, HostCopy, Refused, RelayCopy, StateLogRecord, StateLogRow};
 use crate::{Error, Store, ch_error};
 
-/// The rows of one read. The rows of rounds go in parts of this size until a part comes back short, all into the one
-/// epoch, so no row of a round comes after the `rounds` row of that epoch (docs/spec/statistics.md#reach-cut); the
-/// rows of no round (an import, a user transition) take one part a call, so their backlog goes over the rounds.
+/// The rows of one read. Every row not copied goes in parts of this size until a part comes back short, all into the
+/// one epoch, so none comes after the `rounds` row of that epoch: the cut by round counts on that for the rows of
+/// rounds and for the rows of no round, "written at once" (docs/spec/statistics.md#reach-cut). No cap on the rows of
+/// a call for that reason: the reads of a part are bounded by this size, and a call keeps about 200 bytes a row
+/// (estimate) until its epoch is acknowledged, 4 MB for an import of 19,286 addresses.
 const READ: usize = 10_000;
 
 /// The keys of one ClickHouse read: each is about 25 bytes of the query, under its default limit of 256 KiB.
@@ -54,10 +56,14 @@ impl CensusLock {
     /// Puts into `epoch` the `relay_state_log` rows of PostgreSQL that are not `copied` and that ClickHouse does not
     /// hold, after the `hosts` and `relays` copies they cite, and the `(relay, at)` set that it read: the writer marks
     /// it `copied` after the epoch's ClickHouse steps, never `WHERE NOT copied`, so a row committed after the read
-    /// waits for the next call. Once a round, before the `rounds` row of the epoch: it takes every row of a round, in
-    /// parts of `READ` rows by key, and one part of the rows of no round. Reads PostgreSQL on the session of the lock,
-    /// which the census's own rows of a round need, so none of them commits during the call, and ClickHouse as the
-    /// user of `store`.
+    /// waits for the next call. Once a round, before the `rounds` row of the epoch: it takes every row not copied, in
+    /// parts of `READ` rows by key. Reads PostgreSQL on the session of the lock, which the census's own rows of a
+    /// round need, so none of them commits during the call, and ClickHouse as the user of `store`.
+    ///
+    /// A call that fails leaves `epoch` as it was: the rows go into `epoch` after the last read, with their marks, so
+    /// the call made again puts each row once. The call holds the session from before it reads the rows of the
+    /// epochs not acknowledged until its own rows are among them: a second call at once on this lock waits, and
+    /// then takes none of the rows of the first.
     ///
     /// The drop compares whole rows, `at` cut to ms as in ClickHouse, by count: of the rows of one value it drops as
     /// many as ClickHouse holds more than PostgreSQL marks `copied`, counted over the parts of the call, so two equal
@@ -68,29 +74,26 @@ impl CensusLock {
     /// import pseudo relay) have no copy in a census epoch: they stay unmarked, with a warning. Returns the rows put
     /// into `epoch`.
     pub async fn copy_missing(&self, store: &Store, epoch: &mut CensusEpoch) -> Result<u64, Error> {
+        let pg = self.pg.lock().await;
         let mut call = Call {
             busy: self.in_flight(),
             used: HashMap::new(),
+            copies: CensusEpoch::new(),
             keys: Vec::new(),
             flight: HashSet::new(),
             sent: 0,
         };
-        let start = (i32::MIN, SystemTime::UNIX_EPOCH);
-        let pg = self.pg.lock().await;
-        let mut after = start;
+        let mut after = (i32::MIN, SystemTime::UNIX_EPOCH);
         loop {
-            let part = relay_state::not_copied(&*pg, true, after, READ).await?;
+            let part = relay_state::not_copied(&*pg, after, READ).await?;
             let Some(last) = part.last() else { break };
             after = (last.relay, last.at);
             let full = part.len() == READ;
-            call.part(&*pg, store, epoch, part).await?;
+            call.part(&*pg, store, part).await?;
             if !full {
                 break;
             }
         }
-        let part = relay_state::not_copied(&*pg, false, start, READ).await?;
-        call.part(&*pg, store, epoch, part).await?;
-        drop(pg);
         if call.keys.is_empty() {
             return Ok(0);
         }
@@ -102,7 +105,9 @@ impl CensusLock {
                 values: call.flight,
                 marked,
             });
-        epoch.push_marks(call.keys, Arc::new(tell));
+        drop(pg);
+        call.copies.push_marks(call.keys, Arc::new(tell));
+        epoch.absorb(call.copies);
         Ok(call.sent)
     }
 
@@ -126,6 +131,8 @@ struct Call {
     busy: HashSet<StateLogRecord>,
     /// The rows of each value that the call took as held by ClickHouse: two equal rows can fall in two parts.
     used: HashMap<StateLogRecord, u64>,
+    /// The copies of the parts read so far: an epoch of the call's own, so a read that fails leaves the caller's.
+    copies: CensusEpoch,
     /// The keys of the rows put or held, for the marks.
     keys: Vec<(i32, SystemTime)>,
     flight: HashSet<StateLogRecord>,
@@ -133,12 +140,11 @@ struct Call {
 }
 
 impl Call {
-    /// Puts into `epoch` the rows of `part` that are not busy and that ClickHouse does not hold, with their copies.
+    /// Takes the rows of `part` that are not busy and that ClickHouse does not hold, with their copies.
     async fn part(
         &mut self,
         pg: &impl GenericClient,
         store: &Store,
-        epoch: &mut CensusEpoch,
         part: Vec<Logged>,
     ) -> Result<(), Error> {
         let read: Vec<Read> = part
@@ -194,9 +200,9 @@ impl Call {
                 let pushed = copies(r.row.relay, &relays, &hosts)
                     .ok_or(Refused::ZeroId)
                     .and_then(|(relay, host)| {
-                        epoch.push_host_copy(host)?;
-                        epoch.push_relay_copy(relay)?;
-                        epoch.push_state_log(state_log_row(&r.row))
+                        self.copies.push_host_copy(host)?;
+                        self.copies.push_relay_copy(relay)?;
+                        self.copies.push_state_log(state_log_row(&r.row))
                     });
                 if let Err(e) = pushed {
                     tracing::warn!(relay = r.row.relay, error = %e, "a relay_state_log row has no census copy; it stays unmarked");
