@@ -952,7 +952,8 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
 /// epoch is sent again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and
 /// the keys that it deleted are returned. Any other `batch` row of this epoch number, of another writer, makes the
 /// INSERT fail: it never confirms this epoch. On both paths a journal row of this epoch number that this writer did not
-/// write is `CollectLocked` (`end_journal`), and the transaction is not committed.
+/// write is `CollectLocked` (`end_journal`), and the transaction is not committed. `limit` is a whole number of
+/// milliseconds (`writer::commit_limit`), the unit of `statement_timeout`: the server gets the limit of the writer.
 #[allow(clippy::too_many_arguments, reason = "the parts of one transaction")]
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,

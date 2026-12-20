@@ -946,6 +946,52 @@ async fn rows_by_time() {
     assert_eq!(got, want);
 }
 
+// Property: the longest `live` row that overlaps a range is in its evidence: a row from the first to the last ms of
+// its 5 min bucket, read from that last ms on, so 299,999 ms before `from`; the row of the same bucket that ends 1 ms
+// earlier is out, and so is the row of the bucket before, which ends at its own last ms. A bound nearer to `from`
+// than one bucket would lose the first row. Source of truth: the rows written here and
+// docs/spec/census.md#health-evidence (`at` and `last_at` of a `live` row lie in one 5 min UTC bucket), by hand.
+#[tokio::test]
+async fn live_row_of_a_whole_bucket() {
+    let db = TempDb::new().await;
+    let census = db.store_as("census").await;
+    let bucket = MONTH - 300_000;
+    let from = bucket + 299_999;
+    let none = (false, false);
+    let live = |relay, at: i64, last_at: i64| {
+        check(
+            "live",
+            relay,
+            at,
+            128,
+            "ok",
+            "",
+            None,
+            none,
+            0,
+            0,
+            Some(last_at),
+        )
+    };
+    insert_checks(
+        &db,
+        &[
+            live(1, bucket, from),
+            live(2, bucket, from - 1),
+            live(3, bucket - 300_000, bucket - 1),
+        ],
+    )
+    .await;
+    let got: Vec<_> = census
+        .census_rows(t(from), t(from + 1))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.relay.0, r.at_ms, r.check))
+        .collect();
+    assert_eq!(got, [(1, bucket, Check::Live { last_at_ms: from })]);
+}
+
 /// A small generator with no outside state: the same rows at each run.
 struct Lcg(u64);
 

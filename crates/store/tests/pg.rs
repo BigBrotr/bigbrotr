@@ -2119,6 +2119,44 @@ async fn held_commit_raises_the_limit() {
     );
 }
 
+// Property: a limit that follows a committed time is one whole number of ms for both timers, rounded up: after a
+// commit of 1.666999667 s the limit is 5.001 s (3 x it is 5.000999001 s), and a transaction held past it raises the
+// limit to 3 x 5.001 s = 15.003 s, whichever timer stops it. Before the fix of the review of PR #1908 (round 2) the
+// writer waited 5.000999001 s and PostgreSQL got 5,000 ms: when its 57014 reached the writer before the writer's
+// limit, the attempt added no time and the limit stayed (the review lost the time in 6 of 20 runs, each with such a
+// part of 0.71 ms or more); when the writer's wait ended first, the limit was 15.002997003 s. The committed time is
+// given (`Writer::with_commit_times`): no wait makes it. A lock on `batch` holds the attempt until the test ends the
+// lock. Source of truth: the arithmetic above, by hand, the error of `Writer::commit`, and
+// docs/spec/flow.md#commit-limit.
+#[tokio::test]
+async fn held_commit_past_a_limit_rounded_up() {
+    let db = TempDb::new().await;
+    let m = StoreMetrics::default();
+    let mut w = db
+        .writer()
+        .await
+        .with_metrics(m.clone())
+        .with_commit_times(&[Duration::from_nanos(1_666_999_667)]);
+    let mut epoch = bigbrotr_store::testkit::epoch(1);
+    bigbrotr_store::testkit::seal(&mut epoch, 1_796_860_799_900, 1_796_860_499_900);
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    match w.commit(&epoch).await {
+        Err(Error::Timeout { at, after_s: 5 }) => assert_eq!(at, "epoch transaction"),
+        Err(Error::Postgres { source, .. })
+            if source.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {}
+        other => panic!("the held attempt: {other:?}"),
+    }
+    assert_eq!(
+        m.epoch_commit_limit_seconds.get(),
+        Duration::from_millis(15_003).as_secs_f64()
+    );
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    assert_eq!(w.commit(&epoch).await.unwrap().epoch, 1);
+}
+
 // Property: the `governor` row carries the limit of the epoch transaction as `stages.store.commit_limit_ms`, the value
 // that the writer set on the metrics that collect gives both, and no such key while no transaction ran (0). Source of
 // truth: the value set on the metric handle, the row read by SQL.
