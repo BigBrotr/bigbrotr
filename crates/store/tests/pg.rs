@@ -17,6 +17,7 @@ use bigbrotr_store::governor::{self as gov, Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::relay_status::Tick;
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State as RoleState};
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
@@ -1631,9 +1632,10 @@ async fn reopens_after_terminate() {
         (
             snapshot.governor,
             snapshot.epochs.len(),
-            snapshot.marked_days.len()
+            snapshot.marked_days.len(),
+            snapshot.roles.len()
         ),
-        (None, 0, 0)
+        (None, 0, 0, 0)
     );
     end_backends(&db).await;
     assert_eq!(c.relay_statuses().await.unwrap().len(), 1);
@@ -1658,6 +1660,17 @@ async fn reopens_after_terminate() {
     end_backends(&db).await;
     c.count_connection(a, at).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1), "one count counts once");
+    end_backends(&db).await;
+    let census = RoleStatus {
+        role: Role::Census,
+        at,
+        state: RoleState::Running,
+        since: at,
+        fields: serde_json::Map::new(),
+    };
+    c.upsert_role_status(&census).await.unwrap();
+    end_backends(&db).await;
+    assert_eq!(c.snapshot(10).await.unwrap().roles, [census]);
 
     // The governor: a row at the first tick, none while the database takes no new connection, a row at the first
     // tick after it takes them again.

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Event, Level, RelayId, SessionId};
-use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, Change, CursorMove, Epoch, Stream};
@@ -30,8 +30,11 @@ mod chain {
     // samples beside the final rows, and the repeated rows of an epoch in its transaction.
 
     use bigbrotr_core::doc::CheckStatus;
+    use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
     use bigbrotr_store::pg::rows::marked_day::{self as marks, Locator as Loc};
-    use bigbrotr_store::writer::{CheckKind, CheckRow, Claim, Refused, SampleOutcome, SampleRow};
+    use bigbrotr_store::writer::{
+        CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow,
+    };
 
     /// The steps of the v0.3 chain, by the table each one inserts into, in order; `batch` is the transaction.
     const V03_STEPS: [&str; 12] = [
@@ -958,6 +961,232 @@ mod chain {
         testkit::seal(&mut second, SEAL_MS, W_MS);
         w.commit(&second).await.unwrap();
         assert_eq!(repeats(&db).await, [("events".to_owned(), 202_311, 1)]);
+    }
+
+    /// The reads of the `events` key that the user `collect` started in this database (the fallback read,
+    /// docs/spec/collect.md#dedupe-map), as the admin user reads `system.query_log`; `n` must be there. A `QueryStart`
+    /// row is logged before the answer, so a read that answered is never missing.
+    async fn key_reads(db: &TempDb, n: usize) -> usize {
+        db.query_log::<String>(
+            "SELECT query_id FROM system.query_log WHERE current_database = ? AND user = 'collect' \
+             AND type = 'QueryStart' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)')",
+            n,
+        )
+        .await
+        .len()
+    }
+
+    /// The rows of `events` that repeat an id: with merges stopped, every body row written after the first of its id.
+    async fn repeated_rows(db: &TempDb) -> u64 {
+        ch_count(db, "SELECT toUInt64(count() - uniqExact(id)) FROM events").await
+    }
+
+    /// The rows that the transactions added to `repeats` for `events`.
+    async fn events_repeats(db: &TempDb) -> i64 {
+        pg_count(
+            db,
+            "SELECT coalesce(sum(rows), 0)::bigint FROM repeats WHERE tbl = 'events'",
+        )
+        .await
+    }
+
+    async fn stop_merges(db: &TempDb) {
+        db.clickhouse()
+            .query("SYSTEM STOP MERGES events")
+            .execute()
+            .await
+            .unwrap();
+    }
+
+    // Property: the chain counts the bodies that came `Unsure` and whose `events` key an earlier epoch stored, and
+    // gives the total since it started in `Ack::repeated`: with merges of `events` stopped it equals
+    // `count() - uniqExact(id)` of `events` after every epoch, and the rows that the transactions added to `repeats`.
+    // `Unsure` bodies of 3 stored keys and of 2 new ones, the two kinds in one epoch too. An epoch with no `Unsure`
+    // body sends no read, each other one read. Source of truth: `events` read by SQL, and ClickHouse's own
+    // `system.query_log`.
+    #[tokio::test]
+    async fn unsure_repeats_counted() {
+        let db = TempDb::without_fsync().await;
+        stop_merges(&db).await;
+        let r = relays(&db, 1).await[0];
+        let events = synthetic(7);
+        let (stored, new) = (&events[..3], &events[3..5]);
+        let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+        let item = |e: &Event, seen| Item::Copy(copy(e, r, RECV0), seen, permit());
+        // The epochs, each with the copies it gets, and the total after it.
+        let epochs: [(Vec<(&Event, Seen)>, u64); 5] = [
+            (stored.iter().map(|e| (e, Seen::New)).collect(), 0),
+            (vec![(&stored[0], Seen::Unsure), (&new[0], Seen::Unsure)], 1),
+            (
+                vec![(&stored[1], Seen::Unsure), (&stored[2], Seen::Unsure)],
+                3,
+            ),
+            (vec![(&new[1], Seen::Unsure)], 3),
+            (vec![(&events[5], Seen::New)], 3),
+        ];
+        let mut reads = 0;
+        for (n, (copies, total)) in epochs.into_iter().enumerate() {
+            let unsure = copies.iter().any(|(_, seen)| *seen == Seen::Unsure);
+            for (e, seen) in copies {
+                run.send(item(e, seen)).await;
+            }
+            let ack = run.epoch().await;
+            assert_eq!(ack.repeated, total, "epoch {n}");
+            assert_eq!(repeated_rows(&db).await, total, "epoch {n}");
+            assert_eq!(events_repeats(&db).await, i64::try_from(total).unwrap());
+            reads += usize::from(unsure);
+            assert_eq!(key_reads(&db, reads).await, reads, "epoch {n}");
+        }
+        // The read of a later epoch is in the log: the epoch with no `Unsure` body logged none before it.
+        run.send(item(&events[6], Seen::Unsure)).await;
+        assert_eq!(run.epoch().await.repeated, 3);
+        assert_eq!(key_reads(&db, reads + 1).await, reads + 1);
+        run.stop().await;
+    }
+
+    // Property: copies of one id in one epoch are one body row, counted once: two `Unsure` copies of a stored id add
+    // 1; a `New` full copy and an `Unsure` lean copy of a stored id add 1 in either order (the row is unsure when one
+    // copy is, whichever copy gives the row); two `Unsure` copies, or an `Unsure` and a `New` copy, of a new id add 0.
+    // The copies are of a cold month, so they reach the epoch from a cold buffer. A merge then hides the repeats from
+    // SQL, never from the total, which was counted before the write; and a key that the merge kept is found again.
+    // Source of truth: `events` by SQL with merges stopped, before and after the merge, and the rule of
+    // docs/spec/data.md#events (one row per id).
+    #[tokio::test]
+    async fn unsure_copies_of_one_id_count_once() {
+        let db = TempDb::without_fsync().await;
+        stop_merges(&db).await;
+        let r = relays(&db, 2).await;
+        let ev = synthetic(5);
+        // The clock of 2026-12: the month of `synthetic`, 2023-11, is cold.
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let item =
+            |e: &Event, relay, level, seen| Item::Copy(copy_at(e, relay, level), seen, permit());
+        for e in [&ev[0], &ev[1], &ev[2]] {
+            run.send(item(e, r[0], Level::Full, Seen::New)).await;
+        }
+        // A cold buffer goes out once its first row waited 300 s.
+        let ack = run.epoch_at(run.clock.now() + 301_000).await;
+        assert_eq!((ack.repeated, repeated_rows(&db).await), (0, 0));
+        for (e, relay, level, seen) in [
+            (&ev[0], r[0], Level::Full, Seen::Unsure),
+            (&ev[0], r[1], Level::Full, Seen::Unsure),
+            (&ev[1], r[0], Level::Full, Seen::New),
+            (&ev[1], r[1], Level::Lean, Seen::Unsure),
+            (&ev[2], r[0], Level::Lean, Seen::Unsure),
+            (&ev[2], r[1], Level::Full, Seen::New),
+            (&ev[3], r[0], Level::Full, Seen::Unsure),
+            (&ev[3], r[1], Level::Full, Seen::Unsure),
+            (&ev[4], r[0], Level::Full, Seen::Unsure),
+            (&ev[4], r[1], Level::Full, Seen::New),
+        ] {
+            run.send(item(e, relay, level, seen)).await;
+        }
+        run.settle().await;
+        let cold = run.cold.borrow().relays.clone();
+        assert!(r.iter().all(|r| cold.contains_key(r)), "{cold:?}");
+        let ack = run.epoch_at(run.clock.now() + 301_000).await;
+        let before = repeated_rows(&db).await;
+        assert_eq!((ack.repeated, before), (3, 3));
+        db.clickhouse()
+            .query("SYSTEM START MERGES events")
+            .execute()
+            .await
+            .unwrap();
+        db.clickhouse()
+            .query("OPTIMIZE TABLE events FINAL")
+            .execute()
+            .await
+            .unwrap();
+        stop_merges(&db).await;
+        assert_eq!(repeated_rows(&db).await, 0, "the merge kept a repeat");
+        run.send(item(&ev[0], r[0], Level::Full, Seen::Unsure))
+            .await;
+        let ack = run.epoch_at(run.clock.now() + 301_000).await;
+        assert_eq!(ack.repeated, before + repeated_rows(&db).await);
+        assert_eq!(ack.repeated, 4);
+        run.stop().await;
+    }
+
+    async fn admin(db: &TempDb, sql: &str) {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+
+    // Property: the read of the `Unsure` keys of an epoch runs once, before any body of the epoch, and its answer holds
+    // over the attempts of the epoch. As the user `collect` without SELECT on `events`, the one grant it needs, the
+    // attempt fails before any body. An attempt whose `events` step failed after the engine took the rows of one month
+    // is sent again with no second read, so the rows that it left count as no repeat. Source of truth: the key that
+    // the epoch before stored, `events` by SQL, and `system.query_log`.
+    #[tokio::test]
+    async fn unsure_read_once_before_any_body() {
+        let db = TempDb::without_fsync().await;
+        stop_merges(&db).await;
+        let r = relays(&db, 1).await[0];
+        let ev = synthetic(2);
+        // 2023-12-08: a month after the month of `synthetic`.
+        let december = synthetic_at(1, 1_702_000_000).remove(0);
+        let mut w = db.writer().await;
+        let mut first = testkit::epoch(1);
+        first.push(copy(&ev[0], r, RECV0), Seen::New);
+        testkit::seal(&mut first, SEAL_MS, W_MS);
+        assert_eq!(w.commit(&first).await.unwrap().repeated, 0);
+        let mut second = testkit::epoch(2);
+        for e in [&ev[0], &ev[1], &december] {
+            second.push(copy(e, r, RECV0), Seen::Unsure);
+        }
+        testkit::seal(&mut second, SEAL_MS, W_MS);
+        let name = db.name();
+        admin(&db, &format!("REVOKE SELECT ON {name}.events FROM collect")).await;
+        assert!(w.commit(&second).await.is_err());
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
+        admin(&db, &format!("GRANT SELECT ON {name}.events TO collect")).await;
+        // The insert of 2023-11 lands; the one of 2023-12 is refused.
+        admin(
+            &db,
+            "ALTER TABLE events ADD CONSTRAINT november CHECK created_at < 1701388800",
+        )
+        .await;
+        assert!(w.commit(&second).await.is_err());
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 3);
+        admin(&db, "ALTER TABLE events DROP CONSTRAINT november").await;
+        assert_eq!(w.commit(&second).await.unwrap().repeated, 1);
+        assert_eq!(key_reads(&db, 1).await, 1);
+    }
+
+    // Property: a repeat across epochs is counted by the later epoch, also when its copy came while the earlier epoch
+    // was in flight with its `events` step not done: the read of an epoch runs at its commit, after the epoch before
+    // is acknowledged. Source of truth: `events` by SQL with merges stopped.
+    #[tokio::test]
+    async fn unsure_repeat_across_epochs_in_flight() {
+        let db = TempDb::without_fsync().await;
+        stop_merges(&db).await;
+        let r = relays(&db, 1).await[0];
+        let e = &synthetic(1)[0];
+        let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+        let mut running = run.running.take().unwrap();
+        db.revoke_insert("events").await;
+        run.send(Item::Copy(copy(e, r, RECV0), Seen::Unsure, permit()))
+            .await;
+        let due = run.deadline().await;
+        run.clock.set(due);
+        running.wait_for(Option::is_some).await.unwrap();
+        // The first epoch is in flight, its `events` insert refused: the second copy goes into the next epoch.
+        run.send(Item::Copy(copy(e, r, RECV0), Seen::Unsure, permit()))
+            .await;
+        run.settle().await;
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
+        db.grant_insert("events").await;
+        let want = run.last + 1;
+        let first = run
+            .acks
+            .wait_for(|a| a.is_some_and(|a| a.epoch == want))
+            .await
+            .unwrap()
+            .unwrap();
+        run.last = want;
+        assert_eq!(first.repeated, 0);
+        assert_eq!(run.epoch().await.repeated, 1);
+        assert_eq!(repeated_rows(&db).await, 1);
+        run.stop().await;
     }
 
     /// Makes the PostgreSQL table `table` (`n integer`) and holds it locked in a session on a thread of its own, until

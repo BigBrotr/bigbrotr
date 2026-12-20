@@ -179,6 +179,7 @@ async fn guard_closes_subscriptions() {
         hub: None,
         refused: None,
         board: Board::default(),
+        tally: Tally::default(),
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -680,6 +681,10 @@ struct Role {
     /// The cold bytes, as the writer publishes them to the rows.
     cold: watch::Receiver<ColdBytes>,
     acks: watch::Receiver<Option<Ack>>,
+    /// The dedupe map of the stage and the actors.
+    map: admit::SharedMap,
+    /// The tally of the stage summary, as the stage and the flow feed it.
+    tally: Tally,
     stopping: oneshot::Sender<()>,
     forward: tokio::task::JoinHandle<()>,
     stage: tokio::task::JoinHandle<()>,
@@ -739,6 +744,7 @@ impl Role {
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let board = Board::default();
         let mut registry = Registry::default();
+        let tally = Tally::default();
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
@@ -750,6 +756,7 @@ impl Role {
             hub: None,
             refused: Some(refused),
             board: board.clone(),
+            tally: tally.clone(),
         };
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
@@ -764,7 +771,8 @@ impl Role {
         ));
         let actors: Actors = Arc::default();
         let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
-        let shared = shared(ids, &NetMetrics::default(), &map);
+        let net = NetMetrics::default();
+        let shared = shared(ids, &net, &map);
         let pool = Pool::new(64 << 20, limits.max, 64 << 20);
         let rows = Rows::start(
             Coordination::connect(&db.postgres_url()).await.unwrap(),
@@ -777,12 +785,16 @@ impl Role {
         .await;
         let flow = super::super::governed_flow(
             limits,
-            &pool,
             Arc::clone(&actors),
             shares,
             (out, epoch),
             (rows, refused_rx),
             &StoreMetrics::default(),
+            Summary {
+                tally: tally.clone(),
+                pool: pool.clone(),
+                net: net.clone(),
+            },
         );
         let (times, times_rx) = mpsc::channel(1);
         let (done, ticked) = mpsc::unbounded_channel();
@@ -807,6 +819,8 @@ impl Role {
             running,
             cold,
             acks,
+            map,
+            tally,
             stopping,
             forward,
             stage,
@@ -2083,3 +2097,4 @@ fn bandwidth_config(bandwidth: &str) -> config::Derived {
 }
 
 mod chain;
+mod stages;

@@ -222,8 +222,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     ) -> Option<After> {
         let s = self.session(c, sub, at).await?;
         // The receive time is read after the last wait of the frame, its permit and the id of a session that it
-        // opens: collect moves W up to 1 s before an instant at which no copy is on its channel, so only the checks
-        // may lie between this instant and the channel (docs/spec/collect.md, W).
+        // opens: collect moves W up to 1 s before an instant at which no copy is on its channel, so only the checks,
+        // with their turn on the verify pool (bounded: `crate::verify`), may lie between this instant and the
+        // channel (docs/spec/collect.md, W).
         let recv_ms = self.ctx.shared.clock.unix_ms();
         s.frame(len);
         let r = Received {
@@ -234,7 +235,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             recv_ms,
             permit,
         };
-        let admitted = s.admit(&r, &self.ctx.shared);
+        let admitted = s.admit(r, &self.ctx.shared).await;
         match admitted {
             Ok(Ok(_)) => s.found += 1,
             Ok(Err(Reject::Skipped { .. })) => s.skipped(),
@@ -243,12 +244,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         // A session that the keepalive ends, ends at its last frame: never before a copy of it.
         c.last_frame_ms = recv_ms;
         match admitted {
-            Ok(Ok(copy)) => {
-                let copy = Report::Copy {
-                    copy,
-                    permit: r.permit,
-                };
-                self.emit(c, copy).await;
+            Ok(Ok((copy, permit))) => {
+                self.emit(c, Report::Copy { copy, permit }).await;
                 None
             }
             Ok(Err(_)) => None,

@@ -4,7 +4,9 @@
 //! Each admitted copy is checked against the filter of its session (`out_of_filter`, docs/spec/code.md#admitted),
 //! then the dedupe map decides whether it brings its body (docs/spec/collect.md#dedupe-map): a known id is only a
 //! sighting; an id that the map does not know waits for one batched read of the `events` key, which calls it known
-//! when the body store holds it and new when not. Every verdict is counted once in `bb_bigbrotr_admitted_total`.
+//! when the body store holds it and new when not. Every verdict is counted once in `bb_bigbrotr_admitted_total`, and
+//! each copy that goes to the chain once in the tally of the stage summary, with how the map decided it
+//! (`stages::Decided`).
 //!
 //! The stage is the only writer of the map; the actors read the fingerprints of their copies from it
 //! (`fingerprints`, docs/spec/collect.md#verification, step 8). The need ids of a NIP-77 session become held
@@ -37,6 +39,7 @@ use super::metrics::AdmitMetrics;
 use super::rows::Board;
 use super::scheduler::unserved::{Tallies, Tally};
 use super::spot::{Claims, Stretch, Verdict};
+use super::stages::{self, Decided};
 use crate::date::now_ms;
 
 /// How often the stage tries to move W.
@@ -356,6 +359,8 @@ pub(super) struct Admission {
     pub(super) refused: Option<mpsc::UnboundedSender<RelayId>>,
     /// The board of the relay status rows: the reject counts of each session end go there (`Board::rejected`).
     pub(super) board: Board,
+    /// The tally of the stage summary: each copy sent to the chain, and the copies that wait here.
+    pub(super) tally: stages::Tally,
 }
 
 /// `step` until it succeeds: after each error a warning with `failed` and the wait, which doubles from
@@ -493,6 +498,28 @@ struct Pending {
     permit: Permit,
 }
 
+/// How the stage reached the verdict of a copy that it writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// The map, with no read: a known id, or one that the map learned while its copy waited.
+    Map,
+    /// The fallback read of its batch.
+    Read,
+    /// A live copy that found the queue full: no read.
+    Unchecked,
+}
+
+impl By {
+    fn decided(self, seen: Seen) -> Decided {
+        match (seen, self) {
+            (Seen::Known { .. }, By::Read) => Decided::Read,
+            (Seen::Known { .. }, _) => Decided::Map,
+            (_, By::Unchecked) => Decided::Unchecked,
+            _ => Decided::New,
+        }
+    }
+}
+
 /// What the stage keeps of a session from its open row to its final row.
 struct Open {
     relay: RelayId,
@@ -546,6 +573,8 @@ struct Stage {
     asked: Vec<Pending>,
     /// History copies that found the queue full (docs/spec/collect.md#dedupe-map: history waits).
     waiting: VecDeque<Pending>,
+    /// The bytes of the copies in `queue`, `asked` and `waiting`.
+    held_bytes: u64,
     sessions: HashMap<SessionId, Open>,
     /// Copies that the map was asked about, and those whose id it knew: `bb_bigbrotr_dedupe_hit_ratio`. Floats count
     /// exactly up to 2^53 copies.
@@ -558,6 +587,7 @@ struct Stage {
     board: Board,
     /// The key of the process that makes the seed of the samples of each session, one that a relay cannot guess.
     seeds: RandomState,
+    tally: stages::Tally,
 }
 
 impl Stage {
@@ -578,6 +608,7 @@ impl Stage {
             queue: Vec::new(),
             asked: Vec::new(),
             waiting: VecDeque::new(),
+            held_bytes: 0,
             sessions: HashMap::new(),
             lookups: 0.0,
             hits: 0.0,
@@ -587,6 +618,7 @@ impl Stage {
             refused: admission.refused,
             board: admission.board,
             seeds: RandomState::new(),
+            tally: admission.tally,
         }
     }
 
@@ -750,7 +782,7 @@ impl Stage {
         let seen = read_map(&self.map).lookup(&p.copy.event().id);
         if let Seen::Known { .. } = seen {
             self.hits += 1.0;
-            return self.write(p).await;
+            return self.write(p, By::Map).await;
         }
         open.pending += 1;
         self.queue_or_wait(p).await
@@ -901,15 +933,18 @@ impl Stage {
     /// A copy that the map did not know, counted in `pending` of its session.
     async fn queue_or_wait(&mut self, p: Pending) -> Result<(), Closed> {
         if self.queue.len() + self.asked.len() < self.queue_max {
+            self.held_bytes += p.permit.bytes();
             self.queue.push(p);
             self.gauge();
             Ok(())
         } else if p.copy.method() == Method::Live {
             // A live copy never waits: verified and written; the engine merges a repeated body.
             self.done(p.copy.session());
-            self.write(p).await
+            self.write(p, By::Unchecked).await
         } else {
+            self.held_bytes += p.permit.bytes();
             self.waiting.push_back(p);
+            self.gauge();
             Ok(())
         }
     }
@@ -931,12 +966,13 @@ impl Stage {
         let now = now_ms();
         for p in std::mem::take(&mut self.asked) {
             self.done(p.copy.session());
+            self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
             let seen = if found.contains(&Key::of(p.copy.event())) {
                 write_map(&self.map).stray(&p.copy, now)
             } else {
                 write_map(&self.map).enter(&p.copy, self.acked + 1)
             };
-            self.send_copy(p, seen, true).await?;
+            self.send_copy(p, seen, true, By::Read).await?;
         }
         while self.queue.len() < self.queue_max
             && let Some(p) = self.waiting.pop_front()
@@ -945,7 +981,8 @@ impl Stage {
             let seen = read_map(&self.map).lookup(&p.copy.event().id);
             if let Seen::Known { .. } = seen {
                 self.done(p.copy.session());
-                self.write(p).await?;
+                self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
+                self.write(p, By::Map).await?;
             } else {
                 self.queue.push(p);
             }
@@ -956,10 +993,10 @@ impl Stage {
 
     /// A copy whose verdict is known or new by the map: it enters the map (a known id holds 48 h more and takes
     /// the fingerprint of this verified signature when it had none) and goes to the chain.
-    async fn write(&mut self, p: Pending) -> Result<(), Closed> {
+    async fn write(&mut self, p: Pending, by: By) -> Result<(), Closed> {
         let seen = write_map(&self.map).enter(&p.copy, self.acked + 1);
         let fresh = !matches!(seen, Seen::Known { .. });
-        self.send_copy(p, seen, fresh).await
+        self.send_copy(p, seen, fresh, by).await
     }
 
     /// The permit goes to the chain with the copy: it holds the bytes of the rows until their epoch is acknowledged,
@@ -969,19 +1006,29 @@ impl Stage {
     /// on, from any socket but a body fetch of the runner, is a body that arrives (docs/spec/collect.md#nip77): each
     /// other relay with a `wanted` row of it gets its `neg` sighting, then the rows go (`bodies`). A body of a fetch
     /// gets them after the final row of the session that asked for it.
-    async fn send_copy(&mut self, p: Pending, seen: Seen, fresh: bool) -> Result<(), Closed> {
+    async fn send_copy(
+        &mut self,
+        p: Pending,
+        seen: Seen,
+        fresh: bool,
+        by: By,
+    ) -> Result<(), Closed> {
         let result = match seen {
             Seen::Known { .. } => "known",
             Seen::New | Seen::Unsure => "new",
         };
+        let now = now_ms();
         self.shares.copy(
             p.copy.relay(),
             &p.copy.event().id,
             p.copy.method(),
             seen == Seen::New,
-            now_ms(),
+            now,
         );
         self.metrics.count(result, 1);
+        // Before the copy goes: the W that covers it goes after it.
+        self.tally
+            .copy(now, p.copy.recv_ms(), p.copy.method(), by.decided(seen));
         let (id, server, at_ms, session) = (
             p.copy.event().id,
             p.copy.relay(),
@@ -1009,11 +1056,25 @@ impl Stage {
         }
     }
 
+    /// The fallback queue on its gauge, and the copies that wait to the tally. The first in line of each list is
+    /// taken as its oldest: the actors stamp each copy before they send it, so the order of arrival is the order of
+    /// receipt up to the jitter of the report channel.
     fn gauge(&self) {
         let ids = self.queue.len() + self.asked.len();
         self.metrics
             .fallback_queue
             .set(i64::try_from(ids).unwrap_or(i64::MAX));
+        let first = |p: Option<&Pending>| p.map(|p| p.copy.recv_ms());
+        let fallback_first_ms = first(self.asked.first()).or(first(self.queue.first()));
+        self.tally.queue(stages::Queue {
+            fallback: u64::try_from(ids).unwrap_or(u64::MAX),
+            fallback_first_ms,
+            bytes: self.held_bytes,
+            first_ms: fallback_first_ms
+                .into_iter()
+                .chain(first(self.waiting.front()))
+                .min(),
+        });
     }
 
     /// An acknowledgement: the ids that entered since the one before carry one tag, which this confirms, so they stay
@@ -1411,6 +1472,7 @@ mod tests {
         acks: watch::Receiver<Option<Ack>>,
         metrics: AdmitMetrics,
         map: SharedMap,
+        tally: stages::Tally,
     }
 
     impl Run {
@@ -1450,6 +1512,7 @@ mod tests {
             let (acks_tx, acks) = watch::channel(None);
             let chain = tokio::spawn(chain::run(items_rx, db.writer().await, acks_tx));
             let metrics = AdmitMetrics::default();
+            let tally = stages::Tally::default();
             let (stopping, stopping_rx) = oneshot::channel();
             let stage = tokio::spawn(stage(
                 reports,
@@ -1468,6 +1531,7 @@ mod tests {
                     hub: None,
                     refused: None,
                     board: Board::default(),
+                    tally: tally.clone(),
                 },
                 stopping_rx,
             ));
@@ -1479,6 +1543,7 @@ mod tests {
                 acks,
                 metrics,
                 map,
+                tally,
             }
         }
 
@@ -1606,6 +1671,7 @@ mod tests {
                 refused: None,
                 board: Board::default(),
                 shares: Shares::default(),
+                tally: stages::Tally::default(),
             },
             stopping_rx,
         ));
@@ -1739,6 +1805,7 @@ mod tests {
                 refused: None,
                 board: Board::default(),
                 shares: Shares::default(),
+                tally: stages::Tally::default(),
             },
         );
         (s, chain, hub, toward)
@@ -2062,6 +2129,7 @@ mod tests {
             refused: None,
             board: Board::default(),
             shares: Shares::default(),
+            tally: stages::Tally::default(),
         }
     }
 
@@ -2319,6 +2387,128 @@ mod tests {
         assert_eq!(metrics.fallback_queue.get(), 0);
     }
 
+    // stages::tally_by_path. Property: each copy that the stage sends to the chain counts once in the tally of the stage
+    // summary, by how its verdict came: by the map with no read, by a fallback read that found the body, as a new body
+    // after a read, or unchecked, a live copy written at once while the fallback queue is full; while copies wait, the
+    // summary shows the ids in the queue, the bytes of every waiting copy, and the age of the first. The bodies that no
+    // read checked bound the repeated bodies from above. Source of truth: docs/spec/collect.md#dedupe-map ("When the
+    // queue is full, history waits. A live copy never waits"; the only source of repeated bodies), docs/spec/cli.md#status
+    // ("copies resolved in RAM"), the verdict counter of the stage, the copies this test sends, and `events` read by SQL
+    // with its merges stopped. Hostile: a live copy of a stored id while the queue is full. Race: that live copy and the
+    // history copy of the same id that waits for its answer. Restricted: the fallback read is held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tally_by_path() {
+        let db = TempDb::new().await;
+        db.clickhouse()
+            .query("SYSTEM STOP MERGES events")
+            .execute()
+            .await
+            .unwrap();
+        let a = relay(&db, "wss://a.example").await;
+        let events = synthetic(4);
+        let (stored, h2, h3, l1) = (&events[0], &events[1], &events[2], &events[3]);
+        let now = now_ms();
+        // A first run stores one body.
+        let run = Run::start(&db, 8, None, Vec::new()).await;
+        run.send(open(1, a, Method::Live, "{}", now)).await;
+        run.send(copy(stored, a, 1, Method::Live, now)).await;
+        run.send(end_with(
+            1,
+            a,
+            Method::Live,
+            (now, now + 1),
+            1,
+            BTreeMap::new(),
+        ))
+        .await;
+        let (stage, chain, _) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        let gate = Arc::new(Semaphore::new(0));
+        let mut run = Run::start(&db, 2, Some(Arc::clone(&gate)), Vec::new()).await;
+        let now = now_ms();
+        run.send(open(2, a, Method::Live, r#"{"limit":0}"#, now))
+            .await;
+        run.send(open(3, a, Method::Req, "{}", now - 20_000)).await;
+        // `stored` goes to the read that the gate holds, h2 fills the queue, h3 waits.
+        for e in [stored, h2, h3] {
+            run.send(copy(e, a, 3, Method::Req, now - 5)).await;
+        }
+        run.send(copy(l1, a, 2, Method::Live, now)).await;
+        run.send(copy(stored, a, 2, Method::Live, now)).await;
+        let rows = |id: &Event| {
+            format!(
+                "SELECT count() FROM events WHERE id = unhex('{}')",
+                hex::encode(id.id.0)
+            )
+        };
+        run.until(
+            "both live copies written while the read is held",
+            || async { count(&db, &rows(l1)).await == 1 && count(&db, &rows(stored)).await == 2 },
+        )
+        .await;
+        let c = run.tally.collect(now_ms(), &stages::Reading::default());
+        assert_eq!(
+            (c.stages.dedupe.fallback, c.stages.admission.queue_bytes),
+            (2, 3),
+            "two ids in the queue, three waiting copies of one byte each"
+        );
+        assert!(
+            c.stages.dedupe.oldest_ms >= 5 && c.stages.admission.oldest_ms >= 5,
+            "{c:?}"
+        );
+
+        gate.add_permits(16);
+        run.until("the answers of the read", || async {
+            count(&db, "SELECT count() FROM events").await == 5
+        })
+        .await;
+        // The map knows l1 now: no read.
+        run.send(copy(l1, a, 3, Method::Req, now)).await;
+        run.send(end_with(
+            3,
+            a,
+            Method::Req,
+            (now - 20_000, now),
+            4,
+            BTreeMap::new(),
+        ))
+        .await;
+        run.send(end_with(
+            2,
+            a,
+            Method::Live,
+            (now, now + 1),
+            2,
+            BTreeMap::new(),
+        ))
+        .await;
+        let tally = run.tally.clone();
+        let (stage, chain, metrics) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+
+        let c = tally.collect(now_ms(), &stages::Reading::default());
+        let (known, new) = (verdicts(&metrics, "known"), verdicts(&metrics, "new"));
+        assert_eq!((known, new), (2, 4));
+        assert_eq!(tally.copies(), known + new);
+        // Of the two copies of known ids, the map answered one (l1) with no read.
+        assert_eq!(c.ingest.dedupe_hit_ratio, 0.5);
+        assert_eq!(c.stages.admission.new_ratio, 4.0 / 6.0);
+        assert_eq!(
+            (c.stages.dedupe.fallback, c.stages.admission.queue_bytes),
+            (0, 0)
+        );
+        // Two of the four bodies went unchecked; one of them repeats a stored body.
+        assert_eq!(c.ingest.repeated_bodies_ratio, 0.5);
+        let repeated = count(&db, "SELECT toUInt64(count() - uniqExact(id)) FROM events").await;
+        assert_eq!(repeated, 1);
+        assert!(
+            c.ingest.repeated_bodies_ratio * 4.0 >= f64::from(u32::try_from(repeated).unwrap())
+        );
+    }
+
     // Property: W never passes the receive time of a live copy that waits for its fallback answer, so no epoch
     // claims a live window over a copy that is not in it; once the answer comes, the copy is written and W moves on.
     // Source of truth: the definition of W in docs/spec/collect.md ("the receive time up to which every live row of
@@ -2556,6 +2746,7 @@ mod tests {
                 limits: Limits::start(MAX_EVENT_SIZE),
                 policy: Arc::new(policy),
                 fingerprints: fingerprints(&run.map),
+                verify: bigbrotr_net::verify::Verify::per_core(),
                 bandwidth: None,
                 samples: false,
                 evidence: false,
@@ -3012,6 +3203,7 @@ mod tests {
                 refused: None,
                 board: Board::default(),
                 shares: Shares::default(),
+                tally: stages::Tally::default(),
             },
         );
         let skipped = as_kind(&events[2], 20_001);

@@ -246,6 +246,8 @@ struct Role {
     acks: watch::Receiver<Option<Ack>>,
     /// The hot months that the runner gives the chain: the months of its open windows.
     hot: watch::Receiver<Hot>,
+    /// What the runner tells the stage summary.
+    tally: crate::collect::stages::Tally,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
@@ -330,6 +332,7 @@ impl Role {
             hub: Some(hub.clone()),
             refused: None,
             board: Board::default(),
+            tally: crate::collect::stages::Tally::default(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);
@@ -558,6 +561,7 @@ impl Role {
         };
         // The chain of the harness keeps every month hot; the test reads the months that the runner gives.
         let (hot_tx, hot) = watch::channel(Hot::History(BTreeSet::new()));
+        let tally = crate::collect::stages::Tally::default();
         let runner = Runner::new(
             Parts {
                 store: Arc::clone(&store),
@@ -584,6 +588,7 @@ impl Role {
                 table: shared.table.clone(),
                 unserved,
                 hot: hot_tx,
+                tally: tally.clone(),
             },
             Setup {
                 listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
@@ -600,6 +605,7 @@ impl Role {
         Role {
             acks,
             hot,
+            tally,
             hold_chain,
             hold_neg_end,
             release,
@@ -2134,3 +2140,4 @@ async fn rate_limited_fetch_ends() {
 mod asks;
 mod neg;
 mod spot;
+mod stages;

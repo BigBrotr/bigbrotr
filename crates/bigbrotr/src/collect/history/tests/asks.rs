@@ -6,7 +6,7 @@
 use super::*;
 
 /// The class of `relay`, probed at the plan's first instant with page 500 and no flag, so the role does not probe it.
-async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
+pub(super) async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
     let start = UNIX_EPOCH + Duration::from_secs(START_S);
     let probe = bigbrotr_store::pg::Probe {
         class: Some(class),
@@ -51,7 +51,7 @@ async fn with_status(db: &TempDb, relay: RelayId, status: &str) -> usize {
 }
 
 /// Waits until the role has run `n` more steps of the plan.
-async fn steps_on(role: &mut Role, n: u64) {
+pub(super) async fn steps_on(role: &mut Role, n: u64) {
     let (steps, to) = (Arc::clone(&role.steps), role.steps() + n);
     role.until(&format!("{n} plan steps"), || {
         let steps = Arc::clone(&steps);
@@ -740,6 +740,7 @@ async fn runner_alone(
             table: shared.table.clone(),
             unserved: metrics::register(&mut registry).unserved_ids,
             hot: watch::channel(Hot::History(BTreeSet::new())).0,
+            tally: crate::collect::stages::Tally::default(),
         },
         Setup {
             listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),

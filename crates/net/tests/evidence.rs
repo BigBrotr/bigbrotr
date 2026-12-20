@@ -27,7 +27,7 @@ use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic};
 use bigbrotr_replay::{Class as ReplayClass, Header, Hostile, Nip77, Refusal};
 use common::DAY;
 use common::actor::{
-    BASE_MS, Run, config, limits, most_within, replay, spawn_evidence, spawn_history_evidence,
+    BASE_MS, Run, config, limits, most_within, replay, spawn_evidence, spawn_history_evidence, turn,
 };
 use common::tap::{Play, Tap, Up};
 use tokio::time::Instant;
@@ -398,7 +398,7 @@ async fn a_first_answer_held_unread_has_no_delay() {
             if tap.log().iter().any(|f| f.out && live_req(&f.text)) {
                 break;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert!(
             tap.log().iter().any(|f| f.out && live_req(&f.text)),
@@ -408,7 +408,7 @@ async fn a_first_answer_held_unread_has_no_delay() {
             tokio::time::advance(Duration::from_secs(2)).await;
             run.actor.hold_reads(true);
             for _ in 0..TURNS {
-                tokio::task::yield_now().await;
+                turn().await;
             }
         }
         tokio::time::advance(Duration::from_secs(60)).await;
@@ -499,7 +499,7 @@ async fn a_clock_step_moves_no_first_answer_delay() {
             if tap.log().iter().any(|f| f.out && live_req(&f.text)) {
                 break;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert!(
             tap.log().iter().any(|f| f.out && live_req(&f.text)),
@@ -568,7 +568,7 @@ async fn a_blocked_count_is_no_silence() {
         if run.reports.len() == 64 {
             break;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
     assert_eq!(run.reports.len(), 64);
     tokio::time::advance(Duration::from_secs(20)).await;
@@ -576,11 +576,11 @@ async fn a_blocked_count_is_no_silence() {
         if tap.log().iter().any(|f| !f.out && f.text == ok_down) {
             break;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
     // The `OK` came: the count of the bucket before it waits for room.
     for _ in 0..TURNS {
-        tokio::task::yield_now().await;
+        turn().await;
     }
     assert_eq!(run.reports.len(), 64);
     tokio::time::advance(Duration::from_secs(20)).await;
@@ -788,7 +788,7 @@ async fn start_many(pace: Option<usize>) -> Vec<Instant> {
     let mut dialled = vec![false; runs.len()];
     for _ in 0..STEPS {
         for _ in 0..TURNS {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         for (run, done) in runs.iter_mut().zip(&mut dialled) {
             while let Ok(r) = run.reports.try_recv() {
