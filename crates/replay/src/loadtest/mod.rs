@@ -1,23 +1,23 @@
 //! Load test L (docs/spec/flow.md#load-test, docs/spec/code.md#load-test): the Compose stack of tests/load with the
 //! test-dial build of collect, the replay server serving the test corpus (or generated events, `--quick`) as 1,984
 //! fed relays and 16 hostile ones, and the report of rows 0 to 5, judged by the pass values of
-//! docs/EXIT.md#load-test. A run does the steps of rows 1 and 2, then row 4 (`row4`), then row 5 (`row5`), which
-//! starts the hostile relays and makes them `active`, so every hostile relay is new to collect; row 0 after each
-//! step and during rows 4 and 5.
-//!
-//! Row 3 needs history in collect and fed relays that hold history; until both exist it prints `not run` with the
-//! mechanism.
+//! docs/EXIT.md#load-test. A run does row 3 first on a stack of its own (`row3`), whose fed relays hold history,
+//! then on a new stack the steps of rows 1 and 2, then row 4 (`row4`), then row 5 (`row5`), which starts the hostile
+//! relays and makes them `active`, so every hostile relay is new to collect; row 0 after each step and during rows 3
+//! to 5.
 
 pub mod ch;
 pub mod crash;
 pub mod feed;
 pub mod idle;
 pub mod limits;
+pub mod machine;
 pub mod oom;
 pub mod pass;
 pub mod readload;
 pub mod report;
 pub mod row0;
+pub mod row3;
 pub mod row4;
 pub mod row5;
 mod sample;
@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::{Config, Handle, LiveBudget, Rate, ServedLog, Server};
+use crate::{Class, Config, Handle, LiveBudget, Nip77, Rate, ServedLog, Server};
 use ch::Ch;
 use feed::Source;
 use pass::{ROWS, Verdict};
@@ -120,6 +120,21 @@ pub struct Args {
     /// phase `--minutes` (`readload`).
     #[arg(long, conflicts_with_all = ["steps", "rows"])]
     pub read_load: bool,
+    /// The small simulated machine (tests/load/machine.yaml): the stack on 4 cores with `memory = "8GB"` and its data
+    /// disk throttled to the profile; the harness on the other cores.
+    #[arg(long, value_enum, conflicts_with_all = ["scale", "read_load", "memory"])]
+    pub machine: Option<machine::Machine>,
+}
+
+impl Args {
+    /// `memory` of the `bigbrotr.toml` of the stack: `--memory`, or that of the machine.
+    pub fn memory(&self) -> &str {
+        if self.machine.is_some() {
+            machine::MEMORY
+        } else {
+            &self.memory
+        }
+    }
 }
 
 /// The rows of `--rows`: a list of numbers and ranges.
@@ -257,22 +272,65 @@ impl Relays {
         connections: Option<&Path>,
         budget: usize,
     ) -> io::Result<Relays> {
+        Self::spawn_all(relays, served_log, connections, budget, None).await
+    }
+
+    /// `spawn` with no connection log, relay `i` answering history as relay `i` of `store`, a NIP-77 relay for an
+    /// even `i` and a `paged` one for an odd `i` (`row3::paged`).
+    async fn spawn_history(
+        relays: usize,
+        served_log: &Path,
+        store: std::sync::Arc<crate::Store>,
+        budget: usize,
+    ) -> io::Result<Relays> {
+        Self::spawn_all(relays, served_log, None, budget, Some(store)).await
+    }
+
+    async fn spawn_all(
+        relays: usize,
+        served_log: &Path,
+        connections: Option<&Path>,
+        budget: usize,
+        store: Option<std::sync::Arc<crate::Store>>,
+    ) -> io::Result<Relays> {
         let mut servers = Vec::new();
         for (k, first) in (0..relays).step_by(RELAYS_PER_ADDRESS).enumerate() {
             let mut log = ServedLog::append_to(served_log)?;
             if let Some(path) = connections {
                 log = log.with_connections(path)?;
             }
+            let count = RELAYS_PER_ADDRESS.min(relays - first);
+            let classes = match &store {
+                Some(_) => (first..first + count)
+                    .map(|r| {
+                        if row3::paged(r) {
+                            Class::Paged
+                        } else {
+                            Class::Nip77(Nip77::default())
+                        }
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
             let config = Config {
                 corpus: Vec::new(),
-                relays: RELAYS_PER_ADDRESS.min(relays - first),
+                relays: count,
                 rate: Rate::off(),
                 hostile: Vec::new(),
-                classes: Vec::new(),
+                classes,
                 served_log: Some(log),
             };
             let ip = address(k)?;
-            servers.push(Server::spawn_on(ip, config).await?);
+            servers.push(match &store {
+                Some(store) => {
+                    let history = crate::History {
+                        store: std::sync::Arc::clone(store),
+                        first,
+                    };
+                    Server::spawn_history_on(ip, config, history).await?
+                }
+                None => Server::spawn_on(ip, config).await?,
+            });
         }
         Ok(Relays {
             servers,
@@ -291,6 +349,21 @@ impl Relays {
 
     fn len(&self) -> usize {
         self.servers.iter().map(|s| s.urls().len()).sum()
+    }
+
+    /// The first history request that any relay received (`Handle::history_started`).
+    fn history_started(&self) -> Option<tokio::time::Instant> {
+        self.servers
+            .iter()
+            .flat_map(|s| (0..s.urls().len()).filter_map(|r| s.history_started(r)))
+            .min()
+    }
+
+    /// `Handle::close_history` on every server: the end of row 3.
+    fn close_history(&self) {
+        for s in &self.servers {
+            s.close_history();
+        }
     }
 
     /// The copies skipped so far because the budget had no room.
@@ -365,9 +438,12 @@ pub async fn run(args: Args) -> io::Result<u32> {
         "--path-format=absolute",
         "--git-common-dir",
     ])?);
-    let folder = common.join("loadtest").join(utc_name(started_ms));
+    let runs = common.join("loadtest");
+    remove_dead_work(&runs)?;
+    let folder = runs.join(utc_name(started_ms));
     let work = folder.join("work");
     std::fs::create_dir_all(&work)?;
+    std::fs::write(work.join(PID), std::process::id().to_string())?;
     let result = if args.scale {
         scale::run_in(&args, started_ms, &folder, &work).await
     } else if args.read_load {
@@ -380,6 +456,35 @@ pub async fn run(args: Args) -> io::Result<u32> {
     let passed = result?;
     removed?;
     Ok(passed)
+}
+
+/// The file of a `work` folder that names the process of its run.
+const PID: &str = "pid";
+
+/// Removes the `work` folder of each run folder in `runs` whose process is gone: the pid in `work/pid` names no
+/// process. A killed run leaves its export, the DuckDB spill and the history store there (docs/spec/code.md#history-store).
+/// A folder with no pid file, or whose process runs, stays. Returns the folders removed.
+pub fn remove_dead_work(runs: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut removed = Vec::new();
+    let entries = match std::fs::read_dir(runs) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(removed),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let work = entry?.path().join("work");
+        let Ok(text) = std::fs::read_to_string(work.join(PID)) else {
+            continue;
+        };
+        let Ok(pid) = text.trim().parse::<u32>() else {
+            continue;
+        };
+        if !Path::new("/proc").join(pid.to_string()).exists() {
+            std::fs::remove_dir_all(&work)?;
+            removed.push(work);
+        }
+    }
+    Ok(removed)
 }
 
 /// What a run does, in its order: the steps, row 4, row 5 (with its corpus).
@@ -436,9 +541,42 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         ips.push(hostiles.handle.addr(j).ip());
     }
     let share = CORPUS_R / float(u64::try_from(RELAYS.max(1)).unwrap_or(1));
-    let mut stack = Stack::prepare(&compose, work, &urls, &ips, &args.memory, share)?;
+    let mut stack = Stack::prepare(&compose, work, &urls, &ips, args.memory(), share)?;
+    // The small machine: the containers of both stacks on its cores, the harness on the others.
+    let small = match args.machine {
+        Some(m) => {
+            let (containers, harness) = machine::split(&machine::run_cores()?)?;
+            machine::pin_harness(&harness)?;
+            Some((m, containers))
+        }
+        None => None,
+    };
+    let mut machine_setup = None;
+    if let Some((m, containers)) = &small {
+        let (s, setup) = machine::apply(stack, &compose, *m, containers)?;
+        stack = s;
+        machine_setup = Some(setup);
+    }
     let shape = stack.shape()?;
     let max_event_size = usize::try_from(shape.max_event_size).unwrap_or(usize::MAX);
+    // Row 3 first, on a stack of its own (docs/spec/code.md#load-row3): history walked in the steps could not be
+    // walked again in it.
+    let row3 = if wanted.contains(&3) {
+        Some(
+            row3::run(
+                args,
+                started_ms,
+                work,
+                &compose,
+                &shape,
+                &hostiles,
+                small.as_ref(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
 
     let (mut source, corpus_line) = match &args.corpus {
         Some(dir) if !args.quick => {
@@ -479,7 +617,8 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         row4,
         row5: plan5,
     };
-    let result = measure(&stack, &net, &hostiles, &mut source, &plan).await;
+    let earlier = row3.as_ref().map_or_else(Vec::new, |r| r.samples.clone());
+    let result = measure(&stack, &net, &hostiles, &mut source, &plan, earlier).await;
     let ended_ms = now_ms();
     let made = result.as_ref().map_or(&[][..], |m| m.restarts.as_slice());
     let [collect, clickhouse] = watches;
@@ -507,6 +646,8 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
         start: &start,
         corpus_skipped: source.skipped.counts(),
         folder,
+        row3: row3.as_ref(),
+        machine: machine_setup,
     };
     let (doc, md, passed) = render(&report, &wanted);
     write_report(folder, &doc, &md, passed)
@@ -631,6 +772,10 @@ struct Report<'a> {
     start: &'a idle::Reading,
     corpus_skipped: Vec<(&'static str, u64)>,
     folder: &'a Path,
+    /// Row 3 on its own stack, when the run holds it.
+    row3: Option<&'a row3::Ran>,
+    /// `setup.machine` of a run on the small machine.
+    machine: Option<Value>,
 }
 
 /// `report.json`, `report.md` with the verdict of each row of `wanted`, and the rows that passed.
@@ -649,10 +794,11 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         start,
         corpus_skipped,
         folder,
+        row3,
+        machine,
     } = run;
     let Measured {
         steps: steps_done,
-        row3_missing,
         row4,
         row5,
         restarts,
@@ -661,8 +807,10 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
     } = measured;
     let errors = stack::memory_errors(first, last, restarts);
     let memory_errors = memory_error_count(&errors, *oom);
+    // The OOM kills of the run: of both stacks.
+    let kills = row3.map_or(*oom, |r| (oom.0 + r.oom.0, oom.1 + r.oom.1));
 
-    let mut measures = Vec::new();
+    let mut measures = row3.map_or_else(Vec::new, row3::report_measures);
     for s in steps_done {
         let step = Some(s.x);
         measures.push(Measure::new(
@@ -759,16 +907,26 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         md,
         "stack  {} · memory = \"{}\" · {} relays · sockets {} live + {} history · clickhouse 26.8 · postgres 18",
         args.compose.display(),
-        args.memory,
+        args.memory(),
         thousands(u64::try_from(RELAYS).unwrap_or(0)),
         thousands(shape.live),
         thousands(shape.sockets.saturating_sub(shape.live)),
     );
     let _ = writeln!(
         md,
-        "units  1 x live = {LIVE_EVENTS_PER_S:.1} events/s · {minutes} min per step · history only on the {} hostile relays of row 5",
+        "units  1 x live = {LIVE_EVENTS_PER_S:.1} events/s · {minutes} min per step · history on the fed relays of row 3 (a stack of its own) and the {} hostile relays of row 5",
         row5::HOSTILE
     );
+    if let Some(r) = row3 {
+        let _ = writeln!(
+            md,
+            "row 3  corpus {} · {} · oom_kill collect {} · clickhouse {}",
+            r.corpus_line,
+            row3::report_line(r),
+            r.oom.0,
+            r.oom.1
+        );
+    }
     let _ = writeln!(
         md,
         "step   events/s  copies/s  live p95  chain  parts  pauses  missing     skipped  collector  clickhouse"
@@ -804,7 +962,10 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
                     1 if steps_done.iter().any(|s| s.x == 10 && s.read_pauses.is_none()) => {
                         Some("read pauses: this build of collect has no bb_net_read_pause_seconds_total".to_owned())
                     }
-                    3 => Some(row3_missing.clone()),
+                    3 => match row3 {
+                        None => Some("row 3 did not run".to_owned()),
+                        Some(r) => r.measures.as_ref().err().cloned(),
+                    },
                     4 if row4.is_none() => Some("row 4 did not run".to_owned()),
                     5 if row5.is_none() => Some("row 5 did not run".to_owned()),
                     _ => None,
@@ -818,6 +979,10 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         };
         // Rows 4 and 5 name their row 0 on their own line.
         let row0 = match (row, row4, row5) {
+            (3, _, _) if row3.is_some() => format!(
+                " · row 0 {}",
+                row0::summary(&row3.map(|r| r.completeness).into_iter().collect::<Vec<_>>())
+            ),
             (4, Some(r), _) => format!(" · row 0 {}", row0::summary(&[r.completeness])),
             (5, _, Some(r)) => format!(" · row 0 {}", row0::summary(&[r.completeness])),
             _ => String::new(),
@@ -855,25 +1020,47 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
     let _ = writeln!(
         md,
         "oom_kill collect {} · clickhouse {} · stopped or restarted: {}",
-        oom.0,
-        oom.1,
+        kills.0,
+        kills.1,
         if errors.is_empty() {
             "none".to_owned()
         } else {
             errors.join(", ")
         }
     );
-    let _ = writeln!(
-        md,
-        "idle  live {} · history {} · message {} · started {} {}",
-        idle.pools[0], idle.pools[1], idle.pools[2], start.started_ms, idle.collect.started_ms
-    );
+    for (during, start, idle) in row3.map(|r| (3, &r.start, &r.idle)).into_iter().chain([(
+        last_row.unwrap_or(0),
+        *start,
+        idle,
+    )]) {
+        let _ = writeln!(
+            md,
+            "idle  stack of row {during}: live {} · history {} · message {} · started {} {}",
+            idle.pools[0], idle.pools[1], idle.pools[2], start.started_ms, idle.collect.started_ms
+        );
+    }
     let _ = writeln!(
         md,
         "report {} · metrics.parquet",
         folder.join("report.md").display()
     );
 
+    let mut setup = json!({
+        "memory": args.memory(),
+        "relays": RELAYS,
+        "live_sockets": shape.live,
+        "connections": shape.sockets,
+        "bandwidth_bytes_s": stack::BANDWIDTH_BYTES_S,
+    });
+    if let Some(m) = machine {
+        setup["machine"] = m.clone();
+        let _ = writeln!(md, "machine {m}");
+    }
+    if let Some(r) = row3 {
+        setup["history"] = json!({
+            "events": r.held.events, "pairs": r.held.pairs, "least_bytes": r.held.least_bytes,
+        });
+    }
     let doc = json!({
         "format": "loadtest/1",
         "commit": git(&["rev-parse", "HEAD"]).unwrap_or_default(),
@@ -881,15 +1068,9 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         "flags": flags(Some(&args.rows)),
         "started_ms": started_ms,
         "ended_ms": ended_ms,
-        "setup": {
-            "memory": args.memory,
-            "relays": RELAYS,
-            "live_sockets": shape.live,
-            "connections": shape.sockets,
-            "bandwidth_bytes_s": 20_000_000,
-        },
+        "setup": setup,
         "measures": measures.iter().map(Measure::to_json).collect::<Vec<Value>>(),
-        "oom_kill": { "collect": oom.0, "clickhouse": oom.1 },
+        "oom_kill": { "collect": kills.0, "clickhouse": kills.1 },
         // memory_errors counts a service stopped or started again too: its cgroup's oom_kill can miss the kill.
         "containers": first.iter().map(|a| {
             let b = last.iter().find(|b| b.service == a.service);
@@ -906,22 +1087,22 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
     (doc, md, passed)
 }
 
-/// The row `idle` (docs/spec/code.md#load-report): one `pool_bytes` per pool `during` the last row of the run (none
-/// when no row ran), then `collect_container` and `collect_started_ms` at `start` and at `idle`, as read.
+/// The row `idle` of one stack (docs/spec/code.md#load-report): one `pool_bytes` per pool, then `collect_container`
+/// and `collect_started_ms` at `start` and at `idle`, as read; each `during` the last row on that stack (3 on the
+/// stack of row 3; none when no row ran).
 fn idle_measures(start: &idle::Reading, idle: &idle::Idle, during: Option<u8>) -> Vec<Measure> {
     let mut out = Vec::new();
     for (pool, bytes) in idle::POOLS.iter().zip(idle.pools) {
-        let m = Measure::idle("pool_bytes", json!(bytes)).with("pool", pool);
-        out.push(match during {
-            Some(row) => m.during(row),
-            None => m,
-        });
+        out.push(Measure::idle("pool_bytes", json!(bytes)).with("pool", pool));
     }
     for (at, r) in [("start", start), ("idle", &idle.collect)] {
         out.push(Measure::idle("collect_container", json!(r.container)).with("at", at));
         out.push(Measure::idle("collect_started_ms", json!(r.started_ms)).with("at", at));
     }
-    out
+    match during {
+        Some(row) => out.into_iter().map(|m| m.during(row)).collect(),
+        None => out,
+    }
 }
 
 fn round(v: f64, places: i32) -> f64 {
@@ -980,6 +1161,16 @@ fn row_detail(row: u8, steps: &[Step], measures: &[Measure], row4: Option<&Row4>
                 None => "never stopped".to_owned(),
             }),
             gb(row4.map_or(0.0, |r| r.collector_memory)),
+        ),
+        3 => format!(
+            "live p95 {} s · credit spread {} · memory last/first {} · history {} MB/s · parts {} · inserts delayed {}, rejected {}",
+            m("live_p95_s", None),
+            m("credit_spread", None),
+            m("collector_memory_last_first", None),
+            m("history_mb_s", None),
+            m("parts_max", None),
+            m("inserts_delayed", None),
+            m("inserts_rejected", None),
         ),
         5 => format!(
             "others' p95 change {} · lag p99 {} s · flood ends in an hour {}",
@@ -1182,7 +1373,6 @@ const HELD_BY: usize = 10;
 struct Measured {
     steps: Vec<Step>,
     samples_parquet: Vec<u8>,
-    row3_missing: String,
     row4: Option<Row4>,
     row5: Option<Row5>,
     /// The stops and starts of services that rows made.
@@ -1290,9 +1480,11 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Stops the sampler and returns its samples as `metrics.parquet`, through the harness table `metrics`.
-    fn finish(self) -> io::Result<Vec<u8>> {
-        let samples = self.sampler.finish();
+    /// Stops the sampler and returns its samples, after the `earlier` ones of another stack of the run, as
+    /// `metrics.parquet`, through the harness table `metrics`.
+    fn finish(self, earlier: Vec<sample::Sample>) -> io::Result<Vec<u8>> {
+        let mut samples = earlier;
+        samples.extend(self.sampler.finish());
         let mut tsv = String::new();
         for s in &samples {
             let _ = writeln!(tsv, "{}\t{}\t{}", s.ms, s.series, s.value);
@@ -1390,6 +1582,7 @@ async fn measure(
     hostiles: &row5::Hostiles,
     source: &mut Source,
     plan: &Plan<'_>,
+    earlier: Vec<sample::Sample>,
 ) -> io::Result<Measured> {
     let mut run = Run::start(stack, net, Some(hostiles))?;
     let mut done = Vec::new();
@@ -1412,15 +1605,10 @@ async fn measure(
     net.stop().await;
     hostiles.stop().await;
     let idle = idle::read(stack).await?;
-    // Row 3 needs both: collect walks no history before its history issue (it asks only the gap of its live
-    // sessions), and the fed relays of this harness hold none (`Handle::feed` keeps no copy).
-    let row3_missing =
-        "history: collect of this build walks none, and the harness's relays hold none".to_owned();
-    let samples_parquet = run.finish()?;
+    let samples_parquet = run.finish(earlier)?;
     Ok(Measured {
         steps: done,
         samples_parquet,
-        row3_missing,
         row4,
         row5,
         restarts,
@@ -1794,6 +1982,15 @@ mod tests {
 
     /// The report of a run of `steps` on a stack made by hand, with the verdict of row 0.
     fn rendered(steps: &[Step]) -> (Value, String, u32) {
+        rendered_with(steps, None, &[0])
+    }
+
+    /// `rendered` with row 3 on its stack, and the verdicts of `wanted`.
+    fn rendered_with(
+        steps: &[Step],
+        row3: Option<&row3::Ran>,
+        wanted: &[u8],
+    ) -> (Value, String, u32) {
         let args = Args {
             compose: "tests/load/compose.yaml".into(),
             corpus: None,
@@ -1804,6 +2001,7 @@ mod tests {
             quick: true,
             scale: false,
             read_load: false,
+            machine: None,
         };
         let shape = Shape {
             need_bytes: 0,
@@ -1817,7 +2015,6 @@ mod tests {
         let measured = Measured {
             steps: steps.to_vec(),
             samples_parquet: Vec::new(),
-            row3_missing: String::new(),
             row4: None,
             row5: None,
             restarts: Vec::new(),
@@ -1840,8 +2037,10 @@ mod tests {
             start: &START,
             corpus_skipped: Vec::new(),
             folder: Path::new("."),
+            row3,
+            machine: None,
         };
-        render(&report, &[0])
+        render(&report, wanted)
     }
 
     /// The collect of `rendered`, the same at `start` and at `idle`.
@@ -1850,9 +2049,10 @@ mod tests {
         started_ms: 1_797_588_672_123,
     };
 
-    // Property: the row `idle` of the report holds one `pool_bytes` per pool with `during` the last row (none when
-    // no row ran) and the four collect measures, each with its `at`, as read and not compared; report.md has their
-    // line. Source of truth: the table of docs/spec/code.md#load-report, row `idle`, and the values given here.
+    // Property: the row `idle` of the report holds one `pool_bytes` per pool and the four collect measures, each
+    // with its `at`, as read and not compared, every one with `during` the last row (none when no row ran);
+    // report.md has their line. Source of truth: the table of docs/spec/code.md#load-report, row `idle` ("every value
+    // of the row carries `during`"), and the values given here.
     #[test]
     fn the_idle_row_is_in_the_report() {
         let (doc, md, _) = rendered(&[Step {
@@ -1869,15 +2069,15 @@ mod tests {
             json!({ "row": "idle", "name": "pool_bytes", "pool": "live", "during": 2, "value": 0 }),
             json!({ "row": "idle", "name": "pool_bytes", "pool": "history", "during": 2, "value": 4096 }),
             json!({ "row": "idle", "name": "pool_bytes", "pool": "message", "during": 2, "value": 0 }),
-            json!({ "row": "idle", "name": "collect_container", "at": "start", "value": "" }),
-            json!({ "row": "idle", "name": "collect_started_ms", "at": "start", "value": 1_797_588_672_123u64 }),
-            json!({ "row": "idle", "name": "collect_container", "at": "idle", "value": "" }),
-            json!({ "row": "idle", "name": "collect_started_ms", "at": "idle", "value": 1_797_588_672_123u64 }),
+            json!({ "row": "idle", "name": "collect_container", "at": "start", "during": 2, "value": "" }),
+            json!({ "row": "idle", "name": "collect_started_ms", "at": "start", "during": 2, "value": 1_797_588_672_123u64 }),
+            json!({ "row": "idle", "name": "collect_container", "at": "idle", "during": 2, "value": "" }),
+            json!({ "row": "idle", "name": "collect_started_ms", "at": "idle", "during": 2, "value": 1_797_588_672_123u64 }),
         ];
         assert_eq!(idle, want.iter().collect::<Vec<_>>());
         assert!(
             md.lines().any(|l| l
-                == "idle  live 0 · history 4096 · message 0 · started 1797588672123 1797588672123"),
+                == "idle  stack of row 2: live 0 · history 4096 · message 0 · started 1797588672123 1797588672123"),
             "{md}"
         );
         let (doc, _, _) = rendered(&[]);
@@ -1894,6 +2094,115 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|m| m.get("during").is_none())
+        );
+    }
+
+    // Property: a run with row 3 reports its stack apart: the seven measures of row 3, row 0 `during` 3, the row
+    // `idle` of each stack (`during` 3 with the collect of the stack of row 3, `during` 2 with the other), so the
+    // held-out script finds two containers; `setup.history` holds the store; `oom_kill` adds the kills of both stacks;
+    // row 3 passes on measures within docs/EXIT.md#load-test, and with no clock it is `not run` with its reason.
+    // Source of truth: the table of docs/spec/code.md#load-report and the values given here.
+    #[test]
+    fn the_stack_of_row_3_is_in_the_report() {
+        let other = idle::Reading {
+            container: "c3".into(),
+            started_ms: 1_797_588_000_000,
+        };
+        let mut ran = row3::Ran {
+            measures: Ok(vec![
+                ("live_p95_s", 1.5),
+                ("credit_spread", 0.1),
+                ("collector_memory_last_first", 1.02),
+                ("history_mb_s", 19.5),
+                ("parts_max", 120.0),
+                ("inserts_delayed", 0.0),
+                ("inserts_rejected", 0.0),
+            ]),
+            completeness: row0::Completeness {
+                missing: 0,
+                extra: 0,
+                unserved: 2,
+            },
+            served_missing: 0,
+            held: row3::Held {
+                events: 10,
+                pairs: 30,
+                least_bytes: 40_000,
+            },
+            capacity: 1.3e8,
+            corpus_line: "synthetic".into(),
+            skipped: Vec::new(),
+            start: other.clone(),
+            idle: idle::Idle {
+                pools: [0, 0, 0],
+                collect: other,
+            },
+            oom: (1, 0),
+            samples: Vec::new(),
+        };
+        let step = Step {
+            x: 1,
+            ..Step::default()
+        };
+        let (doc, md, passed) = rendered_with(std::slice::from_ref(&step), Some(&ran), &[3]);
+        assert_eq!(passed, 1, "{md}");
+        let find = |row: &str, name: &str, key: &str, value: Value| -> Vec<Value> {
+            doc["measures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["row"] == row && m["name"] == name && m[key] == value)
+                .map(|m| m["value"].clone())
+                .collect()
+        };
+        assert_eq!(find("3", "history_mb_s", "row", json!("3")), [json!(19.5)]);
+        assert_eq!(find("0", "missing", "during", json!(3)), [json!(0)]);
+        assert_eq!(find("0", "extra", "during", json!(3)), [json!(0)]);
+        let containers: Vec<Value> = doc["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["name"] == "collect_container" && m["at"] == "start")
+            .map(|m| json!([m["during"], m["value"]]))
+            .collect();
+        assert_eq!(containers, [json!([3, "c3"]), json!([2, ""])]);
+        assert_eq!(
+            doc["setup"]["history"],
+            json!({ "events": 10, "pairs": 30, "least_bytes": 40_000 })
+        );
+        assert_eq!(doc["oom_kill"], json!({ "collect": 1, "clickhouse": 0 }));
+        assert!(!md.contains("row 0 missing"), "{md}");
+
+        // Row 0 during 3 fails; its line says which part.
+        ran.completeness.missing = 7;
+        ran.served_missing = 3;
+        let (doc, md, _) = rendered_with(std::slice::from_ref(&step), Some(&ran), &[3]);
+        assert!(
+            md.contains("row 0 missing 3 in the served log, 4 in ok sessions"),
+            "{md}"
+        );
+        let missing: Vec<&Value> = doc["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["row"] == "0" && m["during"] == 3 && m["name"] == "missing")
+            .map(|m| &m["value"])
+            .collect();
+        assert_eq!(missing, [&json!(7)]);
+
+        ran.measures = Err("no fed relay got a history request".into());
+        let (doc, md, passed) = rendered_with(&[step], Some(&ran), &[3]);
+        assert_eq!(passed, 0);
+        assert!(
+            md.contains("not run: no fed relay got a history request"),
+            "{md}"
+        );
+        assert!(
+            doc["measures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["row"] != "3")
         );
     }
 

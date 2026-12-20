@@ -435,6 +435,7 @@ impl Server {
                 next_live: 0,
                 next_streamed: 0,
                 counters: Counters::default(),
+                history_at: None,
                 tasks: Vec::new(),
                 held: Vec::new(),
             }));
@@ -453,6 +454,7 @@ impl Server {
             held,
             pushed: Mutex::new(Vec::new()),
             keep_streamed: AtomicBool::new(true),
+            history_closed: AtomicBool::new(false),
             corpus,
             period: rate.period(),
             started: Instant::now(),
@@ -545,6 +547,21 @@ impl Handle {
 
     pub fn counters(&self, relay: usize) -> Counters {
         lock(&self.shared.relays[relay]).counters.clone()
+    }
+
+    /// The time of the first history request that the relay received: a `COUNT`, a `NEG-OPEN`, or a `REQ` with
+    /// `since` or `until` and a `limit` above 0 (docs/spec/code.md#load-row3); `None` before it. A live
+    /// subscription (`limit` 0), a fetch by `ids` and a NIP-11 GET are none.
+    pub fn history_started(&self, relay: usize) -> Option<Instant> {
+        lock(&self.shared.relays[relay]).history_at
+    }
+
+    /// From now on each relay with a history store refuses a new history request (as `history_started` names it)
+    /// with `CLOSED` or `NEG-ERR`, and still answers the `NEG-MSG` rounds of an open reconciliation and each fetch
+    /// by `ids`: the end of load test row 3, after which the sessions in flight end and the served log stops growing
+    /// (docs/spec/code.md#load-row3).
+    pub fn close_history(&self) {
+        self.shared.history_closed.store(true, Ordering::Relaxed);
     }
 
     /// The open subscriptions of the relay that ask live events only (every filter with `limit` 0), over its
@@ -716,6 +733,36 @@ impl Handle {
     }
 }
 
+/// A message that asks history of a window: a `COUNT`, a `NEG-OPEN`, or a `REQ` of which a filter has `since` or
+/// `until` and a `limit` above 0 (docs/spec/code.md#load-row3).
+fn asks_history(msg: &wire::ClientMsg) -> bool {
+    match msg {
+        wire::ClientMsg::Count { .. } | wire::ClientMsg::NegOpen { .. } => true,
+        wire::ClientMsg::Req { filters, .. } => filters
+            .iter()
+            .any(|f| (f.since.is_some() || f.until.is_some()) && f.limit.is_some_and(|l| l > 0)),
+        _ => false,
+    }
+}
+
+/// The method of the stored events of a `REQ` answer: `Probe` for the one filter of step 3 of the probe of collect
+/// (`until` and `limit` 1, nothing else), else `Req`.
+fn req_method(filters: &[Filter]) -> Method {
+    match filters {
+        [f] if f.until.is_some()
+            && f.limit == Some(1)
+            && f.since.is_none()
+            && f.ids.is_none()
+            && f.authors.is_none()
+            && f.kinds.is_none()
+            && f.tags.is_empty() =>
+        {
+            Method::Probe
+        }
+        _ => Method::Req,
+    }
+}
+
 /// A subscription that asks no stored event: every filter has `limit` 0, as a live subscription of collect.
 fn live_only(filters: &[Filter]) -> bool {
     !filters.is_empty() && filters.iter().all(|f| f.limit == Some(0))
@@ -863,6 +910,8 @@ struct Shared {
     pushed: Mutex<Vec<Pushed>>,
     /// The streamed events of `Flood` and `BadSigs` get a line of `pushed` (`Handle::forget_streamed`).
     keep_streamed: AtomicBool,
+    /// `Handle::close_history`.
+    history_closed: AtomicBool,
     corpus: Vec<Event>,
     period: Option<Duration>,
     started: Instant,
@@ -915,6 +964,8 @@ struct Relay {
     /// The number of the next event of `Hostile::Flood` or `Hostile::BadSigs`; a restart goes on from it.
     next_streamed: u64,
     counters: Counters,
+    /// The first history request the relay received (`asks_history`): load test row 3 starts its clock at it.
+    history_at: Option<Instant>,
     /// The accept loop, which owns the connection tasks, and the live pusher.
     tasks: Vec<JoinHandle<()>>,
     /// The ports of the own listeners while killed (`hold`).
@@ -990,6 +1041,13 @@ fn replace_key(e: &Event) -> Option<(PubKey, Kind, &str)> {
 const DUPLICATE: &str = "duplicate: this relay holds this event or a newer version";
 
 impl Relay {
+    /// Keeps the time of the first history request (`asks_history`), refused or not.
+    fn note_history(&mut self, msg: &Result<wire::ClientMsg, wire::Refused>) {
+        if self.history_at.is_none() && msg.as_ref().is_ok_and(asks_history) {
+            self.history_at = Some(Instant::now());
+        }
+    }
+
     fn url(&self) -> String {
         let path = self.path.as_ref().map_or("", |(_, p)| p.as_str());
         format!("ws://{}{path}", self.addr)
@@ -1141,6 +1199,7 @@ impl Relay {
     }
 
     fn on_msg(&mut self, conn: u64, msg: Result<wire::ClientMsg, wire::Refused>) {
+        self.note_history(&msg);
         let Some(mode) = self.conns.get(&conn).map(|c| c.mode.clone()) else {
             return;
         };
@@ -1215,8 +1274,9 @@ impl Relay {
                         take[i] = true;
                     }
                 }
+                let method = req_method(&filters);
                 for (e, _) in self.stored.iter().zip(take).filter(|(_, t)| *t) {
-                    c.send_event(&sub, e, Method::Req);
+                    c.send_event(&sub, e, method);
                     if mode == Some(Hostile::ForgedCopy) {
                         c.send_text(&wire::event_msg(&sub, &hostile::forged(e)));
                     }
@@ -1757,6 +1817,7 @@ impl Read {
 }
 
 const READ_ONLY: &str = "blocked: this relay serves a history store and takes no write";
+const HISTORY_CLOSED: &str = "blocked: the history of this relay is closed";
 
 /// One message to a relay with a history store (docs/spec/code.md#history-store): under the lock of the relay the
 /// counters and the parts that read no store, then the reads on a blocking thread with no lock held, so a cold read
@@ -1769,6 +1830,13 @@ async fn on_held(
     held: &Held,
     msg: Result<wire::ClientMsg, wire::Refused>,
 ) {
+    if shared.history_closed.load(Ordering::Relaxed)
+        && let Ok(m) = &msg
+        && asks_history(m)
+    {
+        lock(&shared.relays[relay]).refuse_history(conn, m);
+        return;
+    }
     let read = lock(&shared.relays[relay]).before_read(conn, msg);
     let Some(read) = read else {
         return;
@@ -1782,12 +1850,34 @@ async fn on_held(
 }
 
 impl Relay {
+    /// The answer of a closed history (`Handle::close_history`) to a history request. A refused `REQ` ends the open
+    /// subscription of its id, as any `REQ` replaces it.
+    fn refuse_history(&mut self, conn: u64, msg: &wire::ClientMsg) {
+        let Some(c) = self.conns.get_mut(&conn) else {
+            return;
+        };
+        let answer = match msg {
+            wire::ClientMsg::NegOpen { sub, .. } => {
+                c.negs.remove(sub);
+                wire::neg_err_msg(sub, HISTORY_CLOSED)
+            }
+            wire::ClientMsg::Req { sub, .. } => {
+                c.subs.remove(sub);
+                wire::closed_msg(sub, HISTORY_CLOSED)
+            }
+            wire::ClientMsg::Count { sub, .. } => wire::closed_msg(sub, HISTORY_CLOSED),
+            _ => return,
+        };
+        c.send_text(&answer);
+    }
+
     /// The part of `on_held` under the lock before the reads: `None` when the message is answered here.
     fn before_read(
         &mut self,
         conn: u64,
         msg: Result<wire::ClientMsg, wire::Refused>,
     ) -> Option<Read> {
+        self.note_history(&msg);
         let read = match msg {
             Ok(wire::ClientMsg::Req { sub, filters }) => {
                 self.refusal(None, &sub, false);
@@ -1853,8 +1943,9 @@ impl Relay {
                 filters,
                 events: Ok(events),
             } => {
+                let method = req_method(&filters);
                 for (id, json) in events {
-                    c.send_copies(&wire::event_json_msg(&sub, &json), Method::Req, vec![id]);
+                    c.send_copies(&wire::event_json_msg(&sub, &json), method, vec![id]);
                 }
                 c.send_text(&wire::eose_msg(&sub));
                 self.counters.eoses += 1;

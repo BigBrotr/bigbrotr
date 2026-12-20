@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -348,6 +349,7 @@ fn row0_finds_a_missing_copy() {
     let (ch, name) = (&db.ch, db.name.as_str());
     db.table("sightings");
     db.table("relays");
+    db.table("sessions");
     row0::create(ch, name).unwrap();
     ch.query(&format!(
         "INSERT INTO {name}.relays (id, url, network, host, norm_version, secret_path, discovered_at, \
@@ -425,6 +427,46 @@ fn row0_finds_a_missing_copy() {
     .unwrap();
     let unknown = row0::check(ch, name, name, 2, T0 + 60_000, T0 + 120_000).unwrap();
     assert_eq!((unknown.missing, unknown.extra), (1, 0));
+
+    // Row 0 during row 3 counts the copies (`row0::COPIES`): not the `neg` lines (an announced id is no copy) nor the
+    // `probe` line (collect writes no copy of it), but the `req` copy of an announced pair: relay 1 announced id 05
+    // and id 06, served id 06 by `req` and id 07 to the probe, none sighted.
+    row0::load(
+        ch,
+        name,
+        3,
+        format!(
+            "ws://127.0.2.1:4000\t{a}\tneg\t{t}\nws://127.0.2.1:4000\t{b}\tneg\t{t}\nws://127.0.2.1:4000\t{b}\treq\t{t}\nws://127.0.2.1:4000\t{c}\tprobe\t{t}\n",
+            a = id(5),
+            b = id(6),
+            c = id(7),
+            t = T0
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let at3 = |keep: &str| {
+        row0::check_where(ch, name, name, 3, T0 + 60_000, T0 + 120_000, keep)
+            .unwrap()
+            .missing
+    };
+    assert_eq!(
+        (at3("1"), at3("method != 'neg'"), at3(row0::COPIES)),
+        (3, 2, 1)
+    );
+
+    // In pieces of one served line each (the run checks a step of 90 M copies in pieces), every step gives the
+    // same counts.
+    for (step, from, to) in [
+        (1, T0, T0 + 60_000),
+        (1, T0 + 31, T0 + 60_000),
+        (2, T0 + 60_000, T0 + 120_000),
+        (3, T0, T0 + 60_000),
+    ] {
+        let whole = row0::check(ch, name, name, step, from, to).unwrap();
+        let pieces = row0::check_in_pieces(ch, name, name, step, from, to, "1", 1.0).unwrap();
+        assert_eq!(pieces, whole, "step {step}");
+    }
 }
 
 /// One `neg` session of relay 1 over `[T0, T0 + 20 ms]`, planted with `status`, `missing` and `unserved`, and the
@@ -2057,15 +2099,15 @@ mod row0 {
     use super::{T0, TempCh};
 
     /// The `created_at` of the windows of these tests.
-    const T: u64 = fixtures::SYNTHETIC_BASE;
+    pub(super) const T: u64 = fixtures::SYNTHETIC_BASE;
     const MAX_EVENT_SIZE: usize = 524_288;
 
-    fn hex(bytes: &[u8]) -> String {
+    pub(super) fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// A signed event at `at` of `kind`; `n` makes it unique.
-    fn event(n: u32, at: u64, kind: u16) -> Event {
+    pub(super) fn event(n: u32, at: u64, kind: u16) -> Event {
         let k = &fixtures::keys()[0];
         let tags = vec![vec!["p".to_owned(), hex(&[7; 32])]];
         fixtures::signed(k, at, Kind(kind), tags, format!("held {n}"))
@@ -2073,13 +2115,13 @@ mod row0 {
 
     /// The store of the events, each on the relays given, built as the history export gives it, in a folder of its
     /// own; one relay per rank.
-    struct TempStore {
-        dir: PathBuf,
-        store: Arc<Store>,
+    pub(super) struct TempStore {
+        pub(super) dir: PathBuf,
+        pub(super) store: Arc<Store>,
     }
 
     impl TempStore {
-        fn new(events: &[(&Event, &[u16])], relays: usize) -> TempStore {
+        pub(super) fn new(events: &[(&Event, &[u16])], relays: usize) -> TempStore {
             let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(super::fresh_name());
             std::fs::create_dir_all(&dir).unwrap();
             let mut sorted = events.to_vec();
@@ -2098,6 +2140,7 @@ mod row0 {
                 relays,
                 MAX_EVENT_SIZE,
                 2,
+                &|_| false,
             )
             .unwrap();
             TempStore {
@@ -2273,14 +2316,14 @@ mod row0 {
         assert_eq!(judged(&db, &held.store), (1, 0));
     }
 
-    fn connect(handle: &Handle, relay: usize) -> tungstenite::WebSocket<TcpStream> {
+    pub(super) fn connect(handle: &Handle, relay: usize) -> tungstenite::WebSocket<TcpStream> {
         let tcp = TcpStream::connect(handle.addr(relay)).unwrap();
         tcp.set_read_timeout(Some(std::time::Duration::from_secs(60)))
             .unwrap();
         tungstenite::client(handle.url(relay), tcp).unwrap().0
     }
 
-    fn recv(ws: &mut tungstenite::WebSocket<TcpStream>) -> Value {
+    pub(super) fn recv(ws: &mut tungstenite::WebSocket<TcpStream>) -> Value {
         loop {
             if let Message::Text(text) = ws.read().unwrap() {
                 return serde_json::from_str(text.as_str()).unwrap();
@@ -2289,7 +2332,7 @@ mod row0 {
     }
 
     /// The events of a `REQ` before its `EOSE`.
-    fn events(ws: &mut tungstenite::WebSocket<TcpStream>, req: &Value) -> Vec<Event> {
+    pub(super) fn events(ws: &mut tungstenite::WebSocket<TcpStream>, req: &Value) -> Vec<Event> {
         ws.send(Message::text(req.to_string())).unwrap();
         let mut got = Vec::new();
         loop {
@@ -3093,4 +3136,592 @@ services:
             "{err}"
         );
     }
+}
+
+/// The tests of load test row 3 (docs/spec/code.md#load-row3) outside a run.
+mod row3_kit {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    /// One event of a fixture: `(id, created_at, kind, relays)`.
+    pub(super) type Row<'a> = (u8, u64, u16, &'a [&'a str]);
+
+    /// A corpus fixture made by DuckDB: `events/<file>.parquet` per entry of `files`, each row `(id, created_at,
+    /// kind, relays)` with the corpus columns; `None` when DuckDB is missing on hosted CI, which has none.
+    pub(super) fn corpus(files: &[(&str, &[Row])]) -> Option<PathBuf> {
+        if Command::new("duckdb").arg("--version").output().is_err() {
+            assert!(std::env::var_os("CI").is_some(), "duckdb is missing");
+            eprintln!("duckdb is missing on hosted CI: the export is not tested here");
+            return None;
+        }
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(super::fresh_name());
+        std::fs::create_dir_all(dir.join("events")).unwrap();
+        for (name, rows) in files {
+            let values: Vec<String> = rows
+                .iter()
+                .map(|(id, at, kind, relays)| {
+                    let seen: Vec<String> = relays
+                        .iter()
+                        .map(|r| format!("{{'relay': '{r}', 'seen_at': 1}}"))
+                        .collect();
+                    format!(
+                        "({id}, {at}, {kind}, [{}]::STRUCT(relay VARCHAR, seen_at BIGINT)[])",
+                        seen.join(", ")
+                    )
+                })
+                .collect();
+            let sql = format!(
+                "COPY (SELECT unhex(repeat('0', 62) || printf('%02x', id)) AS id, unhex(repeat('7e', 32)) AS pubkey,
+  ts::BIGINT AS created_at, kind::INTEGER AS kind, '[[\"t\", \"x\"]]' AS tags, 'c' AS content,
+  unhex(repeat('5a', 64)) AS sig, seen AS seen_on FROM (VALUES {}) v(id, ts, kind, seen))
+TO '{}' (FORMAT parquet)",
+                values.join(", "),
+                dir.join(format!("events/{name}.parquet")).display()
+            );
+            let status = Command::new("duckdb")
+                .arg("-c")
+                .arg(&sql)
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        Some(dir)
+    }
+
+    /// The JSON of a fixture event as a frame carries it, written here, not by DuckDB.
+    pub(super) fn json(id: u8, at: u64, kind: u16) -> String {
+        format!(
+            "{{\"id\":\"{}{id:02x}\",\"pubkey\":\"{}\",\"created_at\":{at},\"kind\":{kind},\"tags\":[[\"t\",\"x\"]],\
+             \"content\":\"c\",\"sig\":\"{}\"}}",
+            "0".repeat(62),
+            "7e".repeat(32),
+            "5a".repeat(64)
+        )
+    }
+}
+
+// Property: the history export of row 3 holds, after the newest `live` events (the live file), the events newest
+// first down to the first whose least bytes, added up, reach the target, and no other; sorted by `created_at`, then
+// `id`; with the relays ranked by sightings on the events of the files (then by name), an ephemeral kind and an
+// event with no top relay left out. The cut falls inside one second, by id. A target above what the files hold, or
+// more live events than they hold, stops the export with the bytes (the events) held and needed: the harness runs
+// it before any `up`. Source of truth: the eight events of three files below and the rule of
+// docs/spec/code.md#history-store, counted by hand: 64 B per pair of an even rank, the JSON per pair of an odd
+// (`paged`) rank, the JSON once for an event with no odd rank.
+#[test]
+fn history_export_least_bytes() {
+    use bigbrotr_replay::loadtest::row3;
+    const DAY: u64 = 86_400;
+    const T: u64 = 1_700_000_000;
+    let (a, b, c, d, e) = ("wss://a/", "wss://b/", "wss://c/", "wss://d/", "wss://e/");
+    // Ranks: a 6 sightings (0), b and c 3 each (b by name: 1, c: 2), d and e 1 each (d: 3; e is out of the top 4).
+    let rows: [row3_kit::Row; 10] = [
+        (1, T + 5 * DAY + 10, 1, &[a, b]),
+        (2, T + 5 * DAY + 10, 1, &[a]),
+        (3, T + 4 * DAY, 1, &[a, c]),
+        (10, T + 4 * DAY + 1, 20001, &[a]),
+        (4, T + 3 * DAY + 7, 1, &[b]),
+        (5, T + 3 * DAY + 7, 1, &[a, b, c]),
+        (6, T + 3 * DAY + 7, 1, &[c]),
+        (7, T + 2 * DAY, 1, &[a, d]),
+        (8, T + DAY, 1, &[a]),
+        (9, T, 1, &[e]),
+    ];
+    let Some(dir) = row3_kit::corpus(&[("a", &rows[..3]), ("b", &rows[3..7]), ("c", &rows[7..])])
+    else {
+        return;
+    };
+    let j = u64::try_from(row3_kit::json(1, T + DAY, 1).len()).unwrap();
+    // Newest first: 2 and 1 (one second, the higher id first) are live; then 3, then 6, 5, 4 (one second), 7, 8.
+    let least = [
+        (3, 128 + j),
+        (6, 64 + j),
+        (5, 128 + j),
+        (4, j),
+        (7, 64 + j),
+        (8, 64 + j),
+    ];
+    let at = |id: u8| rows.iter().find(|r| r.0 == id).unwrap().1;
+    let run = |target: u64, live: u64, name: &str| {
+        let work = dir.join(name);
+        std::fs::create_dir_all(&work).unwrap();
+        row3::export(&dir, &work, live, target, 4, 524_288, 3)
+    };
+    let lines = |path: &Path| -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let line = |id: u8, ranks: &str| format!("{ranks}\t{}", row3_kit::json(id, at(id), 1));
+    // Through 3 and 6, one byte short: 5 reaches it, 4 (the same second, a lower id) is left out.
+    let target = least[0].1 + least[1].1 + 1;
+    let got = run(target, 2, "inside-a-second").unwrap();
+    let mut live = lines(&got.live);
+    live.sort();
+    let mut want = [line(1, "0,1"), line(2, "0")];
+    want.sort();
+    assert_eq!(live, want);
+    assert_eq!(
+        lines(&got.history),
+        [line(5, "0,1,2"), line(6, "2"), line(3, "0,2")]
+    );
+    assert_eq!(got.least_bytes, least[..3].iter().map(|l| l.1).sum::<u64>());
+    // Exactly every history event: 8 is the first to reach it.
+    let all: u64 = least.iter().map(|l| l.1).sum();
+    let got = run(all, 2, "every").unwrap();
+    assert_eq!(
+        lines(&got.history),
+        [
+            line(8, "0"),
+            line(7, "0,3"),
+            line(4, "1"),
+            line(5, "0,1,2"),
+            line(6, "2"),
+            line(3, "0,2")
+        ]
+    );
+    assert_eq!(got.least_bytes, all);
+    // Hostile: one byte more than the files hold, then more live events than they hold.
+    let err = run(all + 1, 2, "above").unwrap_err().to_string();
+    assert!(
+        err.contains(&format!("hold {all} B of least bytes"))
+            && err.contains(&format!("needs {} B", all + 1)),
+        "{err}"
+    );
+    let err = run(1, 9, "live").unwrap_err().to_string();
+    assert!(
+        err.contains("hold 8 events") && err.contains("needs 9"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Property: the layout of the fed relays of row 3 gives min(relays, 12 × addresses) × 18 / 60 × 500 × the mean JSON,
+// plus the NIP-77 id bytes over the seconds of the measure; 1,984 relays on 62 addresses carry 20 MB/s, and 20
+// relays on one address are refused at 5 MB/s with the MB/s they give. Source of truth: the formula and the two cases
+// of docs/spec/code.md#load-row3, computed here.
+#[test]
+fn row3_capacity() {
+    use bigbrotr_replay::loadtest::row3;
+    let ids: u64 = 8_580_000_000; // 2.6 MB/s over 3,300 s
+    let full = row3::capacity(1984, 62, 1167.0, ids, 3300);
+    let want = 744.0 * 18.0 / 60.0 * 500.0 * 1167.0 + 2.6e6;
+    assert!((full - want).abs() < 1.0, "{full} {want}");
+    assert!((full / 1e6 - 132.8).abs() < 0.1, "{full}");
+    row3::check_capacity(full, 20_000_000).unwrap();
+    let ids: u64 = 990_000_000; // 0.3 MB/s
+    let small = row3::capacity(20, 1, 1167.0, ids, 3300);
+    let want = 12.0 * 18.0 / 60.0 * 500.0 * 1167.0 + 0.3e6;
+    assert!((small - want).abs() < 1.0, "{small} {want}");
+    let err = row3::check_capacity(small, 5_000_000).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    let text = err.to_string();
+    assert!(text.contains(&format!("{:.1} MB/s", want / 1e6)), "{text}");
+    assert!(text.contains("5.25 MB/s"), "{text}");
+    // At the limit: 1.05 × the bandwidth passes.
+    row3::check_capacity(5_250_000.0, 5_000_000).unwrap();
+}
+
+// Property (race): the clock of row 3 starts at the first history request of a fed relay: a live subscription
+// (`limit` 0), a `REQ` with `since` and `limit` 0, a `REQ` with a `limit` and no window, a fetch by `ids` and a NIP-11
+// GET start nothing, also while live copies arrive; the first `REQ` with `since` and a `limit` above 0 starts it, at
+// an instant between its send and its `EOSE`, while live copies stream from another thread, and a later request does
+// not move it; on a `paged` relay a refused `COUNT` starts it, on a NIP-77 relay a `NEG-OPEN`. Source of truth: the
+// frames that the relays answered, read by tungstenite, and the instants around them.
+#[test]
+fn row3_clock_starts_at_history() {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use bigbrotr_replay::{Class, Config, History, Nip77, Rate, Server};
+    use tokio::time::Instant;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let held: Vec<_> = (0..6)
+        .map(|n| row0::event(n, row0::T + u64::from(n), 1))
+        .collect();
+    let on: Vec<(&bigbrotr_core::Event, &[u16])> =
+        held.iter().map(|e| (e, &[0u16, 1, 2][..])).collect();
+    let store = row0::TempStore::new(&on, 3);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let config = Config {
+        corpus: Vec::new(),
+        relays: 3,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![
+            Class::Nip77(Nip77::default()),
+            Class::Paged,
+            Class::Nip77(Nip77::default()),
+        ],
+        served_log: None,
+    };
+    let history = History {
+        store: Arc::clone(&store.store),
+        first: 0,
+    };
+    let server = rt
+        .block_on(Server::spawn_history_on(
+            Ipv4Addr::LOCALHOST,
+            config,
+            history,
+        ))
+        .unwrap();
+    let live: Vec<_> = (0..400)
+        .map(|n| row0::event(1000 + n, row0::T + 100, 1))
+        .collect();
+    let mut ws = row0::connect(&server, 0);
+    let since = row0::T;
+    // A live subscription, then requests that ask no window or no event.
+    assert!(row0::events(&mut ws, &json!(["REQ", "live", {"limit": 0}])).is_empty());
+    assert_eq!(
+        row0::events(&mut ws, &json!(["REQ", "w0", {"since": since, "limit": 0}])).len(),
+        0
+    );
+    assert_eq!(
+        row0::events(&mut ws, &json!(["REQ", "nolimit", {"limit": 2}])).len(),
+        2
+    );
+    let id = row0::hex(&held[0].id.0);
+    assert_eq!(
+        row0::events(&mut ws, &json!(["REQ", "ids", {"ids": [id]}])).len(),
+        1
+    );
+    let mut tcp = TcpStream::connect(server.addr(0)).unwrap();
+    tcp.write_all(
+        b"GET / HTTP/1.1\r\nHost: r\r\nAccept: application/nostr+json\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    let mut answer = String::new();
+    tcp.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1"), "{answer}");
+    // Live copies on the live subscription.
+    for e in &live[..50] {
+        server.publish(0, e.clone());
+    }
+    for _ in 0..50 {
+        let msg = row0::recv(&mut ws);
+        assert_eq!(msg[0], "EVENT", "{msg}");
+    }
+    for r in 0..3 {
+        assert_eq!(server.history_started(r), None, "relay {r}");
+    }
+    // The first history request while copies stream.
+    let streaming = AtomicBool::new(true);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for e in live[50..].iter().cycle() {
+                if !streaming.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                server.publish(0, e.clone());
+            }
+        });
+        let before = Instant::now();
+        ws.send(Message::text(
+            json!(["REQ", "h", {"since": since, "limit": 1}]).to_string(),
+        ))
+        .unwrap();
+        loop {
+            let msg = row0::recv(&mut ws);
+            if msg[0] == "EOSE" && msg[1] == "h" {
+                break;
+            }
+        }
+        let after = Instant::now();
+        streaming.store(false, std::sync::atomic::Ordering::Relaxed);
+        let started = server.history_started(0).unwrap();
+        assert!(before <= started && started <= after);
+    });
+    let started = server.history_started(0);
+    let mut again = row0::connect(&server, 0);
+    assert_eq!(
+        row0::events(
+            &mut again,
+            &json!(["REQ", "h2", {"until": row0::T + 9, "limit": 3}])
+        )
+        .len(),
+        3
+    );
+    assert_eq!(server.history_started(0), started);
+    // A refused COUNT of a paged relay; a NEG-OPEN of a NIP-77 relay.
+    let mut paged = row0::connect(&server, 1);
+    paged
+        .send(Message::text(json!(["COUNT", "c", {}]).to_string()))
+        .unwrap();
+    assert_eq!(row0::recv(&mut paged)[0], "CLOSED");
+    assert!(server.history_started(1).is_some());
+    assert_eq!(server.history_started(2), None);
+    let mut neg = row0::connect(&server, 2);
+    neg.send(Message::text(
+        json!(["NEG-OPEN", "n", {}, "6100"]).to_string(),
+    ))
+    .unwrap();
+    let _ = row0::recv(&mut neg);
+    assert!(server.history_started(2).is_some());
+}
+
+// Property: the served log names the copy of step 3 of the probe of collect (`until` and `limit` 1, nothing else)
+// `probe`, of which collect writes no copy, and every other `REQ` answer `req`, also one that adds `kinds` to that
+// filter (hostile). After `close_history` a relay with a history store refuses each new history request (a `REQ` of
+// which one filter has `since` and a `limit` above 0, beside an `ids` filter too; a `COUNT`; a `NEG-OPEN`) and still
+// answers the reconciliation that was open before (race), a fetch by `ids` and a live subscription (`limit` 0) with
+// its live copies (restricted: only history closes). Source of truth: the frames on the sockets and the lines of the
+// served log.
+#[test]
+fn row3_history_closes() {
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+
+    use bigbrotr_replay::{Class, Config, History, Nip77, Rate, ServedLog, Server};
+    use negentropy::{Negentropy, NegentropyStorageVector};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let held: Vec<_> = (0..6)
+        .map(|n| row0::event(n, row0::T + u64::from(n), 1))
+        .collect();
+    let on: Vec<(&bigbrotr_core::Event, &[u16])> =
+        held.iter().map(|e| (e, &[0u16, 1][..])).collect();
+    let store = row0::TempStore::new(&on, 2);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let config = Config {
+        corpus: Vec::new(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![Class::Nip77(Nip77::default()), Class::Paged],
+        served_log: Some(ServedLog::create(&store.dir.join("served.log")).unwrap()),
+    };
+    let history = History {
+        store: Arc::clone(&store.store),
+        first: 0,
+    };
+    let server = rt
+        .block_on(Server::spawn_history_on(
+            Ipv4Addr::LOCALHOST,
+            config,
+            history,
+        ))
+        .unwrap();
+    let mut paged = row0::connect(&server, 1);
+    for (sub, filter, method) in [
+        ("probe", json!({"until": row0::T + 9, "limit": 1}), "probe"),
+        (
+            "kinds",
+            json!({"until": row0::T + 9, "limit": 1, "kinds": [1]}),
+            "req",
+        ),
+        (
+            "page",
+            json!({"since": row0::T, "until": row0::T + 9, "limit": 1}),
+            "req",
+        ),
+    ] {
+        assert_eq!(
+            row0::events(&mut paged, &json!(["REQ", sub, filter])).len(),
+            1
+        );
+        let log = std::fs::read_to_string(store.dir.join("served.log")).unwrap();
+        assert_eq!(
+            log.lines().last().unwrap().split('\t').nth(2),
+            Some(method),
+            "{sub}: {log}"
+        );
+    }
+    let mut set = NegentropyStorageVector::new();
+    set.seal().unwrap();
+    let init = row0::hex(&Negentropy::owned(set, 0).unwrap().initiate().unwrap());
+    let mut neg = row0::connect(&server, 0);
+    neg.send(Message::text(
+        json!(["NEG-OPEN", "open", {}, init]).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(row0::recv(&mut neg)[0], "NEG-MSG");
+    let mut ws = row0::connect(&server, 1);
+    assert!(row0::events(&mut ws, &json!(["REQ", "live", {"limit": 0}])).is_empty());
+    server.close_history();
+    let refused = |ws: &mut _, msg: serde_json::Value, kind: &str| {
+        let sub = msg[1].as_str().unwrap().to_owned();
+        tungstenite_send(ws, &msg);
+        let answer = row0::recv(ws);
+        assert_eq!(
+            (answer[0].as_str(), answer[1].as_str()),
+            (Some(kind), Some(sub.as_str())),
+            "{answer}"
+        );
+        assert!(
+            answer[2].as_str().unwrap().starts_with("blocked: "),
+            "{answer}"
+        );
+    };
+    let id = row0::hex(&held[0].id.0);
+    refused(
+        &mut ws,
+        json!(["REQ", "page", {"since": row0::T, "limit": 2}]),
+        "CLOSED",
+    );
+    refused(
+        &mut ws,
+        json!(["REQ", "mixed", {"ids": [id]}, {"until": row0::T + 9, "limit": 1}]),
+        "CLOSED",
+    );
+    refused(&mut neg, json!(["COUNT", "c", {}]), "CLOSED");
+    refused(&mut neg, json!(["NEG-OPEN", "new", {}, init]), "NEG-ERR");
+    tungstenite_send(&mut neg, &json!(["NEG-MSG", "open", init]));
+    assert_eq!(row0::recv(&mut neg)[0], "NEG-MSG");
+    assert_eq!(
+        row0::events(&mut ws, &json!(["REQ", "ids", {"ids": [id]}])).len(),
+        1
+    );
+    assert!(row0::events(&mut ws, &json!(["REQ", "live2", {"limit": 0}])).is_empty());
+    server.publish(1, row0::event(99, row0::T + 100, 1));
+    let copy = row0::recv(&mut ws);
+    assert_eq!(copy[0], "EVENT", "{copy}");
+}
+
+fn tungstenite_send(
+    ws: &mut tokio_tungstenite::tungstenite::WebSocket<std::net::TcpStream>,
+    msg: &serde_json::Value,
+) {
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        msg.to_string(),
+    ))
+    .unwrap();
+}
+
+// Property: the seven measures of row 3 come from their series by the rules of docs/spec/code.md#load-row3:
+// `history_mb_s` is the rise of `bb_net_received_bytes_total` of every method but `live` from the end of the settle
+// time to the end of the row over those seconds (a jump inside the settle time and every live byte left out);
+// `credit_spread` is the largest |tick − median| ÷ median of the 10 s ticks after the settle time
+// (docs/spec/flow.md#credit-settles); `collector_memory_last_first` the mean of the last 10 min over the first;
+// `inserts_delayed` and `inserts_rejected` the rises of their counters, not their values. Source of truth: the series
+// written here and their values computed by hand.
+#[test]
+fn row3_measures() {
+    use bigbrotr_replay::loadtest::row3;
+    const S: u64 = 1_800_000_000_000;
+    const END: u64 = S + 3_600_000;
+    const SETTLE: u64 = 300_000;
+    // One scrape a second: live rises by 5 MB/s, req by 12 MB/s and neg by 7 MB/s after the settle time; req jumps by
+    // 1 GB inside it.
+    let mut history = Vec::new();
+    for t in (0..=3600u64).map(|s| S + s * 1000) {
+        let secs = (t - S) / 1000;
+        let after = secs.saturating_sub(300);
+        let req = 1_000_000_000 * u64::from(secs >= 100) + 12_000_000 * after;
+        let text = format!(
+            "# TYPE bb_net_received_bytes_total counter\nbb_net_received_bytes_total{{method=\"live\"}} {}\n\
+             bb_net_received_bytes_total{{method=\"req\"}} {req}\nbb_net_received_bytes_total{{method=\"neg\"}} {}\n",
+            5_000_000 * secs,
+            7_000_000 * after
+        );
+        let v = stack::metric_without(
+            &text,
+            "bb_net_received_bytes_total",
+            Some("method=\"live\""),
+        )
+        .unwrap();
+        history.push((t, v));
+    }
+    // The credit: 5 in the settle time, then 1.0 per tick but 1.2 at tick 5 and 0.9 at tick 6, sampled each second.
+    let credit: Vec<(u64, f64)> = (0..3600u64)
+        .map(|s| {
+            let v = match s {
+                0..300 => 5.0,
+                350..360 => 1.2,
+                360..370 => 0.9,
+                _ => 1.0,
+            };
+            (S + s * 1000, v)
+        })
+        .collect();
+    let memory: Vec<(u64, f64)> = (0..3600u64)
+        .map(|s| {
+            (
+                S + s * 1000,
+                if s < 600 {
+                    100.0
+                } else if s >= 3000 {
+                    105.0
+                } else {
+                    300.0
+                },
+            )
+        })
+        .collect();
+    let facts = row3::Facts {
+        start_ms: S,
+        end_ms: END,
+        settle_ms: SETTLE,
+        credit,
+        history_bytes: history,
+        collect_memory: memory,
+        live_p95_s: Some(2.5),
+        parts_max: Some(140.0),
+        inserts_before: [3.0, 1.0],
+        inserts_after: [3.0, 4.0],
+    };
+    let got: std::collections::HashMap<&str, f64> = row3::measures(&facts).into_iter().collect();
+    let close = |name: &str, want: f64| {
+        assert!(
+            (got[name] - want).abs() < 1e-9,
+            "{name}: {} want {want}",
+            got[name]
+        );
+    };
+    assert_eq!(got.len(), 7);
+    // From 300 s (the first sample there) to the last sample before 3,600 s: 3,299 s at 19 MB/s.
+    close("history_mb_s", 19.0);
+    close("credit_spread", 0.2);
+    close("collector_memory_last_first", 1.05);
+    close("live_p95_s", 2.5);
+    close("parts_max", 140.0);
+    close("inserts_delayed", 0.0);
+    close("inserts_rejected", 3.0);
+    // No tick after the settle time: no credit_spread, so the row is not run.
+    let short = row3::Facts {
+        end_ms: S + SETTLE,
+        ..facts
+    };
+    assert!(
+        row3::measures(&short)
+            .iter()
+            .all(|(n, _)| *n != "credit_spread")
+    );
+}
+
+// Property: at its start a run removes the `work` folder of a run whose process is gone (the pid in `work/pid`),
+// and keeps the folder of a live process and one with no pid; the report folder around a removed `work` stays.
+// Source of truth: a child process that exited (its pid is gone) and this process.
+#[test]
+fn dead_work_removed() {
+    use bigbrotr_replay::loadtest::remove_dead_work;
+    let runs = Path::new(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    for (run, pid) in [
+        ("dead", Some(dead)),
+        ("live", Some(std::process::id())),
+        ("none", None),
+    ] {
+        let work = runs.join(run).join("work");
+        std::fs::create_dir_all(work.join("store")).unwrap();
+        std::fs::write(work.join("store/events.bin"), [0u8; 64]).unwrap();
+        if let Some(pid) = pid {
+            std::fs::write(work.join("pid"), pid.to_string()).unwrap();
+        }
+    }
+    let removed = remove_dead_work(&runs).unwrap();
+    assert_eq!(removed, [runs.join("dead/work")]);
+    assert!(!runs.join("dead/work").exists() && runs.join("dead").exists());
+    assert!(runs.join("live/work/store/events.bin").exists());
+    assert!(runs.join("none/work/store/events.bin").exists());
+    assert!(remove_dead_work(&runs.join("absent")).unwrap().is_empty());
+    std::fs::remove_dir_all(&runs).unwrap();
 }

@@ -43,6 +43,8 @@ const EVENT: u8 = 48;
 const PAIR: u8 = 44;
 const ID: u8 = 36;
 const HEAD: u8 = 16;
+/// The bytes of one id in a NIP-77 `IdList` (hex), the least that a client takes per pair of a NIP-77 relay.
+pub(crate) const ID_BYTES: u64 = 64;
 
 /// Lines that one worker of `Store::build` parses and checks at a time.
 const BLOCK: usize = 1_000;
@@ -69,6 +71,10 @@ pub struct Store {
 pub struct Built {
     pub events: u64,
     pub pairs: u64,
+    /// The least bytes that a client takes from the store to hold every pair (docs/spec/code.md#history-store): an
+    /// id in an `IdList` (`ID_BYTES`) per pair of a NIP-77 relay, the JSON per pair of a `paged` relay, and the JSON
+    /// once (its body) per event that no `paged` relay holds.
+    pub least_bytes: u64,
     /// The lines that `feed::read_line` skips, by reason: none of them is held.
     pub skipped: Skipped,
 }
@@ -154,16 +160,18 @@ impl Store {
     /// history export), with the skip rules of `feed::read_line`, checked on `workers` threads. The lines of one id
     /// are one event on the union of their relays; a line before the one above it in that order is an error. Each
     /// file is on disk (`sync_all`) when it returns. In RAM: 32 KiB per relay, and the ids of 1/256 of the events
-    /// while `ids.bin` is sorted.
+    /// while `ids.bin` is sorted. `paged` names the relays that serve history by `REQ` pages only: `Built::least_bytes`
+    /// counts by it.
     pub fn build(
         lines: &Path,
         dir: &Path,
         relays: usize,
         max_event_size: usize,
         workers: usize,
+        paged: &dyn Fn(usize) -> bool,
     ) -> io::Result<(Store, Built)> {
         fs::create_dir_all(dir)?;
-        let mut out = Writer::create(dir, relays)?;
+        let mut out = Writer::create(dir, (0..relays).map(paged).collect())?;
         let skipped = Skipped::default();
         let mut input = BufReader::new(File::open(lines)?).split(b'\n');
         loop {
@@ -181,10 +189,11 @@ impl Store {
                 }
             }
         }
-        let (events, pairs) = out.finish()?;
+        let (events, pairs, least_bytes) = out.finish()?;
         let built = Built {
             events,
             pairs,
+            least_bytes,
             skipped,
         };
         Ok((Store::open(dir)?, built))
@@ -258,6 +267,16 @@ impl Store {
 
     pub fn pairs(&self) -> u64 {
         self.starts.last().copied().unwrap_or(0)
+    }
+
+    /// The pairs of relay `rank`; 0 for a relay that the store does not have.
+    pub fn pairs_of(&self, rank: usize) -> u64 {
+        self.span(rank).map_or(0, |r| r.end - r.start)
+    }
+
+    /// The bytes of the JSON of every event, the line ends left out.
+    pub fn json_bytes(&self) -> u64 {
+        self.jsonl_len.saturating_sub(self.count)
     }
 
     /// Calls `each` with the `created_at` and id of each event that relay `rank` holds in `[from, to)`, in the order
@@ -589,6 +608,9 @@ struct Writer {
     n: u64,
     /// The last event read: a line of its id adds its relays to it.
     last: Option<Copy>,
+    /// Per relay whether it is `paged`, and the least bytes so far (`Built::least_bytes`).
+    paged: Vec<bool>,
+    least_bytes: u64,
 }
 
 /// Writes out what the buffer holds; the temporary files of a build need no sync.
@@ -597,7 +619,8 @@ fn flush(file: BufWriter<File>) -> io::Result<File> {
 }
 
 impl Writer {
-    fn create(dir: &Path, relays: usize) -> io::Result<Writer> {
+    fn create(dir: &Path, paged: Vec<bool>) -> io::Result<Writer> {
+        let relays = paged.len();
         let file = |name: &str| File::create(dir.join(name)).map(BufWriter::new);
         Ok(Writer {
             dir: dir.to_owned(),
@@ -611,6 +634,8 @@ impl Writer {
             bytes: 0,
             n: 0,
             last: None,
+            paged,
+            least_bytes: 0,
         })
     }
 
@@ -655,10 +680,20 @@ impl Writer {
         self.bytes += wide(line.len());
         let relays = u32::try_from(copy.relays.len()).map_err(io::Error::other)?;
         self.lists.write_all(&relays.to_le_bytes())?;
+        let json = wide(line.len() - 1);
+        let mut body = json;
         for r in &copy.relays {
             self.lists.write_all(&r.to_le_bytes())?;
-            self.counts[usize::from(*r)] += 1;
+            let r = usize::from(*r);
+            self.counts[r] += 1;
+            self.least_bytes += if self.paged[r] {
+                body = 0;
+                json
+            } else {
+                ID_BYTES
+            };
         }
+        self.least_bytes += body;
         let bucket = &mut self.buckets[usize::from(e.id.0[0])];
         bucket.write_all(&e.id.0)?;
         bucket.write_all(&n.to_le_bytes())?;
@@ -667,8 +702,8 @@ impl Writer {
     }
 
     /// Writes the last event, then `pairs.bin` from the lists, `ids.bin` from the buckets and `relays.bin`, each
-    /// synced; removes the temporary files. Returns the events and the pairs.
-    fn finish(mut self) -> io::Result<(u64, u64)> {
+    /// synced; removes the temporary files. Returns the events, the pairs and the least bytes.
+    fn finish(mut self) -> io::Result<(u64, u64, u64)> {
         if let Some(last) = self.last.take() {
             self.write(&last)?;
         }
@@ -681,6 +716,7 @@ impl Writer {
             counts,
             bytes,
             n,
+            least_bytes,
             ..
         } = self;
         flush(jsonl)?.sync_all()?;
@@ -718,7 +754,7 @@ impl Writer {
         let mut relays = File::create(dir.join(RELAYS))?;
         relays.write_all(&head)?;
         relays.sync_all()?;
-        Ok((n, total))
+        Ok((n, total, least_bytes))
     }
 }
 
@@ -886,7 +922,7 @@ mod tests {
         let at = dir("unsorted");
         let lines = at.join("lines.tsv");
         fs::write(&lines, [line("0", &late), line("1", &early)].concat()).unwrap();
-        let err = Store::build(&lines, &at.join("store"), 2, 1 << 20, 2).unwrap_err();
+        let err = Store::build(&lines, &at.join("store"), 2, 1 << 20, 2, &|_| false).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("not sorted"), "{err}");
 
@@ -895,8 +931,13 @@ mod tests {
             [line("0", &early), line("1", &early), line("1", &late)].concat(),
         )
         .unwrap();
-        let (store, built) = Store::build(&lines, &at.join("store"), 2, 1 << 20, 2).unwrap();
+        let (store, built) =
+            Store::build(&lines, &at.join("store"), 2, 1 << 20, 2, &|r| r == 1).unwrap();
         assert_eq!((built.events, built.pairs), (2, 3));
+        // Relay 1 is paged: `early` costs an id on relay 0 and its JSON on relay 1, which also gives its body;
+        // `late` its JSON on relay 1.
+        let json = |e: &Event| u64::try_from(e.to_json().len()).unwrap();
+        assert_eq!(built.least_bytes, ID_BYTES + json(&early) + json(&late));
         let mut held = Vec::new();
         for rank in 0..2 {
             store
@@ -920,7 +961,8 @@ mod tests {
         }));
 
         fs::write(&lines, b"").unwrap();
-        let (empty, built) = Store::build(&lines, &at.join("empty"), 3, 1 << 20, 2).unwrap();
+        let (empty, built) =
+            Store::build(&lines, &at.join("empty"), 3, 1 << 20, 2, &|_| false).unwrap();
         assert_eq!((built.events, built.pairs, empty.relays()), (0, 0, 3));
         assert!(empty.req(2, &[Filter::default()]).unwrap().is_empty());
         fs::remove_dir_all(&at).unwrap();
@@ -943,7 +985,8 @@ mod tests {
             })
             .collect();
         fs::write(&lines, events.concat()).unwrap();
-        let (store, _) = Store::build(&lines, &at.join("store"), 1, 1 << 20, 1).unwrap();
+        let (store, _) =
+            Store::build(&lines, &at.join("store"), 1, 1 << 20, 1, &|_| false).unwrap();
         let store = Arc::new(store);
         let above = Bound::with_timestamp(u64::MAX);
         let whole = Run::new(Arc::clone(&store), 0..10);

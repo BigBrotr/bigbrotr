@@ -14,7 +14,7 @@ use bigbrotr_core::Event;
 use bigbrotr_core::verify;
 
 use super::Relays;
-use crate::fixtures::{splitmix64, synthetic_at};
+use crate::fixtures::{self, splitmix64};
 
 /// One event and the replay relays that serve it.
 #[derive(Clone, Debug)]
@@ -129,27 +129,38 @@ impl Source {
     }
 
     /// `n` generated events of the test keys with seconds from `base`, each on 1 to 19 relays drawn from a fixed seed
-    /// (10 on average, near the 9.69 sightings per event of the test corpus).
+    /// (10 on average, near the 9.69 sightings per event of the test corpus). They are signed a batch at a time on
+    /// `SIGNERS` threads as the feed takes them: the read load feeds 20,000 events a second, and the 18.9 M events of
+    /// its run, signed before the first went out, took longer than its first phase.
     pub fn synthetic(n: usize, base: u64, relays: usize) -> Source {
         let (tx, rx) = sync_channel(AHEAD);
         std::thread::spawn(move || {
+            let keys = fixtures::keys();
+            let mut drafts = fixtures::synthetic_drafts(n, base);
             let mut seed = 0x10ad_u64;
             let relays = u64::try_from(relays.max(1)).unwrap_or(1);
-            let mut batch = Vec::with_capacity(BATCH);
-            for event in synthetic_at(n, base) {
-                let k = 1 + splitmix64(&mut seed) % 19;
-                let chosen: BTreeSet<u16> = (0..k)
-                    .filter_map(|_| u16::try_from(splitmix64(&mut seed) % relays).ok())
+            loop {
+                let drafts: Vec<_> = drafts.by_ref().take(BATCH).collect();
+                if drafts.is_empty() {
+                    return;
+                }
+                let batch = sign(drafts, &keys)
+                    .into_iter()
+                    .map(|event| {
+                        let k = 1 + splitmix64(&mut seed) % 19;
+                        let chosen: BTreeSet<u16> = (0..k)
+                            .filter_map(|_| u16::try_from(splitmix64(&mut seed) % relays).ok())
+                            .collect();
+                        Copy {
+                            event,
+                            relays: chosen.into_iter().collect(),
+                        }
+                    })
                     .collect();
-                batch.push(Copy {
-                    event,
-                    relays: chosen.into_iter().collect(),
-                });
-                if batch.len() == BATCH && tx.send(std::mem::take(&mut batch)).is_err() {
+                if tx.send(batch).is_err() {
                     return;
                 }
             }
-            let _ = tx.send(batch);
         });
         Source::of(rx, Arc::new(Skipped::default()))
     }
@@ -207,6 +218,37 @@ impl Source {
             }
         }
     }
+}
+
+/// The threads that sign the events of `Source::synthetic`.
+const SIGNERS: usize = 4;
+
+/// `drafts` signed on `SIGNERS` threads, in their order.
+fn sign(drafts: Vec<fixtures::Draft>, keys: &[secp256k1::Keypair]) -> Vec<Event> {
+    let mut parts: Vec<Vec<fixtures::Draft>> = Vec::new();
+    let per = drafts.len().div_ceil(SIGNERS).max(1);
+    let mut drafts = drafts.into_iter();
+    loop {
+        let part: Vec<_> = drafts.by_ref().take(per).collect();
+        if part.is_empty() {
+            break;
+        }
+        parts.push(part);
+    }
+    std::thread::scope(|s| {
+        let handles: Vec<_> = parts
+            .into_iter()
+            .map(|part| s.spawn(move || part.into_iter().map(|d| d.sign(keys)).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| match h.join() {
+                Ok(events) => events,
+                // A signer that panicked: the generator thread ends with it, so the source runs out.
+                Err(e) => std::panic::resume_unwind(e),
+            })
+            .collect()
+    })
 }
 
 fn read_batches(
@@ -291,7 +333,7 @@ mod tests {
     use bigbrotr_core::Kind;
 
     use super::*;
-    use crate::fixtures::{keys, signed};
+    use crate::fixtures::{keys, signed, synthetic_at};
 
     const MAX: usize = 524_288;
 
@@ -370,6 +412,28 @@ mod tests {
             skipped.counts(),
             vec![("unread", 2), ("too_large", 1), ("no_relay", 1)]
         );
+    }
+
+    // Property: a synthetic source of 50 M events gives its first event, the first draft signed, while it has signed
+    // only the batches ahead of the feed: the read load feeds 18.9 M, which signed before the first went out took
+    // longer than its first phase. Source of truth: the first draft, signed here; the deadline is a hang guard.
+    #[test]
+    fn a_synthetic_source_streams() {
+        let mut source = Source::synthetic(50_000_000, 1_700_000_000, 2000);
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let first = loop {
+            if let Some(c) = source.next_ready() {
+                break c;
+            }
+            assert!(std::time::Instant::now() < deadline, "no first event");
+            std::thread::yield_now();
+        };
+        let want = fixtures::synthetic_drafts(50_000_000, 1_700_000_000)
+            .next()
+            .unwrap()
+            .sign(&keys());
+        assert_eq!(first.event, want);
+        assert!(!source.ended);
     }
 
     // Property: `with_copies` puts each event of the source on exactly that many distinct relays, each one of the

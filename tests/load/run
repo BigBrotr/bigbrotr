@@ -5,6 +5,11 @@
 #   tests/load/run [--rows 0-5] [--steps 1,10,50,100] [--minutes 20] [--memory 24GB] [--quick]
 #   tests/load/run --scale [--minutes 20] [--quick]       one step of the scale test (5,000 relays)
 #   tests/load/run --read-load [--minutes 20] [--quick]   the read load, three phases
+#   tests/load/run --machine ssd|hdd [--rows 0,1,3] [--steps 1,10]
+#                                   the rows on a small simulated machine (tests/load/machine.yaml): the containers
+#                                   on the last 4 cores of BB_LOAD_CPUS, memory = "8GB", the data disk throttled to a
+#                                   small-SSD or an HDD profile; the harness on the other cores. Its report has
+#                                   setup.machine, beside the reports of the development host.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 corpus=${BB_CORPUS:-/work/archive/bigbrotr-python-2026}
