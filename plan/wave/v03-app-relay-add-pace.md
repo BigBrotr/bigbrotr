@@ -14,6 +14,6 @@ Replaces: #635
 
 **Acceptance**
 - [ ] `relay::add_list_paced`: at the key 20, `relay add --file` with 12 replay relays on distinct addresses opens them at least 200 ms apart, and all 12 validate (test clock; the replay relays' own list of upgrade instants is the oracle)
-- [ ] `relay::add_list_late_not_failed`: at the key 1 the same 12 open at least 4 s apart, and all 12 validate: no attempt fails for its wait
+- [ ] `relay::add_list_late_not_failed`: at the key 1 the same 12 open at least 4 s apart, and all 12 validate: no attempt fails for its wait (test clock)
 - [ ] `relay::add_one_unpaced`: at the key 1, `relay add` of one URL whose host name has both address families upgrades at the instant of its start (test clock): it waits for no turn
 - [ ] `bigbrotr relay add --file` with `new_connections_per_second = 0` in the configuration file exits 2 with the rule of `config check` and dials nothing
