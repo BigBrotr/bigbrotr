@@ -1,0 +1,101 @@
+//! `role_status`: the status row of each role but collect, upserted by census, serve and maintain at each 10 s tick.
+//! `RoleDown` judges a role by the heartbeat `at`, and `status` reads every row with ClickHouse down
+//! (docs/spec/data.md#postgresql, docs/spec/flow.md#alerts, docs/spec/api.md#res-status). The row of collect is
+//! `governor`.
+
+use std::time::SystemTime;
+
+use serde_json::{Map, Value};
+use tokio_postgres::GenericClient;
+use tokio_postgres::types::{FromSql, Type};
+
+use super::{BoxError, Json, get, text_enum};
+use crate::{Error, pg_error};
+
+text_enum! {
+    /// The roles with a row here: collect writes the `governor` row instead.
+    Role {
+        Census = "census",
+        Serve = "serve",
+        Maintain = "maintain",
+    }
+}
+
+text_enum! {
+    /// The state that a role writes. `stale` is no word here: a reader judges it from the heartbeat.
+    State {
+        Running = "running",
+        Idle = "idle",
+        /// Written at a clean stop.
+        Stopped = "stopped",
+    }
+}
+
+/// One row. Meanings: docs/spec/data.md#postgresql.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoleStatus {
+    pub role: Role,
+    /// The heartbeat: the time of the tick that wrote the row.
+    pub at: SystemTime,
+    pub state: State,
+    /// The start of this run of the role.
+    pub since: SystemTime,
+    /// The fields of the role in `bigbrotr.status/1` but `state`, `since_ms` and `heartbeat_age_s`, e.g. `next` of
+    /// maintain. A JSON object: the table refuses any other value.
+    pub fields: Map<String, Value>,
+}
+
+/// A `jsonb` object read back; any other JSON value fails the read.
+struct Object(Map<String, Value>);
+
+impl<'a> FromSql<'a> for Object {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Object, BoxError> {
+        match Json::from_sql(ty, raw)?.0 {
+            Value::Object(m) => Ok(Object(m)),
+            _ => Err("jsonb that is no object".into()),
+        }
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        <Json as FromSql>::accepts(ty)
+    }
+}
+
+/// Writes the row of `r.role`: the first tick inserts it, every later tick replaces every column. One statement, so a
+/// reader sees the row of one tick whole; of two ticks of one role at once, the later commit stays.
+pub async fn upsert(c: &impl GenericClient, r: &RoleStatus) -> Result<(), Error> {
+    let fields = Value::Object(r.fields.clone()).to_string();
+    c.execute(
+        "INSERT INTO role_status (role, at, state, since, fields) VALUES ($1, $2, $3, $4, $5::text::jsonb) \
+         ON CONFLICT (role) DO UPDATE SET at = EXCLUDED.at, state = EXCLUDED.state, since = EXCLUDED.since, \
+           fields = EXCLUDED.fields",
+        &[&r.role.as_str(), &r.at, &r.state.as_str(), &r.since, &fields],
+    )
+    .await
+    .map_err(pg_error("upsert a role status row"))?;
+    Ok(())
+}
+
+/// Every row, in role order, in one statement. `status` runs it in the transaction of its snapshot, so the rows come
+/// from the committed state of the `governor` row it reads (docs/spec/data.md#postgresql). A role that never ran has
+/// no row.
+pub async fn list(c: &impl GenericClient) -> Result<Vec<RoleStatus>, Error> {
+    let at = "read the role status rows";
+    c.query(
+        "SELECT role, at, state, since, fields FROM role_status ORDER BY role",
+        &[],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        Ok(RoleStatus {
+            role: get(r, 0, at)?,
+            at: get(r, 1, at)?,
+            state: get(r, 2, at)?,
+            since: get(r, 3, at)?,
+            fields: get::<Object>(r, 4, at)?.0,
+        })
+    })
+    .collect()
+}

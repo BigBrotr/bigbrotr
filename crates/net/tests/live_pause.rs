@@ -28,7 +28,7 @@ mod live {
     use bigbrotr_replay::{Filter, Hostile, Rate, fixtures};
     use tokio::time::Instant;
 
-    use crate::common::actor::{BASE_MS, Run, config, limits, replay, spawn_limits, unix_s};
+    use crate::common::actor::{BASE_MS, Run, config, limits, replay, spawn_limits, turn, unix_s};
 
     const SECOND: Duration = Duration::from_secs(1);
     /// `SO_RCVBUF` of a relay socket; the kernel doubles it for its own records (docs/spec/flow.md#path, step 1).
@@ -507,7 +507,7 @@ mod live {
             net.publish(0, corpus[0].clone());
             // The actor reads the frame and waits for its permit, with the clock held.
             for _ in 0..1_000 {
-                tokio::task::yield_now().await;
+                turn().await;
             }
             assert_eq!(run.clock.unix_ms(), stall_ms);
             tokio::time::sleep(wait).await;
@@ -680,7 +680,7 @@ mod live {
             let mut run = spawn_limits(Some(net.addr(0)), Some(BASE_MS), no_bucket());
             // The clock is held: the actor sends both requests, reads every answer, and stops at the full channel.
             for _ in 0..2_000 {
-                tokio::task::yield_now().await;
+                turn().await;
             }
             assert_eq!(run.reports.len(), 64, "the channel is full");
             let c = net.counters(0);
@@ -741,7 +741,7 @@ mod live {
         while run.table.try_request(&run.url).is_ok() {}
         run.actor.live(LiveSub::Open);
         for _ in 0..1_000 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         run.actor.live(LiveSub::Close);
         let quiet = tokio::time::timeout(Duration::from_secs(300), run.reports.recv()).await;
@@ -787,7 +787,7 @@ mod live {
             net.publish(0, e.clone());
         }
         for _ in 0..2_000 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert_eq!(run.reports.len(), events.len(), "the channel is full");
     }
@@ -898,7 +898,7 @@ mod live {
             let closed_ms = run.clock.unix_ms();
             run.actor.live(LiveSub::Close);
             for _ in 0..1_000 {
-                tokio::task::yield_now().await;
+                turn().await;
             }
             tokio::time::sleep(wait).await;
             let mut seen = Vec::new();
@@ -1038,7 +1038,7 @@ mod live {
         while run.table.try_request(&run.url).is_ok() {}
         run.actor.history(month, Class::Paged, SessionId(103), None);
         for _ in 0..1_000 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         run.actor.hold_reads(true);
         drain(&mut run, Instant::now() + 70 * SECOND, &mut seen).await;

@@ -25,6 +25,7 @@ mod url {
     fn same(input: &str, want: &str) {
         let got = ok(input);
         assert_eq!(got.as_str(), want, "{input}");
+        assert_eq!(got.to_string(), want, "{input}");
         assert_eq!(got.network(), Network::Clearnet);
         assert!(!got.secret_path());
     }
@@ -227,6 +228,72 @@ mod url {
         assert!(u.secret_path());
     }
 
+    /// What the text of a rejection must hold.
+    enum Want {
+        /// The whole text, where the spec states it.
+        Whole(&'static str),
+        /// The text starts with the words of the "rejected:" column.
+        Starts(&'static str),
+        /// Each of these words of the rule's statement.
+        Words(&'static [&'static str]),
+    }
+
+    // Property: a rejection prints the reason of its rule, and no two rules print one text, so no reason is empty
+    // and `relay normalize` tells each cause apart.
+    // Source of truth: census.md#url-rules: the "rejected:" column of the vector table (its R10 row gives the words
+    // "address" and "documentation"), the whole text of the `relay normalize` example (onion), the statements of R1
+    // (2,048 characters), R4 (host, IPv6) and R9 (52 characters, `.b32`, Lokinet); census.md#dial-guard: rule 7
+    // (IPv6 zone id, IPv4 address).
+    #[test]
+    fn rejection_texts() {
+        let long = format!("wss://relay.example.com/{}", "a".repeat(2048));
+        let i2p = format!("ws://{}.i2p", "a".repeat(52));
+        let loki = format!("ws://{}.loki", "l".repeat(52));
+        let cases = [
+            (
+                "https://relay.example.com",
+                Want::Starts("scheme not allowed"),
+            ),
+            (
+                "wss://alice:secret@relay.example.com",
+                Want::Whole("userinfo"),
+            ),
+            (
+                "wss://relay.example.com:99999",
+                Want::Whole("port out of range"),
+            ),
+            ("wss://localhost:7777", Want::Whole("local")),
+            ("wss://192.168.1.20:4848", Want::Starts("private address")),
+            (
+                "ws://abc.onion",
+                Want::Whole("onion name must be 56 base32 characters (v3)"),
+            ),
+            (
+                "wss://[2001:0db8:0:0::1]:443",
+                Want::Words(&["documentation", "address"]),
+            ),
+            (&long, Want::Words(&["2048"])),
+            (&i2p, Want::Words(&["i2p", "52", "b32"])),
+            (&loki, Want::Words(&["loki", "52"])),
+            ("wss://a..b", Want::Words(&["host"])),
+            ("wss://[fe80::1%25eth0]", Want::Words(&["IPv6", "zone id"])),
+            ("wss://[::1", Want::Words(&["IPv6"])),
+            ("wss://1.2.3.256", Want::Words(&["IPv4"])),
+            ("wss://a b", Want::Words(&["host"])),
+        ];
+        let mut texts = BTreeSet::new();
+        for (input, want) in &cases {
+            let text =
+                canonical(input).map_or_else(|e| e.to_string(), |u| panic!("{input}: kept as {u}"));
+            match want {
+                Want::Whole(w) => assert_eq!(text, *w, "{input}"),
+                Want::Starts(w) => assert!(text.starts_with(w), "{input}: {text}"),
+                Want::Words(ws) => assert!(ws.iter().all(|w| text.contains(w)), "{input}: {text}"),
+            }
+            assert!(texts.insert(text), "{input}: the text of another rule");
+        }
+    }
+
     // Paths the vector table does not reach.
 
     #[test]
@@ -276,6 +343,11 @@ mod url {
             canonical("wss://1.2.3.256"),
             Err(UrlError::Host(HostError::Ipv4))
         );
+        // A part over 255 before the last is a failure of the WHATWG IPv4 parser, whatever the last part.
+        assert_eq!(
+            canonical("wss://1.256.1.1"),
+            Err(UrlError::Host(HostError::Ipv4))
+        );
         assert_eq!(
             canonical("wss://example.08"),
             Err(UrlError::Host(HostError::Ipv4))
@@ -297,10 +369,23 @@ mod url {
 
     #[test]
     fn r9_overlay_names() {
+        // R9: the network value is the NIP-66 `n` value, in its name and in its text.
+        for (n, value) in [
+            (Network::Clearnet, "clearnet"),
+            (Network::Tor, "tor"),
+            (Network::I2p, "i2p"),
+            (Network::Loki, "loki"),
+        ] {
+            assert_eq!((n.as_str(), n.to_string().as_str()), (value, value));
+        }
         let b32 = "a".repeat(52);
         assert_eq!(ok(&format!("ws://{b32}.b32.i2p")).network(), Network::I2p);
         assert_eq!(
             canonical(&format!("ws://{b32}.i2p")),
+            Err(UrlError::Overlay(Network::I2p))
+        );
+        assert_eq!(
+            canonical("ws://abc.b32.i2p"),
             Err(UrlError::Overlay(Network::I2p))
         );
         let loki = "y".repeat(52);

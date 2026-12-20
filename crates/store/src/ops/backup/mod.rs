@@ -98,8 +98,9 @@ pub struct Run {
 
 impl BackupCmd {
     /// The command of the binary: the target and the checked configuration file of `Facts`; for `run` the config
-    /// files: that file, which the check has just read, so a failed read is a refusal, and the `.env` of the working
-    /// folder (the install folder in the `cli` container) when it exists.
+    /// files: that file, which the check has just read, so a failed read or a path that is not a regular file is a
+    /// refusal (`read_again`); and the `.env` of the working folder (the install folder in the `cli` container) when
+    /// it exists.
     pub async fn run(self, store: &Store) -> Result<Report, Error> {
         match self {
             BackupCmd::Run { tag, facts } => {
@@ -107,8 +108,7 @@ impl BackupCmd {
                 let target = facts.target()?;
                 let mut config = vec![ConfigFile {
                     name: "bigbrotr.toml",
-                    bytes: std::fs::read(&checked.path)
-                        .map_err(|e| unreadable(&checked.path, e.kind()))?,
+                    bytes: read_again(&checked.path)?,
                 }];
                 if let Some(bytes) = read_optional(Path::new(".env"))? {
                     config.push(ConfigFile {
@@ -197,6 +197,24 @@ pub(crate) fn credentials_in(path: &Path) -> Result<String, Error> {
         ),
         fix: "write secrets/backup_credentials: one line <key id> <secret>, mode 0600".to_owned(),
     })
+}
+
+/// The bytes of the checked configuration file `path`, which the check of the app has read once already. Only a
+/// regular file: a pipe (`-c /dev/stdin`, `-c <(…)`), a FIFO or a device gives its bytes to the first read, so a second
+/// read copies none or other bytes, and the open of a FIFO waits for a writer that has ended (review of #1845). The
+/// type is read before the open for that reason.
+fn read_again(path: &Path) -> Result<Vec<u8>, Error> {
+    let meta = std::fs::metadata(path).map_err(|e| unreadable(path, e.kind()))?;
+    if !meta.is_file() {
+        return Err(Error::BackupRefused {
+            reason: format!(
+                "{} is not a regular file, so a copy of it is not the bytes that the check read",
+                path.display()
+            ),
+            fix: "give -c the path of bigbrotr.toml in the install folder".to_owned(),
+        });
+    }
+    std::fs::read(path).map_err(|e| unreadable(path, e.kind()))
 }
 
 /// The bytes of `path`, `None` when it does not exist.

@@ -169,6 +169,7 @@ impl<'a> Harness<'a> {
             hub: None,
             refused: None,
             board: Board::default(),
+            tally: super::stages::Tally::default(),
         };
         let unserved_ids = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);
@@ -228,6 +229,7 @@ impl<'a> Harness<'a> {
                 limits: Limits::start(512 << 10),
                 policy: Arc::new(KindPolicy::all(Level::Full)),
                 fingerprints: admit::fingerprints(&self.map),
+                verify: bigbrotr_net::verify::Verify::per_core(),
                 bandwidth: None,
                 samples: false,
                 evidence: false,

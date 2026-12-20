@@ -25,7 +25,7 @@ mod bandwidth {
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
 
-    use crate::common::actor::{Paused, Run, config, limits, replay, spawn_budget};
+    use crate::common::actor::{Paused, Run, config, limits, replay, spawn_budget, turn};
     use crate::common::meter::Meter;
     use crate::common::tap::{Play, Tap, Up};
 
@@ -494,7 +494,7 @@ mod bandwidth {
             })
             .collect();
         for _ in 0..10 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         let mut limits: Limits = limits();
         limits.live_per_s = 1_000;

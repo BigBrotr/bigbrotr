@@ -32,7 +32,7 @@ mod stamp {
     use bigbrotr_net::addr::Clock;
     use bigbrotr_replay::fixtures;
 
-    use crate::common::actor::{Counter, Gate, POOL_BYTES, Run, spawn_with};
+    use crate::common::actor::{Counter, Gate, POOL_BYTES, Run, spawn_with, turn};
 
     /// collect moves W to this many milliseconds before an instant at which no report waits on its channel
     /// (`collect::admit::GRACE_MS`, written here by hand).
@@ -108,7 +108,7 @@ mod stamp {
     /// at each tick with an empty channel, moves it while the actor waits.
     async fn waits(run: &mut Run) {
         for _ in 0..TURNS {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         let r = run.reports.try_recv();
         assert!(r.is_err(), "the actor did not wait: {r:?}");
@@ -168,7 +168,7 @@ mod stamp {
             tokio::time::advance(WAIT).await;
             // The actor runs the timers of the advance first: the pause limit can end the session there.
             for _ in 0..TURNS {
-                tokio::task::yield_now().await;
+                turn().await;
             }
             if let Ok(r) = run.reports.try_recv() {
                 let Report::SessionEnd(end) = r else {
@@ -260,7 +260,7 @@ mod stamp {
             if gate.asked.load(Ordering::Relaxed) == 1 {
                 break;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert_eq!(gate.asked.load(Ordering::Relaxed), 1, "no id asked");
         waits(&mut run).await;

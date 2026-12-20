@@ -8,6 +8,9 @@
 //! - a relay with `COLD_PER_RELAY` bytes in the cold buffers is not read until they go out;
 //! - the live state of the governor closes the live subscriptions: every one at `closed`, the relays above the
 //!   sole-source value at `sole_closed`; each opens again, with its gap asked as `req`, when the state allows it.
+//!
+//! At each tick the relay status rows go first, then the stage summary of the same instant (`stages`), then the
+//! governor row that carries it: the summary counts the socket states that those rows hold.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
@@ -15,18 +18,20 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::metrics::PermitMetrics;
-use bigbrotr_core::permit::{Credit, Pool};
+use bigbrotr_core::permit::{Credit, Pool, PoolKind};
 use bigbrotr_core::{EventId, Method, RelayId};
 use bigbrotr_net::actor::{Handle, LiveSub};
+use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::governor::{self, Clock, Governor, Live};
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::writer::{Ack, ColdBytes};
 use bigbrotr_store::{Error, Store, disk};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::rows::Rows;
+use super::rows::{Rows, Seen};
+use super::stages::{self, Reading, Tally};
 use crate::config::{self, Derived};
-use crate::date::unix_ms;
+use crate::date::{now_ms, unix_ms};
 use crate::render::form::ratio;
 
 /// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
@@ -336,19 +341,33 @@ pub(super) struct ChainOut {
     pub(super) running: watch::Receiver<Option<SystemTime>>,
 }
 
+/// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the
+/// pools of the actors and the counters of their sockets.
+pub(super) struct Summary {
+    pub(super) tally: Tally,
+    pub(super) pool: Pool,
+    pub(super) net: NetMetrics,
+}
+
 /// The governor loop of collect, the steering of the actors by its state and by the cold bytes, and the relay status
-/// rows at the same tick.
+/// rows and the stage summary at the same tick.
 pub(super) struct Flow {
     pub(super) governor: Governor,
     pub(super) steer: Steer,
     pub(super) cold: watch::Receiver<ColdBytes>,
-    /// The acknowledgements of the chain: each gives the governor its chain time.
+    /// The acknowledgements of the chain: each gives the governor its chain time, and the tally its W and its slowest
+    /// locator.
     pub(super) acks: watch::Receiver<Option<Ack>>,
+    /// The time at which the chain took the epoch in flight.
+    pub(super) running: watch::Receiver<Option<SystemTime>>,
     pub(super) chain_times: mpsc::Sender<Duration>,
     pub(super) rows: Rows,
     /// The relays that the admission stage saw refused (`Report::Refused`).
     pub(super) refused: mpsc::UnboundedReceiver<RelayId>,
     pub(super) schema: Schema,
+    pub(super) summary: Summary,
+    /// The `collect` part of the governor row: the governor writes the last value at its tick.
+    pub(super) collect: watch::Sender<serde_json::Value>,
 }
 
 /// The name of the role on the connection of its schema lock: `migrate` names the holders (docs/spec/deploy.md#upgrade).
@@ -494,6 +513,7 @@ impl Flow {
                         if let Some(a) = ack {
                             // A full channel drops the time: the chain never waits for the governor.
                             let _ = self.chain_times.try_send(Duration::from_millis(u64::from(a.chain_ms)));
+                            self.summary.tally.ack(now_ms(), a.w_ms, a.locators_ms);
                         }
                     }
                     Err(_) => acks_open = false,
@@ -505,7 +525,8 @@ impl Flow {
                         while let Ok(r) = self.refused.try_recv() {
                             relays.insert(r);
                         }
-                        self.rows.refused(relays).await;
+                        let hosts = self.rows.refused(relays).await;
+                        self.summary.tally.refused(now_ms(), hosts);
                     }
                     None => refused_open = false,
                 },
@@ -519,8 +540,17 @@ impl Flow {
         self.steer.credit(&cold);
     }
 
-    /// One governor tick at `at`, then the relay status rows of the same instant and the read of the schema lock.
+    /// One tick at `at`: the relay status rows, the stage summary of the same instant, then the governor row with it
+    /// and the read of the schema lock.
     async fn tick(&mut self, store: &Store, at: SystemTime) {
+        let seen = self.rows.tick(at).await;
+        let part = self.summary.tally.collect(unix_ms(at), &self.reading(seen));
+        match serde_json::to_value(&part) {
+            Ok(v) => {
+                self.collect.send_replace(v);
+            }
+            Err(e) => tracing::warn!(error = %e, "the stage summary is not written"),
+        }
         match self.governor.tick(store, at).await {
             Ok(state) => self.steer.live(state.live, unix_ms(at)),
             Err(e) => {
@@ -528,8 +558,27 @@ impl Flow {
             }
         }
         self.steer.credit(&self.cold.borrow());
-        self.rows.tick(at).await;
         self.schema.read(store).await;
+    }
+
+    /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
+    /// the chain, the sockets and the memory now.
+    fn reading(&self, seen: Seen) -> Reading {
+        let cold = self.cold.borrow();
+        let net = &self.summary.net;
+        let received = |m: Method| net.received(m).get();
+        Reading {
+            seen,
+            live_bytes: self.summary.pool.in_use(PoolKind::Live),
+            history_bytes: self.summary.pool.in_use(PoolKind::History),
+            cold_bytes: cold.total,
+            pinned_ms: cold.pinned.values().min().copied(),
+            chain_ms: self.running.borrow().map(unix_ms),
+            received_live: received(Method::Live),
+            received_other: received(Method::Req).saturating_add(received(Method::Neg)),
+            read_pause_s: net.read_pause_seconds.get(),
+            memory: stages::memory(self.summary.tally.share()),
+        }
     }
 }
 

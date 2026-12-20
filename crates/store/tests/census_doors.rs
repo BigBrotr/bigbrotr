@@ -1,0 +1,613 @@
+//! The doors of the census role on the engines of compose.yaml: its lock, its last round number and the rows of
+//! `census status` (docs/spec/data.md#postgresql, docs/spec/census.md#check-result, docs/spec/census.md#reading). The
+//! census reads ClickHouse as its own user `census`. The lock is read in `pg_locks` with the SQL of this file, written
+//! from the PostgreSQL manual ("Advisory locks": a bigint key is `classid`, the high half, and `objid`, the low half,
+//! with `objsubid` 1); the rows are seeded and counted with SQL written here, never read from the store.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::future::Future;
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_core::url::canonical;
+use bigbrotr_store::census::{Holder, RelayCount, StoredRound};
+use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::{Families, RoundRow};
+use bigbrotr_store::{Error, Store};
+use futures_util::FutureExt;
+use tokio_postgres::{Client, NoTls};
+
+/// "bbcensus", as docs/spec/data.md#postgresql writes it.
+const KEY: i64 = 0x626263656e737573;
+/// 2026-12-09 22:13:20 UTC: the time of the seeded rows.
+const T0: i64 = 1_796_854_400_000;
+/// The length of a census round (docs/spec/census.md#cadence).
+const ROUND_MS: i64 = 300_000;
+
+/// The output of `wait`, or a panic that says `what` did not happen: a hang guard only, never a measure.
+async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(600), wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: not in 600 s"))
+}
+
+/// A PostgreSQL session of its own on the database of `db`: another process.
+async fn session(db: &TempDb) -> Client {
+    let (client, connection) = tokio_postgres::connect(&db.postgres_url(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+/// The pid and the mode of each session of the database of `pg` that holds the census key, by pid.
+async fn holders(pg: &Client) -> Vec<(i32, String)> {
+    pg.query(
+        "SELECT pid, mode FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+         AND classid = ($1::bigint >> 32)::oid AND objid = ($1::bigint & 4294967295)::oid ORDER BY pid",
+        &[&KEY],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get(0), r.get(1)))
+    .collect()
+}
+
+/// Returns once no session of the database of `pg` holds the census key: PostgreSQL frees it when it sees the end of
+/// the session, after the client is gone.
+async fn key_free(pg: &Client) {
+    within("the census key leaves pg_locks", async {
+        while !holders(pg).await.is_empty() {}
+    })
+    .await;
+}
+
+/// Whether `r` is the refusal of a second census, with its exit code and text.
+fn locked<T>(r: Result<T, Error>) -> bool {
+    match r {
+        Err(e @ Error::CensusLocked) => {
+            assert_eq!(
+                (e.exit_code(), e.to_string().as_str()),
+                (1, "another census holds this database")
+            );
+            true
+        }
+        Err(e) => panic!("{e}"),
+        Ok(_) => false,
+    }
+}
+
+// Property: one census per database (docs/spec/data.md#postgresql, "One census per database"): of two takes at once
+// one holds the key exclusively and the other is CensusLocked, exit 1; a session that holds the key shared keeps a
+// census out as well; the same key held in another database of the server is another lock. Source of truth: pg_locks,
+// and the locks that the test's own sessions take with pg_advisory_lock and pg_advisory_lock_shared.
+#[tokio::test]
+async fn one_lock() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+
+    let (a, b) = tokio::join!(db.store().census_lock(), db.store().census_lock());
+    let (held, other) = match (a, b) {
+        (Ok(l), e) | (e, Ok(l)) => (l, e),
+        (Err(a), Err(b)) => panic!("neither take holds the lock: {a}; {b}"),
+    };
+    assert!(locked(other));
+    let own: i32 = pg
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let by = holders(&pg).await;
+    assert!(
+        matches!(by.as_slice(), [(pid, mode)] if *pid != own && mode == "ExclusiveLock"),
+        "{by:?}"
+    );
+    drop(held);
+    key_free(&pg).await;
+
+    pg.execute("SELECT pg_advisory_lock_shared($1)", &[&KEY])
+        .await
+        .unwrap();
+    assert_eq!(holders(&pg).await, [(own, "ShareLock".to_owned())]);
+    assert!(locked(db.store().census_lock().await));
+    let unlocked: bool = pg
+        .query_one("SELECT pg_advisory_unlock_shared($1)", &[&KEY])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(unlocked);
+    drop(db.store().census_lock().await.unwrap());
+    key_free(&pg).await;
+
+    let elsewhere = TempDb::new().await;
+    let pg2 = session(&elsewhere).await;
+    pg2.execute("SELECT pg_advisory_lock($1)", &[&KEY])
+        .await
+        .unwrap();
+    assert!(locked(elsewhere.store().census_lock().await));
+    let here = db.store().census_lock().await.unwrap();
+    assert_eq!(holders(&pg).await.len(), 1);
+    assert_eq!(holders(&pg2).await.len(), 1);
+    drop(here);
+    key_free(&pg).await;
+
+    // A PostgreSQL that takes no new session is an engine fault, exit 1, never a second census.
+    db.allow_connections(false).await;
+    let refused = db.store().census_lock().await;
+    db.allow_connections(true).await;
+    match refused {
+        Err(e @ Error::Postgres { .. }) => assert_eq!(e.exit_code(), 1),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("a take with no session"),
+    }
+    assert!(holders(&pg).await.is_empty());
+}
+
+// Property: the lock ends with its session, and the census sees it (docs/spec/census.md#registry-writes: a census that
+// lost its lock commits nothing): lost() is pending while the session lives, settles when PostgreSQL terminates the
+// backend that holds the key, and the key is free for a new take once it has left pg_locks. Source of truth: the pid in
+// pg_locks, pg_terminate_backend of that pid, and pg_locks again.
+#[tokio::test]
+async fn lost_on_end() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+    let lock = db.store().census_lock().await.unwrap();
+    let [(pid, _)] = holders(&pg).await[..] else {
+        panic!("no single holder");
+    };
+    assert!(lock.lost().now_or_never().is_none());
+    assert!(locked(db.store().census_lock().await));
+    assert!(lock.lost().now_or_never().is_none());
+
+    let ended: bool = pg
+        .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(ended);
+    within("lost() after the end of the session", lock.lost()).await;
+    key_free(&pg).await;
+    let again = db.store().census_lock().await.unwrap();
+    assert_eq!(holders(&pg).await.len(), 1);
+    drop(again);
+}
+
+/// A `checks` row of `round` with `method` (census from 1, collect from 128) at `at_ms`.
+async fn check(db: &TempDb, round: u32, method: u8, at_ms: i64) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+             SELECT 'open', 1, 1, fromUnixTimestamp64Milli(?), ?, 1, ?, 'ok'",
+        )
+        .bind(at_ms)
+        .bind(round)
+        .bind(method)
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The `rounds` row of `round`, started at `T0` plus `round - 1` rounds; with no `families`, no vantage AS number.
+async fn round_row(db: &TempDb, round: u32, canary: &str, status: &str, families: &str) {
+    let started = T0 + (i64::from(round) - 1) * ROUND_MS;
+    db.clickhouse()
+        .query(
+            "INSERT INTO rounds (round, monitor, started, finished, canary, status, subjects, families, vantage, \
+               vantage_asn) \
+             SELECT ?, 1, fromUnixTimestamp64Milli(?), fromUnixTimestamp64Milli(?), ?, ?, ?, ?, 'u0', \
+               if(? = '', NULL, 64496)",
+        )
+        .bind(round)
+        .bind(started)
+        .bind(started + ROUND_MS)
+        .bind(canary)
+        .bind(status)
+        .bind(round * 10)
+        .bind(families)
+        .bind(families)
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The highest round of each table as the test reads it: `rounds`, the census rows of `checks`, the PostgreSQL
+/// `relay_state_log` and its ClickHouse copy.
+async fn maxes(db: &TempDb) -> [u32; 4] {
+    let ch = |sql: &'static str| async move {
+        db.clickhouse().query(sql).fetch_one::<u32>().await.unwrap()
+    };
+    let log: i32 = db
+        .postgres()
+        .query_one(
+            "SELECT greatest(coalesce(max(round), 0), 0) FROM relay_state_log",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    [
+        ch("SELECT max(round) FROM rounds").await,
+        ch("SELECT max(round) FROM checks WHERE method BETWEEN 1 AND 127").await,
+        u32::try_from(log).unwrap(),
+        ch("SELECT max(round) FROM relay_state_log").await,
+    ]
+}
+
+/// `last_round` as the census reads it, with the ClickHouse user `census`, and the highest of `maxes`.
+async fn last(db: &TempDb, census: &Store) -> (u32, u32, [u32; 4]) {
+    let m = maxes(db).await;
+    let got = census.last_round().await.unwrap();
+    (got, m.into_iter().max().unwrap(), m)
+}
+
+// Property: a round number is never used twice (docs/spec/census.md#check-result: counted from 1, never reset). The
+// last round is the highest of every table that a round writes before its `rounds` row: 0 with none; 1 from the
+// census checks of round 1 with no `rounds` row; 14 from rounds up to 12, census checks of round 13 and a PostgreSQL
+// relay_state_log row of round 14 with no copy; 15 from a copy of round 15 (a PostgreSQL that reconcile rebuilt);
+// a collect row, also one with a round, and a log row with a negative round change nothing. Source of truth: the max
+// of each table, read with the SQL of this file.
+#[tokio::test]
+async fn last_round_never_reused() {
+    let db = TempDb::new().await;
+    let census = db.store_as("census").await;
+    assert_eq!(last(&db, &census).await, (0, 0, [0; 4]));
+
+    check(&db, 1, 1, T0 + 1_000).await;
+    assert_eq!(last(&db, &census).await, (1, 1, [0, 1, 0, 0]));
+
+    // A log row with a negative round, written by hand: no round of the census, so no number.
+    let url = canonical("wss://relay.example.com").unwrap();
+    let relay = db.store().relay_id(&url, "seed").await.unwrap();
+    let relay_key = i32::try_from(relay.0).unwrap();
+    db.postgres()
+        .execute(
+            "INSERT INTO relay_state_log (relay, at, to_state, reason, round) \
+             VALUES ($1, now() - interval '1 day', 'active', 'operator', -3)",
+            &[&relay_key],
+        )
+        .await
+        .unwrap();
+    assert_eq!(last(&db, &census).await, (1, 1, [0, 1, 0, 0]));
+
+    for round in 1..=12 {
+        round_row(&db, round, "ok", "ok", "v4v6").await;
+    }
+    check(&db, 13, 1, T0 + 12 * ROUND_MS + 1_000).await;
+    db.postgres()
+        .execute(
+            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+             VALUES ($1, now(), 'active', 'active', 'down', 'failed', 'round', 14)",
+            &[&relay_key],
+        )
+        .await
+        .unwrap();
+    assert_eq!(last(&db, &census).await, (14, 14, [12, 13, 14, 0]));
+
+    db.clickhouse()
+        .query(
+            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+             SELECT ?, fromUnixTimestamp64Milli(?), 'active', 'active', 'down', 'failed', 'round', 15",
+        )
+        .bind(relay.0)
+        .bind(T0 + 14 * ROUND_MS)
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(last(&db, &census).await, (15, 15, [12, 13, 14, 15]));
+
+    let newest = T0 + 20 * ROUND_MS;
+    check(&db, 0, 128, newest).await;
+    check(&db, 99, 128, newest).await;
+    check(&db, 99, 200, newest).await;
+    assert_eq!(last(&db, &census).await, (15, 15, [12, 13, 14, 15]));
+}
+
+/// The rows of `census status` that the test counts with its own SQL: relays by state and health in the order of the
+/// stored words, candidates waiting and expired, rounds `unknown`, `checks` rows.
+async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
+    let state = |w: &str| match w {
+        "active" => RelayState::Active,
+        "dormant" => RelayState::Dormant,
+        "alias" => RelayState::Alias,
+        "blocked" => RelayState::Blocked,
+        _ => panic!("{w}"),
+    };
+    let health = |w: &str| match w {
+        "up" => Health::Up,
+        "flaky" => Health::Flaky,
+        "down" => Health::Down,
+        "unknown" => Health::Unknown,
+        _ => panic!("{w}"),
+    };
+    let pg = db.postgres();
+    let relays = pg
+        .query(
+            "SELECT state, health, count(*) FROM relay GROUP BY 1, 2 ORDER BY 1, 2",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| RelayCount {
+            state: state(r.get(0)),
+            health: health(r.get(1)),
+            relays: u64::try_from(r.get::<_, i64>(2)).unwrap(),
+        })
+        .collect();
+    let candidates = |status: &'static str| async move {
+        let n: i64 = pg
+            .query_one(
+                "SELECT count(*) FROM candidate WHERE status = $1",
+                &[&status],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        u64::try_from(n).unwrap()
+    };
+    let ch = |sql: &'static str| async move {
+        db.clickhouse().query(sql).fetch_one::<u64>().await.unwrap()
+    };
+    (
+        relays,
+        candidates("waiting").await,
+        candidates("expired").await,
+        ch("SELECT count() FROM rounds WHERE status = 'unknown'").await,
+        ch("SELECT count() FROM checks").await,
+    )
+}
+
+/// A `rounds` row with the words of its enums.
+#[derive(clickhouse::Row, serde::Deserialize)]
+struct RoundWords {
+    round: u32,
+    monitor: u16,
+    started: i64,
+    finished: i64,
+    canary: String,
+    status: String,
+    subjects: u32,
+    families: String,
+    vantage: String,
+    vantage_asn: Option<u32>,
+}
+
+/// The `rounds` row with the highest number, as the test reads it, with the words of each enum.
+async fn newest_round(db: &TempDb) -> Option<StoredRound> {
+    let row: Option<RoundWords> = db
+        .clickhouse()
+        .query(
+            "SELECT round, monitor, toUnixTimestamp64Milli(started) AS started, \
+               toUnixTimestamp64Milli(finished) AS finished, toString(canary) AS canary, toString(status) AS status, \
+               subjects, toString(families) AS families, vantage, vantage_asn \
+             FROM rounds WHERE round = (SELECT max(round) FROM rounds)",
+        )
+        .fetch_optional()
+        .await
+        .unwrap();
+    row.map(|r| StoredRound {
+        number: r.round,
+        monitor: r.monitor,
+        row: RoundRow {
+            started_ms: r.started,
+            finished_ms: r.finished,
+            canary_ok: r.canary == "ok",
+            unknown: r.status == "unknown",
+            subjects: r.subjects,
+            families: match r.families.as_str() {
+                "v4" => Some(Families::V4),
+                "v6" => Some(Families::V6),
+                "v4v6" => Some(Families::V4V6),
+                "" => None,
+                w => panic!("{w}"),
+            },
+            vantage: r.vantage,
+            vantage_asn: r.vantage_asn,
+        },
+    })
+}
+
+/// A `relay_latest` row of `kind` at `at_ms`.
+async fn latest(db: &TempDb, kind: &str, relay: u32, at_ms: i64) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO relay_latest (host, relay, type, port, at, status, reason, health) \
+             SELECT 1, ?, ?, 0, fromUnixTimestamp64Milli(?), 'ok', '', 'up'",
+        )
+        .bind(relay)
+        .bind(kind)
+        .bind(at_ms)
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property: each field of `census status` equals the test's own count (docs/spec/census.md#reading, the v0.3 lines),
+// read by the census with the ClickHouse user `census`: the relays of every pair of state and health (an import pseudo
+// relay among them), the candidates waiting and expired, the newest `rounds` row by number (inserted first), the
+// rounds `unknown`, every `checks` row (of the census and of collect), and the newest `open` or `read` of
+// `relay_latest` (a newer `nip11` row is not one). The holder: none with no lock, none for a session that holds the
+// key shared, and with the census lock the `backend_start` of the pid that holds the key. Source of truth: the SQL of
+// this file on the seeded rows, pg_locks and pg_stat_activity.
+#[tokio::test]
+async fn status_equals_sql() {
+    let db = TempDb::new().await;
+    let census = db.store_as("census").await;
+    let empty = census.census_status().await.unwrap();
+    assert_eq!(
+        (
+            empty.relays.len(),
+            empty.candidates_waiting,
+            empty.candidates_expired,
+            empty.holder,
+            &empty.newest_round,
+            empty.rounds_unknown,
+            empty.checks_rows,
+            empty.last_check_ms
+        ),
+        (0, 0, 0, None, &None, 0, 0, None)
+    );
+
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (name, network) VALUES ('h.example.com', 'clearnet'); \
+             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) \
+             SELECT 'wss://h.example.com/' || s || '/' || h || '/' || n, 1, (SELECT id FROM host), 'clearnet', s, h, \
+               now(), now(), 'seed' \
+             FROM unnest(ARRAY['active', 'dormant', 'alias', 'blocked']) WITH ORDINALITY AS st(s, i), \
+                  unnest(ARRAY['up', 'flaky', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
+                  generate_series(1, (i + j)::integer % 3 + 1) AS n; \
+             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) \
+             VALUES ('import:7', 1, NULL, 'import', 'active', 'unknown', now(), now(), 'import:7'); \
+             INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+             SELECT 'wss://c' || n || '.example.com', 'clearnet', now(), 'seed', now(), \
+               CASE WHEN n <= 3 THEN 'waiting' ELSE 'expired' END FROM generate_series(1, 5) AS n",
+        )
+        .await
+        .unwrap();
+    round_row(&db, 7, "fail", "unknown", "v4").await;
+    for round in 1..=6 {
+        let status = if round % 3 == 0 { "unknown" } else { "ok" };
+        round_row(&db, round, "ok", status, "v4v6").await;
+    }
+    for (round, method) in [(5, 1), (6, 1), (6, 1), (0, 128), (0, 128)] {
+        check(&db, round, method, T0 + i64::from(round) * ROUND_MS).await;
+    }
+    latest(&db, "open", 1, T0 + 5 * ROUND_MS).await;
+    latest(&db, "read", 2, T0 + 6 * ROUND_MS).await;
+    latest(&db, "open", 2, T0 + 4 * ROUND_MS).await;
+    latest(&db, "nip11", 1, T0 + 9 * ROUND_MS).await;
+
+    let got = census.census_status().await.unwrap();
+    let (relays, waiting, expired, unknown, rows) = counted(&db).await;
+    assert_eq!(relays.len(), 16, "{relays:?}");
+    assert_eq!(got.relays, relays);
+    assert_eq!(
+        (got.candidates_waiting, got.candidates_expired),
+        (waiting, expired)
+    );
+    assert_eq!((waiting, expired), (3, 2));
+    let newest = newest_round(&db).await;
+    assert_eq!(got.newest_round, newest);
+    assert_eq!(newest.map(|r| (r.number, r.row.unknown)), Some((7, true)));
+    assert_eq!((got.rounds_unknown, got.checks_rows), (unknown, rows));
+    assert_eq!((unknown, rows), (3, 5));
+    assert_eq!(got.last_check_ms, Some(T0 + 6 * ROUND_MS));
+    assert_eq!(got.holder, None);
+
+    // The sessions of the census's store end (a terminated backend): the next read opens a new one.
+    let ended = db
+        .postgres()
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!ended.is_empty());
+    assert_eq!(census.census_status().await.unwrap(), got);
+
+    // Each value of `families` of a newer round.
+    for (round, families) in [(8, ""), (9, "v6"), (10, "v4v6")] {
+        round_row(&db, round, "ok", "ok", families).await;
+        let newest = newest_round(&db).await;
+        assert_eq!(newest.as_ref().map(|r| r.number), Some(round));
+        assert_eq!(census.census_status().await.unwrap().newest_round, newest);
+    }
+
+    let pg = session(&db).await;
+    pg.execute("SELECT pg_advisory_lock_shared($1)", &[&KEY])
+        .await
+        .unwrap();
+    assert_eq!(census.census_status().await.unwrap().holder, None);
+    pg.execute("SELECT pg_advisory_unlock_shared($1)", &[&KEY])
+        .await
+        .unwrap();
+
+    let lock = db.store().census_lock().await.unwrap();
+    let [(pid, _)] = holders(&pg).await[..] else {
+        panic!("no single holder");
+    };
+    let started: SystemTime = pg
+        .query_one(
+            "SELECT backend_start FROM pg_stat_activity WHERE pid = $1",
+            &[&pid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        census.census_status().await.unwrap().holder,
+        Some(Holder {
+            started: Some(started)
+        })
+    );
+    drop(lock);
+    key_free(&pg).await;
+    assert_eq!(census.census_status().await.unwrap().holder, None);
+}
+
+/// Whether a backend of the database `name` other than the caller's waits on a lock.
+async fn waits(pg: &Client, name: &str) -> bool {
+    let n: i64 = pg
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid() \
+             AND wait_event_type = 'Lock'",
+            &[&name],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    n > 0
+}
+
+// Property: the PostgreSQL counts of `census status` come from one committed state (#1740: one REPEATABLE READ READ
+// ONLY transaction). The read stops before its count of candidates, on a table lock of the test; a relay and a
+// candidate committed meanwhile are in no count of that read, and in the next one. With a snapshot per statement (READ
+// COMMITTED) the count of candidates, read after the wait, would hold the new candidate. Source of truth: the rows the
+// test commits while pg_stat_activity shows the read waiting on a lock, and the count of the test's own SQL.
+#[tokio::test]
+async fn status_is_one_snapshot() {
+    let db = TempDb::new().await;
+    let census = db.store_as("census").await;
+    let holder = session(&db).await;
+    let other = session(&db).await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let mut read = std::pin::pin!(census.census_status());
+    loop {
+        tokio::select! {
+            r = read.as_mut() => panic!("the read ended before it waited: {r:?}"),
+            blocked = waits(&other, db.name()) => if blocked { break },
+        }
+    }
+    other
+        .batch_execute(
+            "INSERT INTO host (name, network) VALUES ('h.example.com', 'clearnet'); \
+             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) \
+             SELECT 'wss://h.example.com', 1, id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM host",
+        )
+        .await
+        .unwrap();
+    holder
+        .batch_execute(
+            "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+             VALUES ('wss://c.example.com', 'clearnet', now(), 'seed', now(), 'waiting'); COMMIT",
+        )
+        .await
+        .unwrap();
+    let during = within("the read after the commit", read).await.unwrap();
+    assert_eq!((during.relays, during.candidates_waiting), (Vec::new(), 0));
+    let after = census.census_status().await.unwrap();
+    let (relays, waiting, ..) = counted(&db).await;
+    assert_eq!((after.relays, after.candidates_waiting), (relays, waiting));
+    assert_eq!(waiting, 1);
+}

@@ -186,6 +186,7 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         limits: Limits::start(MAX_EVENT_SIZE),
         policy: Arc::new(KindPolicy::all(Level::Full)),
         fingerprints: Arc::new(|_| None),
+        verify: bigbrotr_net::verify::Verify::per_core(),
         bandwidth: None,
         samples: false,
         evidence: false,

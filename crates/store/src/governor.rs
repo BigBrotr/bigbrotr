@@ -35,8 +35,9 @@ const MERGE_HOT: f64 = 0.9;
 const MERGE_CALM: f64 = 0.7;
 const CHAIN_HOT: f64 = 0.5;
 const CHAIN_CALM: f64 = 0.25;
-/// About 10 min of body fetch (docs/spec/flow.md, the limits table row 11).
-const WANTED_HOT: u64 = 5_000_000;
+/// The bound on the rows of `wanted`, about 10 min of body fetch (docs/spec/flow.md, the limits table row 11): above
+/// it no new NIP-77 session starts (`Neg::Hold`).
+pub const WANTED_MAX: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 const ROW_FRESH: Duration = Duration::from_secs(30);
 
@@ -61,6 +62,23 @@ pub struct Signals {
     pub wanted: u64,
 }
 
+/// Whether new NIP-77 sessions may start (docs/spec/flow.md#governor): `Hold` while `wanted` is above its bound. The
+/// bound holds only the work that adds `wanted` rows: the body fetch that lowers them takes the credit as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Neg {
+    MayStart,
+    Hold,
+}
+
+impl Neg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Neg::MayStart => "may_start",
+            Neg::Hold => "hold",
+        }
+    }
+}
+
 /// What the governor sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct State {
@@ -70,16 +88,19 @@ pub struct State {
     pub live: Live,
     pub bulk: Bulk,
     pub disk: Disk,
+    pub neg: Neg,
 }
 
 impl State {
-    /// After every start: credit 0, the normal epoch, every live subscription read, bulk work waits for a calm tick.
+    /// After every start: credit 0, the normal epoch, every live subscription read, bulk work waits for a calm tick,
+    /// new NIP-77 sessions wait for the first read of `wanted`.
     pub const START: State = State {
         credit: 0,
         epoch: EPOCH_MIN,
         live: Live::Reading,
         bulk: Bulk::Pause,
         disk: Disk::None,
+        neg: Neg::Hold,
     };
 
     fn with_credit(self, credit: u64) -> State {
@@ -132,9 +153,6 @@ fn hot(s: &Signals) -> Vec<String> {
     if s.delayed_inserts > 0 {
         why.push(format!("delayed inserts {} > 0", s.delayed_inserts));
     }
-    if s.wanted > WANTED_HOT {
-        why.push(format!("wanted {} > {WANTED_HOT}", s.wanted));
-    }
     why
 }
 
@@ -143,7 +161,15 @@ fn calm(s: &Signals) -> bool {
 }
 
 /// The rule of docs/spec/flow.md#governor, in its order of evaluation, and the branch it took.
-fn rule(s: &Signals, now: &State, max: u64, g: &Guards) -> (State, Rule) {
+fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (State, Rule) {
+    // `wanted` holds new NIP-77 work and never the credit: the body fetch that lowers `wanted` takes history credit,
+    // so a credit of 0 for a high `wanted` would stop history for good.
+    let neg = if s.wanted > wanted_max {
+        Neg::Hold
+    } else {
+        Neg::MayStart
+    };
+    let now = &State { neg, ..*now };
     let disk = g.disk(s.disk_free, now.disk);
     if disk == Disk::Collection {
         let next = State {
@@ -201,9 +227,10 @@ fn rule(s: &Signals, now: &State, max: u64, g: &Guards) -> (State, Rule) {
     (now, Rule::DeadBand)
 }
 
-/// The next state from the signals of one tick, the state now and the history cap `max` (docs/spec/flow.md#governor).
-pub fn decide(s: &Signals, now: &State, max: u64, g: &Guards) -> State {
-    rule(s, now, max, g).0
+/// The next state from the signals of one tick, the state now, the history cap `max` and the bound on `wanted`
+/// (docs/spec/flow.md#governor).
+pub fn decide(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> State {
+    rule(s, now, max, wanted_max, g).0
 }
 
 const DAY_SPENT: &str = "day quota of transfer_per_month used, credit 0 until 00:00 UTC";
@@ -226,10 +253,11 @@ pub fn step(
     now: &State,
     pressed: bool,
     max: u64,
+    wanted_max: u64,
     g: &Guards,
     day_spent: bool,
 ) -> Step {
-    let (mut next, rule) = rule(s, now, max, g);
+    let (mut next, rule) = rule(s, now, max, wanted_max, g);
     let cut = day_spent && next.credit > 0;
     if cut {
         next.credit = 0;
@@ -273,6 +301,15 @@ pub fn step(
         Rule::Halve => why.push(format!("halve: {}", hot(s).join(", "))),
         Rule::EpochBack => why.push(format!("calm: {}", signals())),
         Rule::CreditUp => why.push(format!("+5% (calm: {})", signals())),
+    }
+    if next.neg != now.neg {
+        why.push(match next.neg {
+            Neg::Hold => format!("wanted {} > {wanted_max}: no new NIP-77 session", s.wanted),
+            Neg::MayStart => format!(
+                "wanted {} <= {wanted_max}: NIP-77 sessions may start",
+                s.wanted
+            ),
+        });
     }
     if cut {
         why.push(DAY_SPENT.to_owned());
@@ -449,6 +486,8 @@ pub struct Limits {
 pub struct Governor {
     credit: Credit,
     limits: Limits,
+    /// The bound on `wanted`: `WANTED_MAX`, lower only in a test (`with_wanted_max`).
+    wanted_max: u64,
     /// The sockets count the bytes they receive; the governor takes them at each tick.
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
@@ -496,6 +535,7 @@ impl Governor {
         Governor {
             credit,
             limits,
+            wanted_max: WANTED_MAX,
             received,
             month: None,
             chain_times,
@@ -511,10 +551,20 @@ impl Governor {
         }
     }
 
+    /// The governor whose bound on `wanted` is `rows`, not `WANTED_MAX`: a test reaches the bound with a few rows.
+    #[cfg(feature = "testkit")]
+    pub fn with_wanted_max(self, rows: u64) -> Governor {
+        Governor {
+            wanted_max: rows,
+            ..self
+        }
+    }
+
     /// One tick at `at`: read, decide, set the credit and the epoch, write the row and the metrics. An engine that
-    /// cannot be read halves the credit: no signal is no proof of calm. Before the first read no row is written: an
-    /// old or absent row is no go-ahead. The count of the month comes from the row at the first tick, so a restart
-    /// keeps the bytes used; until that read succeeds no tick decides. The error is the one of a row read or upsert.
+    /// cannot be read halves the credit and holds new NIP-77 sessions: no signal is no proof of calm. Before the first
+    /// read no row is written: an old or absent row is no go-ahead. The count of the month comes from the row at the
+    /// first tick, so a restart keeps the bytes used; until that read succeeds no tick decides. The error is the one of
+    /// a row read or upsert.
     pub async fn tick(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
         let cap = self.limits.transfer_per_month;
         let month = match self.month {
@@ -555,6 +605,7 @@ impl Governor {
                     &self.state,
                     self.pressed,
                     max,
+                    self.wanted_max,
                     &self.guards(r.volume, &r.partitions),
                     spent,
                 );
@@ -562,7 +613,11 @@ impl Governor {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "governor: the engines cannot be read");
-                let mut next = self.state.halved(max);
+                // No read is no proof that `wanted` is under its bound either.
+                let mut next = State {
+                    neg: Neg::Hold,
+                    ..self.state.halved(max)
+                };
                 if spent {
                     next.credit = 0;
                 }
@@ -578,6 +633,7 @@ impl Governor {
                 live = next.live.as_str(),
                 bulk = next.bulk.as_str(),
                 disk = next.disk.as_str(),
+                neg = next.neg.as_str(),
                 %reason,
                 "governor"
             );

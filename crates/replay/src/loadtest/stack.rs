@@ -36,6 +36,13 @@ pub const RELAY_STATUS: &str =
 pub const REGISTRY: &str =
     "postgresql('postgres:5432', 'bigbrotr', 'relay', 'bigbrotr', 'bigbrotr')";
 
+/// The SQL users of the user step of `migrate` (docs/spec/deploy.md#secrets): the `secrets` of `migrate` in
+/// tests/load/compose.yaml, one file `ch_<user>` each.
+const SECRET_USERS: [&str; 3] = ["collect", "census", "reader"];
+/// The password of the engine URLs of the stack. Each secret file holds it, so the user step changes no login:
+/// `collect` and `reader` log in with it.
+const PASSWORD: &str = "bigbrotr";
+
 /// The `bandwidth` of the `bigbrotr.toml` of the stack, in bytes a second (`20MB/s`).
 pub const BANDWIDTH_BYTES_S: u64 = 20_000_000;
 
@@ -54,6 +61,45 @@ pub struct Stack {
     env: Vec<(&'static str, String)>,
     ch_port: u16,
     metrics_port: u16,
+}
+
+/// Writes `<secrets>/ch_<user>` for each user of `SECRET_USERS`: the line `PASSWORD`, mode 0600, owned by this
+/// process (the file rules of docs/spec/security.md#secrets); returns `<uid>:<gid>` of the files, as which `migrate`
+/// runs. Each file is written in full under a name of its own, then renamed over the name of the user, so a reader
+/// never sees a part of it and a link at that name is replaced, not followed. `secrets` must be a folder, not a link.
+fn write_secrets(secrets: &Path) -> io::Result<String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(secrets)?;
+    if !std::fs::symlink_metadata(secrets)?.is_dir() {
+        return Err(failed(
+            "the secrets folder of the stack",
+            format!("{} is not a folder", secrets.display()),
+        ));
+    }
+    let mut owner = String::new();
+    for user in SECRET_USERS {
+        let part = secrets.join(format!(".ch_{user}.part"));
+        match std::fs::remove_file(&part) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&part)?;
+        // The umask can take bits off the mode of `open`.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        writeln!(file, "{PASSWORD}")?;
+        file.sync_all()?;
+        let meta = file.metadata()?;
+        owner = format!("{}:{}", meta.uid(), meta.gid());
+        std::fs::rename(&part, secrets.join(format!("ch_{user}")))?;
+    }
+    Ok(owner)
 }
 
 /// A port of 127.0.0.1 that is free now.
@@ -83,9 +129,9 @@ fn failed(what: &str, detail: impl std::fmt::Display) -> io::Error {
 }
 
 impl Stack {
-    /// Writes `bigbrotr.toml`, `seeds.txt` and `collect.env` into `dir` for the relays `urls` (the names of
-    /// `relay_url`), whose names `BB_TEST_HOSTS` gives the addresses `ips`. `share` is the share of the network
-    /// events of each relay, for the seed lines.
+    /// Writes `bigbrotr.toml`, `seeds.txt`, `collect.env` and the secret files of `migrate` (`write_secrets`) into
+    /// `dir` for the relays `urls` (the names of `relay_url`), whose names `BB_TEST_HOSTS` gives the addresses `ips`.
+    /// `share` is the share of the network events of each relay, for the seed lines.
     pub fn prepare(
         compose: &Path,
         dir: &Path,
@@ -129,6 +175,7 @@ impl Stack {
             hosts.join(",")
         );
         std::fs::write(dir.join("collect.env"), env)?;
+        let owner = write_secrets(&dir.join("secrets"))?;
         Ok(Stack {
             compose: vec![compose.to_owned()],
             project: std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| PROJECT.to_owned()),
@@ -137,6 +184,7 @@ impl Stack {
                 ("BB_LOAD_DIR", dir.display().to_string()),
                 ("BB_LOAD_CH_PORT", ch_port.to_string()),
                 ("BB_LOAD_PG_PORT", pg_port.to_string()),
+                ("BB_LOAD_USER", owner),
             ],
             ch_port,
             metrics_port,

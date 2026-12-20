@@ -28,7 +28,7 @@ mod status {
     use tokio::time::Instant;
 
     use crate::common::actor::{
-        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits,
+        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits, turn,
     };
     use crate::common::tap::{Play, Tap, Up};
 
@@ -40,7 +40,7 @@ mod status {
     /// The runtime runs the actor to its next wait, and the clock does not move: the test only yields.
     async fn settle() {
         for _ in 0..TURNS {
-            tokio::task::yield_now().await;
+            turn().await;
         }
     }
 

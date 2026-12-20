@@ -25,7 +25,7 @@ mod fetch {
     use bigbrotr_replay::{Hostile, Refusal, ServedLog, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits,
+        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits, turn,
     };
     use crate::common::tap::{Play, Tap, Up};
 
@@ -224,7 +224,7 @@ mod fetch {
             if tap.history().iter().any(|f| f.out && f.head().0 == "REQ") {
                 break;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         let reserved = run.pool.in_use(PoolKind::History);
         assert_eq!(reserved, 2_500);
@@ -337,7 +337,7 @@ mod fetch {
         run.actor.fetch(ids(&corpus), SESSION);
         run.lookups.recv().await.unwrap();
         for _ in 0..100 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         run.table
             .refused(&run.url, Refused::ClosedRateLimited, Some(120), 0);

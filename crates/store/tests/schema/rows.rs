@@ -156,7 +156,7 @@ async fn wanted_round_trip() {
     assert!(wanted::list_relay(pg, a).await.is_err());
 }
 
-fn gov(at: u64) -> Governor {
+pub(crate) fn gov(at: u64) -> Governor {
     Governor {
         at: t(at),
         credit: 1 << 30,

@@ -32,7 +32,7 @@ mod live {
     use tokio_tungstenite::tungstenite::Message;
 
     use crate::common::actor::{
-        BASE_MS, Run, config, replay, spawn, spawn_admitting, spawn_at, unix_s,
+        BASE_MS, Run, config, replay, spawn, spawn_admitting, spawn_at, turn, unix_s,
     };
 
     /// The payload of each ping of a relay that fills the socket buffers: 125 bytes, the most a control frame holds
@@ -613,7 +613,7 @@ mod live {
     /// could.
     async fn delivered(relay: &WebSocketStream<TcpStream>) {
         while queues(relay).1.tx > 0 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
         assert_eq!(queues(relay).0.rx, 0, "an idle actor read all it got");

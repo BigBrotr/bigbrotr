@@ -6,9 +6,10 @@
 //! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
 //! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
 //! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`); the
-//! bandwidth budget of history, and the relay status rows with the host pauses they share (`rows`). v0.3: the schema
-//! lock in shared mode from start step 2, the pause for a migration announcement and the resume as after a start
-//! (docs/spec/collect.md#start-stop-crash, "An upgrade"), and the kind policy of `default` and `[collect.kinds]`.
+//! bandwidth budget of history, and the relay status rows with the host pauses they share (`rows`); the stage summary
+//! that the governor row carries (`stages`). v0.3: the schema lock in shared mode from start step 2, the pause for a
+//! migration announcement and the resume as after a start (docs/spec/collect.md#start-stop-crash, "An upgrade"), and
+//! the kind policy of `default` and `[collect.kinds]`.
 
 mod admit;
 mod flow;
@@ -17,6 +18,7 @@ mod history;
 pub(crate) mod metrics;
 mod rows;
 mod scheduler;
+mod stages;
 
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
@@ -168,7 +170,20 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         every: history::READ_EVERY,
         clock: Arc::new(std::time::SystemTime::now),
     };
-    match runtime.block_on(run(&ch, &pg, urls, admitting, pools, setup, &handles)) {
+    let tally = stages::Tally::new(
+        crate::date::now_ms(),
+        &stages::since_text(config.since),
+        derived.split.collect,
+    );
+    match runtime.block_on(run(
+        &ch,
+        &pg,
+        urls,
+        admitting,
+        pools,
+        (setup, tally),
+        &handles,
+    )) {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
         Err(Ended::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
@@ -203,7 +218,8 @@ struct Started {
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
 /// admits its copies with beside the map, the limits and the kind policy; `pools`, the byte pools of the actors, the
 /// limits of the governor that sets their credit, `bandwidth`, and the total cold quota of the chain. The pools count
-/// on the handles of `/metrics`, so one set lives as long as the process.
+/// on the handles of `/metrics`, so one set lives as long as the process; so does `tally`, which every part tells what
+/// it sees for the stage summary. The runner reads `setup`.
 struct Inputs<'a> {
     ch: &'a str,
     pg: &'a str,
@@ -211,6 +227,7 @@ struct Inputs<'a> {
     admitting: (Limits, Arc<KindPolicy>),
     pools: (Pool, governor::Limits, Option<u64>, u64),
     setup: history::Setup,
+    tally: stages::Tally,
     handles: &'a Handles,
     resolver: Arc<Resolver>,
 }
@@ -221,7 +238,7 @@ async fn run(
     urls: Vec<RelayUrl>,
     (limits, policy): (Limits, KindPolicy),
     pools: (Pool, governor::Limits, Option<u64>, u64),
-    setup: history::Setup,
+    (setup, tally): (history::Setup, stages::Tally),
     handles: &Handles,
 ) -> Result<Stopped, Ended> {
     // Before any step: a SIGTERM during the start ends the role with nothing written.
@@ -234,6 +251,7 @@ async fn run(
         admitting: (limits, Arc::new(policy)),
         pools,
         setup,
+        tally,
         handles,
         resolver: Arc::new(resolver),
     };
@@ -255,6 +273,7 @@ impl Inputs<'_> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
         let (pool, governed, bandwidth, cold_quota) = self.pools.clone();
         let provenance = self.setup.provenance;
+        let tally = self.tally.clone();
         let begun = async {
             let started = start(ch, pg, self.urls.clone(), provenance, &handles.store).await?;
             // The governor and the relay status rows have connections of their own, so a row never waits behind an
@@ -328,6 +347,7 @@ impl Inputs<'_> {
             hub: Some(hub.clone()),
             refused: Some(refused),
             board: board.clone(),
+            tally: tally.clone(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let tls: HashMap<_, _> = relays.iter().map(|(id, url)| (*id, url.tls())).collect();
@@ -362,15 +382,20 @@ impl Inputs<'_> {
             .collect();
         let (flow_stop, flow_stopped) = oneshot::channel();
         let (ask, mut asked) = oneshot::channel();
+        let summary = flow::Summary {
+            tally: tally.clone(),
+            pool: pool.clone(),
+            net: handles.net.clone(),
+        };
         let flow = tokio::spawn(
             governed_flow(
                 governed,
-                &pool,
                 Arc::clone(&actors),
                 shares,
                 (chain_out, epoch),
                 (rows, refused_rx, flow::Schema::new(schema, ask)),
                 &handles.store,
+                summary,
             )
             .run(of_governor, Until(governor::Every::new(), flow_stopped)),
         );
@@ -396,6 +421,7 @@ impl Inputs<'_> {
                 table: shared.table.clone(),
                 unserved,
                 hot,
+                tally,
             },
             self.setup.clone(),
         );
@@ -539,45 +565,52 @@ pub(super) fn shared<R>(
         limits,
         policy,
         fingerprints,
+        verify: bigbrotr_net::verify::Verify::per_core(),
         samples: false,
         evidence: false,
     }
 }
 
-/// The governor of the role over the credit of `pool`, with its inputs: the cold bytes, the acknowledgements and the
-/// chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits). `rows` writes the relay
-/// status rows at its tick and the pause of each relay that `refused` names, and reads `schema` at its tick. It sends
-/// the epoch length on `epoch`, the input of the chain; the `collect` part of the row has no reader yet.
+/// The governor of the role over the credit of the pool of `summary`, with its inputs: the cold bytes, the
+/// acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits).
+/// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names, and reads `schema`
+/// at its tick. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row
+/// at each tick from `summary` (docs/spec/flow.md#status).
 fn governed_flow(
     limits: governor::Limits,
-    pool: &Pool,
     actors: flow::Actors,
     shares: flow::Shares,
     (chain, epoch): (flow::ChainOut, watch::Sender<Duration>),
     (rows, refused, schema): (rows::Rows, mpsc::UnboundedReceiver<RelayId>, flow::Schema),
     metrics: &StoreMetrics,
+    summary: flow::Summary,
 ) -> flow::Flow {
     let wanted = Pool::new(0, limits.max, 0).credit();
     let (chain_times, chain_times_rx) = flow::chain_times();
+    // No value before the first tick of collect: the governor writes no `collect` key until then.
+    let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let governor = Governor::new(
         wanted.clone(),
         limits,
         Received::default(),
         chain_times_rx,
-        chain.running,
+        chain.running.clone(),
         epoch,
-        watch::channel(serde_json::Value::Null).1,
+        collect_rx,
         metrics.clone(),
     );
     flow::Flow {
         governor,
-        steer: flow::Steer::new(pool.credit(), wanted, actors, shares),
+        steer: flow::Steer::new(summary.pool.credit(), wanted, actors, shares),
         cold: chain.cold,
         acks: chain.acks,
+        running: chain.running,
         chain_times,
         rows,
         refused,
         schema,
+        summary,
+        collect,
     }
 }
 

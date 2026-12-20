@@ -27,7 +27,7 @@ use bigbrotr_net::msg::{ClientMsg, RelayMsg};
 use bigbrotr_net::neg::{Client, MESSAGE_MAX, NegError, Step};
 use bigbrotr_replay::{Class as ReplayClass, Nip77};
 use common::DAY;
-use common::actor::{BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn_limits};
+use common::actor::{BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn_limits, turn};
 use common::tap::{Frame, Play, Tap, Up};
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
 use proptest::collection;
@@ -823,7 +823,7 @@ async fn logged(tap: &Tap, kind: &str) {
         if !frames(tap, kind, true).is_empty() {
             return;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
     panic!("no {kind} on the wire");
 }
@@ -1526,7 +1526,7 @@ async fn stop_mid_halving() {
         if frames(&tap, "COUNT", true).len() == 4 {
             break;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
     let asked_before = (
         frames(&tap, "COUNT", true).len(),
@@ -2339,7 +2339,7 @@ async fn waiting_for_a_slot(w: Window) -> (bigbrotr_replay::Handle, Tap, Run, us
     let open = run.held().await;
     assert!(matches!(open, Report::SessionOpen(o) if o.session == SessionId(102)));
     for _ in 0..100 {
-        tokio::task::yield_now().await;
+        turn().await;
     }
     (net, tap, run, counts)
 }
