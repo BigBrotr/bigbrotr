@@ -8,9 +8,11 @@
 //! names.
 //! Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`, then its
 //! bounds, its `COUNT` and the sizes of its lists as `Piece`. A refusal of a `COUNT`, a `NEG-OPEN` or the dial of the
-//! history socket pauses the host (`Ctx::refused`) and ends the session `refused`. The session is all or nothing: it
-//! ends `ok` with the asked window only when every piece completed, and at the first piece that does not, it ends
-//! with that status and covers nothing.
+//! history socket pauses the host (`Ctx::refused`) and ends the session `refused`. No wait of the session outlasts
+//! the credit: at credit 0 a request, a round or an answer past its reservation does not wait for credit, and the
+//! session ends `budget` (docs/spec/collect.md#scheduler, "Budget"). The session is all or nothing: it ends `ok` with
+//! the asked window only when every piece completed, and at the first piece that does not, it ends with that status
+//! and covers nothing.
 
 use std::collections::HashSet;
 
@@ -20,7 +22,7 @@ use bigbrotr_core::{EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, AtZero, EVENT_BYTES_START, History, Read};
+use super::{Answer, EVENT_BYTES_START, History, Read};
 use crate::actor::{LocalSet, Report, Running, SAMPLE_MAX, request, stop_signal, write};
 use crate::dial::{Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
@@ -118,7 +120,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// a walk goes back from the end of its window, and the session ends with `remote_ids` summed over its pieces.
     /// The local set holds a history permit to the end, and with `Shared::samples` so do the answers of its samples,
     /// but for the dials of the history socket (`History::open`); a set that leaves no room in the whole history pool
-    /// for one answer beside them can never run: `budget`, as with no credit at the start.
+    /// for one answer beside them can never run: `budget`, as at credit 0 before its permit comes.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, local: LocalSet) {
         // Every kind: the local set has no kinds, so a listed filter would make each local id of another kind a `have`
         // id (finding on #611).
@@ -140,33 +142,37 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .saturating_add(answers)
             .saturating_add(self.ctx.shared.limits.neg_message_max)
             > pool;
-        let status = if no_room || self.ctx.pool.credit().get() == 0 {
-            Status::Budget
-        } else if let Some(permit) = self.reserve(held.saturating_add(answers)).await {
-            // The permit of the set and of the answers is the actor's, so that a dial of the history socket gives it
-            // back while the dial waits (`History::open`).
-            self.local = Some(permit);
-            let status = self.pieces(w, &local, session, &mut s).await;
-            self.set_max(self.ctx.shared.limits.message_max);
-            // The answers leave the permit, which `reserve` gave whole: with `no_room` false it is below the pool.
-            // None when `stop` kept the permit from coming back after a dial: the pieces ended `interrupted`.
-            let answers = self
-                .local
-                .as_mut()
-                .and_then(|p| p.split(u64::try_from(answers).unwrap_or(u64::MAX)));
-            let status = match answers {
-                Some(answers)
-                    if self.ctx.shared.samples && status == Status::Ok && w.t_from < w.t_to =>
-                {
-                    self.spot(session, &mut s, answers).await
-                }
-                _ => status,
-            };
-            // The session ends: the set gives its permit back (docs/spec/collect.md#nip77).
-            self.local = None;
-            status
+        let reserved = if no_room {
+            Err(Answer::NoPermit)
         } else {
-            Status::Interrupted
+            self.reserve(held.saturating_add(answers)).await
+        };
+        let status = match reserved {
+            Err(answer) => unsent(&answer),
+            Ok(permit) => {
+                // The permit of the set and of the answers is the actor's, so that a dial of the history socket gives
+                // it back while the dial waits (`History::open`).
+                self.local = Some(permit);
+                let status = self.pieces(w, &local, session, &mut s).await;
+                self.set_max(self.ctx.shared.limits.message_max);
+                // The answers leave the permit, which `reserve` gave whole: with `no_room` false it is below the pool.
+                // None when `stop` kept the permit from coming back after a dial: the pieces ended `interrupted`.
+                let answers = self
+                    .local
+                    .as_mut()
+                    .and_then(|p| p.split(u64::try_from(answers).unwrap_or(u64::MAX)));
+                let status = match answers {
+                    Some(answers)
+                        if self.ctx.shared.samples && status == Status::Ok && w.t_from < w.t_to =>
+                    {
+                        self.spot(session, &mut s, answers).await
+                    }
+                    _ => status,
+                };
+                // The session ends: the set gives its permit back (docs/spec/collect.md#nip77).
+                self.local = None;
+                status
+            }
         };
         // The memory of the set goes back on every path before the end of the session waits for room in the channel
         // of collect.
@@ -303,9 +309,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut deadline = self.deadline();
         let mut none = None;
         loop {
-            let read = self
-                .read(&mut socket, None, &mut none, AtZero::Wait, &mut deadline)
-                .await;
+            let read = self.read(&mut socket, None, &mut none, &mut deadline).await;
             let (text, _permit) = match read {
                 Read::Text(text, permit, _) => (text, permit),
                 Read::Silent => {
@@ -313,8 +317,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     self.keep(socket);
                     return Counted::Unsupported;
                 }
-                // `NoCredit` does not come: the read waits for credit.
-                Read::Closed | Read::Limit | Read::NoCredit(_) | Read::Stopped => {
+                // At credit 0 the answer does not wait for credit, and the socket drops with it.
+                Read::NoCredit(_) => return Counted::End(Status::Budget),
+                Read::Closed | Read::Limit | Read::Stopped => {
                     return Counted::End(Status::Interrupted);
                 }
             };
@@ -370,8 +375,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// One reconciliation of the piece against the local ids inside it. Its `NEG-OPEN` counts in the host ceiling,
     /// its `NEG-MSG` rounds do not; each goes out with the permit for its answer: twice the last answer, at most
-    /// the NIP-77 message limit (docs/spec/flow.md#permits, item 3). `messages` and `bytes` count the `NEG-OPEN` and
-    /// `NEG-MSG` frames both ways, the traffic of the bytes per remote id (docs/spec/collect.md#nip77).
+    /// the NIP-77 message limit (docs/spec/flow.md#permits, item 3). At credit 0 that permit does not come, and an
+    /// answer past it is not read: `budget`. `messages` and `bytes` count the `NEG-OPEN` and `NEG-MSG` frames both
+    /// ways, the traffic of the bytes per remote id (docs/spec/collect.md#nip77).
     pub(super) async fn reconcile(
         &mut self,
         p: &Piece,
@@ -389,10 +395,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let sub = client.sub().to_owned();
         let most = self.ctx.shared.limits.neg_message_max;
-        let Some(permit) = self.reserve(most).await else {
-            return Reconciled::End(Status::Interrupted);
+        let mut reserve = match self.reserve(most).await {
+            Ok(permit) => Some(permit),
+            Err(answer) => return Reconciled::End(unsent(&answer)),
         };
-        let mut reserve = Some(permit);
         let open = client.open().encode();
         let sent = open.len();
         let mut socket = match self.request(open, &mut reserve).await {
@@ -410,13 +416,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut rounds = 0u32;
         loop {
             let (text, _permit) = match self
-                .read(
-                    &mut socket,
-                    Some(s),
-                    &mut reserve,
-                    AtZero::Wait,
-                    &mut deadline,
-                )
+                .read(&mut socket, Some(s), &mut reserve, &mut deadline)
                 .await
             {
                 Read::Text(text, permit, _) => (text, permit),
@@ -430,8 +430,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     self.ctx.silence();
                     return Reconciled::End(Status::Interrupted);
                 }
-                // `NoCredit` does not come: a round waits for credit.
-                Read::Limit | Read::NoCredit(_) | Read::Stopped => {
+                // At credit 0 a frame past the reservation is not read, and the socket drops with it.
+                Read::NoCredit(_) => return Reconciled::End(Status::Budget),
+                Read::Limit | Read::Stopped => {
                     return Reconciled::End(Status::Interrupted);
                 }
             };
@@ -482,13 +483,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             }
             answered = true;
             match client.on_msg(&msg) {
-                // The rounds of an open reconciliation are no new requests: no host pause and no lack of credit stops
-                // them, while the permit of each answer waits for room under the credit.
+                // The rounds of an open reconciliation are no new requests: no host pause stops them, and the permit
+                // of each answer waits for room under the credit. At credit 0 it does not come: the relay still holds
+                // the reconciliation, which is closed.
                 Step::Send(next) => {
                     drop(reserve.take());
-                    let Some(permit) = self.reserve(text.len().saturating_mul(2).min(most)).await
-                    else {
-                        return Reconciled::End(Status::Interrupted);
+                    let permit = match self.reserve(text.len().saturating_mul(2).min(most)).await {
+                        Ok(permit) => permit,
+                        Err(answer) => {
+                            if matches!(answer, Answer::NoPermit) {
+                                self.neg_close(socket, &sub).await;
+                            }
+                            return Reconciled::End(unsent(&answer));
+                        }
                     };
                     // A `NEG-MSG` is a request of its own for the budget: what the answer before it did not read
                     // goes back, and its first take is its permit.
@@ -556,7 +563,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// The spot checks of a session whose pieces all completed (docs/spec/collect.md#spot-checks): collect gives the
     /// ids of its three samples on the reply of `Report::Samples`, and the actor asks them by id on one subscription,
     /// each answer read out of `answers`, the reservation of the session: also at credit 0, where a message past it
-    /// ends the request (`AtZero::End`). The first request asks the three samples together; the need ids that it did
+    /// ends the request (`Answer::Budget`). The first request asks the three samples together; the need ids that it did
     /// not serve are asked again, up to `NEED_ATTEMPTS` requests in all. A copy that passes admission proves its id
     /// served, whatever ends the answer; a `CLOSED` that refuses nothing (`auth-required:`, `restricted:` or another
     /// prefix) and an answer with no `EOSE` (silence, a closed socket, a message above the limit) leave the ids of
@@ -613,7 +620,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     &mut sub,
                     &mut r,
                     &mut reserve,
-                    AtZero::End,
                     |copy| match copy {
                         Ok(copy) if asked.contains(&copy.event().id) => {
                             served.insert(copy.event().id);
@@ -692,12 +698,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         text: String,
         reserve: &mut Option<Permit>,
     ) -> Result<Socket, Status> {
-        let opened = self.open(reserve, AtZero::End).await;
-        let mut socket = opened.map_err(|answer| match answer {
-            Answer::Refused { .. } | Answer::Paused => Status::Refused,
-            Answer::NoPermit => Status::Budget,
-            _ => Status::Interrupted,
-        })?;
+        let mut socket = self.open(reserve).await.map_err(|answer| unsent(&answer))?;
         let reserved = reserve.as_ref().map_or(0, Permit::bytes);
         let most = self.ctx.shared.limits.neg_message_max;
         let received = self.ctx.shared.table.metrics().received(Method::Neg);
@@ -741,5 +742,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     fn halve(&mut self) {
         let min = usize::try_from(neg::FRAME_MIN).unwrap_or(usize::MAX);
         self.frame_limit = (self.frame_limit / 2).max(min);
+    }
+}
+
+/// The status of a session whose request did not go out for `answer`: `refused` in a host pause or at a refusal,
+/// `budget` with no permit at credit 0, else `interrupted` (a failed dial, `stop`).
+fn unsent(answer: &Answer) -> Status {
+    match answer {
+        Answer::Refused { .. } | Answer::Paused => Status::Refused,
+        Answer::NoPermit => Status::Budget,
+        _ => Status::Interrupted,
     }
 }

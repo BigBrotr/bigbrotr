@@ -1,8 +1,8 @@
 //! Property: a body fetch (`Handle::fetch`) ends with one `Report::Fetched` that names each asked id that did not
 //! come: in `missed` when its request went out and no admitted copy answered it, in `unsent` when its request never
-//! went out or the relay refused it, never in both; `refused` when a refusal or a host pause stopped the fetch, not a
-//! failed dial (docs/spec/collect.md#nip77, "Wanted rows and the body fetch"; docs/spec/collect.md#backoff). After
-//! `stop` there is no `Fetched`.
+//! went out, the relay refused it, or credit 0 cut its answer, never in both; `refused` when a refusal or a host pause
+//! stopped the fetch, not a failed dial (docs/spec/collect.md#nip77, "Wanted rows and the body fetch";
+//! docs/spec/collect.md#backoff). After `stop` there is no `Fetched`.
 //! Source of truth: the replay server, its own code and not the actor's: its served log, the requests it counts, the
 //! events it holds; for an answer that the replay server does not give (an `EOSE` before the bodies, a copy of an id
 //! not asked, a bad signature, a `CLOSED` with `auth-required:`), the tap in front of it, whose frames are written
@@ -235,6 +235,68 @@ mod fetch {
         let (copies, got) = fetched(&mut run).await;
         assert_eq!(copies, ids(&corpus));
         assert!(got.missed.is_empty() && got.unsent.is_empty());
+    }
+
+    /// Hostile: the governor removes the credit while the answer of a fetch comes, and the relay sends a `NOTICE`
+    /// larger than what is left of the reservation of the request (3 × 2,500 B). At credit 0 no top-up comes: the
+    /// fetch does not wait for credit (docs/spec/collect.md#scheduler, "Budget"), the request ends there with its
+    /// socket, and the ids that did not come are `unsent`, not `missed`: the relay failed no attempt
+    /// (docs/spec/collect.md#nip77). Before the fix the read waited for credit with no end (the findings of #606 from
+    /// #1501 and on round 2 of the review of #1878). Race: the credit comes back, and a fetch of the unsent ids gets
+    /// them on a new socket. Source of truth: the times the test gives the tap, the credit it sets, the pool's own
+    /// count and the corpus.
+    #[tokio::test(start_paused = true)]
+    async fn credit_0_mid_answer() {
+        let corpus = fixtures::synthetic(3);
+        let body = String::from_utf8(corpus[0].to_json()).unwrap();
+        let notice = format!(r#"["NOTICE","{}"]"#, "x".repeat(10_000));
+        let (mut run, net, tap) = timed(&corpus, move |sub| {
+            vec![
+                (
+                    Duration::from_secs(1),
+                    format!(r#"["EVENT","{sub}",{body}]"#),
+                ),
+                (Duration::from_secs(2), notice.clone()),
+                (Duration::from_secs(3), format!(r#"["EOSE","{sub}"]"#)),
+            ]
+        })
+        .await;
+        run.actor.fetch(ids(&corpus), SESSION);
+        // With the clock held: the request reaches the tap, then the credit falls.
+        for _ in 0..1_000 {
+            if tap.history().iter().any(|f| f.out && f.head().0 == "REQ") {
+                break;
+            }
+            turn().await;
+        }
+        assert_eq!(run.pool.in_use(PoolKind::History), 3 * 2_500);
+        run.pool.credit().set(0);
+        // A hang guard on the paused clock: the answer ends within its 3 s.
+        let (copies, got) = tokio::time::timeout(Duration::from_secs(60), fetched(&mut run))
+            .await
+            .expect("the fetch waited for credit");
+        assert_eq!(copies, [corpus[0].id]);
+        assert_eq!(
+            got,
+            Fetched {
+                missed: Vec::new(),
+                unsent: ids(&corpus[1..]),
+                refused: false
+            }
+        );
+        assert_eq!(run.pool.in_use(PoolKind::History), 0);
+
+        run.pool.credit().set(crate::common::actor::POOL_BYTES);
+        run.actor.fetch(ids(&corpus[1..]), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        let rest: HashSet<EventId> = ids(&corpus[1..]).into_iter().collect();
+        assert_eq!(copies.into_iter().collect::<HashSet<_>>(), rest);
+        assert!(got.missed.is_empty() && got.unsent.is_empty());
+        assert_eq!(
+            net.counters(0).upgrades.len(),
+            3,
+            "live, then a history socket each"
+        );
     }
 
     /// Property: a relay that serves 1 of 3 asked ids: the 2 others are `missed`, none `unsent`, no refusal; the one

@@ -2149,6 +2149,142 @@ async fn no_credit_is_budget() {
     assert_eq!((got.end.status, got.end.remote_ids), (Status::Ok, 100));
 }
 
+/// Where the credit falls to 0 in the middle of a NIP-77 session (`credit_falls_to_zero_mid_session`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fall {
+    /// As the `COUNT` reaches the relay: its answer comes with no reservation to read it from (the finding of #606 on
+    /// the review of #1878).
+    AtCount,
+    /// The `COUNT` is answered under a credit of a few bytes, and the `NEG-OPEN` waits for room; then the credit falls.
+    BeforeOpen,
+    /// As the `NEG-OPEN` reaches the relay: its answer is read from its reservation, and the permit of the next round
+    /// does not come (the finding of #606 from #1501).
+    AtOpen,
+    /// Hostile: as the first `NEG-MSG` of the actor reaches the tap, which answers it in place of the relay with a
+    /// `NOTICE` larger than the reservation of the round.
+    PastRound,
+}
+
+/// Property (case table): no wait of a NIP-77 session outlasts the credit (docs/spec/collect.md#scheduler, "Budget";
+/// docs/spec/collect.md#nip77): when the governor removes it mid-session, the `COUNT` answer, the `NEG-OPEN`, the next
+/// round and an answer past its reservation wait for no credit, and the session ends `budget` at once, covering
+/// nothing, with its local set given back. A reconciliation that the relay still holds gets its `NEG-CLOSE`. Before
+/// the fix each case waited for credit with no end (no session end in 48 h of the paused clock). Race: the credit
+/// falls while the request is on the wire (`AtOpen`): the answer that its reservation covers is still read, and only
+/// what comes after it stops. Restricted: a credit of 1,000 B above the bytes in use is no credit 0 (`BeforeOpen`):
+/// the `NEG-OPEN` waits for room, and only the fall to 0 ends the session. Once the credit is back, the next session
+/// of the window runs `ok` on the same actor. Source of truth: the credit that the tap sets as it reads each frame;
+/// the tap's log; the pool's own count.
+#[tokio::test(start_paused = true)]
+async fn credit_falls_to_zero_mid_session() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    for fall in [
+        Fall::AtCount,
+        Fall::BeforeOpen,
+        Fall::AtOpen,
+        Fall::PastRound,
+    ] {
+        let case = format!("{fall:?}");
+        let pool: Arc<OnceLock<Pool>> = Arc::new(OnceLock::new());
+        // The length of the first `NEG-MSG` of the relay: the reservation of the round after it is twice that.
+        let first = Arc::new(AtomicU64::new(0));
+        let (seen, last) = (pool.clone(), first.clone());
+        // The credit falls once: the session after it runs with the credit back.
+        let armed = AtomicBool::new(true);
+        let down = with_max(1_000_000).down;
+        let play = Play {
+            up: Box::new(move |text| {
+                // The live `REQ` passes before the test has the pool.
+                let Some(pool) = seen.get() else {
+                    return Up::Pass(text.to_owned());
+                };
+                let kind = text.split('"').nth(1).unwrap_or_default();
+                let hit = matches!(
+                    (fall, kind),
+                    (Fall::AtCount | Fall::BeforeOpen, "COUNT")
+                        | (Fall::AtOpen, "NEG-OPEN")
+                        | (Fall::PastRound, "NEG-MSG")
+                );
+                if !hit || !armed.swap(false, Ordering::SeqCst) {
+                    return Up::Pass(text.to_owned());
+                }
+                match (fall, kind) {
+                    (Fall::AtCount, "COUNT") | (Fall::AtOpen, "NEG-OPEN") => {
+                        pool.credit().set(0);
+                    }
+                    (Fall::BeforeOpen, "COUNT") => {
+                        pool.credit().set(pool.in_use(PoolKind::History) + 1_000);
+                    }
+                    (Fall::PastRound, "NEG-MSG") => {
+                        pool.credit().set(0);
+                        let past = 2 * last.load(Ordering::SeqCst) + 1_000;
+                        let past = usize::try_from(past).unwrap();
+                        return Up::Answer(format!(r#"["NOTICE","{}"]"#, "x".repeat(past)));
+                    }
+                    _ => {}
+                }
+                Up::Pass(text.to_owned())
+            }),
+            down: Box::new(move |text| {
+                if text.starts_with(r#"["NEG-MSG""#) {
+                    let len = u64::try_from(text.len()).unwrap();
+                    let _ = first.compare_exchange(0, len, Ordering::SeqCst, Ordering::SeqCst);
+                }
+                down(text)
+            }),
+        };
+        let (_net, tap, mut run) = nip77(spread(1_000, w, 40), 1_000_000, play, limits()).await;
+        assert!(pool.set(run.pool.clone()).is_ok());
+        let local = LocalSet(local_of(&spread(1_000, w, 41)));
+        run.actor
+            .history(w, Class::Nip77, SessionId(101), Some(local.clone()));
+        if fall == Fall::BeforeOpen {
+            logged(&tap, "COUNT").await;
+            for _ in 0..1_000 {
+                turn().await;
+            }
+            assert!(frames(&tap, "NEG-OPEN", true).is_empty(), "{case}: no wait");
+            run.pool.credit().set(0);
+        }
+        let got = session(&mut run, SessionId(101)).await;
+        assert_eq!(got.end.status, Status::Budget, "{case}");
+        assert_eq!(run.pool.in_use(PoolKind::History), 0, "{case}");
+        let out = |kind| frames(&tap, kind, true).len();
+        let want = match fall {
+            Fall::AtCount | Fall::BeforeOpen => (1, 0, 0, 0),
+            Fall::AtOpen => (1, 1, 0, 1),
+            Fall::PastRound => (1, 1, 1, 0),
+        };
+        if fall == Fall::AtOpen {
+            // The tap logs a frame a few turns after the actor sent it.
+            logged(&tap, "NEG-CLOSE").await;
+        }
+        assert_eq!(
+            (
+                out("COUNT"),
+                out("NEG-OPEN"),
+                out("NEG-MSG"),
+                out("NEG-CLOSE")
+            ),
+            want,
+            "{case}"
+        );
+
+        run.pool.credit().set(POOL_BYTES);
+        run.actor
+            .history(w, Class::Nip77, SessionId(102), Some(local));
+        let got = session(&mut run, SessionId(102)).await;
+        assert_eq!(
+            (got.end.status, got.end.remote_ids),
+            (Status::Ok, 1_000),
+            "{case}"
+        );
+    }
+}
+
 /// The tap answers each `COUNT` of the actor with `answer(sub)` in place of the relay.
 fn count_answered(answer: fn(&str) -> String) -> Play {
     Play {

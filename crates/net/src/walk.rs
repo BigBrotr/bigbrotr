@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::mem;
 
+use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, Kind, Window};
@@ -241,7 +242,10 @@ impl Walk {
         }
     }
 
-    /// One event of the request `asked` into the page; `kind` is `None` for an event of a kind at `skip`.
+    /// One event of the request `asked` into the page; `kind` is `None` for an event of a kind at `skip`. An event of
+    /// an ephemeral kind that admission kept is inside the kinds of any request: history lists no ephemeral kind, by
+    /// rule and not by the policy, so a relay that ignores `kinds` sends it as a walk over every kind gets it
+    /// (docs/spec/collect.md#levels; docs/spec/collect.md#req-walk, rule 9).
     fn read(&mut self, asked: &Filter, id: EventId, created_at: u64, kind: Option<Kind>) -> Fate {
         let boundary = match self.mode {
             Mode::Walk { until } => Some(until),
@@ -249,10 +253,11 @@ impl Walk {
         };
         let inside = (asked.since..=asked.until).contains(&created_at)
             && kind.is_none_or(|kind| {
-                asked
-                    .kinds
-                    .as_ref()
-                    .is_none_or(|k| k.binary_search(&kind).is_ok())
+                kind.class() == Some(KindClass::Ephemeral)
+                    || asked
+                        .kinds
+                        .as_ref()
+                        .is_none_or(|k| k.binary_search(&kind).is_ok())
             });
         let a = &mut self.acc;
         a.received += 1;
