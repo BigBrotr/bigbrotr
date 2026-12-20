@@ -20,6 +20,15 @@
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
 //!
+//! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) also reads its
+//! history sessions that ended refused or covered a window and the asked windows of its closed live recoveries: from
+//! the store at each step, and from each end before its epoch is acknowledged (the runner's own ends;
+//! `Toward::Recovered` from the stage), so a refused window or a recovery window is never read late for one step. A
+//! recovery window lies above the cursor, which does not hold it, so without the written windows of the runner's own
+//! ends the plan would ask it again at each step until the epoch of its session is acknowledged. RAM keeps only the
+//! ends that the last store read did not hold: the store read is the record, and a list that kept every window would
+//! grow with each recovery and be compared pair by pair at each step.
+//!
 //! The months of the open windows go to the chain as its hot months of history (`Hot::History`,
 //! docs/spec/flow.md#epoch, "Hot and cold months"): a window's month is hot before its first session starts and stays
 //! hot until the window closes, so the rows of its sessions never wait in a cold buffer.
@@ -170,6 +179,15 @@ pub(super) struct Runner {
     /// always starts at the cursor that its session moved, and the plan asks only below the cursor, so this is how
     /// the plan reads a written window whose epoch waits for its acknowledgement.
     pos: HashMap<RelayId, u64>,
+    /// The runner's own history ends that ended refused and that the last store read did not hold.
+    refused: HashMap<RelayId, Vec<plan::Refused>>,
+    /// The lowest top of the refused history windows of each relay at the last step, of the store and of RAM.
+    refused_low: HashMap<RelayId, u64>,
+    /// The asked windows of closed live recoveries that the stage sent and the last store read did not hold; none
+    /// while `since` is none, when history asks nothing.
+    recovered: HashMap<RelayId, Vec<Window>>,
+    /// The written windows of the runner's own history ends that the last store read did not hold.
+    written: HashMap<RelayId, Vec<Window>>,
     served: BTreeMap<RelayId, u64>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
@@ -207,6 +225,10 @@ impl Runner {
             probed_tx,
             probed_rx,
             pos: HashMap::new(),
+            refused: HashMap::new(),
+            refused_low: HashMap::new(),
+            recovered: HashMap::new(),
+            written: HashMap::new(),
             served: BTreeMap::new(),
             ready: Vec::new(),
             now: SystemTime::UNIX_EPOCH,
@@ -468,9 +490,35 @@ impl Runner {
         let clock = unix_s(now);
         let now_ms = unix_ms(now);
         self.served = self.store.served(now).await?;
+        let holds = |s: &Window, w: &Window| s.t_from <= w.t_from && w.t_to <= s.t_to;
         let mut covered = self.store.covered().await?;
-        let mut relays = Vec::new();
+        held_back(&mut self.written, &mut covered, holds);
+        let mut recovered = self.store.recoveries().await?;
+        held_back(&mut self.recovered, &mut recovered, holds);
+        let mut refused: BTreeMap<RelayId, Vec<plan::Refused>> = self
+            .store
+            .refused()
+            .await?
+            .into_iter()
+            .map(|(relay, rows)| {
+                let rows = rows.into_iter().map(|r| plan::Refused {
+                    status: r.status,
+                    top: r.t_to,
+                    started_ms: r.started_ms,
+                });
+                (relay, rows.collect())
+            })
+            .collect();
+        held_back(&mut self.refused, &mut refused, |s, r| s == r);
         let actors: Vec<RelayId> = read_actors(&self.actors).keys().copied().collect();
+        self.written.retain(|r, _| actors.contains(r));
+        self.recovered.retain(|r, _| actors.contains(r));
+        self.refused.retain(|r, _| actors.contains(r));
+        self.refused_low = actors
+            .iter()
+            .filter_map(|&r| Some((r, refused.get(&r)?.iter().map(|x| x.top).min()?)))
+            .collect();
+        let mut relays = Vec::new();
         for relay in actors {
             let Some(p) = probes.get(&relay) else {
                 continue;
@@ -513,6 +561,10 @@ impl Runner {
                 wanted,
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
                 covered: covered.remove(&relay).unwrap_or_default(),
+                broad_filters: p.probe.broad_filters_refused == Some(true),
+                probed_at: p.probe.probed_at.map(unix_ms),
+                refused: refused.remove(&relay).unwrap_or_default(),
+                recovered: recovered.remove(&relay).unwrap_or_default(),
             });
         }
         let inputs = Inputs {
@@ -701,6 +753,13 @@ impl Runner {
                     .await
             }
             Toward::End(e) => self.ended(e).await,
+            // With `since = "none"` history asks nothing, so no recovery window either
+            // (docs/spec/collect.md#recovery-windows).
+            Toward::Recovered { relay, window } => {
+                if self.setup.since.is_some() {
+                    self.recovered.entry(relay).or_default().push(window);
+                }
+            }
         }
     }
 
@@ -858,13 +917,33 @@ impl Runner {
             .collect();
         let mut moves = Vec::new();
         let covered = !e.window.is_empty();
+        if matches!(
+            e.status,
+            Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
+        ) {
+            self.refused
+                .entry(run.relay)
+                .or_default()
+                .push(plan::Refused {
+                    status: e.status,
+                    top: e.window.t_to,
+                    started_ms: e.started_ms,
+                });
+        }
         if covered {
-            // The cursor moves only down, to the bottom of a written window (docs/spec/collect.md#recovery-windows).
-            let lower = self
-                .pos
+            self.written.entry(run.relay).or_default().push(e.window);
+            // The cursor moves only down, to the bottom of a written window that starts below the top of the range:
+            // a session on a recovery window at or above it moves nothing (docs/spec/collect.md#recovery-windows).
+            let low = self
+                .refused
                 .get(&run.relay)
-                .is_none_or(|&p| e.window.t_from < p);
-            if lower {
+                .into_iter()
+                .flatten()
+                .map(|r| r.top)
+                .chain(self.refused_low.get(&run.relay).copied())
+                .min();
+            let top = plan::top(self.pos.get(&run.relay).copied(), low, unix_s(self.now));
+            if e.window.t_from < top {
                 self.pos.insert(run.relay, e.window.t_from);
                 moves.push(CursorMove {
                     relay: run.relay,
@@ -988,6 +1067,21 @@ fn broad_filters(p: &Probed) -> Option<bool> {
         }
     }
     flag
+}
+
+/// Adds to the store read `stored` each of the runner's `pending` ends that no entry of its relay `holds`, and keeps in
+/// `pending` only those: the ends whose epoch still waits for its acknowledgement.
+fn held_back<T: Copy>(
+    pending: &mut HashMap<RelayId, Vec<T>>,
+    stored: &mut BTreeMap<RelayId, Vec<T>>,
+    holds: impl Fn(&T, &T) -> bool,
+) {
+    for (relay, ends) in pending.iter_mut() {
+        let stored = stored.entry(*relay).or_default();
+        ends.retain(|e| !stored.iter().any(|s| holds(s, e)));
+        stored.extend(ends.iter().copied());
+    }
+    pending.retain(|_, ends| !ends.is_empty());
 }
 
 fn e_is_neg(class: Class) -> bool {

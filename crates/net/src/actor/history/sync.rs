@@ -12,23 +12,32 @@
 //! ends `ok` with the asked window only when every piece completed, and at the first piece that does not, it ends
 //! with that status and covers nothing.
 
+use std::collections::HashSet;
+
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, Method, SessionId, Window};
+use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, AtZero, History, Read};
-use crate::actor::{LocalSet, Report, Running, request, write};
+use super::{Answer, AtZero, EVENT_BYTES_START, History, Read};
+use crate::actor::{LocalSet, Report, Running, SAMPLE_MAX, request, stop_signal, write};
 use crate::dial::{Resolve, Socket};
-use crate::msg::{ClientMsg, RelayMsg};
+use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::neg::{self, Client, NegError, Step};
 use crate::refused;
+use crate::walk::Fate;
 
 /// A piece of at most this many seconds that the relay still refuses for its size ends the session `refused_size`;
 /// a cut by count makes no piece shorter.
 const HOUR: u64 = 3_600;
 /// The bytes of one id of the local set in RAM: its `created_at` and the id (docs/spec/flow.md#permits, item 4).
 const LOCAL_ID_BYTES: usize = 40;
+/// The requests of the need sample: an id not served by the last is not served (docs/spec/collect.md#spot-checks).
+const NEED_ATTEMPTS: usize = 3;
+/// The reservation of the answers of the three samples: one event of the p95 size per id
+/// (docs/spec/collect.md#spot-checks, docs/spec/flow.md#permits, item 3).
+const SAMPLE_BYTES: usize = 3 * SAMPLE_MAX * EVENT_BYTES_START;
 
 /// A part of the asked window on `created_at`, with the relay's `COUNT` of it once asked.
 #[derive(Clone, Copy, Debug)]
@@ -107,39 +116,61 @@ pub(super) enum Reconciled {
 impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One window of a NIP-77 relay against `local`: its session opens, the pieces are reconciled newest first, as
     /// a walk goes back from the end of its window, and the session ends with `remote_ids` summed over its pieces.
-    /// The local set holds a history permit to the end; a set that leaves no room in the whole history pool for one
-    /// answer beside it can never run: `budget`, as with no credit at the start.
-    pub(super) async fn sync(&mut self, w: Window, session: SessionId, mut local: LocalSet) {
+    /// The local set holds a history permit to the end, and with `Shared::samples` so do the answers of its samples;
+    /// a set that leaves no room in the whole history pool for one answer beside them can never run: `budget`, as
+    /// with no credit at the start.
+    pub(super) async fn sync(&mut self, w: Window, session: SessionId, local: LocalSet) {
         // Every kind: the local set has no kinds, so a listed filter would make each local id of another kind a `have`
         // id (finding on #611).
         let mut s = self.open_window(w, session, Method::Neg, None).await;
         // Sorted, so the slice of a piece is found by its bounds; no id twice, which the negentropy set refuses.
-        local.0.sort_unstable();
-        local.0.dedup();
-        let held = local.0.len().saturating_mul(LOCAL_ID_BYTES);
+        let mut local = local.0;
+        local.sort_unstable();
+        local.dedup();
+        let held = local.len().saturating_mul(LOCAL_ID_BYTES);
+        // The answers of the samples are reserved with the set, so the checks go out at credit 0 too.
+        let answers = if self.ctx.shared.samples {
+            SAMPLE_BYTES
+        } else {
+            0
+        };
         let pool = usize::try_from(self.ctx.pool.size(PoolKind::History)).unwrap_or(usize::MAX);
-        let no_room = held.saturating_add(self.ctx.shared.limits.neg_message_max) > pool;
+        let no_room = held
+            .saturating_add(answers)
+            .saturating_add(self.ctx.shared.limits.neg_message_max)
+            > pool;
         let status = if no_room || self.ctx.pool.credit().get() == 0 {
             Status::Budget
         } else {
-            match self.reserve(held).await {
-                Some(held) => {
-                    self.local = held.bytes();
-                    let status = self.pieces(w, &local.0, session, &mut s).await;
+            match self.reserve(held.saturating_add(answers)).await {
+                Some(mut permit) => {
+                    // `reserve` gave the whole of it: with `no_room` false it is below the pool.
+                    let answers = permit.split(u64::try_from(answers).unwrap_or(u64::MAX));
+                    self.local = permit.bytes();
+                    let status = self.pieces(w, &local, session, &mut s).await;
+                    self.set_max(self.ctx.shared.limits.message_max);
+                    let status = match answers {
+                        Some(answers)
+                            if self.ctx.shared.samples
+                                && status == Status::Ok
+                                && w.t_from < w.t_to =>
+                        {
+                            self.spot(session, &mut s, answers).await
+                        }
+                        _ => status,
+                    };
+                    // The set holds its permit for the life of the session (docs/spec/collect.md#nip77).
+                    drop(permit);
                     self.local = 0;
                     status
                 }
                 None => Status::Interrupted,
             }
         };
+        // The memory of the set goes back on every path before the end of the session waits for room in the channel
+        // of collect.
         drop(local);
         self.credit(&None);
-        if let Some(socket) = self.socket.as_mut() {
-            socket
-                .ws
-                .get_mut()
-                .set_max(self.ctx.shared.limits.message_max);
-        }
         let ended = self.ctx.shared.clock.unix_ms();
         if status == Status::Ok && w.t_from < w.t_to {
             s.window = w;
@@ -521,6 +552,120 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return Reconciled::End(Status::Interrupted);
                 }
             }
+        }
+    }
+
+    /// The spot checks of a session whose pieces all completed (docs/spec/collect.md#spot-checks): collect gives the
+    /// ids of its three samples on the reply of `Report::Samples`, and the actor asks them by id on one subscription,
+    /// each answer read out of `answers`, the reservation of the session: also at credit 0, where a message past it
+    /// ends the request (`AtZero::End`). The first request asks the three samples together; the need ids that it did
+    /// not serve are asked again, up to `NEED_ATTEMPTS` requests in all. A copy that passes admission proves its id
+    /// served, whatever ends the answer; a `CLOSED` that refuses nothing (`auth-required:`, `restricted:` or another
+    /// prefix) and an answer with no `EOSE` (silence, a closed socket, a message above the limit) leave the ids of
+    /// the request not checkable. The copies are `req` copies of the session, as the bodies of a fetch: their
+    /// sightings stay whatever the status. The status of the session: `violation` for a need id still not served,
+    /// else `inconsistent` for a served have or held-elsewhere id, else `ok`. A request that cannot go out ends it
+    /// as one of the walk: `refused` in a host pause or at a refusal, `budget` at credit 0 with the reservation spent,
+    /// `interrupted` for a failed dial or send and at `stop`; the 1% rule `violation`.
+    async fn spot(&mut self, session: SessionId, s: &mut Running, answers: Permit) -> Status {
+        let (reply, given) = oneshot::channel();
+        self.ctx.report(Report::Samples { session, reply }).await;
+        let given = tokio::select! {
+            biased;
+            () = stop_signal(&mut self.stopped) => return Status::Interrupted,
+            given = given => given.unwrap_or_default(),
+        };
+        let first = |mut ids: Vec<EventId>| {
+            ids.truncate(SAMPLE_MAX);
+            ids
+        };
+        let mut need = first(given.need);
+        // The have and the held-elsewhere ids: asked once, in the first request.
+        let mut once = first(given.have);
+        once.extend(first(given.elsewhere));
+        let at = self.ctx.shared.clock.unix_ms();
+        let mut r = self
+            .ctx
+            .running(session, Method::Req, Filter::default(), at);
+        let mut reserve = Some(answers);
+        let mut sub = self.sub();
+        let mut inconsistent = false;
+        let mut ended = None;
+        for _ in 0..NEED_ATTEMPTS {
+            let ids: Vec<EventId> = need.iter().chain(&once).copied().collect();
+            if ids.is_empty() {
+                break;
+            }
+            if self.paused() {
+                // A check does not go out during a host pause: the claims stay unproved.
+                ended = Some(Status::Refused);
+                break;
+            }
+            if reserve.is_none() && self.ctx.pool.credit().get() == 0 {
+                // No permit for its answer: it does not go out (docs/spec/collect.md#req-walk, rule 7).
+                ended = Some(Status::Budget);
+                break;
+            }
+            let asked: HashSet<EventId> = ids.iter().copied().collect();
+            let mut served = HashSet::new();
+            let answer = self
+                .ask(
+                    |sub| ClientMsg::ReqIds { sub, ids },
+                    &mut sub,
+                    &mut r,
+                    &mut reserve,
+                    AtZero::End,
+                    |copy| match copy {
+                        Ok(copy) if asked.contains(&copy.event().id) => {
+                            served.insert(copy.event().id);
+                            Fate::New
+                        }
+                        // An id not asked, or a body that fails verification, is no served id.
+                        _ => Fate::Out,
+                    },
+                )
+                .await;
+            inconsistent |= once.iter().any(|id| served.contains(id));
+            once.clear();
+            need.retain(|id| !served.contains(id));
+            ended = match answer {
+                Answer::Eose => None,
+                Answer::Closed(_) => {
+                    need.clear();
+                    None
+                }
+                Answer::Lost if !self.stopping() => {
+                    need.clear();
+                    None
+                }
+                Answer::Lost | Answer::Unsent => Some(Status::Interrupted),
+                Answer::Violation => Some(Status::Violation),
+                Answer::Refused { .. } | Answer::Paused => Some(Status::Refused),
+                Answer::Budget => Some(Status::Budget),
+            };
+            if ended.is_some() {
+                break;
+            }
+        }
+        drop(reserve);
+        self.unsubscribe(&sub).await;
+        s.found = s.found.saturating_add(r.found);
+        for (reason, n) in r.rejected {
+            let count = s.rejected.entry(reason).or_default();
+            *count = count.saturating_add(n);
+        }
+        match ended {
+            Some(status) => status,
+            None if !need.is_empty() => Status::Violation,
+            None if inconsistent => Status::Inconsistent,
+            None => Status::Ok,
+        }
+    }
+
+    /// The message limit of the history socket, when it is open.
+    fn set_max(&mut self, max: usize) {
+        if let Some(socket) = self.socket.as_mut() {
+            socket.ws.get_mut().set_max(max);
         }
     }
 

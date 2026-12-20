@@ -117,3 +117,42 @@ async fn parallel_databases() {
         .unwrap();
     assert!(ledger > 0);
 }
+
+// Property: a pair of `TempDb::without_fsync` has no table that fsyncs a part, and an insert of the user `collect` into
+// `events` there runs with no fsync; a pair of `TempDb::new` made at the same time keeps the fsync of the migrations,
+// so the change stays in its own database. Source of truth: the DDL of each table in `system.tables`, and the count
+// of fsync calls that the server gives each insert (`ProfileEvents['FileSync']` of `system.query_log`).
+#[tokio::test]
+async fn without_fsync_writes_parts_with_no_fsync() {
+    let (synced, unsynced) = tokio::join!(TempDb::new(), TempDb::without_fsync());
+    let fsync_tables = "SELECT count() FROM system.tables WHERE database = currentDatabase() \
+                        AND match(create_table_query, 'fsync_(after_insert|part_directory) = 1')";
+    let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                  VALUES (1, unhex(repeat('aa', 32)), 1700000000, unhex(repeat('bb', 32)), unhex(repeat('cc', 64)), \
+                  [], '', 0, 'full', 20000)";
+    let fsyncs = "SELECT ProfileEvents['FileSync'] FROM system.query_log WHERE current_database = ? \
+                  AND type = 'QueryFinish' AND query_kind = 'Insert' AND user = 'collect'";
+    let mut seen = Vec::new();
+    for db in [&synced, &unsynced] {
+        let tables: u64 = db
+            .clickhouse()
+            .query(fsync_tables)
+            .fetch_one()
+            .await
+            .unwrap();
+        // As the writer inserts: the part is on disk when the insert ends.
+        db.clickhouse_as("collect")
+            .query(insert)
+            .with_setting("async_insert", "0")
+            .execute()
+            .await
+            .unwrap();
+        let calls: Vec<u64> = db.query_log(fsyncs, 1).await;
+        seen.push((tables, calls));
+    }
+    assert!(
+        seen[0].0 > 0 && seen[0].1.len() == 1 && seen[0].1[0] > 0,
+        "new: {seen:?}"
+    );
+    assert_eq!(seen[1], (0, vec![0]), "without_fsync");
+}

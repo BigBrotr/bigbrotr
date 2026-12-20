@@ -19,6 +19,7 @@ pub mod status;
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,11 +39,11 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::Span;
 
-use crate::addr::{Clock, RequestSlot, Table};
+use crate::addr::{Clock, Kind, RequestSlot, Table};
 use crate::bandwidth::Bandwidth;
-use crate::dial::{self, DialError, Guard, Resolve, Socket};
+use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::live::Kinds;
-use crate::msg::Filter;
+use crate::msg::{Filter, RelayMsg};
 use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::walk::Gap;
@@ -207,12 +208,165 @@ pub enum Report {
         stretch: Window,
         saturated: Vec<u64>,
     },
+    /// NIP-77, with `Shared::samples`: every piece of `session` is reconciled, its `Need`, `Have` and `Piece` came
+    /// before, and it waits for the ids of its three samples on `reply` (docs/spec/collect.md#spot-checks). It asks
+    /// them by id, then ends with their result. A `reply` dropped unanswered gives no ids: nothing to test, so the
+    /// checks pass.
+    Samples {
+        session: SessionId,
+        reply: oneshot::Sender<Samples>,
+    },
+    /// With `Shared::evidence`: one dial of the live or the history socket (the history socket also carries the
+    /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`)
+    /// tried no connection and gives none.
+    Dial(Box<Dial>),
+    /// With `Shared::evidence`: the first answer of a live `REQ` that went out at `asked_ms`, decided when its frame
+    /// is read, before it waits for its permit. `ms`: from the `REQ` to the answer on the monotonic clock, as the
+    /// phases of a dial, so never negative and not moved by a step of the system clock; `None` when reading stopped
+    /// in between (a hold of collect or another brake of ours), as the time of the answer is then not known
+    /// (docs/spec/census.md#check-result). The 30 s of `Silence` count only the time in which the socket was read. A
+    /// socket that ends before any answer and before the silence limit gives none.
+    Answered {
+        relay: RelayId,
+        asked_ms: i64,
+        ms: Option<i64>,
+        answer: FirstAnswer,
+    },
+    /// With `Shared::evidence`: what one socket part of the actor (live, or history) received in one bucket. The
+    /// live part reports a bucket at its end, the history part at its next message or at the end of its work item;
+    /// each part also at the end of its socket or of the actor. Two reports of one relay and bucket add up.
+    Delivered(Delivered),
     SessionOpen(SessionOpen),
     SessionEnd(SessionEnd),
 }
 
 /// Bounded: a full channel stops the reads of the actor.
 pub type Sink = mpsc::Sender<Report>;
+
+/// The ids of the three samples of a NIP-77 session that collect gives on the reply of `Report::Samples`
+/// (docs/spec/collect.md#spot-checks): at most 20 each, random, none of a kind of the restricted set. The actor asks
+/// the first 20 of each list, the most that the reservation of the session covers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Samples {
+    /// Need ids whose body is known, asked up to 3 times: one never served ends the session `violation`.
+    pub need: Vec<EventId>,
+    /// Have ids, asked once: one served ends the session `inconsistent`.
+    pub have: Vec<EventId>,
+    /// Ids of the window that the archive holds from other relays and that neither list names, asked once: one
+    /// served ends the session `inconsistent`.
+    pub elsewhere: Vec<EventId>,
+}
+
+/// One dial of the actor, for the `open` row of collect (docs/spec/census.md#check-result).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dial {
+    pub relay: RelayId,
+    pub kind: Kind,
+    /// Unix milliseconds at the start of the dial: the `at` of the row.
+    pub at_ms: i64,
+    /// The open sockets of the process to relays of the relay's host when the dial started (`Table::host_sockets`).
+    pub host_sockets: usize,
+    pub outcome: Result<Opened, Unopened>,
+}
+
+/// A dial that opened its socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opened {
+    /// The address that the socket reached.
+    pub peer: SocketAddr,
+    pub family: Family,
+    pub phases: Phases,
+}
+
+/// A dial that failed, or that the relay refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unopened {
+    /// `DialError::reason` is the reason of the row; `DialError::Http` holds `http_status`.
+    pub reason: DialError,
+    /// Empty but for an HTTP answer other than `101`.
+    pub kept: Kept,
+    pub phases: Phases,
+}
+
+/// The first answer of a live `REQ`, for the `read` row of collect (docs/spec/census.md#health-evidence).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirstAnswer {
+    Eose,
+    Event,
+    /// `CLOSED`, with the relay's text: relay input, never logged.
+    Closed(String),
+    /// An `AUTH` challenge, of any subscription.
+    Auth,
+    /// No answer in 30 s of reading.
+    Silence,
+}
+
+/// The messages that one socket part of the actor received in one 5-min UTC bucket, for the `live` row of collect
+/// (docs/spec/census.md#check-result): each `EVENT`, `EOSE`, `OK`, `NEG-MSG` and WebSocket pong, at its receive time
+/// on the clock of the table; no `NOTICE`, `CLOSED`, `AUTH` or other message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Delivered {
+    pub relay: RelayId,
+    /// Unix milliseconds of the start of the bucket, a multiple of 300,000.
+    pub bucket_ms: i64,
+    pub first_ms: i64,
+    pub last_ms: i64,
+    /// The `EVENT` messages, an `EVENT` above the message limit too.
+    pub events: u64,
+    /// Every message counted, the `EVENT` messages too.
+    pub messages: u64,
+}
+
+/// The span of the buckets of `Report::Delivered`.
+const BUCKET_MS: i64 = 300_000;
+
+/// What one socket part of the actor received in the bucket that runs (`Report::Delivered`).
+#[derive(Default)]
+struct Deliveries(Option<Delivered>);
+
+impl Deliveries {
+    /// A message of `relay` at `at_ms`, an `EVENT` when `event`. The counts of the bucket before, when this message
+    /// is in another one.
+    fn add(&mut self, relay: RelayId, at_ms: i64, event: bool) -> Option<Delivered> {
+        let bucket_ms = at_ms - at_ms.rem_euclid(BUCKET_MS);
+        let done = self.0.take_if(|d| d.bucket_ms != bucket_ms);
+        let d = self.0.get_or_insert(Delivered {
+            relay,
+            bucket_ms,
+            first_ms: at_ms,
+            last_ms: at_ms,
+            events: 0,
+            messages: 0,
+        });
+        d.last_ms = d.last_ms.max(at_ms);
+        d.events += u64::from(event);
+        d.messages += 1;
+        done
+    }
+
+    /// The counts of a bucket that ended by `now_ms`.
+    fn ended(&mut self, now_ms: i64) -> Option<Delivered> {
+        self.0.take_if(|d| now_ms >= d.bucket_ms + BUCKET_MS)
+    }
+
+    /// Unix milliseconds of the end of the bucket that holds counts.
+    fn ends_ms(&self) -> Option<i64> {
+        self.0.map(|d| d.bucket_ms + BUCKET_MS)
+    }
+}
+
+/// Whether a text message of the relay counts in `Report::Delivered`, and whether it is an `EVENT`. A message above
+/// the limit is read by its head.
+fn delivery(text: &[u8]) -> Option<bool> {
+    match RelayMsg::kind(text)?.as_str() {
+        "EVENT" => Some(true),
+        "EOSE" | "OK" | "NEG-MSG" => Some(false),
+        _ => None,
+    }
+}
+
+/// The most ids of one sample (docs/spec/collect.md#spot-checks).
+const SAMPLE_MAX: usize = 20;
 
 /// The local set of a NIP-77 session: the ids this installation saw on the relay in the window, with their
 /// `created_at` (docs/spec/collect.md#nip77). The actor sorts it by `(created_at, id)`, so the slice of each piece
@@ -242,6 +396,13 @@ pub struct Shared<R> {
     /// The budget of the bytes read for history and audit (docs/spec/flow.md#governor, "Bandwidth"); `None` for
     /// `bandwidth = "0"`. Live sockets never take from it.
     pub bandwidth: Option<Bandwidth>,
+    /// Each NIP-77 session asks collect for the ids of its samples (`Report::Samples`) before it ends, and reserves
+    /// their answers at its start. `false`: no samples, as with `provenance = "off"` (docs/spec/collect.md#nip77).
+    pub samples: bool,
+    /// Each actor reports its dials (`Report::Dial`), the first answer of each live `REQ` (`Report::Answered`) and
+    /// the deliveries of its sockets (`Report::Delivered`): collect's evidence for the census, from v0.3
+    /// (docs/spec/collect.md#backoff). `false`: none of the three.
+    pub evidence: bool,
 }
 
 impl<R> Clone for Shared<R> {
@@ -256,6 +417,8 @@ impl<R> Clone for Shared<R> {
             policy: Arc::clone(&self.policy),
             fingerprints: Arc::clone(&self.fingerprints),
             bandwidth: self.bandwidth.clone(),
+            samples: self.samples,
+            evidence: self.evidence,
         }
     }
 }
@@ -301,7 +464,8 @@ impl Handle {
     /// A history window from the scheduler, for session `session`. It waits in the history queue of the actor:
     /// one history subscription per relay, the windows and fetches in turn, at most one request in flight
     /// (docs/spec/collect.md#req-walk, rule 5). Class `nip77`: a NIP-77 session against `local`, which reports
-    /// `Need`, `Have` and `Piece` per piece of the window (docs/spec/collect.md#nip77); no `local` is an empty set.
+    /// `Need`, `Have` and `Piece` per piece of the window (docs/spec/collect.md#nip77), then, with
+    /// `Shared::samples`, `Samples` and the copies of its spot checks; no `local` is an empty set.
     /// Every other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
     /// `check`; `local` is not read.
     pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
@@ -829,6 +993,51 @@ impl<R> Ctx<R> {
     async fn permit(&self, kind: PoolKind, len: usize) -> Option<Permit> {
         let bytes = u64::try_from(len).unwrap_or(u64::MAX);
         std::future::poll_fn(|cx| self.pool.poll_take(kind, bytes, cx)).await
+    }
+}
+
+impl<R: Resolve> Ctx<R> {
+    /// One dial of the relay for a socket of `kind` (`dial::dial`), and with `Shared::evidence` its `Report::Dial`.
+    /// `None`: `stop` came first.
+    async fn dial(
+        &self,
+        kind: Kind,
+        message_max: usize,
+        stopped: &mut watch::Receiver<Option<Stop>>,
+    ) -> Option<Result<dial::Dialed, Box<dial::Failed>>> {
+        let s = &self.shared;
+        let at_ms = s.clock.unix_ms();
+        let host_sockets = s.table.host_sockets(&self.url);
+        let dialled = tokio::select! {
+            biased;
+            () = stop_signal(stopped) => return None,
+            d = dial::dial(&self.url, &s.guard, s.resolver.as_ref(), &s.table, kind, message_max) => d,
+        };
+        let outcome = match &dialled {
+            _ if !s.evidence => None,
+            Ok(open) => Some(Ok(Opened {
+                peer: open.socket.peer,
+                family: open.family,
+                phases: open.phases,
+            })),
+            Err(failed) if failed.reason == DialError::Revisit => None,
+            Err(failed) => Some(Err(Unopened {
+                reason: failed.reason,
+                kept: failed.kept.clone(),
+                phases: failed.phases,
+            })),
+        };
+        if let Some(outcome) = outcome {
+            self.report(Report::Dial(Box::new(Dial {
+                relay: self.relay,
+                kind,
+                at_ms,
+                host_sockets,
+                outcome,
+            })))
+            .await;
+        }
+        Some(dialled)
     }
 }
 

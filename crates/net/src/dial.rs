@@ -613,7 +613,8 @@ pub async fn dial(
             return Err(failed);
         }
     };
-    let (_, slot) = places.swap_remove(at);
+    let (_, mut slot) = places.swap_remove(at);
+    slot.opened(url);
     Ok(Dialed {
         socket: Socket {
             ws,
