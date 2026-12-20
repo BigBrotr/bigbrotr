@@ -10,10 +10,12 @@ mod common;
 // The tests sit in `mod addr` so that their names are `addr::<name>`, the names of the issue.
 mod addr {
     use std::collections::{HashMap, VecDeque};
-    use std::future::Future;
+    use std::future::{Future, poll_fn};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use std::pin::Pin;
-    use std::sync::Arc;
+    use std::pin::{Pin, pin};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::task::Poll;
     use std::time::Duration;
 
     use bigbrotr_core::refusal::{Pause, Refusal};
@@ -21,7 +23,7 @@ mod addr {
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
         LIVE_SOCKETS, OPENS_PER_SECOND, OTHER_SOCKETS, REQUESTS_FLOOR, REQUESTS_PER_MINUTE,
-        RISE_EVERY, SocketSlot, Table,
+        RISE_EVERY, SocketSlot, Table, TokioClock,
     };
     use bigbrotr_net::dial::{DialError, Guard, Socket, dial};
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
@@ -413,6 +415,139 @@ mod addr {
                 }
             }
         }
+    }
+
+    /// Property: the gap of the global pace and the 4 opens a second of each address hold together, and neither
+    /// counts an open that the other refused. Source of truth: the opens worked out by hand from the two rules
+    /// (docs/spec/collect.md#limits, a sliding second; docs/spec/config.md#resources, the gap).
+    #[test]
+    fn pace_gap_with_address_limit() {
+        let gap = Duration::from_millis(100);
+        // A new table and its clock, paced at `gap`.
+        let paced = || {
+            let clock = FakeClock::new();
+            let (table, _) = table(&clock);
+            table.pace(gap);
+            (clock, table)
+        };
+        let (clock, table) = paced();
+        // A try every 10 ms on one address for 3 s. The gap lets one open through each 100 ms, the address 4 in any
+        // second; a refused try that counted in either would move every open after it.
+        let mut opened = Vec::new();
+        for ms in (0..3_000).step_by(10) {
+            clock.advance(Duration::from_millis(ms) - clock.now());
+            if table.try_open(ip(1)).is_ok() {
+                opened.push(ms);
+            }
+        }
+        let want = [
+            0, 100, 200, 300, 1_000, 1_100, 1_200, 1_300, 2_000, 2_100, 2_200, 2_300,
+        ];
+        assert_eq!(opened, want);
+
+        // Each refusal names its own wait. A try that the pace refused takes no stamp of its address (the 4 on
+        // address 2), and one that its address refused takes no turn of the pace.
+        let (clock, table) = paced();
+        for _ in 0..OPENS_PER_SECOND {
+            assert_eq!(table.try_open(ip(1)), Ok(()));
+            assert_eq!(table.try_open(ip(2)), Err(gap));
+            clock.advance(gap);
+        }
+        // 400 ms: the first open of address 1 leaves its second at 1 s.
+        assert_eq!(table.try_open(ip(1)), Err(SECOND - 4 * gap));
+        assert_eq!(table.try_open(ip(2)), Ok(()));
+        clock.advance(gap / 2);
+        assert_eq!(table.try_open(ip(3)), Err(gap / 2));
+
+        // A gap of zero is no pace, also after a gap: each address opens what it allows, at once.
+        let (_clock, table) = paced();
+        table.pace(Duration::ZERO);
+        for a in 1..=2 {
+            for _ in 0..OPENS_PER_SECOND {
+                assert_eq!(table.try_open(ip(a)), Ok(()));
+            }
+            assert_eq!(table.try_open(ip(a)), Err(SECOND));
+        }
+    }
+
+    /// Race: threads that ask for an open at the same instant, each on its own address, get one open a gap: the
+    /// check of the gap and the count of the open are one step. Source of truth: the count of the answers `Ok`, and
+    /// the gap the test set.
+    #[test]
+    fn pace_one_open_a_gap_across_threads() {
+        const THREADS: u8 = 16;
+        let gap = Duration::from_millis(200);
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        table.pace(gap);
+        let start = Barrier::new(usize::from(THREADS));
+        for round in 0..100 {
+            let opened = AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                for t in 0..THREADS {
+                    let (table, start, opened) = (&table, &start, &opened);
+                    s.spawn(move || {
+                        start.wait();
+                        if table.try_open(ip(t)).is_ok() {
+                            opened.fetch_add(1, Ordering::SeqCst);
+                        }
+                    });
+                }
+            });
+            assert_eq!(opened.into_inner(), 1, "round {round}");
+            clock.advance(gap - Duration::from_millis(1));
+            assert_eq!(table.try_open(ip(THREADS)), Err(Duration::from_millis(1)));
+            clock.advance(Duration::from_millis(1));
+        }
+    }
+
+    /// Hostile and restricted: 100 opens that wait at once on 100 addresses take every turn of the pace, one a
+    /// gap, and an open that is cancelled while it waits for its turn frees it: the first waiter opens one gap after
+    /// the open before, not two. Source of truth: the multiples of the gap, against the instants at which the opens
+    /// returned on the paused tokio clock (`TokioClock`, the clock of the binary).
+    #[tokio::test(start_paused = true)]
+    async fn pace_waiting_opens_take_each_turn() {
+        const OPENS: u32 = 100;
+        let gap = Duration::from_millis(200);
+        let clock = Arc::new(TokioClock::default());
+        let table = Table::new(clock.clone(), &NetMetrics::default());
+        table.pace(gap);
+        assert_eq!(table.try_open(ip(0)), Ok(()));
+        {
+            let mut cancelled = pin!(table.open(ip(1)));
+            let waits = poll_fn(|cx| Poll::Ready(cancelled.as_mut().poll(cx).is_pending())).await;
+            assert!(waits, "an open that did not wait for its turn");
+        }
+        let mut opens = JoinSet::new();
+        for n in 0..OPENS {
+            let (table, clock) = (table.clone(), clock.clone());
+            opens.spawn(async move {
+                table.open(ip(u8::try_from(n + 2).unwrap())).await;
+                clock.now()
+            });
+        }
+        let mut at = opens.join_all().await;
+        at.sort();
+        let want: Vec<Duration> = (1..=OPENS).map(|k| gap * k).collect();
+        assert_eq!(at, want);
+    }
+
+    /// Hostile: a gap far beyond every part of the key (the longest, 4 s, at a key of 1) makes the next open wait,
+    /// and neither the table nor the wait overflows the clock; a gap of zero then lifts the pace. Source of truth:
+    /// `Duration::MAX` and the time that the paused tokio clock moved.
+    #[tokio::test(start_paused = true)]
+    async fn pace_huge_gap_waits_without_overflow() {
+        let day = Duration::from_secs(crate::common::DAY);
+        let table = Table::new(Arc::new(TokioClock::default()), &NetMetrics::default());
+        table.pace(Duration::MAX);
+        // An open after the start of the clock: its instant and the gap pass `Duration::MAX` together.
+        tokio::time::advance(SECOND).await;
+        assert_eq!(table.try_open(ip(1)), Ok(()));
+        assert_eq!(table.try_open(ip(2)), Err(Duration::MAX - SECOND));
+        assert!(tokio::time::timeout(day, table.open(ip(2))).await.is_err());
+        assert_eq!(table.try_open(ip(2)), Err(Duration::MAX - SECOND - day));
+        table.pace(Duration::ZERO);
+        assert_eq!(table.try_open(ip(2)), Ok(()));
     }
 
     #[tokio::test]
