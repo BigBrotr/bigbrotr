@@ -21,6 +21,7 @@ pub(crate) mod event;
 pub(crate) mod form;
 mod inert;
 pub(crate) mod relay;
+pub(crate) mod sql;
 pub(crate) mod status;
 
 #[cfg(test)]
@@ -672,11 +673,13 @@ pub(crate) fn scrub(doc: &ScrubDoc, style: &Style) -> String {
     s
 }
 
-/// A failed command, for stderr: what, why, the ways forward.
+/// A failed command, for stderr: what, why, the ways forward. The detail and the fixes can quote bytes of the record
+/// (a ClickHouse error copies the values it failed on, docs/spec/cli.md#sql): each line is inert.
 pub(crate) fn problem(p: &ProblemDoc, style: &Style) -> String {
-    let mut s = format!("{} {}\n{}\n", style.error(), p.title, p.detail);
+    let detail: Vec<String> = p.detail.split('\n').map(inert).collect();
+    let mut s = format!("{} {}\n{}\n", style.error(), p.title, detail.join("\n"));
     for fix in &p.fix {
-        let _ = writeln!(s, "  {fix}");
+        let _ = writeln!(s, "  {}", inert(fix));
     }
     s
 }

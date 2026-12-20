@@ -291,6 +291,10 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
             0 => report.exit_code(),
             failed => failed,
         },
+        Ok(Report::Sql(answer)) => match runtime.block_on(render::sql::print(answer, out)) {
+            Ok(code) => code,
+            Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
+        },
         Err(UserError::Engine(e)) => out.problem(&store_problem(&e), store_exit(&e)),
         // A file that is missing or breaks the file rules: a retry without a change fails again, exit 2. The text
         // names the path and the rule, never a byte of the file (`secret::read_secret`). It claims nothing about the
@@ -532,6 +536,13 @@ fn store_problem(e: &Error) -> ProblemDoc {
             400,
             fix.as_str(),
         ),
+        Error::SqlFailed { fix, .. } => (
+            "sql-failed",
+            "the statement failed".into(),
+            422,
+            fix.as_str(),
+        ),
+        Error::SqlRefused { fix, .. } => ("sql-refused", "sql refused".into(), 400, fix.as_str()),
     };
     ProblemDoc::new(name, title, status, e.to_string(), vec![fix.into()])
 }
