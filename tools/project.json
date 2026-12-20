@@ -4,8 +4,8 @@
   "stakes": "high",
   "host_slots": 15,
   "open_issues": 520,
-  "worker_ceiling": 12,
-  "worker_start": 12,
+  "worker_ceiling": 15,
+  "worker_start": 15,
   "worker_full_after": 0,
   "lane_cap": {
     "default": 2,
