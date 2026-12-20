@@ -2,7 +2,14 @@
 # of the playbook, "Two branches". Linux amd64 is the only platform until v0.6 adds arm64, so this adds
 # a clean runner, a cold build, the release artefact, the image and the advisories.
 # - Push to dev: every job, no job or path selection. Never on a pull request: a merge needs
-#   the commit status "gate/full", which tools/gate writes on the development host.
+#   the commit status "gate/full", which tools/merge-train writes after the gate of its train.
+# - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
+#   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
+#   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests, checks and release-build, so every test and
+#   check of tools/gate full and the release tests, and the final job gate. It has no job long (a new advisory is
+#   no fault of a PR), no fuzz, no artefact, no image push, no cache save and no reporter issue. Each branch is its
+#   own concurrency group and a workflow_dispatch run cancels nothing: a train run and the push run of dev do not
+#   cancel each other.
 # - The full gate in parallel jobs (docs/spec/code.md#ci): "tests", a matrix of N shares of the test binaries
 #   (tools/gate tests --part I/N, each on its own runner and engines; N is the length of the list part, and lives
 #   only here), and "checks" (tools/gate checks: full without cargo test). The final job "gate" needs every job of
@@ -14,7 +21,8 @@
 #   only the tip needs the hosted run; a cancelled run is no green run and does not count (--status success).
 #   Never queue instead of cancel: a run that waits for another fails the criterion (717 s and 824 s measured).
 # - Nightly: the same jobs only when the head of dev has no green push run (job "changed"), and always
-#   the fuzz targets, one job per target. By hand, on one branch: gh workflow run ci.yml --ref BRANCH
+#   the fuzz targets, one job per target. By hand, on one branch that is not train/*: gh workflow run ci.yml
+#   --ref BRANCH (every job, and the fuzz targets)
 # tools/promote moves main to a commit whose push run is green; the artefact of that run is
 # the release artefact. A green push run publishes the site from its artefact (pages.yml). Each failed job opens one
 # reporter issue "ci/JOB failed" with the suspects (the commits of dev that main does not have), or adds a
@@ -81,6 +89,7 @@ jobs:
         with:
           shared-key: workspace               # each share builds the same dependencies; release-build restores them
           cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/dev' }}  # a cache of another branch serves no other run and takes room from dev's
       - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
@@ -91,18 +100,28 @@ jobs:
       # tests (libtest names a test that runs over 60 s), and a green one the seconds of each test binary, the input of
       # tools/gate weights.
 
-  # timeout-minutes: 1.5 x the estimate of a slow runner, about 400 s with a cold clippy (PR #1550); no run measured yet.
+  # timeout-minutes: 1.5 x the estimate of a slow runner: about 400 s with a cold clippy (PR #1550), and 191 s for the
+  # build of the test binaries with no cache of their dependencies, for the check of the shares (tools/gate, covered).
+  # Measured on a train branch, with a warm clippy: 370 s and 472 s (runs 50470296330 and 50470293182, 2026-12-19),
+  # of which the test build 191 s and 248 s, and the design check 92 s and 127 s: it ran because that checkout had no
+  # origin/dev (the step below).
   checks:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 13
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: checks                  # clippy builds other artefacts than cargo test
           cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      # The fast gate runs the design check when design/ differs from origin/dev, and always with no origin/dev
+      # (tools/gate). The checkout of a train branch has only that branch.
+      - name: The dev that a train stands on, for the design check
+        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
+        run: git fetch --quiet --depth 1 origin +refs/heads/dev:refs/remotes/origin/dev
       - name: The full gate without the tests, with no status
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
@@ -130,6 +149,7 @@ jobs:
           docker build --target binary --output type=local,dest=release .
           release/bigbrotr --version
       - uses: actions/upload-artifact@v7
+        if: ${{ !startsWith(github.ref, 'refs/heads/train/') }}  # the artefact of a train is never read: the push run of dev builds it again
         with:
           name: bigbrotr-linux-amd64
           path: release/bigbrotr
@@ -189,7 +209,7 @@ jobs:
 
   long:
     needs: changed
-    if: needs.changed.outputs.run == 'true'
+    if: needs.changed.outputs.run == 'true' && !startsWith(github.ref, 'refs/heads/train/')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -201,7 +221,8 @@ jobs:
         run: cargo audit
 
   # The one job result of the run, for a branch rule: green only when each job it needs is green. tools/promote and
-  # tests/acceptance/v0.1-ci.sh read the result of the whole run, never a job name.
+  # tests/acceptance/v0.1-ci.sh read the result of the whole run, never a job name, and so does tools/merge-train for
+  # a train. A run of a branch train/* has no job long: there the job gate does not ask for it.
   gate:
     if: ${{ !cancelled() && needs.changed.outputs.run == 'true' }}  # a run cancelled by a newer push gives no red gate
     needs: [changed, tests, checks, release-build, long]
@@ -211,10 +232,11 @@ jobs:
       - name: Each share, checks, release-build and long are green
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: echo "$NEEDS" | jq -e 'del(.changed) | all(.[]; .result == "success")'
+          TRAIN: ${{ startsWith(github.ref, 'refs/heads/train/') }}
+        run: echo "$NEEDS" | jq -e --argjson train "$TRAIN" 'del(.changed) | if $train then del(.long) else . end | all(.[]; .result == "success")'
 
   fuzz-targets:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/train/'))
     runs-on: ubuntu-latest
     timeout-minutes: 1
     outputs:
@@ -263,7 +285,7 @@ jobs:
           key: fuzz-${{ matrix.crate }}-${{ matrix.target }}-${{ github.run_id }}
 
   report:
-    if: failure() && github.ref == 'refs/heads/dev'
+    if: failure() && github.ref == 'refs/heads/dev'  # never for a branch train/*: the merge train reads that run itself
     needs: [tests, checks, release-build, long, fuzz-targets, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 1

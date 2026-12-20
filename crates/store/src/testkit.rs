@@ -13,6 +13,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::Provenance;
 use tokio::sync::watch;
 
 use crate::chain::Clock;
@@ -374,7 +375,7 @@ impl Clock for Manual {
 
 /// An open epoch with this number, as `chain::run` makes it.
 pub fn epoch(number: u64) -> Epoch {
-    Epoch::new(number)
+    Epoch::new(number, Provenance::All)
 }
 
 /// Seals `epoch` at `at_ms` with the watermark `w_ms`, as `chain::run` does when the epoch is due: the `ins` of its
@@ -383,10 +384,11 @@ pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
     epoch.seal(at_ms, w_ms);
 }
 
-/// Takes every sighting out of `epoch`: the epoch of a collect with provenance `off`, whose bodies have no sighting
-/// (docs/spec/config.md#provenance). Collect makes such epochs from v0.3 (#644).
+/// The rows pushed into `epoch` from now on follow provenance `off`, as in an epoch of a writer `with_provenance(Off)`:
+/// no sighting, and a copy after the first of its id only counted (docs/spec/config.md#provenance). A sighting pushed
+/// before stays, and `Writer::commit` refuses the epoch.
 pub fn provenance_off(epoch: &mut Epoch) {
-    epoch.drop_sightings();
+    epoch.set_provenance_off();
 }
 
 impl Drop for TempDb {

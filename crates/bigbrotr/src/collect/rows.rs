@@ -96,7 +96,7 @@ impl Invalid {
 /// A key of a session's `rejected` map that is a reject reason: `skipped` and `out_of_filter` are counted and
 /// dropped, never errors (docs/spec/collect.md#verification).
 fn is_reject(key: &str) -> bool {
-    key != Reject::Skipped.reason() && key != OUT_OF_FILTER
+    key != Reject::SKIPPED && key != OUT_OF_FILTER
 }
 
 impl Board {

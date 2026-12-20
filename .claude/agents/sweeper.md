@@ -3,7 +3,7 @@ name: sweeper
 description: One bounded maintenance pass (code, drift, rules, tests, ci, soak, report) at a close, a sweep or a soak - one comment, at most one small pull request.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
-effort: xhigh
+effort: high
 isolation: worktree
 maxTurns: 300
 ---

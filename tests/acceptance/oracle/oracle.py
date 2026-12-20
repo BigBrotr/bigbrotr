@@ -42,8 +42,8 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           bytes over remote_ids, summed over every ok neg session since RUN_START of --run with at least 10,000
           remote_ids, at most B.
   refusal --samples FILE [--share 0.10] [--relays 0.05]    the refusal pass value: from per-day counts, each line
-          "<unix s> <url> <day> <connection attempts> <refusals>" (copies of the relay_status day counters at v0.2, the
-          checks rows from v0.3; the largest copy of a day counts), the relays with refusals above the share
+          "<unix s> <url> <day> <connection attempts> <refusals>" (the checks rows, from v0.3; the largest copy of a
+          day counts), the relays with refusals above the share
           of their connection attempts on any day are at most the relay share of the relays of the run; per family.
   check-states --run DIR                                    the census part of the v0.3 run: the relay_state_log rows
           (PostgreSQL, the authority; PG replaces its psql command) of the census rounds that start in

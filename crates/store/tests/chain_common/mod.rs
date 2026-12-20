@@ -99,18 +99,29 @@ pub(crate) fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
 /// One epoch of a REQ walk: every event served by every relay, each relay's final `ok` session over the window,
 /// and its history cursor at the oldest `created_at` of the window.
 pub(crate) fn walk(number: u64, events: &[Event], relays: &[RelayId], first_session: u64) -> Epoch {
-    walk_of(number, events, relays, first_session, copy)
+    walk_of(testkit::epoch(number), events, relays, first_session, copy)
 }
 
-/// `walk` with the copies made by `admitted`.
-pub(crate) fn walk_of(
+/// `walk` in an epoch with provenance `off`: the first copy of each event brings its body, the others are counted.
+pub(crate) fn walk_off(
     number: u64,
+    events: &[Event],
+    relays: &[RelayId],
+    first_session: u64,
+) -> Epoch {
+    let mut epoch = testkit::epoch(number);
+    testkit::provenance_off(&mut epoch);
+    walk_of(epoch, events, relays, first_session, copy)
+}
+
+/// `walk` into `epoch`, with the copies made by `admitted`.
+pub(crate) fn walk_of(
+    mut epoch: Epoch,
     events: &[Event],
     relays: &[RelayId],
     first_session: u64,
     admitted: fn(&Event, RelayId, i64) -> Admitted,
 ) -> Epoch {
-    let mut epoch = testkit::epoch(number);
     for (i, e) in events.iter().enumerate() {
         for (k, &r) in relays.iter().enumerate() {
             let recv = 1_796_860_000_000 + i64::try_from(i * 10 + k).unwrap();

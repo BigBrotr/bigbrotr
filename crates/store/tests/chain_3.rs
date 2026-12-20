@@ -522,7 +522,7 @@ mod chain {
         for (table, rows) in [("events", [20, 10]), ("sightings", [40, 20])] {
             let db = TempDb::without_fsync().await;
             let relays = relays(&db, 2).await;
-            let epoch = walk_of(1, &events, &relays, 1_000, known_copy);
+            let epoch = walk_of(testkit::epoch(1), &events, &relays, 1_000, known_copy);
             let mut w = db.writer().await;
             db.revoke_insert(table).await;
             assert!(w.commit(&epoch).await.is_err());

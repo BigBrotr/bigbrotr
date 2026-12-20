@@ -52,7 +52,8 @@ pub struct Signals {
     pub chain_ratio: f64,
     /// `DelayedInserts` since the last tick.
     pub delayed_inserts: u64,
-    /// `RejectedInserts` since the last tick. No rule reads it: ClickHouse refuses only past the delay, which is hot.
+    /// `RejectedInserts` since the last tick. No rule of the credit reads it: ClickHouse refuses only past the delay,
+    /// which is hot. The row carries it for `InsertRejected` (docs/spec/flow.md#status).
     pub rejected_inserts: u64,
     /// The lowest free space of the disks of the storage policies, bytes.
     pub disk_free: u64,
@@ -589,11 +590,11 @@ impl Governor {
         self.state = next;
         self.pressed = pressed;
         let known = read.is_some();
-        // The delayed inserts of this tick: none known when the counters were not read now or had no base.
-        let delayed_tick = read
+        // The delayed and rejected inserts of this tick: none known when the counters were not read now or had no base.
+        let tick_counts = read
             .as_ref()
             .filter(|_| based)
-            .map(|(s, _)| s.delayed_inserts);
+            .map(|(s, _)| (s.delayed_inserts, s.rejected_inserts));
         if known {
             self.last = read;
         }
@@ -611,8 +612,9 @@ impl Governor {
             "transfer": month,
             "store": { "record_bytes": sizes.record, "volume_bytes": sizes.volume },
         });
-        if let Some(n) = delayed_tick {
-            stages["store"]["delayed_inserts"] = n.into();
+        if let Some((delayed_tick, rejected_tick)) = tick_counts {
+            stages["store"]["delayed_inserts"] = delayed_tick.into();
+            stages["store"]["rejected_inserts"] = rejected_tick.into();
         }
         if let Some(part) = self.collect_part() {
             stages["collect"] = part;

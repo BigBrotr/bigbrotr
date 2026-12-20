@@ -8,7 +8,8 @@
 //!
 //! The admission stage gives the runner the reports of its sessions (`admit::Toward`). A NEG session that
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
-//! asks it; `unserved::Tally` gives its final row. A session that a request that did not go out ends writes
+//! asks it; its `unserved::Tally`, which the hub holds, gives its final row. The runner gives the hub the third failure
+//! of each id, the stage each wanted id and each sighting. A session that a request that did not go out ends writes
 //! `t_from = t_to`, `refused` or `interrupted` by `Fetched.refused`. The runner writes the final row through the
 //! stage, with the cursor move of its written window and the bodies that came: the stage sends after the row the
 //! `neg` sighting of each other relay that announced a body, then the delete of the body's `wanted` rows and the
@@ -50,7 +51,6 @@ use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::registry;
-use super::scheduler::unserved::Tally;
 
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
 /// (docs/spec/collect.md#relays, start value).
@@ -126,7 +126,6 @@ struct Run {
     class: Class,
     /// The asked window.
     window: Window,
-    tally: Tally,
     wanted: Vec<EventId>,
     /// Each body that came for this session: the relay that served it and when its request ended, in ms.
     arrived: BTreeMap<EventId, (RelayId, i64)>,
@@ -639,7 +638,7 @@ impl Runner {
             None
         };
         let session = self.ids.next().await;
-        self.hub.run(session);
+        self.hub.run(session, relay, class == Class::Nip77);
         let sent = read_actors(&self.actors).get(&relay).map(|h| {
             h.history(window, class, session, local.map(LocalSet));
         });
@@ -665,7 +664,6 @@ impl Runner {
                 relay,
                 class,
                 window,
-                tally: Tally::default(),
                 wanted: Vec::new(),
                 arrived: BTreeMap::new(),
                 ended: None,
@@ -681,15 +679,7 @@ impl Runner {
         match t {
             Toward::Needed { session, wanted } => {
                 if let Some(run) = self.runs.get_mut(&session) {
-                    for id in &wanted {
-                        run.tally.wanted(*id);
-                    }
                     run.wanted.extend(wanted);
-                }
-            }
-            Toward::Piece { session, need } => {
-                if let Some(run) = self.runs.get_mut(&session) {
-                    run.tally.need(need);
                 }
             }
             Toward::Checkpoint { session } => {
@@ -709,11 +699,6 @@ impl Runner {
             } => {
                 self.fetched(session, relay, &missed, &unsent, refused)
                     .await
-            }
-            Toward::Sighted { relay, id } => {
-                for run in self.runs.values_mut().filter(|r| r.relay == relay) {
-                    run.tally.sighted(id);
-                }
             }
             Toward::End(e) => self.ended(e).await,
         }
@@ -750,7 +735,6 @@ impl Runner {
                 return;
             }
         };
-        self.hub.watch(relay, &ids, true);
         self.fetch.add(session, relay, &wanted);
         self.pump();
         self.drain().await;
@@ -799,11 +783,10 @@ impl Runner {
     fn pump(&mut self) {
         let actors: BTreeSet<RelayId> = read_actors(&self.actors).keys().copied().collect();
         let step = self.fetch.step(&self.served, &actors, FETCH_SLOTS);
-        for (session, id) in step.failed {
-            if let Some(run) = self.runs.get_mut(&session) {
-                run.tally.failed(id);
-            }
-        }
+        // Fetch fails an id also without a count of the store: a row at the last attempt when its session came, or
+        // a count that the store did not write. `fetched` gives the hub the failures that the store counted.
+        let failed: Vec<EventId> = step.failed.iter().map(|(_, id)| *id).collect();
+        self.hub.failed(&failed);
         for req in step.requests {
             if let Some(h) = read_actors(&self.actors).get(&req.relay) {
                 h.fetch(req.ids.clone(), req.session);
@@ -849,9 +832,10 @@ impl Runner {
         let Some(run) = self.runs.remove(&session) else {
             return;
         };
-        self.hub.watch(run.relay, &run.wanted, false);
+        // Out of the hub first: no failure and no sighting reaches the Tally after its count.
+        let tally = self.hub.tally(session).unwrap_or_default();
         if e.method == Method::Neg {
-            let end = run.tally.end(e.status, e.window, &self.unserved);
+            let end = tally.end(e.status, e.window, &self.unserved);
             e.status = end.status;
             e.window = end.window;
             e.missing = end.missing;
@@ -974,10 +958,15 @@ impl Runner {
                 run.own_close = true;
             }
         }
-        if !missed.is_empty()
-            && let Err(e) = self.store.fetch_failed(missed).await
-        {
-            tracing::warn!(error = %e, ids = missed.len(), "failed fetches not counted in the wanted rows");
+        if !missed.is_empty() {
+            match self.store.fetch_failed(missed).await {
+                // The third failure deleted every row of these ids: it fails in each session that holds one open,
+                // also one whose actor still reconciles (docs/spec/collect.md#nip77, "Unserved ids").
+                Ok(gone) => self.hub.failed(&gone),
+                Err(e) => {
+                    tracing::warn!(error = %e, ids = missed.len(), "failed fetches not counted in the wanted rows")
+                }
+            }
         }
         self.pump();
         self.drain().await;

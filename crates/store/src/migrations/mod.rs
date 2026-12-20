@@ -23,7 +23,7 @@ pub use self::cmd::{
     Applied, BackupCheck, BackupResult, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
     SchemaAfter,
 };
-pub use self::lock::{SCHEMA_WAIT, SchemaLock};
+pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use crate::chain::{Clock, Wall};
 use crate::ops::backup::target::Target as BackupTarget;
 use crate::{Engine, Error, Store, ch_error, pg_error};

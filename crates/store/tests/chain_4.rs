@@ -197,8 +197,7 @@ mod chain {
                 Seen::Known { sig8: None },
             );
         }
-        let mut off = walk(4, &more[60..], &relays, 4_000);
-        testkit::provenance_off(&mut off);
+        let off = walk_off(4, &more[60..], &relays, 4_000);
         refuse(&db, "sessions").await;
         for epoch in [&known, &off] {
             assert!(w.commit(epoch).await.is_err());
@@ -630,11 +629,7 @@ mod chain {
             match self {
                 Stale::Bodies => walk(2, events, relays, 3_000),
                 Stale::Idle => testkit::epoch(2),
-                Stale::ProvenanceOff => {
-                    let mut e = walk(2, events, relays, 3_000);
-                    testkit::provenance_off(&mut e);
-                    e
-                }
+                Stale::ProvenanceOff => walk_off(2, events, relays, 3_000),
             }
         }
     }

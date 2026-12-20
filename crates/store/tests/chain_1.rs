@@ -312,7 +312,13 @@ async fn chain_order_events_first() {
     }
     db.writer()
         .await
-        .commit(&walk_of(1, &events, &relays, 1_000, known_copy))
+        .commit(&walk_of(
+            testkit::epoch(1),
+            &events,
+            &relays,
+            1_000,
+            known_copy,
+        ))
         .await
         .unwrap();
     // hosts, relays, two of events, sightings, the four locators, sessions (`TempDb::query_log`).
@@ -2173,4 +2179,274 @@ mod pg {
             .unwrap();
         assert_eq!(db.store().w_ms().await.unwrap(), Some(second.w_ms));
     }
+}
+
+// Property: a chain whose writer has provenance `off` writes the body of each event once and no sighting, no
+// `neg` sighting and no `samples` row; every copy after the first of its id is counted in `Ack::copies`, never
+// written. 1,000 events, each served by 3 relays (the copies of replay relays), give 1,000 `events` rows, 0
+// `sightings`, 0 `samples` and 2,000 counted copies; the sessions of the relays are still written.
+// Source of truth: docs/spec/collect.md#levels (the `provenance = "off"` row: no sightings, copies after the first are
+// counted and not written), #nip77 (no `neg` sightings, no samples) and the rows of both engines read by SQL.
+#[tokio::test]
+async fn provenance_off_writes_no_sightings() {
+    let db = TempDb::without_fsync().await;
+    let served = relays(&db, 3).await;
+    let events = synthetic(1_000);
+    // A clock that the test does not move: every row goes into the epoch that the close of the channel seals.
+    let writer = db
+        .writer()
+        .await
+        .with_provenance(bigbrotr_core::doc::Provenance::Off)
+        .with_inputs(bigbrotr_store::chain::Inputs {
+            clock: std::sync::Arc::new(testkit::Manual::new(SEAL_MS)),
+            ..bigbrotr_store::chain::Inputs::default()
+        });
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let (acks, ack) = tokio::sync::watch::channel(None);
+    let chain = tokio::spawn(bigbrotr_store::chain::run(rx, writer, acks));
+    let mut map = bigbrotr_store::dedupe::Map::new();
+    for (i, e) in events.iter().enumerate() {
+        for (k, &r) in served.iter().enumerate() {
+            let a = copy(e, r, 1_796_860_000_000 + i64::try_from(i * 3 + k).unwrap());
+            let seen = map.enter(&a, 1);
+            tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
+                .await
+                .unwrap();
+        }
+    }
+    for (k, &r) in served.iter().enumerate() {
+        tx.send(bigbrotr_store::chain::Item::Session(
+            session(9_000 + u64::try_from(k).unwrap(), r, 1, 2, Status::Ok),
+            Change::Keep,
+        ))
+        .await
+        .unwrap();
+    }
+    drop(tx);
+    chain.await.unwrap().unwrap();
+    let last: Ack = ack.borrow().unwrap();
+    assert_eq!(last.epoch, 1, "one epoch: {last:?}");
+    assert_eq!(last.copies, 2_000);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1_000);
+    assert_eq!(
+        ch_count(&db, "SELECT uniqExact(id) FROM events").await,
+        1_000
+    );
+    assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
+    assert_eq!(ch_count(&db, "SELECT count() FROM samples").await, 0);
+    assert_eq!(ch_count(&db, "SELECT count() FROM sessions").await, 3);
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+
+    // The same events with provenance `all`: 3 sightings each, and no copy counted.
+    let db = TempDb::without_fsync().await;
+    let ids = relays(&db, 3).await;
+    let ack = db
+        .writer()
+        .await
+        .commit(&walk(1, &events[..10], &ids, 1_000))
+        .await
+        .unwrap();
+    assert_eq!(ack.copies, 0);
+    assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 30);
+}
+
+// Property: an epoch with provenance `off` that holds a sighting row, or a sample beside its final row, is refused
+// before any step: an error, no row in either engine and no `batch` row, also when it is sent again (a retry after a
+// kill); the writer then commits an epoch with provenance `off` and no sighting. Source of truth: docs/spec/collect.md#levels (no sighting with
+// provenance `off`) and the rows read by SQL.
+#[tokio::test]
+async fn refuses_sighting_when_off() {
+    let db = TempDb::without_fsync().await;
+    let relays = relays(&db, 1).await;
+    let events = synthetic(2);
+    let mut w = db.writer().await;
+    // One sighting pushed while the epoch was `all`, then the epoch turned `off`: the row that a bug would push.
+    let mut bad = walk(1, &events[..1], &relays, 1_000);
+    testkit::provenance_off(&mut bad);
+    for _ in 0..2 {
+        let e = w.commit(&bad).await.unwrap_err();
+        assert!(
+            matches!(
+                e,
+                bigbrotr_store::Error::ProvenanceOffRow {
+                    epoch: 1,
+                    table: "sightings",
+                    rows: 1
+                }
+            ),
+            "{e}"
+        );
+        assert_eq!(e.exit_code(), 1);
+    }
+    // A sample beside its final row in an epoch with provenance `off` and no sighting: refused the same way.
+    let mut sampled = walk_off(1, &events[..1], &relays, 9_000);
+    sampled
+        .push_sample(off_sample(relays[0], &events[0]))
+        .unwrap();
+    let e = w.commit(&sampled).await.unwrap_err();
+    assert!(
+        matches!(
+            e,
+            bigbrotr_store::Error::ProvenanceOffRow {
+                epoch: 1,
+                table: "samples",
+                rows: 1
+            }
+        ),
+        "{e}"
+    );
+    for table in [
+        "events",
+        "sightings",
+        "sessions",
+        "samples",
+        "relays",
+        "id_index",
+    ] {
+        assert_eq!(
+            ch_count(&db, &format!("SELECT count() FROM {table}")).await,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+
+    let ack = w
+        .commit(&walk_off(1, &events, &relays, 1_000))
+        .await
+        .unwrap();
+    assert_eq!((ack.epoch, ack.copies), (1, 0));
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 2);
+    assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
+}
+
+/// One sample of `ev` in session 9,000 of `relay`, as collect sends it after a NIP-77 or REQ walk.
+fn off_sample(relay: RelayId, ev: &Event) -> bigbrotr_store::writer::SampleRow {
+    bigbrotr_store::writer::SampleRow {
+        relay,
+        session: SessionId(9_000),
+        id: ev.id,
+        created_at: ev.created_at,
+        kind: ev.kind,
+        claim: bigbrotr_store::writer::Claim::Known,
+        outcome: bigbrotr_store::writer::SampleOutcome::Served,
+        asked_at_ms: 1_796_860_000_002,
+    }
+}
+
+// Property: a chain whose writer has provenance `off` ends with `Err(ProvenanceOffRow)` at the first `Item::Announced`
+// (table `sightings`) or `Item::Sample` (table `samples`), in a release build too: the refusal is at intake, before any
+// epoch holds the row. It never sends an epoch again, so collect exits 1, and no row of its open epoch is written in
+// either engine. The same `Item::Announced` to a writer with provenance `all` is a `neg` sighting. Source of truth:
+// docs/spec/collect.md#nip77 (with provenance `off`: no `neg` sightings, no samples), docs/spec/code.md#errors (a
+// broken invariant is fatal: exit 1) and the rows read by SQL.
+#[tokio::test]
+async fn chain_refuses_per_relay_rows_when_off() {
+    let db = TempDb::without_fsync().await;
+    let served = relays(&db, 2).await;
+    let ev = &synthetic(1)[0];
+    let mut map = bigbrotr_store::dedupe::Map::new();
+    let first = copy(ev, served[0], 1_796_860_000_000);
+    map.enter(&first, 1);
+    let announced = || bigbrotr_store::chain::Item::Announced {
+        id: map.known_id(&ev.id).unwrap(),
+        relay: served[1],
+        access: Access::Anon,
+        recv_ms: 1_796_860_000_001,
+    };
+    let cases = [
+        (announced(), "sightings"),
+        (
+            bigbrotr_store::chain::Item::Sample(off_sample(served[0], ev)),
+            "samples",
+        ),
+    ];
+    for (item, table) in cases {
+        let writer = db
+            .writer()
+            .await
+            .with_provenance(bigbrotr_core::doc::Provenance::Off)
+            .with_inputs(bigbrotr_store::chain::Inputs {
+                clock: std::sync::Arc::new(testkit::Manual::new(SEAL_MS)),
+                ..bigbrotr_store::chain::Inputs::default()
+            });
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (acks, ack) = tokio::sync::watch::channel(None);
+        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, writer, acks));
+        tx.send(bigbrotr_store::chain::Item::Copy(
+            copy(ev, served[0], 1_796_860_000_000),
+            Seen::New,
+            permit(),
+        ))
+        .await
+        .unwrap();
+        tx.send(item).await.unwrap();
+        // A hang guard only: before the fix the chain kept the row and never returned.
+        let e = tokio::time::timeout(std::time::Duration::from_secs(120), chain)
+            .await
+            .unwrap_or_else(|_| panic!("{table}: the chain did not end"))
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                bigbrotr_store::Error::ProvenanceOffRow {
+                    epoch: 1,
+                    table: t,
+                    rows: 1
+                } if t == table
+            ),
+            "{e}"
+        );
+        assert_eq!(e.exit_code(), 1);
+        assert!(ack.borrow().is_none());
+        for t in ["events", "sightings", "samples", "relays"] {
+            assert_eq!(
+                ch_count(&db, &format!("SELECT count() FROM {t}")).await,
+                0,
+                "{table}: {t}"
+            );
+        }
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+    }
+
+    // Provenance `all`: the body, its sighting and the `neg` sighting of the second relay.
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let (acks, _ack) = tokio::sync::watch::channel(None);
+    let chain = tokio::spawn(bigbrotr_store::chain::run(rx, db.writer().await, acks));
+    tx.send(bigbrotr_store::chain::Item::Copy(
+        copy(ev, served[0], 1_796_860_000_000),
+        Seen::New,
+        permit(),
+    ))
+    .await
+    .unwrap();
+    tx.send(announced()).await.unwrap();
+    drop(tx);
+    chain.await.unwrap().unwrap();
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
+    assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 2);
+}
+
+// Property: a `neg` sighting pushed into an epoch with provenance `off` is a bug that a debug build stops at once
+// (`debug_assert`); a release build keeps the row and the commit refuses the epoch (`refuses_sighting_when_off`).
+// Source of truth: docs/spec/collect.md#nip77 (no `neg` sightings with provenance `off`).
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a sighting in an epoch with provenance off")]
+fn announced_when_off_is_a_bug() {
+    let e = &synthetic(1)[0];
+    let mut map = bigbrotr_store::dedupe::Map::new();
+    let a = copy(e, RelayId(1), 1_796_860_000_000);
+    map.enter(&a, 1);
+    let mut epoch = testkit::epoch(1);
+    testkit::provenance_off(&mut epoch);
+    epoch.push_announced(
+        map.known_id(&e.id).unwrap(),
+        RelayId(2),
+        Access::Anon,
+        1_796_860_000_001,
+    );
 }
