@@ -1086,9 +1086,16 @@ async fn kill_9_marks_locator_days() {
     repaired_and_live(&db, &c).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
+    // The days of the first marks only: a restart after 00:00 UTC marks a new day too.
+    let of_days = |m: &BTreeSet<(String, i32, i64)>| -> Vec<(String, i32, i64)> {
+        m.iter()
+            .filter(|(_, ins, _)| days.contains(ins))
+            .cloned()
+            .collect()
+    };
     assert_eq!(
-        marks(&db).await,
-        marked,
+        of_days(&marks(&db).await),
+        of_days(&marked),
         "the start after the repair marked again"
     );
 }
@@ -1130,16 +1137,14 @@ fn walk_reqs(net: &bigbrotr_replay::Handle) -> Vec<bigbrotr_replay::Filter> {
 // `req` row covers exactly the stretch walked and checked, the `neg` row covers nothing, and the `wanted` rows of the
 // NIP-77 session stay; every final row ends at or before W. Relay A, paged, holds 1,000 events of one per second and
 // cuts each page at 3 (`Hostile::PageCap`), so its walk has hundreds of pages; after 3 pages the test makes it answer
-// without `EOSE` (`Hostile::NoEose`), and the walk waits on its page when SIGTERM comes. Its first spot check would come
-// after 100 pages, more than 5 minutes at the 18 requests a minute of its host, so the stretch walked and checked is
-// empty and the row covers nothing; the stretch of a passed check is the rule of the actor (net `tests/session.rs`). Relay B,
-// NIP-77,
-// announces 20,000 events of its own that it never serves (`Hostile::AdvertisePopular`): its session waits on the
-// `wanted` ids that it asks by id. Hostile: A stops answering
-// mid-walk, B never serves. Oracles: the request log of each replay relay; `sessions FINAL`, `wanted` and `batch`,
-// read with SQL of this test; the rule of docs/spec/collect.md#sessions ("Partial coverage, one rule": a check after
-// each 100 pages sets the bottom of the checked stretch to the `until` of the next page + 1) and #start-stop-crash
-// ("Clean stop").
+// without `EOSE` (`Hostile::NoEose`), and the walk waits on its page when SIGTERM comes. Its first spot check would
+// come after 100 pages, more than 5 minutes at the 18 requests a minute of its host, so the stretch walked and checked
+// is empty and the row covers nothing; the stretch of a passed check is the rule of the actor (net `tests/session.rs`).
+// Relay B, NIP-77, announces 20,000 events of its own that it never serves (`Hostile::AdvertisePopular`): its session
+// waits on the `wanted` ids that it asks by id. Hostile: A stops answering mid-walk, B never serves. Oracles: the
+// request log of each replay relay; `sessions FINAL`, `wanted` and `batch`, read with SQL of this test; the rule of
+// docs/spec/collect.md#sessions ("Partial coverage, one rule": a check after each 100 pages sets the bottom of the
+// checked stretch to the `until` of the next page + 1) and #start-stop-crash ("Clean stop").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sigterm_closes_history_at_w() {
     let db = TempDb::new().await;
@@ -1185,17 +1190,21 @@ async fn sigterm_closes_history_at_w() {
         ids.push(id.0);
     }
     let c = Collect::spawn(&super::common::role::env(&db, &list), &[], Stdio::null());
-    let wanted = |relay: u32| {
+    // The `wanted` ids of B asked at most `attempts` times.
+    let wanted = |attempts: i16| {
         let db = &db;
+        let relay = i32::try_from(ids[1]).unwrap();
         async move {
             db.postgres()
-                .query_one(
-                    "SELECT count(*) FROM wanted WHERE relay = $1",
-                    &[&i32::try_from(relay).unwrap()],
+                .query(
+                    "SELECT id FROM wanted WHERE relay = $1 AND attempts <= $2",
+                    &[&relay, &attempts],
                 )
                 .await
                 .unwrap()
-                .get::<_, i64>(0)
+                .iter()
+                .map(|r| r.get::<_, Vec<u8>>(0))
+                .collect::<BTreeSet<_>>()
         }
     };
     wait_until("3 pages of A's walk", &c, || async {
@@ -1209,14 +1218,16 @@ async fn sigterm_closes_history_at_w() {
     })
     .await;
     wait_until("B's session waits on its wanted ids", &c, || async {
-        wanted(ids[1]).await > 0
+        !wanted(0).await.is_empty()
             && b.counters(0)
                 .reqs
                 .iter()
                 .any(|q| q.filters.iter().any(|f| f.ids.is_some()))
     })
     .await;
-    let waits = wanted(ids[1]).await;
+    // An id leaves `wanted` at its third failed attempt (docs/spec/collect.md#nip77, "Unserved ids"): one not asked
+    // yet cannot get there in the instant before SIGTERM, inside the 18 requests a minute of its host.
+    let waits = wanted(0).await;
     // `term` fails the test when the exit takes more than 30 s (`common::role::CLEAN_STOP`).
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -1263,12 +1274,13 @@ async fn sigterm_closes_history_at_w() {
         ("req", "interrupted", top, top),
         "{rows:?}"
     );
-    // B: its session covers nothing, and every wanted row stays.
+    // B: its session covers nothing, and its wanted rows stay.
     let row = rows
         .iter()
         .rfind(|r| r.0 == ids[1] && r.1 == "neg")
         .unwrap();
     assert_eq!(row.2, "interrupted", "{rows:?}");
     assert_eq!(row.3, row.4, "{rows:?}");
-    assert!(wanted(ids[1]).await >= waits, "a wanted row went");
+    let after = wanted(2).await;
+    assert!(waits.is_subset(&after), "a wanted row went");
 }

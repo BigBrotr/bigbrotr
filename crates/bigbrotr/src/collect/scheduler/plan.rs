@@ -241,7 +241,11 @@ fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
     let bottom = inputs.since.max(relay.depth_limit.unwrap_or(0)).max(stop);
     let range = Window {
         t_from: bottom,
-        t_to: top(relay.cursor, &relay.refused, inputs.clock),
+        t_to: top(
+            relay.cursor,
+            relay.refused.iter().map(|r| r.top).min(),
+            inputs.clock,
+        ),
     };
     let asked: Vec<Window> = std::iter::once(range)
         .chain(relay.recovered.iter().map(|w| Window {
@@ -267,11 +271,8 @@ fn stops(r: &Refused, relay: &Relay) -> bool {
 /// The top of the range of a relay's history: its cursor; with none, the lowest top of its refused windows, also after
 /// a new probe; with none either, the clock. Never above the clock (docs/spec/collect.md#recovery-windows). A history
 /// session moves the cursor only when its written window starts below it.
-pub(crate) fn top(cursor: Option<u64>, refused: &[Refused], clock: u64) -> u64 {
-    cursor
-        .or_else(|| refused.iter().map(|r| r.top).min())
-        .unwrap_or(clock)
-        .min(clock)
+pub(crate) fn top(cursor: Option<u64>, lowest_refused: Option<u64>, clock: u64) -> u64 {
+    cursor.or(lowest_refused).unwrap_or(clock).min(clock)
 }
 
 /// Sorted, with each run of windows that overlap or touch as one; empty windows left out.
@@ -560,7 +561,8 @@ mod tests {
     /// windows that may overlap: its range, from its cursor (with none, the lowest top of its refused windows; with
     /// none either, the clock) down to `since`, its depth limit and the top of each refused window that stops it, and
     /// each recovery window above that bottom, up to the clock. A refused window stops history: `refused_age` always,
-    /// `refused_auth` when it started at or after `probed_at`, `refused_size` so on a relay with the broad-filters flag.
+    /// `refused_auth` when it started at or after `probed_at`, `refused_size` so on a relay with the broad-filters
+    /// flag.
     fn asked_seconds(r: &Relay, inputs: &Inputs) -> Vec<Window> {
         let mut bottom = inputs.since.max(r.depth_limit.unwrap_or(0));
         for f in &r.refused {
@@ -1610,7 +1612,8 @@ mod tests {
                     for (id, (top, asked)) in again.drain() {
                         let (status, _) = points[&id];
                         let flagged = run.input.relays.iter().any(|r| r.id == id && r.broad_filters);
-                        let want = u32::from(status == Status::RefusedAuth || (status == Status::RefusedSize && flagged));
+                        let reopened = status == Status::RefusedAuth || (status == Status::RefusedSize && flagged);
+                        let want = u32::from(reopened);
                         prop_assert_eq!(asked, want, "{:?} {:?} below {} after a probe", id, status, top);
                     }
                     let at = i64::try_from(run.input.clock * 1000).unwrap();

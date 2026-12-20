@@ -637,10 +637,9 @@ async fn recovery_window_keeps_cursor() {
 // scheduler::recovery_window_hostile. Property: a relay that cuts each answer at 100 events, below its `page` of 500,
 // gives its recovery 100 of the 500 events of its gap, and history walks the asked window of that recovery to a
 // sighting of every event. Hostile: the cut below the page (`Hostile::PageCap`). Restricted: 100 of the events are of
-// kind 1059 with a `p` tag; each gets its sighting, and no request by `ids` asks one of them
-// (docs/spec/collect.md#restricted). The runner sends its checks no sample until #586, so no request asks by `ids`
-// here yet; the assertion holds for the samples that #586 brings. Oracles: `sessions FINAL` and `sightings`, read with
-// SQL of this test; the request log of the replay relay; the events published.
+// kind 1059 with a `p` tag, and each gets its sighting. That no spot check asks one of them waits on #586: the runner
+// samples no check before it, and this relay serves every event to the walk, so no sample could hold one (finding on
+// #600). Oracles: `sessions FINAL` and `sightings`, read with SQL of this test; the events published.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recovery_window_hostile() {
     let db = TempDb::new().await;
@@ -674,13 +673,159 @@ async fn recovery_window_hostile() {
     })
     .await;
     role.stop().await;
-    let wraps: BTreeSet<EventId> = events
-        .iter()
-        .filter(|e| e.kind.0 == 1059)
-        .map(|e| e.id)
-        .collect();
-    for ids in asked_by_id(&net, 0) {
-        assert!(ids.is_disjoint(&wraps), "a spot check asked a kind 1059 id");
-    }
+    assert_eq!(events.iter().filter(|e| e.kind.0 == 1059).count(), 100);
     assert_eq!(gap_reqs(&net, 0).len(), 1);
+}
+
+/// A runner with no task of its own on the relays of `net`, each with its actor, and `since`: the test runs its steps.
+/// The reports of the actors wait unread in the returned channel.
+async fn runner_alone(
+    db: &TempDb,
+    net: &bigbrotr_replay::Handle,
+    since: Option<u64>,
+) -> (Runner, mpsc::Receiver<Report>, Vec<RelayId>) {
+    let relays = super::relays(db, net).await;
+    let map = admit::SharedMap::default();
+    let (hub, toward) = Hub::new();
+    let ids: Arc<dyn Ids> = Arc::new(StoreIds {
+        block: tokio::sync::Mutex::new(db.writer().await.session_ids()),
+    });
+    let shared = super::super::super::shared(
+        Arc::new(Loopback {
+            down: BTreeSet::new(),
+        }),
+        Guard::default(),
+        Arc::clone(&ids),
+        (
+            Limits::start(512 << 10),
+            Arc::new(KindPolicy::all(Level::Full)),
+        ),
+        admit::fingerprints(&map),
+        None,
+        &NetMetrics::default(),
+    );
+    let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
+    let (sink, reports) = mpsc::channel(512);
+    let spawn: Spawn = {
+        let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
+        Box::new(move |id, url| {
+            actor::spawn(id, url, None, shared.clone(), pool.clone(), sink.clone())
+        })
+    };
+    let actors: Actors = Arc::new(RwLock::new(
+        relays
+            .iter()
+            .map(|(id, url)| (*id, spawn(*id, url.clone())))
+            .collect(),
+    ));
+    let board = Board::default();
+    for (id, url) in &relays {
+        board.add(*id, url.clone());
+    }
+    let mut registry = Registry::default();
+    let runner = Runner::new(
+        Parts {
+            store: Arc::new(db.store_as("collect").await),
+            hub,
+            toward,
+            stage: mpsc::channel(512).0,
+            actors,
+            board,
+            spawn,
+            ids,
+            map,
+            credit: pool.credit(),
+            table: shared.table.clone(),
+            unserved: metrics::register(&mut registry).unserved_ids,
+            hot: watch::channel(Hot::History(BTreeSet::new())).0,
+        },
+        Setup {
+            listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
+            networks: vec![Network::Clearnet],
+            since,
+            provenance: true,
+            every: Duration::from_millis(200),
+            clock: Arc::new(std::time::SystemTime::now),
+        },
+    );
+    (
+        runner,
+        reports,
+        relays.into_iter().map(|(id, _)| id).collect(),
+    )
+}
+
+/// The windows that the runner keeps in RAM, of all relays.
+fn held(runner: &Runner) -> Vec<bigbrotr_core::Window> {
+    runner.recovered.values().flatten().copied().collect()
+}
+
+// Property: the runner keeps in RAM only the recovery windows that the stage sent and the last store read did not hold,
+// so the list stays bounded however many recoveries a relay has: 1,000 recoveries of one relay, one a minute. With
+// `since = "none"` it keeps none, also with no plan step. With `since` set, after a step whose store read holds the
+// 1,000 rows, it keeps only the one window whose row the store does not hold yet. Race: the window of a recovery whose
+// epoch waits is kept until the read holds it. Source of truth: docs/spec/collect.md#recovery-windows (with `since =
+// "none"` history asks no recovery window); the rows that the test writes by SQL as the record of acknowledged
+// epochs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recovery_windows_bounded() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let window = |i: u64| bigbrotr_core::Window {
+        t_from: START_S + i * 60 - 120,
+        t_to: START_S + i * 60 + 1,
+    };
+    for since in [None, Some(0)] {
+        let (mut runner, _reports, relays) = runner_alone(&db, &net, since).await;
+        let relay = relays[0];
+        if since.is_some() {
+            db.clickhouse()
+                .query(&format!(
+                    "INSERT INTO sessions (id, relay, method, filter, t_from, t_to, started, ended, status) \
+                     SELECT 1000000 + number, ?, 'req', \
+                       concat('{{\"since\":', toString({START_S} + number * 60 - 120), ',\"until\":', \
+                         toString({START_S} + number * 60), '}}'), \
+                       {START_S} + number * 60 + 1, {START_S} + number * 60 + 1, \
+                       fromUnixTimestamp64Milli(toInt64(({START_S} + number * 60) * 1000)), \
+                       fromUnixTimestamp64Milli(toInt64(({START_S} + number * 60) * 1000)), 'interrupted' \
+                     FROM numbers(1000)"
+                ))
+                .bind(relay.0)
+                .execute()
+                .await
+                .unwrap();
+            let stored = runner.store.recoveries().await.unwrap();
+            assert_eq!(stored[&relay], (0..1_000).map(window).collect::<Vec<_>>());
+        }
+        for i in 0..1_001 {
+            runner
+                .toward(Toward::Recovered {
+                    relay,
+                    window: window(i),
+                })
+                .await;
+        }
+        match since {
+            None => assert!(held(&runner).is_empty(), "since none"),
+            Some(_) => assert_eq!(held(&runner).len(), 1_001),
+        }
+        runner.step().await;
+        let expected = match since {
+            None => Vec::new(),
+            Some(_) => vec![window(1_000)],
+        };
+        assert_eq!(held(&runner), expected, "since {since:?}");
+        for a in read_actors(&runner.actors).values() {
+            a.stop(Stop::Removed);
+        }
+    }
 }
