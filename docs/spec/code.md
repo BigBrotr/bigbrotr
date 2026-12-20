@@ -337,7 +337,8 @@ pub type Fingerprints = Arc<dyn Fn(&EventId) -> Option<[u8; 8]> + Send + Sync>;
 /// `samples`: each NIP-77 session asks for its samples (`Report::Samples`); `false` asks none, as with
 /// `provenance = "off"` (collect.md#nip77). `evidence`: the actor reports `Dial`, `Answered` and `Delivered`
 /// (from v0.3); `false`: none of them. The table offers a global pace of new connections over all its addresses
-/// (`Table::pace(per_s)`, start value `NEW_CONNECTIONS_PER_SECOND` = 20, never 0); a table that no caller paced
+/// (`Table::pace(gap)`: each open at least `gap` after the one before; each role passes the gap of its part of
+/// `[resources] new_connections_per_second`, config.md#resources); a gap of zero, or a table that no caller paced,
 /// has none.
 pub struct Shared<R: dial::Resolve> { pub guard: dial::Guard, pub resolver: Arc<R>, pub table: addr::Table,
                                       pub clock: Arc<dyn addr::Clock>, pub ids: Arc<dyn Ids>, pub limits: Limits,
