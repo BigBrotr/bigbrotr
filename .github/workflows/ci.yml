@@ -7,7 +7,8 @@
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
 #   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests, checks and release-build, so every test and
 #   check of tools/gate full and the release tests, and the final job gate. It has no job long (a new advisory is
-#   no fault of a PR), no fuzz, no artefact, no image push, no cache save and no reporter issue. Each branch is its
+#   no fault of a PR), no fuzz, no artefact, no image push, no cache save and no reporter issue of a failed job (the
+#   issue of a flaky test: yes). Each branch is its
 #   own concurrency group and a workflow_dispatch run cancels nothing: a train run and the push run of dev do not
 #   cancel each other.
 # - The full gate in parallel jobs (docs/spec/code.md#ci): "tests", a matrix of N shares of the test binaries
@@ -28,8 +29,12 @@
 # reporter issue "ci/JOB failed" with the suspects (the commits of dev that main does not have), or adds a
 # comment to the open one. The fix PR says "Closes #N". A red dev stops no merge; main waits at the last
 # green commit.
+# A flaky test (docs/spec/code.md#flaky): the shares run each failed test once more (tools/gate). A test that fails
+# twice is red. A test that fails and then passes is flaky: the share stays green, prints "flaky: <test>", and the
+# job report opens one issue "flaky: <test>" with the label correctness, or adds a comment to the open one, also
+# for a run of a branch train/*. No other retry: never a loop, never a second run of a job to get green.
 # A job's timeout-minutes: about 1.5 times its slowest run seen. A step that needs the network is
-# retried once. A flaky test goes into quarantine with an issue, never into a retry loop.
+# retried once.
 # Action tags: checkout and upload-artifact from the playbook template (checked there on
 # 2026-12-05); rust-cache v2 and install-action v2 (checked on GitHub on 2026-12-09); cache v6 (checked on GitHub
 # on 2026-12-14).
@@ -83,6 +88,13 @@ jobs:
       matrix:
         part: [1, 2, 3, 4]
     name: tests ${{ matrix.part }}/${{ strategy.job-total }}
+    # The flaky tests of each share, for the job report. The jobs of a matrix share one set of outputs, so each share
+    # writes the output of its own number: one line per number of the list part.
+    outputs:
+      flaky_1: ${{ steps.flaky.outputs.flaky_1 }}
+      flaky_2: ${{ steps.flaky.outputs.flaky_2 }}
+      flaky_3: ${{ steps.flaky.outputs.flaky_3 }}
+      flaky_4: ${{ steps.flaky.outputs.flaky_4 }}
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
@@ -90,6 +102,12 @@ jobs:
           shared-key: workspace               # each share builds the same dependencies; release-build restores them
           cache-on-failure: false
           save-if: ${{ github.ref == 'refs/heads/dev' }}  # a cache of another branch serves no other run and takes room from dev's
+      # The test runner of the gate (tools/gate): a prebuilt binary, not a build from source. The version of the
+      # development host on 2026-12-20: tools/gate and tools/merge-train read its lines, and each fails loudly on a
+      # line that it does not know (a red gate, a log that is not read).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154
       - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
@@ -97,8 +115,14 @@ jobs:
           git config --global user.name ci && git config --global user.email ci@example.com
           tools/gate tests --part ${{ matrix.part }}/${{ strategy.job-total }}
       # On hosted CI the gate prints its whole log as it is written: a share that hangs or is cancelled shows its last
-      # tests (libtest names a test that runs over 60 s), and a green one the seconds of each test binary, the input of
+      # tests (nextest names a test that runs over 60 s), and each share the seconds of each test, the input of
       # tools/gate weights.
+      # Also after a red share: a flaky test beside a failed one is still filed. No log: the gate ended before its tests.
+      - id: flaky
+        name: The flaky tests of the share (failed, then passed on the one retry), for the job report
+        if: ${{ !cancelled() }}
+        run: |
+          { echo "flaky_${{ matrix.part }}<<END_OF_FLAKY"; [ ! -f .git/gate-tests.log ] || tools/gate flaky; echo END_OF_FLAKY; } >> "$GITHUB_OUTPUT"
 
   # timeout-minutes: 1.5 x the estimate of a slow runner: about 400 s with a cold clippy (PR #1550), and 191 s for the
   # build of the test binaries with no cache of their dependencies, for the check of the shares (tools/gate, covered).
@@ -284,22 +308,36 @@ jobs:
           path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
           key: fuzz-${{ matrix.crate }}-${{ matrix.target }}-${{ github.run_id }}
 
+  # A failed job: only on dev, never for a branch train/* (the merge train reads that run itself). A flaky test: on
+  # dev and on a branch train/*, also in a green run: the gates of the merges are where most tests run, and a test
+  # that is flaky there is flaky on dev. Not for a run by hand on another branch: its tests may be flaky by its own
+  # change. No flaky test and no failed job: the job does not run.
   report:
-    if: failure() && github.ref == 'refs/heads/dev'  # never for a branch train/*: the merge train reads that run itself
+    if: ${{ !cancelled() && ((failure() && github.ref == 'refs/heads/dev') || ((github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) && join(needs.tests.outputs.*, '') != '')) }}
     needs: [tests, checks, release-build, long, fuzz-targets, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
-      - name: One reporter issue per failed job
+      - name: One reporter issue per failed job, one issue per flaky test
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NEEDS: ${{ toJSON(needs) }}
           BODY: "Red run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}). Suspects, main..${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/compare/main...${{ github.sha }}"
+          FLAKY: "This test failed and then passed on its one retry (docs/spec/code.md#flaky): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}, ${{ github.ref_name }}). The log of its share has the output of the failed try. Find the cause and remove it; a longer timeout or a retry in the test is no fix."
         run: |
-          for job in $(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result == "failure") | .key'); do
-            title="ci/$job failed"
-            n=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
-            if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"
-            else gh issue create --title "$title" --body "$BODY"; fi
+          if [ "$GITHUB_REF" = refs/heads/dev ]; then
+            for job in $(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result == "failure") | .key'); do
+              title="ci/$job failed"
+              n=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+              if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"
+              else gh issue create --title "$title" --body "$BODY"; fi
+            done
+          fi
+          # The open issues by the list of the label, not by a search: a search does not find an issue of a few seconds ago.
+          echo "$NEEDS" | jq -r '.tests.outputs // {} | .[]' | { grep . || true; } | sort -u | while IFS= read -r test; do
+            title="flaky: $test"
+            n=$(gh issue list --state open --label correctness --limit 500 --json number,title < /dev/null | jq -r --arg title "$title" 'map(select(.title == $title)) | .[0].number // empty')
+            if [ -n "$n" ]; then gh issue comment "$n" --body "$FLAKY" < /dev/null
+            else gh issue create --title "$title" --label correctness --body "$FLAKY" < /dev/null; fi
           done

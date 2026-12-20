@@ -75,8 +75,8 @@ chooses your model. Every push gets a review of its diff.
 6. The cause is outside the PR (a flaky test, the gate, the host): say so in
    one PR comment, then `git commit --allow-empty -m "Retry the gate"` and
    push, once per PR. Do not widen the PR. Red again by the same cause: open
-   a `correctness` issue for it (a flaky test: quarantine,
-   `docs/spec/code.md#ci`), with the failing log, and add the line
+   a `correctness` issue for it (a flaky test: its issue `flaky: <test>`;
+   quarantine, `docs/spec/code.md#flaky`), with the failing log, and add the line
    `Waits on: #<that issue>` to the PR body. The PR step is `wait` until that
    issue closes.
 

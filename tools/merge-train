@@ -26,7 +26,7 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
           After that comment the step is fix (reason "spec answer"; the implementer removes the line), unless the
           comment names a PR (#Q) that is still open: then blocked until Q merges or closes.
   wait    its body has a "Waits on: #N" line and issue N is open: a flaky test it met has its correctness issue
-          (docs/spec/code.md#ci); the PR trains when that issue closes. This step comes before review and owner: a
+          (docs/spec/code.md#flaky); the PR trains when that issue closes. This step comes before review and owner: a
           PR that waits is read by nobody.
   blocked a fix is due and four comments started one already (round 4): the closing issue gets the label blocked
           and a "rewrite:" comment; the next plan PR or a Plan restructure rewrites it. Never with review "every": the
@@ -89,15 +89,21 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    jobs that ran into its timeout did so in the baseline too: the line "baseline: run R is red as dev is (#N): ...".
    Any other failure is red, as with a green dev: a failed test that is not in the baseline, a job that failed with
    no failed test (clippy, fmt, a build, a check), a log that cannot be read (never green by doubt). The failed
-   tests come from the log of the failed steps (gh run view --log-failed). A share runs cargo test, which prints
-   "test <name> ... FAILED" per test, then "test result: FAILED. P passed; F failed; ..." and "error: test failed,
-   to rerun pass `-p <crate> --test <target>`" per test binary: a failed test is "<that selector> <name>", and a job
-   whose F is not the number of its names is not read. A share runs cargo test --no-fail-fast (tools/gate): a red
-   test binary stops no share, so a run names every failed test, and a test binary after a red one is gated too.
+   tests come from the log of the failed steps (gh run view --log-failed). A share runs cargo-nextest, which prints
+   "Summary [...] N tests run: P passed, F failed, ..." and then one line per test that was not green at once:
+   "FLAKY 2/2 [...] (i/N) <binary id> <test>" for a test that passed its one retry, which is no failed test, and
+   "TRY 2 FAIL [...] (i/N) <binary id> <test>" for one that failed it: a failed test is "<binary id> <test>". The
+   doc tests of a share run under cargo test, which prints "test <name> ... FAILED" per test, then "test result:
+   FAILED. P passed; F failed; ..." and "error: doctest failed, to rerun pass `-p <crate> --doc`": a failed doc
+   test is "<that selector> <name>". A job whose counted failures are not the number of its names is not read. A
+   share runs nextest and the doc tests with --no-fail-fast (tools/gate): a red test stops no share, so a run names
+   every failed test, and a test after a red one is gated too.
    Each run of this tool reads the baseline again: after a green push run on dev, or once the issue is closed, there is none. A gh
    call that fails here: no baseline.
    A train whose tree passed before (.git/green-trees) is not gated again. The gate line logs the seconds, "N tests"
-   when the gate prints them (a hosted run: the sum of its shares) and the hosted run.
+   when the gate prints them (a hosted run: the sum of its shares), the hosted run, and "K flaky" at its end when
+   the gate counts flaky tests (a test that failed and passed its one retry: tools/gate; the hosted run opens the
+   issue of each, ci.yml).
 3. Red, a hosted train: one round of runs at the same time, so a red train costs the time of one more run, not of
    one run per step. The round: origin/dev alone, and the train without each of its PRs in turn (a train of over
    RUNS PRs: without each of RUNS groups of PRs). GitHub queues the jobs over the limit of the plan.
@@ -153,9 +159,13 @@ PAGE, MAX_PRS = 40, 100   # commits and their authors make GitHub count about 10
 DEFECT_HOURS = 24         # as tools/next: a red dev older than this stops the run
 RED_DEV = "gate/dev failed"  # the reporter issue of a dev that is red twice in a row
 TRAIN_JOBS = ("tests", "checks", "release-build")  # the jobs of a push run of dev that a train run has too (ci.yml)
-FAILED = re.compile(r"test (.+) \.\.\. FAILED$")  # cargo test, in the log of a hosted job: a failed test
+FAILED = re.compile(r"test (.+) \.\.\. FAILED$")  # cargo test (the doc tests), in the log of a hosted job: a failed test
 RESULT = re.compile(r"test result: FAILED\. \d+ passed; (\d+) failed;")  # the failed tests of a test binary, counted
 RERUN = re.compile(r"error: (?:doc)?test failed, to rerun pass `(.+)`$")  # the selector of that test binary
+# cargo-nextest, in the log of a hosted job. The status column is 12 wide and what a test prints is indented by 4 more.
+SUMMARY = re.compile(r" {5}Summary \[[^]]*\] [0-9/]+ tests? run: (.*)$")  # the tests of a share ended: the counts by result
+FINAL = re.compile(r" {0,8}(?:TRY \d+ )?([A-Z][A-Z-]*)(?: \d+/\d+)? \[ *[0-9.]+s\] \( *\d+/ *\d+\) (\S+ .+)$")  # after SUMMARY: a test that was not green at once
+COUNTS = r" in \d+s, (\d+) tests(?:, (\d+) flaky)?"  # the last line of tools/gate: the tests that passed, the flaky ones
 CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; not /tmp, which is RAM on this host
 BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
 POLL, START, LIMIT = 20, 180, 1800  # seconds: between two reads of a run; for a run to appear; for a run to end (its
@@ -321,14 +331,24 @@ def hosted_red(issues, trusted):
     return None
 
 def failed_tests(lines):
-    """{job: its failed tests} from the log of the failed steps of a hosted run (log_lines). A share runs cargo test:
-    "test <name> ... FAILED" per failed test, then RESULT and RERUN per failed test binary; a failed test is
-    "<the selector of RERUN> <name>". ValueError when the lines of a job do not agree (the failed count of RESULT is
-    not the number of names; names with no RERUN line after them): that log is not read."""
-    out, names = {}, {}
+    """{job: its failed tests} from the log of the failed steps of a hosted run (log_lines). A share runs nextest:
+    after SUMMARY, one FINAL line per test that was not green at once; a failed test is "<binary id> <name>" of each
+    such line but FLAKY (the test passed its retry). Its doc tests run under cargo test: "test <name> ... FAILED"
+    per failed test, then RESULT and RERUN; a failed doc test is "<the selector of RERUN> <name>". ValueError when
+    the lines of a job do not agree (the tests that SUMMARY counts as not passed are not the number of FINAL names;
+    the failed count of RESULT is not the number of names; names with no RERUN line after them): that log is not read."""
+    out, names, final, counted = {}, {}, {}, {}
     for job, text in lines:
         got = names.setdefault(job, [])
-        if FAILED.match(text):
+        if SUMMARY.match(text):  # "3 passed (1 slow, 1 flaky), 1 failed, 1 timed out, 1 skipped": 2 tests are not passed
+            parts = re.sub(r" *\([^)]*\)", "", SUMMARY.match(text).group(1)).split(", ")
+            counted[job] = counted.get(job, 0) + sum(int(p.split()[0]) for p in parts if not p.endswith((" passed", " skipped")))
+            final.setdefault(job, [])
+        elif job in final and FINAL.match(text):
+            if FINAL.match(text).group(1) != "FLAKY":
+                final[job].append(FINAL.match(text).group(2))
+                out.setdefault(job, set()).add(FINAL.match(text).group(2))
+        elif FAILED.match(text):
             got.append(FAILED.match(text).group(1))
         elif RESULT.match(text) and int(RESULT.match(text).group(1)) != len(got):
             raise ValueError("%s: %d failed tests are named, the result line counts %s" % (job, len(got), RESULT.match(text).group(1)))
@@ -339,6 +359,8 @@ def failed_tests(lines):
             del got[:]
     if any(names.values()):
         raise ValueError("failed tests with no test binary: %s" % sorted(job for job, got in names.items() if got))
+    if any(len(got) != counted[job] for job, got in final.items()):
+        raise ValueError("the summary of nextest does not count the failed tests that the log names: %s" % sorted(final))
     return out
 
 def baseline(issue, run):
@@ -543,11 +565,12 @@ def hosted(repo, asks):
     (text says why)."""
     stamp_ = "%s-%d" % (datetime.datetime.now(datetime.timezone.utc).strftime("%m%dT%H%M%S"), os.getpid())
     rows = [{"commit": c, "what": w, "tries": 0, "due": 0, "branch": None, "run": None, "out": None} for c, w in asks]
-    def end(r, verdict, text, tests=None):  # a run ended: its line; with no verdict, the next run or the end
+    def end(r, verdict, text, tests=None, flaky=0):  # a run ended: its line; with no verdict, the next run or the end
         again = verdict is None and r["tries"] < len(RETRY)
-        log(repo, "gate: %s in %ds%s (%s)%s%s" % ("no verdict" if verdict is None else "green" if verdict else "red", time.time() - r["start"],
-                                                 ", %d tests" % tests if tests else "", r["what"], ", run %d" % r["run"] if r["run"] else "",
-                                                 "" if verdict is not None else ": %s%s" % (text, "; again in %d s" % RETRY[r["tries"]] if again else "")))
+        log(repo, "gate: %s in %ds%s (%s)%s%s%s" % ("no verdict" if verdict is None else "green" if verdict else "red", time.time() - r["start"],
+                                                   ", %d tests" % tests if tests else "", r["what"], ", run %d" % r["run"] if r["run"] else "",
+                                                   ", %d flaky" % flaky if flaky else "",
+                                                   "" if verdict is not None else ": %s%s" % (text, "; again in %d s" % RETRY[r["tries"]] if again else "")))
         push(repo, ":refs/heads/" + r["branch"])
         if again:
             r.update(due=time.time() + RETRY[r["tries"]], tries=r["tries"] + 1, branch=None, run=None)
@@ -583,9 +606,9 @@ def hosted(repo, asks):
                 return end(r, True, where + "red as dev is")
             if not verdict:
                 return end(r, False, where + run_log(r["run"], state.get("jobs")))
-            # "gate/tests 1/4 success for <commit> in 198s, 194 tests": the last line of each share
-            counts = re.findall(r"gate/\S+(?: \d+/\d+)? success for \w+ in \d+s, (\d+) tests", run("gh", "run", "view", str(r["run"]), "--log", check=False).stdout)
-            return end(r, True, where + "success", sum(map(int, counts)) if counts else None)
+            # "gate/tests 1/4 success for <commit> in 198s, 194 tests, 1 flaky": the last line of each share
+            counts = re.findall(r"gate/\S+(?: \d+/\d+)? success for \w+" + COUNTS, run("gh", "run", "view", str(r["run"]), "--log", check=False).stdout)
+            return end(r, True, where + "success", sum(int(n) for n, _ in counts) if counts else None, sum(int(k or 0) for _, k in counts))
         if time.time() - r["start"] > LIMIT:
             run("gh", "run", "cancel", str(r["run"]), check=False)
             end(r, None, "hosted run %s did not end in %d s" % (r["run"], LIMIT))
@@ -635,8 +658,9 @@ def gate(repo, wt, what, reuse=True, far=False):
         return True, "", 0
     start = time.time()
     p = subprocess.run("%s %s" % (gate_command(), commit), shell=True, cwd=repo, capture_output=True, text=True, env=dict(os.environ, GATE_TRAIN="1"))
-    tests = re.search(r" in \d+s, (\d+) tests", p.stdout)  # the last line of tools/gate full
-    log(repo, "gate: %s in %ds%s (%s)" % ("green" if p.returncode == 0 else "red", time.time() - start, ", %s tests" % tests.group(1) if tests else "", what))
+    tests = re.search(COUNTS, p.stdout)  # the last line of tools/gate full
+    log(repo, "gate: %s in %ds%s (%s)%s" % ("green" if p.returncode == 0 else "red", time.time() - start, ", %s tests" % tests.group(1) if tests else "", what,
+                                           ", %s flaky" % tests.group(2) if tests and tests.group(2) else ""))
     if p.returncode == 0:
         with open(path, "a") as f:
             f.write(tree + "\n")
@@ -959,8 +983,9 @@ elif a[:2] == ["run", "view"]:
     elif "--job" in a:  # the log of the cancelled job: its last test, the line that stopped it, the clean-up of the runner
         print("".join("tests 1/4\tUNKNOWN STEP%s%s\n" % (at, l) for l in ("test slow has been running for over 60 seconds",
                                                                          "##[error]The operation was canceled.", "Cleaning up orphan processes")))
-    elif "--log" in a:
-        print("".join("%s\tThe gate%sgate/%s success for abc in 3s, %d tests\n" % (j, at, j, n) for j, n in (("tests 1/4", 7), ("tests 2/4", 5), ("checks", 0))))
+    elif "--log" in a:  # FAKE_FLAKY: share 2/4 had a flaky test
+        print("".join("%s\tThe gate%sgate/%s success for abc in 3s, %d tests%s\n" % (j, at, j, n, ", 1 flaky" if n == 5 and os.environ.get("FAKE_FLAKY") else "")
+                      for j, n in (("tests 1/4", 7), ("tests 2/4", 5), ("checks", 0))))
     else:  # a job that ran into its timeout is cancelled, and its run too, but the job gate ran and failed; in a cancelled run it is cancelled too
         end = {"timeout": "cancelled", "other": "success"}.get(r["end"], r["end"])
         print(json.dumps({"status": "completed", "conclusion": end, "url": "https://github.com/o/r/actions/runs/" + a[2],
@@ -981,7 +1006,7 @@ if a[:2] == ["pr", "merge"]:  # what GitHub does: the squash of the head onto de
 STEPS = steps  # the self-test binds the lists of tools/profile to it
 
 def self_test():
-    global SELF_TEST, POLL, RETRY
+    global SELF_TEST, POLL, RETRY, CACHE
     here = os.path.dirname(os.path.abspath(__file__))
     import importlib.machinery, importlib.util  # the lists of tools/profile: no copy here
     loader = importlib.machinery.SourceFileLoader("profile_lists", os.path.join(here, "profile"))
@@ -995,6 +1020,13 @@ def self_test():
     assert gate_command() == "true"
     with tempfile.TemporaryDirectory() as tmp:
         tmp = os.path.realpath(tmp)
+        # The trains of the self-test are built in a folder of its own. Under the cache of the host each train of a
+        # self-test removed every train-* there as a train that died (stale_trains): the checkout of a self-test in
+        # another gate, and that of a real train. So a self-test, and the gate that ran it, was red by chance
+        # ("No such file or directory: /work/cache/train-.../train": 3 times on 2026-12-20, one of them a full gate
+        # that had passed its 1,538 tests).
+        CACHE = os.path.join(tmp, "trains")
+        os.makedirs(CACHE)
         os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
                           GATE="sh %s" % os.path.join(tmp, "gate.sh"), FAKE=tmp, PATH=tmp + os.pathsep + os.environ["PATH"])
         with open(os.path.join(tmp, "gate.sh"), "w") as f:  # the test gate: red when the commit holds a file named BAD
@@ -1273,11 +1305,11 @@ def self_test():
         assert made == ["issue edit 31 --add-label blocked", "issue comment 31", "issue edit 32 --add-label blocked", "issue comment 32"], made
         commit("w1", "w1.txt", "w\n"); commit("w2", "BAD", "x\n"); git("switch", "--quiet", "dev", cwd=work)
         with open(os.path.join(tmp, "counted.sh"), "w") as f:  # the test gate, with the last line of tools/gate full
-            f.write('sh %s "$1" && echo "gate/full success for $1 in 3s, 12 tests"\n' % os.path.join(tmp, "gate.sh"))
+            f.write('sh %s "$1" && echo "gate/full success for $1 in 3s, 12 tests, 2 flaky"\n' % os.path.join(tmp, "gate.sh"))
         os.environ["GATE"] = "sh %s" % os.path.join(tmp, "counted.sh")
         code = train(work, [{"name": "w1", "head": "origin/w1", "title": "w1", "lanes": ["app"]}, {"name": "w2", "head": "origin/w2", "title": "w2", "lanes": ["core", "store"]}], local=True)
         text = open(os.path.join(work, ".git", "loop.log")).read().split("train: w1 w2")[1]
-        assert code == 0 and "dropped w2: gate red in the train; lanes core, store" in text and ", 12 tests (up to" in text, text
+        assert code == 0 and "dropped w2: gate red in the train; lanes core, store" in text and re.search(r", 12 tests \(up to [^)]*\), 2 flaky\n", text), text
         print("--- 8. steps: critical and since; the pages of open PRs")
         got = steps([pr(90, closingIssuesReferences=[{"number": 13}], comments=[{"body": "Review: no must-fix", "createdAt": "2026-02-09T10:00:00Z"}],
                         commits=[{"committedDate": "2026-02-09T08:00:00Z"}]), pr(91)], critical=[13], red=None)
@@ -1319,8 +1351,10 @@ def self_test():
                 commit(branch, name, "x\n")
             git("switch", "--quiet", "dev", cwd=work)
         branches(("h1", "h1.txt"), ("h2", "h2.txt"))
+        os.environ["FAKE_FLAKY"] = "1"  # a share of the run had a flaky test: the gate line counts it
         code, text, made = far("h1", "h2")
-        assert code == 0 and train.moved and "merged: h1 h2;" in text and re.search(r"gate: green in \d+s, 12 tests \(train of 2\), run \d+\n", text), text
+        os.environ.pop("FAKE_FLAKY")
+        assert code == 0 and train.moved and "merged: h1 h2;" in text and re.search(r"gate: green in \d+s, 12 tests \(train of 2\), run \d+, 1 flaky\n", text), text
         assert made[0].startswith("workflow run ci.yml --ref train/") and len(made) == 3 and not on_origin("refs/heads/train/*"), made
         print("--- 11. hosted CI: one bad PR of three: one round of runs at the same time names it; the two others merge at once")
         branches(("i1", "i1.txt"), ("i2", "BAD"), ("i3", "i3.txt"))
@@ -1437,14 +1471,16 @@ def self_test():
         assert add(os.path.join(tmp, "wt-add"), {"head": "origin/n1", "title": "x (#607) (#9)"}), "n1 applies"
         assert git("log", "-1", "--format=%s", cwd=os.path.join(tmp, "wt-add")) == "x (no. 607) (no. 9)", "GitHub links no pushed commit on a PR page"
         assert stale_branches(work) == ["refs/heads/train/dead"] and not on_origin("refs/heads/train/*")
-        print("--- 21. ci.yml: a run of a branch train/* has the jobs of the gate, and no long job, fuzz or reporter issue")
+        print("--- 21. ci.yml: a run of a branch train/* has the jobs of the gate, and no long job, fuzz or reporter issue of a failed job; a flaky test has its issue")
         yml = open(os.path.join(os.path.dirname(os.path.dirname(SELF)), ".github", "workflows", "ci.yml")).read()
         job = lambda name: re.search(r"^  %s:\n(.*?)(?=^  [\w-]+:\n|\Z)" % name, yml, re.M | re.S).group(1)
         when = lambda name: re.search(r"^    if: (.*)$", job(name), re.M).group(1)
         on_train = "startsWith(github.ref, 'refs/heads/train/')"
         assert re.search(r"^  workflow_dispatch:", yml, re.M) and re.search(r"^  group: .*github\.ref", yml, re.M), "a run by hand, each branch in its own group"
         assert "!" + on_train in when("long") and "!" + on_train in when("fuzz-targets"), "no long job and no fuzz on a train branch"
-        assert "github.ref == 'refs/heads/dev'" in when("report"), "a reporter issue only for dev"
+        assert "(failure() && github.ref == 'refs/heads/dev')" in when("report") and 'if [ "$GITHUB_REF" = refs/heads/dev ]; then\n' in job("report"), "a reporter issue of a failed job only for dev"
+        assert on_train in when("report") and "join(needs.tests.outputs.*, '') != ''" in when("report") and "flaky: $test" in job("report"), "the issue of a flaky test, for dev and a train"
+        assert all("flaky_%s: ${{ steps.flaky.outputs.flaky_%s }}" % (n, n) in job("tests") for n in re.search(r"part: \[(.*)\]", job("tests")).group(1).split(", ")), "each share gives its flaky tests to the job report"
         assert re.search(r"^    needs: \[changed, tests, checks, release-build, long\]$", job("gate"), re.M) and on_train in job("gate"), "the one result of the run"
         reported = re.search(r"^    needs: \[(.*)\]$", job("report"), re.M).group(1).split(", ")
         assert all(re.search(r"^  %s:$" % j, yml, re.M) and j in reported for j in TRAIN_JOBS), "each job of TRAIN_JOBS has its reporter issue"
@@ -1492,18 +1528,31 @@ def self_test():
         assert hosted_red([ci(33, "long"), ci(34, "tests")], {"o"}) is None, "the timeout of a job that no train run has: hosted"
         os.environ.pop("FAKE_DEV")
         assert hosted_red([ci(34, "tests")], {"o"}) is None, "gh lists no run: hosted"
-        print("--- the failed tests of a hosted job (cargo test); a red run against the baseline of dev")
-        A, B, C = ("-p x --test t " + name for name in ("a::one", "b::two", "c::three"))
-        red_bin = lambda *names, count=None, sel="-p x --test t", kind="test": ["test %s ... FAILED" % n for n in names] + [
+        print("--- the failed tests of a hosted job (nextest, and cargo test for the doc tests); a red run against the baseline of dev")
+        A, B, C = ("x::t " + name for name in ("a::one", "b::two", "c::three"))
+        def red_bin(*names, count=None, flaky=()):  # the tests of a share in the lines of cargo-nextest 0.9.154: these failed twice, those are flaky
+            twice = ["  TRY 2 FAIL [   0.003s] ( 3/12) x::t %s" % n for n in names]
+            return ["  TRY 1 FAIL [   0.004s] (\u2500\u2500\u2500) x::t %s" % n for n in names + flaky] + twice + [
+                "     Summary [   1.000s] 12 tests run: %d passed%s, %d failed, 1 skipped" % (12 - len(names), " (1 slow, %d flaky)" % len(flaky) if flaky else "",
+                                                                                         len(names) if count is None else count)] + [
+                "   FLAKY 2/2 [   0.004s] ( 4/12) x::t %s" % n for n in flaky] + twice + ["error: test run failed"]
+        red_doc = lambda *names, count=None: ["test %s ... FAILED" % n for n in names] + [  # the doc tests of a share, under cargo test
             "test result: FAILED. 9 passed; %d failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s" % (len(names) if count is None else count),
-            "error: %s failed, to rerun pass `%s`" % (kind, sel)]
+            "error: doctest failed, to rerun pass `-p x --doc`"]
         of = lambda job, lines: [(job, l) for l in lines]
-        noise = ["test a::zero ... ok", "test a::one has been running for over 60 seconds", "test result: ok. 3 passed; 0 failed; 0 ignored"]
-        assert failed_tests(of("tests 1/4", noise + red_bin("a::one", "c::three")) + of("tests 3/4", red_bin("b::two") + red_bin("x/src/lib.rs - f (line 1)", sel="-p x --doc", kind="doctest"))) == {
-            "tests 1/4": {A, C}, "tests 3/4": {B, "-p x --doc x/src/lib.rs - f (line 1)"}}, "each job, each test binary; a doc test"
+        # what a failed test prints, as nextest shows it, and the tests that passed: none is a failed test
+        noise = ["        PASS [   0.004s] ( 1/12) x::t a::zero", "        SLOW [> 60.000s] (\u2500\u2500\u2500) x::t a::one", "    test a::one ... FAILED",
+                 "    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s",
+                 "   FLAKY 2/2 [   0.004s] ( 4/12) x::t printed::before_the_summary", "test result: ok. 3 passed; 0 failed; 0 ignored"]
+        assert failed_tests(of("tests 1/4", noise + red_bin("a::one", "c::three", flaky=("d::four",))) + of("tests 3/4", red_bin("b::two") + red_doc("x/src/lib.rs - f (line 1)"))) == {
+            "tests 1/4": {A, C}, "tests 3/4": {B, "-p x --doc x/src/lib.rs - f (line 1)"}}, "each job; a flaky test is no failed test; a doc test"
+        assert failed_tests(of("tests 2/4", red_bin(flaky=("d::four",))[:-1] + red_doc("x/src/lib.rs - f (line 1)"))) == {
+            "tests 2/4": {"-p x --doc x/src/lib.rs - f (line 1)"}}, "the tests green with a flaky one, a doc test red"
         assert failed_tests(of("checks", ["error: this loop could be written as a `for` loop", "gate/checks failure for abc in 3s"])) == {}, "no failed test"
-        for lines, why in ((red_bin("a::one", count=2), "the result line counts one more test than the names"), (red_bin("a::one")[:2], "names with no test binary"),
-                           (red_bin(), "a red test binary with no name")):
+        for lines, why in ((red_bin("a::one", count=2), "the summary counts one more failed test than the names"), (red_bin(count=1), "a red run of nextest with no name"),
+                           (red_bin("a::one") + red_bin("a::one"), "two runs of nextest in one job"),
+                           (red_doc("a::one", count=2), "the result line counts one more doc test than the names"), (red_doc("a::one")[:2], "names with no test binary"),
+                           (red_doc(), "a red test binary with no name")):
             try:
                 raise AssertionError("%s: read as %s" % (why, failed_tests(of("tests 1/4", lines))))
             except ValueError:
@@ -1522,12 +1571,14 @@ def self_test():
         branches(("r1", "r1.txt"), ("r2", "BADC"), ("r3", "r3.txt"), ("r4", "CLIPPY"), ("r5", "GARBLED"), ("r6", "r6.txt"), ("r7", "r7.txt"), ("r8", "r8.txt"))
         cars = lambda *names: [{"name": b, "head": "origin/" + b, "title": b} for b in names]
         with open(os.path.join(tmp, "as-dev.sh"), "w") as f:  # a gate on a runner: each commit fails the test a::one, as dev does;
-            # with the file BADC the test c::three too; CLIPPY: no test runs; GARBLED: the result line counts 3 failed tests
+            # with the file BADC the test c::three too; CLIPPY: no test runs; GARBLED: the summary counts 3 failed tests; d::four is flaky
             f.write('has() { git cat-file -e "$commit:$1" 2>/dev/null; }\ncommit=$1; n=1\n'
                     'if has CLIPPY; then echo "error: this loop could be written as a for loop"; exit 1; fi\n'
-                    'echo "test a::one ... FAILED"\nif has BADC; then n=2; echo "test c::three ... FAILED"; fi\nif has GARBLED; then n=3; fi\n'
-                    'echo "test result: FAILED. 9 passed; $n failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s"\n'
-                    'echo "error: test failed, to rerun pass \\`-p x --test t\\`"\nexit 1\n')
+                    'if has BADC; then n=2; fi\nif has GARBLED; then n=3; fi\n'
+                    'echo "     Summary [   1.000s] 12 tests run: 9 passed (1 flaky), $n failed, 1 skipped"\n'
+                    'echo "   FLAKY 2/2 [   0.004s] ( 4/12) x::t d::four"\necho "  TRY 2 FAIL [   0.003s] ( 3/12) x::t a::one"\n'
+                    'if has BADC; then echo "  TRY 2 FAIL [   0.003s] ( 5/12) x::t c::three"; fi\n'
+                    'echo "error: test run failed"\nexit 1\n')
         as_dev = "sh %s" % os.path.join(tmp, "as-dev.sh")
         def placed(names, issues, by_flag=False, gate=gate_sh):  # a train with its gates where place puts them: (far, its log lines, its gh calls)
             os.environ["GATE"], before = gate, len(calls())
@@ -1538,7 +1589,7 @@ def self_test():
         dev_runs("failure", **two)
         where, text, made = placed(["r1"], [ci(34, "tests")], gate=as_dev)
         assert where and hosted.dev == {"issue": 34, "run": 900, "tests": {A, B}, "stopped": set()}, hosted.dev
-        assert re.search(r" train\nhosted dev is red \(#34\): baseline of 2 failed tests\ntrain: r1\nbaseline: run \d+ is red as dev is \(#34\): -p x --test t a::one\n"
+        assert re.search(r" train\nhosted dev is red \(#34\): baseline of 2 failed tests\ntrain: r1\nbaseline: run \d+ is red as dev is \(#34\): x::t a::one\n"
                          r"gate: green in \d+s \(train of 1\), run \d+\nmerged: r1;", text), text
         assert runs(made) == 1 and "local gate" not in text, "one hosted run, no gate on this host\n%s" % made
         where, text, made = placed(["r2", "r3"], [ci(34, "tests")], gate=as_dev)  # the train fails A and C: red; the round has the same baseline
