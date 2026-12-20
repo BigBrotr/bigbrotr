@@ -8,11 +8,10 @@
 //! names.
 //! Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`, then its
 //! bounds, its `COUNT` and the sizes of its lists as `Piece`. A refusal of a `COUNT`, a `NEG-OPEN` or the dial of the
-//! history socket pauses the host (`Ctx::refused`) and ends the session `refused`. No wait of the session outlasts
-//! the credit: at credit 0 a request, a round or an answer past its reservation does not wait for credit, and the
-//! session ends `budget` (docs/spec/collect.md#scheduler, "Budget"). The session is all or nothing: it ends `ok` with
-//! the asked window only when every piece completed, and at the first piece that does not, it ends with that status
-//! and covers nothing.
+//! history socket pauses the host (`Ctx::refused`) and ends the session `refused`. At credit 0 the session waits for
+//! no credit: a request, a round or an answer past its reservation stops, and the session ends `budget`
+//! (docs/spec/collect.md#scheduler, "Budget"). The session is all or nothing: it ends `ok` with the asked window only
+//! when every piece completed, and at the first piece that does not, it ends with that status and covers nothing.
 
 use std::collections::HashSet;
 
@@ -690,9 +689,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// none (`History::open`), with the NIP-77 message limit, after its first take of the bytes of `reserve` from the
     /// bandwidth budget and the slot of the host ceiling. `Err`: `refused` for a refused upgrade (the host pause
     /// began), for a pause that the dial met, or for one that began while the request waited for its slot (the socket
-    /// stays); `budget` when the permits that the dial gave back do not come back at credit 0, as a new request does
-    /// not go out at credit 0 (`may_ask`; the socket stays); else `interrupted`: the dial or the send failed, or
-    /// `stop`, and the socket is gone.
+    /// stays); `budget` when the permits that the dial gave back do not come back at credit 0, or when the credit fell
+    /// to 0 while the request waited for its slot, as a new request does not go out at credit 0 (`may_ask`; the socket
+    /// stays); else `interrupted`: the dial or the send failed, or `stop`, and the socket is gone.
     async fn request(
         &mut self,
         text: String,
@@ -715,6 +714,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             self.keep(socket);
             return Err(Status::Refused);
         };
+        // The slot can come after the governor removed the credit: the request, whose answer would not be read, stays
+        // here, and its slot is spent.
+        if self.ctx.pool.credit().get() == 0 {
+            self.keep(socket);
+            return Err(Status::Budget);
+        }
         request(&mut socket, slot, text)
             .await
             .map_err(|()| Status::Interrupted)?;

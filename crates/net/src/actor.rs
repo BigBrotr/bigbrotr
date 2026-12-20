@@ -190,14 +190,16 @@ pub enum Report {
     /// request that went out and that no admitted copy answered (an `EOSE`, a `CLOSED` that is no refusal, silence,
     /// a lost socket). `unsent`: the ids of a request that never went out (a host pause, a failed dial or send, credit
     /// 0), that the relay refused (docs/spec/collect.md#backoff), or that did not come in an answer that credit 0 cut.
-    /// `refused`: a refusal or a host pause stopped the fetch. An id is in one list at most; an answered id is in none.
-    /// No `Fetched` after `stop`.
+    /// `refused`: a refusal or a host pause stopped the fetch. `budget`: credit 0 stopped it, and the relay failed
+    /// nothing (docs/spec/collect.md#scheduler, "Budget"); never with `refused`. An id is in one list at most; an
+    /// answered id is in none. No `Fetched` after `stop`.
     Fetched {
         session: SessionId,
         relay: RelayId,
         missed: Vec<EventId>,
         unsent: Vec<EventId>,
         refused: bool,
+        budget: bool,
     },
     /// The relay refused us (docs/spec/collect.md#backoff); `retry_after_s` is its own wait, when it gave one.
     Refused {

@@ -281,7 +281,9 @@ impl Walk {
         }
         if a.oldest == Some(created_at) {
             a.at_oldest.insert(id);
-            a.kinds_at_oldest.extend(kind);
+            // A split of the second asks its kinds by name, and history names no ephemeral kind.
+            a.kinds_at_oldest
+                .extend(kind.filter(|k| k.class() != Some(KindClass::Ephemeral)));
         }
         a.newest = a.newest.max(created_at);
         fate
@@ -527,7 +529,7 @@ impl Walk {
 
 impl Split {
     /// `ask` (`None`: every kind) came back as a full page of this second; `present`: the kinds asked of its events,
-    /// never a kind at `skip` (`Walk::on_skipped`).
+    /// never a kind at `skip` (`Walk::on_skipped`) or an ephemeral kind (`Walk::read`).
     fn full(&mut self, ask: Option<&[Kind]>, present: &BTreeSet<Kind>) {
         if let Some(ask) = ask
             && (ask.len() == 1 || present.is_empty())

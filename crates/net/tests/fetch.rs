@@ -1,8 +1,9 @@
 //! Property: a body fetch (`Handle::fetch`) ends with one `Report::Fetched` that names each asked id that did not
 //! come: in `missed` when its request went out and no admitted copy answered it, in `unsent` when its request never
 //! went out, the relay refused it, or credit 0 cut its answer, never in both; `refused` when a refusal or a host pause
-//! stopped the fetch, not a failed dial (docs/spec/collect.md#nip77, "Wanted rows and the body fetch";
-//! docs/spec/collect.md#backoff). After `stop` there is no `Fetched`.
+//! stopped the fetch, not a failed dial; `budget` when credit 0 stopped it (docs/spec/collect.md#nip77, "Wanted rows
+//! and the body fetch"; docs/spec/collect.md#backoff; docs/spec/collect.md#scheduler, "Budget"). After `stop` there is
+//! no `Fetched`.
 //! Source of truth: the replay server, its own code and not the actor's: its served log, the requests it counts, the
 //! events it holds; for an answer that the replay server does not give (an `EOSE` before the bodies, a copy of an id
 //! not asked, a bad signature, a `CLOSED` with `auth-required:`), the tap in front of it, whose frames are written
@@ -35,6 +36,7 @@ mod fetch {
         missed: Vec<EventId>,
         unsent: Vec<EventId>,
         refused: bool,
+        budget: bool,
     }
 
     /// The fetch session of every test.
@@ -56,6 +58,7 @@ mod fetch {
                     missed,
                     unsent,
                     refused,
+                    budget,
                 } => {
                     assert_eq!((session, relay), (SESSION, RelayId(7)));
                     let in_missed: HashSet<&EventId> = missed.iter().collect();
@@ -69,6 +72,7 @@ mod fetch {
                             missed,
                             unsent,
                             refused,
+                            budget,
                         },
                     );
                 }
@@ -123,7 +127,8 @@ mod fetch {
             Fetched {
                 missed: ids(&corpus),
                 unsent: Vec::new(),
-                refused: false
+                refused: false,
+                budget: false
             }
         );
         // The frames at 5 to 25 s came before the end: they kept the socket busy, not the request open.
@@ -191,7 +196,8 @@ mod fetch {
             Fetched {
                 missed: Vec::new(),
                 unsent: Vec::new(),
-                refused: false
+                refused: false,
+                budget: false
             }
         );
     }
@@ -240,7 +246,7 @@ mod fetch {
     /// Hostile: the governor removes the credit while the answer of a fetch comes, and the relay sends a `NOTICE`
     /// larger than what is left of the reservation of the request (3 × 2,500 B). At credit 0 no top-up comes: the
     /// fetch does not wait for credit (docs/spec/collect.md#scheduler, "Budget"), the request ends there with its
-    /// socket, and the ids that did not come are `unsent`, not `missed`: the relay failed no attempt
+    /// socket, and the ids that did not come are `unsent`, not `missed`, with `budget`: the relay failed no attempt
     /// (docs/spec/collect.md#nip77). Before the fix the read waited for credit with no end (the findings of #606 from
     /// #1501 and on round 2 of the review of #1878). Race: the credit comes back, and a fetch of the unsent ids gets
     /// them on a new socket. Source of truth: the times the test gives the tap, the credit it sets, the pool's own
@@ -281,7 +287,8 @@ mod fetch {
             Fetched {
                 missed: Vec::new(),
                 unsent: ids(&corpus[1..]),
-                refused: false
+                refused: false,
+                budget: true
             }
         );
         assert_eq!(run.pool.in_use(PoolKind::History), 0);
@@ -339,7 +346,8 @@ mod fetch {
             Fetched {
                 missed,
                 unsent: Vec::new(),
-                refused: false
+                refused: false,
+                budget: false
             }
         );
         assert_eq!(history_reqs(&net), [asked]);
@@ -387,6 +395,7 @@ mod fetch {
             missed: Vec::new(),
             unsent: ids(&corpus),
             refused: true,
+            budget: false,
         };
         assert_eq!(got, all);
         assert!(history_reqs(&net).is_empty());
@@ -430,7 +439,8 @@ mod fetch {
             Fetched {
                 missed: Vec::new(),
                 unsent: ids(&corpus),
-                refused: false
+                refused: false,
+                budget: false
             }
         );
         assert!(history_reqs(&net).is_empty());
@@ -461,7 +471,8 @@ mod fetch {
             Fetched {
                 missed: rest,
                 unsent: Vec::new(),
-                refused: false
+                refused: false,
+                budget: false
             }
         );
 
@@ -488,7 +499,8 @@ mod fetch {
             Fetched {
                 missed: Vec::new(),
                 unsent: Vec::new(),
-                refused: false
+                refused: false,
+                budget: false
             }
         );
         assert_eq!(history_reqs(&net), [vec![a, b]]);
@@ -528,7 +540,8 @@ mod fetch {
             Fetched {
                 missed: ids(&corpus),
                 unsent: Vec::new(),
-                refused: false
+                refused: false,
+                budget: false
             }
         );
         run.actor.fetch(vec![corpus[0].id], SESSION);
@@ -569,7 +582,8 @@ mod fetch {
             Fetched {
                 missed: vec![asked[1], asked[2]],
                 unsent: Vec::new(),
-                refused: false
+                refused: false,
+                budget: false
             }
         );
         // The relay sent X and C: it answered, with no answer to what was asked.
@@ -620,7 +634,8 @@ mod fetch {
             Fetched {
                 missed: asked[..500].to_vec(),
                 unsent: Vec::new(),
-                refused: false
+                refused: false,
+                budget: false
             }
         );
         assert_eq!(history_reqs(&net), [asked[500..].to_vec()]);
@@ -658,7 +673,8 @@ mod fetch {
             Fetched {
                 missed: Vec::new(),
                 unsent: asked[500..].to_vec(),
-                refused: true
+                refused: true,
+                budget: false
             }
         );
         assert_eq!(history_reqs(&net), [asked[..500].to_vec()]);

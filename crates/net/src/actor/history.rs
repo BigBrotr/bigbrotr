@@ -152,8 +152,8 @@ enum Answer {
     NoPermit,
 }
 
-/// The permit of one message read, out of `Ctx::carve`, or of a take (`Ctx::take`). No history wait outlasts the
-/// credit: when the governor removes it, a history session closes `budget` at the point reached
+/// The permit of one message read, out of `Ctx::carve`, or of a take (`Ctx::take`). No history wait for room outlasts
+/// the credit: when the governor removes it, a history session closes `budget` at the point reached
 /// (docs/spec/collect.md#scheduler, "Budget").
 enum Carved {
     Permit(Permit),
@@ -477,8 +477,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// asked for the ids. The fetch ends with `Report::Fetched`: the ids that did not come, those of a request that
     /// went out apart from the others. A request that does not go out or is refused ends the fetch: the requests
     /// after it are unsent too. So does the credit 0: a request does not go out, and an answer past its reservation
-    /// ends there; the relay failed no attempt, so the ids that did not come are unsent (docs/spec/collect.md#nip77).
-    /// `stop` ends it with no report.
+    /// ends there; the relay failed no attempt, so the ids that did not come are unsent, and the report says `budget`
+    /// (docs/spec/collect.md#nip77). `stop` ends it with no report.
     async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
         let at = self.ctx.shared.clock.unix_ms();
         let mut s = self
@@ -487,7 +487,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut once = HashSet::with_capacity(ids.len());
         let ids: Vec<EventId> = ids.iter().copied().filter(|id| once.insert(*id)).collect();
         let mut sub = self.sub();
-        let (mut missed, mut unsent, mut refused) = (Vec::new(), Vec::new(), false);
+        let (mut missed, mut unsent) = (Vec::new(), Vec::new());
+        let (mut refused, mut budget) = (false, false);
         let mut chunks = ids.chunks(IDS_PER_FILTER);
         for chunk in chunks.by_ref() {
             if self.paused() {
@@ -503,6 +504,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             {
                 Ok(permit) => Some(permit),
                 Err(Answer::NoPermit) => {
+                    budget = true;
                     unsent.extend_from_slice(chunk);
                     break;
                 }
@@ -549,8 +551,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     unsent.extend(rest);
                     break;
                 }
+                Answer::Unsent => {
+                    unsent.extend(rest);
+                    break;
+                }
                 // At credit 0 the answer past the reservation, or the permits that a dial gave back, did not come.
-                Answer::Unsent | Answer::Budget | Answer::NoPermit => {
+                Answer::Budget | Answer::NoPermit => {
+                    budget = true;
                     unsent.extend(rest);
                     break;
                 }
@@ -571,6 +578,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 missed,
                 unsent,
                 refused,
+                budget,
             })
             .await;
     }

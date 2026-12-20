@@ -105,6 +105,7 @@ mod history_dial {
                     missed: 0,
                     unsent: 0,
                     refused: false,
+                    budget: false,
                 },
             }
         }
@@ -118,12 +119,14 @@ mod history_dial {
                     missed: 0,
                     unsent: EVENTS,
                     refused: true,
+                    budget: false,
                 },
             }
         }
 
         /// The end of the work whose first request could not go out at credit 0: the session ends `budget`, and a
-        /// fetch names each id unsent, with no refusal: the relay failed no attempt (docs/spec/collect.md#nip77).
+        /// fetch names each id unsent, stopped by the credit and not by a refusal: the relay failed no attempt
+        /// (docs/spec/collect.md#nip77).
         fn budget(self) -> Ended {
             match self {
                 Work::Walk | Work::Sync => Ended::Session(Status::Budget),
@@ -131,6 +134,7 @@ mod history_dial {
                     missed: 0,
                     unsent: EVENTS,
                     refused: false,
+                    budget: true,
                 },
             }
         }
@@ -168,11 +172,13 @@ mod history_dial {
     enum Ended {
         /// The status of its session.
         Session(Status),
-        /// The `Fetched` of a body fetch: the sizes of its lists, and whether a refusal or a pause stopped it.
+        /// The `Fetched` of a body fetch: the sizes of its lists, whether a refusal or a pause stopped it, and whether
+        /// credit 0 did.
         Fetched {
             missed: usize,
             unsent: usize,
             refused: bool,
+            budget: bool,
         },
     }
 
@@ -277,12 +283,14 @@ mod history_dial {
                     missed,
                     unsent,
                     refused,
+                    budget,
                     ..
                 } if session == SESSION => {
                     return Ended::Fetched {
                         missed: missed.len(),
                         unsent: unsent.len(),
                         refused,
+                        budget,
                     };
                 }
                 _ => {}
@@ -605,6 +613,7 @@ mod history_dial {
                     missed: 0,
                     unsent: EVENTS,
                     refused: false,
+                    budget: false,
                 },
             };
             assert_eq!(ended(&mut s.run).await, want, "{case}");

@@ -106,6 +106,7 @@ pub(super) enum Toward {
         missed: Vec<EventId>,
         unsent: Vec<EventId>,
         refused: bool,
+        budget: bool,
     },
     Checkpoint {
         session: SessionId,
@@ -568,6 +569,7 @@ impl Stage {
                 missed,
                 unsent,
                 refused,
+                budget,
             } => {
                 let t = Toward::Fetched {
                     session,
@@ -575,6 +577,7 @@ impl Stage {
                     missed,
                     unsent,
                     refused,
+                    budget,
                 };
                 self.give(session, t);
                 Ok(())
@@ -2131,6 +2134,7 @@ mod tests {
             missed: vec![events[1].id],
             unsent: vec![events[2].id],
             refused: true,
+            budget: false,
         })
         .await;
         run.send(end_with(4, a, Method::Req, (now, now), 1, BTreeMap::new()))

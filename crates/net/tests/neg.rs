@@ -2165,16 +2165,16 @@ enum Fall {
     PastRound,
 }
 
-/// Property (case table): no wait of a NIP-77 session outlasts the credit (docs/spec/collect.md#scheduler, "Budget";
-/// docs/spec/collect.md#nip77): when the governor removes it mid-session, the `COUNT` answer, the `NEG-OPEN`, the next
-/// round and an answer past its reservation wait for no credit, and the session ends `budget` at once, covering
-/// nothing, with its local set given back. A reconciliation that the relay still holds gets its `NEG-CLOSE`. Before
-/// the fix each case waited for credit with no end (no session end in 48 h of the paused clock). Race: the credit
-/// falls while the request is on the wire (`AtOpen`): the answer that its reservation covers is still read, and only
-/// what comes after it stops. Restricted: a credit of 1,000 B above the bytes in use is no credit 0 (`BeforeOpen`):
-/// the `NEG-OPEN` waits for room, and only the fall to 0 ends the session. Once the credit is back, the next session
-/// of the window runs `ok` on the same actor. Source of truth: the credit that the tap sets as it reads each frame;
-/// the tap's log; the pool's own count.
+/// Property (case table): no wait of a NIP-77 session for room outlasts the credit (docs/spec/collect.md#scheduler,
+/// "Budget"; docs/spec/collect.md#nip77): when the governor removes it mid-session, the `COUNT` answer, the
+/// `NEG-OPEN`, the next round and an answer past its reservation wait for no credit, and the session ends `budget` at
+/// once, covering nothing, with its local set given back. A reconciliation that the relay still holds gets its
+/// `NEG-CLOSE`. Before the fix each case waited for credit with no end (no session end in 48 h of the paused clock).
+/// Race: the credit falls while the request is on the wire (`AtOpen`): the answer that its reservation covers is still
+/// read, and only what comes after it stops. Restricted: a credit of 1,000 B above the bytes in use is no credit 0
+/// (`BeforeOpen`): the `NEG-OPEN` waits for room, and only the fall to 0 ends the session. Once the credit is back, the
+/// next session of the window runs `ok` on the same actor. Source of truth: the credit that the tap sets as it reads
+/// each frame; the tap's log; the pool's own count.
 #[tokio::test(start_paused = true)]
 async fn credit_falls_to_zero_mid_session() {
     let w = Window {
@@ -2478,6 +2478,27 @@ async fn waiting_for_a_slot(w: Window) -> (bigbrotr_replay::Handle, Tap, Run, us
         turn().await;
     }
     (net, tap, run, counts)
+}
+
+/// Property: the credit falls to 0 while the `COUNT` of a session waits for a slot of the host ceiling: when the slot
+/// comes, the `COUNT` does not go out, whose answer would not be read, and the session ends `budget`, covering nothing
+/// (docs/spec/collect.md#nip77, "Windows"; docs/spec/collect.md#scheduler, "Budget"). Before the fix the `COUNT` went
+/// out after its slot (the finding of the review of PR #1920). Race: the credit falls after the check before the dial
+/// passed. Source of truth: the credit that the test sets; the tap's log; the pool's own count.
+#[tokio::test(start_paused = true)]
+async fn credit_0_while_waiting_for_a_slot() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let (_net, tap, mut run, counts) = waiting_for_a_slot(w).await;
+    run.pool.credit().set(0);
+    let (before, end) = run.until_end().await;
+    assert_eq!((end.session, end.status), (SessionId(102), Status::Budget));
+    assert_eq!(end.window.t_from, end.window.t_to);
+    assert!(before.is_empty(), "{before:?}");
+    assert_eq!(frames(&tap, "COUNT", true).len(), counts);
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
 /// Property: a refusal of another session of the host, while this session's request waits for room under the host
