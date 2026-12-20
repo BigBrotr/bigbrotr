@@ -20,9 +20,12 @@ use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::status::{Rate, Socket as SocketState};
-use super::{Control, Ctx, Running, SlotWait, Stop, request, spread, stop_signal, write};
+use super::{
+    Control, Ctx, Deliveries, FirstAnswer, Report, Running, SlotWait, Stop, request, spread,
+    stop_signal, write,
+};
 use crate::addr::{Kind, RequestSlot};
-use crate::dial::{self, DialError, Resolve, Socket};
+use crate::dial::{DialError, Resolve, Socket};
 use crate::live::{Bucket, PAUSE_LIMIT, Pauses};
 use crate::msg::{ClientMsg, Filter};
 
@@ -80,6 +83,8 @@ pub(super) struct Actor<R> {
     live_drops: VecDeque<Duration>,
     /// The `EVENT` messages of the live socket in the span of the live rate that runs.
     rate: Rate,
+    /// What the live socket received in the bucket that runs (`Report::Delivered`).
+    delivered: Deliveries,
 }
 
 /// What woke the read loop: a frame, the live permit of the message that waits, or the bytes of the message pool
@@ -174,6 +179,9 @@ struct Live {
     unanswered: u32,
     /// The clock time of the last `REQ` (`EOSE_WAIT`).
     asked_at: Duration,
+    /// With `Shared::evidence`: the Unix milliseconds of the last `REQ` while it has no first answer
+    /// (`Report::Answered`).
+    awaits: Option<i64>,
     filter: Filter,
     session: Option<Running>,
     /// The `req` session of the events that came before `EOSE`.
@@ -313,6 +321,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             violations: 0,
             live_drops: VecDeque::new(),
             rate: Rate::new(Duration::ZERO),
+            delivered: Deliveries::default(),
         }
     }
 
@@ -331,7 +340,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             // The socket state while the actor waits. A flagged relay has no live socket until a probe clears the
             // flag: it waits for its probe, at no time of its own.
-            let (wait, state) = match self.connect().await {
+            let after = self.connect().await;
+            // The bucket in progress when the socket ended, or when the actor stops.
+            if let Some(done) = self.delivered.0.take() {
+                self.ctx.report(Report::Delivered(done)).await;
+            }
+            let (wait, state) = match after {
                 After::Stopped => return,
                 After::Flagged => (Duration::ZERO, SocketState::Probe),
                 After::Failure => (self.failure(), SocketState::Backoff),
@@ -384,14 +398,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 s.socket = SocketState::Refused;
             }
         });
-        let s = &self.ctx.shared;
-        let dialled = tokio::select! {
-            d = dial::dial(&self.ctx.url, &s.guard, s.resolver.as_ref(), &s.table, Kind::Live, s.limits.message_max) => d,
-            () = stop_signal(&mut self.stopped) => return After::Stopped,
+        let max = self.ctx.shared.limits.message_max;
+        let Some(dialled) = self.ctx.dial(Kind::Live, max, &mut self.stopped).await else {
+            return After::Stopped;
         };
         match dialled {
-            // The family, the phases and the outcomes of the dial are for the `open` row of `checks`, which collect
-            // writes from v0.3 (docs/spec/census.md#checks).
             Ok(open) => {
                 self.ctx.dialled(None);
                 self.ctx.note(|s| {
@@ -423,6 +434,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             live: Live {
                 unanswered: 0,
                 asked_at: now,
+                awaits: None,
                 filter: Filter::default(),
                 session: None,
                 early: None,
@@ -572,6 +584,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 Message::Pong(_) => {
                     c.ping.waiting = false;
                     c.ping.missed = 0;
+                    self.deliver(c, None, at).await;
                     continue;
                 }
                 Message::Close(_) => return self.close(c, at, Cause::CloseFrame).await,
@@ -587,6 +600,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 // A ping gets its pong from the WebSocket layer.
                 Message::Ping(_) | Message::Frame(_) => continue,
             };
+            self.deliver(c, Some(&text), at).await;
             // The bytes of the message hold a live permit from here on; without room the socket is not read until
             // one is free (`Next::Permit`).
             let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
@@ -635,6 +649,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 break now;
             }
         };
+        let now_ms = self.ctx.shared.clock.unix_ms();
+        if c.live.awaits.is_some() && now >= c.live.asked_at + EOSE_WAIT {
+            self.answered(c, FirstAnswer::Silence, now_ms).await;
+        }
+        if let Some(done) = self.delivered.ended(now_ms) {
+            self.emit(c, Report::Delivered(done)).await;
+        }
         if let Some(rate) = self.rate.roll(now) {
             let bucket = self.bucket.level(now);
             self.ctx.note(|s| {
@@ -670,7 +691,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// The next clock time at which `tick` has something to do; a frame, a slot, a permit or a wish of collect wakes
     /// the actor earlier.
     fn wake(&mut self, c: &Conn, now: Duration) -> Duration {
+        let bucket_end = self.delivered.ends_ms().map(|end| {
+            let left = end.saturating_sub(self.ctx.shared.clock.unix_ms());
+            now + Duration::from_millis(u64::try_from(left).unwrap_or(0))
+        });
         let times = [
+            bucket_end,
+            c.live.awaits.map(|_| c.live.asked_at + EOSE_WAIT),
             c.resubscribe_at,
             self.quiet_until.filter(|_| !c.live.subscribed),
             c.renew_at,

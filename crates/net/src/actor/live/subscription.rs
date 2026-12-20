@@ -252,6 +252,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             req(c, slot, &sub, filter.clone()).await?;
             c.live.unanswered = 1;
             c.live.asked_at = self.ctx.shared.clock.now();
+            c.live.awaits = self
+                .ctx
+                .shared
+                .evidence
+                .then(|| self.ctx.shared.clock.unix_ms());
             c.live.filter = filter;
             c.live.refused = false;
             // A `REQ` after a `CLOSE` (the renewal) or with no subscription out is a new subscription; the one that

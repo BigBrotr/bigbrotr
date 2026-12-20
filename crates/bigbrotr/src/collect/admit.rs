@@ -547,7 +547,11 @@ impl Stage {
                 Ok(())
             }
             // The have list is spot-checked from v0.2 (#586) and recorded from v0.5.
-            Report::Have { .. } => Ok(()),
+            Report::Have { .. }
+            | Report::Samples { .. }
+            | Report::Dial(_)
+            | Report::Answered { .. }
+            | Report::Delivered(_) => Ok(()),
             // The actor paused the host in its table already; the rows share that pause.
             Report::Refused { relay, .. } => {
                 if let Some(rows) = &self.refused {
@@ -2038,6 +2042,8 @@ mod tests {
                 policy: Arc::new(policy),
                 fingerprints: fingerprints(&run.map),
                 bandwidth: None,
+                samples: false,
+                evidence: false,
             };
             let (sink, mut reports) = mpsc::channel(64);
             let (noted, saw) = mpsc::unbounded_channel();

@@ -142,6 +142,15 @@ pub(crate) struct Run {
     pub(crate) address: Arc<Mutex<Option<IpAddr>>>,
     /// The bandwidth budget of the actor; an actor `beside` it takes from the same one.
     pub(crate) bandwidth: Option<Bandwidth>,
+    /// The reports beyond the sessions that the actor gives; an actor `beside` it gives the same.
+    asks: Asks,
+}
+
+/// The reports beyond the sessions that an actor of the tests gives: `Shared::samples` and `Shared::evidence`.
+#[derive(Clone, Copy, Default)]
+struct Asks {
+    samples: bool,
+    evidence: bool,
 }
 
 /// A replay server of `config` on the paused clock.
@@ -317,8 +326,67 @@ pub(crate) fn spawn_probe(at: SocketAddr) -> Run {
     )
 }
 
-/// The actor of `origin` (scheme and host), on the port of `at`.
+/// The actor of `origin` (scheme and host), on the port of `at`, whose NIP-77 sessions ask no samples.
 fn spawn_url(
+    at: Option<SocketAddr>,
+    parts: Parts,
+    limits: Limits,
+    origin: &str,
+    guard: Guard,
+    rooms: (Pool, Arc<dyn Ids>, Option<Bandwidth>),
+    admits: (Arc<KindPolicy>, Fingerprints),
+) -> Run {
+    spawn_shared(
+        at,
+        parts,
+        limits,
+        origin,
+        guard,
+        rooms,
+        admits,
+        Asks::default(),
+    )
+}
+
+/// The actor of the relay at `at` with `limits`, whose NIP-77 sessions ask collect for their samples
+/// (`Shared::samples`): the test answers each `Report::Samples`.
+pub(crate) fn spawn_sampling(at: SocketAddr, limits: Limits) -> Run {
+    spawn_shared(
+        Some(at),
+        Parts::Both(None),
+        limits,
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        full(),
+        Asks {
+            samples: true,
+            evidence: false,
+        },
+    )
+}
+
+/// The actor of the relay at `at` (both parts, no live gap) that reports its dials, the first answer of each live
+/// `REQ` and the deliveries of its sockets (`Shared::evidence`); so does each actor `beside` it.
+pub(crate) fn spawn_evidence(at: SocketAddr) -> Run {
+    spawn_shared(
+        Some(at),
+        Parts::Both(None),
+        limits(),
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        full(),
+        Asks {
+            samples: false,
+            evidence: true,
+        },
+    )
+}
+
+/// `spawn_url`, with the reports of `asks`.
+#[allow(clippy::too_many_arguments)]
+fn spawn_shared(
     at: Option<SocketAddr>,
     parts: Parts,
     limits: Limits,
@@ -326,6 +394,7 @@ fn spawn_url(
     guard: Guard,
     (pool, ids, bandwidth): (Pool, Arc<dyn Ids>, Option<Bandwidth>),
     (policy, fingerprints): (Arc<KindPolicy>, Fingerprints),
+    asks: Asks,
 ) -> Run {
     // Before the actor exists: a thread that is at a callsite of the actor while another thread installs the
     // subscriber can keep that callsite off for the whole process (`common::log`).
@@ -349,6 +418,8 @@ fn spawn_url(
         policy,
         fingerprints,
         bandwidth: bandwidth.clone(),
+        samples: asks.samples,
+        evidence: asks.evidence,
     };
     let url = canonical(&format!("{origin}:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);
@@ -370,6 +441,7 @@ fn spawn_url(
         metrics,
         address,
         bandwidth,
+        asks,
     }
 }
 
@@ -468,6 +540,8 @@ impl Run {
             policy,
             fingerprints,
             bandwidth: self.bandwidth.clone(),
+            samples: self.asks.samples,
+            evidence: self.asks.evidence,
         };
         let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
         let (sink, reports) = mpsc::channel(64);
@@ -483,19 +557,24 @@ impl Run {
             metrics: self.metrics.clone(),
             address,
             bandwidth: self.bandwidth.clone(),
+            asks: self.asks,
         }
     }
 }
 
 /// The most of `times` in any 60 s: a sliding window, as the relay and the ceiling count.
 pub(crate) fn most_in_a_minute(times: &[Instant]) -> usize {
-    let minute = Duration::from_secs(60);
+    most_within(times, Duration::from_secs(60))
+}
+
+/// The most of `times` in any `span`: a sliding window, as the table counts.
+pub(crate) fn most_within(times: &[Instant], span: Duration) -> usize {
     times
         .iter()
         .map(|t| {
             times
                 .iter()
-                .filter(|u| *t <= **u && **u < *t + minute)
+                .filter(|u| *t <= **u && **u < *t + span)
                 .count()
         })
         .max()

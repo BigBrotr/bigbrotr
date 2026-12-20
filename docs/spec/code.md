@@ -290,11 +290,35 @@ pub enum Report {
     Refused { relay: RelayId, refusal: refusal::Refusal, retry_after_s: Option<u32> },
     Checkpoint { session: SessionId, stretch: Window, saturated: Vec<u64> },  // REQ walk at a spot check step: it
                                   // waits for Handle::check; the check leaves out the ids of the saturated seconds
+    Samples { session: SessionId, reply: oneshot::Sender<Samples> },  // NIP-77 with Shared::samples, after its last
+                                  // piece: it waits on `reply`, asks the ids by id, then ends with their result; a reply
+                                  // dropped unanswered gives no ids (collect.md#spot-checks)
+    Dial(Box<Dial>),              // with Shared::evidence: each dial of the live or history socket; a revisit (no live
+                                  // place) tried no connection and gives none (collect.md#backoff, the `open` row)
+    Answered { relay: RelayId, asked_ms: i64, ms: i64, answer: FirstAnswer },  // with Shared::evidence: the first
+                                  // answer of each live REQ; a socket that ends before one and before 30 s gives none
+    Delivered(Delivered),         // with Shared::evidence: what one socket part (live, history) received in one bucket;
+                                  // live at the bucket end, history at its next message or the end of its work item,
+                                  // each at the end of its socket or of the actor; two of one relay and bucket add up
     SessionOpen(SessionOpen),     // the row at open: relay, method, filter, started (collect.md#sessions)
     SessionEnd(SessionEnd),       // relay, method, access, filter, written window, counts, status (collect.md#sessions);
                                   // a live session or recovery: the gap start its end leaves (collect.md#live)
 }
 pub type Sink = tokio::sync::mpsc::Sender<Report>;
+/// The three samples of a NIP-77 session, at most 20 ids each (collect.md#spot-checks): need ids whose body is known,
+/// asked up to 3 times; have ids and ids held elsewhere, asked once. The actor asks the first 20 of each list.
+pub struct Samples { pub need: Vec<EventId>, pub have: Vec<EventId>, pub elsewhere: Vec<EventId> }
+/// collect's evidence for the census (collect.md#backoff; census.md#check-result): the `open`, `read` and `live` rows.
+/// `at_ms` and `host_sockets` (`Table::host_sockets`) are read when the dial starts.
+pub struct Dial { pub relay: RelayId, pub kind: addr::Kind, pub at_ms: i64, pub host_sockets: usize,
+                  pub outcome: Result<Opened, Unopened> }
+pub struct Opened { pub peer: SocketAddr, pub family: dial::Family, pub phases: dial::Phases }
+pub struct Unopened { pub reason: dial::DialError, pub kept: dial::Kept, pub phases: dial::Phases }
+pub enum FirstAnswer { Eose, Event, Closed(String), Auth, Silence }   // AUTH of any subscription; Silence: 30 s
+/// Each EVENT (one above the message limit too), EOSE, OK, NEG-MSG and pong at its receive time; never NOTICE,
+/// CLOSED or AUTH. `bucket_ms`: the 5-min UTC bucket.
+pub struct Delivered { pub relay: RelayId, pub bucket_ms: i64, pub first_ms: i64, pub last_ms: i64,
+                       pub events: u64, pub messages: u64 }
 /// v0.2; at v0.1 `dial::Limits { max_event_size }` and the constants of the actor. `max_event_size` is what `admit`
 /// takes; `dial` takes `message_max`. `invalid_permille`: an integer, so the boundary needs no float rounding
 /// (0.01 as f32 is 0.0099999998, and an f32 count is not exact above 16,777,216 copies). `Limits::start(max_event_size)` gives the start values.
@@ -307,9 +331,14 @@ pub trait Ids: Send + Sync { fn next(&self) -> Pin<Box<dyn Future<Output = Sessi
 pub type Fingerprints = Arc<dyn Fn(&EventId) -> Option<[u8; 8]> + Send + Sync>;
 /// What the actors of a process share: what `dial` needs, the clock of the table, the session ids, and what `admit`
 /// takes: the kind policy, fixed for the life of the process (config.md#reload), and the fingerprints (v0.2).
+/// `samples`: each NIP-77 session asks for its samples (`Report::Samples`); `false` asks none, as with
+/// `provenance = "off"` (collect.md#nip77). `evidence`: the actor reports `Dial`, `Answered` and `Delivered`
+/// (from v0.3); `false`: none of them. The table of the process takes the global pace of new connections from the
+/// caller (`Table::pace(per_s)`, start value `NEW_CONNECTIONS_PER_SECOND` = 20; collect.md#limits).
 pub struct Shared<R: dial::Resolve> { pub guard: dial::Guard, pub resolver: Arc<R>, pub table: addr::Table,
                                       pub clock: Arc<dyn addr::Clock>, pub ids: Arc<dyn Ids>, pub limits: Limits,
-                                      pub policy: Arc<KindPolicy>, pub fingerprints: Fingerprints }
+                                      pub policy: Arc<KindPolicy>, pub fingerprints: Fingerprints,
+                                      pub bandwidth: Option<Bandwidth>, pub samples: bool, pub evidence: bool }
 /// One actor per relay: live REQ, then history (NIP-77 or a paged REQ walk) when the scheduler gives it a window.
 /// Without a permit it stops reading its socket; a pause longer than the live pause limit ends the live session
 /// at the instant reading stopped, and recovery asks the gap again ([collect.md#live](collect.md#live)).

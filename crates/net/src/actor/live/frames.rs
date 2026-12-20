@@ -14,7 +14,7 @@ use super::{
     Actor, After, Cause, Conn, EOSE_WAIT, GAP, LIVE_DROPS, LIVE_DROPS_SPAN, RENEW, close_live_sub,
     pooled, req_close, running, settle, stop_reading, unwant_live,
 };
-use crate::actor::{GOODBYE_WAIT, Report, Running, Stop, unix_s};
+use crate::actor::{FirstAnswer, GOODBYE_WAIT, Report, Running, Stop, delivery, unix_s};
 use crate::dial::Resolve;
 use crate::limit::Mark;
 use crate::msg::{Filter, RelayMsg};
@@ -64,6 +64,36 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         s
     }
 
+    /// With `Shared::evidence`: a message of the relay at `at` (`text`, or a pong for `None`) that counts in
+    /// `Report::Delivered`.
+    pub(super) async fn deliver(&mut self, c: &mut Conn, text: Option<&[u8]>, at: i64) {
+        if !self.ctx.shared.evidence {
+            return;
+        }
+        let event = match text.map(delivery) {
+            None => false,
+            Some(Some(event)) => event,
+            Some(None) => return,
+        };
+        if let Some(done) = self.delivered.add(self.ctx.relay, at, event) {
+            self.emit(c, Report::Delivered(done)).await;
+        }
+    }
+
+    /// `answer` at `at`, when the live `REQ` waits for its first one (`Report::Answered`).
+    pub(super) async fn answered(&mut self, c: &mut Conn, answer: FirstAnswer, at: i64) {
+        let Some(asked_ms) = c.live.awaits.take() else {
+            return;
+        };
+        let report = Report::Answered {
+            relay: self.ctx.relay,
+            asked_ms,
+            ms: at.saturating_sub(asked_ms),
+            answer,
+        };
+        self.emit(c, report).await;
+    }
+
     /// `Ctx::refused` through `emit`.
     pub(super) async fn refused(&mut self, c: &mut Conn, answer: &Answer<'_>) -> bool {
         let Some(report) = self.ctx.refusal(answer) else {
@@ -99,6 +129,22 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             return None;
         };
+        if c.live.awaits.is_some() {
+            let first = match &msg {
+                RelayMsg::Event { sub, .. } if *sub == c.live.sub => Some(FirstAnswer::Event),
+                RelayMsg::Eose { sub } if *sub == c.live.sub => Some(FirstAnswer::Eose),
+                RelayMsg::Closed { sub, message, .. } if *sub == c.live.sub => {
+                    Some(FirstAnswer::Closed(message.clone()))
+                }
+                RelayMsg::Other => {
+                    (RelayMsg::kind(text).as_deref() == Some("AUTH")).then_some(FirstAnswer::Auth)
+                }
+                _ => None,
+            };
+            if let Some(answer) = first {
+                self.answered(c, answer, at).await;
+            }
+        }
         match msg {
             RelayMsg::Event { sub, event } => {
                 let now = self.ctx.shared.clock.now();
@@ -247,7 +293,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// its bytes count in the session of its subscription that runs then.
     pub(super) async fn dropped(&mut self, c: &mut Conn, mark: Mark, at: i64) -> Option<After> {
         let (head, bytes) = match mark {
-            Mark::Head { head, bytes } => (head, bytes),
+            Mark::Head { head, bytes } => {
+                self.deliver(c, Some(&head), at).await;
+                (head, bytes)
+            }
             Mark::Tail { bytes } => {
                 let sub = c.dropping.take()?;
                 let s = running(c, &sub)?;
@@ -266,6 +315,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             return Some(self.close(c, at, Cause::MessageLimit).await);
         };
+        if sub == c.live.sub {
+            self.answered(c, FirstAnswer::Event, at).await;
+        }
         let s = self.session(c, &sub, at).await?;
         s.messages += 1;
         s.bytes = s.bytes.saturating_add(bytes);
