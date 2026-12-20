@@ -262,10 +262,13 @@ fn with_disk_free_min(
         return cmd;
     };
     let checked = config::check(&global.config, date::Date::today(), seeds());
-    facts.disk_free_min = checked
+    facts.config = checked
         .valid
         .or(checked.unbuilt)
-        .map(|(c, _)| c.disk_free_min.of_store());
+        .map(|(c, _)| bigbrotr_store::ops::Checked {
+            path: global.config.clone(),
+            disk_free_min: c.disk_free_min.of_store(),
+        });
     cmd
 }
 
@@ -633,11 +636,13 @@ mod tests {
         ] {
             for command in ["run", "verify"] {
                 let facts = backup_facts(&file, command);
-                assert_eq!(facts.disk_free_min, want, "backup {command} -c {file:?}");
+                assert_eq!(
+                    facts.config.as_ref().map(|c| c.disk_free_min),
+                    want,
+                    "backup {command} -c {file:?}"
+                );
                 if want.is_none() {
-                    let refused = facts
-                        .disk_free_min(&format!("backup {command}"))
-                        .unwrap_err();
+                    let refused = facts.config(&format!("backup {command}")).unwrap_err();
                     assert_eq!(store_exit(&refused), 2, "{refused}");
                     assert!(refused.to_string().contains("disk_free_min"), "{refused}");
                 }
