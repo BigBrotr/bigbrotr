@@ -1169,6 +1169,14 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   sole_source    real                    -- share of new events that only this relay gave, last 24 h
 );
 
+CREATE TABLE role_status (               -- v0.3: one row per role but collect, upserted at each 10 s tick of the role; the status row of collect is governor (flow.md#status)
+  role   text PRIMARY KEY CHECK (role IN ('census', 'serve', 'maintain')),
+  at     timestamptz NOT NULL,           -- the heartbeat: the time of the last tick of the role
+  state  text NOT NULL CHECK (state IN ('running', 'idle', 'stopped')),  -- never 'stale': a reader judges that from at
+  since  timestamptz NOT NULL,           -- the start of this run of the role: since_ms of api.md#res-status
+  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them
+);
+
 CREATE TABLE alert_state (               -- one row per alert rule, written by maintain at each tick (flow.md#alerts)
   alert          text PRIMARY KEY,       -- the rule name, e.g. 'DiskLow'; the row 'heartbeat' holds the last heartbeat request
   severity       text NOT NULL CHECK (severity IN ('critical', 'warn')),
@@ -1197,6 +1205,7 @@ Rules:
 - **Per host by sum.** The connection budget and the refusal measure need counts per host. Each relay row counts its own; the count of a host is the sum over the `relay_status` rows of its relays, read in the same statement that reads the host pause before a new connection ([collect.md#limits](collect.md#limits)). The pause itself is written into every row of the host, so a read of one row is enough to obey it.
 - **No key table.** The public parts of `identity_key` and `probe_key` are read from their files (`bigbrotr key show`, [cli.md#key](cli.md#key)); no table copies them.
 - `governor` and `relay_status` let `status` work when ClickHouse is down and show the last state when collect is stopped ([flow.md#status](flow.md#status)). They are state, not history: metrics keep the history. `relay_status.sole_source` is the sole-source share of [flow.md#sole-source](flow.md#sole-source): of the bodies that live copies made new in the last 24 h, the share that only this relay gave, counted on a sample of 1 id in 64; NULL while the sample holds fewer than 1,000 ids.
+- **`role_status`.** From v0.3 census, serve and maintain each upsert their one row at each 10 s tick, in one statement that replaces every column: the heartbeat `at`, the `state` (`running`, `idle`, or `stopped` at a clean stop), the start of the run `since`, and `fields`. A role that never ran has no row. collect has no row here: its heartbeat is `at_ms` of the `collect` part of the `governor` row ([flow.md#status](flow.md#status)), so one row per role holds each heartbeat. A reader judges `stale` from `at`: older than 3 ticks (30 s), the role is down (`RoleDown`, [flow.md#alerts](flow.md#alerts)). `status` reads every row in the one snapshot that reads the `governor` row, so all roles come from one committed state ([api.md#res-status](api.md#res-status)).
 - `wanted`: at most 1 M rows per relay; after 3 attempts the id leaves and counts in the session's `missing` ([collect.md#nip77](collect.md#nip77)).
 - `derived.done_ins` and `derived.epoch` are copied to the ClickHouse table `derived_state` after each job, so SQL readers see how fresh a table is ([statistics.md#checkpoint](statistics.md#checkpoint)).
 - **Day counters.** `conns_day`, `requests_day`, `refusals_day`, `refused_after_success` and `spot_checks_day` start again at 0 when `day` changes. The refusal share of a relay on a day is the sum of `refusals_day` over `conns_day`. The connection and refusal counters are written from v0.3 (`DECISIONS.md`, the day counters row): the connection budget statement writes `conns_day` with `conns_hour`, and collect and the census count each request and each refusal; at v0.2 nothing writes them. collect writes `spot_checks_day` from v0.2 ([collect.md#spot-checks](collect.md#spot-checks)). From v0.3 the `checks` rows of collect and census also hold every new connection ([#census-tables](#census-tables)), and the refusal measure reads those ([collect.md#limits](collect.md#limits)).
@@ -1219,7 +1228,7 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: the cursors stay behind and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`own_events`, `own_event_send`)
+Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`own_events`, `own_event_send`)
 
 `host` holds only its identity columns, and its key (`id`) and `name` are settled at the v0.2 close and frozen at v1.0. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 

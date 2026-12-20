@@ -24,6 +24,11 @@ impl Key {
         name: "collect",
         sql: "x'6262636f6c6c6563'::bigint",
     };
+    /// "bbcensus": the lock of the one census of a database.
+    pub(crate) const CENSUS: Key = Key {
+        name: "census",
+        sql: "x'626263656e737573'::bigint",
+    };
     /// One compaction at a time.
     pub(crate) const COMPACT: Key = Key {
         name: "compact",
@@ -59,10 +64,16 @@ impl Key {
 /// The SQL condition that a session of this database holds the advisory lock of the bigint `key`, an SQL expression:
 /// a key of `Key`, or the key of a job that a column names (`hashtext(j.name)::bigint`).
 pub(crate) fn held_sql(key: &str) -> String {
+    format!("EXISTS (SELECT 1 FROM {})", holders_sql(key))
+}
+
+/// The SQL of the rows of `pg_locks`, as `l`, by which a session of this database holds the advisory lock of the bigint
+/// `key`, from `FROM` on: a caller can add a condition with `AND`.
+pub(crate) fn holders_sql(key: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-           AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-           AND ((classid::bigint << 32) | objid::bigint) = {key})"
+        "pg_locks l WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+           AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+           AND ((l.classid::bigint << 32) | l.objid::bigint) = {key}"
     )
 }
 

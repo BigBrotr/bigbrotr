@@ -87,7 +87,7 @@ pub async fn attempt(
     if url.network() != Network::Clearnet {
         return Failure::of(CheckReason::NotApplicable);
     }
-    // `dial` would wait for the pause to end: the caller gets it back at once.
+    // A pause that runs is read before the lookup; one that begins while the dial waits for room ends the dial.
     if let Some(pause) = table.paused(url) {
         return Validation::Paused(pause);
     }
@@ -225,11 +225,13 @@ fn is_auth(raw: &[u8]) -> bool {
         && r.next_is_end()
 }
 
-/// The result of a dial that failed: an upgrade answer of the refused class pauses the host and is `Refused`, any
-/// other failure is its reason.
+/// The result of a dial that failed: an upgrade answer of the refused class pauses the host and is `Refused`, the
+/// pause of the host is `Paused`, any other failure is its reason.
 fn dial_failed(url: &RelayUrl, table: &Table, failed: &dial::Failed) -> Validation {
-    let DialError::Http(status) = failed.reason else {
-        return Failure::of(failed.reason.reason());
+    let status = match failed.reason {
+        DialError::Http(status) => status,
+        DialError::Paused(pause) => return Validation::Paused(pause),
+        other => return Failure::of(other.reason()),
     };
     let answer = Answer::Upgrade {
         status,

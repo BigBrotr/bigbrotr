@@ -69,6 +69,13 @@ impl Ended {
             .await
             .is_ok_and(|end| *end == Some(true))
     }
+
+    /// Settles when the connection task has ended, for any cause: the session is gone.
+    pub(crate) async fn wait(&self) {
+        let mut rx = self.0.clone();
+        // An error is a sender dropped with no value: the task ended too.
+        let _ = rx.wait_for(Option::is_some).await;
+    }
 }
 
 /// The new connections of one connection slot that PostgreSQL did not answer in the connect timeout, counted. The calls

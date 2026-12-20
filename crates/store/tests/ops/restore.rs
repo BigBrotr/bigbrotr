@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::migrations::{Mode, migrate};
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
@@ -1015,5 +1016,71 @@ async fn two_restores_at_once() {
         other => panic!("exit {other}: {text}"),
     }
     assert_eq!(counts(&b, &m).await, want(&m));
+    clean(&target).await;
+}
+
+// Property (race, #1876): while a restore runs, each read of the ledgers (as a role, `doctor`, `backup run` or
+// `migrate` reads them) finds every migration of this binary applied: the restore puts the ledger of the backup in the
+// place of the one that `migrate` wrote in one exchange, never through an empty ledger, which reads as schema 0000.
+// After it, B holds the ledger of A and no other copy of it. B is a new host after a restore that stopped at its user
+// step: its own `migrate` has run. Source of truth: the migration files of this binary (`migrate` in `Mode::Check`
+// lists none pending) and the ClickHouse ledger of A, written at A's own `migrate`, before B's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ledger_whole_while_restoring() {
+    let ledger = "SELECT version, name, CAST(sha256 AS String), toUnixTimestamp64Milli(applied) \
+                  FROM schema_migrations ORDER BY version";
+    let a = seeded().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::new().await;
+    let of_a: Vec<(u32, String, String, i64)> =
+        a.clickhouse().query(ledger).fetch_all().await.unwrap();
+    let of_b: Vec<(u32, String, String, i64)> =
+        b.clickhouse().query(ledger).fetch_all().await.unwrap();
+    assert_ne!(of_a, of_b, "A and B have one ledger before the restore");
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let r = plan_of(&backup.id, &secrets, &users, &toml);
+
+    let done = AtomicBool::new(false);
+    let restoring = async {
+        let doc = restore_into(&b, &target, &r).await;
+        done.store(true, Ordering::SeqCst);
+        doc
+    };
+    let reading = async {
+        let mut reads = 0u64;
+        while !done.load(Ordering::SeqCst) {
+            let pending = migrate(b.store(), Mode::Check).await.unwrap();
+            assert_eq!(
+                pending,
+                [],
+                "read {reads} of the ledgers while the restore runs"
+            );
+            reads += 1;
+        }
+        reads
+    };
+    let (doc, reads) = tokio::join!(restoring, reading);
+    assert!(doc.ok, "{doc:?}");
+    assert!(reads > 0, "no read of the ledgers while the restore ran");
+    let of_b: Vec<(u32, String, String, i64)> =
+        b.clickhouse().query(ledger).fetch_all().await.unwrap();
+    assert_eq!(of_b, of_a, "the ledger of B after the restore");
+    let copies: u64 = b
+        .clickhouse()
+        .query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() \
+             AND name LIKE 'schema_migrations%'",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(copies, 1, "a copy of the ledger is left beside it");
     clean(&target).await;
 }

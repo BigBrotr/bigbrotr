@@ -1,0 +1,596 @@
+//! Property: a history request whose dial of the history socket waits in the per-address table, for a place of a
+//! full address, for the relay's new connections of the hour or across the refusal pause of its host, holds no
+//! history permit while it waits (docs/spec/flow.md#idle-pools, docs/spec/flow.md#permits, items 3 and 4); a dial
+//! that meets the pause does not wait for its end: the request ends `Paused`, its session `refused`
+//! (docs/spec/collect.md#backoff, rule 3). Once the socket is open the request goes out with the permit of its
+//! answer, as every history request does. One case for each history request of #1861: a page of a REQ walk, a body
+//! fetch, a NIP-77 session with its local set. Taking the permits again is a new take under the credit: at credit 0
+//! a request whose session stops at credit 0 (a walk page or check, a `COUNT`) does not go out, and its session ends
+//! `budget` with no wait for credit (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks).
+//! Sources of truth: the pool's own count of the bytes in use (`Pool::in_use`); the per-address table, filled by the
+//! test by hand (`OTHER_SOCKETS` places of the address, `CONNECTIONS_PER_RELAY` connections of the hour); the replay
+//! relay's count of upgrades; the tap, which reads the pool when each request of the actor reaches it; and the start
+//! values of docs/spec/flow.md#permits, item 3 (2,500 B per event) and item 4 (40 B per id), by hand.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod common;
+
+// The tests sit in `mod history_dial` so that their names are `history_dial::<name>`.
+mod history_dial {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
+
+    use bigbrotr_core::permit::{Pool, PoolKind};
+    use bigbrotr_core::refusal::Pause;
+    use bigbrotr_core::session::Status;
+    use bigbrotr_core::{Class, EventId, Method, SessionId, Window};
+    use bigbrotr_net::actor::{LocalSet, Report, Stop};
+    use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, SocketSlot};
+    use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
+
+    use crate::common::actor::{POOL_BYTES, Run, config, replay, spawn_probe, turn};
+    use crate::common::tap::{Play, Tap, Up};
+
+    /// The session of the work under test.
+    const SESSION: SessionId = SessionId(101);
+    /// The events of the relay, one a second from `SYNTHETIC_BASE` on.
+    const EVENTS: usize = 10;
+    /// The ids of the local set of a NIP-77 session: made up, so the relay has none of them.
+    const LOCAL_IDS: u64 = 1_000;
+    /// Turns of the runtime with the paused clock held: enough for a dial on loopback to reach its wait.
+    const TURNS: usize = 1_000;
+    /// A refusal pause of 600 s, longer than every step of a test that the pause ends.
+    const PAUSE_MS: i64 = 600_000;
+
+    /// The window of every session: it holds the `EVENTS` events of the relay.
+    fn window() -> Window {
+        Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + u64::try_from(EVENTS).unwrap(),
+        }
+    }
+
+    /// A history request of #1861, the first of its session.
+    #[derive(Clone, Copy, Debug)]
+    enum Work {
+        /// A page of a paged REQ walk: it reserves its page, 500 × 2,500 B.
+        Walk,
+        /// A body fetch of the relay's ten ids: it reserves 10 × 2,500 B.
+        Fetch,
+        /// A NIP-77 session: its local set holds 1,000 × 40 B for the whole session but for the dials of its socket;
+        /// its first request, `COUNT`, reserves nothing of its own.
+        Sync,
+    }
+
+    impl Work {
+        const ALL: [Work; 3] = [Work::Walk, Work::Fetch, Work::Sync];
+
+        /// The work goes to the history queue of the actor, as collect gives it.
+        fn give(self, s: &Setup) {
+            match self {
+                Work::Walk => s.run.actor.history(window(), Class::Paged, SESSION, None),
+                Work::Fetch => s.run.actor.fetch(s.ids.clone(), SESSION),
+                Work::Sync => {
+                    let local = (0..LOCAL_IDS)
+                        .map(|i| {
+                            let mut id = [0xab; 32];
+                            id[..8].copy_from_slice(&i.to_be_bytes());
+                            (SYNTHETIC_BASE + i % 10, EventId(id))
+                        })
+                        .collect();
+                    s.run
+                        .actor
+                        .history(window(), Class::Nip77, SESSION, Some(LocalSet(local)));
+                }
+            }
+        }
+
+        /// The history permits of the actor when its first request reaches the relay (docs/spec/flow.md#permits).
+        fn reserved(self) -> u64 {
+            match self {
+                Work::Walk => 500 * 2_500,
+                Work::Fetch => u64::try_from(EVENTS).unwrap() * 2_500,
+                Work::Sync => LOCAL_IDS * 40,
+            }
+        }
+
+        /// The end of the work when the relay served it.
+        fn served(self) -> Ended {
+            match self {
+                Work::Walk | Work::Sync => Ended::Session(Status::Ok),
+                Work::Fetch => Ended::Fetched {
+                    missed: 0,
+                    unsent: 0,
+                    refused: false,
+                },
+            }
+        }
+
+        /// The end of the work whose first request could not go out for the pause of the host: the session ends
+        /// `refused`, and a fetch names each id unsent, stopped by the pause.
+        fn paused(self) -> Ended {
+            match self {
+                Work::Walk | Work::Sync => Ended::Session(Status::Refused),
+                Work::Fetch => Ended::Fetched {
+                    missed: 0,
+                    unsent: EVENTS,
+                    refused: true,
+                },
+            }
+        }
+    }
+
+    /// What keeps the dial of the history socket waiting in the per-address table (`Table::admit`).
+    #[derive(Clone, Copy, Debug)]
+    enum Wait {
+        /// The `OTHER_SOCKETS` places of the address are held, as idle history sockets of other relays hold them.
+        Place,
+        /// The relay has used its `CONNECTIONS_PER_RELAY` new connections of the hour.
+        Hour,
+    }
+
+    impl Wait {
+        /// The table of the actor holds what makes its next dial to `at` wait; the places that it holds, whose drop
+        /// ends the wait. The hour ends when the paused clock gets there.
+        fn hold(self, run: &Run, at: SocketAddr) -> Vec<SocketSlot> {
+            match self {
+                Wait::Place => (0..OTHER_SOCKETS)
+                    .map(|_| run.table.socket(at.ip(), Kind::Other).unwrap())
+                    .collect(),
+                Wait::Hour => {
+                    for _ in 0..CONNECTIONS_PER_RELAY {
+                        drop(run.table.try_admit(&run.url, &[at], Kind::Other).unwrap());
+                    }
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    /// How the work of `SESSION` ended.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Ended {
+        /// The status of its session.
+        Session(Status),
+        /// The `Fetched` of a body fetch: the sizes of its lists, and whether a refusal or a pause stopped it.
+        Fetched {
+            missed: usize,
+            unsent: usize,
+            refused: bool,
+        },
+    }
+
+    /// A replay relay with `EVENTS` events behind a tap that reads the history pool of the actor at each of its
+    /// frames, and the history part of the actor of that relay (`actor::spawn_probe`): every dial is a dial of the
+    /// history socket.
+    struct Setup {
+        net: bigbrotr_replay::Handle,
+        tap: Tap,
+        run: Run,
+        ids: Vec<EventId>,
+        /// The message type of each frame of the actor, and the history permits of the actor when it reached the tap.
+        seen: Arc<Mutex<Vec<(String, u64)>>>,
+    }
+
+    impl Setup {
+        async fn new() -> Self {
+            let corpus = fixtures::synthetic(EVENTS);
+            let ids = corpus.iter().map(|e| e.id).collect();
+            let net = replay(config(corpus, 1, Vec::new())).await;
+            let pool: Arc<OnceLock<Pool>> = Arc::default();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let (read, log) = (pool.clone(), seen.clone());
+            let play = Play {
+                up: Box::new(move |text| {
+                    let held = read.get().unwrap().in_use(PoolKind::History);
+                    let kind = text.split('"').nth(1).unwrap_or_default().to_owned();
+                    log.lock().unwrap().push((kind, held));
+                    Up::Pass(text.to_owned())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let run = spawn_probe(tap.addr);
+            assert!(pool.set(run.pool.clone()).is_ok());
+            Self {
+                net,
+                tap,
+                run,
+                ids,
+                seen,
+            }
+        }
+
+        /// The history permits of the actor when its first request reached the tap.
+        fn first(&self) -> Option<u64> {
+            self.seen.lock().unwrap().first().map(|(_, held)| *held)
+        }
+
+        /// The connections that reached the relay.
+        fn upgrades(&self) -> usize {
+            self.net.counters(0).upgrades.len()
+        }
+
+        /// The history permits that the actor holds, by the pool and by its status, which must agree.
+        fn held(&self) -> u64 {
+            let held = self.run.pool.in_use(PoolKind::History);
+            assert_eq!(self.run.actor.status().credit_bytes, held);
+            held
+        }
+
+        /// The refusal pause of the host of the relay begins now, for `PAUSE_MS`.
+        fn pause(&self) -> Pause {
+            let pause = Pause {
+                until_ms: self.run.clock.unix_ms() + PAUSE_MS,
+                wait_s: 600,
+            };
+            self.run.table.pause(&self.run.url, pause);
+            pause
+        }
+    }
+
+    /// Runs every task that can run, with the paused clock held: what waits for room or for time stays waiting.
+    async fn settle(run: &Run) {
+        let at = run.clock.unix_ms();
+        for _ in 0..TURNS {
+            turn().await;
+        }
+        assert_eq!(run.clock.unix_ms(), at, "the clock moved");
+    }
+
+    /// Waits, with the paused clock held, until the history socket opens: the relay counts its upgrade.
+    async fn opened(s: &Setup, case: &str) {
+        for _ in 0..TURNS {
+            if s.upgrades() == 1 {
+                break;
+            }
+            turn().await;
+        }
+        assert_eq!(s.upgrades(), 1, "{case}: the socket did not open");
+    }
+
+    /// The reports up to the end of the work of `SESSION`; a spot check of a walk gets no ids, so it passes. The
+    /// copies drop here, and their permits with them.
+    async fn ended(run: &mut Run) -> Ended {
+        loop {
+            match run.next().await {
+                Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
+                Report::SessionEnd(e) if e.session == SESSION => return Ended::Session(e.status),
+                Report::Fetched {
+                    session,
+                    missed,
+                    unsent,
+                    refused,
+                    ..
+                } if session == SESSION => {
+                    return Ended::Fetched {
+                        missed: missed.len(),
+                        unsent: unsent.len(),
+                        refused,
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Box 1 of #1861: while the dial of its history socket waits for a place of a full address, or for the relay's
+    /// new connections of the hour, a walk page, a body fetch and a NIP-77 session with its local set hold no history
+    /// permit. When the wait ends, the socket opens, the request goes out with the permit of its answer, the relay
+    /// serves it, and every byte is back in the pool.
+    #[tokio::test(start_paused = true)]
+    async fn dial_waits_hold_no_permit() {
+        for wait in [Wait::Place, Wait::Hour] {
+            for work in Work::ALL {
+                let case = format!("{work:?} waits for {wait:?}");
+                let mut s = Setup::new().await;
+                let held = wait.hold(&s.run, s.tap.addr);
+                work.give(&s);
+                // The dial looked the name up; it now waits in the table.
+                s.run.lookups.recv().await.unwrap();
+                settle(&s.run).await;
+                assert_eq!(s.upgrades(), 0, "{case}: the dial did not wait");
+                assert_eq!(s.held(), 0, "{case}: a history permit while the dial waits");
+                drop(held);
+                assert_eq!(ended(&mut s.run).await, work.served(), "{case}");
+                assert_eq!(s.upgrades(), 1, "{case}");
+                assert_eq!(s.first(), Some(work.reserved()), "{case}: the request out");
+                assert_eq!(s.held(), 0, "{case}: after the work");
+            }
+        }
+    }
+
+    /// Box 2 of #1861: the refusal pause of the host begins while the dial waits for a place or for the hour. The
+    /// request ends `Paused` while the pause runs, with no connection and no history permit; the session ends
+    /// `refused`, and a fetch names each id unsent. The places that the test holds are still held: the dial did not
+    /// wait for one either.
+    #[tokio::test(start_paused = true)]
+    async fn dial_meets_pause() {
+        for wait in [Wait::Place, Wait::Hour] {
+            for work in Work::ALL {
+                let case = format!("{work:?} waits for {wait:?}");
+                let mut s = Setup::new().await;
+                let held = wait.hold(&s.run, s.tap.addr);
+                work.give(&s);
+                s.run.lookups.recv().await.unwrap();
+                settle(&s.run).await;
+                let pause = s.pause();
+                assert_eq!(ended(&mut s.run).await, work.paused(), "{case}");
+                assert_eq!(
+                    s.run.table.paused(&s.run.url),
+                    Some(pause),
+                    "{case}: the request ended after the pause"
+                );
+                assert_eq!((s.upgrades(), s.held()), (0, 0), "{case}");
+                drop(held);
+            }
+        }
+    }
+
+    /// The pause begins after the request checked it and before its dial, while it waits for room in the history
+    /// pool: the dial meets the pause at its first try, and the request ends as in `dial_meets_pause`, holding no
+    /// permit. Before #1861 the dial waited for the end of the pause with the reservation held.
+    #[tokio::test(start_paused = true)]
+    async fn pause_before_the_dial() {
+        for work in Work::ALL {
+            let case = format!("{work:?}");
+            let mut s = Setup::new().await;
+            // Room for no reservation of the work: it waits for room after its check of the pause.
+            s.run.pool.credit().set(1);
+            work.give(&s);
+            settle(&s.run).await;
+            assert!(
+                s.run.lookups.try_recv().is_err(),
+                "{case}: a dial without room"
+            );
+            let pause = s.pause();
+            s.run.pool.credit().set(POOL_BYTES);
+            assert_eq!(ended(&mut s.run).await, work.paused(), "{case}");
+            assert_eq!(s.run.table.paused(&s.run.url), Some(pause), "{case}");
+            assert_eq!((s.upgrades(), s.held()), (0, 0), "{case}");
+        }
+    }
+
+    /// The race of `stop` with a dial that waits for a place: the actor ends at once, holds no permit, and no request
+    /// reaches the relay; the session ends `interrupted`, and a fetch reports nothing (docs/spec/collect.md#nip77).
+    #[tokio::test(start_paused = true)]
+    async fn stop_while_the_dial_waits() {
+        for work in Work::ALL {
+            let case = format!("{work:?}");
+            let mut s = Setup::new().await;
+            let held = Wait::Place.hold(&s.run, s.tap.addr);
+            work.give(&s);
+            s.run.lookups.recv().await.unwrap();
+            settle(&s.run).await;
+            let Setup { net, run, .. } = s;
+            let pool = run.pool.clone();
+            let rest = run.stop(Stop::Removed).await;
+            assert_eq!(pool.in_use(PoolKind::History), 0, "{case}");
+            assert!(net.counters(0).upgrades.is_empty(), "{case}");
+            let fetched = rest.iter().any(|r| matches!(r, Report::Fetched { .. }));
+            let end = rest.iter().find_map(|r| match r {
+                Report::SessionEnd(e) if e.session == SESSION => Some(e.status),
+                _ => None,
+            });
+            match work {
+                Work::Fetch => assert!(!fetched && end.is_none(), "{case}: {rest:?}"),
+                Work::Walk | Work::Sync => assert_eq!(end, Some(Status::Interrupted), "{case}"),
+            }
+            drop(held);
+        }
+    }
+
+    /// The race of `stop` with the permits that a dial gave back: the socket opened, and the permits wait for room
+    /// to come back (the credit fell to 1 byte during the dial). The actor holds none of them while they wait, sends
+    /// no request without them, and ends at `stop` with every byte in the pool.
+    #[tokio::test(start_paused = true)]
+    async fn stop_while_the_permits_come_back() {
+        for work in Work::ALL {
+            let case = format!("{work:?}");
+            let mut s = Setup::new().await;
+            let held = Wait::Place.hold(&s.run, s.tap.addr);
+            work.give(&s);
+            s.run.lookups.recv().await.unwrap();
+            settle(&s.run).await;
+            s.run.pool.credit().set(1);
+            drop(held);
+            // The socket opens on loopback while the clock is held.
+            opened(&s, &case).await;
+            settle(&s.run).await;
+            assert_eq!(s.held(), 0, "{case}");
+            assert!(
+                s.seen.lock().unwrap().is_empty(),
+                "{case}: a request without its permit"
+            );
+            let Setup { tap, run, .. } = s;
+            let pool = run.pool.clone();
+            drop(run.stop(Stop::Removed).await);
+            assert_eq!(pool.in_use(PoolKind::History), 0, "{case}");
+            assert!(tap.log().iter().all(|f| !f.out), "{case}");
+        }
+    }
+
+    /// When the governor removes the credit while a dial waits.
+    #[derive(Clone, Copy, Debug)]
+    enum Zero {
+        /// The credit is 0 when the socket opens.
+        AtTheOpen,
+        /// The credit is 1 B when the socket opens, so the permits that the dial gave back wait for room; then it
+        /// falls to 0.
+        WhileTheyWait,
+    }
+
+    /// The governor removes the credit while the dial of a history request waits for a place of a full address
+    /// (the failing input of the review of #1878). A walk page and the `COUNT` of a NIP-77 session stop at credit 0:
+    /// the permits that the dial gave back do not come back, nothing goes out, and the session ends `budget` at once,
+    /// also when the credit falls to 0 while they wait for room. Before the fix the walk waited for credit with no
+    /// end (no session end in 48 h of the paused clock). A body fetch waits for credit and holds no permit while it
+    /// waits. The socket stays: when the credit comes back, the work goes out on it, with no second connection.
+    #[tokio::test(start_paused = true)]
+    async fn credit_falls_to_zero_during_the_dial() {
+        for zero in [Zero::AtTheOpen, Zero::WhileTheyWait] {
+            for work in Work::ALL {
+                let case = format!("{work:?}, credit 0 {zero:?}");
+                let mut s = Setup::new().await;
+                let held = Wait::Place.hold(&s.run, s.tap.addr);
+                work.give(&s);
+                s.run.lookups.recv().await.unwrap();
+                settle(&s.run).await;
+                s.run.pool.credit().set(match zero {
+                    Zero::AtTheOpen => 0,
+                    Zero::WhileTheyWait => 1,
+                });
+                drop(held);
+                opened(&s, &case).await;
+                settle(&s.run).await;
+                assert_eq!(s.held(), 0, "{case}: a permit at the open");
+                s.run.pool.credit().set(0);
+                match work {
+                    Work::Walk | Work::Sync => assert_eq!(
+                        ended(&mut s.run).await,
+                        Ended::Session(Status::Budget),
+                        "{case}"
+                    ),
+                    Work::Fetch => settle(&s.run).await,
+                }
+                assert!(
+                    s.seen.lock().unwrap().is_empty(),
+                    "{case}: a request at credit 0"
+                );
+                assert_eq!(s.held(), 0, "{case}: at credit 0");
+                s.run.pool.credit().set(POOL_BYTES);
+                if !matches!(work, Work::Fetch) {
+                    work.give(&s);
+                }
+                assert_eq!(ended(&mut s.run).await, work.served(), "{case}");
+                assert_eq!(s.upgrades(), 1, "{case}: a second connection");
+                assert_eq!(s.first(), Some(work.reserved()), "{case}");
+                assert_eq!(s.held(), 0, "{case}: after the work");
+            }
+        }
+    }
+
+    /// The spot check of a walk must dial: the host of the relay reset the history connection while the walk waited
+    /// for the ids of its check, so the `CLOSE` of the page fails and the socket is gone. The governor removed the
+    /// credit meanwhile. The dial gives the rest of the page's reservation back, and at credit 0 it does not come
+    /// back: the check does not go out, as one with no reservation left, and the walk ends `budget` at its last
+    /// passed check (docs/spec/collect.md#spot-checks). Before the fix the check waited for credit with no end. The
+    /// id asked is one that the relay holds: a check that went out would end the session `inconsistent`.
+    #[tokio::test(start_paused = true)]
+    async fn check_that_must_dial_at_credit_0() {
+        let mut s = Setup::new().await;
+        Work::Walk.give(&s);
+        let session = loop {
+            if let Report::Checkpoint { session, .. } = s.run.next().await {
+                break session;
+            }
+        };
+        assert_eq!(s.upgrades(), 1);
+        // The pages of the walk, each `REQ` after the `CLOSE` of the one before.
+        let pages = s.seen.lock().unwrap().len();
+        s.tap.reset.notify_waiters();
+        settle(&s.run).await;
+        s.run.pool.credit().set(0);
+        s.run.actor.check(session, vec![s.ids[0]]);
+        assert_eq!(ended(&mut s.run).await, Ended::Session(Status::Budget));
+        assert_eq!(s.upgrades(), 2, "the check dialled");
+        assert_eq!(
+            s.seen.lock().unwrap().len(),
+            pages,
+            "a frame after the pages"
+        );
+        assert_eq!(s.held(), 0);
+    }
+
+    /// The class probe sends no step without history credit, as a walk sends no page (docs/spec/collect.md#scheduler,
+    /// "Budget"): a probe whose first dial waits for a place of a full address while the governor removes the credit
+    /// gives no result once the socket opens, with no step out and no permit held. Before the fix the first step,
+    /// which reserves no bytes, took its permit at credit 0, went out, and waited for credit to read its answer: no
+    /// result within the hour.
+    #[tokio::test(start_paused = true)]
+    async fn probe_at_credit_0_after_the_dial() {
+        let mut s = Setup::new().await;
+        let held = Wait::Place.hold(&s.run, s.tap.addr);
+        let result = s.run.actor.probe(s.ids.clone());
+        s.run.lookups.recv().await.unwrap();
+        settle(&s.run).await;
+        s.run.pool.credit().set(0);
+        drop(held);
+        let result = tokio::time::timeout(Duration::from_secs(3_600), result).await;
+        assert!(
+            matches!(result, Ok(Err(_))),
+            "a result, or a wait: {result:?}"
+        );
+        assert_eq!(s.upgrades(), 1);
+        assert!(s.seen.lock().unwrap().is_empty(), "a step at credit 0");
+        assert_eq!(s.held(), 0);
+    }
+
+    /// A restricted address: the name of the relay resolves to a private address, which the dial guard refuses
+    /// (docs/spec/collect.md#dial-guard). The dial fails at once, before the table: the request ends unsent, the
+    /// session `interrupted`, a fetch names each id unsent but not refused, no connection is made, and the permits
+    /// that the dial gave back stay in the pool.
+    #[tokio::test(start_paused = true)]
+    async fn restricted_address() {
+        for work in Work::ALL {
+            let case = format!("{work:?}");
+            let mut s = Setup::new().await;
+            *s.run.address.lock().unwrap() = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)));
+            work.give(&s);
+            let want = match work {
+                Work::Walk | Work::Sync => Ended::Session(Status::Interrupted),
+                Work::Fetch => Ended::Fetched {
+                    missed: 0,
+                    unsent: EVENTS,
+                    refused: false,
+                },
+            };
+            assert_eq!(ended(&mut s.run).await, want, "{case}");
+            assert_eq!((s.upgrades(), s.held()), (0, 0), "{case}");
+            s.run.lookups.recv().await.unwrap();
+            assert!(s.run.lookups.try_recv().is_err(), "{case}: a second dial");
+        }
+    }
+
+    /// The case that #1861 measured: twelve relays on the address of a thirteenth hold its twelve history places
+    /// with idle history sockets, and are then stopped; those sockets give their places back only at their idle
+    /// close, 600 s after their last request. A walk of the thirteenth relay waits for a place all that time and
+    /// holds no history permit; after the idle close it gets its place, the relay serves the walk, and the pool is
+    /// back at zero.
+    #[tokio::test(start_paused = true)]
+    async fn idle_sockets_of_stopped_relays() {
+        let others = OTHER_SOCKETS;
+        let corpus = fixtures::synthetic(EVENTS);
+        let net = replay(config(corpus, others + 1, Vec::new())).await;
+        let mut run = spawn_probe(net.addr(0));
+        let mut idle = Vec::new();
+        for i in 1..=others {
+            let mut other = run.beside_probe(net.addr(i));
+            other.actor.fetch(vec![EventId([0xee; 32])], SESSION);
+            loop {
+                if let Report::Fetched { missed, .. } = other.next().await {
+                    assert_eq!(missed.len(), 1);
+                    break;
+                }
+            }
+            idle.push(other);
+        }
+        for i in 1..=others {
+            net.kill(i).await;
+        }
+        run.actor.history(window(), Class::Paged, SESSION, None);
+        assert_eq!(run.open().await.method, Method::Req);
+        run.lookups.recv().await.unwrap();
+        settle(&run).await;
+        assert!(net.counters(0).upgrades.is_empty(), "the walk did not wait");
+        assert_eq!(run.pool.in_use(PoolKind::History), 0);
+        assert_eq!(ended(&mut run).await, Ended::Session(Status::Ok));
+        assert_eq!(net.counters(0).upgrades.len(), 1);
+        assert_eq!(run.pool.in_use(PoolKind::History), 0);
+        for other in idle {
+            drop(other.stop(Stop::Clean).await);
+        }
+    }
+}

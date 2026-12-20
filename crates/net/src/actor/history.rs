@@ -2,7 +2,8 @@
 //! subscription at a time on it, the windows and body fetches in turn, at most one request in flight. A window is
 //! read by the paged REQ walk (`crate::walk`), with its spot checks; a body fetch asks ids, 500 per filter. Every
 //! request waits for room under the ceiling of its host (rule 6) and goes out only with the permit for its answer
-//! (rule 7, docs/spec/flow.md#permits); every message read holds a history permit. Under a bandwidth budget
+//! (rule 7, docs/spec/flow.md#permits); every message read holds a history permit, and a dial of the history socket
+//! holds none (`open`). Under a bandwidth budget
 //! (`Shared::bandwidth`) a request goes out only with its first take, the bytes its permit reserves, and the socket
 //! reads no byte past its takes (docs/spec/flow.md#governor, "Bandwidth"). A window of a NIP-77 relay is reconciled
 //! instead (`sync`). The class probe runs in the same queue (`probe`).
@@ -31,7 +32,7 @@ use super::{
 };
 use crate::addr::{Kind, RequestSlot};
 use crate::bandwidth::Take;
-use crate::dial::{Resolve, Socket};
+use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
@@ -92,8 +93,9 @@ pub(super) struct History<R> {
     /// The largest negentropy frame of the client, in bytes before hex (docs/spec/collect.md#class): halved, down to
     /// `neg::FRAME_MIN`, by a close or a `NOTICE` that refuses nothing right after one of our NIP-77 frames.
     frame_limit: usize,
-    /// The bytes of the history permit that the local set of the running NIP-77 session holds.
-    local: u64,
+    /// The history permit of the local set of the running NIP-77 session, with the answers of its samples until its
+    /// spot checks take them (`sync`).
+    local: Option<Permit>,
     /// What the history socket received in the bucket that runs (`Report::Delivered`).
     delivered: Deliveries,
 }
@@ -145,24 +147,29 @@ enum Answer {
     /// and the request ends there. The socket drops with it: the rest of the answer would come before the answer
     /// of the next request on it.
     Budget,
+    /// The permits that the dial of the history socket gave back did not come back at credit 0 (`AtZero::End`,
+    /// `History::open`): nothing was sent, and the socket stays for the next request.
+    NoPermit,
 }
 
-/// What a read does with a message that the rest of its reservation does not cover, at credit 0.
+/// What a read does with a message that the rest of its reservation does not cover, at credit 0; and what the
+/// permits that a dial gave back do at credit 0 (`History::open`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AtZero {
     /// It waits for credit: a NIP-77 round, a fetch of bodies, a probe step.
     Wait,
-    /// It ends the request with `Answer::Budget`: the governor removed the credit, and a REQ walk closes `budget` at
-    /// the point reached (docs/spec/collect.md#scheduler, "Budget").
+    /// It ends the request with `Answer::Budget`, or with `Answer::NoPermit` before it went out: the governor removed
+    /// the credit, and a history session closes `budget` at the point reached (docs/spec/collect.md#scheduler,
+    /// "Budget").
     End,
 }
 
-/// The permit of one message read, out of `Ctx::carve`.
+/// The permit of one message read, out of `Ctx::carve`, or of a take (`Ctx::take`).
 enum Carved {
     Permit(Permit),
     /// Larger than the whole history pool: it can never be held, like a message above the limit.
     TooLarge,
-    /// `AtZero::End` at credit 0, with a reservation that does not cover the message.
+    /// `AtZero::End` at credit 0, with no reservation that covers the bytes.
     NoCredit,
 }
 
@@ -171,7 +178,7 @@ impl Answer {
     /// the request did not go out, and the subscription is as it was.
     fn open(&self) -> Option<bool> {
         match self {
-            Self::Paused => None,
+            Self::Paused | Self::NoPermit => None,
             Self::Eose | Self::Refused { open: true } => Some(true),
             Self::Closed(_)
             | Self::Budget
@@ -201,7 +208,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             subs: 0,
             page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
-            local: 0,
+            local: None,
             delivered: Deliveries::default(),
         }
     }
@@ -330,8 +337,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         Answer::Violation => walk.on_violation(),
                         // The next request cannot go out: the walk ends `refused` at the point reached.
                         Answer::Refused { .. } | Answer::Paused => walk.on_refused(),
-                        // The reservation of the page is spent at credit 0: a check would hold none (rule 7).
-                        Answer::Budget => walk.on_spent(),
+                        // The reservation of the page is spent at credit 0, or did not come back after the dial: a
+                        // check would hold none (rule 7).
+                        Answer::Budget | Answer::NoPermit => walk.on_spent(),
                     }
                 }
                 Step::Check { stretch, saturated } => {
@@ -438,8 +446,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Answer::Lost | Answer::Unsent => return walk.on_silence(),
                 Answer::Violation => return walk.on_violation(),
                 Answer::Refused { .. } | Answer::Paused => return walk.on_refused(),
-                // The answer does not fit the reservation at credit 0: the stretch stays unproved.
-                Answer::Budget => return walk.on_spent(),
+                // The answer does not fit the reservation at credit 0, or the reservation did not come back after the
+                // dial (docs/spec/collect.md#spot-checks): the stretch stays unproved.
+                Answer::Budget | Answer::NoPermit => return walk.on_spent(),
             }
         }
         walk.on_check(if served {
@@ -527,8 +536,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match answer {
                 // The relay answered the request: the next one goes on the same socket.
                 Answer::Eose | Answer::Closed(_) => missed.extend(rest),
-                // `Budget` does not come: the fetch waits for credit.
-                Answer::Lost | Answer::Violation | Answer::Budget => {
+                // `Budget` and `NoPermit` do not come: the fetch waits for credit.
+                Answer::Lost | Answer::Violation | Answer::Budget | Answer::NoPermit => {
                     missed.extend(rest);
                     break;
                 }
@@ -657,12 +666,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) -> Answer {
         let clock = self.ctx.shared.clock.clone();
         self.credit(reserve);
-        let mut socket = match self.socket.take() {
-            Some(socket) => socket,
-            None => match self.dial().await {
-                Ok(socket) => socket,
-                Err(answer) => return answer,
-            },
+        let mut socket = match self.open(reserve, at_zero).await {
+            Ok(socket) => socket,
+            Err(answer) => return answer,
         };
         // The first take of the request: the bytes that its permit reserves for the answer.
         let reserved = reserve.as_ref().map_or(0, Permit::bytes);
@@ -921,10 +927,75 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
+    /// The history socket for the next request, dialled when there is none. A dial can wait long in the per-address
+    /// table, for a place of the address or for the new connections of the hour, and relays that are gone keep it
+    /// waiting, so the actor holds no history permit while it dials (docs/spec/flow.md#idle-pools): `reserve` and the
+    /// local set give their bytes back for the dial and take them again once the socket is open, so the request
+    /// still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). That take is a new take
+    /// under the credit (`take_back`): with `AtZero::End` it ends at credit 0, so a request that stops at credit 0 (a
+    /// walk page, a spot check, a probe step, a `COUNT`, a `NEG-OPEN`) does not wait for credit there
+    /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). `Err` as `dial`; `NoPermit` at
+    /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back.
+    async fn open(
+        &mut self,
+        reserve: &mut Option<Permit>,
+        at_zero: AtZero,
+    ) -> Result<Socket, Answer> {
+        if let Some(socket) = self.socket.take() {
+            return Ok(socket);
+        }
+        // The permits drop here, their bytes back in the pool for the dial.
+        let (held, local) = (
+            reserve.take().map(|p| p.bytes()),
+            self.local.take().map(|p| p.bytes()),
+        );
+        self.credit(&None);
+        let socket = self.dial().await?;
+        let mut back = Ok(());
+        if let Some(bytes) = local {
+            back = self
+                .take_back(bytes, at_zero)
+                .await
+                .map(|p| self.local = Some(p));
+        }
+        if let (Ok(()), Some(bytes)) = (&back, held) {
+            back = self
+                .take_back(bytes, at_zero)
+                .await
+                .map(|p| *reserve = Some(p));
+        }
+        self.credit(reserve);
+        match back {
+            Ok(()) => Ok(socket),
+            Err(answer) => {
+                if matches!(answer, Answer::NoPermit) {
+                    self.keep(socket);
+                }
+                Err(answer)
+            }
+        }
+    }
+
+    /// A permit of `bytes` that `open` gave back for its dial, taken again under the credit (`Ctx::take`). `Err`:
+    /// `NoPermit` with `AtZero::End` at credit 0, also when the credit falls to 0 while it waits; `Lost` at `stop`.
+    async fn take_back(&mut self, bytes: u64, at_zero: AtZero) -> Result<Permit, Answer> {
+        let taken = tokio::select! {
+            biased;
+            () = stop_signal(&mut self.stopped) => return Err(Answer::Lost),
+            taken = self.ctx.take(bytes, at_zero) => taken,
+        };
+        match taken {
+            Carved::Permit(permit) => Ok(permit),
+            // A permit that the actor held fits the pool, so `TooLarge` does not come.
+            Carved::TooLarge | Carved::NoCredit => Err(Answer::NoPermit),
+        }
+    }
+
     /// The history socket of the relay, on its own place of the per-address table. `Err`: `Refused` for an upgrade
-    /// answer of the refused class, `Unsent` when the dial failed, `Lost` when `stop` came first. tungstenite takes
-    /// the larger of the two message limits, so that a NIP-77 session can raise the limit of `Limit` on the same
-    /// socket; `Limit` reads with `message_max` until it does.
+    /// answer of the refused class, `Paused` when the pause of the host runs or begins while the dial waits for room
+    /// (`Table::admit`), `Unsent` when the dial failed, `Lost` when `stop` came first. tungstenite takes the larger of
+    /// the two message limits, so that a NIP-77 session can raise the limit of `Limit` on the same socket; `Limit`
+    /// reads with `message_max` until it does. Only `open` dials.
     async fn dial(&mut self) -> Result<Socket, Answer> {
         let s = &self.ctx.shared;
         let most = s.limits.message_max.max(s.limits.neg_message_max);
@@ -941,6 +1012,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 self.ctx.dialled(None);
                 Ok(open.socket)
             }
+            // The request cannot go out (docs/spec/collect.md#backoff, rule 3); no connection was tried.
+            Err(e) if matches!(e.reason, DialError::Paused(_)) => Err(Answer::Paused),
             Err(e) => {
                 if self.ctx.refused_dial(&e).await {
                     return Err(Answer::Refused { open: false });
@@ -957,7 +1030,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let held = reserve
             .as_ref()
             .map_or(0, Permit::bytes)
-            .saturating_add(self.local);
+            .saturating_add(self.local.as_ref().map_or(0, Permit::bytes));
         self.ctx.note(|s| s.credit_bytes = held);
     }
 
@@ -984,14 +1057,19 @@ impl<R> Ctx<R> {
     /// The permit of a message of `len` bytes, moved out of the reservation of its request: no take, so it needs no
     /// credit, and a page in flight or a spot check is read at credit 0 as far as its reservation goes. A message that
     /// the rest of the reservation does not cover gives that rest back and waits for a take of its whole size, the
-    /// top-up: without room the socket is not read (docs/spec/flow.md#permits, item 3). With `AtZero::End` the wait
-    /// ends at credit 0, which only the governor raises: a drop of the credit wakes the wait (`Credit::set`).
+    /// top-up: without room the socket is not read (docs/spec/flow.md#permits, item 3).
     async fn carve(&self, reserve: &mut Option<Permit>, len: usize, at_zero: AtZero) -> Carved {
         let bytes = u64::try_from(len).unwrap_or(u64::MAX);
         if let Some(permit) = reserve.as_mut().and_then(|r| r.split(bytes)) {
             return Carved::Permit(permit);
         }
         drop(reserve.take());
+        self.take(bytes, at_zero).await
+    }
+
+    /// A take of `bytes` from the history pool, waited for under the credit. With `AtZero::End` the wait ends at
+    /// credit 0, which only the governor raises: a drop of the credit wakes the wait (`Credit::set`).
+    async fn take(&self, bytes: u64, at_zero: AtZero) -> Carved {
         let spent = || at_zero == AtZero::End && self.pool.credit().get() == 0;
         std::future::poll_fn(|cx| {
             if spent() {

@@ -220,8 +220,8 @@ pub enum Report {
         reply: oneshot::Sender<Samples>,
     },
     /// With `Shared::evidence`: one dial of the live or the history socket (the history socket also carries the
-    /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`)
-    /// tried no connection and gives none.
+    /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`), or
+    /// that met the pause of the host (`DialError::Paused`), tried no connection and gives none.
     Dial(Box<Dial>),
     /// With `Shared::evidence`: the first answer of a live `REQ` that went out at `asked_ms`, decided when its frame
     /// is read, before it waits for its permit. `ms`: from the `REQ` to the answer on the monotonic clock, as the
@@ -1039,7 +1039,9 @@ impl<R: Resolve> Ctx<R> {
                 family: open.family,
                 phases: open.phases,
             })),
-            Err(failed) if failed.reason == DialError::Revisit => None,
+            Err(failed) if matches!(failed.reason, DialError::Revisit | DialError::Paused(_)) => {
+                None
+            }
             Err(failed) => Some(Err(Unopened {
                 reason: failed.reason,
                 kept: failed.kept.clone(),

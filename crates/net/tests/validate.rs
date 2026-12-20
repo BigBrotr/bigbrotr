@@ -413,6 +413,34 @@ mod validate {
         assert_eq!(net.counters(1).upgrades.len(), 2);
     }
 
+    /// Property: a pause of the host that begins while the dial of an attempt waits for a place of its full address
+    /// ends the attempt with that pause, at once and with no connection, as a pause that ran at its start does: the
+    /// attempt does not count. Source of truth: the pause that the test sets, the places that it holds
+    /// (`OTHER_SOCKETS`), and the upgrade count of the replay relay. The deadline is a hang guard.
+    #[tokio::test]
+    async fn pause_during_the_wait() {
+        let net = replay(fixtures::synthetic(1), Vec::new()).await;
+        let table = table();
+        let places: Vec<_> = (0..OTHER_SOCKETS)
+            .map(|_| table.socket(LOOPBACK, Kind::Other).unwrap())
+            .collect();
+        let relay = on(net.addr(0));
+        let waiting = tokio::spawn({
+            let (table, relay) = (table.clone(), relay.clone());
+            async move { attempt(&relay, &Guard::default(), &At(LOOPBACK), &table).await }
+        });
+        // On this one-thread runtime each yield runs the attempt once more: it reaches its wait for a place.
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!waiting.is_finished());
+        let pause = table.refused(&relay, Refusal::Http(429), Some(120), 0);
+        let got = tokio::time::timeout(Duration::from_secs(60), waiting).await;
+        assert_eq!(got.unwrap().unwrap(), Validation::Paused(pause));
+        assert!(net.counters(0).upgrades.is_empty());
+        drop(places);
+    }
+
     /// Property: an attempt dropped in the middle of step 2, its `REQ` sent, before an answer or after a valid
     /// `EVENT` while it reads on, closes its socket and gives back its socket place. Sources of truth: the relay side,
     /// which reads the end of the connection, and the cap of `Kind::Other` places on the address, `OTHER_SOCKETS`,

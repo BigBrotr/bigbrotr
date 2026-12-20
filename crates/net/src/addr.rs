@@ -324,8 +324,14 @@ impl State {
 
     /// Sets the pause of the host of `relay`. An end goes onto `ends` only when the host does not count yet or its
     /// end changes: a counted host has its end there already, so refusals that leave the end as it was, a flood of
-    /// them too, add nothing.
-    fn set_pause(&mut self, relay: &RelayUrl, pause: Pause, unix_ms: i64, metrics: &NetMetrics) {
+    /// them too, add nothing. Whether the end went onto `ends`: a pause that began, or one that moved.
+    fn set_pause(
+        &mut self,
+        relay: &RelayUrl,
+        pause: Pause,
+        unix_ms: i64,
+        metrics: &NetMetrics,
+    ) -> bool {
         let host = self.host(relay, unix_ms, metrics);
         let moved = !host.counted || host.pause.is_none_or(|p| p.until_ms != pause.until_ms);
         host.pause = Some(pause);
@@ -339,6 +345,7 @@ impl State {
         }
         // A pause that is already over leaves the gauge at once.
         self.sweep(unix_ms, metrics);
+        moved
     }
 }
 
@@ -352,7 +359,8 @@ enum NoRequest {
 
 struct Inner {
     state: Mutex<State>,
-    /// Woken when a place returns: a socket slot drops, or a live connection stops waiting.
+    /// Woken when a place returns: a socket slot drops, or a live connection stops waiting; and when the pause of a
+    /// host begins or moves, which ends the waits of `admit` (not live) and `request` on that host.
     room: Notify,
     clock: Arc<dyn Clock>,
     metrics: NetMetrics,
@@ -493,15 +501,17 @@ impl Table {
     }
 
     /// Waits until `step` gives its answer. A live connection that waits on the host count alone keeps a place of
-    /// that count from the other connections of its host: it goes before them. A connection that is not live (the
-    /// history socket of an actor; in the census, its dials) counts its relay in `holding` while it waits on the new
-    /// connections of the hour of its relay or of its host.
+    /// that count from the other connections of its host: it goes before them. A live connection waits for the end
+    /// of the refusal pause of its host; any other ends with the pause (`Err`) when the pause runs at the call or
+    /// begins during the wait: its request cannot go out in the pause (docs/spec/collect.md#backoff, rule 3). A
+    /// connection that is not live (the history socket of an actor; in the census, its dials) counts its relay in
+    /// `holding` while it waits on the new connections of the hour of its relay or of its host.
     pub async fn admit(
         &self,
         relay: &RelayUrl,
         addrs: &[SocketAddr],
         kind: Kind,
-    ) -> Vec<(SocketAddr, SocketSlot)> {
+    ) -> Result<Vec<(SocketAddr, SocketSlot)>, Pause> {
         let mut waiter = LiveWaiting {
             table: self,
             host: relay.host(),
@@ -509,6 +519,9 @@ impl Table {
         };
         let mut held = None;
         self.wait(|| {
+            if let (Kind::Other, Some(pause)) = (kind, self.paused(relay)) {
+                return Ok(Err(pause));
+            }
             let mut budget = false;
             let mut role = match kind {
                 Kind::Live => Waiter::Live(&mut waiter.keeps),
@@ -516,7 +529,7 @@ impl Table {
             };
             let answer = self.step(relay, addrs, kind, &mut role);
             self.hold_while(budget, &mut held, relay);
-            answer
+            answer.map(Ok)
         })
         .await
     }
@@ -703,7 +716,9 @@ impl Table {
                 Pause::next(refusal, own_s, prev, unix_ms, spread)
             }
         };
-        state.set_pause(relay, pause, unix_ms, metrics);
+        if state.set_pause(relay, pause, unix_ms, metrics) {
+            self.inner.room.notify_waiters();
+        }
         pause
     }
 
@@ -725,9 +740,13 @@ impl Table {
     /// whatever budget is left.
     pub fn pause(&self, relay: &RelayUrl, pause: Pause) {
         let unix_ms = self.inner.clock.unix_ms();
-        self.inner
+        let moved = self
+            .inner
             .state()
             .set_pause(relay, pause, unix_ms, &self.inner.metrics);
+        if moved {
+            self.inner.room.notify_waiters();
+        }
     }
 
     /// The refusal pause of the host of `relay`, while it runs.
@@ -741,8 +760,8 @@ impl Table {
     /// Whether a history request of `relay` waits for its host now: for the request ceiling of the host
     /// (`history_request`), or in the dial of its socket for the new connections of the hour of the relay or of the
     /// host (`admit`). The input of the bottleneck rule, step 3 (docs/spec/flow.md#status); the refusal pause is not in
-    /// it: `paused` tells it. The table does not know the hold of collect: `Status::host_wait` (`Handle::status`) is
-    /// this without the relays that collect holds.
+    /// it: `paused` tells it. The table does not know the hold of collect, so a relay that collect holds can count here:
+    /// a reader of the bottleneck rule reads `Status::host_wait` (`Handle::status`), which is this without such relays.
     pub fn holding(&self, relay: &RelayUrl) -> bool {
         self.inner.state().holding.contains_key(relay.as_str())
     }
@@ -765,7 +784,8 @@ impl Table {
     }
 
     /// Runs `attempt` until it gives a value; between tries it sleeps for the wait it names, or until a place
-    /// returns. The notification is armed before each try, so a place that returns during the try is not missed.
+    /// returns or a pause begins (`Inner::room`). The notification is armed before each try, so a place that returns
+    /// during the try is not missed.
     async fn wait<T>(&self, mut attempt: impl FnMut() -> Result<T, Option<Duration>>) -> T {
         loop {
             let mut returned = pin!(self.inner.room.notified());
