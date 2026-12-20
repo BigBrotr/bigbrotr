@@ -1,0 +1,399 @@
+//! `store::lookup` as the user `reader`: one event, its sightings and its presence words (docs/spec/api.md#res-event,
+//! docs/spec/api.md#res-sightings, docs/spec/data.md#presence, docs/spec/data.md#current-state).
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod fixture;
+mod presence;
+
+use bigbrotr_core::doc::{MissingWord, Provenance, Stored, WriteRelayCounts};
+use bigbrotr_core::nip19::{Coordinate, Input};
+use bigbrotr_core::{EventId, Kind, PubKey};
+use bigbrotr_store::lookup::{self, LookupError, Plan, Word};
+use bigbrotr_store::migrations::Target;
+use bigbrotr_store::testkit::TempDb;
+
+use fixture::{DAY, Ev, HOUR, INS, Rec, S0, Sg, Ss, hex_of};
+
+/// `sql` with the names of the views of `db`, as migrate names them.
+fn views(db: &TempDb, sql: &str) -> String {
+    Target {
+        database: db.name().to_owned(),
+        reads_threads: 1,
+    }
+    .statement(sql)
+}
+
+fn id(hex: &str) -> EventId {
+    EventId(hex::decode(hex).unwrap().try_into().unwrap())
+}
+
+fn key(hex: &str) -> PubKey {
+    PubKey(hex::decode(hex).unwrap().try_into().unwrap())
+}
+
+/// created_at of the events of these tests: 2026-11-27 07:20 UTC.
+const C0: u64 = 1_795_800_000;
+
+fn relay(n: u32) -> (u32, String) {
+    (n, format!("wss://w{n}.example"))
+}
+
+fn r_tag(url: &str, marker: Option<&str>) -> Vec<String> {
+    let mut t = vec!["r".to_owned(), url.to_owned()];
+    t.extend(marker.map(str::to_owned));
+    t
+}
+
+async fn write_relays(store: &bigbrotr_store::Store, e: &Ev) -> Option<WriteRelayCounts> {
+    lookup::event(store, &Input::Event(id(&e.id)), Some(S0 + 5 * DAY))
+        .await
+        .unwrap()
+        .doc
+        .write_relays
+        .map(Into::into)
+}
+
+// Property: the write relays of an event come from the author's kind 10002 version that held at its created_at: a
+// newer version does not change the answer, a version dated more than a day after its arrival does not compete, and
+// a version stored at meta gives null. Its relays with no marker or `write`, once per canonical relay, each with the
+// presence word of the event; a `read` relay, a URL the rules refuse and a second spelling of one relay are not
+// counted again; a declared relay that is not collected counts unknown. Source of truth: docs/spec/api.md#res-event
+// and docs/spec/data.md#current-state, read by hand against the rows below.
+#[tokio::test]
+async fn write_relays_at_created_at() {
+    let db = fixture::database().await;
+    let author = hex_of(2, 1);
+    let e = Ev::new(&hex_of(1, 1), &author, 1, C0);
+    let mut list = Ev::new(&hex_of(1, 2), &author, 10_002, C0 - 1_000);
+    list.tags = vec![
+        r_tag("wss://w1.example", None),
+        r_tag("WSS://W1.example/", None),
+        r_tag("wss://w2.example", Some("write")),
+        r_tag("wss://w3.example", Some("read")),
+        r_tag("wss://w4.example", None),
+        r_tag("not a relay", None),
+        vec!["p".to_owned(), author.clone()],
+    ];
+    let mut rec = Rec {
+        relays: vec![relay(1), relay(2), relay(3)],
+        events: vec![e.clone(), list.clone()],
+        ..Rec::default()
+    };
+    // w1 served the event; an ok session of w2 covered its time without it; w4 is not in the registry; w3 is `read`
+    rec.sightings.push(Sg::of(&e, 1, "live", S0));
+    rec.sightings.push(Sg::of(&list, 1, "live", (1_795_799_000 * 1_000) + 500));
+    let mut live = Ss::ok(2_000, 1, "live", 0, 1, S0 + HOUR);
+    (live.t_to, live.started) = (0, S0 - HOUR);
+    rec.sessions.push(live);
+    rec.sessions.push(Ss::ok(2_001, 2, "req", C0 - 10, C0 + 10, S0 + HOUR));
+    rec.sessions.push(Ss::ok(2_002, 3, "req", C0 - 10, C0 + 10, S0 + HOUR));
+    rec.sightings.push(Sg::of(&e, 3, "req", S0));
+    rec.write(&db).await;
+    let store = db.store_as("reader").await;
+    let want = WriteRelayCounts {
+        relay_list: list.id.clone(),
+        list_created_at: list.created_at,
+        declared: 3,
+        served: 1,
+        announced: 0,
+        absent: 1,
+        unknown: 1,
+    };
+    assert_eq!(write_relays(&store, &e).await, Some(want.clone()));
+
+    // a newer version, and a version at or before created_at whose created_at is two days after its arrival
+    let mut newer = Ev::new(&hex_of(1, 3), &author, 10_002, C0 + 1_000);
+    newer.tags = vec![r_tag("wss://w3.example", None)];
+    let mut future = Ev::new(&hex_of(1, 4), &author, 10_002, C0 - 10);
+    future.tags = vec![r_tag("wss://w3.example", None)];
+    let later = Rec {
+        events: vec![newer.clone(), future.clone()],
+        sightings: vec![
+            Sg::of(&newer, 1, "live", S0),
+            Sg::of(&future, 1, "live", i64::try_from(C0 - 10).unwrap() * 1_000 - 2 * DAY),
+        ],
+        ..Rec::default()
+    };
+    later.write(&db).await;
+    assert_eq!(write_relays(&store, &e).await, Some(want));
+
+    // an author whose list that held is stored at meta; an author with no list
+    let other = hex_of(2, 2);
+    let e2 = Ev::new(&hex_of(1, 5), &other, 1, C0);
+    let mut meta = Ev::new(&hex_of(1, 6), &other, 10_002, C0 - 5);
+    meta.level = "meta";
+    let e3 = Ev::new(&hex_of(1, 7), &hex_of(2, 3), 1, C0);
+    let last = Rec {
+        events: vec![e2.clone(), meta.clone(), e3.clone()],
+        sightings: vec![
+            Sg::of(&e2, 1, "live", S0),
+            Sg::of(&meta, 1, "live", S0 - DAY),
+            Sg::of(&e3, 1, "live", S0),
+        ],
+        ..Rec::default()
+    };
+    last.write(&db).await;
+    assert_eq!(write_relays(&store, &e2).await, None);
+    assert_eq!(write_relays(&store, &e3).await, None);
+}
+
+// Property: a missing id is IndexIncomplete while an id_index day is marked, and NotFound once the mark is gone; a
+// mark of another locator changes nothing. Provenance off for the insert day gives null sightings, presence and
+// write_relays with the word "not recorded", and a sightings page with no item and no summary, never 0; an insert day
+// with an off period and a sighting of this installation written on it reads all. A body with no sighting yet (an
+// epoch between its steps) has null sighting counts, never 0. Source of truth: docs/spec/api.md#res-event and
+// docs/spec/flow.md#epoch.
+#[tokio::test]
+async fn miss_is_index_incomplete() {
+    let db = fixture::database().await;
+    let store = db.store_as("reader").await;
+    let missing = Input::Event(id(&hex_of(9, 9)));
+    let err = |r: Result<lookup::Found, LookupError>| r.err().map(|e| e.exit_code());
+    assert_eq!(err(lookup::event(&store, &missing, Some(S0)).await), Some(4));
+    db.postgres()
+        .execute(
+            "INSERT INTO marked_day (tbl, ins, since) VALUES ('tags', $1, now())",
+            &[&i32::from(INS)],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        lookup::event(&store, &missing, Some(S0)).await,
+        Err(LookupError::NotFound)
+    ));
+    db.postgres()
+        .execute(
+            "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', $1, now())",
+            &[&i32::from(INS)],
+        )
+        .await
+        .unwrap();
+    let got = lookup::event(&store, &missing, Some(S0)).await;
+    assert!(matches!(got, Err(LookupError::IndexIncomplete)), "{got:?}");
+    assert_eq!(err(got), Some(1));
+    assert!(matches!(
+        lookup::sightings(&store, &id(&hex_of(9, 9)), Some(S0), Word::Seen, 10, None).await,
+        Err(LookupError::IndexIncomplete)
+    ));
+    db.postgres()
+        .execute("DELETE FROM marked_day", &[])
+        .await
+        .unwrap();
+    assert!(matches!(
+        lookup::event(&store, &missing, Some(S0)).await,
+        Err(LookupError::NotFound)
+    ));
+
+    // provenance off from the day before the insert day; on again later on the insert day of e_on
+    let day = i64::from(INS) * DAY;
+    let off = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    let mut on = Ev::new(&hex_of(1, 2), &hex_of(2, 1), 1, C0);
+    on.ins = INS + 2;
+    let pending = Ev::new(&hex_of(1, 3), &hex_of(2, 1), 1, C0);
+    let mut seen_on = Sg::of(&on, 1, "live", day + 2 * DAY + 5 * HOUR);
+    seen_on.ins = INS + 2;
+    let rec = Rec {
+        relays: vec![relay(1)],
+        events: vec![off.clone(), on.clone(), pending.clone()],
+        sightings: vec![seen_on],
+        sessions: vec![Ss::ok(2_001, 1, "req", C0 - 10, C0 + 10, S0)],
+        config: vec![(day - HOUR, "off"), (day + 2 * DAY + 4 * HOUR, "all")],
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let doc = lookup::event(&store, &Input::Event(id(&off.id)), Some(S0 + DAY))
+        .await
+        .unwrap()
+        .doc;
+    assert_eq!(doc.provenance, Provenance::Off);
+    assert_eq!((doc.sightings, doc.presence, doc.write_relays), (None, None, None));
+    let words: Vec<(String, MissingWord)> = ["sightings", "presence", "write_relays"]
+        .iter()
+        .map(|f| ((*f).to_owned(), MissingWord::NotRecorded))
+        .collect();
+    assert_eq!(doc.missing.0, words);
+    let page = lookup::sightings(&store, &id(&off.id), Some(S0 + DAY), Word::Absent, 10, None)
+        .await
+        .unwrap();
+    assert_eq!(page.provenance, Provenance::Off);
+    assert!(page.items.is_empty() && page.presence.is_none());
+    assert_eq!(page.missing.0, [("presence".to_owned(), MissingWord::NotRecorded)]);
+
+    let doc = lookup::event(&store, &Input::Event(id(&on.id)), Some(S0 + 5 * DAY))
+        .await
+        .unwrap()
+        .doc;
+    assert_eq!(doc.provenance, Provenance::All);
+    assert_eq!(doc.sightings.map(|s| s.rows), Some(1));
+    assert_eq!(doc.presence.map(|p| p.counts.served), Some(1));
+
+    // the insert day of `pending` holds the off period too, but read as all after a later sighting of another day
+    // would be wrong: it has none, so it is off
+    let doc = lookup::event(&store, &Input::Event(id(&pending.id)), Some(S0 + DAY))
+        .await
+        .unwrap()
+        .doc;
+    assert_eq!(doc.provenance, Provenance::Off);
+
+    // with provenance all and no sighting yet: null counts, never 0
+    let db2 = fixture::database().await;
+    let rec = Rec {
+        relays: vec![relay(1)],
+        events: vec![off.clone()],
+        sessions: vec![Ss::ok(2_001, 1, "req", C0 + 100, C0 + 200, S0)],
+        ..Rec::default()
+    };
+    rec.write(&db2).await;
+    let store2 = db2.store_as("reader").await;
+    let doc = lookup::event(&store2, &Input::Event(id(&off.id)), Some(S0 + DAY))
+        .await
+        .unwrap()
+        .doc;
+    assert_eq!(doc.provenance, Provenance::All);
+    assert_eq!(doc.sightings, None);
+    assert_eq!(doc.presence.map(|p| (p.counts.relays, p.counts.unknown)), Some((1, 1)));
+}
+
+// Property: with no id_index row, the id lookup misses, and event_scan(id, since) finds an event stored at or after
+// since by reading events from there on, with the plan scan and null sections that need the index; an event whose
+// created_at is before since is not found. Source of truth: docs/spec/cli.md#event (`--scan --since`).
+#[tokio::test]
+async fn event_scan() {
+    let db = fixture::database().await;
+    let late = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    // 2026-10-04: a month before the partition of `late`
+    let early = Ev::new(&hex_of(1, 2), &hex_of(2, 1), 1, 1_791_100_000);
+    let rec = Rec {
+        relays: vec![relay(1)],
+        events: vec![late.clone(), early.clone()],
+        unindexed: vec![late.id.clone(), early.id.clone()],
+        sightings: vec![Sg::of(&late, 1, "live", S0), Sg::of(&early, 1, "live", S0)],
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let store = db.store_as("reader").await;
+    assert!(matches!(
+        lookup::event(&store, &Input::Event(id(&late.id)), None).await,
+        Err(LookupError::NotFound)
+    ));
+    // since: 2026-11-01, the first second of the partition of `late`
+    let since = 1_793_491_200;
+    let found = lookup::event_scan(&store, &id(&late.id), since, None)
+        .await
+        .unwrap();
+    assert_eq!(found.plan, Plan::Scan);
+    assert_eq!(found.plan.as_str(), "scan");
+    assert_eq!(found.doc.event.id, late.id);
+    assert_eq!(found.doc.event.content.as_deref(), Some("text"));
+    assert_eq!((found.doc.sightings, found.doc.presence), (None, None));
+    assert!(matches!(
+        lookup::event_scan(&store, &id(&early.id), since, None).await,
+        Err(LookupError::NotFound)
+    ));
+    let found = lookup::event_scan(&store, &id(&early.id), 1_790_812_800, None)
+        .await
+        .unwrap();
+    assert_eq!(found.doc.event.created_at, early.created_at);
+}
+
+// Property: an address gives the current version of its coordinate: the highest created_at, at equal created_at the
+// lowest id, with no version dated more than a day after its arrival; `versions` counts every stored version of the
+// coordinate, and an older version asked by its id has marks.replaced. An addressable coordinate is its kind, author
+// and d; levels show as null fields; an author reference is no event. Source of truth:
+// docs/spec/data.md#current-state and docs/spec/api.md#res-event, read by hand against the rows below.
+#[tokio::test]
+async fn address_gives_the_current_version() {
+    let db = fixture::database().await;
+    let author = hex_of(2, 1);
+    let old = Ev::new(&hex_of(1, 1), &author, 0, C0);
+    let mut tie_high = Ev::new(&format!("ff{}", &hex_of(1, 2)[2..]), &author, 0, C0 + 100);
+    tie_high.level = "lean";
+    let mut tie_low = Ev::new(&format!("00{}", &hex_of(1, 3)[2..]), &author, 0, C0 + 100);
+    tie_low.level = "meta";
+    let future = Ev::new(&hex_of(1, 4), &author, 0, C0 + 400_000);
+    let mut x = Ev::new(&hex_of(1, 5), &author, 30_023, C0);
+    x.tags = vec![vec!["d".to_owned(), "x".to_owned()]];
+    let mut y = Ev::new(&hex_of(1, 6), &author, 30_023, C0 + 50);
+    y.tags = vec![vec!["d".to_owned(), "y".to_owned()]];
+    let rec = Rec {
+        relays: vec![relay(1)],
+        events: vec![old.clone(), tie_high.clone(), tie_low.clone(), future.clone(), x.clone(), y.clone()],
+        sightings: vec![
+            Sg::of(&old, 1, "live", S0),
+            Sg::of(&tie_high, 1, "live", S0),
+            Sg::of(&tie_low, 1, "live", S0),
+            // arrived 32 h before its created_at: it does not compete
+            Sg::of(&future, 1, "live", S0),
+            Sg::of(&x, 1, "live", S0),
+            Sg::of(&y, 1, "live", S0),
+        ],
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let store = db.store_as("reader").await;
+    let address = |kind: u16, d: &str| {
+        Input::Address(Coordinate {
+            kind: Kind(kind),
+            pubkey: key(&author),
+            d: d.to_owned(),
+        })
+    };
+    let found = lookup::event(&store, &address(0, ""), None).await.unwrap();
+    assert_eq!(found.plan, Plan::Address);
+    let doc = found.doc;
+    assert_eq!(doc.event.id, tie_low.id);
+    assert_eq!(doc.level, Stored::Meta);
+    assert_eq!((doc.event.tags.as_ref(), doc.event.content.as_ref(), doc.event.sig.as_ref()), (None, None, None));
+    assert_eq!(doc.versions.map(|v| v.get()), Some(4));
+    assert!(!doc.marks.replaced);
+    for e in [&old, &tie_high, &future] {
+        let doc = lookup::event(&store, &Input::Event(id(&e.id)), None).await.unwrap().doc;
+        assert!(doc.marks.replaced, "{}", e.id);
+        assert_eq!(doc.versions.map(|v| v.get()), Some(4));
+    }
+    let lean = lookup::event(&store, &Input::Hex(id(&tie_high.id)), None).await.unwrap().doc;
+    assert_eq!((lean.level, lean.event.content, lean.event.tags.is_some()), (Stored::Lean, None, true));
+    let doc = lookup::event(&store, &address(30_023, "x"), None).await.unwrap().doc;
+    assert_eq!((doc.event.id, doc.versions.map(|v| v.get()), doc.marks.replaced), (x.id.clone(), Some(1), false));
+    assert!(matches!(
+        lookup::event(&store, &address(30_023, "z"), None).await,
+        Err(LookupError::NotFound)
+    ));
+    let plain = lookup::event(&store, &Input::Event(id(&x.id)), None).await.unwrap().doc;
+    assert_eq!(plain.ins, "2026-11-28");
+    assert_eq!(plain.links.sightings, format!("/v1/events/{}/sightings", x.id));
+    assert!(matches!(
+        lookup::event(&store, &Input::Author(key(&author)), None).await,
+        Err(LookupError::NotAnEvent)
+    ));
+}
+
+// Property: two stored events whose ids share their first 8 bytes (one id_index prefix) are each found by their own
+// id with their own body and sightings, and a third id of that prefix that is not stored is not found. Source of
+// truth: the rows below (docs/spec/data.md#locators: prefixes collide, the full id decides).
+#[tokio::test]
+async fn prefix_twins_are_told_apart() {
+    let db = fixture::database().await;
+    let a = Ev::new(&format!("{}{}", "77".repeat(8), "a1".repeat(24)), &hex_of(2, 1), 1, C0);
+    let mut b = Ev::new(&format!("{}{}", "77".repeat(8), "b2".repeat(24)), &hex_of(2, 1), 7, C0 + 5);
+    b.content = "+".to_owned();
+    let rec = Rec {
+        relays: vec![relay(1), relay(2)],
+        events: vec![a.clone(), b.clone()],
+        sightings: vec![Sg::of(&a, 1, "live", S0), Sg::of(&b, 2, "req", S0 + HOUR)],
+        sessions: vec![Ss::ok(2_001, 1, "req", C0 + 1, C0 + 2, S0), Ss::ok(2_002, 2, "req", C0 + 1, C0 + 2, S0)],
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let store = db.store_as("reader").await;
+    for (e, method) in [(&a, "live"), (&b, "req")] {
+        let doc = lookup::event(&store, &Input::Event(id(&e.id)), Some(S0 + DAY)).await.unwrap().doc;
+        assert_eq!((doc.event.id.as_str(), doc.event.kind), (e.id.as_str(), e.kind));
+        let s = doc.sightings.unwrap();
+        assert_eq!(s.rows, 1);
+        assert_eq!(serde_json::to_value(s.by_method).unwrap()[method], 1);
+        assert_eq!(doc.presence.map(|p| p.counts.served), Some(1));
+    }
+    let third = Input::Event(id(&format!("{}{}", "77".repeat(8), "c3".repeat(24))));
+    assert!(matches!(lookup::event(&store, &third, None).await, Err(LookupError::NotFound)));
+}
