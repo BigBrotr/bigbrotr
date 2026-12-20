@@ -8,6 +8,7 @@
 //! did not go out. The result gives each step that went out, with its answer and its time. The answers are a
 //! measurement: no copy goes to collect and no session row is written.
 
+use bigbrotr_core::permit::Permit;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::{Admitted, Reject};
@@ -153,7 +154,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let mut reserve = Some(permit);
         // The wait for room can outlast the credit, a pause, or `stop`.
-        self.ready().await?;
+        self.ready(&mut reserve).await?;
         let mut sub = self.sub();
         let mut s = self.measure(Method::Req);
         let answer = self
@@ -190,7 +191,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// Step 2: the reconciliation of the last hour against an empty local set. `None` when the `NEG-OPEN` did not go
     /// out.
     async fn nip77(&mut self, now: u64) -> Result<Option<Step>, NoResult> {
-        self.ready().await?;
+        self.ready(&mut None).await?;
         let piece = Piece {
             w: Window {
                 t_from: now.saturating_sub(HOUR),
@@ -235,13 +236,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(())
     }
 
-    /// A step may go out, and the history socket is open, dialled when there is none. A refused dial has gone the
-    /// refusal path.
-    async fn ready(&mut self) -> Result<(), NoResult> {
+    /// A step may go out, and the history socket is open, dialled when there is none with the step's `reserve`
+    /// given back while it dials (`History::open`). A refused dial has gone the refusal path.
+    async fn ready(&mut self, reserve: &mut Option<Permit>) -> Result<(), NoResult> {
         self.may_go()?;
-        if self.socket.is_none() {
-            self.socket = Some(self.dial().await.map_err(|_| NoResult)?);
-        }
+        self.socket = Some(self.open(reserve).await.map_err(|_| NoResult)?);
         Ok(())
     }
 

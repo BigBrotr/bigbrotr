@@ -2,7 +2,8 @@
 //! subscription at a time on it, the windows and body fetches in turn, at most one request in flight. A window is
 //! read by the paged REQ walk (`crate::walk`), with its spot checks; a body fetch asks ids, 500 per filter. Every
 //! request waits for room under the ceiling of its host (rule 6) and goes out only with the permit for its answer
-//! (rule 7, docs/spec/flow.md#permits); every message read holds a history permit. Under a bandwidth budget
+//! (rule 7, docs/spec/flow.md#permits); every message read holds a history permit, and a dial of the history socket
+//! holds none (`open`). Under a bandwidth budget
 //! (`Shared::bandwidth`) a request goes out only with its first take, the bytes its permit reserves, and the socket
 //! reads no byte past its takes (docs/spec/flow.md#governor, "Bandwidth"). A window of a NIP-77 relay is reconciled
 //! instead (`sync`). The class probe runs in the same queue (`probe`).
@@ -31,7 +32,7 @@ use super::{
 };
 use crate::addr::{Kind, RequestSlot};
 use crate::bandwidth::Take;
-use crate::dial::{Resolve, Socket};
+use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
@@ -92,8 +93,9 @@ pub(super) struct History<R> {
     /// The largest negentropy frame of the client, in bytes before hex (docs/spec/collect.md#class): halved, down to
     /// `neg::FRAME_MIN`, by a close or a `NOTICE` that refuses nothing right after one of our NIP-77 frames.
     frame_limit: usize,
-    /// The bytes of the history permit that the local set of the running NIP-77 session holds.
-    local: u64,
+    /// The history permit of the local set of the running NIP-77 session, with the answers of its samples until its
+    /// spot checks take them (`sync`).
+    local: Option<Permit>,
     /// What the history socket received in the bucket that runs (`Report::Delivered`).
     delivered: Deliveries,
 }
@@ -201,7 +203,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             subs: 0,
             page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
-            local: 0,
+            local: None,
             delivered: Deliveries::default(),
         }
     }
@@ -654,12 +656,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) -> Answer {
         let clock = self.ctx.shared.clock.clone();
         self.credit(reserve);
-        let mut socket = match self.socket.take() {
-            Some(socket) => socket,
-            None => match self.dial().await {
-                Ok(socket) => socket,
-                Err(answer) => return answer,
-            },
+        let mut socket = match self.open(reserve).await {
+            Ok(socket) => socket,
+            Err(answer) => return answer,
         };
         // The first take of the request: the bytes that its permit reserves for the answer.
         let reserved = reserve.as_ref().map_or(0, Permit::bytes);
@@ -919,10 +918,36 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
+    /// The history socket for the next request, dialled when there is none. A dial can wait long in the per-address
+    /// table, for a place of the address or for the new connections of the hour, and relays that are gone keep it
+    /// waiting, so the actor holds no history permit while it dials (docs/spec/flow.md#idle-pools): `reserve` and the
+    /// local set give their bytes back for the dial and take them again once the socket is open, so the request
+    /// still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). `Err` as `dial`, and `Lost`
+    /// when `stop` comes before the permits are back.
+    async fn open(&mut self, reserve: &mut Option<Permit>) -> Result<Socket, Answer> {
+        if let Some(socket) = self.socket.take() {
+            return Ok(socket);
+        }
+        // The permits drop here, their bytes back in the pool for the dial.
+        let bytes = |p: Permit| usize::try_from(p.bytes()).unwrap_or(usize::MAX);
+        let (held, local) = (reserve.take().map(bytes), self.local.take().map(bytes));
+        self.credit(&None);
+        let socket = self.dial().await?;
+        if let Some(local) = local {
+            self.local = Some(self.reserve(local).await.ok_or(Answer::Lost)?);
+        }
+        if let Some(held) = held {
+            *reserve = Some(self.reserve(held).await.ok_or(Answer::Lost)?);
+        }
+        self.credit(reserve);
+        Ok(socket)
+    }
+
     /// The history socket of the relay, on its own place of the per-address table. `Err`: `Refused` for an upgrade
-    /// answer of the refused class, `Unsent` when the dial failed, `Lost` when `stop` came first. tungstenite takes
-    /// the larger of the two message limits, so that a NIP-77 session can raise the limit of `Limit` on the same
-    /// socket; `Limit` reads with `message_max` until it does.
+    /// answer of the refused class, `Paused` when the pause of the host runs or begins while the dial waits for room
+    /// (`Table::admit`), `Unsent` when the dial failed, `Lost` when `stop` came first. tungstenite takes the larger of
+    /// the two message limits, so that a NIP-77 session can raise the limit of `Limit` on the same socket; `Limit`
+    /// reads with `message_max` until it does. Only `open` dials.
     async fn dial(&mut self) -> Result<Socket, Answer> {
         let s = &self.ctx.shared;
         let most = s.limits.message_max.max(s.limits.neg_message_max);
@@ -939,6 +964,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 self.ctx.dialled(None);
                 Ok(open.socket)
             }
+            // The request cannot go out (docs/spec/collect.md#backoff, rule 3); no connection was tried.
+            Err(e) if matches!(e.reason, DialError::Paused(_)) => Err(Answer::Paused),
             Err(e) => {
                 if self.ctx.refused_dial(&e).await {
                     return Err(Answer::Refused { open: false });
@@ -955,7 +982,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let held = reserve
             .as_ref()
             .map_or(0, Permit::bytes)
-            .saturating_add(self.local);
+            .saturating_add(self.local.as_ref().map_or(0, Permit::bytes));
         self.ctx.note(|s| s.credit_bytes = held);
     }
 
