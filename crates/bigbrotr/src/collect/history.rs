@@ -94,6 +94,7 @@ pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// What the runner reads beside the store: the relays of `[collect] relays`, the networks, `since` and provenance,
 /// and how often it reads and plans, on which clock.
+#[derive(Clone)]
 pub(super) struct Setup {
     pub(super) listed: BTreeSet<String>,
     pub(super) networks: Vec<Network>,

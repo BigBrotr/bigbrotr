@@ -1,14 +1,15 @@
 //! Property: `KindPolicy::new` gives each kind 0 to 65535 the level of the most specific rule, or the error of the
 //! rule set, by the precedence of docs/spec/config.md#kinds and #levels; the order of the rules changes nothing.
 //! Sources of truth: the case table below, written from config.md#kinds (kind > narrower range > wider range >
-//! class > `default`; partly overlapping ranges are an error; ephemeral kinds `skip` unless named by number or
-//! range; `lean` for an ephemeral kind and the class `ephemeral` are errors), and the class rule of NIP-01 as its
+//! `encrypted` > class > `default`; partly overlapping ranges are an error; ephemeral kinds `skip` unless named by
+//! number or range; `lean` for an ephemeral kind and the class `ephemeral` are errors), the kind table of
+//! config.md#encrypted and the set of collect.md#restricted, both copied by hand, and the class rule of NIP-01 as its
 //! text states it.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_core::policy::{KindClass, PolicyError, Selector};
+use bigbrotr_core::policy::{ENCRYPTED, KindClass, PolicyError, RESTRICTED, Selector};
 use bigbrotr_core::{Kind, KindPolicy, Level};
 
 use KindClass::{Addressable, Ephemeral, Regular, Replaceable};
@@ -157,6 +158,47 @@ fn precedence_table() {
             vec![(19999, Lean), (20000, Skip)],
         ),
         (
+            "encrypted beats a class; a kind and a range beat encrypted; a kind outside the group keeps its rule",
+            vec![
+                (c(Regular), Meta),
+                (c(Replaceable), Full),
+                (Selector::Encrypted, Lean),
+                (r(30000, 30099), Full),
+                (k(4), Full),
+            ],
+            Skip,
+            vec![
+                (4, Full),
+                (13, Lean),
+                (14, Meta),
+                (445, Lean),
+                (1059, Lean),
+                (1234, Lean),
+                (7374, Lean),
+                (7376, Lean),
+                (7377, Meta),
+                (10013, Lean),
+                (17375, Lean),
+                (17376, Full),
+                (30024, Full),
+                (30078, Full),
+                (31234, Lean),
+                (78, Skip),
+            ],
+        ),
+        (
+            "encrypted at skip, and full for every kind of the group",
+            vec![(Selector::Encrypted, Skip), (r(1000, 1999), Full)],
+            Meta,
+            vec![
+                (4, Skip),
+                (1059, Full),
+                (1234, Full),
+                (30024, Skip),
+                (1, Meta),
+            ],
+        ),
+        (
             "ranges that touch without sharing a kind",
             vec![(r(1000, 1499), Lean), (r(1500, 2500), Meta)],
             Full,
@@ -219,6 +261,11 @@ fn precedence_table() {
             PolicyError::Repeated(r(1, 9)),
         ),
         (
+            "the group twice",
+            vec![(Selector::Encrypted, Lean), (Selector::Encrypted, Full)],
+            PolicyError::Repeated(Selector::Encrypted),
+        ),
+        (
             "one class twice",
             vec![(c(Replaceable), Full), (c(Replaceable), Lean)],
             PolicyError::Repeated(c(Replaceable)),
@@ -233,6 +280,35 @@ fn precedence_table() {
             "{name}: reversed"
         );
     }
+}
+
+/// The group is a storage group only: at each level it moves exactly the kinds of the table of config.md#encrypted, and
+/// the restricted set of collect.md#restricted keeps its four kinds, of which 4 and 1059 are in both lists.
+#[test]
+fn encrypted_group_is_storage_only() {
+    let table: [u16; 12] = [
+        4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,
+    ];
+    assert_eq!(ENCRYPTED.map(|k| k.0), table);
+    for level in [Full, Lean, Meta, Skip] {
+        let p = KindPolicy::new(&[(Selector::Encrypted, level)], Full).unwrap();
+        let base = KindPolicy::new(&[], Full).unwrap();
+        for n in 0..=u16::MAX {
+            let want = if table.contains(&n) {
+                level
+            } else {
+                base.level(Kind(n))
+            };
+            assert_eq!(p.level(Kind(n)), want, "{level:?}: kind {n}");
+        }
+    }
+    let restricted: Vec<u16> = RESTRICTED.iter().map(|k| k.0).collect();
+    assert_eq!(restricted, [4, 78, 1059, 30078]);
+    let both: Vec<u16> = table
+        .into_iter()
+        .filter(|n| Kind(*n).is_restricted())
+        .collect();
+    assert_eq!(both, [4, 1059]);
 }
 
 /// NIP-01: regular for `1000 <= n < 10000 || 4 <= n < 45 || n == 1 || n == 2`, replaceable for
