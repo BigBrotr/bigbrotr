@@ -38,15 +38,26 @@ pub const LOCATORS: [Locator; 4] = [
     Locator::ByAuthor,
 ];
 
-/// What a command needs from outside the store: `[resources] disk_free_min` of the configuration file, the backup
+/// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and that passed its check
+/// (`config check`): its path and its `[resources] disk_free_min`. One value, so `backup run` copies the file whose
+/// `disk_free_min` it runs with: the `BIGBROTR_CONFIG` of the process names another file when `-c` is given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub path: PathBuf,
+    pub disk_free_min: DiskFreeMin,
+}
+
+/// What a command needs from outside the store: the configuration file and its `[resources] disk_free_min`, the backup
 /// target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the secret files, the SQL users and the
 /// path of `bigbrotr.toml.restored`. A database command does not read the configuration file: the app that has read
-/// it sets `disk_free_min`. clap fills it with `Default`: the environment of the process, and no `disk_free_min`, so a
-/// command that needs it and was not given it never guesses one that differs from the file collect runs with.
+/// and checked it sets `config`. clap fills it with `Default`: the environment of the process, and no `config`, so a
+/// command that needs it and was not given it never guesses a `disk_free_min` that differs from the file collect runs
+/// with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
-    /// `None`: the app did not read it. `backup run` and `backup verify` then refuse; `doctor` shows no guards.
-    pub disk_free_min: Option<DiskFreeMin>,
+    /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
+    /// refuse; `doctor` shows no guards.
+    pub config: Option<Checked>,
     /// `None`: no target, a setup gap (docs/spec/deploy.md#backup).
     pub backup_url: Option<String>,
     /// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, by default `/run/secrets/backup_credentials`.
@@ -64,7 +75,7 @@ pub struct Facts {
 impl Default for Facts {
     fn default() -> Facts {
         Facts {
-            disk_free_min: None,
+            config: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
@@ -85,9 +96,9 @@ impl Facts {
         Target::parse(url, || backup::credentials_in(&self.credentials))
     }
 
-    /// `disk_free_min`, or the refusal of a command that needs it (exit 2).
-    pub fn disk_free_min(&self, command: &str) -> Result<DiskFreeMin, Error> {
-        self.disk_free_min.ok_or_else(|| Error::BackupRefused {
+    /// The checked configuration file, or the refusal of a command that needs its `disk_free_min` (exit 2).
+    pub fn config(&self, command: &str) -> Result<&Checked, Error> {
+        self.config.as_ref().ok_or_else(|| Error::BackupRefused {
             reason: format!(
                 "{command} needs disk_free_min of [resources], and the configuration file was not read"
             ),
@@ -123,7 +134,8 @@ pub enum OpsCmd {
     /// Drop whole created_at months of the record (docs/spec/cli.md#prune)
     Prune(prune::Args),
     /// Restore a backup into empty engines (<id> · --list)
-    Restore(restore::Args),
+    // Boxed: three options and `Facts` make it the largest command, and `StoreCmd` holds `OpsCmd` inline.
+    Restore(Box<restore::Args>),
 }
 
 /// The document of each operations command, one variant per command; it serializes as that document.
