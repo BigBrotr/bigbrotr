@@ -587,11 +587,11 @@ full() {
 # The list comes from cargo, with no build of a test binary: the clippy of fast once more, on the test targets alone
 # (--tests: the targets with test = true, the ones that cargo test builds as test binaries) and with the messages as
 # JSON. After fast every unit of it is fresh, so cargo compiles nothing and names each target: 0.3 s for the 92
-# test targets on the development host (2026-12-20). Each "compiler-artifact" message of a target that cargo
-# compiles as a test ("profile": {"test": true}) is one test target.
+# test targets on the development host, 0.1 s on a hosted runner (2026-12-20). Each "compiler-artifact" message of a
+# target that cargo compiles as a test ("profile": {"test": true}) is one test target.
 # Until 2026-12-20 the list came from cargo test --no-run: fresh after the tests of full, but in checks, whose
 # cache holds clippy artefacts and no test build, a cold build of every test binary only for the list: 193 to 248 s
-# of a job of 262 to 437 s (hosted runs of 2026-12-19 and 2026-12-20).
+# of a job of 256 to 437 s (hosted runs of 2026-12-19 and 2026-12-20); with the new list the job took 155 s.
 covered() {
   built=$(mktemp)
   cargo clippy --workspace --tests --locked --message-format=json -- -D warnings > "$built"

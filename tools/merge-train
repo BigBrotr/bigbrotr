@@ -126,8 +126,9 @@ critical issue), "since" (its last review comment or commit, else its creation: 
      the round of a train of up to 3 PRs is at most 3 runs, 18 jobs: nothing waits. A larger train has a round of up
      to RUNS runs, 36 jobs (42 with dev alone before 2026-12-20), and GitHub gives runners to the jobs in the order
      of their runs. The tool does not make that round smaller: a round of 3 groups names the group of the bad PR,
-     not the PR, and the next round costs the time of one more run (about 520 s), more than the jobs of 3 more runs
-     wait (an estimate: 36 jobs of about 330 s on 20 runners, about 600 to 800 s for the round; not measured).
+     not the PR, and the next round costs the time of one more run. By a model of the 20 runners with the job
+     seconds of one hosted run (docs/spec/code.md#round-cost): a round of 6 runs takes 494 to 921 s, two rounds of
+     3 runs 988 s. Not measured on a real round.
    - The train without the last group starts first, and so on to the train without the first: of two trains that
      pass, the one with the older PRs merges, so the first runs to get runners are the ones that decide.
    - The round ends when it is decided (settled): no verdict of the runs that are left can change the train that

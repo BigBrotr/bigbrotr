@@ -131,7 +131,8 @@ jobs:
   # timeout-minutes: 1.5 x the estimate of a slow runner with a cold clippy and the design check: about 400 s
   # (PR #1550) and 92 to 127 s (runs 50470296330 and 50470293182, 2026-12-19, where that check ran because the
   # checkout had no origin/dev: the step below). The job builds no test binary: until 2026-12-20 the check of the
-  # shares built every one of them cold, 191 to 248 s of 262 to 437 s (tools/gate, covered).
+  # shares built every one of them cold, 191 to 248 s of 256 to 437 s (tools/gate, covered). Measured with no test
+  # build and no design check: 155 s (run 50682052100).
   checks:
     needs: changed
     if: needs.changed.outputs.run == 'true'
@@ -169,7 +170,8 @@ jobs:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
-    # 1.5 x the slowest run seen: 542 s (the push run 50676609356, 2026-12-20, with the steps in a row).
+    # 1.5 x the slowest run seen: 542 s (the push run 50676609356, 2026-12-20, with the steps in a row; 459 s with
+    # the same image build of 421 s and the steps beside it, run 50680845534).
     timeout-minutes: 14
     env:
       IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}
