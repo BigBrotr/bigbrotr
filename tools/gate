@@ -13,11 +13,13 @@
 #   tools/gate weights [log]         the test seconds of each slow test binary in a log of the shares (default
 #                                    .git/gate-tests.log), as lines for WEIGHTS below.
 #   tools/gate flaky [log]           the flaky tests of a gate log (default .git/gate-tests.log), one per line.
+#   tools/gate failed [log]          the tests of a gate log that are red after their retry, one per line: for the Lane
+#                                    line of the reporter issue (ci.yml, job report); no verdict reads it.
 #   tools/gate budget [log]          the test time of a gate log (default .git/gate-tests.log): the test seconds, the
 #                                    tests over the budget of one test, the 10 slowest tests.
 #   tools/gate self-test             the slot locks, the signal traps, the removal of stale checkouts, the split, the
-#                                    test runner and its file, the test count, the flaky tests and the test time of a
-#                                    log, the hard limit of one test, the priority.
+#                                    test runner and its file, the test count, the flaky tests, the failed tests and
+#                                    the test time of a log, the hard limit of one test, the priority.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
 # fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml), no tracked home path, the design site check when design/ differs from origin/dev. Under one minute when warm.
@@ -304,8 +306,8 @@ WEIGHTS='
 --test replay 5
 '
 
-# $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | budget LOG |
-# config. In the root of a checkout (flaky and budget: anywhere).
+# $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | failed LOG |
+# budget LOG | config. In the root of a checkout (flaky, failed and budget: anywhere).
 units() {
   WEIGHTS=$WEIGHTS BUDGET=$BUDGET python3 - "$@" <<'EOF'
 import json, os, re, subprocess, sys
@@ -468,6 +470,11 @@ elif mode == "flaky":
     if len(names) != counted:
         die("the summaries of nextest count %d flaky tests and the log names %d: %s" % (counted, len(names), names))
     for name in sorted(set(names)):
+        print(name)
+elif mode == "failed":
+    # The tests of a gate log that are red, "BINARY-ID TEST" per line: the lines of the list after a summary but
+    # FLAKY (that list names each test that was not green at once: a test that failed or was stopped on its retry too).
+    for name in sorted({"%s %s" % (binary, test) for status, _, binary, test, final in test_lines(sys.argv[2])[0] if final and status != "FLAKY"}):
         print(name)
 elif mode == "budget":
     # The test time of a gate log, three lines (docs/spec/code.md#test-budget); nothing for a log with no test line.
@@ -788,6 +795,7 @@ self_test() {
     "  TRY 2 FAIL [   7.003s] (3/4) a::bin/b m::red" "error: test run failed" "   Doc-tests a" \
     "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.20s" > "$ws/log"
   [ "$(units flaky "$ws/log")" = "a::t m::flaky" ] || fail "15. the flaky tests of a log: $(units flaky "$ws/log")"
+  [ "$(units failed "$ws/log")" = "a::bin/b m::red" ] || fail "15. the failed tests of a log: $(units failed "$ws/log")"
   [ "$(passed "$ws/log")" = 5 ] || fail "15. the tests that passed in a log with a failed and a flaky test: $(passed "$ws/log")"
   [ "$(cd "$ws" && units weights "$ws/log" | tr '\n' ' ')" = "--test t 9 --bin b 7 --doc 5 " ] || fail "15. the seconds of each unit: $(cd "$ws" && units weights "$ws/log")"
   # The test time of that log: every try counts in the test seconds (6.004 + 1.250 + 2.004 + 0.005 + 7.003 + 0.504),
@@ -801,11 +809,13 @@ self_test() {
   want=$(printf '%s\n' "test time: 512 test-s in 2 tests, 255.8 s per test" "over 30 s: 2 tests, 272 test-s" "slowest: 240 s a::t m::long; 32 s a::t m::ok")
   [ "$(units budget "$ws/slow")" = "$want" ] || fail "15. the test time of a log with a test over the hard limit: $(units budget "$ws/slow")"
   [ "$(passed "$ws/slow")" = 1 ] && [ -z "$(units flaky "$ws/slow")" ] || fail "15. a test that was stopped twice is no passed and no flaky test"
+  [ "$(units failed "$ws/slow")" = "a::t m::long" ] || fail "15. a test that was stopped twice is a failed test: $(units failed "$ws/slow")"
   [ -z "$(units budget /dev/null)" ] || fail "15. a log with no test line has a test time"
   sed -i 's/(1 slow, 1 flaky)/(1 slow, 2 flaky)/' "$ws/log"
   if units flaky "$ws/log" 2> /dev/null; then fail "15. a log that counts 2 flaky tests and names 1 was read"; fi
   echo "     Summary [  61.100s] 6 tests run: 6 passed (1 slow), 1 skipped" > "$ws/log"
   [ -z "$(units flaky "$ws/log")" ] || fail "15. a log with no flaky test names one"
+  [ -z "$(units failed "$ws/log")" ] || fail "15. a log with no failed test names one"
   # .config/nextest.toml: no file and test groups alone pass, as the file of this checkout does; a key that leaves a
   # test out, runs it again or passes one that fails is refused, and so is every other key.
   (cd "$ws" && units config) || fail "14. a checkout with no .config/nextest.toml failed"
@@ -880,7 +890,7 @@ case "$mode" in
     sleep 5 & wait $! ;;
   self-test)
     self_test ;;
-  weights|flaky|budget)
+  weights|flaky|failed|budget)
     log=${1:-$(git rev-parse --git-common-dir)/gate-tests.log}
     log=$(cd "$(dirname "$log")" && pwd)/$(basename "$log")
     cd "$(git rev-parse --show-toplevel)" && units "$mode" "$log" ;;

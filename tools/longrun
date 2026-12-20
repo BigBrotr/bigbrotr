@@ -45,7 +45,9 @@ ok only with evidence: an exit of OK_EXIT (default 0) and the job's pattern coun
 counts 1). empty: such an exit and no count, so nothing was proved. failed: any other exit, or the timeout of the job
 (TIMEOUT, else DEFAULT_TIMEOUT). A job leaves the queue when it starts (a job that waits for memory stays queued; a
 runner that dies loses the job, and the next "start" queues it again when it is due). A result that is not ok opens
-the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED.
+the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED. A new issue starts with
+the line "Lane: <lane>" when the path that the job needs (REQUIRES) is in a lane (tools/next --lane), with the label
+critical for a critical lane: in flight it holds a place of that lane.
 mutants (docs/spec/code.md#mutants): no cadence; "add mutants" checks COMMIT (an ancestor of origin/dev) and each FILE
 (a file at COMMIT), puts each file in its test set (MUTANT_SETS), lists the mutants of each set at COMMIT (cargo
 mutants --list, with --base the --in-diff of git diff BASE COMMIT), and queues ceil(n / n_max) entries per set, the
@@ -345,12 +347,22 @@ def held_out(root, jobs, scripts):
     return bad
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NEXT = os.path.join(ROOT, "tools", "next")  # its --lane names the lane of a path
 now = lambda: datetime.datetime.now(datetime.timezone.utc)
 fmt = lambda t: t.strftime("%Y-%m-%dT%H:%MZ")
 parse = lambda s: datetime.datetime.strptime(s, "%Y-%m-%dT%H:%MZ").replace(tzinfo=datetime.timezone.utc)
 
 def git(*args, cwd=None):
     return subprocess.run(("git",) + args, cwd=cwd or ROOT, capture_output=True, text=True).stdout.strip()
+
+def lane(job):
+    """("Lane: <lane>" and an empty line, the label arguments) for the new issue of a job that failed: the lane of its
+    REQUIRES path, as tools/next --lane prints it ("<lane>" or "<lane> critical"). No such path, no lane, or a tool
+    that fails: ("", []), and the issue is opened all the same."""
+    if job not in REQUIRES or not os.path.exists(NEXT):
+        return "", []
+    found = subprocess.run([NEXT, "--lane", REQUIRES[job]], capture_output=True, text=True).stdout.split()
+    return ("Lane: %s\n\n" % found[0], ["--label", "critical"] * (found[1:] == ["critical"])) if found else ("", [])
 
 def home():
     path = os.path.join(ROOT, git("rev-parse", "--git-common-dir") or ".git", "longrun")
@@ -695,7 +707,8 @@ def run_one(job, jobs, gh="gh", line=None):
             found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", 'in:title "%s"' % title, "--json", "number,title"],
                                    capture_output=True, text=True).stdout
             n = next((i["number"] for i in json.loads(found or "[]") if i["title"] == title), None)
-            subprocess.run([gh, "issue", "comment", str(n), "--body", body] if n else [gh, "issue", "create", "--title", title, "--body", body],
+            first, label = ("", []) if n else lane(job)
+            subprocess.run([gh, "issue", "comment", str(n), "--body", body] if n else [gh, "issue", "create", "--title", title, "--body", first + body] + label,
                            capture_output=True, text=True)
         if entry:
             queue_edit(lambda rows: [l for l in rows if l != line])
@@ -731,7 +744,7 @@ def runner(jobs, gh="gh"):
         os.rmdir(lock)
 
 def self_test():
-    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, GRACE, available, clock
+    global ROOT, NEXT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, GRACE, available, clock
     real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
     real_held_out = held_out(ROOT, JOBS, HELD_OUT)
     with open(os.path.join(ROOT, "crates/replay/src/loadtest/machine.rs")) as f:  # the memory of the small machine
@@ -740,6 +753,7 @@ def self_test():
     window = TIMEOUT.get("write-path")
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
+        NEXT = os.path.join(ROOT, "tools", "next")  # none until the case of the Lane line writes one
         # A fake docker: the file "containers" holds "<id> <compose project> running|paused"; each call goes to "docker.calls".
         state, docker_calls = os.path.join(ROOT, "containers"), os.path.join(ROOT, "docker.calls")
         DOCKER, CACHE, POLL, PAUSE = os.path.join(ROOT, "docker"), os.path.join(ROOT, "cache"), 0.05, {"heavy"}
@@ -789,7 +803,7 @@ def self_test():
         odd = {"odd": ("printf 'a\\000b\\n\\377c\\n'; exit 1", r"(\d+)", 24)}
         assert run_one("odd", odd, fake) == "failed", lines("results")  # the NUL raised ValueError in the issue call (#1798)
         calls = open(os.path.join(ROOT, "calls")).read()
-        assert "issue create --title longrun/odd failed --body " in calls and "\na\ufffdb\n\ufffdc\n" in calls, calls
+        assert "issue create --title longrun/odd failed --body Result failed at " in calls and "\na\ufffdb\n\ufffdc\n" in calls, calls
         head = git("rev-parse", "HEAD")
         assert due(jobs, head, t0 + datetime.timedelta(hours=1)) == ["slow"], "ran within its cadence: not due"
         print("--- a job with no result yet that runs now is not due; when its runner died, it is due again")
@@ -901,6 +915,23 @@ def self_test():
         second = git("rev-parse", "HEAD")
         assert due(gated, second, t0) == ["dens", "mut"], "its command merged: due"
         assert run_one("mut", gated, fake) == "ok", "a match with no number counts 1"
+        print("--- the new issue of a failed job starts with the Lane line of its REQUIRES path; a comment on the open one does not")
+        os.makedirs(os.path.dirname(NEXT))
+        with open(NEXT, "w") as f:  # tools/next --lane PATH: the lane, and " critical" for a critical lane
+            f.write('#!/bin/sh\n[ "$1" = --lane ] || exit 1\ncase "$2" in gates/*) echo gates ;; crates/*) echo "store critical" ;; bad/*) exit 1 ;; esac\n')
+        os.chmod(NEXT, 0o755)
+        broke, said = {j: ("exit 1", r"(\d+)", 1) for j in ("in-gates", "in-store", "in-none", "tool-fails", "no-path")}, lambda: open(os.path.join(ROOT, "calls")).read()
+        REQUIRES.update({"in-gates": "gates/c/density", "in-store": "crates/a.rs", "in-none": "tools/x", "tool-fails": "bad/x"})
+        assert all(run_one(j, broke, fake) == "failed" for j in broke), lines("results")
+        assert "issue create --title longrun/in-gates failed --body Lane: gates\n\nResult failed at " in said() and "in-gates failed --label" not in said(), said()
+        assert "issue create --title longrun/in-store failed --body Lane: store\n\nResult failed at " in said() and said().count("--label critical") == 1, said()
+        assert all("issue create --title longrun/%s failed --body Result failed at " % j in said() for j in ("in-none", "tool-fails", "no-path")), \
+            "no lane, a tool that fails, no REQUIRES path: no line, and the issue is opened all the same"
+        with open(os.path.join(ROOT, "list.json"), "w") as f:
+            json.dump([{"number": 77, "title": "longrun/in-gates failed"}], f)
+        assert run_one("in-gates", broke, fake) == "failed" and "issue comment 77 --body Result failed at " in said(), "the open issue is never edited"
+        os.remove(os.path.join(ROOT, "list.json")); os.remove(NEXT)
+        REQUIRES = {"dens": "gates/c/density"}
         later = t0 + datetime.timedelta(hours=3)
         subprocess.run(["git", "-C", ROOT, "commit", "-q", "--allow-empty", "-m", "e"], check=True)
         assert "mut" not in due(gated, git("rev-parse", "HEAD"), later), "no PATHS change since its result: not due"

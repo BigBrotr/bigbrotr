@@ -37,6 +37,8 @@
 # twice is red. A test that fails and then passes is flaky: the share stays green, prints "flaky: <test>", and the
 # job report opens one issue "flaky: <test>" with the label correctness, or adds a comment to the open one, also
 # for a run of a branch train/*. No other retry: never a loop, never a second run of a job to get green.
+# A new reporter issue starts with the line "Lane: <lane>" when its tests are in one lane (tools/next --lane: the
+# flaky test; for "ci/tests failed" the tests that failed in the shares), with the label critical for a critical lane.
 # A job's timeout-minutes: about 1.5 times its slowest run seen. A step that needs the network is
 # retried once.
 # Action tags: checkout and upload-artifact from the playbook template (checked there on
@@ -93,12 +95,17 @@ jobs:
         part: [1, 2, 3, 4]
     name: tests ${{ matrix.part }}/${{ strategy.job-total }}
     # The flaky tests of each share, for the job report. The jobs of a matrix share one set of outputs, so each share
-    # writes the output of its own number: one line per number of the list part.
+    # writes the output of its own number: one line per number of the list part. The failed tests too: the job report
+    # reads only their lane.
     outputs:
       flaky_1: ${{ steps.flaky.outputs.flaky_1 }}
       flaky_2: ${{ steps.flaky.outputs.flaky_2 }}
       flaky_3: ${{ steps.flaky.outputs.flaky_3 }}
       flaky_4: ${{ steps.flaky.outputs.flaky_4 }}
+      failed_1: ${{ steps.flaky.outputs.failed_1 }}
+      failed_2: ${{ steps.flaky.outputs.failed_2 }}
+      failed_3: ${{ steps.flaky.outputs.failed_3 }}
+      failed_4: ${{ steps.flaky.outputs.failed_4 }}
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
@@ -127,6 +134,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           { echo "flaky_${{ matrix.part }}<<END_OF_FLAKY"; [ ! -f .git/gate-tests.log ] || tools/gate flaky; echo END_OF_FLAKY; } >> "$GITHUB_OUTPUT"
+          # A hint for the Lane line of "ci/tests failed": it never changes the result of the share.
+          { echo "failed_${{ matrix.part }}<<END_OF_FAILED"; [ ! -f .git/gate-tests.log ] || tools/gate failed || true; echo END_OF_FAILED; } >> "$GITHUB_OUTPUT"
 
   # timeout-minutes: 1.5 x the estimate of a slow runner with a cold clippy and the design check: about 400 s
   # (PR #1550) and 92 to 127 s (runs 50470296330 and 50470293182, 2026-12-19, where that check ran because the
@@ -353,13 +362,18 @@ jobs:
   # A failed job: only on dev, never for a branch train/* (the merge train reads that run itself). A flaky test: on
   # dev and on a branch train/*, also in a green run: the gates of the merges are where most tests run, and a test
   # that is flaky there is flaky on dev. Not for a run by hand on another branch: its tests may be flaky by its own
-  # change. No flaky test and no failed job: the job does not run.
+  # change. No flaky test and no failed job: the job does not run (a red run of a branch train/* has the failed
+  # tests in the outputs of the shares, so the job runs there and opens nothing).
+  # The checkout is for tools/next --lane, which reads ROADMAP.md and the test files: the Lane line of a new issue is
+  # the one lane of the files of its tests. With no lane, two lanes or a tool that fails: no line, and the issue is
+  # opened all the same. timeout-minutes: the checkout and up to a few gh calls (estimate; 1 before the checkout).
   report:
     if: ${{ !cancelled() && ((failure() && github.ref == 'refs/heads/dev') || ((github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) && join(needs.tests.outputs.*, '') != '')) }}
     needs: [tests, checks, release-build, long, fuzz-targets, fuzz]
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 3
     steps:
+      - uses: actions/checkout@v7
       - name: One reporter issue per failed job, one issue per flaky test
         env:
           GH_TOKEN: ${{ github.token }}
@@ -368,18 +382,31 @@ jobs:
           BODY: "Red run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}). Suspects, main..${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/compare/main...${{ github.sha }}"
           FLAKY: "This test failed and then passed on its one retry (docs/spec/code.md#flaky): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}, ${{ github.ref_name }}). The log of its share has the output of the failed try. Find the cause and remove it; a longer timeout or a retry in the test is no fix."
         run: |
+          # $@: tests, "<binary id> <test>" each. Sets first (the Lane line and an empty line, or nothing) and label.
+          lane() {
+            found=$([ $# -eq 0 ] || tools/next --lane "$@" < /dev/null) || found=
+            first=${found:+Lane: ${found%% *}$'\n\n'}; label=()
+            case "$found" in *" critical") label=(--label critical) ;; esac
+          }
           if [ "$GITHUB_REF" = refs/heads/dev ]; then
             for job in $(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result == "failure") | .key'); do
               title="ci/$job failed"
               n=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
               if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"
-              else gh issue create --title "$title" --body "$BODY"; fi
+              else
+                mapfile -t failed < <([ "$job" != tests ] || echo "$NEEDS" | jq -r '.tests.outputs // {} | to_entries[] | select(.key | startswith("failed_")) | .value' | grep . | sort -u)
+                lane "${failed[@]}"
+                gh issue create --title "$title" "${label[@]}" --body "$first$BODY"
+              fi
             done
           fi
           # The open issues by the list of the label, not by a search: a search does not find an issue of a few seconds ago.
-          echo "$NEEDS" | jq -r '.tests.outputs // {} | .[]' | { grep . || true; } | sort -u | while IFS= read -r test; do
+          echo "$NEEDS" | jq -r '.tests.outputs // {} | to_entries[] | select(.key | startswith("flaky_")) | .value' | { grep . || true; } | sort -u | while IFS= read -r test; do
             title="flaky: $test"
             n=$(gh issue list --state open --label correctness --limit 500 --json number,title < /dev/null | jq -r --arg title "$title" 'map(select(.title == $title)) | .[0].number // empty')
             if [ -n "$n" ]; then gh issue comment "$n" --body "$FLAKY" < /dev/null
-            else gh issue create --title "$title" --label correctness --body "$FLAKY" < /dev/null; fi
+            else
+              lane "$test"
+              gh issue create --title "$title" --label correctness "${label[@]}" --body "$first$FLAKY" < /dev/null
+            fi
           done
