@@ -435,6 +435,7 @@ impl Server {
                 next_live: 0,
                 next_streamed: 0,
                 counters: Counters::default(),
+                history_at: None,
                 tasks: Vec::new(),
                 held: Vec::new(),
             }));
@@ -545,6 +546,13 @@ impl Handle {
 
     pub fn counters(&self, relay: usize) -> Counters {
         lock(&self.shared.relays[relay]).counters.clone()
+    }
+
+    /// The time of the first history request that the relay received: a `COUNT`, a `NEG-OPEN`, or a `REQ` with
+    /// `since` or `until` and a `limit` above 0 (docs/spec/code.md#load-row3); `None` before it. A live
+    /// subscription (`limit` 0), a fetch by `ids` and a NIP-11 GET are none.
+    pub fn history_started(&self, relay: usize) -> Option<Instant> {
+        lock(&self.shared.relays[relay]).history_at
     }
 
     /// The open subscriptions of the relay that ask live events only (every filter with `limit` 0), over its
@@ -713,6 +721,18 @@ impl Handle {
         for conn in r.conns.values() {
             let _ = conn.tx.send(Out::Close);
         }
+    }
+}
+
+/// A message that asks history of a window: a `COUNT`, a `NEG-OPEN`, or a `REQ` of which a filter has `since` or
+/// `until` and a `limit` above 0 (docs/spec/code.md#load-row3).
+fn asks_history(msg: &wire::ClientMsg) -> bool {
+    match msg {
+        wire::ClientMsg::Count { .. } | wire::ClientMsg::NegOpen { .. } => true,
+        wire::ClientMsg::Req { filters, .. } => filters
+            .iter()
+            .any(|f| (f.since.is_some() || f.until.is_some()) && f.limit.is_some_and(|l| l > 0)),
+        _ => false,
     }
 }
 
@@ -915,6 +935,8 @@ struct Relay {
     /// The number of the next event of `Hostile::Flood` or `Hostile::BadSigs`; a restart goes on from it.
     next_streamed: u64,
     counters: Counters,
+    /// The first history request the relay received (`asks_history`): load test row 3 starts its clock at it.
+    history_at: Option<Instant>,
     /// The accept loop, which owns the connection tasks, and the live pusher.
     tasks: Vec<JoinHandle<()>>,
     /// The ports of the own listeners while killed (`hold`).
@@ -990,6 +1012,13 @@ fn replace_key(e: &Event) -> Option<(PubKey, Kind, &str)> {
 const DUPLICATE: &str = "duplicate: this relay holds this event or a newer version";
 
 impl Relay {
+    /// Keeps the time of the first history request (`asks_history`), refused or not.
+    fn note_history(&mut self, msg: &Result<wire::ClientMsg, wire::Refused>) {
+        if self.history_at.is_none() && msg.as_ref().is_ok_and(asks_history) {
+            self.history_at = Some(Instant::now());
+        }
+    }
+
     fn url(&self) -> String {
         let path = self.path.as_ref().map_or("", |(_, p)| p.as_str());
         format!("ws://{}{path}", self.addr)
@@ -1141,6 +1170,7 @@ impl Relay {
     }
 
     fn on_msg(&mut self, conn: u64, msg: Result<wire::ClientMsg, wire::Refused>) {
+        self.note_history(&msg);
         let Some(mode) = self.conns.get(&conn).map(|c| c.mode.clone()) else {
             return;
         };
@@ -1788,6 +1818,7 @@ impl Relay {
         conn: u64,
         msg: Result<wire::ClientMsg, wire::Refused>,
     ) -> Option<Read> {
+        self.note_history(&msg);
         let read = match msg {
             Ok(wire::ClientMsg::Req { sub, filters }) => {
                 self.refusal(None, &sub, false);

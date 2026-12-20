@@ -111,8 +111,15 @@ fn build(dir: &Path, lines: &[Line], relays: usize) -> Store {
         .flat_map(|(e, on)| tsv_line(on, &e.to_json()))
         .collect();
     std::fs::write(&file, text).unwrap();
-    let (store, built) =
-        Store::build(&file, &dir.join("store"), relays, MAX_EVENT_SIZE, 4).unwrap();
+    let (store, built) = Store::build(
+        &file,
+        &dir.join("store"),
+        relays,
+        MAX_EVENT_SIZE,
+        4,
+        &|_| false,
+    )
+    .unwrap();
     let pairs: usize = lines.iter().map(|(_, on)| on.len()).sum();
     assert_eq!(built.events, u64::try_from(lines.len()).unwrap());
     assert_eq!(built.pairs, u64::try_from(pairs).unwrap());
@@ -436,6 +443,7 @@ fn skips_as_feed() {
         2,
         MAX_EVENT_SIZE,
         2,
+        &|_| false,
     )
     .unwrap();
     assert_eq!(built.skipped.counts(), want);
