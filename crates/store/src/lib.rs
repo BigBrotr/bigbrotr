@@ -18,6 +18,7 @@ pub mod metrics;
 pub mod migrations;
 pub mod ops;
 pub mod pg;
+pub mod registry;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod transfer;

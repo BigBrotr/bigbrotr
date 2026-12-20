@@ -1,7 +1,8 @@
 //! `Coordination`: the status rows, from PostgreSQL alone, so `status` works while ClickHouse is down and shows the
 //! last state while collect is stopped (docs/spec/flow.md#status, DECISIONS.md "The status rows"): their reads, the
 //! writes of collect into `relay_status`, the tick and the host pause (docs/spec/collect.md#backoff), and the row of
-//! each other role at its tick (`role_status`, docs/spec/data.md#postgresql).
+//! each other role at its tick (`role_status`, docs/spec/data.md#postgresql). The user transitions of `relay add`,
+//! `relay block` and `relay unblock` are in `registry`.
 //!
 //! One connection, opened again after it ended (a restart of PostgreSQL, a terminated backend): a read or an
 //! idempotent write runs again once on the new connection, a count only when PostgreSQL answered that it ended the
@@ -176,7 +177,8 @@ impl Coordination {
         .await
     }
 
-    async fn run<T, F, Fut>(&self, again: Again, call: F) -> Result<T, Error>
+    /// Runs `call` on the one connection, as `pg::Connection::run`: the user transitions of `registry` take it too.
+    pub(crate) async fn run<T, F, Fut>(&self, again: Again, call: F) -> Result<T, Error>
     where
         F: Fn(Client) -> Fut,
         Fut: Future<Output = (Client, Result<T, Error>)>,

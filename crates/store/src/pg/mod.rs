@@ -19,7 +19,7 @@ use tokio_postgres::Client;
 
 use crate::chain::Clock;
 use crate::writer::{Ack, Change, Epoch, Stream};
-use crate::{Error, Store, pg_error};
+use crate::{Error, Store, pg_error, registry};
 use lock::Key;
 use rows::marked_day::{self, Locator};
 use rows::{collect_fence, collect_stop, epoch_journal, relay_status, repeats, text_enum, wanted};
@@ -73,55 +73,29 @@ impl Store {
     }
 
     /// The registry id of `url` and the id of its host: the `host` and `relay` rows are inserted when missing, with
-    /// `source` as the discovery source (docs/spec/data.md#postgresql). The writer copies the row into `relays` in the
-    /// first step of the first epoch that cites the id, so the copy is in ClickHouse before any row of the relay.
-    /// Collect writes the host into each `checks` row of its own connections (docs/spec/census.md#check-result). A
-    /// relay row that is there keeps its host, also none: the host is then 0 (`host_id`), which `Epoch::push_check`
-    /// refuses.
+    /// `source` as the discovery source (docs/spec/data.md#postgresql). A candidate of the URL, `waiting` or `expired`,
+    /// gives way to the relay, which takes its discovery columns: one URL has one row (docs/spec/census.md#registry-writes).
+    /// One transaction on the store's transaction connection: the URL lock, then the relay, so a writer of the same URL
+    /// at once (the census, `relay add`, `relay block`, a seed) waits or is waited for, and never leaves a second row.
+    /// The writer copies the row into `relays` in the first step of the first epoch that cites the id, so the copy is in
+    /// ClickHouse before any row of the relay. Collect writes the host into each `checks` row of its own connections
+    /// (docs/spec/census.md#check-result). A relay row that is there keeps its host, also none: the host is then 0
+    /// (`host_id`), which `Epoch::push_check` refuses.
     pub async fn relay_host(&self, url: &RelayUrl, source: &str) -> Result<(RelayId, u32), Error> {
-        let network = url.network().as_str();
-        let at = "insert the relay row";
-        // Each statement keeps a row that is there: the call runs again whole.
-        let (id, host): (i32, Option<i32>) = self
-            .postgres_run(Again::Always, |pg| async move {
-                pg.execute(
-                    "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
-                    &[&url.host(), &network],
-                )
-                .await
-                .map_err(pg_error("insert the host row"))?;
-                // norm_version 1: the URL rules v1 of core::url (docs/spec/census.md#url-rules).
-                let row = pg
-                    .query_opt(
-                        "WITH new AS (\
-                           INSERT INTO relay (url, norm_version, host, network, state, state_at, secret_path, \
-                                              discovered_at, discovered_source) \
-                           SELECT $1, 1, h.id, $2, 'active', now(), $3, now(), $4 FROM host h WHERE h.name = $5 \
-                           ON CONFLICT (url) DO NOTHING RETURNING id, host) \
-                         SELECT id, host FROM new UNION ALL SELECT id, host FROM relay WHERE url = $1",
-                        &[
-                            &url.as_str(),
-                            &network,
-                            &url.secret_path(),
-                            &source,
-                            &url.host(),
-                        ],
-                    )
-                    .await
-                    .map_err(pg_error(at))?;
-                // No row: another session inserted the URL and committed after this statement read its snapshot, so
-                // the insert did nothing and the read did not see the row. A new statement sees it.
-                let row = match row {
-                    Some(row) => row,
-                    None => pg
-                        .query_one("SELECT id, host FROM relay WHERE url = $1", &[&url.as_str()])
-                        .await
-                        .map_err(pg_error(at))?,
-                };
-                Ok((
-                    row.try_get(0).map_err(pg_error(at))?,
-                    row.try_get(1).map_err(pg_error(at))?,
-                ))
+        let at = "enter a relay row";
+        let now = SystemTime::now();
+        let (mut slot, seen) = self.pg_tx.lock().await;
+        // The transaction finds the row that a first run committed: after an end of its connection it runs again whole.
+        let (id, host) = slot
+            .run(Again::Always, seen, |mut c| async move {
+                let entered = async {
+                    let tx = c.transaction().await.map_err(pg_error(at))?;
+                    let entered = registry::relay_of_url(&tx, url, source, now).await?;
+                    tx.commit().await.map_err(pg_error(at))?;
+                    Ok(entered)
+                }
+                .await;
+                (c, entered)
             })
             .await?;
         let id = u32::try_from(id).map_err(|_| Error::NoRelay { relay: 0 })?;
