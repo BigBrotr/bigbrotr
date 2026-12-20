@@ -187,6 +187,8 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         policy: Arc::new(KindPolicy::all(Level::Full)),
         fingerprints: Arc::new(|_| None),
         bandwidth: None,
+        samples: false,
+        evidence: false,
     };
     let pool = Pool::new(0, HISTORY_BYTES, MESSAGE_POOL);
     pool.credit().set(HISTORY_BYTES);

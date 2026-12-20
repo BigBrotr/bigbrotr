@@ -96,6 +96,10 @@ async fn overflow_window_covers() {
                 wanted: 0,
                 depth_limit: None,
                 covered,
+                broad_filters: false,
+                probed_at: None,
+                refused: Vec::new(),
+                recovered: Vec::new(),
             });
         }
         let steps = plan::next(&Inputs {

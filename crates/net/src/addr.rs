@@ -26,6 +26,10 @@ pub use cdn::{CdnError, CdnRanges};
 
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
+/// The start value of the global pace of new connections (`Table::pace`): the path of the development host carried
+/// 600 of 600 new IPv4 connections at 20 a second, and 1,500 of 1,500 at 50 a second (the owner's measurement on
+/// #1072, after the tunnel; before it the path broke at 20 a second, `DECISIONS.md`, the row of the probe budget).
+pub const NEW_CONNECTIONS_PER_SECOND: usize = 20;
 /// Live sockets of collect per address; the relays beyond get socket state `revisit`.
 pub const LIVE_SOCKETS: usize = 32;
 /// History, audit and body fetch sockets of collect per address.
@@ -109,6 +113,9 @@ pub struct SocketSlot {
     table: Arc<Inner>,
     /// `None` on a CDN address: no cap, nothing to return.
     counted: Option<(IpAddr, Kind)>,
+    /// The host whose open sockets count this one (`Table::host_sockets`): set on the socket that the dial opened,
+    /// never on a place that lost the race.
+    host: Option<String>,
 }
 
 impl fmt::Debug for SocketSlot {
@@ -119,8 +126,31 @@ impl fmt::Debug for SocketSlot {
     }
 }
 
+impl SocketSlot {
+    /// The socket of this place is open: it counts in the open sockets of `relay`'s host until it drops.
+    pub(crate) fn opened(&mut self, relay: &RelayUrl) {
+        let host = relay.host().to_owned();
+        *self
+            .table
+            .state()
+            .host_sockets
+            .entry(host.clone())
+            .or_default() += 1;
+        self.host = Some(host);
+    }
+}
+
 impl Drop for SocketSlot {
     fn drop(&mut self) {
+        if let Some(host) = self.host.take() {
+            let mut state = self.table.state();
+            if let Some(held) = state.host_sockets.get_mut(&host) {
+                *held = held.saturating_sub(1);
+                if *held == 0 {
+                    state.host_sockets.remove(&host);
+                }
+            }
+        }
         if let Some(key) = self.counted {
             if let Some(held) = self.table.state().sockets.get_mut(&key) {
                 *held = held.saturating_sub(1);
@@ -232,7 +262,12 @@ impl Host {
 #[derive(Default)]
 struct State {
     opens: HashMap<IpAddr, Window>,
+    /// The opens of every address, for the global pace (`Table::pace`); `pace` `None`: no global pace.
+    all_opens: Window,
+    pace: Option<usize>,
     sockets: HashMap<(IpAddr, Kind), usize>,
+    /// The open sockets of each host, live and other together (`Table::host_sockets`).
+    host_sockets: HashMap<String, usize>,
     relays: HashMap<String, Window>,
     hosts: HashMap<String, Host>,
     /// The pause ends of the hosts that count in `bb_net_hosts_paused`, the first on top; an end that a longer
@@ -341,6 +376,25 @@ impl Table {
         }
     }
 
+    /// From now on at most `per_s` connection opens in any second over every address of the table, beside the limit
+    /// of each address: a start that dials thousands of relays at once never opens more new connections a second
+    /// than the path of the host carries. `NEW_CONNECTIONS_PER_SECOND` is the start value; a table never paced has
+    /// no global pace. `per_s` 0 opens nothing: the caller refuses it.
+    pub fn pace(&self, per_s: usize) {
+        self.inner.state().pace = Some(per_s);
+    }
+
+    /// The open sockets of the process to relays of the host of `relay`, live and other together: the `host_sockets`
+    /// of an `open` row (docs/spec/census.md#check-result).
+    pub fn host_sockets(&self, relay: &RelayUrl) -> usize {
+        self.inner
+            .state()
+            .host_sockets
+            .get(relay.host())
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// The provider of the CDN range that holds `ip`, for the `cdn` field of an `open` row
     /// (docs/spec/census.md#check-result); `None` outside every range.
     pub fn cdn(&self, ip: IpAddr) -> Option<&str> {
@@ -357,17 +411,22 @@ impl Table {
         &self.inner.metrics
     }
 
-    /// One connection open to `ip` now, or the wait until the address has room.
+    /// One connection open to `ip` now, or the wait until the address and the global pace have room.
     pub fn try_open(&self, ip: IpAddr) -> Result<(), Duration> {
         let now = self.inner.clock.now();
-        let mut state = self.inner.state();
+        let mut guard = self.inner.state();
+        let state = &mut *guard;
         let opens = state.opens.entry(reached(ip)).or_default();
         opens.room(now, SECOND, OPENS_PER_SECOND)?;
+        if let Some(pace) = state.pace {
+            state.all_opens.room(now, SECOND, pace)?;
+            state.all_opens.take(now);
+        }
         opens.take(now);
         Ok(())
     }
 
-    /// Waits until `ip` has room for one more open, and counts it.
+    /// Waits until `ip` and the global pace have room for one more open, and counts it.
     pub async fn open(&self, ip: IpAddr) {
         self.wait(|| self.try_open(ip).map_err(Some)).await;
     }
@@ -386,6 +445,7 @@ impl Table {
             return Some(SocketSlot {
                 table: Arc::clone(&self.inner),
                 counted: None,
+                host: None,
             });
         }
         let held = state.sockets.entry((ip, kind)).or_default();
@@ -396,6 +456,7 @@ impl Table {
         Some(SocketSlot {
             table: Arc::clone(&self.inner),
             counted: Some((ip, kind)),
+            host: None,
         })
     }
 
