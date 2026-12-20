@@ -5,7 +5,7 @@ Milestone: v0.4
 
 **Goal.** `tests/acceptance/v0.4-loadtest.sh` judges load test row 3 with the v0.4 jobs active (`docs/EXIT.md#v0.4` row 13), so that the v0.4 close cannot pass a run whose jobs were idle.
 
-**Context.** `docs/spec/code.md#load-test`: a release that adds a background job passes row 3 again with it active, and a red row blocks the tag. No v0.4 script reads a load report today. `#closed-days` gives the two bounds (estimates); #v04-measure-crash-statistics builds their measures, and a bound that changes there changes here. `tests/acceptance/` is the owner's.
+**Context.** `docs/spec/code.md#load-test`: a release that adds a background job passes row 3 again with it active, and a red row blocks the tag. No v0.4 script reads a load report today. This script copies the two bounds of row 13 (start values); #v04-measure-crash-statistics builds their measures. A plan PR that moves one has a `needs-owner` file with the new script line. `tests/acceptance/` is the owner's.
 
 **Design.** The new file (tried on planted reports: idle jobs, 359 s, a gap of 121 s and a missing measure each exit 1):
 

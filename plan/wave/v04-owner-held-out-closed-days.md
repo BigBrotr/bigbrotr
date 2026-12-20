@@ -29,7 +29,7 @@ In `v0.4-crash.sh`, a header line after the `statistics_differences` one: "stati
          'select((.statistics_rows | type) != "number" or .statistics_rows <= 0)|compared no statistics row' \
 ```
 
-The Close then runs `v0.4-roundtrip.sh` alone inside the window: `tests/acceptance/run v0.4` runs the export, crash and load scripts first (#v04-owner-held-out-loadtest).
+At the Close, the crash and load reports come first (`tools/longrun`); `tests/acceptance/run v0.4` starts so that its export ends inside the window (#v04-owner-held-out-loadtest).
 
 **Acceptance**
 - [ ] `tests/acceptance/` on `dev` holds both changes; `sh -n` passes on both files, and `v0.4-roundtrip.sh` started at 12:00 UTC exits 1 naming the window before any install
