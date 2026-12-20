@@ -1445,8 +1445,8 @@ ORDER BY kind, k;
 -- 8. Publication delay, live sightings only, by kind, gift wraps left out (q-67)
 SELECT kind, round(quantile(0.5)(d), 2) AS p50_s, round(quantile(0.95)(d), 1) AS p95_s,
        countIf(d < -60) AS future_dated, count() AS events
-FROM (SELECT id, any(kind) AS kind, (toUnixTimestamp64Milli(min(first_seen)) - any(created_at) * 1000) / 1000 AS d
-      FROM bb.sighting WHERE method = 'live' AND src = 0 AND kind != 1059 AND created_at >= 1796083200 AND created_at < 1796774400 GROUP BY id)
+FROM (SELECT id, kind, (toUnixTimestamp64Milli(min(first_seen)) - any(created_at) * 1000) / 1000 AS d
+      FROM bb.sighting WHERE method = 'live' AND src = 0 AND kind != 1059 AND created_at >= 1796083200 AND created_at < 1796774400 GROUP BY id, kind)
 GROUP BY kind ORDER BY events DESC LIMIT 5;
 
 -- 9. Coverage of a relay's history, per month (q-53, q-58): a month without an ok session is unknown, not empty

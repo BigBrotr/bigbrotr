@@ -7,6 +7,7 @@ reference pages are generated from the binary of that version when the site is b
 - [Configuration keys](reference/configuration.md): every key of `bigbrotr.toml`, its value and where it comes from.
 - [Metrics](reference/metrics.md): every metric that the roles export.
 - [JSON documents](reference/schemas.md): the JSON Schema of the `--json` output of each command.
+- [SQL recipes](sql-recipes.md): questions answered with the `bb.*` views, each one run in a test.
 
 ## Which version you run
 
