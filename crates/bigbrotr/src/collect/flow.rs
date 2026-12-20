@@ -354,7 +354,7 @@ pub(super) struct Flow {
 /// The name of the role on the connection of its schema lock: `migrate` names the holders (docs/spec/deploy.md#upgrade).
 pub(super) const ROLE: &str = "collect";
 /// The longest wait to take the schema lock again on a new connection. A take that waits has a `migrate` in front of
-/// it, which holds the lock in exclusive mode and applies: the role ends instead of writing beside it.
+/// it, which holds the lock in exclusive mode and applies: the role ends with no last epoch beside it.
 const RETAKE: Duration = Duration::from_secs(2);
 
 /// What a read of the schema lock at a tick asks of the role, once.
@@ -373,6 +373,8 @@ pub(super) enum Asked {
 pub(super) struct Schema {
     lock: SchemaLock,
     ask: Option<oneshot::Sender<Asked>>,
+    /// Why the hold cannot be proven again. It is final: the role ends, so no later read takes the lock again.
+    lost: Option<&'static str>,
 }
 
 impl Schema {
@@ -380,6 +382,7 @@ impl Schema {
         Schema {
             lock,
             ask: Some(ask),
+            lost: None,
         }
     }
 
@@ -388,32 +391,43 @@ impl Schema {
         self.lock.release().await
     }
 
-    /// Reads the announcement on the connection of the lock, at a governor tick. A live one asks for the pause. A read
-    /// that fails may have lost the lock with its connection: the lock is taken again on a new one (`retake`), and a
-    /// hold that cannot be proven asks the role to end. The epochs between the end of the connection and this tick
+    /// Reads the announcement on the connection of the lock, at a governor tick. A live one asks for the pause, and
+    /// a hold that cannot be proven asks the role to end. The epochs between the end of the connection and this tick
     /// are #1898.
     async fn read(&mut self, store: &Store) {
-        let asked = match self.lock.announced().await {
-            Ok(None) => return,
-            Ok(Some(_)) => Asked::Pause,
-            Err(e) => {
-                tracing::warn!(error = %e, "the schema lock is not read; it is taken again on a new connection");
-                match self.retake(store).await {
-                    Ok(false) => return,
-                    Ok(true) => Asked::Pause,
-                    Err(why) => Asked::Lost(why),
-                }
-            }
+        let asked = match self.held(store).await {
+            Ok(false) => return,
+            Ok(true) => Asked::Pause,
+            Err(why) => Asked::Lost(why),
         };
         if let Some(ask) = self.ask.take() {
-            match &asked {
-                Asked::Pause => tracing::warn!(
+            if asked == Asked::Pause {
+                tracing::warn!(
                     "collect pauses: it stops reading, writes its last epoch and releases the schema lock"
-                ),
-                Asked::Lost(why) => tracing::error!(why, "collect ends with no clean stop"),
+                );
             }
             let _ = ask.send(asked);
         }
+    }
+
+    /// Proves the hold with one read of the announcement on the connection of the lock. A read that fails may have
+    /// lost the lock with its connection: the lock is taken again on a new one (`retake`). `Ok`: the hold, and whether
+    /// a migration is announced; `Err`: why the hold cannot be proven, the same at every later call.
+    async fn held(&mut self, store: &Store) -> Result<bool, &'static str> {
+        if let Some(why) = self.lost {
+            return Err(why);
+        }
+        let e = match self.lock.announced().await {
+            Ok(announced) => return Ok(announced.is_some()),
+            Err(e) => e,
+        };
+        tracing::warn!(error = %e, "the schema lock is not read; it is taken again on a new connection");
+        let held = self.retake(store).await;
+        if let Err(why) = held {
+            tracing::error!(why, "collect ends with no clean stop");
+            self.lost = Some(why);
+        }
+        held
     }
 
     /// The lock taken again within `RETAKE` on a new connection that keeps it also through an announcement
@@ -446,11 +460,17 @@ impl Schema {
 
 impl Flow {
     /// Runs until `clock` ends, then gives back the rows for the last write of the stop and the schema lock, which the
-    /// role releases after its last epoch. The cold bytes act at once, never at the tick: the quota protects memory
+    /// role releases after its last epoch; or why its hold cannot be proven, and then the role writes no last epoch.
+    /// The hold is proven once more at that end: a signal stops the role between two ticks, or during the tick that
+    /// found the hold lost. The cold bytes act at once, never at the tick: the quota protects memory
     /// (docs/spec/flow.md#cold-quota); so does a refusal, whose host pause goes into the rows at once
     /// (docs/spec/collect.md#backoff, rule 1). The store opens its PostgreSQL
     /// connection again after it ended, so a tick whose row was not written is followed by one that writes it.
-    pub(super) async fn run(mut self, store: Store, mut clock: impl Clock) -> (Rows, Schema) {
+    pub(super) async fn run(
+        mut self,
+        store: Store,
+        mut clock: impl Clock,
+    ) -> (Rows, Result<Schema, &'static str>) {
         let mut cold_open = true;
         let mut acks_open = true;
         let mut refused_open = true;
@@ -458,7 +478,10 @@ impl Flow {
         loop {
             tokio::select! {
                 at = clock.tick() => {
-                    let Some(at) = at else { return (self.rows, self.schema) };
+                    let Some(at) = at else {
+                        let held = self.schema.held(&store).await;
+                        return (self.rows, held.map(|_| self.schema));
+                    };
                     self.tick(&store, at).await;
                 }
                 changed = self.cold.changed(), if cold_open => match changed {

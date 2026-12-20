@@ -422,13 +422,7 @@ impl Inputs<'_> {
             how = signals.next() => Some(how),
             Ok(asked) = &mut asked => match asked {
                 flow::Asked::Pause => None,
-                // As beside another holder of the collect lock: no last epoch. The chain goes first, with the writer
-                // and its collect lock; the rest ends with the process.
-                flow::Asked::Lost(why) => {
-                    chain.abort();
-                    let _ = chain.await;
-                    return Err(Ended::SchemaLost(why));
-                }
+                flow::Asked::Lost(why) => return Err(schema_lost(chain, why).await),
             },
             ended = &mut chain => return Err(lost(ended)),
         };
@@ -438,8 +432,11 @@ impl Inputs<'_> {
         let _ = stopping.send(());
         // The governor stops first: a state that it set after this would open a live subscription again.
         let _ = flow_stop.send(());
+        // The flow proved the hold of the schema lock at its end: with none, also after a signal, no session is closed
+        // and no last epoch is written.
         let (rows, schema) = match flow.await {
-            Ok((rows, schema)) => (Some(rows), Some(schema)),
+            Ok((rows, Ok(schema))) => (Some(rows), Some(schema)),
+            Ok((_, Err(why))) => return Err(schema_lost(chain, why).await),
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
             Err(_) => (None, None),
         };
@@ -487,6 +484,14 @@ impl Inputs<'_> {
         tracing::info!("collect stopped: the last epoch is acknowledged");
         Ok(Outcome::Stopped(how))
     }
+}
+
+/// The end with no clean stop after a schema lock that cannot be proven again, as beside another holder of the collect
+/// lock: no last epoch. The chain goes first, with the writer; the rest ends with the process.
+async fn schema_lost(chain: JoinHandle<Result<(), Error>>, why: &'static str) -> Ended {
+    chain.abort();
+    let _ = chain.await;
+    Ended::SchemaLost(why)
 }
 
 /// Paused (docs/spec/collect.md#start-stop-crash, "An upgrade"): at each tick of `ticks` the announcement is read on a

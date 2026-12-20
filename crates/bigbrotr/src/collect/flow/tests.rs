@@ -678,7 +678,7 @@ struct Role {
     saw: mpsc::UnboundedReceiver<Saw>,
     times: mpsc::Sender<SystemTime>,
     ticked: mpsc::UnboundedReceiver<()>,
-    flow: tokio::task::JoinHandle<(Rows, Schema)>,
+    flow: tokio::task::JoinHandle<(Rows, Result<Schema, &'static str>)>,
     /// What the flow asks of the role at a read of the schema lock: the pause, or the end with no clean stop.
     asked: oneshot::Receiver<Asked>,
     /// The chain in flight, as the writer publishes it to the governor.
@@ -945,7 +945,9 @@ impl Role {
         chain.await.unwrap().unwrap();
         rows.last(at, last.clone().into_iter().collect()).await;
         // As the role: after the last epoch. A lock lost with its connection is released already.
-        let _ = schema.release().await;
+        if let Ok(schema) = schema {
+            let _ = schema.release().await;
+        }
         last
     }
 }
