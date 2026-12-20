@@ -96,11 +96,13 @@ impl Facts {
         Target::parse(url, || backup::credentials_in(&self.credentials))
     }
 
-    /// The checked configuration file, or the refusal of a command that needs its `disk_free_min` (exit 2).
+    /// The checked configuration file, or the refusal of a command that needs its `disk_free_min` (exit 2). The
+    /// reason names both causes of `None`: the store cannot tell them apart (review of #1813).
     pub fn config(&self, command: &str) -> Result<&Checked, Error> {
         self.config.as_ref().ok_or_else(|| Error::BackupRefused {
             reason: format!(
-                "{command} needs disk_free_min of [resources], and the configuration file was not read"
+                "{command} needs disk_free_min of [resources], and the configuration file was not read or did not \
+                 pass its check"
             ),
             fix: "run it with the file of this install: -c <file> or BIGBROTR_CONFIG; bigbrotr config check -c <file> \
                   names its errors"
