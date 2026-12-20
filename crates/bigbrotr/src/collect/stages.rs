@@ -154,8 +154,8 @@ struct Inner {
     wanted_since_ms: Option<i64>,
     /// The hosts that refused collect, with the time of the last refusal.
     refused: HashMap<String, i64>,
-    /// The counters of the sockets at each tick of the last 10 min and the one before, oldest first; before the
-    /// first, the start reads 0.
+    /// The counters of the sockets at each tick of the last 10 min and the one before, in the order of their times.
+    /// At first the 0 of the start is among them.
     samples: VecDeque<Sample>,
 }
 
@@ -168,7 +168,7 @@ struct Sample {
 }
 
 /// The counters of the sockets at one instant, read or interpolated.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Counters {
     live: f64,
     other: f64,
@@ -185,25 +185,15 @@ impl Sample {
     }
 }
 
-/// The counters at `t`, a time before the newest of `samples`: linear between the two readings around `t`. Before
-/// the oldest reading they rise from 0 at `start_ms`, the start of the process; before the start they are 0. The ticks
-/// are not exactly 10 s apart by the clock of `at_ms` (a late wake, a slewed clock), so the edge of a window seldom
-/// falls on a reading: the window holds its exact length only by the counter at its edge (docs/spec/flow.md#status:
-/// "the 60 s before its tick").
-fn counters_at(samples: &VecDeque<Sample>, start_ms: i64, t: i64) -> Counters {
-    let start = Sample {
-        at_ms: start_ms,
-        live: 0,
-        other: 0,
-        pause_s: 0.0,
-    };
-    let before = samples
-        .iter()
-        .rev()
-        .find(|s| s.at_ms <= t)
-        .copied()
-        .or((start_ms <= t).then_some(start));
-    let after = samples.iter().find(|s| s.at_ms > t).copied();
+/// The counters at `t`, a time before the newest of `samples`, which are in the order of their times: linear between
+/// the two readings around `t`. Before the oldest reading they are those of that reading: the 0 of the start, or the
+/// first reading after a step back of the clock, so a window never holds what came before its oldest reading. The
+/// ticks are not exactly 10 s apart by the clock of `at_ms` (a late wake, a slewed clock), so the edge of a window
+/// seldom falls on a reading: the window holds its exact length only by the counter at its edge
+/// (docs/spec/flow.md#status: "the 60 s before its tick").
+fn counters_at(samples: &VecDeque<Sample>, t: i64) -> Counters {
+    let before = samples.iter().rev().find(|s| s.at_ms <= t);
+    let after = samples.iter().find(|s| s.at_ms > t);
     match (before, after) {
         (Some(b), Some(a)) => {
             let share = float(u64::try_from(t - b.at_ms).unwrap_or(0))
@@ -215,68 +205,62 @@ fn counters_at(samples: &VecDeque<Sample>, start_ms: i64, t: i64) -> Counters {
                 pause_s: b.pause_s + (a.pause_s - b.pause_s) * share,
             }
         }
-        (Some(b), None) => b.counters(),
-        (None, _) => start.counters(),
+        (Some(s), None) | (None, Some(s)) => s.counters(),
+        (None, None) => Counters::default(),
     }
 }
 
-/// Counts by second, of the last minute.
+/// Counts by second, of the last minute. Each count is in the second of its own time, in any order of arrival: a
+/// time behind the last (another thread's clock read, a clock that stepped back) moves no other count.
 #[derive(Default)]
-struct Counts(VecDeque<(i64, u64)>);
+struct Counts(BTreeMap<i64, u64>);
 
 impl Counts {
     fn add(&mut self, at_ms: i64, n: u64) {
         let s = at_ms.div_euclid(1000);
-        match self.0.back_mut() {
-            // A time a little behind the last (another thread's clock read) counts in the last second.
-            Some((last, c)) if *last >= s => *c += n,
-            _ => self.0.push_back((s, n)),
-        }
+        *self.0.entry(s).or_default() += n;
         while self
             .0
-            .front()
+            .first_key_value()
             .is_some_and(|(f, _)| *f <= s - MINUTE_MS / 1000)
         {
-            self.0.pop_front();
+            self.0.pop_first();
         }
     }
 
     /// The count of the minute that ends at `now_ms`.
     fn minute(&self, now_ms: i64) -> u64 {
-        let from = now_ms.div_euclid(1000) - MINUTE_MS / 1000;
-        self.0
-            .iter()
-            .filter(|(s, _)| *s > from)
-            .map(|(_, n)| n)
-            .sum()
+        self.0.range(minute_to(now_ms)).map(|(_, n)| n).sum()
     }
+}
+
+/// The 60 seconds that end with the second of `now_ms`.
+fn minute_to(now_ms: i64) -> std::ops::RangeInclusive<i64> {
+    let now = now_ms.div_euclid(1000);
+    now - MINUTE_MS / 1000 + 1..=now
 }
 
 /// Lags in ms by second, of the last minute: each second holds how many samples had each lag.
 #[derive(Default)]
-struct Lags(VecDeque<(i64, BTreeMap<u64, u64>)>);
+struct Lags(BTreeMap<i64, BTreeMap<u64, u64>>);
 
 impl Lags {
     fn add(&mut self, at_ms: i64, lag_ms: u64, n: u64) {
         let s = at_ms.div_euclid(1000);
-        match self.0.back_mut() {
-            Some((last, m)) if *last >= s => *m.entry(lag_ms).or_default() += n,
-            _ => self.0.push_back((s, BTreeMap::from([(lag_ms, n)]))),
-        }
+        *self.0.entry(s).or_default().entry(lag_ms).or_default() += n;
         while self
             .0
-            .front()
+            .first_key_value()
             .is_some_and(|(f, _)| *f <= s - MINUTE_MS / 1000)
         {
-            self.0.pop_front();
+            self.0.pop_first();
         }
     }
 
     /// The nearest-rank p95 of the samples of the minute that ends at `now_ms`, in seconds; 0 with none.
     fn p95(&self, now_ms: i64) -> f64 {
-        let from = now_ms.div_euclid(1000) - MINUTE_MS / 1000;
         let mut all: BTreeMap<u64, u64> = BTreeMap::new();
-        for (_, m) in self.0.iter().filter(|(s, _)| *s > from) {
+        for (_, m) in self.0.range(minute_to(now_ms)) {
             for (lag, n) in m {
                 *all.entry(*lag).or_default() += n;
             }
@@ -321,7 +305,12 @@ impl Tally {
             fetched: Counts::default(),
             wanted_since_ms: None,
             refused: HashMap::new(),
-            samples: VecDeque::new(),
+            samples: VecDeque::from([Sample {
+                at_ms: since_ms,
+                live: 0,
+                other: 0,
+                pause_s: 0.0,
+            }]),
         })))
     }
 
@@ -414,6 +403,20 @@ impl Tally {
     /// reading are kept, so the next ticks take their differences.
     pub(super) fn collect(&self, at_ms: i64, reading: &Reading) -> Collect {
         let mut t = self.inner();
+        let t = &mut *t;
+        // The clock stepped back past the tick before: what the windows hold has no place in the new time, and a
+        // reading with a later time and a lower counter would raise every difference for as long as the step. Each
+        // window starts again at this tick: it reads low until it is full, never high, so step 1 of the bottleneck
+        // rule does not answer for a clock step.
+        if t.samples.back().is_some_and(|s| s.at_ms > at_ms) {
+            t.samples.clear();
+            for counts in [&mut t.copies, &mut t.new, &mut t.fetched] {
+                counts.0.clear();
+            }
+            for lags in [&mut t.admit, &mut t.live, &mut t.derived] {
+                lags.0.clear();
+            }
+        }
         let sample = Sample {
             at_ms,
             live: reading.received_live,
@@ -430,11 +433,15 @@ impl Tally {
             t.samples.pop_front();
         }
         // The windows of the counters: the last minute and the last 10 min, or the time since the start when shorter.
+        // A clock behind the start (a step back) tells no time since the start: the whole window, so a rate reads low.
         let up_ms = at_ms - t.since_ms;
-        let window_s = |ms: i64| float(u64::try_from(ms.min(up_ms)).unwrap_or(0).max(1)) / 1000.0;
+        let window_s = |ms: i64| {
+            let ms = if up_ms < 0 { ms } else { ms.min(up_ms).max(1) };
+            float(u64::try_from(ms).unwrap_or(1)) / 1000.0
+        };
         let now = sample.counters();
-        let minute = counters_at(&t.samples, t.since_ms, at_ms - MINUTE_MS);
-        let ten = counters_at(&t.samples, t.since_ms, at_ms - PAUSES_MS);
+        let minute = counters_at(&t.samples, at_ms - MINUTE_MS);
+        let ten = counters_at(&t.samples, at_ms - PAUSES_MS);
         let live_60s = (now.live - minute.live).max(0.0);
         let history_60s = (now.other - minute.other).max(0.0);
         let copies = t.copies.minute(at_ms);
@@ -821,6 +828,87 @@ mod tests {
             (c.stages.sockets.history_bytes_per_s - 80.0).abs() < 0.01,
             "{c:?}"
         );
+    }
+
+    /// One tick of collect, `k` ticks of 10 s (0 to 6 ms late) after its start at `since`, by a wall clock that is
+    /// `ahead` ms off. Since the start the sockets received 80 B/s of history and paused their reads 0.01 s a second;
+    /// since the tick before, the stage sent 10 copies, all new, `lag_ms` after their receipt, and 10 bodies came for
+    /// the body fetch.
+    fn tick(t: &Tally, since: i64, k: i64, ahead: i64, lag_ms: i64) -> Collect {
+        let real = k * 10_000 + k % 7;
+        let wall = since + real + ahead;
+        for _ in 0..10 {
+            t.copy(wall, wall - lag_ms, Method::Req, Decided::New);
+        }
+        t.fetched(wall, 10);
+        let real = u64::try_from(real).unwrap();
+        t.collect(
+            wall,
+            &Reading {
+                received_other: real * 80 / 1000,
+                read_pause_s: float(real) / 100_000.0,
+                ..Reading::default()
+            },
+        )
+    }
+
+    // Property: after a step of the wall clock, back or forward, no figure of a window reads above its true value, and
+    // each reads its true value again once its window (60 s, 10 min) lies after the step: history at 80% of
+    // `bandwidth` never reads 90%, so step 1 of the bottleneck rule does not answer for a clock step. Source of truth:
+    // docs/spec/flow.md#status (step 1: "the 60 s before its tick"; the read pauses of 10 min) and constant true rates,
+    // by hand: 80 B/s × 60 s = 4,800 B, 0.01 × 600 s = 6 s of pauses, 10 copies a tick = 1 a second, and a p95 of
+    // 3 ms once the copies of the minute all waited 3 ms (5 ms before the step). Hostile: 1 h back after 2 h (the
+    // review of #1893, round 2: up to 292,800 B for 30 min); 100 s back, where readings from before the step lie
+    // before the new time; 1 h back after 20 min, to a time before the start. Restricted: 100 s forward, where one
+    // tick spans 110 s by the clock. Race: the copies of the tick of the step come before its reading, in the new
+    // time; and a copy whose time was read before the step is told after that tick: it holds no later copy in its
+    // second. It is left out of the step of 100 s back, where the clock comes to its second within the ticks checked
+    // and it counts there, once.
+    #[test]
+    fn windows_after_a_clock_step() {
+        // The start, the tick of the step, the step in ms.
+        for (since, stepped, step) in [
+            (0, 720, -3_600_000),
+            (0, 720, -100_000),
+            (1_700_000_000_000, 120, -3_600_000),
+            (0, 720, 100_000),
+        ] {
+            let t = Tally::new(since, "all", 0);
+            for k in 1..stepped {
+                tick(&t, since, k, 0, 5);
+            }
+            for k in stepped..stepped + 72 {
+                if k == stepped + 1 && step != -100_000 {
+                    let before = since + k * 10_000 - 5_000;
+                    t.copy(before, before - 5, Method::Req, Decided::New);
+                    t.fetched(before, 1);
+                }
+                let c = tick(&t, since, k, step, 3);
+                let case = format!("step {step} ms, tick {} after it: {c:?}", k - stepped);
+                let rates = [
+                    c.ingest.copies_per_s,
+                    c.ingest.events_per_s,
+                    c.stages.admission.copies_per_s,
+                    c.stages.wanted.fetch_per_s,
+                ];
+                let s = &c.stages.sockets;
+                // The byte counter is whole: a rate of 60 s is within 1 B / 60 s.
+                assert!(s.history_bytes_60s <= 4_800, "{case}");
+                assert!(s.history_bytes_per_s < 80.02, "{case}");
+                assert!(s.read_pause_s <= 6.0 + 1e-6, "{case}");
+                assert!(rates.iter().all(|r| *r <= 1.0), "{case}");
+                // From the seventh tick the 60 s before the tick lie after the step, with a reading before their edge.
+                if k - stepped >= 7 {
+                    assert_eq!(s.history_bytes_60s, 4_800, "{case}");
+                    assert!((s.history_bytes_per_s - 80.0).abs() < 0.02, "{case}");
+                    assert_eq!(rates, [1.0; 4], "{case}");
+                    assert_eq!(c.lag.admit_s, 0.003, "{case}");
+                }
+                if k - stepped >= 61 {
+                    assert!((s.read_pause_s - 6.0).abs() < 1e-6, "{case}");
+                }
+            }
+        }
     }
 
     // Property: a relay is `refusing` when its run of refused rounds is 7 days or more, else `paused`. Source of
