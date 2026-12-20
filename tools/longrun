@@ -78,7 +78,7 @@ the hold file and the TERM handler: a "start" while READY is asked after a faile
 and a TERM to the runner while READY is asked leaves no lock. Where /proc/locks does not exist (macOS) nothing is
 paused.
 Tested: --self-test, with fake jobs, a fake gh, a fake docker, a slot lock it holds, a fake gates/write-path/run
-with the traps of the real one, and the entries of the job mutants (add, run, states, halves, comments, order) on a
+with the traps of the real one, the flags of the reports that the held-out scripts read (HELD_OUT), and the entries of the job mutants (add, run, states, halves, comments, order) on a
 fake docker, a fake cargo and a fake gh; "add mutants" once on the real cargo mutants --list (501 mutants of writer and
 chain at 96250add: 10 entries, as docs/spec/code.md#mutants says); where systemd-run works, the real bound: a process
 of a job that allocates without bound is killed alone, and the job goes on to its next step. Not tested: a real long
@@ -227,7 +227,14 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
     "mutants": (None, None, None),
     "crash": ("tests/load/crash-drill --cycles 20", r"acked_epochs_checked (\d+)", 24),       # v0.2
     "loadtest": ("tests/load/run", r"rows_passed (\d+)", 168),                                # v0.2, then each stage that touches writes
-    "scale": ("tests/load/run --scale", r"rows_passed (\d+)", 168),                           # 5,000 relays, 2,500 live sockets (EXIT v1.0)
+    # The flags of scale and readload are those whose report the held-out scripts read (EXIT v0.3 rows 2 and 17:
+    # v0.3-scale.sh, v0.3-readload.sh); the self-test compares them.
+    "scale": ("tests/load/run --scale --minutes 20", r"rows_passed (\d+)", 168),              # 5,000 relays, 2,500 live sockets (EXIT v0.3, v1.0)
+    "readload": ("tests/load/run --read-load", r"rows_passed (\d+)", 168),                    # the writer under 128 lookup and 32 scan clients
+    # Gates nothing (#1805): rows 1 and 3 on the small simulated machine with a small-SSD and an HDD disk
+    # (tests/load/machine.yaml), beside the reports of the development host; a row that fails there is a finding for the plan.
+    "machine-ssd": ("tests/load/run --machine ssd --rows 0,1,3 --steps 1,10", r"rows_passed (\d+)", 24 * 365),
+    "machine-hdd": ("tests/load/run --machine hdd --rows 0,1,3 --steps 1,10", r"rows_passed (\d+)", 24 * 365),
     "multimonth": ("gates/multimonth/run", r"months (\d+)", 24 * 365),                        # study, then EXIT v1.0: 6 full months
     "alias": ("gates/alias/run", r"pairs_measured (\d+)", 24 * 365),                          # study: the alias test on live hosts, two runs 1 h apart
     # study (gates nothing): NIP-11 documents and step 1 below a parent path, on the 127 endpoints that the records of
@@ -273,20 +280,23 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
                    "load after $o; done; exit $failed", r"epochs (\d+)", 24 * 365),
 }
 REQUIRES = {"density": "gates/density/run", "crash": "tests/load/crash-drill",
-            "loadtest": "tests/load/run", "scale": "tests/load/run", "multimonth": "gates/multimonth/run",
+            "loadtest": "tests/load/run", "scale": "tests/load/run", "readload": "tests/load/run",
+            "machine-ssd": "tests/load/machine.yaml", "machine-hdd": "tests/load/machine.yaml", "multimonth": "gates/multimonth/run",
             "alias": "gates/alias/run", "alias-no-event": "gates/alias/run", "nip77-share": "gates/nip77-share/run",
             "nip66-feed": "gates/nip66-readers/run", "nip66-keep": "gates/nip66-readers/run",
             "probe-keep": "gates/nip66-readers/run",
             "write-path": "gates/write-path/compose.yaml", "session-bytes": "gates/session-bytes/run"}  # a job is due only when this path exists in origin/dev
 READY = {"session-bytes": ("gates/session-bytes/run", "--ready")}  # and only when this file of origin/dev, run with these arguments, exits 0
 PATHS = {"crash": ["crates", "migrations"],
-         "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
+         "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"],
+         "readload": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
-STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multimonth": 24000000, "scale": 11000000,
-            "write-path": 15500000, "mutants": 13631488}
+STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "readload": 24000000, "multimonth": 24000000,
+            "scale": 11000000, "machine-ssd": 8000000, "machine-hdd": 8000000, "write-path": 15500000, "mutants": 13631488}
                        # the compose limits of the containers a job starts: memory = "24GB" of the load test
-                       # (docs/spec/flow.md), the same bound for density, crash and multimonth; scale runs at the
+                       # (docs/spec/flow.md), the same bound for readload, density, crash and multimonth; the machine
+                       # jobs: memory = "8GB" of the small machine (MEMORY of the harness, loadtest/machine.rs); scale runs at the
                        # computed memory of the whole network, "11GB" (docs/spec/config.md); write-path: the ClickHouse share
                        # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml);
                        # mutants: the test engines of compose.yaml, 10g + 2g + 1g as 1024^2 KB each (MUTANTS_ENGINES).
@@ -308,7 +318,7 @@ OK_EXIT = {"mutants": (0, 2, 3)}     # cargo mutants (its docs): 2, a mutant sur
                                      # failed) and the rest are failures
 STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112, "write-path": 526,
          "probe-keep": 1190, "session-bytes": 955}  # the study issue that waits, with the label needs-time, for the job's result
-PAUSE = {"density", "crash", "loadtest", "scale", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
+PAUSE = {"density", "crash", "loadtest", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
 DEV = "origin/dev"     # the branch whose commits run
 CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
 DOCKER = "docker"
@@ -318,6 +328,21 @@ GRACE = 120            # seconds from the TERM to the job's group to the KILL: "
                        # engines stops each container in up to 10 s and removes their volumes (estimate)
 DEFAULT_TIMEOUT = 12 * 3600          # (estimate); every other job: a full-density month, 10 G sightings at 300,000
                                       # rows/s, is about 9.3 h (estimate)
+
+# The jobs whose report a held-out script reads, and that script. The harness keeps the arguments of a run with no
+# --rows as the flags of its report (flags in crates/replay/src/loadtest/mod.rs), and the script finds the report by
+# them (report in tests/acceptance/lib.sh): the arguments of the job are the flags that the script names.
+HELD_OUT = {"scale": "tests/acceptance/v0.3-scale.sh", "readload": "tests/acceptance/v0.3-readload.sh"}
+
+def held_out(root, jobs, scripts):
+    """A line for each job of scripts whose arguments are not the flags of the one report that its script reads."""
+    bad = []
+    for job, path in sorted(scripts.items()):
+        with open(os.path.join(root, path)) as f:
+            read = re.findall(r'report loadtest "([^"]*)"', f.read())
+        if read != [jobs[job][0].partition(" ")[2]]:
+            bad.append("job %s runs %r; %s reads the report of %s" % (job, jobs[job][0], path, read))
+    return bad
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 now = lambda: datetime.datetime.now(datetime.timezone.utc)
@@ -708,6 +733,10 @@ def runner(jobs, gh="gh"):
 def self_test():
     global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, GRACE, available, clock
     real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
+    real_held_out = held_out(ROOT, JOBS, HELD_OUT)
+    with open(os.path.join(ROOT, "crates/replay/src/loadtest/machine.rs")) as f:  # the memory of the small machine
+        small = re.search(r'pub const MEMORY: &str = "(\d+)GB";', f.read())
+    real_small = {j: STACK_KB.get(j) for j in ("machine-ssd", "machine-hdd")}
     window = TIMEOUT.get("write-path")
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
@@ -831,6 +860,20 @@ def self_test():
                             "g['STACK_KB']['density'] = -5; g['main']()" % os.path.abspath(__file__)], capture_output=True, text=True, cwd=ROOT)
         assert r.returncode == 1 and r.stderr.strip() == "tools/longrun: wrong memory declaration: STACK_KB['density'] = -5: not a whole number of KB above 0" \
             and not r.stdout, (r.returncode, r.stdout, r.stderr)
+        print("--- the load test jobs: the flags of the reports that the held-out scripts read, the stack of the small machine")
+        assert real_held_out == [], real_held_out
+        assert small and real_small == {j: int(small.group(1)) * 1000000 for j in real_small}, (small, real_small)
+        with open(os.path.join(ROOT, "one.sh"), "w") as f:
+            f.write('f=$(report loadtest "--scale --minutes 20")\n')
+        with open(os.path.join(ROOT, "two.sh"), "w") as f:
+            f.write('f=$(report loadtest "--read-load")\ng=$(report loadtest "--read-load --quick")\n')
+        load_jobs = {"s": ("tests/load/run --scale --minutes 20", None, 1), "d": ("tests/load/run --scale", None, 1),
+                     "r": ("tests/load/run --read-load", None, 1)}
+        assert held_out(ROOT, load_jobs, {"s": "one.sh"}) == [], "the arguments are the flags that the script reads"
+        assert held_out(ROOT, load_jobs, {"d": "one.sh", "r": "two.sh"}) == [
+            "job d runs 'tests/load/run --scale'; one.sh reads the report of ['--scale --minutes 20']",
+            "job r runs 'tests/load/run --read-load'; two.sh reads the report of ['--read-load', '--read-load --quick']"], \
+            "a default left out of the flags is another report; a script that reads two reports has no one job"
         available, STACK_KB = saved_available, {}
         TIMEOUT = {"slow": 1}
         queue_add("slow")
@@ -1543,7 +1586,7 @@ def self_test():
         assert open(asked).read().split() == ["held"] * 3, "a run that ended ok asks READY once, before the start"
         STUDY, READY = {"dens": 523}, {}
     print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, memory wait, one runner, "
-          "the bound of systemd, memory declarations, REQUIRES, PATHS, READY, leave at start, study, mutants entries (add, run, states, halves, comments, order, the queue lock, a line with no entry), "
+          "the bound of systemd, memory declarations, the flags and stacks of the load test jobs, REQUIRES, PATHS, READY, leave at start, study, mutants entries (add, run, states, halves, comments, order, the queue lock, a line with no entry), "
           "pause while a full gate runs, the project of write-path, the write-path window, TERM then KILL after the grace, "
           "READY at the start and after a failure, under the hold and the TERM handler")
 
