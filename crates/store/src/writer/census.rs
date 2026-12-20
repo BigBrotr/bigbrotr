@@ -26,7 +26,7 @@ const REASON_TEXT_CHARS: usize = 200;
 /// Each kept header (`retry_after`, `server`, `cf_mitigated`, `via`) holds at most this many characters.
 const HEADER_CHARS: usize = 64;
 /// The `method` of a census row is below this; collect's rows start here (docs/spec/data.md#census-tables).
-const COLLECT_METHOD: u8 = 128;
+pub(crate) const COLLECT_METHOD: u8 = 128;
 
 /// The `type` of a `checks` row; `Live` is written by collect only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

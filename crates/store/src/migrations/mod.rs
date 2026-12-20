@@ -12,6 +12,7 @@
 mod cmd;
 mod lock;
 pub mod schema;
+pub mod secret;
 pub mod users;
 
 use std::time::Duration;
@@ -191,6 +192,11 @@ pub const POSTGRES: &[Migration] = &[
         version: 8,
         name: "journal_samples",
         sql: include_str!("../../../../migrations/postgres/0008_journal_samples.sql"),
+    },
+    Migration {
+        version: 9,
+        name: "role_status",
+        sql: include_str!("../../../../migrations/postgres/0009_role_status.sql"),
     },
 ];
 

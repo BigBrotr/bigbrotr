@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::{Mutex, watch};
 use tracing::Instrument;
 
+pub(crate) use census::COLLECT_METHOD;
 pub use census::{
     CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, Families, Family, HostCopy, ProbeSlot,
     Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
@@ -46,7 +47,7 @@ use crate::{Error, ch_error, count, pg, pg_error};
 
 /// An epoch is sealed at 128 MB of `events` rows (docs/spec/flow.md#epoch).
 const EPOCH_BYTES: usize = 128_000_000;
-/// Or at 1,000,000 rows in one buffer.
+/// Or at 1,000,000 rows in one buffer. As many `wanted` keys wait at most (docs/spec/flow.md#wanted-delete).
 const EPOCH_ROWS: usize = 1_000_000;
 /// The PostgreSQL transaction of an epoch that does not answer in this time does not confirm it.
 const PG_TIMEOUT: Duration = Duration::from_secs(5);
@@ -104,6 +105,9 @@ pub struct Epoch {
 struct Body {
     row: EventRow,
     stored: Option<u16>,
+    /// A copy of it came `Seen::Unsure`: no read decided whether `events` holds its key, so the chain reads that key
+    /// before the `events` step (`Writer::unsure_found`).
+    unsure: bool,
 }
 
 /// The merged moves of one cursor: the last `pos`, the last `pinned` change, every `wanted` id.
@@ -143,9 +147,10 @@ impl Epoch {
 
     /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and its
     /// sighting. A known id writes only its sighting (docs/spec/data.md#events); with provenance `off` it is only
-    /// counted (`push_copy`).
+    /// counted (`push_copy`). The body of an `Unsure` copy is written as any other; the chain reads its key first and
+    /// counts it in `Ack::repeated` when `events` holds it.
     pub fn push(&mut self, a: Admitted, seen: Seen) {
-        self.push_copy(&a, !matches!(seen, Seen::Known { .. }), None);
+        self.push_copy(&a, seen, None);
     }
 
     /// A body of an id that the body store already holds, at the level of its kind, and its sighting: a richer row
@@ -153,26 +158,33 @@ impl Epoch {
     /// `events` key gives it (`dedupe::fallback::Found`), so the row keeps the first insert day of the id: the version
     /// rule then keeps the richer row with that day (docs/spec/data.md#events, "`ins` of a stored id").
     pub fn push_stored(&mut self, a: Admitted, ins: u16) {
-        self.push_copy(&a, true, Some(ins));
+        // A read gave `ins`: the body is no `Unsure` one.
+        self.push_copy(&a, Seen::New, Some(ins));
     }
 
-    /// Returns the bytes that the rows of the copy hold in RAM: its sighting, and its body row when it brings one; 0
-    /// for a copy of a `skip` kind, which stores nothing. With provenance `off` no sighting: a copy that brings no new
-    /// body row of this epoch adds 1 to `copies`.
-    fn push_copy(&mut self, a: &Admitted, body: bool, stored: Option<u16>) -> u64 {
+    /// Returns the bytes that the rows of the copy hold in RAM: its sighting, and its body row when it brings one (any
+    /// `seen` but `Known`); 0 for a copy of a `skip` kind, which stores nothing. With provenance `off` no sighting: a
+    /// copy that brings no new body row of this epoch adds 1 to `copies`.
+    fn push_copy(&mut self, a: &Admitted, seen: Seen, stored: Option<u16>) -> u64 {
         let Some(level) = level_value(a.level()) else {
             return 0;
         };
         let e = a.event();
+        let body = !matches!(seen, Seen::Known { .. });
+        let unsure = seen == Seen::Unsure;
         if self.provenance == Provenance::Off {
             if !body || self.body_at.contains_key(&e.id.0) {
                 self.copies += 1;
             }
-            return if body { self.body(a, level, stored) } else { 0 };
+            return if body {
+                self.body(a, level, stored, unsure)
+            } else {
+                0
+            };
         }
         let mut bytes = SIGHTING_BYTES;
         if body {
-            bytes += self.body(a, level, stored);
+            bytes += self.body(a, level, stored, unsure);
         }
         self.sighting(SightingRow {
             created_at: e.created_at,
@@ -188,7 +200,7 @@ impl Epoch {
     }
 
     /// The body row of `a`, stripped to `level`; returns the bytes of the row.
-    fn body(&mut self, a: &Admitted, level: i8, stored: Option<u16>) -> u64 {
+    fn body(&mut self, a: &Admitted, level: i8, stored: Option<u16>, unsure: bool) -> u64 {
         let e = a.event();
         let (sig, tags, content) = match a.level() {
             Level::Full => (e.sig, e.tags.clone(), e.content.clone()),
@@ -208,17 +220,32 @@ impl Epoch {
             ins: stored.unwrap_or(self.ins),
         };
         let bytes = u64::try_from(row_bytes(&row)).unwrap_or(u64::MAX);
-        self.insert_body(Body { row, stored });
+        self.insert_body(Body {
+            row,
+            stored,
+            unsure,
+        });
         bytes
     }
 
     /// A second body of the same id in this epoch keeps one row: the richer level, with the earliest stored `ins` of
-    /// the two.
-    fn insert_body(&mut self, Body { row, stored }: Body) {
+    /// the two. The row is `unsure` when either is: it is one row, which repeats a stored key or not.
+    fn insert_body(
+        &mut self,
+        Body {
+            row,
+            stored,
+            unsure,
+        }: Body,
+    ) {
         let Some(&at) = self.body_at.get(&row.id) else {
             self.body_bytes += row_bytes(&row);
             self.body_at.insert(row.id, self.bodies.len());
-            self.bodies.push(Body { row, stored });
+            self.bodies.push(Body {
+                row,
+                stored,
+                unsure,
+            });
             return;
         };
         let b = &mut self.bodies[at];
@@ -231,6 +258,7 @@ impl Epoch {
             (x, y) => x.or(y),
         };
         b.row.ins = b.stored.unwrap_or(self.ins);
+        b.unsure |= unsure;
     }
 
     /// With provenance `off` a sighting is a bug of the caller: the row stays, so `Writer::commit` refuses the epoch.
@@ -438,13 +466,31 @@ impl Epoch {
     }
 
     /// The rows of the bodies of stored ids, by month partition: each repeats a stored `events` key
-    /// (docs/spec/data.md#compaction).
-    fn stored_bodies(&self) -> BTreeMap<u32, u64> {
+    /// (docs/spec/data.md#compaction). `found`: the ids of the `Unsure` bodies whose key the store held.
+    fn stored_bodies(&self, found: &HashSet<[u8; 32]>) -> BTreeMap<u32, u64> {
         let mut out = BTreeMap::new();
-        for b in self.bodies.iter().filter(|b| b.stored.is_some()) {
+        for b in self
+            .bodies
+            .iter()
+            .filter(|b| b.stored.is_some() || found.contains(&b.row.id))
+        {
             *out.entry(partition(b.row.created_at)).or_default() += 1;
         }
         out
+    }
+
+    /// The `events` keys of the bodies that came `Unsure`.
+    fn unsure_keys(&self) -> Vec<Key> {
+        self.bodies
+            .iter()
+            .filter(|b| b.unsure)
+            .map(|b| Key {
+                kind: Kind(b.row.kind),
+                pubkey: PubKey(b.row.pubkey),
+                created_at: b.row.created_at,
+                id: EventId(b.row.id),
+            })
+            .collect()
     }
 
     pub(crate) fn cursors(&self) -> impl Iterator<Item = (RelayId, Stream, &Move)> + '_ {
@@ -554,9 +600,22 @@ pub struct Ack {
     /// The copies that the epoch counted and did not write: with provenance `off`, every copy after the first of its
     /// id (docs/spec/collect.md#levels). 0 with provenance `all`.
     pub copies: u64,
+    /// The bodies that came `Seen::Unsure` and whose `events` key an earlier epoch had stored, the repeated bodies of
+    /// docs/spec/cli.md#status: the total of the acknowledged epochs of this writer, since the chain of collect
+    /// started, as the watch of the acknowledgements keeps only the newest one. The writer ends with its chain, so the
+    /// chain of a resume after a pause starts again at 0.
+    pub repeated: u64,
     /// The slowest of the four locator steps, in milliseconds: the lag of the read indexes
     /// (docs/spec/flow.md#status). A skipped step counts the time it waited, so a deadline that passed counts whole.
     pub locators_ms: u32,
+}
+
+/// The `wanted` keys that wait in a writer for the next epoch transactions (docs/spec/flow.md#wanted-delete).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WantedKeys {
+    pub waiting: usize,
+    /// At most this many keys wait: an acknowledgement drops the newest keys past it, and their rows stay in `wanted`.
+    pub limit: usize,
 }
 
 /// The writer of one process: a ClickHouse client and a PostgreSQL connection of its own.
@@ -576,12 +635,17 @@ pub struct Writer {
     /// the `batch` row of another writer with the same epoch number.
     sent: Option<pg::Sent>,
     /// The `wanted` keys of acknowledged epochs whose rows no epoch transaction has deleted yet, oldest first, at most
-    /// `EPOCH_ROWS`: the next transactions delete them before their own (docs/spec/flow.md#wanted-delete).
+    /// the limit of `waiting`: the next transactions delete them before their own (docs/spec/flow.md#wanted-delete).
     wanted_left: Vec<pg::rows::wanted::Key>,
+    /// The number of keys of `wanted_left` and their limit, as `wanted_keys` gives them. The limit is `EPOCH_ROWS` but
+    /// in a test (`with_wanted_limit`).
+    waiting: watch::Sender<WantedKeys>,
     /// The last epoch that `commit` acknowledged: the same epoch sent again deletes no key and leaves the list as is.
     acked: Option<u64>,
     next_epoch: u64,
     metrics: StoreMetrics,
+    /// The `Unsure` bodies of the acknowledged epochs whose key `events` held: `Ack::repeated`.
+    repeated: u64,
     /// What the chain reads besides the rows (`chain::run`).
     pub(crate) inputs: Inputs,
     /// The provenance of the epochs that `chain::run` makes for this writer (`with_provenance`).
@@ -622,6 +686,10 @@ struct Written {
     skipped: Vec<Locator>,
     steps: Duration,
     locators: Duration,
+    /// The ids of the `Unsure` bodies whose key `events` held before the first `events` insert of the epoch; `None`
+    /// until that read answers. One read per epoch: after an `events` insert that failed, a read could find the rows
+    /// that the engine took anyway (docs/spec/data.md#writer-stopped).
+    found: Option<HashSet<[u8; 32]>>,
 }
 
 impl Written {
@@ -634,6 +702,7 @@ impl Written {
             skipped: Vec::new(),
             steps: Duration::ZERO,
             locators: Duration::ZERO,
+            found: None,
         }
     }
 
@@ -678,7 +747,8 @@ impl Written {
     }
 
     /// The rows that this epoch writes again over stored keys, by table and month partition: the bodies of stored ids,
-    /// and every row of a record step that an earlier attempt sent and that failed (docs/spec/data.md#compaction).
+    /// the `Unsure` bodies whose key the store held, and every row of a record step that an earlier attempt sent and
+    /// that failed (docs/spec/data.md#compaction).
     fn repeated(&self, epoch: &Epoch) -> Vec<(repeats::Table, i32, u64)> {
         let mut events: BTreeMap<u32, u64> = BTreeMap::new();
         let mut sightings: BTreeMap<u32, u64> = BTreeMap::new();
@@ -687,7 +757,7 @@ impl Written {
                 *events.entry(partition(b.row.created_at)).or_default() += 1;
             }
         } else {
-            events = epoch.stored_bodies();
+            events = epoch.stored_bodies(self.found.as_ref().unwrap_or(&HashSet::new()));
         }
         if self.failed.contains("sightings") {
             for s in epoch.sightings.values() {
@@ -749,9 +819,14 @@ impl Writer {
             written: None,
             sent: None,
             wanted_left: Vec::new(),
+            waiting: watch::Sender::new(WantedKeys {
+                waiting: 0,
+                limit: EPOCH_ROWS,
+            }),
             acked: None,
             next_epoch: last + 1,
             metrics: StoreMetrics::default(),
+            repeated: 0,
             inputs: Inputs::default(),
             provenance: Provenance::All,
             cold: watch::Sender::new(ColdBytes {
@@ -914,12 +989,24 @@ impl Writer {
         self.next_epoch
     }
 
-    /// The `wanted` keys that acknowledged epochs left to the next epoch transactions (`commit`).
-    pub fn wanted_left(&self) -> usize {
-        self.wanted_left.len()
+    /// The number of `wanted` keys that acknowledged epochs left to the next epoch transactions (`commit`), at each
+    /// acknowledgement that changes it, and their limit. Collect reads it beside the chain, as the governor reads
+    /// `chain_running`: the value of an acknowledged epoch is there before its `Ack` goes out on the channel of
+    /// `chain::run`. The sender ends with the writer, at the end of that run.
+    pub fn wanted_keys(&self) -> watch::Receiver<WantedKeys> {
+        self.waiting.subscribe()
     }
 
-    /// hosts and relays copies and the `epoch_journal` row in parallel -> events (one INSERT per month partition) ->
+    /// The writer at which at most `keys` `wanted` keys wait, not `EPOCH_ROWS`: a test reaches the limit with a few
+    /// keys.
+    #[cfg(feature = "testkit")]
+    pub fn with_wanted_limit(self, keys: usize) -> Writer {
+        self.waiting.send_modify(|w| w.limit = keys);
+        self
+    }
+
+    /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> events (one
+    /// INSERT per month partition) ->
     /// sightings, checks, id_index, tags, by_time and by_author in parallel -> sessions -> samples, each step
     /// acknowledged before the next; then the `batch` row, the cursors, the repeated rows, the marks of the
     /// skipped locators and the delete of the journal row in one PostgreSQL transaction. A locator insert past its
@@ -961,6 +1048,7 @@ impl Writer {
         w.steps += start.elapsed();
         let skipped = w.skipped.clone();
         let repeated = w.repeated(epoch);
+        let found = w.found.as_ref().map_or(0, HashSet::len);
         let locators = w.locators;
         self.written = Some(w);
         steps?;
@@ -971,6 +1059,7 @@ impl Writer {
             rows: epoch.rows(),
             chain_ms: ms(earlier + start.elapsed()),
             copies: epoch.copies,
+            repeated: self.repeated + count(found),
             locators_ms: ms(locators),
         };
         let mut connection = self.pg.lock().await;
@@ -997,20 +1086,29 @@ impl Writer {
         .await;
         match done {
             Ok(Ok(deleted)) => {
+                self.repeated = ack.repeated;
                 // An epoch sent again after its ack: its keys left the list at that ack.
                 if self.acked != Some(epoch.number) {
                     self.wanted_left = wanted;
                     self.wanted_left.drain(..deleted);
                     // At most as many keys wait as one buffer of an epoch holds: the newest past them are dropped,
                     // and their rows stay in `wanted` (docs/spec/flow.md#wanted-delete).
-                    let dropped = self.wanted_left.len().saturating_sub(EPOCH_ROWS);
+                    let limit = self.waiting.borrow().limit;
+                    let dropped = self.wanted_left.len().saturating_sub(limit);
                     if dropped > 0 {
                         tracing::warn!(
                             dropped,
                             "wanted keys past the limit dropped; their rows stay"
                         );
                     }
-                    self.wanted_left.truncate(EPOCH_ROWS);
+                    self.wanted_left.truncate(limit);
+                    let waiting = self.wanted_left.len();
+                    // A reader wakes only for a new number.
+                    self.waiting.send_if_modified(|w| {
+                        let changed = w.waiting != waiting;
+                        w.waiting = waiting;
+                        changed
+                    });
                 }
                 self.acked = Some(epoch.number);
             }
@@ -1048,8 +1146,9 @@ impl Writer {
     }
 
     /// The ClickHouse steps of the chain that no earlier attempt of `epoch` had acknowledged, each step after the one
-    /// before (docs/spec/flow.md#epoch, steps 1 to 4): the copies and the journal row; `events`; `sightings`, `checks`
-    /// and the four locators in parallel; `sessions`; `samples`.
+    /// before (docs/spec/flow.md#epoch, steps 1 to 4): the copies, the journal row and the read of the `Unsure` keys
+    /// (`unsure_found`), once per epoch; `events`; `sightings`, `checks` and the four locators in parallel; `sessions`;
+    /// `samples`.
     async fn ch_steps(
         &mut self,
         epoch: &Epoch,
@@ -1065,13 +1164,14 @@ impl Writer {
         // writer that finds the lock taken, or its lock session ended, sends no row of the epoch. The same row again
         // changes nothing. The copies are skipped by the copied sets.
         let mut copies = Copies::default();
-        let (copied, journal) = tokio::join!(
+        let (copied, journal, found) = tokio::join!(
             timed(
                 m,
                 "relays",
                 self.copy_registry(epoch.relays(), epoch.hosts(), &mut copies)
             ),
-            timed(m, "journal", self.write_journal(epoch))
+            timed(m, "journal", self.write_journal(epoch)),
+            maybe(w.found.is_none(), self.unsure_found(epoch))
         );
         self.copied.extend(&copies.relays);
         self.hosts.extend(&copies.hosts);
@@ -1083,6 +1183,9 @@ impl Writer {
         }
         copied?;
         journal?;
+        if let Some(found) = found {
+            w.found = Some(found?);
+        }
         let events = maybe(
             !w.has("events"),
             timed(m, "events", self.insert_events(epoch)),
@@ -1399,6 +1502,15 @@ impl Writer {
         } else {
             Err(Error::CollectLocked)
         }
+    }
+
+    /// Step 1, beside the relay copies: the ids of the `Unsure` bodies of the epoch whose `events` key the store
+    /// holds, by the fallback read as this writer. No body of the epoch is sent yet, so a key that the read finds was
+    /// written before it: the body repeats that key. The chain runs one epoch at a time, so the epoch before has
+    /// written its bodies, also those of a copy that came first. No read for an epoch with no `Unsure` body.
+    async fn unsure_found(&self, epoch: &Epoch) -> Result<HashSet<[u8; 32]>, Error> {
+        let found = fallback::read(&self.ch, &epoch.unsure_keys()).await?;
+        Ok(found.into_iter().map(|f| f.key.id.0).collect())
     }
 
     /// Step 2: the bodies, one INSERT per month partition, so each insert makes one part.

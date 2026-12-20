@@ -95,7 +95,7 @@ pub(crate) const RULES: &[Rule] = &[
         severity: Severity::Warn,
         condition: |i| (i.credit == 0).then(|| "credit 0".to_owned()),
         hold_s: 30 * 60,
-        says: "the engine has been saturated for half an hour: parts, merges, disk or wanted",
+        says: "the engine has been saturated for half an hour: parts, merges or disk",
         fix: "`bigbrotr status --why credit`",
     },
     Rule {

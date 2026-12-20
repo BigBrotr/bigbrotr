@@ -9,6 +9,8 @@
 //!   values, and only a row whose values changed is written.
 //! - The start (`Rows::start`) takes the pauses of the rows before any actor dials, and the stop writes the last
 //!   snapshot of each actor (`Rows::last`).
+//! - The tick tells the stage summary what it saw (`Seen`): the socket state of each running relay as its row holds
+//!   it, with the run of refused rounds of the row, and the host of each with its pause.
 //! - `pinned` is the writer's (`ColdBytes::pinned`); `invalid` counts the reject reasons of the session ends of the
 //!   UTC day, which the admission stage gives the board (`Board::rejected`). The counts of the day that an earlier
 //!   process wrote into a row are added once, at the first write, so a restart keeps them.
@@ -17,7 +19,7 @@
 //! refused rounds, the spot checks, the pause and the counters. The runner's probe write and the tick hold one lock
 //! (`Board::writes`), so a tick never writes back a probe field that it read before that probe was written.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +37,7 @@ use tokio::sync::watch;
 
 use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
+use super::stages::States;
 use crate::date::unix_ms;
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
@@ -211,6 +214,18 @@ impl Board {
     }
 }
 
+/// What a tick saw of the running relays, for the stage summary of the same instant.
+#[derive(Debug, Default)]
+pub(super) struct Seen {
+    /// The relays by socket state, as the rows of the tick hold them.
+    pub(super) states: States,
+    /// The hosts of the relays, and those of them whose refusal pause runs.
+    pub(super) hosts: BTreeSet<String>,
+    pub(super) paused: BTreeSet<String>,
+    /// The relays whose actor holds history permits: a history request in flight.
+    pub(super) requests: u32,
+}
+
 /// The writer of the rows, on a PostgreSQL connection of its own that opens again after it ended.
 pub(super) struct Rows {
     coordination: Coordination,
@@ -250,8 +265,8 @@ impl Rows {
     }
 
     /// The actors of `relays` were refused: the pause of each host goes into the rows of all its relays, once per
-    /// host. A write that fails is written again at the next tick.
-    pub(super) async fn refused(&self, relays: impl IntoIterator<Item = RelayId>) {
+    /// host. A write that fails is written again at the next tick. Returns the hosts whose pause runs.
+    pub(super) async fn refused(&self, relays: impl IntoIterator<Item = RelayId>) -> Vec<String> {
         let at = SystemTime::now();
         let mut hosts = HashSet::new();
         for relay in relays {
@@ -265,15 +280,16 @@ impl Rows {
                 self.pause_host(relay, at, pause).await;
             }
         }
+        hosts.into_iter().collect()
     }
 
-    /// The 10 s tick at `at`.
-    pub(super) async fn tick(&self, at: SystemTime) {
+    /// The 10 s tick at `at`: what it saw of the running relays.
+    pub(super) async fn tick(&self, at: SystemTime) -> Seen {
         let running: Vec<(RelayId, Status)> = read_actors(&self.actors)
             .iter()
             .map(|(relay, a)| (*relay, a.status()))
             .collect();
-        self.write(at, running).await;
+        self.write(at, running).await
     }
 
     /// The stop: the last snapshot of each actor of the role, as `Handle::join` gave it.
@@ -281,15 +297,19 @@ impl Rows {
         self.write(at, joined).await;
     }
 
-    async fn write(&self, at: SystemTime, snapshots: Vec<(RelayId, Status)>) {
+    /// Writes the rows of `snapshots` and returns what they hold: the socket of each snapshot, and the run of refused
+    /// rounds of its row; with no row read, no run.
+    async fn write(&self, at: SystemTime, snapshots: Vec<(RelayId, Status)>) -> Seen {
         let _writes = self.board.writes.lock().await;
         let ended = self.board.take_ended();
-        let rows = match self.coordination.relay_statuses().await {
+        let read = self.coordination.relay_statuses().await;
+        let seen = self.seen(at, &snapshots, read.as_deref().unwrap_or_default());
+        let rows = match read {
             Ok(rows) => rows,
             Err(e) => {
                 tracing::warn!(error = %e, "relay status rows not read; the next tick writes them");
                 self.board.put_back(ended);
-                return;
+                return seen;
             }
         };
         self.take_pauses(&rows, at);
@@ -335,6 +355,34 @@ impl Rows {
             tracing::warn!(error = %e, "relay status rows not written; the next tick writes them");
             self.board.put_back(removed);
         }
+        seen
+    }
+
+    /// The socket state of each of `snapshots` with the run of refused rounds of its row in `rows`, which the tick
+    /// keeps (`tick`), and the hosts of the relays with their pauses.
+    fn seen(&self, at: SystemTime, snapshots: &[(RelayId, Status)], rows: &[Listed]) -> Seen {
+        let at_ms = unix_ms(at);
+        let since: HashMap<i32, i64> = rows
+            .iter()
+            .filter_map(|l| Some((l.row.tick.relay, unix_ms(l.row.tick.refused_since?))))
+            .collect();
+        let mut seen = Seen::default();
+        for (relay, s) in snapshots {
+            let run = i32::try_from(relay.0)
+                .ok()
+                .and_then(|k| since.get(&k).copied());
+            seen.states.count(s.socket.as_str(), run, at_ms);
+            if s.credit_bytes > 0 {
+                seen.requests += 1;
+            }
+            if let Some(url) = self.board.url(*relay) {
+                if self.table.paused(&url).is_some() {
+                    seen.paused.insert(url.host().to_owned());
+                }
+                seen.hosts.insert(url.host().to_owned());
+            }
+        }
+        seen
     }
 
     /// Each pause of `rows` in force at `at` that ends later than the table's pause of its host goes into the table.
@@ -539,6 +587,7 @@ mod tests {
                 served_today: 0,
                 silence_closes: 0,
                 read_pause: Duration::ZERO,
+                host_wait: false,
             };
             let ours = Ours {
                 cold: 5,

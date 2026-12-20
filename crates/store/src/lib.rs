@@ -5,6 +5,7 @@
 
 mod calendar;
 pub mod canon;
+pub mod census;
 pub mod chain;
 pub mod config_log;
 pub mod coordination;
@@ -90,6 +91,9 @@ pub enum Error {
     /// prune or the start of another collect replaced it while this writer had no session
     /// (docs/spec/collect.md#collect-fence). The writer writes nothing more; collect exits 1.
     CollectFenced,
+    /// Another session of this database holds the census lock, exclusive or shared (docs/spec/data.md#postgresql): the
+    /// census exits 1.
+    CensusLocked,
     /// A row of an epoch cites a relay id that the registry does not hold, so its `relays` copy cannot be written.
     NoRelay { relay: u32 },
     /// PostgreSQL did not answer a step in `after_s` seconds: the transaction of an epoch (5 s,
@@ -146,6 +150,7 @@ impl Error {
             | Error::Postgres { .. }
             | Error::CollectLocked
             | Error::CollectFenced
+            | Error::CensusLocked
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
@@ -186,6 +191,7 @@ impl fmt::Display for Error {
             Error::CollectFenced => f.write_str(
                 "a prune or another collect changed this database while this collect had lost its lock session",
             ),
+            Error::CensusLocked => f.write_str("another census holds this database"),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
             Error::Timeout { at, after_s } => write!(f, "postgres: {at}: no answer in {after_s} s"),
             Error::EpochInFlight { after, waited_s } => write!(
@@ -227,6 +233,7 @@ impl std::error::Error for Error {
             | Error::Newer { .. }
             | Error::CollectLocked
             | Error::CollectFenced
+            | Error::CensusLocked
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }

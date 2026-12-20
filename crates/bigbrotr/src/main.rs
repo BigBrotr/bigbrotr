@@ -436,6 +436,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             "docker compose ps collect",
         ),
+        Error::CensusLocked => (
+            "census-locked",
+            "another census holds this database".into(),
+            503,
+            "docker compose ps census",
+        ),
         Error::EpochInFlight { .. } => (
             "epoch-in-flight",
             "an epoch of collect is still in flight".into(),
@@ -558,6 +564,31 @@ mod tests {
             2
         );
         assert_eq!(exit_code(Class::Check), 3);
+    }
+
+    // Property: a census that finds the census lock taken exits 1 with the problem `census-locked`, as a second collect
+    // exits with `collect-locked`. Source of truth: the problem, title, status and fix that issue #1740 writes, and
+    // docs/spec/census.md#life-cycle ("exits with code 1 if the lock is taken").
+    #[test]
+    fn census_locked_problem() {
+        let e = Error::CensusLocked;
+        let p = store_problem(&e);
+        assert_eq!(
+            (
+                p.kind.as_str(),
+                p.title.as_str(),
+                p.status,
+                p.detail.as_str()
+            ),
+            (
+                "/docs/problems#census-locked",
+                "another census holds this database",
+                503,
+                "another census holds this database"
+            )
+        );
+        assert_eq!(p.fix, ["docker compose ps census"]);
+        assert_eq!(store_exit(&e), 1);
     }
 
     /// The `Facts` of `bigbrotr -c <file> backup <command>` as `run` gives them to the store, with the header and first

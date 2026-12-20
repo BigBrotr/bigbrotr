@@ -2222,21 +2222,36 @@ fn checked(facts: &Facts, path: &std::path::Path) -> Facts {
 }
 
 // Property (restricted; docs/spec/deploy.md#backup, "The rows of a piece"): `backup run` of the binary (`BackupCmd`)
-// with no `disk_free_min`, because the app did not read the configuration file, never guesses one: it is refused with
-// exit 2 and names the key, before the job lock and before any write at the target. Given the key, the same command
-// passes. Source of truth: the files at the target and the `job` rows of PostgreSQL, read here.
+// with no `disk_free_min`, because the app did not read the configuration file or the file did not pass its check,
+// never guesses one: it is refused with exit 2 and names the key, before the job lock and before any write at the
+// target; `backup verify` the same. The reason names both causes, which `Facts` cannot tell apart (review of #1813: the
+// red gate of #1813 read the file, and the check refused it). Given the key, the same command passes. Source of truth:
+// the reason that docs/spec/deploy.md#backup names, the files at the target and the `job` rows of PostgreSQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_run_needs_disk_free_min() {
     let db = TempDb::new().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
     let (facts, credentials_file) = binary_facts(&db);
-    let e = backup_run(&facts).run(db.store()).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "{e}");
-    assert!(
-        e.to_string().contains("backup run needs disk_free_min"),
-        "{e}"
-    );
+    let verify = BackupCmd::Verify {
+        id: None,
+        all: false,
+        facts: facts.clone(),
+    };
+    for (command, e) in [
+        ("backup run", backup_run(&facts).run(db.store()).await),
+        ("backup verify", verify.run(db.store()).await),
+    ] {
+        let e = e.unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{command} needs disk_free_min of [resources], and the configuration file was not read or did not \
+                 pass its check; nothing was written"
+            )
+        );
+    }
     assert!(files(&target).await.is_empty());
     assert_eq!(backup_jobs(&db).await, 0);
 
@@ -2322,6 +2337,93 @@ async fn backup_run_copies_the_checked_file() {
         Some(bytes)
     );
     std::fs::remove_file(&file).unwrap();
+    std::fs::remove_file(&credentials_file).unwrap();
+    clean(&target).await;
+}
+
+// Property (review of #1845, finding on #607; docs/spec/deploy.md#backup): `backup run` copies `Checked::path`, which
+// the check of the app has read once already, only when it is a regular file. Any other path is refused with exit 2
+// and named, before the job lock and before any write at the target: a second read of it does not give the checked
+// bytes. Hostile: `-c /dev/stdin` from a pipe that the check has drained (`/proc/self/fd/<n>`, where `/dev/stdin`
+// leads), and a device; before the fix the run exited 0 with an empty `config/bigbrotr.toml`. Race: the checked file
+// is a FIFO by the time of the copy (a file swapped for one, or `-c` of a FIFO that a loop writes), and a later writer
+// waits on it; before the fix the copy held that writer's bytes, and with no writer it waited for one, before the job
+// lock. Restricted: the folder of the file is of mode 000, so the type of the file cannot be read. Source of truth: the
+// file types of the paths made here, the files at the target and the `job` rows of PostgreSQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_run_copies_only_a_regular_file() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let (facts, credentials_file) = binary_facts(&db);
+    let refused = |e: Error, path: &std::path::Path, why: &str| {
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert!(
+            e.to_string().contains(&format!("{} {why}", path.display())),
+            "{e}"
+        );
+    };
+    let bytes = b"[collect]\n";
+    let not_regular = "is not a regular file";
+
+    let (mut reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(bytes).unwrap();
+    drop(writer);
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).unwrap();
+    assert_eq!(read, bytes, "the check reads the pipe");
+    let stdin = std::path::PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
+    for path in [stdin.as_path(), std::path::Path::new("/dev/null")] {
+        let e = backup_run(&checked(&facts, path)).run(db.store()).await;
+        refused(e.unwrap_err(), path, not_regular);
+    }
+    drop(reader);
+
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(db.name());
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("bigbrotr.toml");
+    let fifo = dir.join("fifo");
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        bytes,
+        "the check reads the file"
+    );
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo: {made}");
+    std::fs::rename(&fifo, &file).unwrap();
+    let later = b"# a later writer\n";
+    // Its open waits for a reader: the copy before the fix, or the read of the test below.
+    let writer = std::thread::spawn({
+        let file = file.clone();
+        move || std::fs::write(file, later)
+    });
+    let e = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    refused(e.unwrap_err(), &file, not_regular);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        later,
+        "the writer still waits"
+    );
+    writer.join().unwrap().unwrap();
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let e = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let denied = std::io::ErrorKind::PermissionDenied;
+    refused(e.unwrap_err(), &file, &format!("cannot be read: {denied}"));
+
+    assert!(files(&target).await.is_empty());
+    assert_eq!(backup_jobs(&db).await, 0);
+    std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_file(&credentials_file).unwrap();
     clean(&target).await;
 }

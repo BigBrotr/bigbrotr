@@ -504,7 +504,7 @@ governor  credit 0 % for 41 min
   parts max   412 in sightings/202705 (halves above 300, zero above 600) !
   merges      pool 0.94 (halves above 0.9) !
   chain       0.71 s of 2 s (36 %) ✓
-  wanted      38,104 (halves above 5 M) ✓
+  wanted      38,104 (no new NIP-77 session above 5 M) ✓
   disk        3.1 TB free (history stops below 52 GB) ✓
 → merges are behind the inserts. Credit comes back when parts < 150 and merges < 0.7.
   Usual cause: an HDD under ClickHouse, or memory below the computed need.

@@ -483,8 +483,16 @@ async fn load_postgres(
     Ok((u64::try_from(files.len()).unwrap_or(u64::MAX), rows))
 }
 
-/// Each partition from its piece with its chain, in the order of the backup. The ledger that `migrate` just wrote is
-/// emptied first: the backup's own ledger replaces it, so `migrate` after the restore sees the backup's migrations.
+/// The table that takes the ClickHouse ledger of the backup until one `EXCHANGE TABLES` puts it in the place of the
+/// ledger that `migrate` wrote. A role, `doctor` or `backup run` reads the ledger while a restore runs: an emptied
+/// ledger would read as schema 0000 to it and to a `migrate`, which then applies every file again (#1876). A restore
+/// stopped before the exchange leaves this table, and its rows: the empty check refuses the next restore, as it refuses
+/// the record tables that such a restore filled before.
+const LEDGER_RESTORED: &str = "schema_migrations_restored";
+
+/// Each partition from its piece with its chain, in the order of the backup. The backup's own ledger replaces the one
+/// that `migrate` just wrote, so `migrate` after the restore sees the backup's migrations; the ledger is whole at each
+/// moment, the one of `migrate` until the exchange and the one of the backup after it.
 async fn restore_clickhouse(
     store: &Store,
     target: &Target,
@@ -502,12 +510,7 @@ async fn restore_clickhouse(
             m.database
         )));
     }
-    if m.tables.iter().any(|e| e.table == "schema_migrations") {
-        ch.query("TRUNCATE TABLE schema_migrations")
-            .execute()
-            .await
-            .map_err(ch_error("empty the ClickHouse ledger"))?;
-    }
+    let ledger = m.tables.iter().any(|e| e.table == "schema_migrations");
     let mut by_table: BTreeMap<&str, Vec<&TableEntry>> = BTreeMap::new();
     for e in &m.tables {
         if !safe_segment(&e.table) {
@@ -531,9 +534,14 @@ async fn restore_clickhouse(
     let mut out = Vec::new();
     for table in order {
         let entries = by_table.remove(table).unwrap_or_default();
+        let into = if table == "schema_migrations" {
+            LEDGER_RESTORED
+        } else {
+            table
+        };
         for e in &entries {
             ch.query(&format!(
-                "RESTORE TABLE `{}`.`{table}` AS `{database}`.`{table}` FROM {} \
+                "RESTORE TABLE `{}`.`{table}` AS `{database}`.`{into}` FROM {} \
                  SETTINGS allow_non_empty_tables = 1",
                 m.database,
                 target.clickhouse(&e.piece)
@@ -550,6 +558,18 @@ async fn restore_clickhouse(
             partitions: u64::try_from(entries.len()).unwrap_or(u64::MAX),
             rows: entries.iter().map(|e| e.rows).sum(),
         });
+    }
+    if ledger {
+        ch.query(&format!(
+            "EXCHANGE TABLES schema_migrations AND {LEDGER_RESTORED}"
+        ))
+        .execute()
+        .await
+        .map_err(ch_error("put the ledger of the backup in place"))?;
+        ch.query(&format!("DROP TABLE {LEDGER_RESTORED} SYNC"))
+            .execute()
+            .await
+            .map_err(ch_error("drop the ledger that migrate wrote"))?;
     }
     Ok(out)
 }

@@ -2,8 +2,10 @@
 //! event, its sightings and its presence words, read from the `bb.*` lookup views and the keys of the record as the
 //! ClickHouse user of the store, `reader` for the CLI. From v0.4 `query` calls the same functions. The views give the
 //! words and their proofs (`bb.presence`, `bb.presence_of`, `bb.sightings_of`); this module counts them and fills
-//! the documents of `core::doc`, and adds no rule of presence of its own.
+//! the documents of `core::doc`, and adds no rule of presence of its own. Beside them, the addresses of the relay
+//! counts (`address_counts`).
 
+mod addresses;
 mod event;
 mod page;
 
@@ -21,6 +23,7 @@ use crate::pg::Again;
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Error, Store, ch_error};
 
+pub use addresses::{AddressCount, address_counts};
 pub use event::{Found, Plan};
 pub use page::Word;
 

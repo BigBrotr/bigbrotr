@@ -21,7 +21,7 @@ use bigbrotr_net::actor::Report;
 use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Step, Walk};
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
-use common::actor::{Counter, Run, most_in_a_minute, replay, spawn, spawn_at, spawn_with};
+use common::actor::{Counter, Run, most_in_a_minute, replay, spawn, spawn_at, spawn_with, turn};
 use common::tap::{Frame, Play, Tap, Up, lower_limit};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::prelude::*;
@@ -1485,7 +1485,7 @@ async fn one_request_in_flight() {
         if ended(&tap.history()) {
             break;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
 
     let history = tap.history();
@@ -1541,7 +1541,7 @@ async fn silence_closes_interrupted() {
         if net.counters(0).reqs.len() == 2 {
             break;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
     assert_eq!(net.counters(0).reqs.len(), 2);
     assert_eq!(run.pool.in_use(PoolKind::History), 500 * 2_500);
@@ -1778,7 +1778,7 @@ async fn stop_at_a_page_boundary() {
     let before = tap.history().iter().filter(|f| f.out).count();
     let _ = run.stop(bigbrotr_net::actor::Stop::Clean).await;
     for _ in 0..1_000 {
-        tokio::task::yield_now().await;
+        turn().await;
     }
     let history = tap.history();
     let outs: Vec<(&str, &str)> = history.iter().filter(|f| f.out).map(Frame::head).collect();
@@ -1839,7 +1839,7 @@ async fn blocked_report_is_no_silence() {
         if run.reports.len() == 64 {
             break;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
     assert_eq!(run.reports.len(), 64);
     tokio::time::advance(Duration::from_secs(60)).await;
@@ -1861,7 +1861,7 @@ async fn until_reqs(net: &bigbrotr_replay::Handle, n: usize) {
         if net.counters(0).reqs.len() >= n {
             return;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
     panic!("the relay has fewer than {n} REQs");
 }
@@ -2305,7 +2305,7 @@ async fn until_check_out(tap: &Tap) {
         {
             return;
         }
-        tokio::task::yield_now().await;
+        turn().await;
     }
     panic!("no check went out");
 }
@@ -2588,7 +2588,7 @@ async fn host_ceiling() {
                         .await
                         .unwrap();
                     while net.counters(0).requests.len() == asked {
-                        tokio::task::yield_now().await;
+                        turn().await;
                     }
                     other = Some((asked, ws));
                 }

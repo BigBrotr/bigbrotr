@@ -18,6 +18,7 @@ mod common;
 mod actor {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::future::Future;
+    use std::net::SocketAddr;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -31,18 +32,22 @@ mod actor {
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::policy::Selector;
     use bigbrotr_core::session::Status;
+    use bigbrotr_core::url::canonical;
     use bigbrotr_core::verify::{Admitted, Check};
     use bigbrotr_core::{
         Access, Class, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, RelayId, SessionId,
         Window,
     };
     use bigbrotr_net::actor::{Fingerprints, Limits, Report, SessionEnd, Stop};
-    use bigbrotr_net::addr::{REQUESTS_FLOOR, REQUESTS_PER_MINUTE};
+    use bigbrotr_net::addr::{
+        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Kind as Socket, REQUESTS_FLOOR,
+        REQUESTS_PER_MINUTE,
+    };
     use bigbrotr_replay::{Filter, Hostile, ServedLog, fixtures};
 
     use crate::common::actor::{
         BASE_MS, Counter, Gate, POOL_BYTES, Run, config, limits, most_in_a_minute, replay, spawn,
-        spawn_admitting, spawn_at, spawn_limits, spawn_with, spawn_wss, unix_s,
+        spawn_admitting, spawn_at, spawn_limits, spawn_probe, spawn_with, spawn_wss, turn, unix_s,
     };
     use crate::common::tap::{Play, Tap, Up};
     use crate::common::tls::{self, Front};
@@ -292,7 +297,7 @@ mod actor {
             if let Some(&at) = net.counters(0).requests.first() {
                 return at;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         panic!("no REQ while the clock was held");
     }
@@ -812,7 +817,7 @@ mod actor {
     /// Turns of the runtime with the clock held: a frame or a close on loopback reaches the other side.
     async fn settle() {
         for _ in 0..TURNS {
-            tokio::task::yield_now().await;
+            turn().await;
         }
     }
 
@@ -951,7 +956,7 @@ mod actor {
             if let Some(i) = live {
                 return c.requests[i];
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         panic!("no live REQ {n} while the clock was held");
     }
@@ -1327,6 +1332,11 @@ mod actor {
                 }
             }
             assert!(got.iter().all(|id| !bad_ids.contains(id)));
+            // The bad copies after the last good one give no report: the clock held, the actor checks them before
+            // the stop.
+            for _ in 0..TURNS {
+                turn().await;
+            }
             let rest = run.stop(Stop::Clean).await;
             let [Report::SessionEnd(end)] = rest.as_slice() else {
                 panic!("{rest:?}");
@@ -2195,7 +2205,7 @@ mod actor {
             if net.counters(0).closes == 4 {
                 break;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert_eq!(net.counters(0).closes, 4);
     }
@@ -2237,7 +2247,7 @@ mod actor {
             if net.counters(0).reqs.len() == 2 {
                 break;
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         let c = net.counters(0);
         assert_eq!(c.reqs.len(), 2);
@@ -2628,6 +2638,235 @@ mod actor {
         );
     }
 
+    /// Holds the clock until the status of the actor of `run` says `want` of its wait for the host
+    /// (`Status::host_wait`), and the table says the same (`Table::holding`).
+    async fn host_wait_is(run: &Run, want: bool) {
+        for _ in 0..10 * TURNS {
+            if run.actor.status().host_wait == want && run.table.holding(&run.url) == want {
+                return;
+            }
+            turn().await;
+        }
+        panic!("the status and the table never said host_wait {want}");
+    }
+
+    /// The window of the first 20 events of `fixtures::synthetic`: one page.
+    fn twenty() -> Window {
+        Window {
+            t_from: fixtures::SYNTHETIC_BASE,
+            t_to: fixtures::SYNTHETIC_BASE + 20,
+        }
+    }
+
+    /// Box 2 of #1869 (docs/spec/flow.md#status, the bottleneck rule, step 3): the host of a replay relay has spent
+    /// its request ceiling, the 18 slots of the minute that the test took. The walk of a due window waits for its
+    /// slot, and the status of the actor says that it waits for its host until the slot comes at the end of the
+    /// minute, then no more. Source of truth: the request times that the replay relay counts, and the minute of the
+    /// test's slots.
+    #[tokio::test(start_paused = true)]
+    async fn history_waits_for_host() {
+        let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
+        let mut run = spawn_probe(net.addr(0));
+        let full = Instant::now();
+        take_slots(&run, REQUESTS_PER_MINUTE);
+        assert!(!run.actor.status().host_wait);
+        run.actor
+            .history(twenty(), Class::Paged, SessionId(101), None);
+        assert_eq!(run.open().await.session, SessionId(101));
+        host_wait_is(&run, true).await;
+        assert_eq!(net.counters(0).upgrades.len(), 1);
+        advance_to(full, Duration::from_secs(59)).await;
+        assert!(run.actor.status().host_wait);
+        assert!(net.counters(0).requests.is_empty());
+
+        let (_, end) = to_end(&mut run, SessionId(101), &[]).await;
+        assert_eq!((end.status, end.found), (Status::Ok, 20));
+        assert!(net.counters(0).requests[0] >= full + Duration::from_secs(60));
+        host_wait_is(&run, false).await;
+    }
+
+    /// The 12 new connections of the hour of the relay of `run`, taken now, at `at` (docs/spec/collect.md#limits).
+    fn spend_relay(run: &Run, at: SocketAddr) {
+        for _ in 0..CONNECTIONS_PER_RELAY {
+            drop(run.table.try_admit(&run.url, &[at], Socket::Other).unwrap());
+        }
+    }
+
+    /// The 60 new connections of the hour of the host of `run`, taken now by 5 other relays of the host, 12 each, at
+    /// `at`: the relay of `run` has all of its own.
+    fn spend_host(run: &Run, at: SocketAddr) {
+        for port in 1..=CONNECTIONS_PER_HOST / CONNECTIONS_PER_RELAY {
+            let other = canonical(&format!("ws://{}:{port}", run.url.host())).unwrap();
+            assert_ne!(other, run.url);
+            for _ in 0..CONNECTIONS_PER_RELAY {
+                drop(run.table.try_admit(&other, &[at], Socket::Other).unwrap());
+            }
+        }
+    }
+
+    /// The dial of the history socket waits for the new connections of the hour that `spend` took: the due request
+    /// waits for its host, and the status says so until the hour lets the dial through, then no more. Source of truth:
+    /// the upgrade times that the replay relay counts, and the hour of the test's connections.
+    async fn dial_waits_for_host(spend: fn(&Run, SocketAddr)) {
+        let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
+        let mut run = spawn_probe(net.addr(0));
+        let spent = Instant::now();
+        spend(&run, net.addr(0));
+        run.actor
+            .history(twenty(), Class::Paged, SessionId(101), None);
+        assert_eq!(run.open().await.session, SessionId(101));
+        host_wait_is(&run, true).await;
+        advance_to(spent, Duration::from_secs(3_599)).await;
+        assert!(run.actor.status().host_wait);
+        assert!(net.counters(0).upgrades.is_empty());
+
+        let (_, end) = to_end(&mut run, SessionId(101), &[]).await;
+        assert_eq!((end.status, end.found), (Status::Ok, 20));
+        assert!(net.counters(0).upgrades[0] >= spent + Duration::from_secs(3_600));
+        host_wait_is(&run, false).await;
+    }
+
+    /// The history dial waits for the 12 new connections of the hour of its relay (`dial_waits_for_host`).
+    #[tokio::test(start_paused = true)]
+    async fn history_dial_waits_for_host() {
+        dial_waits_for_host(spend_relay).await;
+    }
+
+    /// The history dial waits for the 60 new connections of the hour of its host, which the other relays of the host
+    /// took (`dial_waits_for_host`).
+    #[tokio::test(start_paused = true)]
+    async fn history_dial_waits_for_its_host_count() {
+        dial_waits_for_host(spend_host).await;
+    }
+
+    /// Holds the clock until the table counts the relay of `run`, which collect holds, as waiting for its host: the
+    /// dial of the history socket waits for its hour and not for the hold. The status says no wait for the host then.
+    async fn held_dial_is_no_wait_for_host(run: &Run) {
+        for _ in 0..10 * TURNS {
+            if run.table.holding(&run.url) {
+                assert!(!run.actor.status().host_wait);
+                return;
+            }
+            turn().await;
+        }
+        panic!("the dial never waited for its host");
+    }
+
+    /// Race: collect holds the relay while the history dial waits for the 12 new connections of the hour of the
+    /// relay; the hold comes before the window, then again during the wait. The request waits for collect too, so
+    /// the status says no wait for the host while the hold lasts, and says it again when the hold ends. After the
+    /// hour the walk ends `ok`, and the status says no wait. Source of truth: the hold that the test sets, the hour
+    /// of the test's connections, and the upgrade times that the replay relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn hold_ends_the_dial_wait_for_host() {
+        let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
+        let mut run = spawn_probe(net.addr(0));
+        let spent = Instant::now();
+        spend_relay(&run, net.addr(0));
+        run.actor.hold_reads(true);
+        run.actor
+            .history(twenty(), Class::Paged, SessionId(101), None);
+        held_dial_is_no_wait_for_host(&run).await;
+        run.actor.hold_reads(false);
+        host_wait_is(&run, true).await;
+        run.actor.hold_reads(true);
+        held_dial_is_no_wait_for_host(&run).await;
+        run.actor.hold_reads(false);
+        host_wait_is(&run, true).await;
+        assert!(net.counters(0).upgrades.is_empty());
+
+        advance_to(spent, Duration::from_secs(3_599)).await;
+        let (_, end) = to_end(&mut run, SessionId(101), &[]).await;
+        assert_eq!((end.status, end.found), (Status::Ok, 20));
+        assert!(net.counters(0).upgrades[0] >= spent + Duration::from_secs(3_600));
+        host_wait_is(&run, false).await;
+    }
+
+    /// Hostile: a pause of the host begins while the walk waits for its slot (another relay of the host is refused).
+    /// The request never goes out, the walk ends `refused`, and the status no longer says that a request waits for the
+    /// host; the pause is the table's to tell (`Table::paused`). Source of truth: the requests that the replay relay
+    /// counts, and the pause that the test set.
+    #[tokio::test(start_paused = true)]
+    async fn pause_ends_the_wait_for_host() {
+        let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
+        let mut run = spawn_probe(net.addr(0));
+        take_slots(&run, REQUESTS_PER_MINUTE);
+        run.actor
+            .history(twenty(), Class::Paged, SessionId(101), None);
+        assert_eq!(run.open().await.session, SessionId(101));
+        host_wait_is(&run, true).await;
+        run.table.refused(
+            &run.url,
+            bigbrotr_core::refusal::Refusal::Http(429),
+            Some(300),
+            0,
+        );
+        let (_, end) = to_end(&mut run, SessionId(101), &[]).await;
+        assert_eq!((end.status, end.found), (Status::Refused, 0));
+        assert!(run.table.paused(&run.url).is_some());
+        host_wait_is(&run, false).await;
+        assert!(net.counters(0).requests.is_empty());
+        assert_eq!(run.metrics.requests.get(), u64::from(REQUESTS_PER_MINUTE));
+    }
+
+    /// Race: a hold of collect that begins while the walk waits for its slot drops the wait: the request waits for
+    /// collect, not for its host, so the status says no wait for the host until the hold ends, and again then. A stop
+    /// during the wait ends it at once: the walk ends `interrupted`, nothing went out, and the relay is no longer
+    /// counted as waiting for its host. Source of truth: the requests that the replay relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn hold_and_stop_end_the_wait_for_host() {
+        let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
+        let mut run = spawn_probe(net.addr(0));
+        take_slots(&run, REQUESTS_PER_MINUTE);
+        run.actor
+            .history(twenty(), Class::Paged, SessionId(101), None);
+        assert_eq!(run.open().await.session, SessionId(101));
+        host_wait_is(&run, true).await;
+        run.actor.hold_reads(true);
+        host_wait_is(&run, false).await;
+        run.actor.hold_reads(false);
+        host_wait_is(&run, true).await;
+
+        let (table, url) = (run.table.clone(), run.url.clone());
+        let rest = run.stop(Stop::Clean).await;
+        let [Report::SessionEnd(end)] = rest.as_slice() else {
+            panic!("{rest:?}");
+        };
+        assert_eq!(
+            (end.session, end.status),
+            (SessionId(101), Status::Interrupted)
+        );
+        assert!(!table.holding(&url));
+        assert!(net.counters(0).requests.is_empty());
+    }
+
+    /// Restricted to history: the live `REQ` that waits for the ceiling of its host is no history request, so the
+    /// status says no wait for the host; a window given then waits for the same ceiling, and the status says so.
+    /// Source of truth: the requests that the replay relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn live_request_is_no_wait_for_host() {
+        let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
+        let run = spawn(Some((&net, 0)), None);
+        take_slots(&run, REQUESTS_PER_MINUTE);
+        for _ in 0..TURNS {
+            if !net.counters(0).upgrades.is_empty() {
+                break;
+            }
+            turn().await;
+        }
+        assert_eq!(net.counters(0).upgrades.len(), 1);
+        for _ in 0..TURNS {
+            turn().await;
+        }
+        assert!(!run.actor.status().host_wait);
+        assert!(!run.table.holding(&run.url));
+
+        run.actor
+            .history(twenty(), Class::Paged, SessionId(101), None);
+        host_wait_is(&run, true).await;
+        assert!(net.counters(0).requests.is_empty());
+    }
+
     /// A stop while the live `REQ`, the recovery `REQ` and a page of a walk wait for room: the actor ends at once, not
     /// at the end of the minute, nothing goes to the relay, and the waits hold nothing: the table counts only the
     /// slots of the test, and gives the whole minute again when they leave the window. The walk ends `interrupted`
@@ -2647,7 +2886,7 @@ mod actor {
         let open = run.open().await;
         assert_eq!((open.session, open.method), (SessionId(101), Method::Req));
         while net.counters(0).upgrades.len() < 2 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         tokio::time::advance(Duration::from_secs(30)).await;
         assert!(net.counters(0).requests.is_empty());
@@ -2719,7 +2958,7 @@ mod actor {
             write(&mut relay, &event_msg(e)).await;
         }
         for _ in 0..1_000 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         assert!(run.reports.try_recv().is_err());
         assert!(run.table.paused(&run.url).is_none());
@@ -2781,7 +3020,7 @@ mod actor {
             .await
             .unwrap();
         for _ in 0..1_000 {
-            tokio::task::yield_now().await;
+            turn().await;
         }
         // Another relay of the host is refused, with its own wait of 300 s.
         let pause = run.table.refused(
@@ -2872,7 +3111,7 @@ mod actor {
             while let Ok(r) = run.reports.try_recv() {
                 out.push(r);
             }
-            tokio::task::yield_now().await;
+            turn().await;
         }
         out
     }

@@ -2350,3 +2350,170 @@ fn refuse_ids_only() {
         assert_eq!(counters.requests.len(), 8);
     }
 }
+
+/// Whether `HideFromSet` and `AuthIds { hide: true }` leave the event out, by the rule of their doc: an id whose
+/// first byte is even.
+fn even_first_byte(e: &Event) -> bool {
+    e.id.0[0].is_multiple_of(2)
+}
+
+/// Sends a `REQ` and checks that its one answer is the `CLOSED auth-required:` of `AuthIds`, with 3 elements.
+fn refused_auth(ws: &mut Ws, sub: &str, filters: &[Value]) {
+    let mut msg = vec![json!("REQ"), json!(sub)];
+    msg.extend(filters.iter().cloned());
+    send(ws, &Value::Array(msg));
+    let closed = json(ws);
+    assert_eq!(closed.as_array().unwrap().len(), 3, "{closed}");
+    assert_eq!((&closed[0], &closed[1]), (&json!("CLOSED"), &json!(sub)));
+    assert!(closed[2].as_str().unwrap().starts_with("auth-required:"));
+    nothing_more(ws);
+}
+
+/// Normal relay 0, then `AuthIds` without and with `hide` as NIP-77 relays, then `AuthIds { hide: true }` as a paged
+/// relay.
+fn spawn_auth_ids(rt: &Runtime, corpus: Vec<Event>) -> Handle {
+    rt.block_on(Server::spawn(Config {
+        corpus,
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![
+            Hostile::AuthIds { hide: false },
+            Hostile::AuthIds { hide: true },
+            Hostile::AuthIds { hide: true },
+        ],
+        classes: vec![
+            crate::Class::Nip77(crate::Nip77::default()),
+            crate::Class::Nip77(crate::Nip77::default()),
+            crate::Class::Nip77(crate::Nip77::default()),
+            crate::Class::Paged,
+        ],
+        served_log: None,
+    }))
+    .unwrap()
+}
+
+/// Property: `AuthIds` sends no `AUTH` challenge and answers each `REQ` whose filters all have `ids` (hidden ids,
+/// `ids: []`, two such filters) with one `CLOSED auth-required:` and no `EVENT` or `EOSE`, on a NIP-77 and a paged
+/// relay; the subscription is not open after it, also when its id was open before, so a live event that its
+/// broad filter matched reaches only the other open subscription; each refused `REQ` is counted. Source of truth:
+/// the rule of #1885 and a live subscription beside it that gets the event.
+#[test]
+fn auth_ids_refuses_by_id() {
+    let rt = running();
+    let corpus = fixtures::synthetic(40);
+    let hidden = corpus.iter().find(|e| even_first_byte(e)).unwrap();
+    let shown = corpus.iter().find(|e| !even_first_byte(e)).unwrap();
+    let handle = spawn_auth_ids(&rt, corpus.clone());
+    // Shown by every relay: its id starts with an odd byte.
+    let live = (0..)
+        .map(|n| {
+            let content = format!("late event {n}");
+            fixtures::signed(
+                &fixtures::keys()[2],
+                SYNTHETIC_BASE + 50,
+                Kind(1),
+                Vec::new(),
+                content,
+            )
+        })
+        .find(|e| !even_first_byte(e))
+        .unwrap();
+    for relay in 1..=3 {
+        let mut ws = connect(&handle, relay);
+        // No challenge: the first message is the pong.
+        nothing_more(&mut ws);
+        send(&mut ws, &json!(["REQ", "live", {"limit": 0}]));
+        assert!(until_eose(&mut ws, "live").is_empty());
+        send(&mut ws, &json!(["REQ", "again", {"limit": 0}]));
+        assert!(until_eose(&mut ws, "again").is_empty());
+        for (sub, filters) in [
+            ("i", vec![ids_filter([&hidden.id])]),
+            ("i", vec![ids_filter([&shown.id])]),
+            ("e", vec![json!({"ids": []})]),
+            (
+                "two",
+                vec![ids_filter([&shown.id]), json!({"ids": [], "kinds": [1]})],
+            ),
+            ("again", vec![ids_filter([&hidden.id, &shown.id])]),
+        ] {
+            refused_auth(&mut ws, sub, &filters);
+        }
+        handle.publish(relay, live.clone());
+        let got = verdict(raw_event(&text(&mut ws), "live"), &[]).unwrap();
+        assert_eq!(got.event(), &live, "relay {relay}");
+        nothing_more(&mut ws);
+        let counters = handle.counters(relay);
+        let subs: Vec<&str> = counters.reqs.iter().map(|r| r.sub.as_str()).collect();
+        assert_eq!(subs, ["live", "again", "i", "i", "e", "two", "again"]);
+        assert_eq!(counters.eoses, 2, "relay {relay}");
+    }
+}
+
+/// Property: every other request gets from `AuthIds` the answer of its class: without `hide`, a broad `REQ`, a `REQ`
+/// with a broad filter beside an `ids` one, `COUNT` and the NIP-77 set equal those of a normal relay; with `hide`,
+/// the broad `REQ`, `COUNT` and the set hold exactly the events whose id starts with an odd byte, and the `REQ` with
+/// an `ids` filter beside a broad one still gets the hidden events it names, so a client that holds the corpus has
+/// have ids; the paged relay answers `COUNT` with `CLOSED` and `NEG-OPEN` with `NEG-ERR`. Source of truth: the
+/// normal relay beside it, and the first byte of each id read here.
+#[test]
+fn auth_ids_serves_the_rest() {
+    let rt = running();
+    let corpus = fixtures::synthetic(60);
+    let all = ids_of(&corpus);
+    let shown: BTreeSet<EventId> = corpus
+        .iter()
+        .filter(|e| !even_first_byte(e))
+        .map(|e| e.id)
+        .collect();
+    let hidden: BTreeSet<EventId> = all.difference(&shown).copied().collect();
+    assert!(!shown.is_empty() && !hidden.is_empty());
+    let handle = spawn_auth_ids(&rt, corpus.clone());
+    let mut normal = connect(&handle, 0);
+    let mixed = [ids_filter(&hidden), json!({"kinds": [7]})];
+
+    let mut open = connect(&handle, 1);
+    for filters in [vec![json!({})], vec![json!({"limit": 5})], mixed.to_vec()] {
+        let want = answer(&mut normal, "s", &filters);
+        assert!(!want.is_empty());
+        assert_eq!(answer(&mut open, "s", &filters), want, "{filters:?}");
+    }
+    for ws in [&mut normal, &mut open] {
+        send(ws, &json!(["COUNT", "c", {}]));
+        assert_eq!(json(ws), json!(["COUNT", "c", {"count": 60}]));
+    }
+    assert_eq!(set_of(&mut open, "n", &json!({})), all);
+
+    for relay in [2, 3] {
+        let mut ws = connect(&handle, relay);
+        assert_eq!(
+            ids_of(&req(&mut ws, "b", &json!({}))),
+            shown,
+            "relay {relay}"
+        );
+        let kind7: BTreeSet<EventId> = corpus
+            .iter()
+            .filter(|e| e.kind == Kind(7) && !even_first_byte(e))
+            .map(|e| e.id)
+            .collect();
+        let got: BTreeSet<EventId> = answer(&mut ws, "x", &mixed)
+            .iter()
+            .map(|m| verdict(raw_event(m, "x"), &[]).unwrap().event().id)
+            .collect();
+        assert_eq!(
+            got,
+            hidden.union(&kind7).copied().collect(),
+            "relay {relay}"
+        );
+        send(&mut ws, &json!(["COUNT", "c", {}]));
+        let count = json(&mut ws);
+        if relay == 2 {
+            assert_eq!(count, json!(["COUNT", "c", {"count": shown.len()}]));
+            assert_eq!(set_of(&mut ws, "n", &json!({})), shown);
+        } else {
+            assert_eq!(count[0], "CLOSED");
+            send(&mut ws, &json!(["NEG-OPEN", "n", {}, "61"]));
+            assert_eq!(json(&mut ws)[0], "NEG-ERR");
+        }
+        nothing_more(&mut ws);
+    }
+}

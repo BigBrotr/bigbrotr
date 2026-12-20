@@ -54,6 +54,6 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 ## Facts an agent cannot read from the code
 
 - Development VM, 28 cores, 70 GB. Scratch and large data: `/work/scratch`, never `/tmp` (RAM); `rm` by literal path; never kill by pattern; servers bind 127.0.0.1.
-- The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. Never use `/data` (production). No production credential here.
+- The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. `/data`: Docker data only. No production credential here.
 - Staging (the soak and the runs) in `/work/staging`.
 - Simple Technical English. No AI attribution anywhere.
