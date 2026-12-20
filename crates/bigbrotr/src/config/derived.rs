@@ -21,11 +21,17 @@ pub(crate) const HISTORY_FLOOR: u64 = 20;
 const HISTORY_PER_MBS: u64 = 80;
 const MB: u64 = 1_000_000;
 /// The pools of docs/spec/flow.md#permits, as parts of the rest: live 1/64 and at least 16 MB, the history cap 1/8 and
-/// at most 1 GB, the cold buffers 1/8 and at most 512 MB, 32 MB per relay (docs/spec/flow.md#epoch).
+/// at most 1 GB, the cold buffers 1/8 and at most 512 MB; one relay holds 1/8 of the cold buffers, from 2 MiB to 32 MB
+/// (docs/spec/flow.md#cold-quota).
 const LIVE_POOL_MIN: u64 = 16 * MB;
 const HISTORY_CAP_MAX: u64 = GB;
 const COLD_TOTAL_MAX: u64 = 512 * MB;
+/// The most cold bytes of one relay. collect still stops a relay at this cap until it reads `Collect::cold_per_relay`
+/// (#1803).
 pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
+/// The least: four events of the largest size (`max_event_size` is at most 512 KiB), so a relay over its quota has
+/// sent more than a few events of old months.
+const COLD_PER_RELAY_MIN: u64 = 2 * MIB;
 /// The dedupe map: 64 B per event id over a window of 2 days.
 const MAP_ENTRY: u64 = 64;
 const MAP_DAYS: u64 = 2;
@@ -111,6 +117,9 @@ pub(crate) struct Collect {
     pub(crate) live_bytes: u64,
     pub(crate) history_cap: u64,
     pub(crate) cold_total: u64,
+    /// The cold bytes one relay may hold before it is not read: a part of `cold_total`, so at a small memory 8
+    /// relays with old months fill the total only together, never one alone.
+    pub(crate) cold_per_relay: u64,
 }
 
 impl Collect {
@@ -146,6 +155,7 @@ impl Collect {
         let rest = share
             .saturating_sub((live + history_pool).saturating_mul(SOCKET))
             .saturating_sub(MESSAGE_POOL + map_bytes + WORKING_MEMORY);
+        let cold_total = (rest / 8).min(COLD_TOTAL_MAX);
         Collect {
             socket_room,
             live,
@@ -155,7 +165,8 @@ impl Collect {
             rest,
             live_bytes: (rest / 64).max(LIVE_POOL_MIN),
             history_cap: (rest / 8).min(HISTORY_CAP_MAX),
-            cold_total: (rest / 8).min(COLD_TOTAL_MAX),
+            cold_total,
+            cold_per_relay: (cold_total / 8).clamp(COLD_PER_RELAY_MIN, COLD_PER_RELAY),
         }
     }
 }

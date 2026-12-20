@@ -170,6 +170,153 @@ fn shares_match_spec() {
     }
 }
 
+// Property (#1828): `[resources] new_connections_per_second` is 20 by default, a whole number from 1 to 1,000 from the
+// file with its line as origin, and marked as not applied by collect of this build; 0, a negative number, 1,001, a
+// string and a float are each one `type` error on the key (exit 2). The collect plan holds the cold quota of one relay:
+// 1/8 of the cold total. Source of truth: docs/spec/config.md#resources (the row of the key) and #defaults,
+// docs/spec/flow.md#permits (row "cold per relay"), `bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND` (the start value
+// of the pace).
+#[test]
+fn new_connections_pace_is_checked() {
+    let head = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n";
+    let value = |doc: &Value| {
+        doc["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["key"] == "resources.new_connections_per_second")
+            .cloned()
+            .unwrap()
+    };
+    let (code, doc) = check(&file("pace-default", head), &[]);
+    assert_eq!(code, 0, "{doc}");
+    let row = value(&doc);
+    assert_eq!(row["value"], bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND);
+    assert_eq!(row["origin"], "default");
+    assert!(
+        row["not_applied"].as_str().unwrap().contains("#1803"),
+        "{row}"
+    );
+    let plan = &doc["collect"];
+    let total = plan["cold_total_bytes"].as_u64().unwrap();
+    assert_eq!(plan["cold_per_relay_bytes"].as_u64().unwrap(), total / 8);
+
+    let (code, doc) = check(
+        &named("pace-7", &format!("{head}new_connections_per_second = 7\n")),
+        &[],
+    );
+    assert_eq!(code, 0, "{doc}");
+    let row = value(&doc);
+    assert_eq!(row["value"], 7);
+    assert_eq!(row["origin"], "bigbrotr.toml:5");
+    let (code, doc) = check(
+        &file(
+            "pace-1000",
+            &format!("{head}new_connections_per_second = 1000\n"),
+        ),
+        &[],
+    );
+    assert_eq!(
+        (code, value(&doc)["value"].as_u64()),
+        (0, Some(1000)),
+        "{doc}"
+    );
+
+    for (name, written) in [
+        ("zero", "0"),
+        ("negative", "-5"),
+        ("above", "1001"),
+        ("string", "\"20\""),
+        ("float", "2.5"),
+    ] {
+        let (code, doc) = check(
+            &file(
+                &format!("pace-{name}"),
+                &format!("{head}new_connections_per_second = {written}\n"),
+            ),
+            &[],
+        );
+        assert_eq!(code, 2, "{name}: {doc}");
+        let errors = doc["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{name}: {doc}");
+        assert_eq!(errors[0]["key"], "resources.new_connections_per_second");
+        assert_eq!(errors[0]["rule"], "type");
+        assert_eq!(errors[0]["line"], 5);
+    }
+}
+
+// Property (#614, `key_file_rules` for the alert URL files): an alert target file that its variable names and that is
+// group-readable, a FIFO or larger than 4 KiB makes `config check` exit 2 with a `secret-file` error that names the
+// variable, the file and the rule, and never a byte of the file; a missing file is a target that is off (its setup
+// gap, exit 0); the same file with mode 0600 turns its target on. Source of truth: docs/spec/security.md#secrets
+// ("File rules ... Anything else stops the role with exit 2 and the reason"), docs/spec/deploy.md#secrets (maintain
+// reads each alert file "only when its file exists"), the files written here.
+#[test]
+fn alert_files_follow_the_file_rules() {
+    use std::os::unix::fs::PermissionsExt;
+    let example = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/example.toml"
+    ));
+    let folder = dir().join("alert-files");
+    std::fs::create_dir_all(&folder).unwrap();
+    let url = "https://hooks.example.com/alert-marker\n";
+    let write = |name: &str, text: &str, mode: u32| {
+        let path = folder.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+        path
+    };
+    let fifo = folder.join("fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::fs::set_permissions(&fifo, PermissionsExt::from_mode(0o600)).unwrap();
+    let cases = [
+        (write("group", url, 0o640), "mode 0640"),
+        (fifo.clone(), "a FIFO"),
+        (
+            write("large", &"x".repeat(4097), 0o600),
+            "more than 4096 bytes",
+        ),
+    ];
+    for variable in ["BIGBROTR_NOTIFY_URL_FILE", "BIGBROTR_HEARTBEAT_URL_FILE"] {
+        for (path, rule) in &cases {
+            let env = [(variable, path.as_path())];
+            let host = Host { env: &env, ..PLAIN };
+            let (code, json) = run(&example, &[], true, &host);
+            assert_eq!(code, 2, "{variable} {}: {json}", path.display());
+            let doc: Value = serde_json::from_str(&json).unwrap();
+            let errors = doc["errors"].as_array().unwrap();
+            assert_eq!(errors.len(), 1, "{json}");
+            assert_eq!(errors[0]["rule"], "secret-file");
+            let message = errors[0]["message"].as_str().unwrap();
+            for part in [variable, path.to_str().unwrap(), rule] {
+                assert!(message.contains(part), "{message} lacks {part}");
+            }
+            assert!(!json.contains("alert-marker"), "{json}");
+        }
+        let gap = if variable.contains("NOTIFY") {
+            "notify off"
+        } else {
+            "heartbeat off"
+        };
+        let good = write("good", url, 0o600);
+        for (path, on) in [(good, true), (folder.join("missing"), false)] {
+            let env = [(variable, path.as_path())];
+            let host = Host { env: &env, ..PLAIN };
+            let (code, json) = run(&example, &[], true, &host);
+            assert_eq!(code, 0, "{json}");
+            let doc: Value = serde_json::from_str(&json).unwrap();
+            let off = doc["setup"].as_array().unwrap().iter().any(|g| g == gap);
+            assert_eq!(off, !on, "{}: {json}", path.display());
+        }
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Property: the shipped first file passes `config check` and `--strict`, and every v0.3 value has its origin: the
 /// line of the file for a written key, `default` for the others, a computation for `connections` and
 /// `disk_free_min` (docs/spec/config.md#config-check).
@@ -225,6 +372,7 @@ fn example_file_passes_with_origins() {
         ),
         ("resources.bandwidth", "default".to_owned()),
         ("resources.transfer_per_month", "default".to_owned()),
+        ("resources.new_connections_per_second", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -1040,6 +1188,8 @@ fn check_origins() {
     // A backup target and notify_url set: only the heartbeat is named; all three set: no setup line.
     let secret = dir().join("config-named/notify_url");
     std::fs::write(&secret, "https://hooks.example.com/secret-path\n").unwrap();
+    // The file rules of docs/spec/security.md#secrets: mode 0600.
+    std::fs::set_permissions(&secret, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let run = |heartbeat: bool| {
         let backup = Path::new("file:///backup");
         let mut env = vec![
@@ -1485,7 +1635,8 @@ fn alert_target_in_any_table_is_never_printed() {
 
 /// The keys that collect of this build reads but does not apply, and the value that it does apply of each, read from
 /// the collect role (`crates/bigbrotr/src/collect/mod.rs`: the actors get `KindPolicy::all(Level::Full)`, one socket
-/// per listed relay, live only, a sighting of every copy, no governor; no census role) and measured in #1410 (92% of
+/// per listed relay, live only, a sighting of every copy, no governor, no global pace of new connections; no census
+/// role) and measured in #1410 (92% of
 /// the ephemeral events and the content of the encrypted kinds stored). `None`: no value of the key is applied.
 const NOT_APPLIED: &[(&str, Option<&str>)] = &[
     ("collect.since", Some("\"none\"")),
@@ -1499,6 +1650,7 @@ const NOT_APPLIED: &[(&str, Option<&str>)] = &[
     ("resources.disk_free_min", None),
     ("resources.bandwidth", None),
     ("resources.transfer_per_month", None),
+    ("resources.new_connections_per_second", None),
 ];
 
 /// Property: each key that collect of this build does not apply is printed as not applied in this build, in the JSON

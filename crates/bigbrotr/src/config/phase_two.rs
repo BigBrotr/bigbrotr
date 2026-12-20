@@ -450,6 +450,11 @@ impl File {
                 json!(config.transfer_per_month.unwrap_or(0)),
                 origin("resources.transfer_per_month"),
             ),
+            setting(
+                "resources.new_connections_per_second",
+                json!(config.new_connections_per_second),
+                origin("resources.new_connections_per_second"),
+            ),
         ]);
         values
     }

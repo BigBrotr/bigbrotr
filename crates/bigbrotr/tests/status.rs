@@ -21,9 +21,14 @@ fn example() -> String {
 
 /// A run of the binary with `-c example.toml`, the seed list fixture and only the variables of `env`.
 fn bigbrotr(args: &[&str], env: &[(&str, &str)]) -> Output {
+    with_file(&example(), args, env)
+}
+
+/// `bigbrotr` with `-c config`.
+fn with_file(config: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
     cmd.arg("-c")
-        .arg(example())
+        .arg(config)
         .args(args)
         .env_remove("BIGBROTR_CLICKHOUSE_URL")
         .env_remove("BIGBROTR_POSTGRES_URL")
@@ -688,4 +693,74 @@ async fn delayed_inserts_not_read_without_key() {
     assert!(line(&["status", "--stages"], "engine").ends_with("delayed inserts 3"));
     assert!(line(&["status", "--why", "credit"], "delayed").contains("3 inserts in the last tick"));
     assert_eq!(json(), (json!("engine"), json!(3)));
+}
+
+// Property (#1828): `status --stages` shows the global pace of new connections of the file (20 by default, 7 when the
+// file says 7), and `status relay` the cold quota of one relay that `config check` derives from the same file: 1/8 of
+// the cold total, below it; a file whose pace breaks its rule is a problem of exit 2 for both. Source of truth:
+// docs/spec/flow.md#permits (row "cold per relay"), docs/spec/config.md#resources (the key and its default), the
+// `config check --json` of the same file.
+#[tokio::test]
+async fn shows_pace_and_relay_quota() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let pg = db.postgres_url();
+    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    let text = std::fs::read_to_string(example()).unwrap();
+    let paced = format!("{}/pace-7.toml", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(
+        &paced,
+        text.replace(
+            "[resources]\n",
+            "[resources]\nnew_connections_per_second = 7\n",
+        ),
+    )
+    .unwrap();
+    let broken = format!("{}/pace-0.toml", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(
+        &broken,
+        text.replace(
+            "[resources]\n",
+            "[resources]\nnew_connections_per_second = 0\n",
+        ),
+    )
+    .unwrap();
+    for (config, pace) in [(example(), 20), (paced.clone(), 7)] {
+        let stages = stdout(&with_file(&config, &["status", "--stages"], &env));
+        let hosts = stages.lines().find(|l| l.starts_with("hosts")).unwrap();
+        assert!(
+            hosts.ends_with(&format!("new connections at most {pace}/s")),
+            "{hosts}"
+        );
+
+        let checked: Value = serde_json::from_str(&stdout(&with_file(
+            &config,
+            &["config", "check", &config, "--json"],
+            &env,
+        )))
+        .unwrap();
+        let total = checked["collect"]["cold_total_bytes"].as_u64().unwrap();
+        let per_relay = checked["collect"]["cold_per_relay_bytes"].as_u64().unwrap();
+        assert_eq!(per_relay, total / 8);
+        let relay: Value = serde_json::from_str(&stdout(&with_file(
+            &config,
+            &["status", "relay", "wss://relay.example.org", "--json"],
+            &env,
+        )))
+        .unwrap();
+        assert_eq!(relay["cold_per_relay_bytes"].as_u64(), Some(per_relay));
+    }
+    for args in [
+        &["status", "--stages"][..],
+        &["status", "relay", "wss://relay.example.org"],
+    ] {
+        let out = with_file(&broken, args, &env);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.contains("new_connections_per_second = 0"),
+            "{stderr}"
+        );
+    }
 }

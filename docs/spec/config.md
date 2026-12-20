@@ -68,6 +68,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[resources] disk_free_min` | `"auto"`: max(10 GB, 1.2 × the largest record partition), computed again at each governor tick | compaction needs about one partition of free space; a share of the disk leaves terabytes idle on a large disk and too little on a small one | start value |
 | `[resources] bandwidth` | `"5MB/s"` | NIP-77 history of the whole network in about 16 days; 40 Mbit/s fits a common home line | start value; days estimate ([deploy.md#sizing](deploy.md#sizing)) |
 | `[resources] transfer_per_month` | `"0"` (no limit) | the project instance has no cap; `init` and `config check` print the expected live traffic next to this key | — |
+| `[resources] new_connections_per_second` | `20` | the rate that the path of the development host carried before it dropped connects; a host with a direct path can write more | start value (#1828) |
 | `[resources] connections` | `"auto"`: live first, one socket per active relay, then the history pool, at least the history floor of 20 sockets, capped by the collect share | the user cannot know the number, and the program can compute it ([Shares](#shares)) | start value (factors) |
 | `[serve] access` | `"private"` | the peer address is never a security boundary; every request needs a token | — |
 | `[serve] allowed_origins` | `[]` | no CORS headers unless an origin is named | — |
@@ -511,7 +512,7 @@ Release: v0.10
 <a id="resources"></a>
 ## [resources]
 
-The five keys are limits, not targets. When one bites, the program gives up work always in the same order: history, audit, rebuilds, epoch length, live reads of the relays above the sole-source value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
+The six keys are limits, not targets. When one bites, the program gives up work always in the same order: history, audit, rebuilds, epoch length, live reads of the relays above the sole-source value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
@@ -520,8 +521,9 @@ The five keys are limits, not targets. When one bites, the program gives up work
 | `bandwidth` | rate | ceiling of history and audit download; live has no ceiling | v0.2 |
 | `transfer_per_month` | size, `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)) | v0.3 |
 | `connections` | `"auto"` or an integer | sockets open at one time: live first, then the history pool | v0.1 (`"auto"` from the listed relays), v0.2 (the history pool) |
+| `new_connections_per_second` | an integer from 1 to 1,000 | new connections a second over every address, from all roles of the process: the pace of the network path of the host | v0.3 |
 
-Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `KiB`, `%`. A bare number is an error, except `connections`. `"0"` means "no limit".
+Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `KiB`, `%`. A bare number is an error, except `connections` and `new_connections_per_second`. `"0"` means "no limit".
 
 `memory` is written in the file and never detected at start. `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB, never a share of the RAM. `config check`: `memory` below `"6GB"` is an error; a collect share that cannot hold the fixed parts and the history floor is an error that names the largest `seeds:N` that fits ([Shares](#shares)); above the available RAM of the machine (the container limit, if there is one) is a warning; below the computed need is a warning that names how many relays stay out of live.
 
@@ -530,6 +532,8 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 `bandwidth` limits only history and audit, so arrival times stay true. History sends no REQ page and no NIP-77 message without a byte permit for the expected reply, so the ceiling holds without dropping data.
 
 `transfer_per_month`: the daily history quota of [flow.md#transfer](flow.md#transfer) (one formula, owned there). Live is counted but never stops. When expected live alone is over the limit, `config check` and `status` say so. A pause does not burn the budget; it is used later in the month. Live of the whole network is about 2.2 TB a month at 3 M events a day (estimate: events × 9.69 relays × 2,500 B).
+
+`new_connections_per_second` paces the opens of all relays together, beside the 4 opens a second of each address ([collect.md#limits](collect.md#limits)): a home router or a cloud NAT with a flow limit drops new connections above its rate, and a start with `"discovered"` opens about 2,200 sockets. The path of the development host answered every connect with ICMP unreachable after about 320 opens at 20 new IPv4 connections a second (DECISIONS.md, "A probe of live relays"), while a host with a direct path carries more. `config check` refuses 0, which opens nothing, and a value above 1,000, which opens the sockets of a `"discovered"` start in about 2 s and so paces nothing.
 
 `connections = "auto"`: one live socket per active relay first, then the history pool, at least the history floor of 20 sockets, capped by what the collect share holds ([Shares](#shares)); `config check` prints the number and its parts. An integer caps the sockets lower, and the cap takes from the history pool first, down to the history floor, then from live; an integer that the collect share cannot hold is an error that names the largest valid value.
 
@@ -1116,6 +1120,7 @@ memory = "11GB"                      # the whole installation; computed need for
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
+# new_connections_per_second = 20    # over all relays; the rate your network path carries
 
 [serve]
 # access = "private"                 # every request needs a token (bigbrotr open); "public": anonymous reads of pages and /v1
