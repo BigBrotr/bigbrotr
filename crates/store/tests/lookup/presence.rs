@@ -356,7 +356,7 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         ),
     );
     let rows: Vec<(String, String, String, Option<i64>)> = db
-        .clickhouse_as("reader")
+        .clickhouse_as(&db.reader().await)
         .query(&sql)
         .fetch_all()
         .await
@@ -376,7 +376,7 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
             ),
         );
         let got: Vec<Answer> = db
-            .clickhouse_as("reader")
+            .clickhouse_as(&db.reader().await)
             .query(&sql)
             .fetch_all()
             .await
@@ -455,7 +455,7 @@ async fn presence_words_match_bb_presence() {
     let db = fixture::database().await;
     let rec = record(0x5eed_1234_abcd_0001);
     rec.write(&db).await;
-    let store = db.store_as("reader").await;
+    let store = db.store_as(&db.reader().await).await;
     let mut cases = Vec::new();
     let mut rng = Rng(7);
     for (n, e) in rec.events.iter().enumerate() {
@@ -509,7 +509,7 @@ async fn restricted_is_unknown() {
     auth.access = "auth";
     rec.sessions.push(auth);
     rec.write(&db).await;
-    let store = db.store_as("reader").await;
+    let store = db.store_as(&db.reader().await).await;
     let at = S0 + DAY;
     for e in &rec.events {
         let id = event_id(&e.id);
