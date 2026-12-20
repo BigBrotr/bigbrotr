@@ -38,6 +38,12 @@ pub const SEAL_MS: i64 = 1_796_860_799_900;
 /// The W of that epoch: 5 min before the seal.
 pub const W_MS: i64 = SEAL_MS - 300_000;
 
+/// The ClickHouse share of `memory = "6GB"` in bytes, by the two steps of docs/spec/config.md#shares: the fixed 1 GiB
+/// of census and 1 GiB of maintain come off, and ClickHouse takes 62% of the rest; its table gives 2.39 GB.
+pub const SHARE_6GB: u64 = (6_000_000_000 - 2 * (1 << 30)) * 62 / 100;
+/// The same at `memory = "32GB"`; the table gives 18.51 GB.
+pub const SHARE_32GB: u64 = (32_000_000_000 - 2 * (1 << 30)) * 62 / 100;
+
 fn policy() -> &'static KindPolicy {
     static POLICY: OnceLock<KindPolicy> = OnceLock::new();
     POLICY.get_or_init(|| KindPolicy::all(Level::Full))
