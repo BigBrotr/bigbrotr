@@ -432,6 +432,235 @@ async fn wanted_count_counts_the_rows_of_the_relay() {
     assert_eq!((check(a).await, check(b).await), (14, 0));
 }
 
+/// The `wanted` rows of 32-byte ids, by SQL: key → (time, attempts).
+async fn wanted_by_key(db: &TempDb) -> BTreeMap<wanted::Key, (SystemTime, i16)> {
+    db.postgres()
+        .query(
+            "SELECT id, relay, at, attempts FROM wanted WHERE length(id) = 32",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let id: Vec<u8> = r.get(0);
+            let k = wanted::Key {
+                id: id.try_into().unwrap(),
+                relay: r.get(1),
+            };
+            (k, (r.get(2), r.get(3)))
+        })
+        .collect()
+}
+
+// Property: `Store::wanted(relay, ids)` gives the rows of `relay` whose id is in `ids`, each once, in id order, with
+// their time and attempts, also when the relay has 1,000,000 rows: 10 of its ids give their 10 rows. An id with a row
+// of another relay only, an id with no row, an id named twice and an empty list add no row; 25,000 ids named twice,
+// over the ends of the statements, give their rows once each, in id order; a relay id outside the key range is refused
+// as no relay. Read by the SQL user collect, with its real grants. Source of truth: the rows that the test wrote by
+// SQL, each value a function of its id, and the key (id, relay) of docs/spec/data.md#postgresql.
+#[tokio::test]
+async fn wanted_gives_the_rows_of_given_ids() {
+    let db = TempDb::new().await;
+    let r = relays(&db, 2).await;
+    let (a, b) = (r[0], r[1]);
+    let collect = db.store_as("collect").await;
+    // `id(n)` for n in 0..1,000,000: its 4 bytes of n (big-endian, as `int4send`), then the 28 bytes after them.
+    db.postgres()
+        .execute(
+            "INSERT INTO wanted (id, relay, at, attempts) \
+             SELECT int4send(n) || $1::bytea, $2, $3::timestamptz + n * interval '1 second', (n % 3)::smallint \
+             FROM generate_series(0, 999999) AS n",
+            &[&&id(0).0[4..], &key(a), &t(DAY_START)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(wanted_rows(&db, a).await, 1_000_000);
+    collect
+        .want(b, t(DAY_START), &[id(2_000_000)])
+        .await
+        .unwrap();
+    let row = |n: u32| {
+        (
+            id(n).0,
+            key(a),
+            t(DAY_START + u64::from(n)),
+            i16::try_from(n % 3).unwrap(),
+        )
+    };
+    let read = async |ids: &[EventId]| -> Vec<([u8; 32], i32, SystemTime, i16)> {
+        collect
+            .wanted(a, ids)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.key.id, w.key.relay, w.at, w.attempts))
+            .collect()
+    };
+
+    let ten = [
+        999_999, 0, 17, 123_456, 500_000, 777_777, 31, 64_000, 250_001, 999_998,
+    ];
+    let mut asked: Vec<EventId> = ten.iter().map(|&n| id(n)).collect();
+    // Of b only, of no relay, and 17 again.
+    asked.extend([id(2_000_000), id(3_000_000), id(17)]);
+    let mut want: Vec<u32> = ten.to_vec();
+    want.sort_unstable();
+    assert_eq!(
+        read(&asked).await,
+        want.iter().map(|&n| row(n)).collect::<Vec<_>>()
+    );
+    assert_eq!(read(&[]).await, []);
+    assert_eq!(read(&[id(2_000_000)]).await, []);
+
+    // Six statements of ids, given from the last, each twice; with id 1 the two names of an id straddle the ends of
+    // the statements.
+    let mut many: Vec<EventId> = (0..25_000).rev().map(|n| id(n * 40)).collect();
+    many.extend(many.clone());
+    many.push(id(1));
+    let mut want: Vec<u32> = (0..25_000).map(|n| n * 40).collect();
+    want.insert(1, 1);
+    assert_eq!(
+        read(&many).await,
+        want.iter().map(|&n| row(n)).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        collect.wanted(RelayId(u32::MAX), &asked).await,
+        Err(Error::NoRelay { .. })
+    ));
+}
+
+// Property: the pages of `Store::wanted_after` from `None` give each row once, in (id, relay) order, none longer than
+// its limit, with the time and attempts of the row. Between two pages a second writer adds and deletes rows before
+// and after the last row read: a row present at the first and the last read comes exactly once, a row deleted before
+// the pages reach it never comes, and a row added after the last row read comes. A page read while another writer
+// holds an open transaction gives the committed rows: a row that it deleted still comes, one that it added does not.
+// Ids of 31 and 33 bytes, more than one page of them, never come and hold no page back; a limit of 0 gives no row.
+// Read by the SQL user collect. Source of truth: the rows by SQL, and the key order of docs/spec/data.md#postgresql.
+#[tokio::test]
+async fn wanted_after_pages_each_row_once() {
+    let db = TempDb::new().await;
+    let r = relays(&db, 3).await;
+    let collect = db.store_as("collect").await;
+    collect.want(r[0], t(DAY_START), &ids(0..30)).await.unwrap();
+    collect
+        .want(r[1], t(DAY_START + 1), &ids(10..40))
+        .await
+        .unwrap();
+    collect
+        .want(r[2], t(DAY_START + 2), &ids(20..25))
+        .await
+        .unwrap();
+    wanted::attempt(
+        db.postgres(),
+        &[wanted::Key {
+            id: id(12).0,
+            relay: key(r[1]),
+        }],
+    )
+    .await
+    .unwrap();
+    // 9 odd ids around id(5): more than one page of 7.
+    for k in 0..9u8 {
+        let mut odd = id(5).0.to_vec();
+        if k < 4 {
+            odd.truncate(31 - usize::from(k));
+        } else {
+            odd.push(k);
+        }
+        db.postgres()
+            .execute(
+                "INSERT INTO wanted (id, relay, at) VALUES ($1, $2, $3)",
+                &[&odd, &key(r[0]), &t(DAY_START)],
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(collect.wanted_after(None, 0).await.unwrap(), []);
+
+    let first = wanted_by_key(&db).await;
+    let k = |n: u32, relay: usize| wanted::Key {
+        id: id(n).0,
+        relay: key(r[relay]),
+    };
+    let other = connect(&db).await;
+    let (mut seen, mut after, mut pages) = (Vec::new(), None, 0);
+    let (mut added, mut gone_ahead) = (Vec::new(), Vec::new());
+    loop {
+        let page = collect.wanted_after(after, 7).await.unwrap();
+        assert!(page.len() <= 7, "page {pages}: {}", page.len());
+        let Some(last) = page.last().map(|w| w.key) else {
+            break;
+        };
+        after = Some(last);
+        seen.extend(page);
+        pages += 1;
+        match pages {
+            // Before and after the last row read: one row added and one deleted on each side.
+            1 => {
+                for (n, relay, at) in [(1, 2, DAY_START + 9), (35, 2, DAY_START + 9)] {
+                    collect.want(r[relay], t(at), &[id(n)]).await.unwrap();
+                }
+                added.push(k(35, 2));
+                other
+                    .execute(
+                        "DELETE FROM wanted WHERE (id, relay) IN (($1, $2), ($3, $4))",
+                        &[&&id(0).0[..], &key(r[0]), &&id(30).0[..], &key(r[1])],
+                    )
+                    .await
+                    .unwrap();
+                gone_ahead.push(k(30, 1));
+            }
+            // An open transaction deletes the next row and adds one just after the last row read.
+            2 => {
+                let next = first.range(last..).nth(1).map(|(k, _)| *k).unwrap();
+                let mut between = last;
+                between.id[31] = 0x5b;
+                other.batch_execute("BEGIN").await.unwrap();
+                other
+                    .execute(
+                        "DELETE FROM wanted WHERE id = $1 AND relay = $2",
+                        &[&&next.id[..], &next.relay],
+                    )
+                    .await
+                    .unwrap();
+                other
+                    .execute(
+                        "INSERT INTO wanted (id, relay, at) VALUES ($1, $2, $3)",
+                        &[&&between.id[..], &between.relay, &t(DAY_START)],
+                    )
+                    .await
+                    .unwrap();
+                let open = collect.wanted_after(after, 7).await.unwrap();
+                assert_eq!(open.first().map(|w| w.key), Some(next));
+                assert!(open.iter().all(|w| w.key != between), "{open:?}");
+                other.batch_execute("ROLLBACK").await.unwrap();
+            }
+            _ => {}
+        }
+    }
+    let last = wanted_by_key(&db).await;
+    let keys: Vec<wanted::Key> = seen.iter().map(|w| w.key).collect();
+    assert!(keys.windows(2).all(|p| p[0] < p[1]), "{keys:?}");
+    for w in &seen {
+        let stored = first.get(&w.key).or_else(|| last.get(&w.key));
+        assert_eq!(stored, Some(&(w.at, w.attempts)), "{:?}", w.key);
+    }
+    for key in first.keys().filter(|key| last.contains_key(key)) {
+        assert!(keys.contains(key), "{key:?} present at both reads");
+    }
+    for key in &gone_ahead {
+        assert!(
+            !keys.contains(key),
+            "{key:?} deleted before the pages reached it"
+        );
+    }
+    for key in &added {
+        assert!(keys.contains(key), "{key:?} added after the last row read");
+    }
+    assert!(keys.contains(&k(12, 1)));
+}
+
 /// A connection of its own to the PostgreSQL database of `db`: another process.
 async fn connect(db: &TempDb) -> tokio_postgres::Client {
     let pg = std::env::var("BB_TEST_POSTGRES")
@@ -544,6 +773,222 @@ async fn registry_gives_every_relay() {
     for read in reads {
         assert!(read.windows(2).all(|w| w[0].id < w[1].id));
         assert!(read.iter().all(|r| last.contains(r)));
+    }
+}
+
+/// `SELECT id, host FROM relay`: each relay id with the host of its row, `None` for NULL.
+async fn hosts_by_sql(db: &TempDb) -> BTreeMap<i32, Option<i32>> {
+    db.postgres()
+        .query("SELECT id, host FROM relay", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+/// The id of the host row named `name`, by SQL.
+async fn host_named(db: &TempDb, name: &str) -> i32 {
+    db.postgres()
+        .query_one("SELECT id FROM host WHERE name = $1", &[&name])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Each relay of one registry read with its host.
+async fn read_hosts(store: &Store) -> BTreeMap<i32, u32> {
+    store
+        .relays()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (key(r.id), r.host))
+        .collect()
+}
+
+// Property: the host of a relay as collect reads it, at its start (`relay_host`, `relay_id`) and in each registry read
+// (`relays`), is the host of the relay's row: two relays on one host give the id of that host, a relay on another host
+// the id of its own, and the `import` pseudo relay, which has no host, gives 0. A second call for a listed URL gives the
+// same pair, and `relay_id` its relay. Both reads run on a store of collect, as collect opens it.
+// Source of truth: `SELECT id, host FROM relay` and `SELECT id FROM host WHERE name = ...`, written here
+// (docs/spec/data.md#postgresql: `relay.host` references `host(id)` and is NULL for import pseudo relays).
+#[tokio::test]
+async fn relay_host_equals_sql() {
+    let db = TempDb::new().await;
+    let collect = db.store_as("collect").await;
+    let import: i32 = db
+        .postgres()
+        .query_one(
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             VALUES ('import:folder-7', 1, 'import', 'active', now(), now(), 'import:folder-7') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut listed = Vec::new();
+    for url in [
+        "wss://one.example.com",
+        "wss://one.example.com/inbox",
+        "wss://two.example.org",
+    ] {
+        let url = canonical(url).unwrap();
+        let first = collect.relay_host(&url, "operator").await.unwrap();
+        assert_eq!(collect.relay_host(&url, "operator").await.unwrap(), first);
+        assert_eq!(collect.relay_id(&url, "operator").await.unwrap(), first.0);
+        listed.push((key(first.0), i32::try_from(first.1).unwrap()));
+    }
+    let one = host_named(&db, "one.example.com").await;
+    let two = host_named(&db, "two.example.org").await;
+    assert_ne!(one, two);
+    assert_eq!(
+        listed.iter().map(|&(_, host)| host).collect::<Vec<_>>(),
+        [one, one, two]
+    );
+    let sql = hosts_by_sql(&db).await;
+    assert_eq!(sql.len(), 4);
+    assert_eq!(sql[&import], None);
+    for &(relay, host) in &listed {
+        assert_eq!(sql[&relay], Some(host));
+    }
+    let read = read_hosts(&collect).await;
+    let want: BTreeMap<i32, u32> = listed
+        .iter()
+        .map(|&(relay, host)| (relay, u32::try_from(host).unwrap()))
+        .chain([(import, 0)])
+        .collect();
+    assert_eq!(read, want);
+}
+
+// Property: a relay row that is there keeps its host, and each call reads the host of the row at that call. A listed
+// URL whose row has no host (`reconcile` writes such a row from a copy with no host) gives 0 and stays one row with no
+// host; once its host is set, and again after the row moves to another host, the next `relay_host` and the next
+// `relays` give the new id. A host id below 0 gives 0: no `hosts` copy can name it, and the writer copies the relay
+// with host 0. Source of truth: the rows written and changed here with SQL.
+#[tokio::test]
+async fn relay_host_reads_the_row_at_each_call() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let collect = db.store_as("collect").await;
+    let late = canonical("wss://late.example.com").unwrap();
+    let relay: i32 = pg
+        .query_one(
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             VALUES ($1, 1, 'clearnet', 'active', now(), now(), 'seed') RETURNING id",
+            &[&late.as_str()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let at_call = |host: u32| (RelayId(u32::try_from(relay).unwrap()), host);
+    assert_eq!(
+        collect.relay_host(&late, "operator").await.unwrap(),
+        at_call(0)
+    );
+    assert_eq!(hosts_by_sql(&db).await, BTreeMap::from([(relay, None)]));
+    assert_eq!(read_hosts(&collect).await, BTreeMap::from([(relay, 0)]));
+
+    // The call inserted the host row of the URL; the relay row did not take it.
+    let own = host_named(&db, "late.example.com").await;
+    pg.execute(
+        "INSERT INTO host (name, network) VALUES ('moved.example.net', 'clearnet')",
+        &[],
+    )
+    .await
+    .unwrap();
+    let moved = host_named(&db, "moved.example.net").await;
+    for host in [own, moved] {
+        pg.execute("UPDATE relay SET host = $1 WHERE id = $2", &[&host, &relay])
+            .await
+            .unwrap();
+        let host = u32::try_from(host).unwrap();
+        assert_eq!(
+            collect.relay_host(&late, "operator").await.unwrap(),
+            at_call(host)
+        );
+        assert_eq!(read_hosts(&collect).await, BTreeMap::from([(relay, host)]));
+    }
+
+    let below = canonical("wss://below.example.com").unwrap();
+    let low: i32 = pg
+        .query_one(
+            "WITH h AS (INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE \
+                        VALUES (-5, 'below.example.com', 'clearnet') RETURNING id) \
+             INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+             SELECT $1, 1, h.id, 'clearnet', 'active', now(), now(), 'seed' FROM h RETURNING id",
+            &[&below.as_str()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(hosts_by_sql(&db).await[&low], Some(-5));
+    assert_eq!(
+        collect.relay_host(&below, "operator").await.unwrap(),
+        (RelayId(u32::try_from(low).unwrap()), 0)
+    );
+    assert_eq!(read_hosts(&collect).await[&low], 0);
+}
+
+// Property: a listed URL that another session inserts at the same time, and commits while the call waits on it, gives
+// the id and the host of that session's row, and the registry keeps that one row: the insert of the call does nothing,
+// and its read sees a row that was committed after its statement began. When that session rolls back, the call
+// inserts the row itself. Source of truth: the row that the open transaction of the test wrote, read with SQL.
+#[tokio::test]
+async fn relay_host_races_an_insert_of_the_same_url() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let collect = db.store_as("collect").await;
+    // The host row is committed first: the call waits on the relay row alone.
+    pg.execute(
+        "INSERT INTO host (name, network) VALUES ('race.example.com', 'clearnet')",
+        &[],
+    )
+    .await
+    .unwrap();
+    let host = host_named(&db, "race.example.com").await;
+    for commit in [true, false] {
+        let url = canonical(&format!("wss://race.example.com/{commit}")).unwrap();
+        pg.batch_execute("BEGIN").await.unwrap();
+        let other: i32 = pg
+            .query_one(
+                "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, \
+                   discovered_source) \
+                 VALUES ($1, 1, $2, 'clearnet', 'active', now(), now(), 'seed') RETURNING id",
+                &[&url.as_str(), &host],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let mut call = pin!(collect.relay_host(&url, "operator"));
+        until_blocked(&db, &mut call).await;
+        let end = if commit { "COMMIT" } else { "ROLLBACK" };
+        pg.batch_execute(end).await.unwrap();
+        let got = call.await.unwrap();
+        let rows = pg
+            .query(
+                "SELECT id, host, discovered_source FROM relay WHERE url = $1",
+                &[&url.as_str()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let (id, row_host, source): (i32, Option<i32>, String) =
+            (rows[0].get(0), rows[0].get(1), rows[0].get(2));
+        assert_eq!(row_host, Some(host));
+        assert_eq!(
+            got,
+            (
+                RelayId(u32::try_from(id).unwrap()),
+                u32::try_from(host).unwrap()
+            )
+        );
+        if commit {
+            assert_eq!((id, source.as_str()), (other, "seed"));
+        } else {
+            assert_ne!(id, other);
+            assert_eq!(source, "operator");
+        }
     }
 }
 
@@ -791,13 +1236,12 @@ async fn attempts(db: &TempDb, id: EventId) -> BTreeMap<i32, i16> {
         .collect()
 }
 
-// Property: the rows of a relay as stored; the announcers of given ids, in (id, relay) order; one failed fetch counts
-// on every key of the id, and at the third every key of the id leaves, also one that a relay added after the first
-// failure, and the id is returned once. A row left with an odd value (attempts at the end of `smallint`, an id of 31
-// or 33 bytes that starts as a wanted id) breaks no call but the read of the rows of its relay, which fails, and never
-// leaves with a wanted id. Source of truth: the rows
-// by SQL and docs/spec/collect.md#nip77 ("The third failure is a fact of the id ... it deletes every wanted row of the
-// id").
+// Property: the rows of given ids of a relay as stored; the announcers of given ids, in (id, relay) order; one failed
+// fetch counts on every key of the id, and at the third every key of the id leaves, also one that a relay added after
+// the first failure, and the id is returned once. A row left with an odd value (attempts at the end of `smallint`, an
+// id of 31 or 33 bytes that starts as a wanted id) breaks no call, is read by none, and never leaves with a wanted id.
+// Source of truth: the rows by SQL and docs/spec/collect.md#nip77 ("The third failure is a fact of the id ... it
+// deletes every wanted row of the id").
 #[tokio::test]
 async fn wanted_doors() {
     let db = TempDb::new().await;
@@ -819,7 +1263,7 @@ async fn wanted_doors() {
     }
 
     let rows_b: Vec<([u8; 32], SystemTime, i16)> = collect
-        .wanted(b)
+        .wanted(b, &ids(1..4))
         .await
         .unwrap()
         .into_iter()
@@ -832,9 +1276,15 @@ async fn wanted_doors() {
             (id(3).0, t(DAY_START + 1), 0)
         ]
     );
-    // The relay with the odd rows: its read fails loudly, and names no id it does not hold.
-    let e = collect.wanted(a).await.unwrap_err();
-    assert!(matches!(e, Error::Postgres { .. }), "{e}");
+    // The relay with the odd rows: the read of the id that they start as gives its one row of 32 bytes.
+    let rows_a: Vec<([u8; 32], i16)> = collect
+        .wanted(a, &[id(2)])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|w| (w.key.id, w.attempts))
+        .collect();
+    assert_eq!(rows_a, [(id(2).0, 0)]);
     assert_eq!(
         collect
             .announcers(&[id(3), id(2), id(9), id(2)])
@@ -1156,7 +1606,9 @@ async fn reopens_after_terminate() {
     end_backends(&db).await;
     assert_eq!(store.probes(&[a]).await.unwrap()[0].probe, probe);
     end_backends(&db).await;
-    assert_eq!(store.wanted(a).await.unwrap().len(), 3);
+    assert_eq!(store.wanted(a, &ids(0..3)).await.unwrap().len(), 3);
+    end_backends(&db).await;
+    assert_eq!(store.wanted_after(None, 2).await.unwrap().len(), 2);
     end_backends(&db).await;
     assert_eq!(store.announcers(&ids(0..3)).await.unwrap().len(), 3);
     end_backends(&db).await;

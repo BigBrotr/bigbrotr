@@ -8,7 +8,6 @@ mod day;
 mod parts;
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write;
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -20,10 +19,11 @@ pub use parts::Parts;
 
 use super::progress::{self, Bar};
 use super::prune::Run;
-use super::{Facts, Marks, PER_PARTITION, gigabytes, thousands};
+use super::{Facts, PER_PARTITION};
 use crate::migrations::{self, Mode, Step};
+use crate::pg::lock;
 use crate::pg::rows::epoch_journal::{self, Journal};
-use crate::pg::rows::invariant_day::Invariant;
+use crate::pg::rows::invariant_day::Invariant as DayCheck;
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
 /// `bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a
@@ -219,12 +219,6 @@ pub struct Summary {
 
 /// A finding names at most this many stored insert days one by one.
 const STORED_DAYS_NAMED: usize = 5;
-/// The place in `CHECKS` of the invariant `key`: the two that read the record, which a prune between its steps raises
-/// and doctor then does not count, and whose days `invariant_day` stores.
-fn record_check(key: &str) -> Option<usize> {
-    CHECKS.iter().position(|c| c.as_str() == key)
-}
-
 /// The fix of the three invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
 pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
 const RECONCILE_AGAIN: &str =
@@ -232,62 +226,52 @@ const RECONCILE_AGAIN: &str =
 /// The fix of an invariant that no command repairs: the record lost rows that it acknowledged.
 const REPORT: &str = "open an issue and attach: bigbrotr doctor --json";
 
-/// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` and the backup target.
+/// What a run of doctor reads besides the engines: the bound of its wait for the epoch in flight, the insert day of
+/// today, `--full`, and the facts outside the store that the app gives (`Facts`).
+pub struct Args {
+    pub wait: Duration,
+    pub today: Day,
+    pub full: bool,
+    pub disk_free_min: Option<disk::DiskFreeMin>,
+    /// The backup target, or the error that reading it gave; `None` with no target.
+    pub target: Option<Result<crate::ops::backup::target::Target, Error>>,
+}
+
+impl Args {
+    /// The run of a test: today, no `--full`, `disk_free_min` "auto", no backup target, and `wait` in place of
+    /// `ACK_WAIT`, so a test takes the bound away, or reaches it, with no wall clock.
+    #[cfg(feature = "testkit")]
+    pub fn waiting(wait: Duration) -> Args {
+        Args {
+            wait,
+            today: day::today(),
+            full: false,
+            disk_free_min: Some(disk::DiskFreeMin::Auto),
+            target: None,
+        }
+    }
+}
+
+/// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` of the checked configuration
+/// file and the backup target.
 pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, Error> {
-    let target = facts.backup_url.as_ref().map(|_| facts.target());
     check(
         store,
-        ACK_WAIT,
-        day::today(),
-        full,
-        facts.disk_free_min,
-        target,
+        Args {
+            wait: ACK_WAIT,
+            today: day::today(),
+            full,
+            disk_free_min: facts.config.as_ref().map(|c| c.disk_free_min),
+            target: facts.backup_url.as_ref().map(|_| facts.target()),
+        },
     )
     .await
 }
 
-/// `doctor` with `wait` in place of `ACK_WAIT`: a test takes the bound away, or reaches it, with no wall clock.
+/// `doctor` with the `Args` of a test.
 #[cfg(feature = "testkit")]
-pub async fn run_waiting(store: &Store, wait: Duration) -> Result<DoctorDoc, Error> {
-    check(
-        store,
-        wait,
-        day::today(),
-        false,
-        Some(disk::DiskFreeMin::Auto),
-        None,
-    )
-    .await
-}
-
-/// `doctor` on the insert day `today`, with `wait` in place of `ACK_WAIT`, and with `--full` when `full`.
-#[cfg(feature = "testkit")]
-pub async fn run_at(
-    store: &Store,
-    wait: Duration,
-    today: Day,
-    full: bool,
-) -> Result<DoctorDoc, Error> {
-    check(
-        store,
-        wait,
-        today,
-        full,
-        Some(disk::DiskFreeMin::Auto),
-        None,
-    )
-    .await
-}
-
-/// `doctor` with the facts of a test: `disk_free_min`, and the backup target, or the error that reading it gave.
-#[cfg(feature = "testkit")]
-pub async fn run_with(
-    store: &Store,
-    wait: Duration,
-    disk_free_min: Option<disk::DiskFreeMin>,
-    target: Option<Result<crate::ops::backup::target::Target, Error>>,
-) -> Result<DoctorDoc, Error> {
-    check(store, wait, day::today(), false, disk_free_min, target).await
+pub async fn run_with(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
+    check(store, args).await
 }
 
 /// What a run reads of the record, once the schema is current.
@@ -307,14 +291,14 @@ struct Record {
     unclean: Option<(Day, String)>,
 }
 
-async fn check(
-    store: &Store,
-    wait: Duration,
-    today: Day,
-    full: bool,
-    disk_free_min: Option<disk::DiskFreeMin>,
-    target: Option<Result<crate::ops::backup::target::Target, Error>>,
-) -> Result<DoctorDoc, Error> {
+async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
+    let Args {
+        wait,
+        today,
+        full,
+        disk_free_min,
+        target,
+    } = args;
     let engines = engines(store).await?;
     let pending = migrations::migrate(store, Mode::Check).await?;
     let schema = Schemas::of(&pending);
@@ -400,13 +384,14 @@ impl DoctorDoc {
         }
         if let Some(r) = &record {
             checks += 7 + u32::from(r.parts.is_some());
-            for (key, n) in r.invariants.list() {
+            for invariant in Invariant::ALL {
+                let n = r.invariants.get(invariant);
                 // A prune removes the rows that point to an event before the event: between its steps the two
                 // invariants of the write chain can be above 0 (docs/spec/data.md#prune-restart).
-                let check = record_check(key);
+                let check = invariant.record_check();
                 if n > 0 && !(running.is_some() && check.is_some()) {
                     let days = check.map_or(&[][..], |i| &r.stored_days[i][..]);
-                    findings.push(invariant_finding(key, n, days));
+                    findings.push(invariant_finding(invariant, n, days));
                 }
             }
             for cut in &r.cuts {
@@ -503,197 +488,100 @@ impl DoctorDoc {
             },
         }
     }
+}
 
-    /// The text for people, from this document and the marks alone (docs/spec/cli.md#rules).
-    pub fn render(&self, marks: Marks) -> String {
-        let mark = |good: bool| marks.of(good);
-        let mut s = String::new();
-        let e = &self.engines;
-        let _ = writeln!(
-            s,
-            "engines     clickhouse {} {} · postgres {} {}",
-            e.clickhouse.version,
-            mark(e.clickhouse.reachable),
-            e.postgres.version,
-            mark(e.postgres.reachable)
-        );
-        let (ch, pg) = (self.schema.clickhouse, self.schema.postgres);
-        let _ = writeln!(
-            s,
-            "schema      clickhouse {:04} {} · postgres {:04} {} · hashes match {}",
-            ch.applied,
-            mark(ch.applied == ch.expected),
-            pg.applied,
-            mark(pg.applied == pg.expected),
-            mark(ch.hashes_match && pg.hashes_match)
-        );
-        if let Some(d) = &self.data {
-            let _ = write!(
-                s,
-                "data        events {} · sightings {} · relays with sightings {}",
-                thousands(d.events),
-                thousands(d.sightings),
-                thousands(d.relays_with_sightings)
-            );
-            if let (Some(min), Some(max), Some(span)) =
-                (&d.first_seen_min, &d.first_seen_max, d.span_s)
-            {
-                let _ = write!(s, " · first seen {min} to {max} ({} s)", thousands(span));
-            }
-            s.push('\n');
+/// The six invariants of `Invariants`, in the order of the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Invariant {
+    SightingsWithoutEvent,
+    EventsWithoutSighting,
+    SessionsBeyondData,
+    CursorsBeyondAcknowledged,
+    RelaysMissingInClickhouse,
+    IdentitySequencesBehindData,
+}
+
+impl Invariant {
+    const ALL: [Invariant; 6] = [
+        Invariant::SightingsWithoutEvent,
+        Invariant::EventsWithoutSighting,
+        Invariant::SessionsBeyondData,
+        Invariant::CursorsBeyondAcknowledged,
+        Invariant::RelaysMissingInClickhouse,
+        Invariant::IdentitySequencesBehindData,
+    ];
+
+    /// The key of the document.
+    fn key(self) -> &'static str {
+        match self {
+            Invariant::SightingsWithoutEvent => "sightings_without_event",
+            Invariant::EventsWithoutSighting => "events_without_sighting",
+            Invariant::SessionsBeyondData => "sessions_beyond_data",
+            Invariant::CursorsBeyondAcknowledged => "cursors_beyond_acknowledged",
+            Invariant::RelaysMissingInClickhouse => "relays_missing_in_clickhouse",
+            Invariant::IdentitySequencesBehindData => "identity_sequences_behind_data",
         }
-        if let Some(inv) = &self.invariants {
-            let mut head = "invariants";
-            if let Some(day) = &self.invariants_checked_to {
-                let _ = writeln!(
-                    s,
-                    "{head:<11} checked to insert day {day}, the days after it now"
-                );
-                head = "";
-            }
-            for pair in inv.list().chunks(2) {
-                let words: Vec<String> = pair
-                    .iter()
-                    .map(|(key, n)| {
-                        let word = format!("{} {n}", key.replace('_', " "));
-                        if self.prune.is_some() && record_check(key).is_some() {
-                            format!("{word} (prune in progress)")
-                        } else {
-                            format!("{word} {}", mark(*n == 0))
-                        }
-                    })
-                    .collect();
-                let _ = writeln!(s, "{head:<11} {}", words.join(" · "));
-                head = "";
-            }
-        }
-        if let Some(n) = self.detached_parts {
-            let _ = writeln!(
-                s,
-                "detached    broken or unexpected parts of record tables {n} {}",
-                mark(n == 0)
-            );
-        }
-        if let Some(p) = &self.parts {
-            let _ = writeln!(
-                s,
-                "parts       snapshot of {} · uncovered block ranges {} {}",
-                p.snapshot_at,
-                p.uncovered,
-                mark(p.uncovered == 0)
-            );
-        }
-        let d = &self.disk;
-        let guards = match (
-            d.history_stop_bytes,
-            d.collection_stop_bytes,
-            d.refuse_bytes,
-        ) {
-            (Some(history), Some(collection), Some(refuse)) => format!(
-                "history stops at {}, collection at {}, inserts refused at {}",
-                gigabytes(history),
-                gigabytes(collection),
-                gigabytes(refuse)
-            ),
-            _ => "guards not shown: the configuration file was not read".to_owned(),
-        };
-        let _ = writeln!(
-            s,
-            "disk        {} free · {:.1} % · {guards}",
-            gigabytes(d.free_bytes),
-            d.free_ratio * 100.0
-        );
-        if let Some(b) = &self.backup {
-            let v = &b.verify;
-            let _ = writeln!(
-                s,
-                "backup      {} · last ok {} · verified {} of {} partitions this cycle · last failure {}",
-                b.target,
-                b.last_ok_at.as_deref().unwrap_or("never"),
-                v.cycle_done,
-                v.cycle_total,
-                v.last_failure_at.as_deref().unwrap_or("none")
-            );
-        }
-        let _ = writeln!(
-            s,
-            "{} {} ok · {} warnings · {} problems",
-            mark(self.ok),
-            self.summary.ok,
-            self.summary.warn,
-            self.summary.fail
-        );
-        for f in &self.findings {
-            let head = match f.severity {
-                Severity::Problem => mark(false),
-                Severity::Warning => "warning:",
-            };
-            let _ = writeln!(s, "{head} {}: {}", f.key, f.detail);
-            for fix in &f.fix {
-                let _ = writeln!(s, "  {fix}");
-            }
-        }
-        s
+    }
+
+    /// The place in `CHECKS` of the two that read the record, which a prune between its steps raises and doctor then
+    /// does not count, and whose days `invariant_day` stores.
+    fn record_check(self) -> Option<usize> {
+        CHECKS.iter().position(|c| c.as_str() == self.key())
     }
 }
 
 impl Invariants {
+    fn get(&self, i: Invariant) -> u64 {
+        match i {
+            Invariant::SightingsWithoutEvent => self.sightings_without_event,
+            Invariant::EventsWithoutSighting => self.events_without_sighting,
+            Invariant::SessionsBeyondData => self.sessions_beyond_data,
+            Invariant::CursorsBeyondAcknowledged => self.cursors_beyond_acknowledged,
+            Invariant::RelaysMissingInClickhouse => self.relays_missing_in_clickhouse,
+            Invariant::IdentitySequencesBehindData => self.identity_sequences_behind_data,
+        }
+    }
+
     /// The six keys and values, in the order of the document.
     pub fn list(&self) -> [(&'static str, u64); 6] {
-        [
-            ("sightings_without_event", self.sightings_without_event),
-            ("events_without_sighting", self.events_without_sighting),
-            ("sessions_beyond_data", self.sessions_beyond_data),
-            (
-                "cursors_beyond_acknowledged",
-                self.cursors_beyond_acknowledged,
-            ),
-            (
-                "relays_missing_in_clickhouse",
-                self.relays_missing_in_clickhouse,
-            ),
-            (
-                "identity_sequences_behind_data",
-                self.identity_sequences_behind_data,
-            ),
-        ]
+        Invariant::ALL.map(|i| (i.key(), self.get(i)))
     }
 }
 
 /// The finding of an invariant above 0; `days` are the stored insert days with a count above 0, which it names.
-fn invariant_finding(key: &str, n: u64, days: &[Day]) -> Finding {
-    let (detail, fix) = match key {
-        "sightings_without_event" => (
+fn invariant_finding(invariant: Invariant, n: u64, days: &[Day]) -> Finding {
+    let (detail, fix) = match invariant {
+        Invariant::SightingsWithoutEvent => (
             format!(
                 "{n} event keys have sightings and no event row: a sighting is never written before its body, so the record lost event rows it acknowledged, or a restore was partial"
             ),
             &[REPORT][..],
         ),
-        "events_without_sighting" => (
+        Invariant::EventsWithoutSighting => (
             format!(
                 "{n} events have no sighting: a crash between the events and the sightings step of an epoch leaves a few, and collect fetches them again"
             ),
             &[REPORT][..],
         ),
-        "sessions_beyond_data" => (
+        Invariant::SessionsBeyondData => (
             format!(
                 "{n} closed sessions end after W, the watermark of the last acknowledged epoch: they claim coverage that no acknowledged epoch holds"
             ),
             &[REPORT][..],
         ),
-        "cursors_beyond_acknowledged" => (
+        Invariant::CursorsBeyondAcknowledged => (
             format!(
                 "{n} cursors claim history the record does not hold: the record lost rows after they were acknowledged, or a restore was partial"
             ),
             &[RECONCILE, RECONCILE_AGAIN][..],
         ),
-        "relays_missing_in_clickhouse" => (
+        Invariant::RelaysMissingInClickhouse => (
             format!(
                 "{n} relays are cited by record rows and have no copy in the ClickHouse table relays"
             ),
             &[RECONCILE, RECONCILE_AGAIN][..],
         ),
-        _ => (
+        Invariant::IdentitySequencesBehindData => (
             format!(
                 "{n} PostgreSQL sequences give an id that ClickHouse already holds, so an id can be used twice"
             ),
@@ -713,7 +601,7 @@ fn invariant_finding(key: &str, n: u64, days: &[Day]) -> Finding {
         }
     };
     Finding {
-        key: format!("invariants.{key}"),
+        key: format!("invariants.{}", invariant.key()),
         severity: Severity::Problem,
         detail,
         fix: fix.iter().map(|f| (*f).to_owned()).collect(),
@@ -907,7 +795,7 @@ async fn invariants(
     let mut sightings_without_event = stored[0].0;
     let mut events_again = HashSet::new();
     for (days, [sightings, events]) in first {
-        sightings_without_event += len(still(ch, sightings, CHECKS[0], days).await?.len());
+        sightings_without_event += crate::count(still(ch, sightings, CHECKS[0], days).await?.len());
         events_again.extend(still(ch, events, CHECKS[1], days).await?);
     }
     let (events_cut, cuts) = cut(&events_again, &journal);
@@ -957,7 +845,7 @@ async fn invariants(
     let invariants = Invariants {
         sightings_without_event,
         events_without_sighting,
-        sessions_beyond_data: len(sessions_beyond_data),
+        sessions_beyond_data: crate::count(sessions_beyond_data),
         cursors_beyond_acknowledged: cursors_beyond(store, &progress).await?,
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
@@ -975,11 +863,6 @@ async fn record_partitions(ch: &clickhouse::Client) -> Result<Vec<u32>, Error> {
     .fetch_all()
     .await
     .map_err(ch_error("read the partitions of the record"))
-}
-
-/// A number of items as the document gives it.
-fn len(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 /// An epoch that collect stopped in after its `events` step: its `epoch_journal` row holds the sightings of bodies
@@ -1028,12 +911,12 @@ fn cut(again: &HashSet<Key>, journal: &[Journal]) -> (u64, Vec<Cut>) {
                 .collect();
             (!sightings.is_empty()).then(|| Cut {
                 epoch: row.epoch,
-                sightings: len(sightings.len()),
+                sightings: crate::count(sightings.len()),
             })
         })
         .collect();
     let held = again.iter().filter(|k| journaled.contains(k)).count();
-    (len(again.len() - held), cuts)
+    (crate::count(again.len() - held), cuts)
 }
 
 /// An event key.
@@ -1048,18 +931,11 @@ struct Key {
 /// of `migrate` for the schema lock (docs/spec/deploy.md#upgrade).
 const ACK_WAIT: Duration = Duration::from_secs(300);
 const ACK_POLL: Duration = Duration::from_millis(100);
-/// The advisory lock of collect, `0x6262636f6c6c6563` (docs/spec/data.md#postgresql), as the two halves that
-/// `pg_locks` shows in `classid` and `objid`.
-const COLLECT_LOCK: (u32, u32) = (0x6262_636f, 0x6c6c_6563);
 
 /// The keys that break `check` on `days` (`day::keys_sql`). The keys stay in this file: doctor prints counts only.
 /// The keys of the first read are held in this process, about 50 to 90 B each in the set; the second read streams. A
 /// healthy record has none but the epoch in flight and the rows that a crash cut.
-async fn keys(
-    ch: &clickhouse::Client,
-    check: Invariant,
-    days: Days,
-) -> Result<HashSet<Key>, Error> {
+async fn keys(ch: &clickhouse::Client, check: DayCheck, days: Days) -> Result<HashSet<Key>, Error> {
     Ok(ch
         .query(&day::keys_sql(check, days))
         .fetch_all::<Key>()
@@ -1073,7 +949,7 @@ async fn keys(
 async fn still(
     ch: &clickhouse::Client,
     mut first: HashSet<Key>,
-    check: Invariant,
+    check: DayCheck,
     days: Days,
 ) -> Result<HashSet<Key>, Error> {
     let mut found = HashSet::new();
@@ -1102,7 +978,7 @@ enum Ended {
 }
 
 /// What the read of `check` is called in an error.
-fn read_at(check: Invariant) -> String {
+fn read_at(check: DayCheck) -> String {
     format!("read the {}", check.as_str().replace('_', " "))
 }
 
@@ -1159,11 +1035,11 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
 async fn epoch_state(pg: &tokio_postgres::Client) -> Result<(i64, bool), Error> {
     let row = pg
         .query_one(
-            "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer = 'collect'), \
-             EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-               AND classid = $1 AND objid = $2)",
-            &[&COLLECT_LOCK.0, &COLLECT_LOCK.1],
+            &format!(
+                "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer = 'collect'), {}",
+                lock::Key::COLLECT.held_sql()
+            ),
+            &[],
         )
         .await
         .map_err(pg_error("read the newest epoch and the collect lock"))?;
@@ -1245,13 +1121,14 @@ async fn cursors_beyond(store: &Store, progress: &Progress) -> Result<u64, Error
 
 #[cfg(test)]
 mod tests {
-    use super::invariant_finding;
+    use super::{Invariant, invariant_finding};
 
     // Property: a finding of a record check names the stored insert days above 0, up to five one by one, and above
     // five their count and the first. Source of truth: the days given here and `date -u` of each.
     #[test]
     fn finding_names_the_stored_days() {
-        let detail = |days: &[i32]| invariant_finding("events_without_sighting", 1, days).detail;
+        let detail =
+            |days: &[i32]| invariant_finding(Invariant::EventsWithoutSighting, 1, days).detail;
         assert!(!detail(&[]).contains("stored"));
         assert!(
             detail(&[20_796, 20_798]).ends_with("; stored for insert days 2026-12-09, 2026-12-11")

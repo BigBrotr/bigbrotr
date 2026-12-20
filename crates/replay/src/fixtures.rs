@@ -27,30 +27,52 @@ pub fn synthetic(n: usize) -> Vec<Event> {
 /// events share an id.
 pub fn synthetic_at(n: usize, base: u64) -> Vec<Event> {
     let keys = keys();
+    synthetic_drafts(n, base).map(|d| d.sign(&keys)).collect()
+}
+
+/// One event of `synthetic_at` before its id and signature, so that a caller can sign the events of a long run on
+/// several threads, in order, without holding them all.
+pub struct Draft {
+    key: usize,
+    created_at: u64,
+    kind: Kind,
+    tags: Vec<Vec<String>>,
+    content: String,
+}
+
+impl Draft {
+    /// The event, signed with its key of `keys` (`keys()`).
+    pub fn sign(self, keys: &[Keypair]) -> Event {
+        signed(
+            &keys[self.key % keys.len()],
+            self.created_at,
+            self.kind,
+            self.tags,
+            self.content,
+        )
+    }
+}
+
+/// The drafts of `synthetic_at(n, base)`, in its order, made one at a time.
+pub fn synthetic_drafts(n: usize, base: u64) -> impl Iterator<Item = Draft> {
     // The seconds that exist from base on: base + offset never passes u64::MAX.
     let room = (u64::MAX - base).saturating_add(1);
     let span = u64::try_from(n).unwrap_or(u64::MAX).clamp(1, room);
     let mut seed = 0x5eed_u64;
-    (0..n)
-        .map(|i| {
-            let draw = splitmix64(&mut seed);
-            let key = &keys[usize::try_from(draw % 8).unwrap_or(0) % keys.len()];
-            let kind = SYNTHETIC_KINDS[usize::try_from((draw >> 8) % 4).unwrap_or(0)];
-            let tags = if i % 3 == 0 {
+    (0..n).map(move |i| {
+        let draw = splitmix64(&mut seed);
+        Draft {
+            key: usize::try_from(draw % 8).unwrap_or(0),
+            created_at: base + (draw >> 16) % span,
+            kind: Kind(SYNTHETIC_KINDS[usize::try_from((draw >> 8) % 4).unwrap_or(0)]),
+            tags: if i % 3 == 0 {
                 vec![vec!["t".to_owned(), "replay".to_owned()]]
             } else {
                 Vec::new()
-            };
-            let created_at = base + (draw >> 16) % span;
-            signed(
-                key,
-                created_at,
-                Kind(kind),
-                tags,
-                format!("synthetic event {i}"),
-            )
-        })
-        .collect()
+            },
+            content: format!("synthetic event {i}"),
+        }
+    })
 }
 
 /// A kind 1 event of the first test key at `created_at` whose JSON, the event element of its `EVENT` message, is

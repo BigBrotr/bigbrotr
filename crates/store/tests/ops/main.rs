@@ -1,6 +1,7 @@
 //! The operations commands on the engines of compose.yaml (lane store-ops): `backup`, compaction, `doctor`, `prune`,
-//! `reconcile` and `scrub`. The faults are planted with SQL written here. The checks read the documents of the
-//! commands, and for `reconcile` also SQL written here from the rules of docs/spec/data.md.
+//! `maintain rebuild`, `reconcile`, the repair after an unclean stop and `scrub`. The faults are planted with SQL
+//! written here. The checks read the documents of the commands, and for `reconcile`, the repair and the rebuilds also
+//! SQL written here from the rules of docs/spec/data.md.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod backup;
@@ -9,7 +10,9 @@ mod doctor;
 mod governor;
 mod list;
 mod prune;
+mod rebuild;
 mod reconcile;
+mod repair;
 mod restore;
 mod scrub;
 mod unmigrated;
@@ -17,7 +20,7 @@ mod verify;
 
 use std::sync::OnceLock;
 
-use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
@@ -42,6 +45,17 @@ fn policy() -> &'static KindPolicy {
 
 /// The copy of `e` that `relay` served, through the one door to the writer.
 pub fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    received(e, relay, recv_ms, policy()).0
+}
+
+/// The copy of `e` that `relay` served, admitted at the levels of `policy`, and the live permit of its received bytes,
+/// from a pool of that size: collect sends the two to the chain together (docs/spec/flow.md#permits, items 1 and 2).
+pub fn received(
+    e: &Event,
+    relay: RelayId,
+    recv_ms: i64,
+    policy: &KindPolicy,
+) -> (Admitted, Permit) {
     let raw = e.to_json();
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
@@ -52,7 +66,7 @@ pub fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
-    admit(&r, policy(), 1 << 20, |_| None).unwrap()
+    (admit(&r, policy, 1 << 20, |_| None).unwrap(), r.permit)
 }
 
 /// `n` relays in the registry of `db`.
@@ -133,6 +147,21 @@ pub async fn clean_stop(db: &TempDb) {
         .execute("UPDATE collect_stop SET clean = true", &[])
         .await
         .unwrap();
+}
+
+/// Ends the PostgreSQL session of the store of `db` from inside it, as a restart of PostgreSQL ends it: the server
+/// answers with the end of the session (57P01) and closes it.
+pub async fn end_session(db: &TempDb) {
+    let e = db
+        .postgres()
+        .batch_execute("SELECT pg_terminate_backend(pg_backend_pid())")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        Some(&tokio_postgres::error::SqlState::ADMIN_SHUTDOWN),
+        "{e}"
+    );
 }
 
 /// A second store on the database pair of `db`, with a PostgreSQL connection of its own.

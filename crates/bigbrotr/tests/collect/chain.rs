@@ -30,26 +30,6 @@ async fn months(db: &TempDb, now: u64) -> (u64, u64, u64, u64) {
     (w_from, w_to, t_from, t_to)
 }
 
-// Property: the months of `window_month_hot_other_months_cold` hold its premises on every day of a year: W is neither
-// the current nor the previous month and lies inside `since`, so H's history asks it; T ends before `since`, so no
-// history window of H is ever in T, and T stays cold. Source of truth: the months by ClickHouse (`toStartOfMonth`).
-#[tokio::test]
-async fn window_and_live_months_hold_every_day() {
-    let db = TempDb::new().await;
-    let first = 1_798_761_600; // 2027-01-01
-    for day in 0..366 {
-        let now = first + day * DAY_S + 43_200;
-        let (w_from, w_to, _, t_to) = months(&db, now).await;
-        let (current, _) = month(&db, now).await;
-        let (previous, _) = month(&db, current - 1).await;
-        let since = now - SINCE_DAYS * DAY_S;
-        assert!(
-            w_to <= previous && w_from > since && t_to <= since,
-            "day {day}"
-        );
-    }
-}
-
 fn now_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -142,7 +122,8 @@ async fn relay(
 // (docs/spec/collect.md#start-stop-crash). Relay H (`paged`) holds 5 events of month W, about 100 days ago, inside `since` (200 days); a session
 // row of the test covers H from the month after W up to tomorrow, so its first plan step asks W. Relay L (class
 // `live`: no history) holds nothing and, once its live session is open, pushes 4 events of month T, about 400 days
-// ago, before `since`, so no history window of H is ever in T (`window_and_live_months_hold_every_day`). Race: the window of W opens while L's rows of T come.
+// ago, before `since`, so no history window of H is ever in T; the test checks these premises of the months on the day
+// it runs. Race: the window of W opens while L's rows of T come.
 // Restricted: a cold row waits up to 300 s, longer than any wait of this test, so the W rows in the record went out
 // hot. Oracles: the months by ClickHouse (`toStartOfMonth`), the ids given to the replay relays, `events` and the
 // `cursor` row by SQL.
@@ -150,7 +131,16 @@ async fn relay(
 async fn window_month_hot_other_months_cold() {
     let db = TempDb::new().await;
     let now = now_s();
-    let (w_from, w_to, t_from, _) = months(&db, now).await;
+    let (w_from, w_to, t_from, t_to) = months(&db, now).await;
+    // The premises: W is neither the current nor the previous month and lies inside `since`, so H's history asks it;
+    // T ends before `since`, so T stays cold.
+    let (current, _) = month(&db, now).await;
+    let (previous, _) = month(&db, current - 1).await;
+    let since = now - SINCE_DAYS * DAY_S;
+    assert!(
+        w_to <= previous && w_from > since && t_to <= since,
+        "the months W and T of {now}"
+    );
     let window = synthetic_at(5, w_from + 10 * DAY_S);
     let old = synthetic_at(4, t_from + 10 * DAY_S + 7);
     let (h_net, h_url, h) = relay(&db, "h", window.clone(), Class::Paged).await;

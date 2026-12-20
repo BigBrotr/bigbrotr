@@ -2,6 +2,7 @@
 //! relay, the session ids, the cursors and the transaction of an epoch. `rows` holds the row functions of lane
 //! store-schema.
 
+pub(crate) mod lock;
 pub mod rows;
 mod shared;
 
@@ -16,13 +17,13 @@ use bigbrotr_core::{Class, EventId, RelayId, SessionId};
 use tokio::sync::Mutex;
 use tokio_postgres::Client;
 
+use crate::chain::Clock;
 use crate::writer::{Ack, Change, Epoch, Stream};
 use crate::{Error, Store, pg_error};
+use lock::Key;
 use rows::marked_day::{self, Locator};
-use rows::{collect_fence, collect_stop, epoch_journal, relay_status, text_enum, wanted};
+use rows::{collect_fence, collect_stop, epoch_journal, relay_status, repeats, text_enum, wanted};
 
-/// "bbcollec": the advisory lock of the one collect of a database (docs/spec/data.md#postgresql).
-const COLLECT_LOCK: i64 = 0x6262_636f_6c6c_6563;
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
 const SESSION_BLOCK: u64 = 1_000;
 /// The longest wait for the last backend of the writer of collect to release the collect lock as it ends: the
@@ -66,13 +67,22 @@ impl Store {
         .await
     }
 
-    /// The registry id of `url`: the `host` and `relay` rows are inserted when missing, with `source` as the
-    /// discovery source (docs/spec/data.md#postgresql). The writer copies the row into `relays` in the first step of
-    /// the first epoch that cites the id, so the copy is in ClickHouse before any row of the relay.
+    /// The registry id of `url`, as `relay_host` gives it.
     pub async fn relay_id(&self, url: &RelayUrl, source: &str) -> Result<RelayId, Error> {
+        self.relay_host(url, source).await.map(|(relay, _)| relay)
+    }
+
+    /// The registry id of `url` and the id of its host: the `host` and `relay` rows are inserted when missing, with
+    /// `source` as the discovery source (docs/spec/data.md#postgresql). The writer copies the row into `relays` in the
+    /// first step of the first epoch that cites the id, so the copy is in ClickHouse before any row of the relay.
+    /// Collect writes the host into each `checks` row of its own connections (docs/spec/census.md#check-result). A
+    /// relay row that is there keeps its host, also none: the host is then 0 (`host_id`), which `Epoch::push_check`
+    /// refuses.
+    pub async fn relay_host(&self, url: &RelayUrl, source: &str) -> Result<(RelayId, u32), Error> {
         let network = url.network().as_str();
-        // Both statements keep a row that is there: the call runs again whole.
-        let id: i32 = self
+        let at = "insert the relay row";
+        // Each statement keeps a row that is there: the call runs again whole.
+        let (id, host): (i32, Option<i32>) = self
             .postgres_run(Again::Always, |pg| async move {
                 pg.execute(
                     "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
@@ -81,29 +91,41 @@ impl Store {
                 .await
                 .map_err(pg_error("insert the host row"))?;
                 // norm_version 1: the URL rules v1 of core::url (docs/spec/census.md#url-rules).
-                pg.query_one(
-                    "WITH new AS (\
-                       INSERT INTO relay (url, norm_version, host, network, state, state_at, secret_path, \
-                                          discovered_at, discovered_source) \
-                       SELECT $1, 1, h.id, $2, 'active', now(), $3, now(), $4 FROM host h WHERE h.name = $5 \
-                       ON CONFLICT (url) DO NOTHING RETURNING id) \
-                     SELECT id FROM new UNION ALL SELECT id FROM relay WHERE url = $1",
-                    &[
-                        &url.as_str(),
-                        &network,
-                        &url.secret_path(),
-                        &source,
-                        &url.host(),
-                    ],
-                )
-                .await
-                .map(|r| r.get(0))
-                .map_err(pg_error("insert the relay row"))
+                let row = pg
+                    .query_opt(
+                        "WITH new AS (\
+                           INSERT INTO relay (url, norm_version, host, network, state, state_at, secret_path, \
+                                              discovered_at, discovered_source) \
+                           SELECT $1, 1, h.id, $2, 'active', now(), $3, now(), $4 FROM host h WHERE h.name = $5 \
+                           ON CONFLICT (url) DO NOTHING RETURNING id, host) \
+                         SELECT id, host FROM new UNION ALL SELECT id, host FROM relay WHERE url = $1",
+                        &[
+                            &url.as_str(),
+                            &network,
+                            &url.secret_path(),
+                            &source,
+                            &url.host(),
+                        ],
+                    )
+                    .await
+                    .map_err(pg_error(at))?;
+                // No row: another session inserted the URL and committed after this statement read its snapshot, so
+                // the insert did nothing and the read did not see the row. A new statement sees it.
+                let row = match row {
+                    Some(row) => row,
+                    None => pg
+                        .query_one("SELECT id, host FROM relay WHERE url = $1", &[&url.as_str()])
+                        .await
+                        .map_err(pg_error(at))?,
+                };
+                Ok((
+                    row.try_get(0).map_err(pg_error(at))?,
+                    row.try_get(1).map_err(pg_error(at))?,
+                ))
             })
             .await?;
-        u32::try_from(id)
-            .map(RelayId)
-            .map_err(|_| Error::NoRelay { relay: 0 })
+        let id = u32::try_from(id).map_err(|_| Error::NoRelay { relay: 0 })?;
+        Ok((RelayId(id), host_id(host)))
     }
 
     /// The position of a cursor; `None` before its first move.
@@ -167,7 +189,7 @@ impl Store {
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
-                    "SELECT id, url, network, state FROM relay WHERE id >= 0 ORDER BY id",
+                    "SELECT id, url, network, state, host FROM relay WHERE id >= 0 ORDER BY id",
                     &[],
                 )
                 .await
@@ -182,6 +204,7 @@ impl Store {
                     url: r.try_get(1).map_err(pg_error(at))?,
                     network: r.try_get(2).map_err(pg_error(at))?,
                     state: r.try_get(3).map_err(pg_error(at))?,
+                    host: host_id(r.try_get(4).map_err(pg_error(at))?),
                 })
             })
             .collect()
@@ -275,14 +298,76 @@ impl Store {
         Ok(())
     }
 
-    /// The `wanted` rows of `relay`, in id order: after a restart, the ids that it announced and that no body
-    /// answered yet (docs/spec/collect.md#nip77). A row whose id is not 32 bytes (no door writes one) fails the read.
-    pub async fn wanted(&self, relay: RelayId) -> Result<Vec<wanted::Wanted>, Error> {
+    /// The `wanted` rows of `relay` whose id is in `ids`, in id order, with their attempts: the rows of the ids of one
+    /// NIP-77 session, never every row of a relay, which can be 1,000,000 (docs/spec/collect.md#nip77). The ids go in
+    /// statements of `WANT_STATEMENT_IDS` on the primary key `(id, relay)`; an id named twice gives its row once, and
+    /// an id with no row of `relay` gives none.
+    pub async fn wanted(
+        &self,
+        relay: RelayId,
+        ids: &[EventId],
+    ) -> Result<Vec<wanted::Wanted>, Error> {
         let relay = relay_key(relay)?;
-        self.postgres_run(Again::Always, |pg| async move {
-            wanted::list_relay(pg, relay).await
-        })
-        .await
+        let mut ids: Vec<&[u8]> = ids.iter().map(|id| &id.0[..]).collect();
+        // Sorted and whole: the statements give their rows in id order one after the other, each id once.
+        ids.sort_unstable();
+        ids.dedup();
+        let mut out = Vec::new();
+        for part in ids.chunks(WANT_STATEMENT_IDS) {
+            let rows = self
+                .postgres_run(Again::Always, |pg| async move {
+                    pg.query(
+                        "SELECT id, relay, at, attempts FROM wanted WHERE id = ANY($1) AND relay = $2 ORDER BY id",
+                        &[&part, &relay],
+                    )
+                    .await
+                    .map_err(pg_error(WANTED_READ))
+                })
+                .await?;
+            for r in &rows {
+                out.extend(wanted_row(r)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// At most `limit` `wanted` rows in `(id, relay)` order after `after`, from the first row with `None`: collect
+    /// pages through `wanted` on the primary key and holds one page at a time (docs/spec/collect.md#nip77). Each page
+    /// reads the committed rows, so a row present at two reads comes once, in its place, whatever is added or deleted
+    /// between them. A row whose id is not 32 bytes (no door writes one) is left out in the statement: it is no wanted
+    /// id, and as it never ends a page, no such row can hold the pages back.
+    pub async fn wanted_after(
+        &self,
+        after: Option<wanted::Key>,
+        limit: u32,
+    ) -> Result<Vec<wanted::Wanted>, Error> {
+        let limit = i64::from(limit);
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                let page = match after {
+                    None => {
+                        pg.query(
+                            "SELECT id, relay, at, attempts FROM wanted WHERE octet_length(id) = 32 \
+                             ORDER BY id, relay LIMIT $1",
+                            &[&limit],
+                        )
+                        .await
+                    }
+                    Some(k) => {
+                        pg.query(
+                            "SELECT id, relay, at, attempts FROM wanted \
+                             WHERE (id, relay) > ($1, $2) AND octet_length(id) = 32 ORDER BY id, relay LIMIT $3",
+                            &[&&k.id[..], &k.relay, &limit],
+                        )
+                        .await
+                    }
+                };
+                page.map_err(pg_error(WANTED_READ))
+            })
+            .await?;
+        rows.iter()
+            .filter_map(|r| wanted_row(r).transpose())
+            .collect()
     }
 
     /// The number of `wanted` rows of `relay`, one count in the engine: the history runner reads it at each plan step,
@@ -359,15 +444,7 @@ impl Store {
     /// collect could not take the lock then either.
     pub async fn collect_locked(&self) -> Result<bool, Error> {
         self.postgres_run(Again::Always, |pg| async move {
-            pg.query_one(
-                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                   AND ((classid::bigint << 32) | objid::bigint) = $1)",
-                &[&COLLECT_LOCK],
-            )
-            .await
-            .map(|r| r.get(0))
-            .map_err(pg_error("read the holder of the collect lock"))
+            lock::held(pg, Key::COLLECT).await
         })
         .await
     }
@@ -435,6 +512,14 @@ pub struct Registered {
     pub url: String,
     pub network: Network,
     pub state: State,
+    /// The id of its host row; 0 for a row with none, as an import pseudo relay (`host_id`).
+    pub host: u32,
+}
+
+/// The host id of a `relay` row as its `relays` copy holds it (`Writer::copy_registry`): 0 for none, the host of an
+/// import pseudo relay, and for an id below 0, which no `hosts` copy can name.
+fn host_id(host: Option<i32>) -> u32 {
+    host.and_then(|h| u32::try_from(h).ok()).unwrap_or(0)
 }
 
 text_enum! {
@@ -718,7 +803,10 @@ impl Connection {
                     // The lock is free when the error returns, not when PostgreSQL sees the end of the dropped client.
                     // On a session that has ended the unlock fails, and the end frees the lock.
                     let _ = client
-                        .execute("SELECT pg_advisory_unlock($1)", &[&COLLECT_LOCK])
+                        .execute(
+                            &format!("SELECT pg_advisory_unlock({})", Key::COLLECT.sql()),
+                            &[],
+                        )
                         .await;
                     return Err(e);
                 }
@@ -774,8 +862,11 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
     let at = "take the collect lock";
     let row = client
         .query_one(
-            "SELECT pg_try_advisory_lock($1), pid, backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()",
-            &[&COLLECT_LOCK],
+            &format!(
+                "SELECT pg_try_advisory_lock({}), pid, backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+                Key::COLLECT.sql()
+            ),
+            &[],
         )
         .await
         .map_err(pg_error(at))?;
@@ -789,11 +880,14 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
     // A bigint advisory key is in `pg_locks` as two halves: `classid` the high one, `objid` the low one.
     let holder = client
         .query_opt(
-            "SELECT a.pid, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
-             WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
-             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-             AND ((l.classid::bigint << 32) | l.objid::bigint) = $1",
-            &[&COLLECT_LOCK],
+            &format!(
+                "SELECT a.pid, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                 WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+                 AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                 AND ((l.classid::bigint << 32) | l.objid::bigint) = {}",
+                Key::COLLECT.sql()
+            ),
+            &[],
         )
         .await
         .map_err(pg_error(at))?
@@ -809,41 +903,77 @@ async fn take(client: &Client, last: Option<Backend>) -> Result<Backend, Error> 
     // lock timeout: the next try names that holder.
     client
         .batch_execute(&format!(
-            "BEGIN; SET LOCAL lock_timeout = {LOCK_WAIT_MS}; SELECT pg_advisory_lock({COLLECT_LOCK}); COMMIT"
+            "BEGIN; SET LOCAL lock_timeout = {LOCK_WAIT_MS}; SELECT pg_advisory_lock({}); COMMIT",
+            Key::COLLECT.sql()
         ))
         .await
         .map_err(pg_error(at))?;
     Ok(own)
 }
 
+/// The `wanted` keys of one epoch transaction, in statements of this many: 18 kB of parameters, and at about 1 ms a
+/// key on the PostgreSQL share of staging with 5,000,000 rows (measured, #1782) a statement ends in about 0.5 s.
+const WANTED_STATEMENT_KEYS: usize = 500;
+/// An epoch transaction sends no `wanted` statement after its first once it is this old, in milliseconds of the chain's
+/// clock: with the last statement, the rest of the transaction and its COMMIT it ends inside the 5 s of
+/// `statement_timeout` and of the writer's wait. The keys that it does not reach wait for the next epoch transactions
+/// (docs/spec/flow.md#epoch, step 5).
+const WANTED_BUDGET_MS: i64 = 1_500;
+
+/// The last epoch transaction that a writer sent: its epoch, its transaction id, and the `wanted` keys that it deleted.
+pub(crate) struct Sent {
+    epoch: u64,
+    xid: String,
+    deleted: usize,
+}
+
+/// The `wanted` keys that the transaction of `epoch` deletes: first `left`, the keys that the transactions of earlier
+/// epochs did not reach, oldest first; then the keys of the bodies that arrived by this epoch, by cursor.
+pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wanted::Key>, Error> {
+    let mut keys = left.to_vec();
+    for (relay, _, m) in epoch.cursors() {
+        let relay = relay_key(relay)?;
+        keys.extend(m.wanted.iter().map(|id| wanted::Key { id: id.0, relay }));
+    }
+    Ok(keys)
+}
+
 /// The transaction of an epoch: its `batch` row with W, then the cursor positions and `pinned` times that moved, the
-/// `wanted` rows whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert day of each locator in
-/// `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of the epoch. `sent` is the
-/// epoch and the transaction id of the last transaction sent before this one. When that transaction is of this epoch
-/// and committed, its answer was lost (or the epoch is sent again after its ack): only the journal row, which a send
-/// after the ack wrote again, is deleted. Any other `batch` row of this epoch number, of another writer, makes the
-/// INSERT fail: it never confirms this epoch. On both paths a journal row of this epoch number that this writer did
-/// not write is `CollectLocked` (`end_journal`), and the transaction is not committed.
+/// first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert day of each locator
+/// in `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of the epoch. Returns
+/// how many keys of `wanted` it deleted: in statements of `WANTED_STATEMENT_KEYS`, the first one always and the next
+/// ones while the transaction is younger than `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent
+/// before this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent
+/// again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and the keys that
+/// it deleted are returned. Any other `batch` row of this epoch number, of another writer, makes the INSERT fail: it
+/// never confirms this epoch. On both paths a journal row of this epoch number that this writer did not write is
+/// `CollectLocked` (`end_journal`), and the transaction is not committed.
+#[allow(clippy::too_many_arguments, reason = "the parts of one transaction")]
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
+    clock: &dyn Clock,
     ack: &Ack,
     epoch: &Epoch,
+    wanted: &[wanted::Key],
     skipped: &[Locator],
-    sent: &mut Option<(u64, String)>,
-) -> Result<(), Error> {
+    repeated: &[(repeats::Table, i32, u64)],
+    sent: &mut Option<Sent>,
+) -> Result<usize, Error> {
     let at = "epoch transaction";
-    if let Some((number, xid)) = sent.as_ref()
-        && *number == ack.epoch
+    if let Some(last) = sent.as_ref()
+        && last.epoch == ack.epoch
     {
         let status: Option<String> = pg
-            .query_one("SELECT pg_xact_status($1::text::xid8)", &[xid])
+            .query_one("SELECT pg_xact_status($1::text::xid8)", &[&last.xid])
             .await
             .map_err(pg_error(at))?
             .get(0);
         if status.as_deref() == Some("committed") {
-            return end_journal(pg, epoch).await;
+            let deleted = last.deleted;
+            return end_journal(pg, epoch).await.map(|()| deleted);
         }
     }
+    let begun = clock.now_ms();
     pg.batch_execute("BEGIN; SET LOCAL statement_timeout = 5000")
         .await
         .map_err(pg_error(at))?;
@@ -862,9 +992,13 @@ pub(crate) async fn commit_epoch(
         .map_err(pg_error(at))?
         .get(0);
     // Kept before COMMIT is sent: an answer lost after it must still find this transaction.
-    *sent = Some((ack.epoch, xid));
+    let sent = sent.insert(Sent {
+        epoch: ack.epoch,
+        xid,
+        deleted: 0,
+    });
     // One statement per column: a move writes only what it changes, and a cursor with no row gets one.
-    let (mut pos, mut pinned, mut wanted) = (Moves::default(), Moves::default(), Vec::new());
+    let (mut pos, mut pinned) = (Moves::default(), Moves::default());
     for (relay, stream, m) in epoch.cursors() {
         let key = relay_key(relay)?;
         for (column, change) in [(&mut pos, m.pos), (&mut pinned, m.pinned)] {
@@ -874,10 +1008,6 @@ pub(crate) async fn commit_epoch(
                 Change::Clear => column.push(key, stream, None),
             }
         }
-        wanted.extend(m.wanted.iter().map(|id| wanted::Key {
-            id: id.0,
-            relay: key,
-        }));
     }
     for (column, moves) in [("pos", pos), ("pinned", pinned)] {
         if moves.relay.is_empty() {
@@ -894,27 +1024,41 @@ pub(crate) async fn commit_epoch(
         .await
         .map_err(pg_error(at))?;
     }
-    if !wanted.is_empty() {
-        wanted::delete_in(pg, &wanted).await?;
+    // Bounded statements, each in key order: no statement holds a large array, and each key is one descent of the
+    // primary key, where one statement of 300,000 keys hashed the whole table in a backend of 68 MB (#1782). The first
+    // statement goes whatever the time: a slow engine still deletes keys, so the keys that wait go down.
+    let mut deleted = 0;
+    for part in wanted.chunks(WANTED_STATEMENT_KEYS) {
+        if deleted > 0 && clock.now_ms() - begun >= WANTED_BUDGET_MS {
+            break;
+        }
+        let mut part = part.to_vec();
+        part.sort_unstable();
+        wanted::delete_in(pg, &part).await?;
+        deleted += part.len();
     }
+    sent.deleted = deleted;
     for &table in skipped {
         marked_day::mark(pg, table, ins, epoch.sealed_at()).await?;
     }
+    // In the transaction of W: the rows count once, with the epoch that wrote them (docs/spec/data.md#compaction).
+    for &(tbl, part, rows) in repeated {
+        repeats::add(pg, tbl, part, rows).await?;
+    }
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;
-    pg.batch_execute("COMMIT").await.map_err(pg_error(at))
+    pg.batch_execute("COMMIT").await.map_err(pg_error(at))?;
+    Ok(deleted)
 }
 
-/// Deletes the journal row that this writer wrote for `epoch`: the row with the entries of the epoch, none for an
-/// epoch with no entry. Any other row of that epoch number is `CollectLocked` and stays: another writer took the lock
-/// after this one opened, or while the connection of this one was down between two tries, and only the completion of
-/// collect may take its row (the caller ends the transaction that is open).
+/// Deletes the journal row that this writer wrote for `epoch`: the row with the entries and samples of the epoch, none
+/// for an epoch with neither. Any other row of that epoch number is `CollectLocked` and stays: another writer took the
+/// lock after this one opened, or while the connection of this one was down between two tries, and only the completion
+/// of collect may take its row (the caller ends the transaction that is open).
 async fn end_journal(pg: &tokio_postgres::Client, epoch: &Epoch) -> Result<(), Error> {
-    let entries = epoch.journal();
-    let own = if entries.is_empty() {
-        epoch_journal::absent(pg, epoch.number()).await?
-    } else {
-        epoch_journal::delete(pg, epoch.number(), epoch.ins(), &entries).await?
+    let own = match epoch.journal() {
+        None => epoch_journal::absent(pg, epoch.number()).await?,
+        Some(j) => epoch_journal::delete(pg, j.epoch, j.ins, &j.entries, &j.samples).await?,
     };
     if own {
         Ok(())
@@ -937,6 +1081,25 @@ impl Moves {
         self.stream.push(stream.as_str());
         self.value.push(value);
     }
+}
+
+const WANTED_READ: &str = "read wanted rows";
+
+/// One row of `SELECT id, relay, at, attempts FROM wanted`; `None` for an id that is not 32 bytes, which the
+/// statements of the reads leave out.
+fn wanted_row(r: &tokio_postgres::Row) -> Result<Option<wanted::Wanted>, Error> {
+    let id: Vec<u8> = r.try_get(0).map_err(pg_error(WANTED_READ))?;
+    let Ok(id) = <[u8; 32]>::try_from(id) else {
+        return Ok(None);
+    };
+    Ok(Some(wanted::Wanted {
+        key: wanted::Key {
+            id,
+            relay: r.try_get(1).map_err(pg_error(WANTED_READ))?,
+        },
+        at: r.try_get(2).map_err(pg_error(WANTED_READ))?,
+        attempts: r.try_get(3).map_err(pg_error(WANTED_READ))?,
+    }))
 }
 
 pub(crate) fn relay_key(relay: RelayId) -> Result<i32, Error> {
@@ -970,7 +1133,8 @@ mod tests {
     async fn take_waits_only_for_its_last_backend() {
         let db = TempDb::new().await;
         let pg = db.postgres();
-        pg.execute("SELECT pg_advisory_lock($1)", &[&COLLECT_LOCK])
+        let key = Key::COLLECT.sql();
+        pg.execute(&format!("SELECT pg_advisory_lock({key})"), &[])
             .await
             .unwrap();
         let row = pg
@@ -1016,7 +1180,7 @@ mod tests {
         {
             assert!(!waiting.is_finished(), "{:?}", waiting.await.unwrap().0);
         }
-        pg.execute("SELECT pg_advisory_unlock($1)", &[&COLLECT_LOCK])
+        pg.execute(&format!("SELECT pg_advisory_unlock({key})"), &[])
             .await
             .unwrap();
         let (taken, _client) = waiting.await.unwrap();

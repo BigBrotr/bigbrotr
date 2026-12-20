@@ -13,10 +13,10 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::ops::doctor::{
-    Day, DoctorDoc, Invariants, RECONCILE, Severity, check_day, closed_days, run_at, run_waiting,
+    Args, Day, DoctorDoc, Invariants, RECONCILE, Severity, check_day, closed_days, run_with,
 };
 use bigbrotr_store::ops::prune::{self, History};
-use bigbrotr_store::ops::{Marks, OpsCmd, OpsReport};
+use bigbrotr_store::ops::{Hooks, OpsCmd, OpsReport};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
@@ -182,46 +182,7 @@ async fn finds_seeded_faults() {
         assert_eq!(finding.key, format!("invariants.{key}"), "{fault}");
         let reconcile = finding.fix.iter().any(|f| f == RECONCILE);
         assert_eq!(reconcile, RECONCILE_KEYS.contains(&key), "{fault}");
-        assert_eq!(
-            report.text().contains("  bigbrotr reconcile: "),
-            RECONCILE_KEYS.contains(&key),
-            "{fault}: {}",
-            report.text()
-        );
     }
-}
-
-// Property: one document renders on a terminal as in a pipe, with `✓` for each `ok` mark and `✗` for each `error:`
-// (docs/spec/cli.md#output), and nothing else changes. Source of truth: the one fault planted here, so 11 checks pass
-// (2 engines, 3 schema, 5 invariants, the detached parts) and 3 marks fail (its invariant, the summary, its finding).
-#[tokio::test]
-async fn marks_on_a_terminal() {
-    let db = TempDb::new().await;
-    let (relays, mut ids) = record(&db, &synthetic(5)).await;
-    plant(&db, "relay only in PostgreSQL", &relays, &mut ids).await;
-    let (report, _) = doctor(&db).await;
-    let pipe = report.render(Marks::PIPE);
-    let terminal = report.render(Marks {
-        ok: "✓",
-        error: "✗",
-    });
-    assert_eq!(report.text(), pipe);
-    assert!(!pipe.contains(['✓', '✗']), "{pipe}");
-    let (pipe_lines, terminal_lines): (Vec<&str>, Vec<&str>) =
-        (pipe.lines().collect(), terminal.lines().collect());
-    assert_eq!(pipe_lines.len(), terminal_lines.len(), "{terminal}");
-    for (p, t) in pipe_lines.iter().zip(&terminal_lines) {
-        let (p, t): (Vec<&str>, Vec<&str>) = (p.split(' ').collect(), t.split(' ').collect());
-        assert_eq!(p.len(), t.len(), "{t:?}");
-        for pair in p.into_iter().zip(t).filter(|(p, t)| p != t) {
-            assert!(matches!(pair, ("ok", "✓") | ("error:", "✗")), "{pair:?}");
-        }
-    }
-    assert_eq!(
-        (terminal.matches('✓').count(), terminal.matches('✗').count()),
-        (11, 3),
-        "{terminal}"
-    );
 }
 
 /// Returns when a backend of this database other than the test's own waits on a lock.
@@ -407,7 +368,7 @@ async fn doctor_at_batch_as(db: &TempDb, store: Store, wait: Duration) -> Run {
         .await
         .unwrap();
     let mut run = tokio::spawn(async move {
-        run_waiting(&store, wait)
+        run_with(&store, Args::waiting(wait))
             .await
             .map(|d| OpsReport::Doctor(Box::new(d)))
     });
@@ -579,11 +540,11 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
     );
     assert_eq!(report.exit_code(), 3);
 
-    let (text, doc) = (report.text(), json(&report));
+    let doc = json(&report);
     for e in &events {
         for bytes in [e.id.0, e.pubkey.0] {
             let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            assert!(!text.contains(&hex) && !doc.contains(&hex), "{hex}");
+            assert!(!doc.contains(&hex), "{hex}");
         }
     }
 }
@@ -615,7 +576,9 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
         .unwrap()
         .get(0);
 
-    let e = run_waiting(db.store(), Duration::ZERO).await.unwrap_err();
+    let e = run_with(db.store(), Args::waiting(Duration::ZERO))
+        .await
+        .unwrap_err();
     assert_eq!(in_flight(&e), newest);
     assert_eq!(e.exit_code(), 1);
     assert!(
@@ -626,7 +589,9 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
 
     release(&db).await;
     writer.commit(&epoch).await.unwrap();
-    let after = run_waiting(db.store(), Duration::ZERO).await.unwrap();
+    let after = run_with(db.store(), Args::waiting(Duration::ZERO))
+        .await
+        .unwrap();
     assert_eq!(after.invariants.unwrap(), Invariants::default());
 
     plant(
@@ -636,14 +601,18 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
         &mut writer.session_ids(),
     )
     .await;
-    let e = run_waiting(db.store(), Duration::ZERO).await.unwrap_err();
+    let e = run_with(db.store(), Args::waiting(Duration::ZERO))
+        .await
+        .unwrap_err();
     assert_eq!(in_flight(&e), newest + 1);
 
     // Collect is gone: the bound is not reached, and the planted body is a fault with its count.
     drop(collect);
     collect_gone(&db).await;
     let report = OpsReport::Doctor(Box::new(
-        run_waiting(db.store(), Duration::ZERO).await.unwrap(),
+        run_with(db.store(), Args::waiting(Duration::ZERO))
+            .await
+            .unwrap(),
     ));
     assert_eq!(counts(&report), only("events_without_sighting", 1));
     assert_eq!(report.exit_code(), 3);
@@ -754,7 +723,16 @@ const DAY_MS: i64 = 86_400_000;
 
 /// `doctor` on the insert day `today` with no bound on the wait, as `--full` when `full`; its exit code and document.
 async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, DoctorDoc) {
-    let doc = run_at(db.store(), NO_BOUND, today, full).await.unwrap();
+    let doc = run_with(
+        db.store(),
+        Args {
+            today,
+            full,
+            ..Args::waiting(NO_BOUND)
+        },
+    )
+    .await
+    .unwrap();
     (OpsReport::Doctor(Box::new(doc.clone())).exit_code(), doc)
 }
 
@@ -1189,7 +1167,16 @@ fn unclean_warnings(report: &OpsReport) -> Vec<String> {
 async fn unclean_stop_named() {
     let db = TempDb::new().await;
     let doctor_at = async |today: Day| {
-        let doc = run_at(db.store(), NO_BOUND, today, false).await.unwrap();
+        let doc = run_with(
+            db.store(),
+            Args {
+                today,
+                full: false,
+                ..Args::waiting(NO_BOUND)
+            },
+        )
+        .await
+        .unwrap();
         OpsReport::Doctor(Box::new(doc))
     };
     // No batch row of collect: nothing to name.
@@ -1202,7 +1189,6 @@ async fn unclean_stop_named() {
         [unclean_text("2026-12-08", "2026-12-08 00:00:00")]
     );
     assert_eq!(report.exit_code(), 0);
-    assert!(report.text().contains("docker compose start collect"));
     assert_eq!(closed_days(db.store(), D).await.unwrap(), Vec::<Day>::new());
 
     let collect = another_store(&db).await;
@@ -1319,7 +1305,7 @@ async fn stored_invariants() {
 /// does: the engine sets the part aside in `detached/` with the reason `broken-on-start`. The part is a file of the
 /// engine's own disk, so the test cuts it inside the ClickHouse container of compose.yaml, which its host name
 /// names. Returns the reason that `system.detached_parts` gives.
-async fn break_a_part(db: &TempDb, table: &str) -> String {
+pub(crate) async fn break_a_part(db: &TempDb, table: &str) -> String {
     let ch = db.clickhouse();
     let (host, path): (String, String) = ch
         .query(
@@ -1338,8 +1324,11 @@ async fn break_a_part(db: &TempDb, table: &str) -> String {
         .status()
         .unwrap();
     assert!(cut.success(), "docker exec {host}");
+    // SYNC: the DETACH returns only when no query holds the table. A read of `system.detached_parts`, as the doctor
+    // or the repair of a parallel test makes, holds every MergeTree table of the server until it ends, whatever its
+    // WHERE; an ATTACH in that time fails with code 57, "detached but still used by some query" (#1858).
     for sql in [
-        format!("DETACH TABLE {table}"),
+        format!("DETACH TABLE {table} SYNC"),
         format!("ATTACH TABLE {table}"),
     ] {
         ch.query(&sql).execute().await.unwrap();
@@ -1397,12 +1386,79 @@ async fn detached_record_part() {
     assert_eq!((report.exit_code(), doc.detached_parts), (3, Some(1)));
     let keys: Vec<&str> = doc.findings.iter().map(|f| f.key.as_str()).collect();
     assert!(keys.contains(&"detached_parts"), "{keys:?}");
+}
+
+// Property: `break_a_part` breaks a part while a read of `system.detached_parts` in another database runs, as the
+// doctor or the repair of a parallel test makes it: the read holds every MergeTree table of the server, the DETACH
+// waits until the read ends, and the ATTACH after it passes (#1858). Source of truth: `system.processes` as the admin
+// user (the read has read rows, the DETACH still runs), and the reason the engine gives for the part cut here. The read
+// runs until the test stops it: 1,200 blocks of 100 rows, each block 0.1 s of engine time, so the read of a failed
+// test ends.
+#[tokio::test]
+async fn break_a_part_waits_for_a_detached_parts_read() {
+    let db = TempDb::new().await;
+    db.clickhouse()
+        .query("INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd', 20796)")
+        .execute()
+        .await
+        .unwrap();
+    let other = TempDb::unmigrated().await;
+    let id = format!("{}-detached-parts", other.name());
+    let read = tokio::spawn({
+        let ch = other.clickhouse().clone();
+        let id = id.clone();
+        async move {
+            ch.query(
+                "SELECT count() FROM (SELECT 1 FROM system.detached_parts WHERE database = currentDatabase() \
+                 UNION ALL SELECT 1 FROM numbers(120000) WHERE sleepEachRow(0.001) = 0) SETTINGS max_block_size = 100",
+            )
+            .with_setting("query_id", id)
+            .execute()
+            .await
+        }
+    });
+    // The engine builds the whole pipeline of a read before it runs it, and the source of `system.detached_parts`
+    // takes the tables when it is built (ClickHouse 26.8, `ReadFromSystemDetachedParts::initializePipeline`, with no
+    // filter on the database): once the read has read rows, it holds them.
+    within("the read of system.detached_parts runs", async {
+        loop {
+            let rows: u64 = db
+                .clickhouse()
+                .query("SELECT sum(read_rows) FROM system.processes WHERE query_id = ?")
+                .bind(&id)
+                .fetch_one()
+                .await
+                .unwrap();
+            if rows > 0 {
+                break;
+            }
+        }
+    })
+    .await;
+
+    let mut broken = std::pin::pin!(break_a_part(&db, "tags"));
+    within("the DETACH waits for the read", async {
+        loop {
+            tokio::select! {
+                reason = &mut broken => panic!("break_a_part ended while the read ran: {reason}"),
+                waits = db
+                    .clickhouse()
+                    .query(
+                        "SELECT count() FROM system.processes \
+                         WHERE current_database = ? AND startsWith(query, 'DETACH TABLE tags')",
+                    )
+                    .bind(db.name())
+                    .fetch_one::<u64>() => if waits.unwrap() > 0 { break },
+            }
+        }
+    })
+    .await;
+    kill(&db, &id).await;
+    let reason = within("break_a_part after the read", broken).await;
+    assert!(reason.starts_with("broken"), "{reason}");
     assert!(
-        report
-            .text()
-            .contains("detached    broken or unexpected parts of record tables 1 error:"),
-        "{}",
-        report.text()
+        read.await.unwrap().is_err(),
+        "the read ended before it was stopped"
     );
 }
 
@@ -1516,7 +1572,7 @@ async fn uncovered_part_range() {
         "{:?}",
         doc.findings
     );
-    assert!(report.text().contains(" · uncovered block ranges 1 error:"));
+    assert_eq!(uncovered(&doc), 1);
 
     // A month that comes back after the prune and is then lost: the prune came before this snapshot, so it counts.
     let nov = super::prune::month("2024-11").start_s();
@@ -1570,15 +1626,16 @@ async fn parts_read_beside_merges_and_a_prune() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
     let during = seen.clone();
     let reader = another_store(&db).await;
-    prune::before_awaiting_after(
+    prune::before_with(
         &store,
         super::prune::month(super::prune::M),
         History::LiveOnly,
-        2,
-        async move {
-            let doc = run_waiting(&reader, Duration::ZERO).await.unwrap();
+        Hooks::awaiting(2, async move {
+            let doc = run_with(&reader, Args::waiting(Duration::ZERO))
+                .await
+                .unwrap();
             *during.lock().unwrap() = Some(doc);
-        },
+        }),
     )
     .await
     .unwrap();
@@ -1596,7 +1653,9 @@ async fn detached_read_denied_is_an_error() {
     let db = TempDb::new().await;
     record(&db, &synthetic(3)).await;
     let census = db.store_as("census").await;
-    let e = run_waiting(&census, NO_BOUND).await.unwrap_err();
+    let e = run_with(&census, Args::waiting(NO_BOUND))
+        .await
+        .unwrap_err();
     let text = e.to_string();
     assert!(
         text.contains("ACCESS_DENIED") && text.contains("system.detached_parts"),
@@ -1614,9 +1673,14 @@ async fn detached_read_denied_is_an_error() {
 async fn check_day_waits_for_a_running_prune() {
     let (db, _, _) = super::prune::setup().await;
     let m = super::prune::month(super::prune::M);
-    prune::before_killed_after(&another_store(&db).await, m, History::LiveOnly, 2)
-        .await
-        .unwrap();
+    prune::before_with(
+        &another_store(&db).await,
+        m,
+        History::LiveOnly,
+        Hooks::killed(2),
+    )
+    .await
+    .unwrap();
     assert_eq!(closed_days(db.store(), D + 1).await.unwrap(), vec![D]);
     assert_eq!(
         check_day(db.store(), D, SystemTime::now()).await.unwrap(),
@@ -1722,7 +1786,7 @@ async fn journal_rows(db: &TempDb) -> Vec<(i64, i32, i32, Vec<u8>)> {
 /// Doctor as the ClickHouse user `user`, with no bound on its wait.
 async fn doctor_as(db: &TempDb, user: &str) -> Result<OpsReport, bigbrotr_store::Error> {
     let store = db.store_as(user).await;
-    run_waiting(&store, NO_BOUND)
+    run_with(&store, Args::waiting(NO_BOUND))
         .await
         .map(|d| OpsReport::Doctor(Box::new(d)))
 }
@@ -1754,14 +1818,7 @@ async fn journaled_cut_epoch_is_no_fault() {
     };
     assert!(doc.ok);
     assert_eq!((doc.summary.warn, doc.summary.fail), (1, 0));
-    assert!(
-        report.text().contains(&format!(
-            "warning: invariants.events_without_sighting: {}\n  docker compose start collect\n",
-            cut_text(2, 5)
-        )),
-        "{}",
-        report.text()
-    );
+    assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
     let schema = committed_schema();
     let value: Value = serde_json::from_str(&json(&report)).unwrap();
     assert_eq!(
@@ -1840,7 +1897,8 @@ async fn journal_row_hides_only_its_cut_bodies() {
             db.postgres(),
             u64::try_from(acknowledged).unwrap(),
             20_797,
-            &entries
+            &entries,
+            &[]
         )
         .await
         .unwrap()
@@ -1941,7 +1999,7 @@ async fn start_between_the_reads_is_no_fault() {
             .unwrap();
     }
     assert!(
-        epoch_journal::delete(&start, row.epoch, row.ins, &row.entries)
+        epoch_journal::delete(&start, row.epoch, row.ins, &row.entries, &row.samples)
             .await
             .unwrap()
     );
@@ -2077,7 +2135,9 @@ async fn waits_for_a_running_chain_insert() {
     .await;
 
     let collect = db.store_as("collect").await;
-    let e = run_waiting(&collect, Duration::ZERO).await.unwrap_err();
+    let e = run_with(&collect, Args::waiting(Duration::ZERO))
+        .await
+        .unwrap_err();
     assert!(
         matches!(
             e,
@@ -2092,7 +2152,7 @@ async fn waits_for_a_running_chain_insert() {
     // and the run still going: the wait has seen the insert at a poll and goes on.
     let before = processes_reads(&db, "collect").await;
     let mut run = tokio::spawn(async move {
-        run_waiting(&collect, NO_BOUND)
+        run_with(&collect, Args::waiting(NO_BOUND))
             .await
             .map(|d| OpsReport::Doctor(Box::new(d)))
     });
@@ -2207,13 +2267,12 @@ async fn no_processes_read_is_an_error() {
 
 // Property (#1530, docs/spec/flow.md#disk): `disk` of doctor gives the three guards of `disk_free_min`: inserts
 // refused at the value, collection stopped at 4/3 of it, history at 5/3; with `"auto"` on a new install the value is
-// the floor of 10 GB; the document validates against the committed schema, has no `backup` section with no target,
-// and the text names the three guards; with no value from the app the three keys are absent, never guessed. Source of
+// the floor of 10 GB; the document validates against the committed schema and has no `backup` section with no
+// target; with no value from the app the three keys are absent, never guessed. Source of
 // truth: the ratios of docs/spec/flow.md#disk, computed here by hand.
 #[tokio::test]
 async fn disk_guards() {
     use bigbrotr_store::disk::DiskFreeMin;
-    use bigbrotr_store::ops::doctor::run_with;
     let db = TempDb::new().await;
     for (min, refuse, collection, history) in [
         (
@@ -2229,9 +2288,16 @@ async fn disk_guards() {
             16_666_666_666,
         ),
     ] {
-        let doc = run_with(db.store(), Duration::ZERO, Some(min), None)
-            .await
-            .unwrap();
+        let doc = run_with(
+            db.store(),
+            Args {
+                disk_free_min: Some(min),
+                target: None,
+                ..Args::waiting(Duration::ZERO)
+            },
+        )
+        .await
+        .unwrap();
         let d = &doc.disk;
         assert_eq!(
             (
@@ -2251,19 +2317,20 @@ async fn disk_guards() {
             Vec::<String>::new()
         );
         assert!(value.get("backup").is_none());
-        let text = report.render(Marks::PIPE);
-        let line = text.lines().find(|l| l.starts_with("disk ")).unwrap();
-        assert!(
-            line.contains("history stops at") && line.contains("inserts refused at"),
-            "{line}"
-        );
     }
 
     // No value from the app (a configuration file that was not read): no guard is guessed. The three keys are absent,
-    // the document still validates and exits 0, and the text says why.
-    let doc = run_with(db.store(), Duration::ZERO, None, None)
-        .await
-        .unwrap();
+    // the document still validates and exits 0.
+    let doc = run_with(
+        db.store(),
+        Args {
+            disk_free_min: None,
+            target: None,
+            ..Args::waiting(Duration::ZERO)
+        },
+    )
+    .await
+    .unwrap();
     let report = OpsReport::Doctor(Box::new(doc));
     let value: Value = serde_json::from_str(&json(&report)).unwrap();
     let schema = committed_schema();
@@ -2277,9 +2344,4 @@ async fn disk_guards() {
         ["free_bytes", "free_ratio"]
     );
     assert_eq!(report.exit_code(), 0);
-    let text = report.render(Marks::PIPE);
-    assert!(
-        text.contains("guards not shown: the configuration file was not read"),
-        "{text}"
-    );
 }

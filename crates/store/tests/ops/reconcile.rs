@@ -13,10 +13,13 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, RelayId};
 use bigbrotr_store::ops::doctor::Invariants;
+use bigbrotr_store::ops::prune::{Args, History, Month};
 use bigbrotr_store::ops::{OpsCmd, OpsReport, reconcile};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow, Stream};
 use bigbrotr_store::{Store, StoreCmd};
+
+use super::end_session;
 
 /// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `commit`.
 const SEAL_MS: i64 = 1_796_860_799_900;
@@ -127,17 +130,18 @@ fn repaired(i: &Invariants) -> [u64; 3] {
 }
 
 /// Property: a history cursor below every window that the closed sessions of its relay wrote moves up to the nearest
-/// `t_from` above it, or to no position with no window above; a cursor inside a window does not move; an `open` row
+/// `t_from` above it, or to no position with no window above (no session at all, or only windows below it); a cursor
+/// inside a window does not move; an `open` row
 /// and an empty window prove nothing; a live cursor after W moves to W; the relays argument limits the run; a second
 /// run moves nothing; doctor then finds no cursor beyond what is acknowledged. Source of truth: the positions below,
 /// from docs/spec/data.md#sessions by hand, and `bigbrotr doctor`.
 #[tokio::test]
 async fn cursor_moves_back_to_sessions() {
     let db = TempDb::new().await;
-    let r = relays(&db, 6).await;
+    let r = relays(&db, 7).await;
     let mut ids = db.writer().await.session_ids();
     let mut id = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..8 {
         id.push(ids.next().await.unwrap().0);
     }
     let (req, neg) = (SessionMethod::Req, SessionMethod::Neg);
@@ -153,6 +157,8 @@ async fn cursor_moves_back_to_sessions() {
         session(id[4], r[3], req, Status::Open, (0, 5_000)),
         session(id[5], r[3], req, Status::Refused, (800, 800)),
         session(id[6], r[3], neg, Status::Ok, (3_000, 4_000)),
+        // r6: one window, below its cursor.
+        session(id[7], r[6], req, Status::Ok, (100, 200)),
     ];
     let cursors = vec![
         history(r[0], 1_000),
@@ -166,10 +172,11 @@ async fn cursor_moves_back_to_sessions() {
     set_pos(&db, r[2], Stream::History, 250).await;
     set_pos(&db, r[3], Stream::History, 700).await;
     set_pos(&db, r[4], Stream::History, 700).await;
+    set_pos(&db, r[6], Stream::History, 700).await;
     set_pos(&db, r[5], Stream::Live, W_MS + 5_000).await;
     set_pos(&db, r[0], Stream::Live, W_MS - 1).await;
-    // r2 is not counted: doctor checks only that a window starts at or below a history cursor, and a gap between
-    // two windows passes that check. reconcile moves r2 all the same.
+    // r2 and r6 are not counted: doctor checks only that a window starts at or below a history cursor, and a gap
+    // between two windows, or a window below the cursor, passes that check. reconcile moves them all the same.
     assert_eq!(
         repaired(&doctor(&db).await),
         [4, 0, 0],
@@ -185,7 +192,7 @@ async fn cursor_moves_back_to_sessions() {
     );
 
     let all = reconcile::cursors(db.store(), None).await.unwrap();
-    assert_eq!(all.checked, 7);
+    assert_eq!(all.checked, 8);
     let store = db.store();
     let pos = |relay: RelayId, stream| async move { store.cursor(relay, stream).await.unwrap() };
     assert_eq!(pos(r[0], Stream::History).await, Some(1_000));
@@ -193,9 +200,10 @@ async fn cursor_moves_back_to_sessions() {
     assert_eq!(pos(r[2], Stream::History).await, Some(300));
     assert_eq!(pos(r[3], Stream::History).await, Some(3_000));
     assert_eq!(pos(r[4], Stream::History).await, None);
+    assert_eq!(pos(r[6], Stream::History).await, None);
     assert_eq!(pos(r[5], Stream::Live).await, Some(W_MS));
     assert_eq!(pos(r[0], Stream::Live).await, Some(W_MS - 1));
-    assert_eq!(all.back.len(), 4, "{:?}", all.back);
+    assert_eq!(all.back.len(), 5, "{:?}", all.back);
     assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
     let rows: i64 = db
         .postgres()
@@ -203,7 +211,7 @@ async fn cursor_moves_back_to_sessions() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(rows, 7, "no cursor row is deleted");
+    assert_eq!(rows, 8, "no cursor row is deleted");
 
     let again = reconcile::cursors(db.store(), None).await.unwrap();
     assert_eq!((again.checked, again.back.len()), (6, 0));
@@ -263,10 +271,11 @@ async fn next(db: &TempDb, sequence: &str) -> i64 {
         .get(0)
 }
 
-/// Property: a relay copy deleted from ClickHouse is copied back from the registry; a copy that PostgreSQL lost
-/// comes back into the registry with its id, URL and host id; a copy whose URL has another id in PostgreSQL is
-/// reported and changes nothing; each sequence set below the highest id moves above it, so the next relay, host and
-/// session ids are new; no row count of any table falls; doctor then finds no relay missing and no sequence behind;
+/// Property: a relay copy deleted from ClickHouse is copied back from the registry, equal in every column; a copy that
+/// PostgreSQL lost comes back into the registry with its id, URL, host id and identity columns, and an import pseudo
+/// relay (host 0) with no host; a copy whose URL has another id in PostgreSQL is
+/// reported and changes nothing; each sequence set at or below the highest id moves just above it, so the next relay,
+/// host and session ids are new; no row count of any table falls; doctor then finds no relay missing and no sequence behind;
 /// a second run copies and moves nothing. Source of truth: the planted rows, and `bigbrotr doctor`.
 #[tokio::test]
 async fn relays_and_sequences() {
@@ -287,13 +296,22 @@ async fn relays_and_sequences() {
     commit(&db, sessions, Vec::new()).await;
 
     let ch = db.clickhouse();
+    let copy_of = async |id: u32| -> String {
+        ch.query("SELECT formatRow('TSV', *) FROM relays FINAL WHERE id = ?")
+            .bind(id)
+            .fetch_one()
+            .await
+            .unwrap()
+    };
+    let deleted = copy_of(r[1].0).await;
     ch.query("DELETE FROM relays WHERE id = ?")
         .bind(r[1].0)
         .execute()
         .await
         .unwrap();
     // Copies of relays that the registry lost: one new URL with a host PostgreSQL does not know, one with the URL of
-    // r0 under another id, and one whose host id is the host of r0 in PostgreSQL under another name.
+    // r0 under another id, one whose host id is the host of r0 in PostgreSQL under another name, and an import pseudo
+    // relay, which has no host.
     let host_of_r0: i32 = db
         .postgres()
         .query_one(
@@ -307,7 +325,8 @@ async fn relays_and_sequences() {
         "INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
          VALUES (500, 'wss://lost.example.com', 'clearnet', 400, 1, 0, '2026-12-01 10:00:00.250', 'seed'), \
                 (501, 'wss://relay0.example.com', 'clearnet', 401, 1, 0, '2026-12-01 10:00:00', 'seed'), \
-                (502, 'wss://taken.example.com', 'clearnet', ?, 1, 0, '2026-12-01 10:00:00', 'seed')",
+                (502, 'wss://taken.example.com', 'clearnet', ?, 1, 0, '2026-12-01 10:00:00', 'seed'), \
+                (503, 'wss://import.example.com', 'import', 0, 1, 1, '2026-12-01 10:00:00', 'import:1')",
     )
     .bind(host_of_r0)
     .execute()
@@ -320,9 +339,10 @@ async fn relays_and_sequences() {
     .execute()
     .await
     .unwrap();
-    for sequence in ["relay_id_seq", "host_id_seq", "session_id"] {
+    // The next relay id is the highest id held (503, below): one more is no longer enough.
+    for (sequence, next) in [("relay_id_seq", 503), ("host_id_seq", 1), ("session_id", 1)] {
         db.postgres()
-            .execute(&format!("SELECT setval('{sequence}', 1, false)"), &[])
+            .execute(&format!("SELECT setval('{sequence}', {next}, false)"), &[])
             .await
             .unwrap();
     }
@@ -340,21 +360,15 @@ async fn relays_and_sequences() {
             doc.relays.to_postgres,
             doc.relays.conflicts.clone()
         ),
-        (1, 1, vec![501, 502])
+        (1, 2, vec![501, 502])
     );
 
-    let copy: (String, u32) = ch
-        .query("SELECT url, host FROM relays FINAL WHERE id = ?")
-        .bind(r[1].0)
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(copy.0, "wss://relay1.example.com");
+    assert_eq!(copy_of(r[1].0).await, deleted);
     let row = db
         .postgres()
         .query_one(
             "SELECT r.url, r.host, h.name, r.network, r.discovered_source, \
-                    (extract(epoch FROM r.discovered_at) * 1000)::bigint \
+                    (extract(epoch FROM r.discovered_at) * 1000)::bigint, r.secret_path, r.norm_version \
              FROM relay r JOIN host h ON h.id = r.host WHERE r.id = 500",
             &[],
         )
@@ -366,6 +380,21 @@ async fn relays_and_sequences() {
     assert_eq!(row.get::<_, &str>(3), "clearnet");
     assert_eq!(row.get::<_, &str>(4), "seed");
     assert_eq!(row.get::<_, i64>(5), 1_796_119_200_250);
+    assert!(!row.get::<_, bool>(6));
+    assert_eq!(row.get::<_, i16>(7), 1);
+    let import = db
+        .postgres()
+        .query_one(
+            "SELECT url, host, network, secret_path, discovered_source FROM relay WHERE id = 503",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(import.get::<_, &str>(0), "wss://import.example.com");
+    assert_eq!(import.get::<_, Option<i32>>(1), None);
+    assert_eq!(import.get::<_, &str>(2), "import");
+    assert!(import.get::<_, bool>(3));
+    assert_eq!(import.get::<_, &str>(4), "import:1");
     let conflicts: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM relay WHERE id IN (501, 502)", &[])
@@ -374,16 +403,27 @@ async fn relays_and_sequences() {
         .get(0);
     assert_eq!(conflicts, 0);
 
+    // Each just above the highest id that either engine holds: relay 503 (both), host 401 (the copy of 501), session
+    // 7,654,321, whose value 7,654 gives the ids 7,654,000 to 7,654,999.
+    let moves: Vec<(&str, i64, i64)> = doc
+        .sequences
+        .iter()
+        .map(|s| (s.name.as_str(), s.from, s.to))
+        .collect();
+    assert_eq!(
+        moves,
+        [("relay", 503, 504), ("host", 1, 402), ("session", 1, 7_655)]
+    );
     // The next ids, for real.
-    assert!(next(&db, "relay_id_seq").await > 501);
-    assert!(next(&db, "host_id_seq").await > 401);
-    assert!(next(&db, "session_id").await * 1_000 > 7_654_321);
+    assert_eq!(next(&db, "relay_id_seq").await, 504);
+    assert_eq!(next(&db, "host_id_seq").await, 402);
+    assert_eq!(next(&db, "session_id").await, 7_655);
     let new = db
         .store()
         .relay_id(&canonical("wss://new.example.com").unwrap(), "operator")
         .await
         .unwrap();
-    assert!(new.0 > 501, "{new:?}");
+    assert!(new.0 > 503, "{new:?}");
     let session = db.writer().await.session_ids().next().await.unwrap();
     assert!(session.0 > 7_654_321, "{session:?}");
     assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
@@ -534,4 +574,63 @@ async fn engine_down_exits_1() {
     assert!(e.to_string().starts_with("clickhouse: "), "{e}");
     drop(store);
     assert_eq!(coordination(&db).await, before);
+}
+
+/// Property (#1574): a store whose PostgreSQL session ended, as a restart of PostgreSQL ends every session, runs each
+/// operations command at the first call after the end: `reconcile`, `doctor`, `scrub`, `prune` and collect's start
+/// repair, each one after an end of its own (hostile; the start of maintain: `prune::restart_after_crash`), and two
+/// commands at once after one end (race: one opens the new connection, the other takes it). With PostgreSQL
+/// unreachable (restricted: nothing listens), the command fails with exit 1 and names postgres. Source of truth: the
+/// answers of the commands, the end of the session as PostgreSQL gives it (57P01), and docs/spec/cli.md#exit-codes.
+#[tokio::test]
+async fn ended_session_opens_again() {
+    let db = TempDb::new().await;
+    let plan = Args {
+        before: Month::parse("2020-01").unwrap(),
+        dry_run: true,
+        confirm: None,
+        since: Some(History::LiveOnly),
+    };
+    for cmd in [
+        OpsCmd::Reconcile,
+        OpsCmd::Doctor {
+            full: false,
+            facts: Default::default(),
+        },
+        OpsCmd::Scrub { sample: None },
+        OpsCmd::Prune(plan),
+    ] {
+        end_session(&db).await;
+        let name = format!("{cmd:?}");
+        if let Err(e) = cmd.run(db.store()).await {
+            panic!("{name}: {e}");
+        }
+    }
+    end_session(&db).await;
+    reconcile::cursors(db.store(), None).await.unwrap();
+
+    end_session(&db).await;
+    let (a, b) = tokio::join!(
+        StoreCmd::Ops(OpsCmd::Reconcile).run(db.store()),
+        StoreCmd::Ops(OpsCmd::Scrub { sample: None }).run(db.store())
+    );
+    assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
+
+    let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
+    let (scheme_user, address) = pg.rsplit_once('@').unwrap();
+    let address = address.split_once('/').unwrap().0;
+    let relay = Relay::start(address.parse().unwrap());
+    let store = Store::connect(
+        &format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+        &format!("{scheme_user}@127.0.0.1:{}/{}", relay.port, db.name()),
+    )
+    .await
+    .unwrap();
+    relay.stop();
+    let Err(e) = StoreCmd::Ops(OpsCmd::Reconcile).run(&store).await else {
+        panic!("reconcile ran with PostgreSQL unreachable");
+    };
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(e.to_string().starts_with("postgres: "), "{e}");
 }

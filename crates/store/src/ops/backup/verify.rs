@@ -6,8 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
 use futures_util::SinkExt;
@@ -18,12 +16,12 @@ use super::manifest::{Manifest, PostgresFile, TableEntry};
 use super::target::{Target, failed, safe_segment};
 use super::{Lock, manifests};
 use crate::Engine;
-use crate::disk::{self, DiskFreeMin};
+use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::governor::{self, Bulk};
 use crate::migrations;
 use crate::ops::progress::Bar;
 use crate::ops::scrub;
-use crate::ops::{Marks, gigabytes, thousands};
+use crate::ops::{Hooks, Marks, gigabytes, thousands};
 use crate::pg::rows::backup_proof::{self, Outcome, Proof};
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -35,7 +33,8 @@ pub const PG_SCRATCH: &str = "bigbrotr_verify";
 
 /// The drop of the scratch database passes the engine's 50 GB limit: a restored month is larger
 /// (docs/spec/data.md#drop-limits).
-const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
+pub(crate) const NO_DROP_LIMIT: &str =
+    "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 
 /// What a verify run needs besides the store and the target.
 #[derive(Clone, Debug)]
@@ -110,7 +109,8 @@ pub struct PostgresProof {
     pub detail: Option<String>,
 }
 
-/// Why a step did not start: nothing was restored.
+/// Why a verify step, or a piece read of `backup run` (`Room` only), did not start: nothing was restored. The text
+/// names no command; its caller does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wait {
     /// The governor gives bulk work no go-ahead.
@@ -130,12 +130,12 @@ impl fmt::Display for Wait {
         match self {
             Wait::Governor(bulk) => write!(
                 f,
-                "verify waits: the governor gives bulk work no go-ahead (bulk = {})",
+                "the governor gives bulk work no go-ahead (bulk = {})",
                 bulk.as_str()
             ),
             Wait::Room { needs, free, guard } => write!(
                 f,
-                "verify waits: needs {} above the history guard ({} free, history stops at {})",
+                "needs {} above the history guard ({} free, history stops at {})",
                 gigabytes(*needs),
                 gigabytes(*free),
                 gigabytes(*guard)
@@ -158,7 +158,7 @@ impl Ended {
             Ended::Done(doc) => Ok(doc),
             Ended::Waits { wait, done } => Err(Error::BackupFailed {
                 detail: format!(
-                    "{wait}; {} partitions proven by this run, nothing else was restored",
+                    "verify waits: {wait}; {} partitions proven by this run, nothing else was restored",
                     done.partitions.len()
                 ),
                 fix: "free space on the disk of the ClickHouse data, or start collect so the governor writes its row; \
@@ -176,8 +176,6 @@ pub enum Point {
     Restored,
 }
 
-type Pause<'a> = Option<(Point, Pin<Box<dyn Future<Output = ()> + Send + 'a>>)>;
-
 /// One run on the backup `id` (the newest with `None`) at `target`.
 pub async fn run(
     store: &Store,
@@ -186,21 +184,20 @@ pub async fn run(
     scope: Scope,
     v: &Verify,
 ) -> Result<Ended, Error> {
-    act(store, target, id, scope, v, None).await
+    act(store, target, id, scope, v, Hooks::default()).await
 }
 
-/// `run`, which awaits `then` once at `at` and then goes on: the test measures or stops a step in the middle.
-#[cfg(feature = "testkit")]
-pub async fn run_awaiting_at(
+/// `run` with the hooks of a test: an `Await` at a `Point` measures or stops a step in the middle. Verify has no
+/// kill point.
+pub async fn run_with(
     store: &Store,
     target: &Target,
     id: Option<&str>,
     scope: Scope,
     v: &Verify,
-    at: Point,
-    then: impl Future<Output = ()> + Send,
+    hooks: Hooks<'_, Point>,
 ) -> Result<Ended, Error> {
-    act(store, target, id, scope, v, Some((at, Box::pin(then)))).await
+    act(store, target, id, scope, v, hooks).await
 }
 
 async fn act(
@@ -209,10 +206,8 @@ async fn act(
     id: Option<&str>,
     scope: Scope,
     v: &Verify,
-    mut pause: Pause<'_>,
+    mut hooks: Hooks<'_, Point>,
 ) -> Result<Ended, Error> {
-    // A failed write of the collection proves nothing about a chain: no proof row, no mark.
-    target.write_collection(store.clickhouse()).await?;
     let (all, _) = manifests(target).await?;
     let m = match id {
         None => all.last(),
@@ -229,7 +224,11 @@ async fn act(
             .to_owned(),
     })?;
     let lock = Lock::take(store, v.lock_wait, "backup verify", &m.id, m.tag.as_deref()).await?;
-    let result = verify(store, target, m, scope, v, &lock, &mut pause).await;
+    // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no mark.
+    let result = match target.write_collection(store.clickhouse()).await {
+        Ok(()) => verify(store, target, m, scope, v, &lock, &mut hooks).await,
+        Err(e) => Err(e),
+    };
     let ended = lock.end(result.is_ok()).await;
     let out = result?;
     ended?;
@@ -243,10 +242,10 @@ async fn verify(
     scope: Scope,
     v: &Verify,
     lock: &Lock,
-    pause: &mut Pause<'_>,
+    hooks: &mut Hooks<'_, Point>,
 ) -> Result<Ended, Error> {
-    let scratch = Scratch::clean(store, &lock.pg).await?;
-    let proofs = proofs(&lock.pg).await?;
+    let scratch = Scratch::clean(store, lock.pg()).await?;
+    let proofs = proofs(lock.pg()).await?;
     let order = order(m, &proofs);
     let mut doc = VerifyDoc {
         format: VerifyFormat::V1,
@@ -261,13 +260,13 @@ async fn verify(
     let take = if scope == Scope::All { order.len() } else { 1 };
     for e in order.into_iter().take(take) {
         if let Some(wait) = room(store, e, v.disk_free_min).await? {
-            cycle(&lock.pg, m, &mut doc).await?;
+            cycle(lock.pg(), m, &mut doc).await?;
             return Ok(Ended::Waits { wait, done: doc });
         }
-        let proof = scratch.prove(store, target, m, e, v.sample, pause).await?;
-        let cycle_now = next_cycle(&lock.pg, m).await?;
+        let proof = scratch.prove(store, target, m, e, v.sample, hooks).await?;
+        let cycle_now = next_cycle(lock.pg(), m).await?;
         backup_proof::put(
-            &lock.pg,
+            lock.pg(),
             &Proof {
                 tbl: e.table.clone(),
                 partition: e.partition.clone(),
@@ -283,9 +282,9 @@ async fn verify(
         doc.ok &= proof.ok;
         doc.partitions.push(proof);
     }
-    doc.postgres = postgres(&lock.pg, target, m).await?;
+    doc.postgres = postgres(lock.pg(), target, m).await?;
     doc.ok &= doc.postgres.iter().all(|p| p.ok);
-    cycle(&lock.pg, m, &mut doc).await?;
+    cycle(lock.pg(), m, &mut doc).await?;
     Ok(Ended::Done(doc))
 }
 
@@ -398,9 +397,28 @@ async fn room(store: &Store, e: &TableEntry, min: DiskFreeMin) -> Result<Option<
     if bulk != Bulk::MayStart {
         return Ok(Some(Wait::Governor(bulk)));
     }
+    space(store, e.bytes, min).await
+}
+
+/// The room of a restore of `needs` bytes on the disk of the record now: free space minus `needs` above the history
+/// guard of `min`. `None`: the restore may start. The piece read of `backup run` asks it before each restore
+/// (docs/spec/deploy.md#backup, "The rows of a piece").
+pub(crate) async fn space(
+    store: &Store,
+    needs: u64,
+    min: DiskFreeMin,
+) -> Result<Option<Wait>, Error> {
     let volume = disk::volume(store).await?;
-    let guard = disk::thresholds(min.value(volume, &disk::partitions(store).await?)).history;
-    Ok(fits(volume.free, e.bytes, guard))
+    Ok(room_on(volume, &disk::partitions(store).await?, needs, min))
+}
+
+/// `space` on the numbers that the engine gives: the volume, and the partitions that `"auto"` reads.
+fn room_on(volume: Volume, parts: &[PartitionSize], needs: u64, min: DiskFreeMin) -> Option<Wait> {
+    fits(
+        volume.free,
+        needs,
+        disk::thresholds(min.value(volume, parts)).history,
+    )
 }
 
 /// The room check on its numbers: a partition of `needs` bytes fits when the free space after it stays above `guard`.
@@ -459,7 +477,7 @@ impl Scratch {
         m: &Manifest,
         e: &TableEntry,
         sample: u64,
-        pause: &mut Pause<'_>,
+        hooks: &mut Hooks<'_, Point>,
     ) -> Result<PartitionProof, Error> {
         let mut proof = PartitionProof {
             table: e.table.clone(),
@@ -502,9 +520,7 @@ impl Scratch {
             self.drop_table(&e.table).await?;
             return Ok(proof);
         }
-        if let Some((_, then)) = pause.take_if(|(at, _)| *at == Point::Restored) {
-            then.await;
-        }
+        hooks.reached(|&at| at == Point::Restored).await;
         let at = || {
             ch_error(format!(
                 "read the restored partition {}/{}",
@@ -852,7 +868,8 @@ impl VerifyDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::{Wait, fits};
+    use super::{Wait, fits, room_on};
+    use crate::disk::{DiskFreeMin, PartitionSize, Volume};
 
     // Property (docs/spec/deploy.md#backup-verify, step 4, at the edge): a step starts only while free space minus the
     // partition stays above the history guard; one byte less waits, and a partition larger than the free space never
@@ -871,7 +888,49 @@ mod tests {
         assert!(fits(u64::MAX, u64::MAX, 0).is_some());
         assert_eq!(
             at_guard.to_string(),
-            "verify waits: needs 26.0 GB above the history guard (76.0 GB free, history stops at 50.0 GB)"
+            "needs 26.0 GB above the history guard (76.0 GB free, history stops at 50.0 GB)"
         );
+    }
+
+    // Property (docs/spec/deploy.md#backup, "The rows of a piece"; the failing input of the review of PR #1778 at
+    // d003ffe6, at the size of docs/ARCHITECTURE.md: a month of `events` is about 85 GB): with `disk_free_min = auto`
+    // the engine refuses at 102 GB, collection stops at 136 GB and history at 170 GB. With 160 GB free (live collection
+    // runs, history is stopped) a restore of that month would leave 75 GB, under the engine refusal: it does not start.
+    // Below 85 GB the month does not fit at all: it does not start either. It starts only with more than 255 GB free.
+    // Source of truth: the factors of docs/spec/flow.md#disk (1.2 × the largest partition, the history guard at 5/3),
+    // computed by hand.
+    #[test]
+    fn a_month_of_events_restores_only_above_the_history_guard() {
+        let gb = 1_000_000_000;
+        let month = [PartitionSize {
+            table: "events".to_owned(),
+            partition: "202701".to_owned(),
+            parts: 10,
+            bytes: 85 * gb,
+            record_policy: true,
+            record: true,
+        }];
+        let at = |free: u64| {
+            room_on(
+                Volume {
+                    free,
+                    total: 2_000 * gb,
+                },
+                &month,
+                85 * gb,
+                DiskFreeMin::Auto,
+            )
+        };
+        assert_eq!(
+            at(160 * gb),
+            Some(Wait::Room {
+                needs: 85 * gb,
+                free: 160 * gb,
+                guard: 170 * gb
+            })
+        );
+        assert!(at(84 * gb).is_some());
+        assert!(at(255 * gb).is_some());
+        assert_eq!(at(255 * gb + 1), None);
     }
 }

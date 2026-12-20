@@ -388,11 +388,11 @@ const V03: [&str; 14] = [
 // expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
 // dictionary whole; and every v0.3 object is there. The PostgreSQL tables and sequences equal the PostgreSQL block of
 // docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, every check, key, foreign
-// key and index, every sequence; and every v0.3 table and the two relay_status columns are there. Source of truth: the
-// `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, and the
-// PostgreSQL block, each built by its engine in a database of its own and read from the catalog. A copy of the spec
-// with one type, codec, partition, setting, key, check, default, null rule, sequence or dictionary source changed is
-// found by that item.
+// key and index, every sequence; and every v0.3 table, the two relay_status columns and the samples columns of
+// epoch_journal are there. Source of truth: the `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks
+// of docs/spec/data.md and statistics.md, and the PostgreSQL block, each built by its engine in a database of its own
+// and read from the catalog. A copy of the spec with one type, codec, partition, setting, key, check, default, null
+// rule, sequence or dictionary source changed is found by that item.
 #[tokio::test]
 async fn tables_match_data_md() {
     let db = TempDb::new().await;
@@ -597,15 +597,22 @@ async fn tables_match_data_md() {
             "CREATE TABLE level_raised (",
             &["level_raise: no CREATE of level_raise in data.md"],
         ),
+        (
+            "  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields",
+            "  fields jsonb NOT NULL  -- the fields",
+            &[
+                "role_status: constraint CHECK ((jsonb_typeof(fields) = 'object'::text)) in the migrated table only",
+            ],
+        ),
     ] {
         assert_eq!(md.matches(from).count(), 1, "{from}");
         assert_eq!(pg_differences(&db, &md.replacen(from, to, 1)).await, found);
     }
 }
 
-/// The PostgreSQL tables of v0.3 and the two `relay_status` columns that v0.3 reads. Source of truth: the release
-/// line of docs/spec/data.md#postgresql.
-const V03_PG: [&str; 15] = [
+/// The PostgreSQL tables of v0.3, the two `relay_status` columns that v0.3 reads and the samples columns of
+/// `epoch_journal`. Source of truth: the release line of docs/spec/data.md#postgresql.
+const V03_PG: [&str; 18] = [
     "alert_state",
     "backup_proof",
     "candidate",
@@ -613,6 +620,8 @@ const V03_PG: [&str; 15] = [
     "collect_stop",
     "derived",
     "endpoint",
+    "epoch_journal.m",
+    "epoch_journal.samples",
     "invariant_day",
     "level_raise",
     "migration_announce",
@@ -621,6 +630,7 @@ const V03_PG: [&str; 15] = [
     "relay_status.live_event_at",
     "relay_status.refused_since",
     "repeats",
+    "role_status",
 ];
 
 /// One table of the schema `public` as the PostgreSQL catalog gives it.

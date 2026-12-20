@@ -5,11 +5,9 @@
 pub(crate) mod stages;
 mod text;
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use bigbrotr_core::doc::{
-    CollectRelays, CollectStatus, Disk, Governor as GovernorDoc, Lag, Memory, MemoryUse,
-    ProblemDoc, RoleState, Roles, SchemaVersions, StatusDoc, StatusFormat, Verdict, VerdictState,
+    CollectRelays, CollectStatus, Disk, Governor as GovernorDoc, Lag, Memory, MemoryUse, RoleState,
+    Roles, SchemaVersions, StatusDoc, StatusFormat, Verdict, VerdictState,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
@@ -20,12 +18,14 @@ use bigbrotr_store::pg::rows::relay_status::RelayStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{Failure, Global, Out, StatusArgs, StatusCmd, Why};
+use crate::cli::{Class, Failure, Global, Out, StatusArgs, StatusCmd, Why};
 use crate::config::{COLD_PER_RELAY, Derived, Free};
+use crate::date::unix_ms;
+use crate::render::form::{float, whole};
 use stages::{Collect, Inputs};
 
 /// A collect whose tick is older than 3 ticks is `stale` (docs/spec/flow.md#status).
-const STALE_MS: i64 = 30_000;
+pub(crate) const STALE_MS: i64 = 30_000;
 /// The epochs whose chain times give `lag.chain_s`.
 const CHAIN_EPOCHS: u32 = 30;
 
@@ -81,7 +81,7 @@ pub(crate) struct View {
     pub(crate) by_bandwidth: bool,
 }
 
-/// The columns of the `governor` row that the text reads.
+/// The columns of the `governor` row that the text and the alert rules read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct GovernorRow {
     pub(crate) at_ms: i64,
@@ -95,6 +95,9 @@ pub(crate) struct GovernorRow {
     /// the first tick of a governor and a tick that could not read the counter measured nothing
     /// (docs/spec/flow.md#status).
     pub(crate) delayed: Option<u64>,
+    /// Rejected inserts in the last governor tick, from `stages.store.rejected_inserts`; `None` when the key is absent,
+    /// as for `delayed`.
+    pub(crate) rejected: Option<u64>,
     pub(crate) disk_free: u64,
     pub(crate) wanted: u64,
     /// `none`, `history` or `collection`.
@@ -130,25 +133,6 @@ pub(crate) enum Unread {
     Collect(String),
     /// `stages.store` lacks a size that the governor writes with each row: a crashed or foreign writer.
     Store(&'static str),
-}
-
-fn ms(t: SystemTime) -> i64 {
-    match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
-        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
-    }
-}
-
-/// A count or a size as a float, for a ratio or a text: above 2^53 it loses digits that no reader sees.
-#[allow(clippy::as_conversions)]
-pub(crate) fn float(x: u64) -> f64 {
-    x as f64
-}
-
-/// A non-negative float rounded to a whole number; `as` saturates, and NaN gives 0.
-#[allow(clippy::as_conversions)]
-pub(crate) fn whole(x: f64) -> u64 {
-    x.max(0.0).round() as u64
 }
 
 fn unsigned(v: i64) -> u64 {
@@ -196,7 +180,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     let size = |key: &'static str| store(key).ok_or(Unread::Store(key));
     let (record_bytes, volume_bytes) = (size("record_bytes")?, size("volume_bytes")?);
     let governor = GovernorRow {
-        at_ms: ms(g.at),
+        at_ms: unix_ms(g.at),
         credit: unsigned(g.credit),
         cap: unsigned(g.cap),
         epoch_ms: unsigned(i64::from(g.epoch_ms)),
@@ -204,6 +188,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         merges: g.m.map(f64::from),
         chain: g.l.map(f64::from),
         delayed: store("delayed_inserts"),
+        rejected: store("rejected_inserts"),
         disk_free: unsigned(g.disk_free),
         wanted: unsigned(g.wanted),
         guard: g.guard.as_str().to_owned(),
@@ -439,11 +424,11 @@ impl RelayDoc {
             ok: true,
             url: url.to_owned(),
             relay: t.relay,
-            at_ms: ms(r.at),
+            at_ms: unix_ms(r.at),
             socket: t.socket.as_str().to_owned(),
             class: t.class.map(|c| c.as_str().to_owned()),
             attempts: t.attempts,
-            next_attempt_ms: t.next_attempt.map(ms),
+            next_attempt_ms: t.next_attempt.map(unix_ms),
             last_error: t.last_error.clone(),
             live_rate: t.live_rate,
             bucket: t.bucket,
@@ -504,10 +489,6 @@ async fn relay(postgres_url: &str, url: &RelayUrl) -> Result<RelayDoc, Failed> {
     }
 }
 
-pub(crate) fn now_ms() -> i64 {
-    ms(SystemTime::now())
-}
-
 /// `bigbrotr status`: the configuration for the limits, `BIGBROTR_POSTGRES_URL` for the rows; never ClickHouse.
 pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
     if args.watch {
@@ -520,16 +501,16 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
         (false, None) => Variant::Lines,
     };
     let Ok(pg) = std::env::var("BIGBROTR_POSTGRES_URL") else {
-        return out.problem(
-            &ProblemDoc::new(
-                "engine-url",
-                "BIGBROTR_POSTGRES_URL not set".into(),
-                400,
-                "status reads the status rows in PostgreSQL; the address comes from the environment".into(),
-                vec!["set BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
-            ),
-            2,
-        );
+        return Failure::new(
+            Class::Usage,
+            "engine-url",
+            "BIGBROTR_POSTGRES_URL not set".into(),
+            400,
+            "status reads the status rows in PostgreSQL; the address comes from the environment"
+                .into(),
+            vec!["set BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
+        )
+        .print(out);
     };
     let result = match &args.relay {
         Some(StatusCmd::Relay { url }) => {
@@ -537,16 +518,15 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
             let canonical = match bigbrotr_core::url::canonical(url) {
                 Ok(u) => u,
                 Err(e) => {
-                    return out.problem(
-                        &ProblemDoc::new(
-                            "invalid-url",
-                            "the relay URL breaks the URL rules".into(),
-                            400,
-                            e.to_string(),
-                            vec!["bigbrotr status relay wss://relay.example.org".into()],
-                        ),
-                        2,
-                    );
+                    return Failure::new(
+                        Class::Usage,
+                        "invalid-url",
+                        "the relay URL breaks the URL rules".into(),
+                        400,
+                        e.to_string(),
+                        vec!["bigbrotr status relay wss://relay.example.org".into()],
+                    )
+                    .print(out);
                 }
             };
             let runtime = match crate::runtime(out) {
@@ -568,66 +548,67 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 Err(code) => return code,
             };
             runtime
-                .block_on(view(&pg, &derived, now_ms()))
+                .block_on(view(&pg, &derived, crate::date::now_ms()))
                 .map(|v| out.document(&v.doc, |style| text::status(&v, variant, style)))
         }
     };
     match result {
         Ok(code) => code,
         Err(Failed::Store(e)) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
-        Err(Failed::Unread(Unread::NoRow)) => out.problem(
-            &ProblemDoc::new(
-                "no-status",
-                "collect has written no status row yet".into(),
-                503,
-                "the governor row appears at the first governor tick of collect, 10 s after its start".into(),
-                vec!["docker compose up -d collect".into()],
-            ),
-            1,
-        ),
-        Err(Failed::Unread(Unread::Store(key))) => out.problem(
-            &ProblemDoc::new(
-                "status-row",
-                "the part of the store in the governor row cannot be read".into(),
-                500,
-                format!("stages.store has no {key}: the governor writes it with each row"),
-                vec!["docker compose logs collect --tail 50".into()],
-            ),
-            1,
-        ),
-        Err(Failed::Unread(Unread::Collect(why))) => out.problem(
-            &ProblemDoc::new(
-                "status-row",
-                "the part of collect in the governor row cannot be read".into(),
-                500,
-                format!("stages.collect: {}", text::visible(&why)),
-                vec!["docker compose logs collect --tail 50".into()],
-            ),
-            1,
-        ),
+        Err(Failed::Unread(Unread::NoRow)) => Failure::unavailable(
+            "no-status",
+            "collect has written no status row yet".into(),
+            "the governor row appears at the first governor tick of collect, 10 s after its start"
+                .into(),
+            vec!["docker compose up -d collect".into()],
+        )
+        .print(out),
+        Err(Failed::Unread(Unread::Store(key))) => status_row(
+            "the store",
+            format!("stages.store has no {key}: the governor writes it with each row"),
+        )
+        .print(out),
+        Err(Failed::Unread(Unread::Collect(why))) => status_row(
+            "collect",
+            format!("stages.collect: {}", crate::render::inert(&why)),
+        )
+        .print(out),
         Err(Failed::NoRelay(url)) => crate::ended(
             Err(Failure::not_found(
                 "no relay has this URL".into(),
-                format!("{}: no relay of the registry has this URL", text::visible(&url)),
+                format!(
+                    "{}: no relay of the registry has this URL",
+                    crate::render::inert(&url)
+                ),
                 vec!["bigbrotr relay list".into()],
             )),
             out,
         ),
-        Err(Failed::NoRelayRow(url)) => out.problem(
-            &ProblemDoc::new(
-                "no-status",
-                "collect has not written the status row of this relay yet".into(),
-                503,
-                format!(
-                    "{}: the relay is in the registry, and collect has written no row for it yet",
-                    text::visible(&url)
-                ),
-                vec!["docker compose up -d collect".into()],
+        Err(Failed::NoRelayRow(url)) => Failure::unavailable(
+            "no-status",
+            "collect has not written the status row of this relay yet".into(),
+            format!(
+                "{}: the relay is in the registry, and collect has written no row for it yet",
+                crate::render::inert(&url)
             ),
-            1,
-        ),
+            vec!["docker compose up -d collect".into()],
+        )
+        .print(out),
     }
 }
 
+/// A part of the governor row that no governor writes: a crashed or foreign writer. `part` as the title names it:
+/// `the store` or `collect`.
+fn status_row(part: &str, detail: String) -> Failure {
+    Failure::new(
+        Class::Runtime,
+        "status-row",
+        format!("the part of {part} in the governor row cannot be read"),
+        500,
+        detail,
+        vec!["docker compose logs collect --tail 50".into()],
+    )
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

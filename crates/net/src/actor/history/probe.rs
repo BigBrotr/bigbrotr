@@ -8,10 +8,11 @@
 //! did not go out. The result gives each step that went out, with its answer and its time. The answers are a
 //! measurement: no copy goes to collect and no session row is written.
 
+use bigbrotr_core::permit::Permit;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{EventId, Method, SessionId};
+use bigbrotr_core::verify::{Admitted, Reject};
+use bigbrotr_core::{EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
@@ -78,8 +79,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 1,
                 |copy| {
                     events = events.saturating_add(1);
-                    let Some(copy) = copy else { return };
-                    let at = copy.event().created_at;
+                    // An event of a kind at `skip` is an answer of the relay as any other: its `created_at` shows
+                    // whether the relay keeps history and obeys `until`, whatever this installation keeps.
+                    let at = match copy {
+                        Ok(copy) => copy.event().created_at,
+                        Err(Reject::Skipped { created_at, .. }) => created_at,
+                        Err(_) => return,
+                    };
                     created_at.get_or_insert(at);
                     if at <= until {
                         below = below.saturating_add(1);
@@ -114,7 +120,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 },
                 ids.len(),
                 |copy| {
-                    if copy.is_some_and(|copy| ids.contains(&copy.event().id)) {
+                    if copy.is_ok_and(|copy| ids.contains(&copy.event().id)) {
                         served = served.saturating_add(1);
                     }
                 },
@@ -132,14 +138,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// One `REQ` step on a new subscription, read to its end; `seen` gets each `EVENT` of it: the copy that passed
-    /// admission, or `None`. The step reserves the worst case of `events` events before it goes out and holds it to
-    /// its end (docs/spec/flow.md#permits, item 3). Its subscription is closed after it when the relay left it open.
+    /// admission, or why none did. The step reserves the worst case of `events` events before it goes out and holds it
+    /// to its end (docs/spec/flow.md#permits, item 3). Its subscription is closed after it when the relay left it open.
     /// `None`: the request did not go out, as its send failed.
     async fn step(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
         events: usize,
-        mut seen: impl FnMut(Option<&Admitted>),
+        mut seen: impl FnMut(Result<&Admitted, Reject>),
     ) -> Result<Option<(End, u64)>, NoResult> {
         // The credit is checked before the wait for room: with none the wait never ends (the walk ends `budget`).
         self.may_go()?;
@@ -148,7 +154,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let mut reserve = Some(permit);
         // The wait for room can outlast the credit, a pause, or `stop`.
-        self.ready().await?;
+        self.ready(&mut reserve).await?;
         let mut sub = self.sub();
         let mut s = self.measure(Method::Req);
         let answer = self
@@ -166,8 +172,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         self.unsubscribe(&sub).await;
         let end = match answer {
-            // `Budget` does not come: a step waits for credit (`AtZero::Wait`).
-            Answer::Refused { .. } | Answer::Paused | Answer::Budget => return Err(NoResult),
+            // `Budget` and `NoPermit` do not come: a step reads with `AtZero::Wait` on the socket of `ready`.
+            Answer::Refused { .. } | Answer::Paused | Answer::Budget | Answer::NoPermit => {
+                return Err(NoResult);
+            }
             // A pause that began while the step waited: another socket of the host was refused, so this answer, or
             // its silence, is no measurement of the relay (as `Status::Refused` of step 2).
             _ if self.paused() => return Err(NoResult),
@@ -185,10 +193,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// Step 2: the reconciliation of the last hour against an empty local set. `None` when the `NEG-OPEN` did not go
     /// out.
     async fn nip77(&mut self, now: u64) -> Result<Option<Step>, NoResult> {
-        self.ready().await?;
+        self.ready(&mut None).await?;
         let piece = Piece {
-            from: now.saturating_sub(HOUR),
-            to: now,
+            w: Window {
+                t_from: now.saturating_sub(HOUR),
+                t_to: now,
+            },
             count: None,
         };
         let mut s = self.measure(Method::Neg);
@@ -228,13 +238,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(())
     }
 
-    /// A step may go out, and the history socket is open, dialled when there is none. A refused dial has gone the
-    /// refusal path.
-    async fn ready(&mut self) -> Result<(), NoResult> {
+    /// A step may go out, and the history socket is open, dialled when there is none with the step's `reserve`
+    /// given back while it dials (`History::open`). A refused dial has gone the refusal path. A step stops at credit
+    /// 0 (`may_go`), so a `reserve` that does not come back at credit 0 after the dial gives no result either.
+    async fn ready(&mut self, reserve: &mut Option<Permit>) -> Result<(), NoResult> {
         self.may_go()?;
-        if self.socket.is_none() {
-            self.socket = Some(self.dial().await.map_err(|_| NoResult)?);
-        }
+        let socket = self.open(reserve, AtZero::End).await;
+        self.socket = Some(socket.map_err(|_| NoResult)?);
         Ok(())
     }
 

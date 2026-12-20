@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
 
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Guard, Live};
@@ -15,11 +15,11 @@ use crate::config;
 use crate::date::Date;
 
 /// A fixed reading time, so no case reads the clock.
-const NOW: i64 = 1_810_112_043_000;
+pub(crate) const NOW: i64 = 1_810_112_043_000;
 const MB: u64 = 1_000_000;
 
 /// The limits of the shipped example file, with a two-line seed list.
-fn derived() -> Derived {
+pub(crate) fn derived() -> Derived {
     let seeds = config::seeds::parse(
         "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\n\
          wss://relay.damus.io  # 0.178 1\nwss://nos.lol  # 0.3 1.2\n",
@@ -34,12 +34,12 @@ fn derived() -> Derived {
     checked.valid.unwrap().1
 }
 
-fn at(ms: i64) -> SystemTime {
+pub(crate) fn at(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
 }
 
 /// A part of collect at `at_ms` in the shape of `stages::Collect`, written as JSON as collect writes it.
-fn part(at_ms: i64) -> Value {
+pub(crate) fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
         "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "paused": 9,
@@ -65,7 +65,7 @@ fn part(at_ms: i64) -> Value {
 }
 
 /// The governor row at `row_ms` with `collect` as its part (none for `None`).
-fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
+pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
     let mut stages = json!({
         "transfer": { "month": "2027-01" },
         "store": { "record_bytes": 412_004_118_000u64, "volume_bytes": 3_600_000_000_000u64 }
@@ -93,7 +93,7 @@ fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
     }
 }
 
-fn rows(g: Governor) -> Rows {
+pub(crate) fn rows(g: Governor) -> Rows {
     Rows {
         governor: Some(g),
         epochs: Vec::new(),
@@ -259,7 +259,7 @@ fn work_left_from_the_document() {
 
 /// The relay of the hostile case: a URL with a path, an error text with an escape sequence and a bidirectional
 /// override, and a reject reason key with a control character.
-async fn hostile_relay(db: &TempDb) -> RelayUrl {
+pub(crate) async fn hostile_relay(db: &TempDb) -> RelayUrl {
     let url = canonical("wss://Relay.Example.org/a%20b?x=1").unwrap();
     let id = db.store().relay_id(&url, "operator").await.unwrap().0;
     let tick = Tick {

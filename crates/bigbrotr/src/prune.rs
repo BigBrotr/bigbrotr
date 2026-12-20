@@ -18,11 +18,10 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
         Ok(derived) => args.since = Some(history(derived.since)),
         Err(code) => return code,
     }
-    let ((ch, pg), runtime) =
-        match crate::engines(out).and_then(|urls| Ok((urls, crate::runtime(out)?))) {
-            Ok(ready) => ready,
-            Err(code) => return code,
-        };
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
     let ask = !args.dry_run && args.confirm.is_none() && std::io::stdin().is_terminal();
     let ran = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;

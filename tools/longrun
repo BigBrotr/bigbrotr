@@ -2,8 +2,10 @@
 """The host queue of long checks (fuzzing, long runs, mutants): one job at a time, off the critical path. Optional.
 
 usage: tools/longrun start        queue each job that is due, then start the runner in the background if none runs
-       tools/longrun add JOB      queue one job now (for example mutants, when the queue is idle); a job queued or
+       tools/longrun add JOB      queue one job now (for example crash, when the queue is idle); a job queued or
                                   running now is not queued again
+       tools/longrun add mutants COMMIT [--base COMMIT] [--issue N] FILE...
+                                  queue the mutants entries of these files at COMMIT (below, "mutants")
        tools/longrun status       the last result of each job and the queue
        tools/longrun late         "late <job> <hours> h" for each job queued for over twice its cadence
        tools/longrun --self-test
@@ -26,23 +28,37 @@ check needs them, with STACK_KB in step; the product limits of a path that the j
 (DECISIONS.md, host budget). The largest declaration fits beside one full gate, the engines and STAGING_KB
 (tools/profile --check). A job starts only when the host has its memory available (MemAvailable of /proc/meminfo);
 else it stays queued, the runner stops, "status" says the KB it waits for, and the next "start" tries again ("late"
-reports a job that waits over twice its cadence). One runner at a time (the directory .git/longrun/lock) runs one job
+reports a job that waits over twice its cadence). Each change of .git/longrun/queue reads and writes it under the
+flock of .git/longrun/queue.lock, so a line added while the runner changes it stays. One runner at a time (the directory .git/longrun/lock) runs one job
 at a time, so two queued jobs never take their memory together. While it runs, .git/longrun/hold holds "<job> <KB> <pid of the runner>": tools/profile lowers the workers
 by the full-gate slots that the job takes, and "start" does not queue that job again while that pid is alive (a job
-with no result line is due, and its result line comes only at its end). The runner takes the oldest queued job, runs it in a clean checkout of origin/dev
-under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
-children of dockerd: their compose files set the same cpuset), with LONGRUN_BASE = the commit of the job's last ok
-result (else the first commit), TIMEOUT and a memory bound of
+with no result line is due, and its result line comes only at its end). The runner takes the oldest queued job, a
+mutants entry only when no job of another name is queued, runs it in a clean checkout of origin/dev (an entry: of its
+commit) under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
+children of dockerd: their compose files set the same cpuset), with TIMEOUT and a memory bound of
 MEM_KB: systemd-run --user --scope -p MemoryMax when it exists, else "ulimit -v" on Linux, else none (macOS has no
-"ulimit -v"); the result line says which. Then it writes one line to .git/longrun/results:
+"ulimit -v"); the result line says which. The bound of systemd holds the job's processes together, with no swap past
+it, and the kernel kills the process that passes it while the job goes on (OOMPolicy=continue): a mutant whose test
+allocates without bound is caught, and its entry runs on (#1780). Then it writes one line to .git/longrun/results:
   <UTC time> <job> ok|empty|failed count=<n> limit=<kind> secs=<n> commit=<sha>
 ok only with evidence: an exit of OK_EXIT (default 0) and the job's pattern counts more than 0 (a match with no number
 counts 1). empty: such an exit and no count, so nothing was proved. failed: any other exit, or the timeout of the job
 (TIMEOUT, else DEFAULT_TIMEOUT). A job leaves the queue when it starts (a job that waits for memory stays queued; a
 runner that dies loses the job, and the next "start" queues it again when it is due). A result that is not ok opens
 the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED.
-mutants: exit 2 (a mutant survived) is ok, a result, not a failure; its "MISSED" lines go as one comment "Mutants: N
-survivors" on the open Close issue of the earliest stage, where the sweeper tests makes each a box.
+mutants (docs/spec/code.md#mutants): no cadence; "add mutants" checks COMMIT (an ancestor of origin/dev) and each FILE
+(a file at COMMIT), puts each file in its test set (MUTANT_SETS), lists the mutants of each set at COMMIT (cargo
+mutants --list, with --base the --in-diff of git diff BASE COMMIT), and queues ceil(n / n_max) entries per set, the
+round-robin shards K/N; a set with no mutant queues nothing, and the sets go in the order of their first file. An entry
+runs on engines of its own (MUTANTS_ENGINES), with no --timeout and a build timeout of 5 x the baseline build, its
+output in a folder of its own, and the health of its engines checked at its end. It leaves the queue only at its result
+line, so a dead runner loses nothing. Its states: ok (exit 0, 2 or 3, a mutant tested, engines healthy at the end);
+timeout (the 12 h ended an entry of 2 or more mutants after its baseline and a mutant ended: its halves, the shards K and
+K + N of 2N, are queued in its place before its result line); failed (the rest; the issue "longrun/mutants failed"
+names it). Each entry posts one comment (cut at line ends over 65,536 characters) with its state, counts and MISSED and
+TIMEOUT lines on the open Close issue of the earliest stage and on --issue N; an entry whose comment fails is failed.
+A queue line "<time> mutants" has no entry: the code before the entries queued the job by its cadence. The runner
+removes such a line with no result line before it takes a job, and "status" names it.
 A job of a study (STUDY: job -> issue): once its result line is written, the labels needs-time and blocked leave the
 study issue and a comment gives the line; the study is READY again and its next planner run writes the result.
 tools/profile --check: the worker builds, the gate slots, the development engines and staging fit in 90% of RAM, and
@@ -61,23 +77,164 @@ issue calls, so an "add" in those seconds does not queue the job again. Both REA
 the hold file and the TERM handler: a "start" while READY is asked after a failed run does not queue the job again,
 and a TERM to the runner while READY is asked leaves no lock. Where /proc/locks does not exist (macOS) nothing is
 paused.
-Tested: --self-test, with fake jobs, a fake gh, a fake docker, a slot lock it holds and a fake gates/write-path/run
-with the traps of the real one. Not tested: systemd-run, a real long job, a real full gate beside a job, a container
-that docker fails to pause, and a job that names its compose project other than bigbrotr-<job>.
+Tested: --self-test, with fake jobs, a fake gh, a fake docker, a slot lock it holds, a fake gates/write-path/run
+with the traps of the real one, the flags of the reports that the held-out scripts read (HELD_OUT), and the entries of the job mutants (add, run, states, halves, comments, order) on a
+fake docker, a fake cargo and a fake gh; "add mutants" once on the real cargo mutants --list (501 mutants of writer and
+chain at 96250add: 10 entries, as docs/spec/code.md#mutants says); where systemd-run works, the real bound: a process
+of a job that allocates without bound is killed alone, and the job goes on to its next step. Not tested: a real long
+job, a real full gate beside a job, a container that docker fails to pause, and a job that names its compose project
+other than bigbrotr-<job>.
 """
-import argparse, datetime, glob, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, contextlib, datetime, fcntl, glob, io, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+
+# The engines of the job mutants: compose.yaml as the project bigbrotr-mutants, with ports of its own (the shared
+# development engines hold those of compose.yaml). No cpuset: a test reads the cores of the host as those of its
+# engine (schema reader::workloads_split_the_cores; with the cores CPUS it failed the baseline). The tests reach s3
+# and tell ClickHouse to reach it at one address, so s3 listens on its published port: its command is the one of
+# compose.yaml with that port (the self-test compares them). The memory is that of compose.yaml: STACK_KB["mutants"].
+MUTANTS_ENGINES = """services:
+  clickhouse: {ports: !override ["127.0.0.1:18523:8123", "127.0.0.1:18533:18533"]}
+  postgres: {ports: !override ["127.0.0.1:15732:5432"]}
+  s3:
+    command: !override ["server", "-s3", "-ip=127.0.0.1", "-ip.bind=0.0.0.0", "-dir=/data", "-s3.port=18533",
+              "-s3.port.iceberg=0", "-s3.port.lance=0", "-s3.config=/etc/seaweedfs/s3.json",
+              "-master.volumeSizeLimitMB=64", "-volume.max=0"]
+    healthcheck: {test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:18533/healthz"]}
+"""
+# The test sets of the job mutants, the table of docs/spec/code.md#mutants: (name, crate, the paths it takes (a
+# folder ends in "/"), the test binaries it runs beside the unit tests: None every test of the crate, ("only", [...])
+# or ("but", [...]), T and b in seconds). A file goes to the first set that takes it.
+MUTANT_SETS = [
+    ("core", "core", ["crates/core/"], None, 15, 11),
+    ("net", "net", ["crates/net/"], None, 180, 43),
+    ("store-writer", "store", ["crates/store/src/writer.rs", "crates/store/src/writer/", "crates/store/src/chain.rs",
+                               "crates/store/src/chain/"], ("only", ["census_epoch", "chain_1", "chain_2", "chain_3", "chain_4", "collect_lock"]), 1178, 73),
+    ("store-ops", "store", ["crates/store/src/ops/"], ("only", ["ops"]), 822, 73),
+    ("store-migrate", "store", ["crates/store/src/migrations/"], ("only", ["migrate", "schema"]), 464, 73),
+    ("store-rest", "store", ["crates/store/"], ("but", ["census_epoch", "chain_1", "chain_2", "chain_3", "chain_4", "migrate", "ops", "schema"]), 696, 73),
+]
+ENTRY_SECONDS = 36000  # an entry ends in 10 h of the 12 h of the job when each mutant runs its test set once
+ENGINE_HEALTH = ("for s in clickhouse postgres s3; do\n"  # a dead engine turns survivors into caught mutants
+                 "  h=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}} {{.RestartCount}}' \"$($e ps -q $s)\") || h=gone\n"
+                 "  [ \"$h\" = \"healthy 0\" ] || { echo \"engines: $s is '$h' at the end of the entry\"; exit 1; }\n"
+                 "done\n")
+
+def n_max(t, b):
+    return 2 * (ENTRY_SECONDS - t) // (b + t)
+
+def mutant_set(path):
+    """The test set of a file, else None (no critical crate)."""
+    return next((s for s in MUTANT_SETS if any(path == p or (p.endswith("/") and path.startswith(p)) for p in s[2])), None)
+
+def mutant_tests(s, commit):
+    """The --cargo-test-arg values of a set at a commit; refuses a test binary of "only" that the commit lacks."""
+    if s[3] is None:
+        return []
+    have = []  # Cargo finds tests/<name>.rs and tests/<name>/main.rs
+    for name in git("ls-tree", "--name-only", "%s:crates/%s/tests" % (commit, s[1])).splitlines():
+        if name.endswith(".rs") or exists(commit, "crates/%s/tests/%s/main.rs" % (s[1], name)):
+            have.append(name[:-3] if name.endswith(".rs") else name)
+    kind, names = s[3]
+    if kind == "only" and [n for n in names if n not in have]:
+        sys.exit("tools/longrun: the test set %s needs the test binaries %s; %s has %s" % (s[0], names, commit[:9], have))
+    return ["--lib"] + ["--test=" + n for n in (names if kind == "only" else [n for n in have if n not in names])]
+
+def entry_size(e):
+    k, n = e["shard"]
+    return len(range(k, e["n"], n))
+
+def entry_name(e):
+    return "%s %d/%d at %s" % (e["set"], e["shard"][0], e["shard"][1], e["commit"][:9])
+
+def no_entry(line):
+    """A queue line "<time> mutants": the job by its cadence, as the code before the entries queued it. Nothing to run."""
+    f = line.split(None, 2)
+    return f[1] == "mutants" and len(f) < 3
+
+def entry_line(e):
+    return "%s mutants %s" % (fmt(now()), json.dumps(e, separators=(",", ":")))
+
+def add_mutants(argv, cargo="cargo"):
+    """The command "add mutants": the entries of the files at the commit, after the checks of its docstring."""
+    ap = argparse.ArgumentParser(prog="tools/longrun add mutants")
+    ap.add_argument("commit")
+    ap.add_argument("--base")
+    ap.add_argument("--issue", type=int)
+    ap.add_argument("files", nargs="+")
+    a = ap.parse_args(argv)
+    commit = git("rev-parse", "--verify", "--quiet", a.commit + "^{commit}")
+    if not commit or subprocess.run(["git", "merge-base", "--is-ancestor", commit, DEV], cwd=ROOT).returncode != 0:
+        sys.exit("tools/longrun: %s is not a commit of %s" % (a.commit, DEV))
+    base = a.base and git("rev-parse", "--verify", "--quiet", a.base + "^{commit}")
+    if a.base and not base:
+        sys.exit("tools/longrun: --base %s is not a commit" % a.base)
+    for f in a.files:
+        if git("cat-file", "-t", "%s:%s" % (commit, f)) != "blob" or not mutant_set(f):
+            sys.exit("tools/longrun: %s is not a file of a critical crate at %s" % (f, commit[:9]))
+    sets = {}  # in the order of their first file
+    for f in a.files:
+        sets.setdefault(mutant_set(f)[0], []).append(f)
+    said = []
+    with tempfile.TemporaryDirectory() as tmp:
+        wt = os.path.join(tmp, "c")
+        git("worktree", "add", "--quiet", "--detach", wt, commit)
+        new = []  # every set is listed and its tests found before one line is queued: a refusal queues nothing
+        try:
+            for name, files in sets.items():
+                s = next(x for x in MUTANT_SETS if x[0] == name)
+                argv = [cargo, "mutants", "--list", "-p", "bigbrotr-" + s[1]] + [x for f in files for x in ("-f", f)]
+                if base:
+                    diff = subprocess.run(["git", "diff", base, commit, "--", *files], cwd=ROOT, capture_output=True, text=True).stdout
+                    with open(os.path.join(tmp, "base.diff"), "w") as f:
+                        f.write(diff)
+                    argv += ["--in-diff", os.path.join(tmp, "base.diff")]
+                r = subprocess.run(argv, cwd=wt, capture_output=True, text=True) if not base or diff else None
+                if r is not None and r.returncode != 0:
+                    sys.exit("tools/longrun: %s failed: %s" % (" ".join(argv[:3]), r.stderr.strip()[-500:]))
+                n = len([l for l in r.stdout.splitlines() if l.strip()]) if r else 0
+                count = -(-n // n_max(s[4], s[5]))
+                tests = mutant_tests(s, commit) if n else []
+                new += [entry_line({"commit": commit, "base": base or None, "issue": a.issue, "set": name, "files": files,
+                                    "tests": tests, "shard": [k, count], "n": n}) for k in range(count)]
+                said.append("%s: %d mutants, %d entries" % (name, n, count))
+        finally:
+            git("worktree", "remove", "--force", wt)
+    queue_edit(lambda rows: rows + new)
+    return said
+
+def mutants_command(e):
+    """The shell command of an entry, run in a checkout of its commit; its output goes to ../mutants-out (a folder per run)."""
+    crate, files = mutant_set(e["files"][0])[1], e["files"]
+    args = (["cargo", "mutants", "-p", "bigbrotr-" + crate] + [x for f in files for x in ("-f", f)]
+            + (["--in-diff", "../mutants.diff"] if e["base"] else [])
+            + ["-j", "2", "--shard", "%d/%d" % tuple(e["shard"]), "--sharding", "round-robin", "--build-timeout-multiplier", "5",
+               "-o", "../mutants-out"] + ["--cargo-test-arg=" + t for t in e["tests"]])
+    diff = "git diff %s %s -- %s > ../mutants.diff || exit 1\n" % (e["base"], e["commit"], " ".join(map(shlex.quote, files))) if e["base"] else ""
+    return (diff + "mkdir ../mutants-out || exit 1\ncat > ../engines.yaml <<'EOF' || exit 1\n" + MUTANTS_ENGINES + "EOF\n"
+            'e="docker compose -p bigbrotr-mutants -f compose.yaml -f ../engines.yaml --profile test"\n'
+            "trap '$e down --volumes > /dev/null 2>&1 || true' EXIT\n"
+            "trap 'exit 143' TERM INT\n"
+            "$e down --volumes > /dev/null 2>&1 || true  # a run that was killed left its engines and their data\n"
+            "$e up -d --wait clickhouse postgres s3 || exit 1\n"
+            "BB_TEST_CLICKHOUSE=http://bigbrotr:bigbrotr@127.0.0.1:18523 "
+            "BB_TEST_POSTGRES=postgres://bigbrotr:bigbrotr@127.0.0.1:15732/postgres BB_TEST_S3=http://127.0.0.1:18533 "
+            + " ".join(map(shlex.quote, args)) + "\ncode=$?\n" + ENGINE_HEALTH + "exit $code\n")
 
 JOBS = {  # name: (command, a regex whose first group counts what ran, hours between two runs). Fill in or delete.
     # BigBrotr: each line is live now; a job is due only once its REQUIRES path is in origin/dev (DECISIONS.md, longrun).
     "density": ("gates/density/run --max-hours 11", r"rows (\d+)", 24 * 365),               # study (gates nothing): a full-density month
-    # Daily, on the critical crates changed since the last ok result ($LONGRUN_BASE); -j 2 keeps it under MEM_KB.
-    "mutants": ('git diff "$LONGRUN_BASE" HEAD -- crates/core crates/net crates/store > ../mutants.diff && '
-                '{ [ -s ../mutants.diff ] || { echo "no mutants to test"; exit 0; }; } && '
-                "cargo mutants --in-diff ../mutants.diff -p bigbrotr-core -p bigbrotr-net -p bigbrotr-store -j 2 --timeout 300",
-                r"(\d+) mutants tested|[Nn]o mutants", 24),
+    # Entries only, by "add mutants" (no cadence): each entry builds its command (mutants_command) and its count.
+    "mutants": (None, None, None),
     "crash": ("tests/load/crash-drill --cycles 20", r"acked_epochs_checked (\d+)", 24),       # v0.2
     "loadtest": ("tests/load/run", r"rows_passed (\d+)", 168),                                # v0.2, then each stage that touches writes
-    "scale": ("tests/load/run --scale", r"rows_passed (\d+)", 168),                           # 5,000 relays, 2,500 live sockets (EXIT v1.0)
+    # The flags of scale and readload are those whose report the held-out scripts read (EXIT v0.3 rows 2 and 17:
+    # v0.3-scale.sh, v0.3-readload.sh); the self-test compares them.
+    "scale": ("tests/load/run --scale --minutes 20", r"rows_passed (\d+)", 168),              # 5,000 relays, 2,500 live sockets (EXIT v0.3, v1.0)
+    "readload": ("tests/load/run --read-load", r"rows_passed (\d+)", 168),                    # the writer under 128 lookup and 32 scan clients
+    # Gates nothing (#1805): rows 1 and 3 on the small simulated machine with a small-SSD and an HDD disk
+    # (tests/load/machine.yaml), beside the reports of the development host; a row that fails there is a finding for the plan.
+    "machine-ssd": ("tests/load/run --machine ssd --rows 0,1,3 --steps 1,10", r"rows_passed (\d+)", 24 * 365),
+    "machine-hdd": ("tests/load/run --machine hdd --rows 0,1,3 --steps 1,10", r"rows_passed (\d+)", 24 * 365),
     "multimonth": ("gates/multimonth/run", r"months (\d+)", 24 * 365),                        # study, then EXIT v1.0: 6 full months
     "alias": ("gates/alias/run", r"pairs_measured (\d+)", 24 * 365),                          # study: the alias test on live hosts, two runs 1 h apart
     # study (gates nothing): NIP-11 documents and step 1 below a parent path, on the 127 endpoints that the records of
@@ -122,23 +279,27 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
                    "for o in A K N A K N A K N; do load before $o; gates/write-path/run $o --minutes 15 || failed=1; "
                    "load after $o; done; exit $failed", r"epochs (\d+)", 24 * 365),
 }
-REQUIRES = {"density": "gates/density/run", "mutants": "crates/core/src/lib.rs", "crash": "tests/load/crash-drill",
-            "loadtest": "tests/load/run", "scale": "tests/load/run", "multimonth": "gates/multimonth/run",
+REQUIRES = {"density": "gates/density/run", "crash": "tests/load/crash-drill",
+            "loadtest": "tests/load/run", "scale": "tests/load/run", "readload": "tests/load/run",
+            "machine-ssd": "tests/load/machine.yaml", "machine-hdd": "tests/load/machine.yaml", "multimonth": "gates/multimonth/run",
             "alias": "gates/alias/run", "alias-no-event": "gates/alias/run", "nip77-share": "gates/nip77-share/run",
             "nip66-feed": "gates/nip66-readers/run", "nip66-keep": "gates/nip66-readers/run",
             "probe-keep": "gates/nip66-readers/run",
             "write-path": "gates/write-path/compose.yaml", "session-bytes": "gates/session-bytes/run"}  # a job is due only when this path exists in origin/dev
 READY = {"session-bytes": ("gates/session-bytes/run", "--ready")}  # and only when this file of origin/dev, run with these arguments, exits 0
-PATHS = {"mutants": ["crates/core", "crates/net", "crates/store"], "crash": ["crates", "migrations"],
-         "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
+PATHS = {"crash": ["crates", "migrations"],
+         "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"],
+         "readload": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
-STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multimonth": 24000000, "scale": 11000000,
-            "write-path": 15500000}
+STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "readload": 24000000, "multimonth": 24000000,
+            "scale": 11000000, "machine-ssd": 8000000, "machine-hdd": 8000000, "write-path": 15500000, "mutants": 13631488}
                        # the compose limits of the containers a job starts: memory = "24GB" of the load test
-                       # (docs/spec/flow.md), the same bound for density, crash and multimonth; scale runs at the
+                       # (docs/spec/flow.md), the same bound for readload, density, crash and multimonth; the machine
+                       # jobs: memory = "8GB" of the small machine (MEMORY of the harness, loadtest/machine.rs); scale runs at the
                        # computed memory of the whole network, "11GB" (docs/spec/config.md); write-path: the ClickHouse share
-                       # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml).
+                       # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml);
+                       # mutants: the test engines of compose.yaml, 10g + 2g + 1g as 1024^2 KB each (MUTANTS_ENGINES).
                        # A value rises with the limits of the job's own check (its check SQL, the engines of a study);
                        # the product limits of a path that the job measures never rise (docs/spec/config.md#shares).
 STAGING_KB = 18874368  # the staging reserve of the host-budget row of DECISIONS.md: the largest staging that the rule
@@ -152,17 +313,36 @@ TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one h
            "probe-keep": 4 * 3600,   # its last read starts about 1.6 h after its start; the second tries and the kind 5 come on top
            "alias-no-event": 4 * 3600,  # about 2 h; the second chances and the holds after a local fault come on top
            "write-path": 3 * 3600}  # the owner's window (#526): 9 runs of about 20 minutes
-OK_EXIT = {"mutants": (0, 2)}        # cargo mutants exits 2 when a mutant survives: a result (its docs)
+OK_EXIT = {"mutants": (0, 2, 3)}     # cargo mutants (its docs): 2, a mutant survived; 3, a mutant ran past its
+                                     # timeout, 5 x the baseline (its TIMEOUT line is a box). Results; 4 (the baseline
+                                     # failed) and the rest are failures
 STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112, "write-path": 526,
          "probe-keep": 1190, "session-bytes": 955}  # the study issue that waits, with the label needs-time, for the job's result
-PAUSE = {"density", "crash", "loadtest", "scale", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
+PAUSE = {"density", "crash", "loadtest", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
+DEV = "origin/dev"     # the branch whose commits run
 CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
 DOCKER = "docker"
 POLL = 5               # seconds between two reads of the gate slots, and the step of the time a job ran
+clock = time.monotonic # the time a job ran (the self-test moves it past a limit at a fact)
 GRACE = 120            # seconds from the TERM to the job's group to the KILL: "compose down --volumes" of the write-path
                        # engines stops each container in up to 10 s and removes their volumes (estimate)
 DEFAULT_TIMEOUT = 12 * 3600          # (estimate); every other job: a full-density month, 10 G sightings at 300,000
                                       # rows/s, is about 9.3 h (estimate)
+
+# The jobs whose report a held-out script reads, and that script. The harness keeps the arguments of a run with no
+# --rows as the flags of its report (flags in crates/replay/src/loadtest/mod.rs), and the script finds the report by
+# them (report in tests/acceptance/lib.sh): the arguments of the job are the flags that the script names.
+HELD_OUT = {"scale": "tests/acceptance/v0.3-scale.sh", "readload": "tests/acceptance/v0.3-readload.sh"}
+
+def held_out(root, jobs, scripts):
+    """A line for each job of scripts whose arguments are not the flags of the one report that its script reads."""
+    bad = []
+    for job, path in sorted(scripts.items()):
+        with open(os.path.join(root, path)) as f:
+            read = re.findall(r'report loadtest "([^"]*)"', f.read())
+        if read != [jobs[job][0].partition(" ")[2]]:
+            bad.append("job %s runs %r; %s reads the report of %s" % (job, jobs[job][0], path, read))
+    return bad
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 now = lambda: datetime.datetime.now(datetime.timezone.utc)
@@ -198,9 +378,19 @@ def add(job):
     return ""
 
 def queue_add(job):
-    if job not in [l.split()[1] for l in lines("queue")]:
-        with open(os.path.join(home(), "queue"), "a") as f:
-            f.write("%s %s\n" % (fmt(now()), job))
+    queue_edit(lambda rows: rows if job in [l.split()[1] for l in rows] else rows + ["%s %s" % (fmt(now()), job)])
+
+def queue_edit(change):
+    """Write the queue as change(its lines): under the flock of queue.lock, which each writer takes, so a line that
+    another process adds between the read and the write is never lost; a new file, then a rename, so a crash leaves
+    the old queue or the new one."""
+    path = os.path.join(home(), "queue")
+    with open(path + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # let go when the file closes
+        rows = change(lines("queue"))
+        with open(path + ".new", "w") as f:
+            f.write("".join(l + "\n" for l in rows))
+        os.replace(path + ".new", path)
 
 def exists(head, path):
     return subprocess.run(["git", "cat-file", "-e", "%s:%s" % (head, path)], cwd=ROOT, capture_output=True).returncode == 0
@@ -246,26 +436,24 @@ def due(jobs, head, at):
     not of this commit, one of whose PATHS changed since that result, and whose READY command exits 0; never the job
     that runs now. READY runs last: only for a job that is due by the rest."""
     done, held = last(jobs), running()
-    ready = [j for j in jobs if j != held and (j not in REQUIRES or exists(head, REQUIRES[j]))]
+    ready = [j for j in jobs if j != held and jobs[j][2] and (j not in REQUIRES or exists(head, REQUIRES[j]))]
     return [j for j in ready if (j not in done or
             (at - parse(done[j][0]) >= datetime.timedelta(hours=jobs[j][2]) and not done[j][-1].endswith("=" + head)
              and (j not in PATHS or changed(head, done[j][-1].split("=", 1)[1], PATHS[j])))) and met(j, head)]
 
-def base(job, head):
-    """The commit of the job's last ok result, else the first commit of head."""
-    ok = [f[-1].split("=", 1)[1] for f in (l.split() for l in lines("results")) if len(f) >= 3 and f[1] == job and f[2] == "ok"]
-    return ok[-1] if ok else git("rev-list", "--max-parents=0", head).splitlines()[-1]
-
 def late(jobs, at):
-    return ["late %s %d h" % (j, (at - parse(t)).total_seconds() // 3600) for t, j in (l.split() for l in lines("queue"))
-            if j in jobs and at - parse(t) > datetime.timedelta(hours=2 * jobs[j][2])]
+    return ["late %s %d h" % (j, (at - parse(t)).total_seconds() // 3600) for t, j in (l.split()[:2] for l in lines("queue"))
+            if j in jobs and jobs[j][2] and at - parse(t) > datetime.timedelta(hours=2 * jobs[j][2])]
 
 def bound():
-    """(the shell prefix that bounds memory, its name)."""
+    """(the shell prefix that bounds memory, its name). systemd: MemorySwapMax=0, or a process that allocates without
+    bound fills the swap of the host before its kill. OOMPolicy=continue (a scope takes it from systemd 253): the
+    default policy of the user manager, stop, ended the whole job at the first kill in it, so one mutant whose test
+    passed the bound failed its entry, where its test failing is the result: caught (#1780)."""
     if not MEM_KB:
         return "", "none"
     if shutil.which("systemd-run"):
-        return "systemd-run --user --scope --quiet -p MemoryMax=%dK " % MEM_KB, "systemd"
+        return "systemd-run --user --scope --quiet -p MemoryMax=%dK -p MemorySwapMax=0 -p OOMPolicy=continue " % MEM_KB, "systemd"
     if platform.system() == "Linux":
         return "ulimit -v %d; " % MEM_KB, "ulimit"
     return "", "none"
@@ -358,13 +546,13 @@ def stop_job(p):
 def watch(job, p, limit):
     """Wait for the job; pause the containers of a job of PAUSE while a full gate runs. The limit counts the time the
     job ran: a step in which its containers were paused does not count. The exit code, or "timeout"."""
-    paused, ran, last = False, 0.0, time.monotonic()
+    paused, ran, last = False, 0.0, clock()
     while True:
         try:
             return p.wait(timeout=POLL)
         except subprocess.TimeoutExpired:
             pass
-        t = time.monotonic()
+        t = clock()
         if not paused:
             ran += t - last
         last = t
@@ -374,11 +562,48 @@ def watch(job, p, limit):
             paused = gate_running()
             hold_containers(job, paused)
 
-def run_one(job, jobs, gh="gh"):
+def gh_ok(gh, *args):
+    return subprocess.run([gh, *args], capture_output=True, text=True).returncode == 0
+
+def close_issue(gh):
+    """The open Close issue of the earliest stage, else None."""
+    found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", "Close in:title", "--json", "number,title,milestone"],
+                           capture_output=True, text=True).stdout
+    closes = [i for i in json.loads(found or "[]") if i["title"].startswith("Close ")]
+    stage = lambda i: tuple(int(x) for x in re.findall(r"\d+", (i.get("milestone") or {}).get("title") or "999")[:2])
+    return min(closes, key=stage)["number"] if closes else None
+
+def comments(text, size=65536):
+    """The text as comments of at most size characters, cut at line ends."""
+    parts, cur = [], ""
+    for line in text.splitlines(keepends=True):
+        if cur and len(cur) + len(line) > size:
+            parts.append(cur)
+            cur = ""
+        cur += line
+    return parts + [cur] if cur else parts
+
+def entry_result(e, state, outcome, missed, timeouts):
+    o = lambda k: outcome.get(k, 0)
+    return ("Mutants entry %s: %s (tools/longrun mutants, docs/spec/code.md#mutants)\n\ncommit %s, base %s, set %s, shard %d/%d, files %s\n"
+            "tested %d, caught %d, missed %d, timeout %d, unviable %d\n\n" % (
+                entry_name(e), state, e["commit"], e["base"] or "none", e["set"], e["shard"][0], e["shard"][1], " ".join(e["files"]),
+                o("total_mutants"), o("caught"), o("missed"), o("timeout"), o("unviable"))
+            + "".join("- MISSED %s\n" % l for l in missed) + "".join("- TIMEOUT %s\n" % l for l in timeouts))
+
+def job_text(path):
+    """A file that a job wrote, as text for an issue: a byte that is not UTF-8, and a NUL, become U+FFFD. No argument
+    of a process can hold a NUL, and a job can print one: a NUL in the issue body of a failed job raised ValueError
+    in the runner (#1798)."""
+    return open(path, errors="replace").read().replace("\0", "\ufffd")
+
+def run_one(job, jobs, gh="gh", line=None):
     """Run one job and write its result line; "waiting" (no line, still queued) when its memory is not free;
     "not ready" (no line, no issue, no comment, out of the queue) when its READY command fails now, before the run or
-    after a run that did not end ok: its data went away while it waited or ran (a staging install drops the volumes)."""
+    after a run that did not end ok: its data went away while it waited or ran (a staging install drops the volumes).
+    line: the queue line of a mutants entry; the entry leaves the queue only after its result line."""
     command, pattern, _ = jobs[job]
+    entry = json.loads(line.split(None, 2)[2]) if line else None
     if waits(job):
         return "waiting"
     hold = os.path.join(home(), "hold")
@@ -393,16 +618,16 @@ def run_one(job, jobs, gh="gh"):
         term_seen.append(1)  # TERM while the job cleans up: let the cleanup end, then exit
     old_term = signal.signal(signal.SIGTERM, term)
     try:
-        rest = [l for l in lines("queue") if l.split()[1] != job]  # it leaves the queue when it starts: "late" is a wait
-        with open(os.path.join(home(), "queue"), "w") as f:
-            f.write("".join(l + "\n" for l in rest))
-        head = git("rev-parse", "--verify", "--quiet", "origin/dev") or git("rev-parse", "HEAD")
+        if not entry:  # it leaves the queue when it starts: "late" is a wait
+            queue_edit(lambda rows: [l for l in rows if l.split()[1] != job])
+        head = entry["commit"] if entry else git("rev-parse", "--verify", "--quiet", DEV) or git("rev-parse", "HEAD")
         if not met(job, head):  # asked at queue time; the job can wait hours in the queue
             print("%s not ready: out of the queue, no result" % job)
             return "not ready"
+        command = mutants_command(entry) if entry else command
         prefix, kind = bound()
         cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
-        env = dict(os.environ, LONGRUN_BASE=base(job, head))
+        env = dict(os.environ)
         if job in PAUSE:
             env["COMPOSE_PROJECT_NAME"] = "bigbrotr-" + job  # the project whose containers a full gate pauses
         limit = TIMEOUT.get(job, DEFAULT_TIMEOUT)
@@ -426,44 +651,61 @@ def run_one(job, jobs, gh="gh"):
                 signal.signal(signal.SIGTERM, term)
             if term_seen:
                 term()
-            out = open(log, errors="replace").read() + ("\ntimeout: ran %d s, paused time not counted" % limit if code == "timeout" else "")
-        m = re.search(pattern, out)
-        count = (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
-        state = "failed" if code not in OK_EXIT.get(job, (0,)) else "ok" if count > 0 else "empty"
+            out = job_text(log) + ("\ntimeout: ran %d s, paused time not counted" % limit if code == "timeout" else "")
+            mout = os.path.join(tmp, "mutants-out", "mutants.out")  # this entry's own folder: never an earlier entry's file
+            read = lambda name: job_text(os.path.join(mout, name)) if os.path.exists(os.path.join(mout, name)) else ""
+            try:  # cargo mutants rewrites it in place: a kill in the write leaves it cut, an entry with no fact
+                outcome = json.loads(read("outcomes.json") or "{}") if entry else {}
+            except ValueError:
+                outcome = {}
+            missed, timeouts = [l for l in read("missed.txt").splitlines() if l], [l for l in read("timeout.txt").splitlines() if l]
+        if entry:
+            ran = outcome.get("outcomes", [])
+            baseline = any(o.get("scenario") == "Baseline" and o.get("summary") == "Success" for o in ran)
+            count = outcome.get("total_mutants", 0)
+            state = ("ok" if code in OK_EXIT[job] and count else
+                     "timeout" if code == "timeout" and entry_size(entry) >= 2 and baseline and count else "failed")
+            body, targets = entry_result(entry, state, outcome, missed, timeouts), [close_issue(gh), entry["issue"]]
+            if not targets[0] or not all(gh_ok(gh, "issue", "comment", str(n), "--body", part)
+                                         for n in targets if n for part in comments(body)):
+                state = "failed"  # a result nobody can read
+            if state == "timeout":  # the halves before the result line: a crash between the two gives a duplicate, never a loss
+                k, n = entry["shard"]
+                halves = [entry_line(dict(entry, shard=[k + i * n, 2 * n])) for i in (0, 1)]
+                queue_edit(lambda rows: [x for l in rows for x in ([l] + halves if l == line else [l])])
+        else:
+            m = re.search(pattern, out)
+            count = (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
+            state = "failed" if code not in OK_EXIT.get(job, (0,)) else "ok" if count > 0 else "empty"
         if state != "ok" and not met(job, head):
             print("%s not ready after a run that ended %s: no result" % (job, state))
             return "not ready"
-        result = "%s %s %s count=%d limit=%s secs=%d commit=%s" % (fmt(now()), job, state, count, kind, time.time() - start, head)
+        result = "%s %s %s count=%d limit=%s secs=%d %scommit=%s" % (fmt(now()), job, state, count, kind, time.time() - start,
+                                                                   "entry=%s:%d/%d " % (entry["set"], *entry["shard"]) if entry else "", head)
         with open(os.path.join(home(), "results"), "a") as f:
             f.write(result + "\n")
-        missed = [l.strip() for l in out.splitlines() if l.startswith("MISSED")] if job == "mutants" else []
-        if missed:
-            found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", "Close in:title", "--json", "number,title,milestone"],
-                                   capture_output=True, text=True).stdout
-            closes = [i for i in json.loads(found or "[]") if i["title"].startswith("Close ")]
-            stage = lambda i: tuple(int(x) for x in re.findall(r"\d+", (i.get("milestone") or {}).get("title") or "999")[:2])
-            if closes:
-                target = min(closes, key=stage)["number"]
-                subprocess.run([gh, "issue", "comment", str(target), "--body", "Mutants: %d survivors at %s (tools/longrun mutants)\n\n%s" % (
-                    len(missed), head[:9], "\n".join("- " + l for l in missed))], capture_output=True, text=True)
         if job in STUDY:
             subprocess.run([gh, "issue", "edit", str(STUDY[job]), "--remove-label", "needs-time", "--remove-label", "blocked"],  # the wait ends
                            capture_output=True, text=True)
             subprocess.run([gh, "issue", "comment", str(STUDY[job]), "--body", "Measurement done (tools/longrun): `%s`" % result],
                            capture_output=True, text=True)
-        if state != "ok":
-            title, body = "longrun/%s failed" % job, "Result %s at %s, exit %s, count %d.\n\n```\n%s\n```" % (state, head[:9], code, count, out[-1500:])
+        if state not in ("ok", "timeout"):
+            title, body = "longrun/%s failed" % job, "Result %s at %s, exit %s, count %d.%s\n\n```\n%s\n```" % (
+                state, head[:9], code, count, "\n\nThe entry, to queue again after the fix:\n\n```\n%s\n```" % line if entry else "", out[-1500:])
             found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", 'in:title "%s"' % title, "--json", "number,title"],
                                    capture_output=True, text=True).stdout
             n = next((i["number"] for i in json.loads(found or "[]") if i["title"] == title), None)
             subprocess.run([gh, "issue", "comment", str(n), "--body", body] if n else [gh, "issue", "create", "--title", title, "--body", body],
                            capture_output=True, text=True)
+        if entry:
+            queue_edit(lambda rows: [l for l in rows if l != line])
         return state
     finally:
         signal.signal(signal.SIGTERM, old_term)
         os.path.exists(hold) and os.remove(hold)
 
 def runner(jobs, gh="gh"):
+    """Run the queue: the oldest job, a mutants entry only when no job of another name is queued."""
     lock = os.path.join(home(), "lock")
     try:
         os.mkdir(lock)
@@ -471,15 +713,30 @@ def runner(jobs, gh="gh"):
         return
     try:
         while not os.path.exists(os.path.join(home(), "stop")):
-            queued = [l.split()[1] for l in lines("queue") if l.split()[1] in jobs]
-            if not queued or run_one(queued[0], jobs, gh) == "waiting":
+            if any(no_entry(l) for l in lines("queue")):  # decided again under the lock: a line added meanwhile stays
+                queue_edit(lambda rows: [l for l in rows if not no_entry(l)])
+                print("mutants with no entry: out of the queue, no result")
+            queued = [l for l in lines("queue") if l.split()[1] in jobs]
+            if queued and all(l.split()[1] == "mutants" for l in queued):  # a due job runs before the next entry too
+                for job in due(jobs, git("rev-parse", "--verify", "--quiet", DEV) or git("rev-parse", "HEAD"), now()):
+                    queue_add(job)
+                queued = [l for l in lines("queue") if l.split()[1] in jobs]
+            if not queued:
+                return
+            line = next((l for l in queued if l.split()[1] != "mutants"), queued[0])
+            job = line.split()[1]
+            if run_one(job, jobs, gh, line if job == "mutants" else None) == "waiting":
                 return
     finally:
         os.rmdir(lock)
 
 def self_test():
-    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, GRACE, available
+    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, GRACE, available, clock
     real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
+    real_held_out = held_out(ROOT, JOBS, HELD_OUT)
+    with open(os.path.join(ROOT, "crates/replay/src/loadtest/machine.rs")) as f:  # the memory of the small machine
+        small = re.search(r'pub const MEMORY: &str = "(\d+)GB";', f.read())
+    real_small = {j: STACK_KB.get(j) for j in ("machine-ssd", "machine-hdd")}
     window = TIMEOUT.get("write-path")
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
@@ -528,6 +785,11 @@ def self_test():
         assert all("limit=" in l and "commit=" in l for l in lines("results"))
         calls = open(os.path.join(ROOT, "calls")).read()
         assert calls.count("issue create --title longrun/soak failed") == 1 and "longrun/crash failed" in calls and "fuzz" not in calls, calls
+        print("--- a failed job that prints a NUL, a byte that is not UTF-8 and line ends: its issue gets them as text")
+        odd = {"odd": ("printf 'a\\000b\\n\\377c\\n'; exit 1", r"(\d+)", 24)}
+        assert run_one("odd", odd, fake) == "failed", lines("results")  # the NUL raised ValueError in the issue call (#1798)
+        calls = open(os.path.join(ROOT, "calls")).read()
+        assert "issue create --title longrun/odd failed --body " in calls and "\na\ufffdb\n\ufffdc\n" in calls, calls
         head = git("rev-parse", "HEAD")
         assert due(jobs, head, t0 + datetime.timedelta(hours=1)) == ["slow"], "ran within its cadence: not due"
         print("--- a job with no result yet that runs now is not due; when its runner died, it is due again")
@@ -598,6 +860,20 @@ def self_test():
                             "g['STACK_KB']['density'] = -5; g['main']()" % os.path.abspath(__file__)], capture_output=True, text=True, cwd=ROOT)
         assert r.returncode == 1 and r.stderr.strip() == "tools/longrun: wrong memory declaration: STACK_KB['density'] = -5: not a whole number of KB above 0" \
             and not r.stdout, (r.returncode, r.stdout, r.stderr)
+        print("--- the load test jobs: the flags of the reports that the held-out scripts read, the stack of the small machine")
+        assert real_held_out == [], real_held_out
+        assert small and real_small == {j: int(small.group(1)) * 1000000 for j in real_small}, (small, real_small)
+        with open(os.path.join(ROOT, "one.sh"), "w") as f:
+            f.write('f=$(report loadtest "--scale --minutes 20")\n')
+        with open(os.path.join(ROOT, "two.sh"), "w") as f:
+            f.write('f=$(report loadtest "--read-load")\ng=$(report loadtest "--read-load --quick")\n')
+        load_jobs = {"s": ("tests/load/run --scale --minutes 20", None, 1), "d": ("tests/load/run --scale", None, 1),
+                     "r": ("tests/load/run --read-load", None, 1)}
+        assert held_out(ROOT, load_jobs, {"s": "one.sh"}) == [], "the arguments are the flags that the script reads"
+        assert held_out(ROOT, load_jobs, {"d": "one.sh", "r": "two.sh"}) == [
+            "job d runs 'tests/load/run --scale'; one.sh reads the report of ['--scale --minutes 20']",
+            "job r runs 'tests/load/run --read-load'; two.sh reads the report of ['--read-load', '--read-load --quick']"], \
+            "a default left out of the flags is another report; a script that reads two reports has no one job"
         available, STACK_KB = saved_available, {}
         TIMEOUT = {"slow": 1}
         queue_add("slow")
@@ -613,10 +889,11 @@ def self_test():
         saved, MEM_KB = MEM_KB, 0
         assert bound()[1] == "none", "MEM_KB 0: no bound"
         MEM_KB = saved
-        print("--- REQUIRES, PATHS, LONGRUN_BASE, a match with no number")
+        print("--- REQUIRES, PATHS, a match with no number, a job with no cadence")
         first = git("rev-parse", "HEAD")
         TIMEOUT = {}
-        gated = {"dens": ("echo rows 7", r"rows (\d+)", 1), "mut": ('echo "base $LONGRUN_BASE"; echo "no mutants to test"', r"(\d+) mutants tested|[Nn]o mutants", 1)}
+        gated = {"dens": ("echo rows 7", r"rows (\d+)", 1), "mut": ('echo "no mutants to test"', r"(\d+) mutants tested|[Nn]o mutants", 1),
+                 "entries": (None, None, None)}
         REQUIRES, PATHS = {"dens": "gates/c/density"}, {"mut": ["crates"]}
         assert due(gated, first, t0) == ["mut"], "the command of dens is not in head: not due"
         os.makedirs(os.path.join(ROOT, "gates", "c")); open(os.path.join(ROOT, "gates", "c", "density"), "w").write("x\n")
@@ -624,7 +901,6 @@ def self_test():
         second = git("rev-parse", "HEAD")
         assert due(gated, second, t0) == ["dens", "mut"], "its command merged: due"
         assert run_one("mut", gated, fake) == "ok", "a match with no number counts 1"
-        assert base("mut", second) == second and base("dens", second) == first, "LONGRUN_BASE: the last ok result, else the first commit"
         later = t0 + datetime.timedelta(hours=3)
         subprocess.run(["git", "-C", ROOT, "commit", "-q", "--allow-empty", "-m", "e"], check=True)
         assert "mut" not in due(gated, git("rev-parse", "HEAD"), later), "no PATHS change since its result: not due"
@@ -646,7 +922,7 @@ def self_test():
         subprocess.run(["git", "-C", ROOT, "commit", "-qam", "-"], check=True)
         assert due(staged, git("rev-parse", "HEAD"), t0) == [], "head lost the file: not due"
         READY = {}
-        print("--- a job leaves the queue when it starts; mutants exit 2 is ok and its survivors go to the Close issue; a study comes back")
+        print("--- a job leaves the queue when it starts; a study comes back")
         REQUIRES, PATHS, calls = {}, {}, lambda: open(os.path.join(ROOT, "calls")).read()
         queue_add("peek")
         peek = {"peek": ('echo "queued $(grep -c peek %s)"' % os.path.join(home(), "queue"), r"queued (\d+)", 24)}
@@ -654,17 +930,10 @@ def self_test():
         with open(os.path.join(ROOT, "list.json"), "w") as f:
             json.dump([{"number": 30, "title": "Close v0.10", "milestone": {"title": "v0.10"}}, {"number": 31, "title": "Close v0.2", "milestone": {"title": "v0.2"}},
                        {"number": 32, "title": "Closer look", "milestone": {"title": "v0.1"}}], f)
-        mutants = {"mutants": ("echo '12 mutants tested in 3s: 2 missed'; echo 'MISSED   crates/a.rs:3:5: replace f -> bool with true'; "
-                               "echo 'MISSED   crates/b.rs:9:1: delete !'; exit 2", r"(\d+) mutants tested", 24)}
-        assert run_one("mutants", mutants, fake) == "ok", lines("results")[-1]
-        assert "issue comment 31 --body Mutants: 2 survivors" in calls() and "longrun/mutants failed" not in calls(), calls()
-        broken = {"mutants": ("echo 'error: no such command'; exit 1", r"(\d+) mutants tested", 24)}
-        assert run_one("mutants", broken, fake) == "failed" and "longrun/mutants failed" in calls(), "exit 1: failed"
         STUDY = {"dens": 523}
         assert run_one("dens", {"dens": ("echo rows 9", r"rows (\d+)", 1)}, fake) == "ok"
         assert "issue edit 523 --remove-label needs-time --remove-label blocked" in calls() and "issue comment 523 --body Measurement done" in calls(), calls()
         print("--- a full gate pauses the containers of a job of PAUSE, and only while it holds a slot lock")
-        import fcntl
         mark = os.path.join(ROOT, "mark")
         until = lambda line: ("n=0; until grep -qx '%s' %s; do n=$((n+1)); [ $n -lt 200 ] || { echo 'never: %s'; exit 1; }; "
                               "sleep 0.05; done; " % (line, state, line))  # the job waits up to 10 s for the state
@@ -682,7 +951,7 @@ def self_test():
         def on_mark(act, path=mark):
             """Run act once the job touches the file path (a thread: run_one blocks until the job ends)."""
             def wait():
-                for _ in range(600):
+                for _ in range(6000):  # a hang guard
                     if os.path.exists(path):
                         return act()
                     time.sleep(0.05)
@@ -725,6 +994,101 @@ def self_test():
                                  + "echo rows 1", r"rows (\d+)", 24)}
         assert run_one("heavy", paused_long, fake) == "ok", "paused 1.5 s with a limit of 1 s: not killed"
         TIMEOUT = {}
+        print("--- the bound of systemd: a process that allocates without bound is killed alone, and the job goes on")
+        # The job (where systemd-run works, as run_one runs it) checks that its scope holds the bound and no swap, starts
+        # a sibling, and runs a Python loop that allocates without bound, as the test of a mutant can. Not tail of
+        # /dev/zero: the tail of uutils (the coreutils of Ubuntu 26.04, the hosted runner) finds /dev/zero seekable with
+        # its end at 0, and copies zeros to the log with no allocation; their NUL bytes reached the issue call (#1798).
+        # Then, as cargo-mutants between two mutants, it waits for the file go before its next step. Where the user
+        # journal has lines, the test writes go only after the user manager logged the kill: it logs it before it acts
+        # on OOMPolicy (systemd 257, src/core/cgroup.c, unit_check_oom), and with the default policy, stop, it stops the
+        # scope there. Where it has none (a journal kept only in /run has no user-<uid>.journal, the only file that
+        # --user reads), go comes at the kill and that act is not checked. A scope with no memory.max or no
+        # memory.swap.max (no memory controller, no swap accounting) holds no bound while bound() says systemd and each
+        # result line says limit=systemd: the job fails, and so does the case.
+        if bound()[1] != "systemd":
+            print("not run: no systemd-run here")
+        else:
+            kept, MEM_KB = MEM_KB, 65536
+            cg, hog, sib, ev, go = (os.path.join(ROOT, "oom." + n) for n in ("cg", "hog", "sib", "ev", "go"))
+            wait_go = "n=0; until [ -e %s ]; do n=$((n+1)); [ $n -lt 6000 ] || exit 1; sleep 0.05; done" % go
+            # b"x" * n writes each page, so each MB is resident; bytes(n) can take zero pages that are never touched.
+            alloc = "%s -c 'b = [b\"x\" * 1048576 for _ in iter(int, 1)]'" % shlex.quote(sys.executable)
+            job = lambda cgroot: {"oom": (  # cgroot: where the job reads the files of its scope
+                "c=%s$(sed -n 's/^0:://p' /proc/self/cgroup); echo \"$c\" > %s; "
+                "[ \"$(cat \"$c/memory.max\") $(cat \"$c/memory.swap.max\")\" = '%d 0' ] || { echo \"no bound: $c\"; exit 1; }; "
+                "(%s; echo 0 > %s) & %s; echo $? > %s; %s; wait; grep '^oom_kill ' \"$c/memory.events\" > %s; "
+                "echo rows 1" % (cgroot, cg, MEM_KB * 1024, wait_go, sib, alloc, hog, wait_go, ev), r"rows (\d+)", 24)}
+            oom = job("/sys/fs/cgroup")
+            words = lambda path: open(path).read().split() if os.path.exists(path) else None
+            # The scope of a host with no memory controller or no swap accounting, as the job sees it: no memory.max
+            # and no memory.swap.max (here: read under an empty folder). Red, never "not run" (review of #1807).
+            nocg = os.path.join(ROOT, "nocg")
+            os.makedirs(nocg)
+            assert run_one("oom", job(nocg), fake) == "failed" and "no bound: %s/" % nocg in open(os.path.join(ROOT, "calls")).read(), \
+                lines("results")[-1]
+
+            def oom_run():
+                """The job once, and its facts in the order of the job; the line of the kill and the state of the scope
+                after it are None where the user journal has no line."""
+                for path in (cg, hog, sib, ev, go):
+                    os.path.exists(path) and os.remove(path)
+                journal = shutil.which("journalctl") and subprocess.run(["journalctl", "--user", "-q", "-n", "1", "-o", "cat"],
+                                                                        capture_output=True, text=True).stdout.strip()
+                seen = []
+
+                def killed():
+                    if journal:
+                        unit = os.path.basename(open(cg).read().strip())
+                        said = ""
+                        for _ in range(2400):  # a hang guard; the id is SD_MESSAGE_UNIT_OUT_OF_MEMORY of systemd
+                            said = subprocess.run(["journalctl", "--user", "-q", "-o", "cat", "-u", unit,
+                                                   "MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef"], capture_output=True, text=True).stdout
+                            if said:
+                                break
+                            time.sleep(0.05)
+                        seen.append((said.strip(), subprocess.run(["systemctl", "--user", "show", "-p", "ActiveState", "--value", unit],
+                                                                  capture_output=True, text=True).stdout.strip()))
+                    open(go, "w").close()
+                on_mark(killed, hog)
+                st = run_one("oom", oom, fake)
+                return st, seen if journal else None, words(hog), words(sib), words(ev), lines("results")[-1]
+
+            def holds(got):
+                st, seen, hog_exit, sibling, events, result = got
+                assert hog_exit == ["137"], "no kill of the hog seen by the job (its scope has no bound, or the kill ended it): %s" % (got,)
+                # The line is known by its id, the filter of killed(): its words changed in systemd 259 (#1817).
+                assert seen is None or seen[:1] and seen[0][0] and seen[0][1] == "active", \
+                    "the user manager logged no kill, or stopped the job at it: %s" % (got,)
+                assert st == "ok" and sibling == ["0"] and events == ["oom_kill", "1"], "the job did not go on as one kill: %s" % (got,)
+                assert result.split()[3:5] == ["count=1", "limit=systemd"], got
+            got = oom_run()
+            holds(got)
+            if got[1] is None:
+                print("not run: no line in the user journal here: the act of the user manager on the kill")
+            # The facts of this run with the line of each systemd (to 258, from 259: the hosted runner), with no line,
+            # and with a scope that the kill stopped: the check holds on both lines and on neither of the other two.
+            to_258, from_259 = ("run-p6684-i9853.scope: " + said for said in (
+                "A process of this unit has been killed by the OOM killer.", "The kernel OOM killer killed some processes in this unit."))
+            for said, state, good in ((to_258, "active", True), (from_259, "active", True), ("", "active", False), (from_259, "inactive", False)):
+                try:
+                    holds(got[:1] + ([(said, state)],) + got[2:])
+                    held = True
+                except AssertionError:
+                    held = False
+                assert held == good, (said, state)
+            # A host whose user journal cannot be read: a journalctl with no line comes first on PATH.
+            nojournal = os.path.join(ROOT, "nojournal")
+            os.makedirs(nojournal)
+            with open(os.path.join(nojournal, "journalctl"), "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(nojournal, "journalctl"), 0o755)
+            saved_path, os.environ["PATH"] = os.environ["PATH"], nojournal + os.pathsep + os.environ["PATH"]
+            got = oom_run()
+            os.environ["PATH"] = saved_path
+            assert got[1] is None, got
+            holds(got)
+            MEM_KB = kept
         print("--- gates/write-path/run takes only the project this runner sets: another one is not removed")
         # cargo and docker are fakes that log their call and fail, so neither guard nor build reaches an engine.
         fakebin, called = os.path.join(ROOT, "bin"), os.path.join(ROOT, "write-path.calls")
@@ -870,6 +1234,316 @@ def self_test():
         assert cleaned() == ["1", "2", "3"], "the run that got TERM ran its EXIT trap: %s" % cleaned()
         assert not os.path.exists(os.path.join(home(), "hold")), "a runner that dies loses its job"
         del os.environ["BB_SCRATCH"]
+        print("--- mutants: add checks the commit and each file, and queues ceil(n / n_max) round-robin shards per set, in "
+              "the order of their first file")
+        # Fakes first in PATH. docker logs its arguments; "ps -q S" prints an id, "inspect" prints FAKE_HEALTH (else
+        # "healthy 0"), "up" exits 1 with FAKE_UP_FAIL and copies ../engines.yaml. cargo "mutants --list" logs its
+        # arguments and prints FAKE_N_<crate> mutants (FAKE_N_DIFF with --in-diff, whose file must hold a diff); a run
+        # logs its arguments and the three BB_TEST_*, writes the files of mutants.out in its -o folder for FAKE_PLAN
+        # (none, baseline: the baseline ended, one: and one mutant ended, with FAKE_MISSED MISSED and one TIMEOUT line,
+        # torn: as one, but outcomes.json cut in half), then with FAKE_HANG touches mark and hangs (300 s, a hang
+        # guard: the test ends the entry at the mark), and exits FAKE_EXIT. gh logs to calls, writes each comment
+        # body to a file of bodies/, and fails a comment with FAKE_GH_FAIL.
+        mbin, m_docker, m_cargo, m_list, bodies = (os.path.join(ROOT, n) for n in ("mbin", "m.docker", "m.cargo", "m.list", "bodies"))
+        os.makedirs(mbin)
+        with open(os.path.join(mbin, "docker"), "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> %s\ncase " $* " in\n  *" up "*) [ -z "$FAKE_UP_FAIL" ] || exit 1 ;;\n'
+                    '  *" ps -q "*) echo "id-$(echo "$*" | sed "s/.* //")" ;;\n  " inspect "*) echo "${FAKE_HEALTH:-healthy 0}" ;;\nesac\n' % m_docker)
+        with open(os.path.join(mbin, "cargo"), "w") as f:
+            f.write("#!%s\nimport json, os, sys, time\na, env = sys.argv[1:], os.environ\n"
+                    "if '--list' in a:\n"
+                    "    open(%r, 'a').write(' '.join(a) + '\\n')\n"
+                    "    n = int(env.get('FAKE_N_DIFF', '0')) if '--in-diff' in a and open(a[a.index('--in-diff') + 1]).read().startswith('diff') \\\n"
+                    "        else int(env.get('FAKE_N_' + a[a.index('-p') + 1].split('-')[1], '0'))\n"
+                    "    print('\\n'.join('crates/x.rs:%%d:1: replace f with ()' %% i for i in range(n)))\n"
+                    "    sys.exit(0)\n"
+                    "open(%r, 'a').write(' '.join(a) + ' | %%s %%s %%s\\n' %% tuple(env.get(k) for k in ('BB_TEST_CLICKHOUSE', 'BB_TEST_POSTGRES', 'BB_TEST_S3')))\n"
+                    "out, plan = os.path.join(a[a.index('-o') + 1], 'mutants.out'), env.get('FAKE_PLAN', 'one')\n"
+                    "os.makedirs(out)\n"
+                    "ran = [] if plan == 'none' else [{'scenario': 'Baseline', 'summary': 'Success'}] + ([{'scenario': {'Mutant': {}}, 'summary': 'MissedMutant'}] if plan in ('one', 'torn') else [])\n"
+                    "missed = int(env.get('FAKE_MISSED', '1')) if plan == 'one' else 0\n"
+                    "text = json.dumps({'outcomes': ran, 'total_mutants': len(ran) - 1 if ran else 0, 'missed': missed, 'caught': 2, 'timeout': 1, 'unviable': 3})\n"
+                    "open(os.path.join(out, 'outcomes.json'), 'w').write(text[:len(text) // 2] if plan == 'torn' else text)\n"
+                    "open(os.path.join(out, 'missed.txt'), 'w').write(''.join('crates/core/src/a.rs:%%d:1: replace f with () in a long name of a function\\n' %% i for i in range(missed)))\n"
+                    "open(os.path.join(out, 'timeout.txt'), 'w').write('crates/core/src/a.rs:9:1: replace < with <=\\n' if plan == 'one' else '')\n"
+                    "if env.get('FAKE_HANG'):\n"
+                    "    open(%r, 'w').close()\n"
+                    "    time.sleep(300)\n"
+                    "sys.exit(int(env.get('FAKE_EXIT', '2')))\n" % (sys.executable, m_list, m_cargo, mark))
+        mgh = os.path.join(mbin, "gh")
+        with open(mgh, "w") as f:
+            f.write("#!%s\nimport os, sys\na = sys.argv[1:]\nopen(%r, 'a').write(' '.join(a) + '\\n')\n"
+                    "if a[:2] == ['issue', 'list']:\n    print(open(%r).read() if os.path.exists(%r) else '[]')\n"
+                    "if a[:2] == ['issue', 'comment']:\n"
+                    "    if os.environ.get('FAKE_GH_FAIL'):\n        sys.exit(1)\n"
+                    "    os.makedirs(%r, exist_ok=True)\n"
+                    "    open(os.path.join(%r, '%%03d-%%s' %% (len(os.listdir(%r)), a[2])), 'w').write(a[4])\n"
+                    % (sys.executable, os.path.join(ROOT, "calls"), os.path.join(ROOT, "list.json"), os.path.join(ROOT, "list.json"), bodies, bodies, bodies))
+        for tool in ("docker", "cargo", "gh"):
+            os.chmod(os.path.join(mbin, tool), 0o755)
+        saved_path, os.environ["PATH"] = os.environ["PATH"], mbin + os.pathsep + os.environ["PATH"]
+        fake_env = ("FAKE_N_core", "FAKE_N_store", "FAKE_N_DIFF", "FAKE_PLAN", "FAKE_MISSED", "FAKE_HANG", "FAKE_EXIT", "FAKE_HEALTH",
+                    "FAKE_UP_FAIL", "FAKE_GH_FAIL")
+
+        def commit(paths, msg):
+            for path in paths:
+                os.makedirs(os.path.dirname(os.path.join(ROOT, path)), exist_ok=True)
+                open(os.path.join(ROOT, path), "a").write("x\n")
+            subprocess.run(["git", "-C", ROOT, "add", "crates"], check=True)
+            subprocess.run(["git", "-C", ROOT, "commit", "-qm", msg], check=True)
+            return git("rev-parse", "HEAD")
+        # The test binaries of the store as the real tree has them (Cargo finds tests/<name>.rs and tests/<name>/main.rs): the
+        # sets must name only binaries that exist (an "only" or a "but" list), and the fake commit holds the chain ones, whatever their number.
+        tests_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "crates", "store", "tests")
+        real = sorted(n[:-3] if n.endswith(".rs") else n for n in os.listdir(tests_dir)
+                      if n.endswith(".rs") or os.path.isfile(os.path.join(tests_dir, n, "main.rs")))
+        chain = [n for n in real if n.startswith("chain")]
+        assert chain and all(n in real for ms in MUTANT_SETS if ms[1] == "store" and ms[3] for n in ms[3][1]), \
+            "a set names a test binary that crates/store/tests lacks: %s" % real
+        for ms in MUTANT_SETS:
+            if ms[0] in ("store-writer", "store-rest"):
+                assert all(n in ms[3][1] for n in chain), "%s lacks a chain binary of crates/store/tests: %s" % (ms[0], chain)
+        store = ["crates/store/tests/%s.rs" % n for n in ["census_epoch"] + chain + ["ops", "transfer"]] + ["crates/store/tests/kit/main.rs", "crates/store/tests/kit/a.rs"]
+        c1 = commit(["crates/core/src/a.rs", "crates/core/src/b.rs", "crates/store/src/writer.rs", "crates/store/src/url.rs"] + store, "m1")
+        c2 = commit(["crates/store/tests/collect_lock.rs", "crates/store/src/writer.rs"], "m2")
+        side = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", ROOT, "update-ref", "refs/remotes/origin/dev", c2], check=True)
+
+        def refused(*argv):
+            try:
+                add_mutants(list(argv), "cargo")
+            except SystemExit as e:
+                return str(e.code)
+            raise AssertionError("not refused: %s" % (argv,))
+        with open(os.path.join(home(), "queue"), "w") as f:
+            f.write("")
+        assert "is not a commit of origin/dev" in refused(side, "crates/core/src/a.rs"), "a commit off dev"
+        assert "is not a commit of origin/dev" in refused("nosuchref", "crates/core/src/a.rs")
+        for path in ("crates/core/src", "crates/core/src/*.rs", "crates/core/src/none.rs", "crates/a.rs"):
+            assert "is not a file of a critical crate" in refused(c2, path), path  # a directory, a glob, a missing path, no critical crate
+        assert "--base nosuchref is not a commit" in refused(c2, "--base", "nosuchref", "crates/core/src/a.rs")
+        os.environ.update(FAKE_N_core="5", FAKE_N_store="120")
+        assert "needs the test binaries" in refused(c1, "crates/store/src/writer.rs"), "c1 has no collect_lock"
+        assert "needs the test binaries" in refused(c1, "crates/core/src/a.rs", "crates/store/src/writer.rs"), "a second set refused"
+        assert lines("queue") == [] and len(git("worktree", "list").splitlines()) == 1, "a refusal queues nothing, leaves no checkout"
+        said = add_mutants([c2, "--issue", "528", "crates/store/src/writer.rs", "crates/core/src/a.rs", "crates/store/src/url.rs",
+                            "crates/core/src/b.rs"], "cargo")
+        assert said == ["store-writer: 120 mutants, 3 entries", "core: 5 mutants, 1 entries", "store-rest: 120 mutants, 2 entries"], said
+        queued = [json.loads(l.split(None, 2)[2]) for l in lines("queue")]
+        assert [(e["set"], e["shard"], e["n"], e["issue"], e["base"], e["commit"]) for e in queued] == \
+            [("store-writer", [k, 3], 120, 528, None, c2) for k in range(3)] + [("core", [0, 1], 5, 528, None, c2)] + \
+            [("store-rest", [k, 2], 120, 528, None, c2) for k in range(2)], queued
+        assert queued[0]["files"] == ["crates/store/src/writer.rs"] and queued[3]["files"] == ["crates/core/src/a.rs", "crates/core/src/b.rs"]
+        assert queued[0]["tests"] == ["--lib"] + ["--test=" + n for n in sorted(["census_epoch", "collect_lock"] + chain)] and queued[3]["tests"] == [], queued
+        assert queued[4]["tests"] == ["--lib", "--test=collect_lock", "--test=kit", "--test=transfer"], "the rest: every binary but those of its list"
+        assert "mutants --list -p bigbrotr-core -f crates/core/src/a.rs -f crates/core/src/b.rs" in open(m_list).read()
+        assert [entry_size(e) for e in queued] == [40, 40, 40, 5, 60, 60] and n_max(1178, 73) == 55 and n_max(696, 73) == 91
+        print("--- mutants: --base lists the diff only; a set with no mutant queues nothing")
+        with open(os.path.join(home(), "queue"), "w") as f:
+            f.write("")
+        os.environ.update(FAKE_N_DIFF="3", FAKE_N_core="0")
+        assert add_mutants([c2, "--base", c2, "crates/store/src/writer.rs"], "cargo") == ["store-writer: 0 mutants, 0 entries"], "an empty diff"
+        assert add_mutants([c2, "crates/core/src/a.rs"], "cargo") == ["core: 0 mutants, 0 entries"] and lines("queue") == []
+        assert add_mutants([c2, "--base", c1, "crates/store/src/writer.rs"], "cargo") == ["store-writer: 3 mutants, 1 entries"]
+        assert "--in-diff" in open(m_list).read().splitlines()[-1] and json.loads(lines("queue")[0].split(None, 2)[2])["base"] == c1
+        print("--- mutants: an add while the runner rewrites the queue keeps its lines: it waits for the lock of the queue")
+        # The rewrite holds the lock until the add is seen waiting on it in /proc/locks (a "->" line on the inode of
+        # queue.lock), or has ended (a queue with no lock); then the rewrite ends without its first line, as the runner
+        # does at a result line: an add that read the queue before it had the lock writes that line back.
+        kept = lines("queue")
+        inside, go, said = threading.Event(), threading.Event(), []
+
+        def rewrite(rows):
+            inside.set()
+            assert go.wait(300), "a hang guard"
+            return rows[1:]
+        rw = threading.Thread(target=queue_edit, args=(rewrite,))
+        rw.start()
+        assert inside.wait(300), "a hang guard"
+        os.environ.update(FAKE_N_core="5")
+        adder = threading.Thread(target=lambda: said.append(add_mutants([c2, "crates/core/src/a.rs"], "cargo")))
+        adder.start()
+        qlock = os.stat(os.path.join(home(), "queue.lock"))
+        waiting = lambda: any(len(f) >= 7 and f[1] == "->" and f[2] == "FLOCK" and f[6].count(":") == 2 and
+                              tuple(int(x, b) for x, b in zip(f[6].split(":"), (16, 16, 10))) == (os.major(qlock.st_dev), os.minor(qlock.st_dev), qlock.st_ino)
+                              for f in (l.split() for l in open("/proc/locks")))
+        for _ in range(6000):  # a hang guard: the add starts git and the fake cargo first
+            if not adder.is_alive() or waiting():
+                break
+            time.sleep(0.05)
+        assert waiting() or not adder.is_alive(), "the add neither waits for the lock nor ended"
+        go.set()
+        rw.join()
+        adder.join()
+        assert said == [["core: 5 mutants, 1 entries"]] and len(kept) == 1 and lines("queue")[:-1] == kept[1:], (kept, lines("queue"))
+        assert json.loads(lines("queue")[-1].split(None, 2)[2])["set"] == "core", "the line of the add is in the queue"
+        print("--- mutants: an entry runs on engines of its own with no --timeout, posts its result on the Close issue and on "
+              "--issue, and leaves the queue at its result line")
+        compose = "compose -p bigbrotr-mutants -f compose.yaml -f ../engines.yaml --profile test"
+        engines = [compose + " down --volumes", compose + " up -d --wait clickhouse postgres s3"] + \
+            [x for s in ("clickhouse", "postgres", "s3") for x in ("%s ps -q %s" % (compose, s), "inspect -f {{if .State.Health}}"
+                                                                    "{{.State.Health.Status}}{{end}} {{.RestartCount}} id-%s" % s)] + [compose + " down --volumes"]
+        core = dict(queued[3], n=5)
+        mjobs = {"mutants": JOBS["mutants"], "fuzz": ("echo 'Done 7 runs'", r"Done (\d+) runs", 24)}
+
+        def m_run(e, at_mark=None, **fakes):
+            for path in (m_docker, m_cargo, mark):
+                os.path.exists(path) and os.remove(path)
+            at_mark and on_mark(at_mark)
+            if os.path.exists(bodies):
+                shutil.rmtree(bodies)
+            for k in fake_env:
+                os.environ.pop(k, None)
+            os.environ.update(fakes)
+            line = entry_line(e)
+            queue_edit(lambda _: [line])
+            state = run_one("mutants", mjobs, mgh, line)
+            read = lambda path: open(path).read().splitlines() if os.path.exists(path) else []
+            posted = [(n.split("-")[1], open(os.path.join(bodies, n)).read()) for n in sorted(os.listdir(bodies))] if os.path.exists(bodies) else []
+            return state, read(m_docker), read(m_cargo), posted
+        st, dock, carg, posted = m_run(core)
+        assert st == "ok" and dock == engines, (st, dock)
+        assert carg == ["mutants -p bigbrotr-core -f crates/core/src/a.rs -f crates/core/src/b.rs -j 2 --shard 0/1 --sharding round-robin "
+                        "--build-timeout-multiplier 5 -o ../mutants-out | http://bigbrotr:bigbrotr@127.0.0.1:18523 "
+                        "postgres://bigbrotr:bigbrotr@127.0.0.1:15732/postgres http://127.0.0.1:18533"], carg
+        assert [n for n, _ in posted] == ["31", "528"] and posted[0][1] == posted[1][1], posted  # the Close issue of v0.2, then --issue
+        assert "core 0/1 at %s: ok" % c2[:9] in posted[0][1] and "tested 1, caught 2, missed 1, timeout 1, unviable 3" in posted[0][1]
+        assert "- MISSED crates/core/src/a.rs:0:1:" in posted[0][1] and "- TIMEOUT crates/core/src/a.rs:9:1: replace < with <=" in posted[0][1]
+        assert lines("queue") == [] and lines("results")[-1].split()[1:4] == ["mutants", "ok", "count=1"], lines("results")[-1]
+        assert lines("results")[-1].endswith("entry=core:0/1 commit=" + c2), lines("results")[-1]
+        writer = dict(queued[0], n=120)
+        st, dock, carg, posted = m_run(dict(writer, base=c1), FAKE_EXIT="3")
+        assert st == "ok" and "--in-diff ../mutants.diff" in carg[0] and carg[0].count("--cargo-test-arg=") == 2 + len(chain) + 1, (st, carg)
+        assert "--timeout" not in carg[0] and "--cargo-test-arg=--test=collect_lock" in carg[0], "exit 3 is ok; the writer set runs its binaries"
+        print("--- mutants: failed when the baseline fails, an engine is not healthy or restarted at the end, nothing was "
+              "tested, or the comment cannot be posted; the issue names the entry")
+        for fakes in ({"FAKE_EXIT": "4"}, {"FAKE_HEALTH": "unhealthy 0"}, {"FAKE_HEALTH": "healthy 1"}, {"FAKE_PLAN": "baseline", "FAKE_EXIT": "0"},
+                      {"FAKE_GH_FAIL": "1"}, {"FAKE_UP_FAIL": "1"}):
+            before = calls().count("--title longrun/mutants failed")
+            st, dock, carg, posted = m_run(core, **fakes)
+            assert st == "failed" and lines("queue") == [] and dock[-1] == compose + " down --volumes", (fakes, st, dock)
+            issue = calls().split("--title longrun/mutants failed")[-1]
+            assert calls().count("--title longrun/mutants failed") == before + 1 and '"set":"core"' in issue, (fakes, issue[:300])
+            assert (carg == []) == ("FAKE_UP_FAIL" in fakes), "cargo runs only on engines that started"
+        with open(os.path.join(ROOT, "list.json"), "w") as f:
+            f.write("[]")
+        assert m_run(core)[0] == "failed", "no open Close issue: nobody reads the result"
+        with open(os.path.join(ROOT, "list.json"), "w") as f:
+            json.dump([{"number": 31, "title": "Close v0.2", "milestone": {"title": "v0.2"}}], f)
+        print("--- mutants: a comment over 65,536 characters goes out in parts cut at line ends")
+        st, dock, carg, posted = m_run(core, FAKE_MISSED="2000")
+        parts = [b for n, b in posted if n == "31"]
+        assert st == "ok" and len(parts) == 3 and all(len(b) <= 65536 and b.endswith("\n") for b in parts), [len(b) for b in parts]
+        assert "".join(parts).count("- MISSED ") == 2000 and "".join(parts) == "".join(b for n, b in posted if n == "528")
+        print("--- mutants: the 12 h end an entry of 2 or more mutants after its baseline and one mutant: its halves come "
+              "in its place before the result line; else failed")
+        # The 12 h end at a fact: when the fake touches its mark (after outcomes.json), the clock of watch() jumps past
+        # the limit. A limit of 1 h never ends a run of this test on the wall clock.
+        TIMEOUT, GRACE, jump, wall = {"mutants": 3600}, 20, [0.0], clock
+        clock = lambda: wall() + jump[0]
+        end_now = lambda: jump.__setitem__(0, jump[0] + 10.0 ** 9)
+        other = entry_line(dict(core, set="net"))
+        line = entry_line(dict(writer, shard=[1, 3]))
+        queue_edit(lambda _: [line, other])
+        for k in fake_env:
+            os.environ.pop(k, None)
+        os.environ["FAKE_HANG"], before = "1", calls().count("--title longrun/mutants failed")
+        os.path.exists(mark) and os.remove(mark)
+        on_mark(end_now)
+        state = run_one("mutants", mjobs, mgh, line)
+        halves = [json.loads(l.split(None, 2)[2])["shard"] for l in lines("queue")[:2]]
+        assert state == "timeout" and halves == [[1, 6], [4, 6]] and lines("queue")[2] == other, lines("queue")
+        assert lines("results")[-1].split()[2] == "timeout" and calls().count("--title longrun/mutants failed") == before, "no failed issue"
+        assert all(entry_size(dict(writer, shard=s)) == 20 for s in halves), "each half holds a mutant"
+        for e, fakes in ((writer, {"FAKE_PLAN": "baseline"}), (writer, {"FAKE_PLAN": "none"}), (dict(writer, n=3, shard=[2, 3]), {}),
+                         (writer, {"FAKE_PLAN": "torn"})):
+            st = m_run(e, end_now, FAKE_HANG="1", **fakes)[0]  # no mutant ended, no baseline, one mutant, a cut outcomes.json
+            assert st == "failed" and lines("queue") == [] and lines("results")[-1].split()[2] == "failed", (e["shard"], fakes, st)
+        assert m_run(writer, FAKE_PLAN="torn")[0] == "failed", "a cut outcomes.json: no fact, failed"
+        TIMEOUT, clock = {}, wall
+        print("--- mutants: a job of another name, queued or due, runs before the next entry; a dead runner loses no entry")
+        for k in fake_env:
+            os.environ.pop(k, None)
+        first, second = entry_line(core), entry_line(dict(core, shard=[0, 1], set="core", files=["crates/core/src/b.rs"]))
+        queue_edit(lambda _: [first, second])
+        queue_add("fuzz")
+        results = len(lines("results"))
+        runner(mjobs, mgh)
+        assert [l.split()[1] for l in lines("results")[results:]] == ["fuzz", "mutants", "mutants"] and lines("queue") == [], lines("results")
+        queue_edit(lambda _: [first])
+        results = len(lines("results"))
+        runner(dict(mjobs, drill=("echo 'Done 3 runs'", r"Done (\d+) runs", 1)), mgh)
+        assert [l.split()[1] for l in lines("results")[results:]] == ["drill", "mutants"], "a due job, not queued, runs first"
+        queue_edit(lambda _: [first])
+        os.environ["FAKE_HANG"] = "1"
+        os.path.exists(mark) and os.remove(mark)
+        on_mark(lambda: os.kill(os.getpid(), signal.SIGTERM))
+        results = len(lines("results"))
+        try:
+            runner(mjobs, mgh)
+            raise AssertionError("the runner got TERM and went on")
+        except SystemExit as e:
+            assert e.code == 128 + signal.SIGTERM, e.code
+        assert lines("queue") == [first] and len(lines("results")) == results, "TERM: the entry stays queued, no result"
+        print("--- mutants: a line with no entry (the job by its cadence, queued by the code before the entries) leaves the "
+              "queue with no result line, and the lines behind it run; status names it; a held queue keeps it")
+        del os.environ["FAKE_HANG"]
+        bare = "2026-12-19T23:00Z mutants"
+        queue_edit(lambda _: [bare, first, bare + " "])
+        open(stop, "w").close()
+        runner(mjobs, mgh)
+        assert lines("queue") == [bare, first, bare + " "], "the stop file: the runner changes nothing"
+        r = subprocess.run([sys.executable, "-c", "import runpy, sys; sys.argv = ['longrun', 'status']; g = runpy.run_path(%r, run_name='m'); "
+                            "g['main'].__globals__['ROOT'] = %r; g['main']()" % (os.path.abspath(__file__), ROOT)], capture_output=True, text=True, cwd=ROOT)
+        shown = [l for l in r.stdout.splitlines() if l.startswith("queued ")]
+        assert r.returncode == 0 and r.stdout.startswith("stopped by ") and len(shown) == 3, (r.returncode, r.stdout, r.stderr)
+        assert shown[0].startswith("queued mutants since 2026-12-19T23:00Z no entry: the runner removes it"), shown
+        assert shown[1].startswith("queued mutants since %s core 0/1 at %s" % (first.split()[0], c2[:9])), shown
+        os.remove(stop)
+        queue_add("fuzz")  # two fields too, but a job to run
+        results, failed, told = len(lines("results")), calls().count("--title longrun/mutants failed"), io.StringIO()
+        with contextlib.redirect_stdout(told):
+            runner(mjobs, mgh)
+        assert [l.split()[1:3] for l in lines("results")[results:]] == [["fuzz", "ok"], ["mutants", "ok"]] and lines("queue") == [], lines("results")
+        assert told.getvalue().count("mutants with no entry: out of the queue, no result") == 1, told.getvalue()
+        assert calls().count("--title longrun/mutants failed") == failed, "no entry ran: no failed issue"
+        # An add while the runner waits for the lock to remove the line: the added line stays and runs. The add holds
+        # the lock until the runner is seen waiting on it in /proc/locks, or has ended (a removal with no lock).
+        queue_edit(lambda _: [bare])
+        inside, ended = threading.Event(), threading.Event()
+
+        def add_late(rows):
+            inside.set()
+            for _ in range(6000):  # a hang guard
+                if waiting() or ended.is_set():
+                    break
+                time.sleep(0.05)
+            return rows + ["%s fuzz" % fmt(now())]
+        late_add = threading.Thread(target=queue_edit, args=(add_late,))
+        late_add.start()
+        assert inside.wait(300), "a hang guard"
+        results = len(lines("results"))
+        runner(mjobs, mgh)
+        ended.set()
+        late_add.join()
+        assert [l.split()[1:3] for l in lines("results")[results:]] == [["fuzz", "ok"]] and lines("queue") == [], (lines("results")[results:], lines("queue"))
+        print("--- mutants: the engines take no port of compose.yaml (the shared engines hold them); s3 has the command of "
+              "compose.yaml on the one port that the tests and ClickHouse both reach")
+        dev = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "compose.yaml")).read()
+        published = lambda text: set(re.findall(r"127\.0\.0\.1:(\d+):", text))
+        s3 = lambda text: json.loads(re.search(r"^  s3:\n(?:    .*\n)*?    command: (?:!override )?(\[[^\]]*\])", text, re.M).group(1))
+        port = [a.split("=")[1] for a in s3(MUTANTS_ENGINES) if a.startswith("-s3.port=")][0]
+        assert published(MUTANTS_ENGINES) and not published(MUTANTS_ENGINES) & published(dev), (published(MUTANTS_ENGINES), published(dev))
+        assert s3(MUTANTS_ENGINES) == ["-s3.port=" + port if a.startswith("-s3.port=") else a for a in s3(dev)], s3(dev)
+        used = re.findall(r"127\.0\.0\.1:(\d+)", carg[0])
+        assert len(used) == 3 and set(used) <= published(MUTANTS_ENGINES) and used[2] == port, used
+        assert "127.0.0.1:%s:%s" % (port, port) in MUTANTS_ENGINES and "127.0.0.1:%s/healthz" % port in MUTANTS_ENGINES
+        for k in fake_env:
+            os.environ.pop(k, None)
+        os.environ["PATH"] = saved_path
+        queue_edit(lambda _: [])
+        os.remove(mark)
+        subprocess.run(["git", "-C", ROOT, "update-ref", "-d", "refs/remotes/origin/dev"], check=True)  # the cases below run head
         print("--- READY again at the start and after a failed run: a record reset while queued or while it runs gives no result")
         # The READY file writes to ready.asked whether the hold file is there. When the file block is there, it
         # removes it, touches mark and waits up to 10 s for the file go.
@@ -923,7 +1597,7 @@ def self_test():
         assert open(asked).read().split() == ["held"] * 3, "a run that ended ok asks READY once, before the start"
         STUDY, READY = {"dens": 523}, {}
     print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, memory wait, one runner, "
-          "memory declarations, REQUIRES, PATHS, READY, LONGRUN_BASE, leave at start, mutants, study, "
+          "the bound of systemd, memory declarations, the flags and stacks of the load test jobs, REQUIRES, PATHS, READY, leave at start, study, mutants entries (add, run, states, halves, comments, order, the queue lock, a line with no entry), "
           "pause while a full gate runs, the project of write-path, the write-path window, TERM then KILL after the grace, "
           "READY at the start and after a failure, under the hold and the TERM handler")
 
@@ -931,6 +1605,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("what", nargs="?", choices=("start", "add", "status", "late", "run"))
     ap.add_argument("job", nargs="?")
+    ap.add_argument("rest", nargs=argparse.REMAINDER, help="add mutants: COMMIT [--base COMMIT] [--issue N] FILE...")
     ap.add_argument("--self-test", action="store_true", help="offline test with fake jobs")
     opt = ap.parse_args()
     if opt.self_test:
@@ -942,7 +1617,7 @@ def main():
         print("tools/longrun: stopped by %s: nothing queued or started" % os.path.join(home(), "stop"))
     elif opt.what == "start":
         git("fetch", "--quiet", "origin", "dev")
-        for job in due(JOBS, git("rev-parse", "--verify", "--quiet", "origin/dev"), now()):
+        for job in due(JOBS, git("rev-parse", "--verify", "--quiet", DEV), now()):
             queue_add(job)
         if lines("queue") and not os.path.isdir(os.path.join(home(), "lock")):
             subprocess.Popen([sys.executable, os.path.abspath(__file__), "run"], cwd=ROOT, stdin=subprocess.DEVNULL,
@@ -952,14 +1627,20 @@ def main():
     elif opt.what == "add":
         if opt.job not in JOBS:
             sys.exit("tools/longrun: no job %r in JOBS" % opt.job)
-        said = add(opt.job)
-        said and print(said)
+        if opt.job == "mutants":
+            print("\n".join(add_mutants(opt.rest)))
+        else:
+            said = add(opt.job)
+            said and print(said)
     elif opt.what == "status":
         done = last(JOBS)
         if os.path.exists(os.path.join(home(), "stop")):
             print("stopped by %s" % os.path.join(home(), "stop"))
-        print("\n".join(["%s %s" % (j, " ".join(done[j][2:]) + " at " + done[j][0] if j in done else "no result yet") for j in JOBS]
-                        + [("queued %s since %s " % (j, t) + waits(j)).strip() for t, j in (l.split() for l in lines("queue"))]))
+        print("\n".join("%s %s" % (j, " ".join(done[j][2:]) + " at " + done[j][0] if j in done else "no result yet") for j in JOBS))
+        for l in lines("queue"):
+            t, job = l.split()[:2]
+            entry = "" if job != "mutants" else "no entry: the runner removes it" if no_entry(l) else entry_name(json.loads(l.split(None, 2)[2]))
+            print(" ".join(filter(None, ("queued %s since %s" % (job, t), entry, waits(job)))))
     elif opt.what == "late":
         print("\n".join(late(JOBS, now())))
     else:

@@ -33,10 +33,13 @@
 # the bytes of the folders of the database (du: the parts in flight and the outdated parts with the rest;
 # system.columns says 0 for a compact part), the parts per partition and the merges. The peak disk need is the largest
 # of those bytes less the active parts at the end (du less the outdated parts). And every READ_EVERY s a round of the
-# reads of docs/spec/api.md#read-paths that v0.3 has (bb.event_by_id, bb.sightings_of, bb.presence_of) as the user
-# reader, warm, then cold (the engine caches dropped, the page cache of the parts the read touches dropped). Keys: ids
-# of each month, some of them of the restricted kinds (4, 1059, 78, 30078); a key is never printed. A read that fails
-# counts in the p99 at the time limit of the reader profile (READ_LIMIT_MS), and the failed reads are counted.
+# reads of docs/spec/api.md#read-paths as the user reader, warm, then cold (the engine caches dropped, the page cache
+# of the parts the read touches dropped), one path at a time (PATHS): the views of v0.3 bb.event_by_id,
+# bb.sightings_of and bb.presence_of, and the SQL of five rows of read-paths on the tables (read_sql): address,
+# by_author, tags, by_time and relay_sightings (the query of gates/density/run). Keys of each month, from the rows of
+# its copy 0: ids, some of them of the restricted kinds (4, 1059, 78, 30078), a replaceable kind and an author, an
+# author, a single-letter tag, a kind, a relay and a time; a key is never printed. A read that fails counts in the p99
+# at the time limit of the reader profile (READ_LIMIT_MS), and the failed reads are counted.
 #
 # A full gate pauses these engines (tools/longrun, PAUSE): a watcher reads the freeze of the ClickHouse container from
 # its cgroup; an epoch or a read that saw the freeze is not measured, and the backlog time counts only the time the
@@ -462,20 +465,42 @@ step_settle() {  # the merges of the fill, at most SETTLE_MAX s; then the part c
   log "before the sync: $(awk '{ s += $3 } END { print s }' "$OUT/before.tsv") parts in $(wc -l < "$OUT/before.tsv") partitions"
 }
 
-keys() {  # the read keys: per month, ids of copy 0 among the profile rows it wrote, some of the restricted kinds
-  local i k per=$(( (N_WARM + N_COLD) * 4 / N + 1 )) r
+PATHS="event_by_id sightings_of presence_of address by_author tags by_time relay_sightings"
+key_file() {  # PATH: the file of its keys, one key per line: its fields, then the partition of events its read touches
+  case $1 in event_by_id|sightings_of|presence_of) echo "$OUT/keys-id.tsv";; *) echo "$OUT/keys-$1.tsv";; esac
+}
+tag_keys() {  # SOURCE PART LIMIT: the keys of path tags from the rows (n, tags) of SOURCE: the first single-letter tag
+  # with a value of a row, name and value in hex (a tag is relay data). An empty value would be an empty field, which
+  # read -a in key() drops: so a tag with an empty value is no key.
+  q "SELECT lower(hex(t[1])), lower(hex(t[2])), '$2' FROM (
+       SELECT n, arrayFirst(x -> length(x) >= 2 AND x[2] != '' AND match(x[1], '^[A-Za-z]\$'), tags) AS t FROM $1)
+     WHERE length(t) >= 2 ORDER BY cityHash64(n) LIMIT $3 FORMAT TSV"
+}
+keys() {  # the read keys of each path: per month, from the profile rows that its copy 0 wrote, as the inserts make them
+  local i k ca per=$(( (N_WARM + N_COLD) * 4 / N + 1 )) r f last=${PART[$((N - 1))]}
+  local pk rows
   r=$(( per / 4 + 1 ))
-  : > "$OUT/keys.tsv"
+  for f in id address by_author tags by_time relay_sightings; do : > "$OUT/keys-$f.tsv"; done
   for i in $(seq 0 $((N - 1))); do
-    k=$((1000 * (i + 1)))
+    k=$((1000 * (i + 1))); ca=$(month_ca "$k" "${START[$i]}" "${LEN[$i]}")
+    pk="lower(hex(SHA256(concat(pubkey, '$k'))))"; rows="FROM $PROF.raw WHERE n < ${HI0[$i]}"
     q "SELECT lower(hex(SHA256(concat(id, '$SEED', '$k')))), '${PART[$i]}' FROM (
-         (SELECT id FROM $PROF.raw WHERE n < ${HI0[$i]} AND kind NOT IN ($RESTRICTED) ORDER BY cityHash64(n) LIMIT $per)
+         (SELECT id $rows AND kind NOT IN ($RESTRICTED) ORDER BY cityHash64(n) LIMIT $per)
          UNION ALL
-         (SELECT id FROM $PROF.raw WHERE n < ${HI0[$i]} AND kind IN ($RESTRICTED) ORDER BY cityHash64(n) LIMIT $r))
-       FORMAT TSV" >> "$OUT/keys.tsv"
+         (SELECT id $rows AND kind IN ($RESTRICTED) ORDER BY cityHash64(n) LIMIT $r))
+       FORMAT TSV" >> "$OUT/keys-id.tsv"
+    # address: a replaceable kind and its author (docs/spec/data.md#current-state, the coordinate)
+    q "SELECT kind, $pk, '${PART[$i]}' $rows AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999)
+       ORDER BY cityHash64(n) LIMIT $per FORMAT TSV" >> "$OUT/keys-address.tsv"
+    q "SELECT $pk, '${PART[$i]}' $rows ORDER BY cityHash64(n) LIMIT $per FORMAT TSV" >> "$OUT/keys-by_author.tsv"
+    # tags and by_time read the newest rows of a tag or a kind: every copy holds them, the newest in the last month
+    tag_keys "(SELECT n, tags $rows)" "$last" "$per" >> "$OUT/keys-tags.tsv"
+    q "SELECT kind, '$last' $rows ORDER BY cityHash64(n) LIMIT $per FORMAT TSV" >> "$OUT/keys-by_time.tsv"
+    q "SELECT relays[1 + cityHash64(n) % length(relays)], $ca, '${PART[$i]}' FROM $PROF.sets WHERE n < ${HI0[$i]}
+       ORDER BY cityHash64(n) LIMIT $per FORMAT TSV" >> "$OUT/keys-relay_sightings.tsv"
   done
-  shuf --random-source=<(yes 2> /dev/null) "$OUT/keys.tsv" -o "$OUT/keys.tsv"
-  log "read keys: $(wc -l < "$OUT/keys.tsv"), $(q "SELECT count() FROM $PROF.raw WHERE kind IN ($RESTRICTED)") profile events of the restricted kinds"
+  for f in "$OUT"/keys-*.tsv; do shuf --random-source=<(yes 2> /dev/null) "$f" -o "$f"; done
+  log "read keys: $(cat "$OUT"/keys-*.tsv | wc -l), $(q "SELECT count() FROM $PROF.raw WHERE kind IN ($RESTRICTED)") profile events of the restricted kinds"
 }
 
 CACHES="MARK CACHE,UNCOMPRESSED CACHE,PRIMARY INDEX CACHE,QUERY CONDITION CACHE,MMAP CACHE,PAGE CACHE,INDEX MARK CACHE,INDEX UNCOMPRESSED CACHE,QUERY CACHE"
@@ -489,11 +514,51 @@ cold() {  # PARTITION: every engine cache, then the page cache of the parts a re
   ex -i "$f" clickhouse sh -c 'xargs -I @ find @ -type f \( -name "*.bin" -o -name "*mrk*" -o -name "*.cidx" \
       -o -name "*.idx" \) -exec dd if={} iflag=nocache count=0 status=none \;'
 }
-read_sql() {  # PATH ID
+# The events key range of each of the 100 locator rows in n, one startsWith of its pubkey prefix n[i].3 each: the
+# engine finds no key range through substring(pubkey, 1, 4), only through a constant prefix (bb.feed, 0006_reader.sql).
+STARTS="startsWith(e.pubkey, n[1].3)"
+for i in $(seq 2 100); do STARTS+=" OR startsWith(e.pubkey, n[$i].3)"; done
+read_sql() {  # PATH KEY...: the read of PATH (docs/spec/api.md#read-paths) for the fields of one line of its keys
   case "$1" in
-    event_by_id) echo "SELECT * FROM bb.event_by_id(id = '$2') FORMAT Null";;
-    sightings_of) echo "SELECT * FROM bb.sightings_of(id = '$2') FORMAT Null";;
-    presence_of) echo "SELECT * FROM bb.presence_of(id = '$2', at = '2030-01-01 00:00:00.000') FORMAT Null";;
+    event_by_id) echo "SELECT * FROM bb.event_by_id(id = '$2')";;
+    sightings_of) echo "SELECT * FROM bb.sightings_of(id = '$2')";;
+    presence_of) echo "SELECT * FROM bb.presence_of(id = '$2', at = '2030-01-01 00:00:00.000')";;
+    # KIND PUBKEY: the winner of the coordinate (data.md#current-state): its versions from the events key, the
+    # future rule with one sightings key read per version (every event of this run has sightings), the highest
+    # created_at, then the lowest id
+    address) echo "SELECT * FROM $DB.events WHERE kind = $2 AND pubkey = unhex('$3')
+                     AND (created_at, id) IN (
+                       SELECT created_at, id FROM $DB.sightings
+                       WHERE (created_at, id) IN (SELECT created_at, id FROM $DB.events WHERE kind = $2 AND pubkey = unhex('$3'))
+                       GROUP BY created_at, id HAVING created_at <= toUnixTimestamp(min(first_seen)) + 86400)
+                   ORDER BY created_at DESC, id LIMIT 1";;
+    # PUBKEY: the newest 100 of an author, through by_author, then the events key
+    by_author) echo "SELECT * FROM $DB.events WHERE pubkey = unhex('$2')
+                       AND (kind, created_at, substring(id, 1, 8)) IN (
+                         SELECT kind, created_at, id8 FROM $DB.by_author WHERE pk8 = substring(unhex('$2'), 1, 8)
+                         ORDER BY created_at DESC LIMIT 100)
+                     ORDER BY created_at DESC, id LIMIT 100";;
+    # NAME VALUE (hex): the newest 100 events with the tag, through tags, then the events key range of each row; a
+    # prefix only narrows, the tags of the event decide
+    tags) echo "WITH (SELECT groupArray((kind, created_at, pk4)) FROM (
+                       SELECT DISTINCT kind, created_at, pk4 FROM $DB.tags WHERE name = unhex('$2') AND value = unhex('$3')
+                       ORDER BY created_at DESC LIMIT 100)) AS n
+                SELECT * FROM $DB.events AS e
+                WHERE ($STARTS) AND has(n, (e.kind, e.created_at, substring(e.pubkey, 1, 4)))
+                  AND arrayExists(t -> t[1] = unhex('$2') AND t[2] = unhex('$3'), e.tags)
+                ORDER BY created_at DESC, id LIMIT 100";;
+    # KIND: the newest 100 of a kind, through by_time, then the events key range of each row (bb.feed on the tables)
+    by_time) echo "WITH (SELECT groupArray((created_at, id8, pk4)) FROM (
+                          SELECT DISTINCT created_at, id8, pk4 FROM $DB.by_time WHERE kind = $2
+                          ORDER BY created_at DESC, id8 DESC, pk4 DESC LIMIT 100)
+                        SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024) AS n
+                   SELECT * FROM $DB.events AS e
+                   WHERE e.kind = $2 AND ($STARTS) AND has(n, (e.created_at, substring(e.id, 1, 8), substring(e.pubkey, 1, 4)))
+                   ORDER BY created_at DESC, id";;
+    # RELAY TIME: the relay page, the newest 100 sightings of the hour before TIME (gates/density/run)
+    relay_sightings) echo "SELECT created_at, id, method, min(first_seen) FROM $DB.sightings
+                           WHERE created_at > $3 - 3600 AND created_at <= $3 AND relay = $2
+                           GROUP BY created_at, id, method ORDER BY created_at DESC LIMIT 100";;
   esac
 }
 rq() {  # SQL PATH MODE QUERY_ID: one read as reader. A read that fails is an outcome, not an error of the run: its
@@ -504,27 +569,36 @@ rq() {  # SQL PATH MODE QUERY_ID: one read as reader. A read that fails is an ou
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$4" "$2" "$3" "$t0" "$(now_ns)" "$rc" >> "$OUT/reads-issued.tsv"
   [ "$rc" = 0 ] || log "read $4 failed: curl exit $rc"
 }
+key() {  # PATH N: the read of line N (mod the count) of the keys of PATH, and the partition it touches: SQL in KEY_SQL,
+  # partition in KEY_PART
+  local f a
+  f=$(key_file "$1")
+  read -r -a a <<< "$(sed -n "$(( $2 % $(wc -l < "$f") + 1 ))p" "$f")"
+  KEY_PART=${a[-1]}
+  KEY_SQL="$(read_sql "$1" "${a[@]:0:${#a[@]}-1}") FORMAT Null"
+}
 reads_loop() {  # a round every READ_EVERY s until killed: per path N_WARM warm reads, then N_COLD cold reads
-  local round=0 path i id part next
-  mapfile -t KEYS < "$OUT/keys.tsv"
-  local nk=${#KEYS[@]} at=0
-  [ "$nk" -gt 0 ] || { cut "reads: no read keys"; return 1; }
+  local round=0 path i next at=0 f
+  for path in $PATHS; do
+    f=$(key_file "$path")
+    [ -s "$f" ] || { cut "reads: no read keys of path $path"; return 1; }
+  done
   while :; do
     next=$(($(date +%s) + READ_EVERY))
     round=$((round + 1))
-    for path in event_by_id sightings_of presence_of; do
-      read -r id part <<< "${KEYS[$((at % nk))]}"
-      curl -sS -u "$READER" "$URL?query_id=mm-warmup-$round-$path" --data-binary "$(read_sql "$path" "$id")" \
+    for path in $PATHS; do
+      key "$path" "$at"
+      curl -sS -u "$READER" "$URL?query_id=mm-warmup-$round-$path" --data-binary "$KEY_SQL" \
         > /dev/null 2>> "$OUT/run.log" || true   # not measured
       for i in $(seq 1 "$N_WARM"); do
-        read -r id part <<< "${KEYS[$(((at + i) % nk))]}"
-        rq "$(read_sql "$path" "$id")" "$path" warm "mm-read-$round-$path-warm-$i-$part"
+        key "$path" $((at + i))
+        rq "$KEY_SQL" "$path" warm "mm-read-$round-$path-warm-$i-$KEY_PART"
       done
       for i in $(seq 1 "$N_COLD"); do
-        read -r id part <<< "${KEYS[$(((at + N_WARM + i) % nk))]}"
+        key "$path" $((at + N_WARM + i))
         # an exec refused by a pause waits in ex; any other failure ends the reads, and the run fails (bg_ended)
-        cold "$part" || { cut "reads: the cache drop of a cold read failed, see run.log; the reads stopped"; exit 1; }
-        rq "$(read_sql "$path" "$id")" "$path" cold "mm-read-$round-$path-cold-$i-$part"
+        cold "$KEY_PART" || { cut "reads: the cache drop of a cold read failed, see run.log; the reads stopped"; exit 1; }
+        rq "$KEY_SQL" "$path" cold "mm-read-$round-$path-cold-$i-$KEY_PART"
       done
     done
     at=$((at + N_WARM + N_COLD))
@@ -644,11 +718,35 @@ self_test_pause() {  # a pause of both engines as tools/longrun makes it (docker
 self_test_fail_read() {  # a read that throws in the engine, as path failcheck: it must count as failed, at the limit
   rq "SELECT throwIf(1, 'multimonth self-test') FORMAT Null" failcheck warm "mm-read-0-failcheck-warm-1-0"
 }
+self_test_found() {  # each path finds rows for the first key of each partition in its keys: a read of nothing would
+  # be fast for no reason. The source of truth: the keys come from the profile rows that copy 0 of each month wrote.
+  local path i n bad=0
+  for path in $PATHS; do
+    for i in $(awk '!seen[$NF]++ { print NR - 1 }' "$(key_file "$path")"); do
+      key "$path" "$i"
+      if ! n=$(curl -sS --fail-with-body -u "$READER" "$URL" --data-binary "SELECT count() FROM (${KEY_SQL% FORMAT Null})") \
+        || ! [ "$n" -gt 0 ] 2> /dev/null; then
+        log "self-test: path $path read no row for a key of partition $KEY_PART: $n"; bad=1
+      fi
+    done
+  done
+  return "$bad"
+}
+self_test_tag_key() {  # a row whose first single-letter tag has an empty value (["d", ""], 171 events of bucket 00):
+  # its key is its next tag, and key() makes the read of it (before, the empty field made $3 of read_sql unbound)
+  ( OUT=$OUT/tag-key; mkdir -p "$OUT"
+    tag_keys "(SELECT 0 AS n, [['d', ''], ['x'], ['p', 'v']] AS tags)" 202611 1 > "$OUT/keys-tags.tsv"
+    key tags 0
+    [ "$KEY_PART" = 202611 ] && [[ $KEY_SQL == *"name = unhex('70') AND value = unhex('76')"* ]] ) \
+    || { log "self-test: a first tag with an empty value made no read of the next tag"; return 1; }
+}
 self_test_measures() {  # after step_measures: the measures the held-out check reads, and the failed read
-  local f=$OUT/measures.jsonl bad=0 path n
-  for path in event_by_id sightings_of presence_of; do
-    n=$(jq -s --arg p "$path" '[.[] | select(.name == "read_ms" and .path == $p)] | length' "$f")
-    [ "$n" = 1 ] || { log "self-test: $n measures read_ms of path $path, want 1"; bad=1; }
+  local f=$OUT/measures.jsonl bad=0 path n m
+  for path in $PATHS; do
+    for m in read_ms read_p50_ms; do
+      n=$(jq -s --arg p "$path" --arg m "$m" '[.[] | select(.name == $m and .path == $p)] | length' "$f")
+      [ "$n" = 1 ] || { log "self-test: $n measures $m of path $path, want 1"; bad=1; }
+    done
   done
   n=$(jq -s '[.[] | select(.name == "reads_failed" and .path == "failcheck") | .value] | add // 0' "$f")
   [ "$n" = 1 ] || { log "self-test: the read that throws counted $n failed, want 1"; bad=1; }
@@ -859,6 +957,8 @@ step_sync
 SELF_OK=1
 if [ "$SELF_TEST" = 1 ]; then
   self_test_parts || SELF_OK=0
+  self_test_found || SELF_OK=0
+  self_test_tag_key || SELF_OK=0
   self_test_pause || SELF_OK=0
   self_test_fail_read
 fi
@@ -876,7 +976,8 @@ echo "months $MONTHS_DONE"
 if [ "$SELF_TEST" = 1 ]; then
   [ "$SELF_OK" = 1 ] || { echo "self-test FAILED, see $OUT/run.log" >&2; exit 1; }
   echo "self-test ok: a new part in each of the $((2 * N)) month partitions after the sync; an exec during a pause waited, so"
-  echo "  did one that the daemon refused, and no loop ended; a read that throws counted failed at $READ_LIMIT_MS ms; one"
-  echo "  read_ms per path; the backlog cleared after the month merges; the locators equal the events; only a run with no"
-  echo "  flag and no cut left its report in loadtest; the DDL equals migrate"
+  echo "  did one that the daemon refused, and no loop ended; each of the 8 read paths found rows; a first tag with an"
+  echo "  empty value keys the next tag; a read that throws counted failed at $READ_LIMIT_MS ms; one read_ms and one"
+  echo "  read_p50_ms per path; the backlog cleared after the month merges; the locators equal the events; only a run with"
+  echo "  no flag and no cut left its report in loadtest; the DDL equals migrate"
 fi

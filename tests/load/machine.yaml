@@ -1,0 +1,24 @@
+# The small simulated machine of the load test (`tests/load/run --machine ssd|hdd`), read after tests/load/compose.yaml:
+# the block IO of the data volumes of ClickHouse and PostgreSQL throttled on the disk that holds them, so the product
+# runs where a write or an fsync waits for a small disk, not only for the QEMU disk of the development host with its
+# write-back cache. The harness (bigbrotr-replay loadtest, `machine.rs`) sets every variable below, and with them
+# `memory = "8GB"` (the limits of the containers are its shares) and BB_LOAD_CPUS of 4 cores shared by every
+# container, the harness itself on other cores.
+#
+# BB_LOAD_DISK: the block device of the Docker root folder, where the named volumes live (/dev/block/MAJ:MIN of the
+# whole disk). BB_LOAD_*_BPS (bytes a second) and BB_LOAD_*_IOPS (operations a second): the profile.
+#   ssd  400 MB/s read and write, 20,000 read and write IOPS   (a small SATA SSD, below its sheet values: start values)
+#   hdd  160 MB/s read and write, 150 read and write IOPS        (one 7,200 rpm disk: start values)
+# Docker sets these limits per container: ClickHouse and PostgreSQL each get the profile, so together they can take
+# up to twice it.
+
+x-disk: &disk
+  blkio_config:
+    device_read_bps: [{path: "${BB_LOAD_DISK:?}", rate: "${BB_LOAD_READ_BPS:?}"}]
+    device_write_bps: [{path: "${BB_LOAD_DISK:?}", rate: "${BB_LOAD_WRITE_BPS:?}"}]
+    device_read_iops: [{path: "${BB_LOAD_DISK:?}", rate: "${BB_LOAD_READ_IOPS:?}"}]
+    device_write_iops: [{path: "${BB_LOAD_DISK:?}", rate: "${BB_LOAD_WRITE_IOPS:?}"}]
+
+services:
+  clickhouse: *disk
+  postgres: *disk

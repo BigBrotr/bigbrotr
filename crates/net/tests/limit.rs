@@ -983,7 +983,8 @@ mod limit {
     /// does not come, the pool stays as the test holds it, and after 10 s unread the live session ends at the instant
     /// the reads stopped. When the test frees the pool the message takes its one byte, both are read, and the pool
     /// returns to 0. A message whose rest is above the whole pool ends the socket with the message-limit gap, as a
-    /// message above the limit. A stop during the wait ends the session at the instant the reads stopped.
+    /// message above the limit, also a rest above what the pool holds beside the earlier fragments of the message. A
+    /// stop during the wait ends the session at the instant the reads stopped.
     #[tokio::test(start_paused = true)]
     async fn message_pool_before_read() {
         let (_raw, mut run, mut conn, pool, open) = small_pool().await;
@@ -1036,6 +1037,26 @@ mod limit {
             &event_message(events[0].clone(), RESERVE + rest),
         ))
         .await;
+        let end = run.end().await;
+        assert_eq!(
+            (end.session, end.status),
+            (open.session, Status::Interrupted)
+        );
+        assert!(
+            end.filter.ends_with(r#","gap":"message_limit"}"#),
+            "{}",
+            end.filter
+        );
+        assert_eq!(pool.in_use(PoolKind::Message), 0);
+        let _again = raw.accept().await;
+        drop(run);
+
+        // A message in two fragments: the first holds 600 B of the pool, and the rest of the second, 900 B, is above
+        // what the pool holds beside them. It would wait on itself: it ends the socket as one above the whole pool.
+        let (raw, mut run, mut conn, pool, open) = small_pool().await;
+        let message = event_message(events[0].clone(), RESERVE + 1_500);
+        conn.send(&frame(false, 1, &message[..RESERVE + 600])).await;
+        conn.send(&frame(true, 0, &message[RESERVE + 600..])).await;
         let end = run.end().await;
         assert_eq!(
             (end.session, end.status),

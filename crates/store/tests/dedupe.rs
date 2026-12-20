@@ -130,7 +130,7 @@ fn sealed(mut epoch: Epoch) -> Epoch {
 async fn fallback_reads(db: &TempDb, n: usize) -> usize {
     let reads: Vec<String> = db
         .query_log(
-            "SELECT query_id FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+            "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
              AND query_kind = 'Select' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)')",
             n,
         )
@@ -828,7 +828,7 @@ fn skip_copy(map: &mut Map, e: &Event, relay: RelayId, recv_ms: i64) -> bool {
     let policy = SKIP.get_or_init(|| KindPolicy::all(Level::Skip));
     assert!(matches!(
         admit(&r, policy, 1 << 20, |_| None),
-        Err(Reject::Skipped)
+        Err(Reject::Skipped { .. })
     ));
     map.skip(&parse(&raw).unwrap().event, recv_ms)
 }
@@ -1149,4 +1149,87 @@ async fn window_load_grows_the_map_beside_an_open_epoch() {
     for id in &ids {
         assert_eq!(map.lookup(&event_id(id)), Seen::Unsure);
     }
+}
+
+// Property: with provenance `off` a window loads from `events`: 10,000 events stored with no sighting all load, a
+// stored id is `Known` (no fingerprint yet: its first copy gets the full check), an id not stored is `Unsure` to the
+// map and `New` once it enters, and ClickHouse ran no read of `sightings` in this database. The same window with
+// provenance `all` knows none of them, so the load cannot have come from `sightings`. Source of truth:
+// docs/spec/collect.md#dedupe-map ("With `provenance = "off"` ... window loads read `events` by `created_at`
+// range"), the ids the test stored, and `system.query_log`.
+#[tokio::test]
+async fn window_from_events_when_off() {
+    let db = TempDb::new().await;
+    let relays = relays(&db, 1).await;
+    let events = synthetic(10_001);
+    let (stored, new) = events.split_at(10_000);
+    let mut epoch = testkit::epoch(1);
+    testkit::provenance_off(&mut epoch);
+    let mut writer_map = Map::new();
+    for e in stored {
+        let a = admit_by(&writer_map, e, relays[0], NOW_MS).unwrap();
+        let seen = writer_map.enter(&a, 1);
+        epoch.push(a, seen);
+    }
+    db.writer().await.commit(&sealed(epoch)).await.unwrap();
+    for (table, rows) in [("events", 10_000), ("sightings", 0)] {
+        let n: u64 = db
+            .clickhouse()
+            .query(&format!("SELECT count() FROM {table}"))
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(n, rows, "{table}");
+    }
+
+    let from = events.iter().map(|e| e.created_at).min().unwrap();
+    let to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
+    let mut map = Map::new();
+    let w = map.load_window(
+        Window::read(db.store(), from, to, &relays, false)
+            .await
+            .unwrap(),
+    );
+    for e in stored {
+        assert!(
+            matches!(map.lookup(&e.id), Seen::Known { sig8: None }),
+            "{:?}",
+            e.id
+        );
+    }
+    assert_eq!(map.local_set(w, relays[0]).unwrap().len(), 10_000);
+    let fresh = admit_by(&map, &new[0], relays[0], NOW_MS).unwrap();
+    assert!(matches!(map.lookup(&new[0].id), Seen::Unsure));
+    assert_eq!(map.enter(&fresh, 2), Seen::New);
+    let again = admit_by(&map, &stored[7], relays[0], NOW_MS).unwrap();
+    assert!(matches!(
+        map.enter(&again, 2),
+        Seen::Known { sig8: Some(_) }
+    ));
+
+    // Every read of `table` in this database but the row counts of this test.
+    let reads = |table: &str| {
+        format!(
+            "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query_kind = 'Select' AND has(tables, '{}.{table}') \
+             AND NOT startsWith(query, 'SELECT count() FROM {table}')",
+            db.name()
+        )
+    };
+    // The load read `events`; once its row is in the log, a read of `sightings` before it would be there too.
+    let events_reads: Vec<String> = db.query_log(&reads("events"), 1).await;
+    assert!(!events_reads.is_empty());
+    let sightings_reads: Vec<String> = db.query_log(&reads("sightings"), 0).await;
+    assert_eq!(sightings_reads, Vec::<String>::new());
+
+    // The control: the same window with provenance `all` reads `sightings`, which holds none of the ids.
+    let mut all = Map::new();
+    all.load_window(
+        Window::read(db.store(), from, to, &relays, true)
+            .await
+            .unwrap(),
+    );
+    assert!(matches!(all.lookup(&stored[0].id), Seen::Unsure));
+    let sightings_reads: Vec<String> = db.query_log(&reads("sightings"), 1).await;
+    assert_eq!(sightings_reads.len(), 1, "the log sees a read of sightings");
 }

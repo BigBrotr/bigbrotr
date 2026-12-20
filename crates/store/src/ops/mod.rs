@@ -7,54 +7,103 @@ pub mod compact;
 pub mod doctor;
 pub mod progress;
 pub mod prune;
+pub mod rebuild;
 pub mod reconcile;
+pub mod repair;
 pub mod restore;
 pub mod scrub;
 
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::time::Duration;
+
 use bigbrotr_core::doc::Document;
 use serde::Serialize;
+use tokio_postgres::GenericClient;
 
 use self::backup::target::Target;
 use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
-use crate::{Error, Store};
+use crate::pg::Again;
+use crate::pg::rows::marked_day::Locator;
+use crate::{Error, Store, pg_error};
 
-/// What a command needs from outside the store: `[resources] disk_free_min` of the configuration file and the backup
-/// target `BIGBROTR_BACKUP_URL`. A database command does not read the configuration file: the app that has read it sets
-/// `disk_free_min`. clap fills it with `Default`: the environment of the process, and no `disk_free_min`, so a command
-/// that needs it and was not given it never guesses one that differs from the file collect runs with.
+/// The locators that the chain writes, that a mark names and that `maintain rebuild` rebuilds
+/// (docs/spec/data.md#locators). `by_arrival` (v0.4) is never marked: it is written with the bodies.
+pub const LOCATORS: [Locator; 4] = [
+    Locator::IdIndex,
+    Locator::Tags,
+    Locator::ByTime,
+    Locator::ByAuthor,
+];
+
+/// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
+/// found no error other than the refusal of collect of this build (`this-build`; docs/spec/deploy.md#backup): its path
+/// and its `[resources] disk_free_min`. One value, so `backup run` copies the file whose `disk_free_min` it runs with:
+/// the `BIGBROTR_CONFIG` of the process names another file when `-c` is given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub path: PathBuf,
+    pub disk_free_min: DiskFreeMin,
+}
+
+/// What a command needs from outside the store: the configuration file and its `[resources] disk_free_min`, the backup
+/// target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the secret files, the SQL users and the
+/// path of `bigbrotr.toml.restored`. A database command does not read the configuration file: the app that has read
+/// and checked it sets `config`. clap fills it with `Default`: the environment of the process, and no `config`, so a
+/// command that needs it and was not given it never guesses a `disk_free_min` that differs from the file collect runs
+/// with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
-    /// `None`: the app did not read it. `backup verify` then refuses; `doctor` shows no guards.
-    pub disk_free_min: Option<DiskFreeMin>,
+    /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
+    /// refuse; `doctor` shows no guards.
+    pub config: Option<Checked>,
     /// `None`: no target, a setup gap (docs/spec/deploy.md#backup).
     pub backup_url: Option<String>,
+    /// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, by default `/run/secrets/backup_credentials`.
+    pub credentials: PathBuf,
+    /// The folder of the secret files `ch_<user>`: `BIGBROTR_SECRETS_DIR`, by default `/run/secrets`
+    /// (docs/spec/deploy.md#secrets).
+    pub secrets: PathBuf,
+    /// The SQL users whose passwords the user step of `restore` sets: `migrations::users::USERS`.
+    pub users: Vec<String>,
+    /// `bigbrotr.toml.restored` in the working folder: the install folder in the `cli` container, beside
+    /// `bigbrotr.toml` (docs/spec/deploy.md#compose, `working_dir`).
+    pub restored: PathBuf,
 }
 
 impl Default for Facts {
     fn default() -> Facts {
         Facts {
-            disk_free_min: None,
+            config: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
+            credentials: backup::credentials_file(),
+            secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
+                .map_or_else(|| PathBuf::from("/run/secrets"), PathBuf::from),
+            users: migrations::users::USERS.map(str::to_owned).to_vec(),
+            restored: PathBuf::from("bigbrotr.toml.restored"),
         }
     }
 }
 
 impl Facts {
-    /// The target of `backup_url`, with the S3 credentials of `BIGBROTR_BACKUP_CREDENTIALS_FILE`; no target is a refusal.
+    /// The target of `backup_url`, with the S3 credentials of `credentials`; no target is a refusal.
     pub fn target(&self) -> Result<Target, Error> {
         let url = self.backup_url.as_deref().ok_or_else(|| Error::BackupRefused {
             reason: "no backup target: BIGBROTR_BACKUP_URL is not set".to_owned(),
             fix: "set BIGBROTR_BACKUP_URL in .env, then bigbrotr config env (docs/spec/deploy.md#backup)".to_owned(),
         })?;
-        Target::parse(url, backup::credentials)
+        Target::parse(url, || backup::credentials_in(&self.credentials))
     }
 
-    /// `disk_free_min`, or the refusal of a command that needs it (exit 2).
-    pub fn disk_free_min(&self, command: &str) -> Result<DiskFreeMin, Error> {
-        self.disk_free_min.ok_or_else(|| Error::BackupRefused {
+    /// The checked configuration file, or the refusal of a command that needs its `disk_free_min` (exit 2). The
+    /// reason names both causes of `None`: the store cannot tell them apart (review of #1813).
+    pub fn config(&self, command: &str) -> Result<&Checked, Error> {
+        self.config.as_ref().ok_or_else(|| Error::BackupRefused {
             reason: format!(
-                "{command} needs disk_free_min of [resources], and the configuration file was not read"
+                "{command} needs disk_free_min of [resources], and the configuration file was not read or did not \
+                 pass its check"
             ),
             fix: "run it with the file of this install: -c <file> or BIGBROTR_CONFIG; bigbrotr config check -c <file> \
                   names its errors"
@@ -87,6 +136,9 @@ pub enum OpsCmd {
     },
     /// Drop whole created_at months of the record (docs/spec/cli.md#prune)
     Prune(prune::Args),
+    /// Restore a backup into empty engines (<id> · --list)
+    // Boxed: three options and `Facts` make it the largest command, and `StoreCmd` holds `OpsCmd` inline.
+    Restore(Box<restore::Args>),
 }
 
 /// The document of each operations command, one variant per command; it serializes as that document.
@@ -98,6 +150,7 @@ pub enum OpsReport {
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
     Prune(prune::PruneDoc),
+    Restore(Box<restore::RestoreDoc>),
 }
 
 impl OpsCmd {
@@ -138,11 +191,19 @@ impl OpsCmd {
             major: 1,
             schema: || schemars::schema_for!(prune::PruneDoc),
         },
+        Document {
+            name: "restore",
+            major: 1,
+            schema: || schemars::schema_for!(restore::RestoreDoc),
+        },
     ];
 
-    /// Each command but `doctor`, which reports the schema itself, first reads the ledgers.
+    /// Each command first opens the PostgreSQL connection of the store again when it ended (`open_postgres`); each but
+    /// `doctor`, which reports the schema itself, and `restore`, whose engines are empty on a new host, then reads the
+    /// ledgers.
     pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
-        if !matches!(self, OpsCmd::Doctor { .. }) {
+        open_postgres(store).await?;
+        if !matches!(self, OpsCmd::Doctor { .. } | OpsCmd::Restore(_)) {
             unmigrated(store).await?;
         }
         match self {
@@ -153,6 +214,7 @@ impl OpsCmd {
             OpsCmd::Reconcile => reconcile::run(store).await.map(OpsReport::Reconcile),
             OpsCmd::Scrub { sample } => scrub::run(store, sample).await.map(OpsReport::Scrub),
             OpsCmd::Prune(args) => prune::run(store, args).await.map(OpsReport::Prune),
+            OpsCmd::Restore(args) => args.run(store).await,
         }
     }
 }
@@ -167,24 +229,81 @@ impl OpsReport {
             OpsReport::Reconcile(_) => true,
             OpsReport::Scrub(s) => s.ok,
             OpsReport::Prune(p) => p.ok,
+            OpsReport::Restore(r) => r.ok,
         };
         if ok { 0 } else { 3 }
     }
+}
 
-    /// The text for people, rendered from the document and the marks alone.
-    pub fn render(&self, marks: Marks) -> String {
-        match self {
-            OpsReport::Backup(b) => b.render(marks),
-            OpsReport::Doctor(d) => d.render(marks),
-            OpsReport::Reconcile(r) => r.text(),
-            OpsReport::Scrub(s) => s.render(marks),
-            OpsReport::Prune(p) => p.render(marks),
+/// What a test changes in a run of an operations command: the bound of its wait, and a halt at a point `P` of its
+/// steps. A release run passes `Hooks::default()`; only the testkit entries of the commands build another.
+pub struct Hooks<'a, P> {
+    /// In place of the bound of the command's wait: doctor's wait for the epoch in flight, prune's wait for the writer
+    /// of collect to stop.
+    pub bound: Option<Duration>,
+    pub halt: Option<Halt<'a, P>>,
+}
+
+/// What a run does at a point of its steps.
+pub enum Halt<'a, P> {
+    /// Return there as a kill would: the lock goes with its session, a row stays as logged.
+    Kill(P),
+    /// Await the future once there, then go on: the test acts in the middle of a run.
+    Await(P, Pin<Box<dyn Future<Output = ()> + Send + 'a>>),
+}
+
+impl<P> Default for Hooks<'_, P> {
+    fn default() -> Self {
+        Hooks {
+            bound: None,
+            halt: None,
+        }
+    }
+}
+
+impl<'a, P> Hooks<'a, P> {
+    /// Awaits `then` once at `at`.
+    pub fn awaiting(at: P, then: impl Future<Output = ()> + Send + 'a) -> Self {
+        Hooks {
+            bound: None,
+            halt: Some(Halt::Await(at, Box::pin(then))),
         }
     }
 
-    /// The text in a pipe. The binary calls `render` with the marks of its `Style` to print the terminal form.
-    pub fn text(&self) -> String {
-        self.render(Marks::PIPE)
+    /// Stops at `at` as a kill would.
+    pub fn killed(at: P) -> Self {
+        Hooks {
+            bound: None,
+            halt: Some(Halt::Kill(at)),
+        }
+    }
+
+    /// `bound` in place of the bound of the command's wait.
+    pub fn bounded(bound: Duration) -> Self {
+        Hooks {
+            bound: Some(bound),
+            halt: None,
+        }
+    }
+
+    /// True when the run stops here as by a kill: `here` holds for the point of `Kill`. Awaits the future of `Await`
+    /// once, the first time `here` holds for its point.
+    pub(crate) async fn halted(&mut self, here: impl Fn(&P) -> bool) -> bool {
+        if let Some(Halt::Kill(at)) = &self.halt {
+            return here(at);
+        }
+        self.reached(here).await;
+        false
+    }
+
+    /// Awaits the future of `Await` once, the first time `here` holds for its point: the hook of a command with no kill
+    /// point (backup, verify), where a `Kill` does nothing.
+    pub(crate) async fn reached(&mut self, here: impl Fn(&P) -> bool) {
+        if matches!(&self.halt, Some(Halt::Await(at, _)) if here(at))
+            && let Some(Halt::Await(_, then)) = self.halt.take()
+        {
+            then.await;
+        }
     }
 }
 
@@ -209,6 +328,21 @@ impl Marks<'_> {
     }
 }
 
+/// The connection of the store, open. The statements of a command run on `Store::postgres`, the newest connection,
+/// which never opens one: without this round trip a store that lives on (maintain, collect) would fail every command
+/// after a restart of PostgreSQL until a call of the store itself opened a new one. Through `Store::postgres_run` it
+/// opens a new connection when the newest has ended, so each entry of a command calls it first.
+pub(crate) async fn open_postgres(store: &Store) -> Result<&tokio_postgres::Client, Error> {
+    store
+        .postgres_run(Again::Always, |pg| async move {
+            pg.simple_query("SELECT 1")
+                .await
+                .map_err(pg_error("reach postgres"))?;
+            Ok(pg)
+        })
+        .await
+}
+
 /// `Ok` when the ledgers hold every migration of this binary; else `Error::Behind` with the detail of each engine
 /// behind it, the text of `doctor`. A ledger that differs or is newer is `Err`, as in every command
 /// (docs/spec/data.md#migrations).
@@ -224,6 +358,23 @@ async fn unmigrated(store: &Store) -> Result<(), Error> {
     } else {
         Err(Error::Behind { details })
     }
+}
+
+/// Queues one `job` row of each name of `names` with `args` (JSON), unless one of that name is queued: a queued job has
+/// not started, so it reads the record as it is when it runs. One statement, so it is whole or absent.
+async fn queue(c: &impl GenericClient, names: &[String], args: &str) -> Result<(), Error> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    c.execute(
+        "INSERT INTO job (name, args, state) SELECT want.name, $2::text::jsonb, 'queued' \
+         FROM unnest($1::text[]) AS want (name) \
+         WHERE NOT EXISTS (SELECT 1 FROM job WHERE job.name = want.name AND state = 'queued')",
+        &[&names, &args],
+    )
+    .await
+    .map_err(pg_error("queue the rebuilds"))?;
+    Ok(())
 }
 
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).
@@ -246,22 +397,6 @@ fn thousands(n: u64) -> String {
 fn gigabytes(bytes: u64) -> String {
     let tenths = bytes / 100_000_000;
     format!("{}.{} GB", thousands(tenths / 10), tenths % 10)
-}
-
-/// A PostgreSQL session of its own, for the job lock `what`: the lock ends with the session, so a crash frees it, and
-/// no other statement of the store waits behind it.
-async fn lock_session(store: &Store, what: &'static str) -> Result<tokio_postgres::Client, Error> {
-    let (client, connection) = store
-        .pg_config
-        .connect(tokio_postgres::NoTls)
-        .await
-        .map_err(crate::pg_error(format!("connect for the job lock {what}")))?;
-    tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            tracing::warn!(error = %e, lock = what, "connection of a job lock ended");
-        }
-    });
-    Ok(client)
 }
 
 #[cfg(test)]

@@ -349,7 +349,7 @@ async fn measure(
         }
     };
     let (memory_first, memory_last) = (mean(t0, t0 + part), mean(t1.saturating_sub(part), t1));
-    let samples_parquet = run.finish()?;
+    let samples_parquet = run.finish(Vec::new())?;
     Ok(Measured {
         step,
         sockets,

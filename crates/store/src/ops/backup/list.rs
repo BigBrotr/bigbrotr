@@ -2,6 +2,8 @@
 //! manifests alone. A folder with no `BACKUP.json` (a backup that did not end, or a folder that is no backup) is not
 //! listed; a `BACKUP.json` that is not the manifest of its folder ends the command with exit 1. It writes nothing at
 //! the target and takes no lock: a manifest is written last and whole, so a backup that runs now is not listed yet.
+//! It reads the target through this process alone and does not write the named collection either
+//! (`Target::write_collection`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,11 +51,17 @@ pub struct Item {
 }
 
 pub async fn run(store: &Store, target: &Target) -> Result<ListDoc, Error> {
-    target.write_collection(store.clickhouse()).await?;
     let (all, _) = manifests(target).await?;
-    let ok_pieces: BTreeMap<(String, String), String> = store
-        .postgres()
-        .query(
+    let pg = store.postgres();
+    // `restore --list` on a new host runs on empty engines: no `backup_proof` table, so no proof
+    // (docs/spec/deploy.md#restore, step 6).
+    let proofs: bool = pg
+        .query_one("SELECT to_regclass('backup_proof') IS NOT NULL", &[])
+        .await
+        .map_err(pg_error("look for backup_proof"))?
+        .get(0);
+    let ok_pieces: BTreeMap<(String, String), String> = if proofs {
+        pg.query(
             "SELECT tbl, partition, piece FROM backup_proof WHERE result = 'ok' AND tbl NOT LIKE 'pg:%'",
             &[],
         )
@@ -61,7 +69,10 @@ pub async fn run(store: &Store, target: &Target) -> Result<ListDoc, Error> {
         .map_err(pg_error("read backup_proof"))?
         .iter()
         .map(|r| ((r.get(0), r.get(1)), r.get(2)))
-        .collect();
+        .collect()
+    } else {
+        BTreeMap::new()
+    };
     Ok(ListDoc {
         format: ListFormat::V1,
         ok: true,

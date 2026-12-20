@@ -3,11 +3,15 @@
 # containers and named volumes are its own, beside the development stack. Ports bind to 127.0.0.1 only; every service
 # runs on the cores of staging, 24-27. The memory limits are the shares of memory = "9GB" of v0.2.toml in bytes
 # (bigbrotr config check --json v0.2.toml: memory.*_bytes; deploy::staging_limits_are_its_shares). The values of
-# .env: BIGBROTR_STAGING_SHA, the build, and BIGBROTR_STAGING_ADMIN_SHA256, the hash of secrets/ch_admin.
+# .env: BIGBROTR_STAGING_SHA, the build, BIGBROTR_STAGING_ADMIN_SHA256, the hash of secrets/ch_admin, and
+# BIGBROTR_UID and BIGBROTR_GID, as which compose.yaml runs migrate: the owner of its secret files.
 name: bigbrotr-staging
 
 x-staging-image: &staging-image
   image: bigbrotr-staging/bigbrotr:${BIGBROTR_STAGING_SHA:?run deploy/staging/install}
+  # The commit of the build in the label that the release image has (ci.yml) and that the start of a run reads as its
+  # RUN_COMMIT (docs/spec/code.md#acceptance). Compose adds it to the `build: .` of compose.yaml.
+  build: {labels: {org.opencontainers.image.revision: "${BIGBROTR_STAGING_SHA}"}}
   cpuset: "24-27"
 
 services:

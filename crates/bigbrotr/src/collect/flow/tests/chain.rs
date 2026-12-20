@@ -107,18 +107,18 @@ async fn all_live(role: &mut Role, relays: &[(RelayId, RelayUrl)]) {
 }
 
 // chain::cold_total_holds_history. Property: with the total cold quota at 64 MB, 40 replay relays serve events of all
-// 242 partitions by history and live; while the total holds, the
-// history pool gives no permit (its credit is 0 and its bytes in use never grow), a walk that needs one ends
-// `budget`, and the cold buffers go out at once; below 3/4 of the quota the hold ends and the history pool gets the
-// governor's credit again; no live session ends, as the live pool has room. Every event reaches the record, in 242
-// partitions. Source of truth: docs/spec/flow.md#cold-quota (items 1 to 3, the end at 3/4), docs/spec/flow.md#epoch
-// (300 s, 8,192 rows), docs/spec/collect.md#req-walk (rule 7, `budget` at credit 0); the quota and the sizes by
-// hand: 40 × 242 events of 7 kB by history and of 500 B by live are 73 MB, over the quota, and less than the quota
-// plus the quarter that a hold sends out, so the run holds once; each month has at most 80 rows, far under 8,192; the
-// chain clock never reaches 300 s, so only the hold sends a buffer out; the partitions by ClickHouse; `sessions
-// FINAL` by SQL. Hostile: relays that spread their events over every month. Race: the live rows of old months reach
-// the chain while the first history pages of the same relays come. Not checked here: that the cold bytes never pass
-// the quota. A row that comes during the hold still adds to the total, and its permit is gone (#1663).
+// 242 partitions by history and live; no published cold total passes the quota, as a row that does not fit keeps its
+// permit; while the total holds, the history pool gives no permit (its credit is 0 and its bytes in use never grow),
+// a walk that needs one ends `budget`, and the cold buffers go out at once; below 3/4 of the quota the hold ends and
+// the history pool gets the governor's credit again; no live session ends, as the live pool has room. Every event
+// reaches the record, in 242 partitions. Source of truth: docs/spec/flow.md#cold-quota (items 1 to 3, the end at
+// 3/4), docs/spec/flow.md#epoch (300 s, 8,192 rows), docs/spec/collect.md#req-walk (rule 7, `budget` at credit 0);
+// the quota and the sizes by hand: 40 × 242 events of 7 kB by history and of 500 B by live are 73 MB, over the quota,
+// and less than the quota plus the quarter that a hold sends out, so the run holds once; each month has at most 80
+// rows, far under 8,192; the chain clock never reaches 300 s, so only the hold sends a buffer out; the partitions by
+// ClickHouse; `sessions FINAL` by SQL. Hostile: relays that spread their events over every month. Race: the live
+// rows of old months reach the chain while the first history pages of the same relays come, and the rows in flight
+// when the hold begins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_total_holds_history() {
     const RELAYS: usize = 40;
@@ -224,9 +224,10 @@ async fn cold_total_holds_history() {
             .await;
             // Only the seal of an epoch ends a hold, and no epoch seals before the test moves the clock: each read
             // of the pool here is in the same hold as the read of `hold` before it. Two reads of the bytes in use
-            // span one seal; the hold did not end and start again at it: a hold starts at 64 MB or more of the
-            // 72.6 MB that the relays send, so after it at most 8.6 MB more come, and after its end below 48 MB the
-            // total stays under 56.6 MB, below the quota. A permit taken in the hold would raise the bytes in use.
+            // span one seal; the hold did not end and start again at it: a hold starts within one row (7 kB) of the
+            // 64 MB, of the 72.6 MB that the relays send, so after it at most 8.7 MB more come, and after its end
+            // below 48 MB the total stays under 56.7 MB, below the quota. A permit taken in the hold would raise the
+            // bytes in use.
             let mut in_use = role.pool.in_use(PoolKind::History);
             while role.cold.borrow().hold {
                 assert_eq!(
@@ -280,6 +281,10 @@ async fn cold_total_holds_history() {
     role.stop().await;
     watcher.await.unwrap();
     let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|c| c.total <= QUOTA),
+        "a total over the quota"
+    );
     // A hold ends only below 3/4 of the quota.
     for pair in seen.windows(2) {
         if pair[0].hold && !pair[1].hold {

@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -14,6 +14,12 @@ use serde_json::Value;
 /// `bigbrotr-loadtest`, the project whose containers a full gate pauses). Its ports are free ports of 127.0.0.1 taken
 /// at each run, so they are never those of the development engines, of staging or of another stack on the host.
 const PROJECT: &str = "bigbrotr-loadtest";
+/// The refusal of the Docker daemon to exec into a paused container.
+const PAUSED_EXEC: &str = "is paused, unpause the container before exec";
+/// The longest wait for the stack to run again after a pause: a hang guard, longer than any full gate.
+const PAUSE_MAX: Duration = Duration::from_secs(6 * 3600);
+/// The time in which no container was paused that a start may take (`WAIT_SECS` of gates/wait-healthy).
+const START_SECS: &str = "600";
 /// The replay relays listen here; the engines are on 127.0.0.1, which the dial guard of collect refuses for a relay.
 pub const RELAYS_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 2, 1);
 /// The `batch` rows with the commit time of each (`acked`), and the table `relay`, of PostgreSQL as ClickHouse reaches
@@ -30,6 +36,16 @@ pub const RELAY_STATUS: &str =
 pub const REGISTRY: &str =
     "postgresql('postgres:5432', 'bigbrotr', 'relay', 'bigbrotr', 'bigbrotr')";
 
+/// The SQL users of the user step of `migrate` (docs/spec/deploy.md#secrets): the `secrets` of `migrate` in
+/// tests/load/compose.yaml, one file `ch_<user>` each.
+const SECRET_USERS: [&str; 3] = ["collect", "census", "reader"];
+/// The password of the engine URLs of the stack. Each secret file holds it, so the user step changes no login:
+/// `collect` and `reader` log in with it.
+const PASSWORD: &str = "bigbrotr";
+
+/// The `bandwidth` of the `bigbrotr.toml` of the stack, in bytes a second (`20MB/s`).
+pub const BANDWIDTH_BYTES_S: u64 = 20_000_000;
+
 /// The name of replay relay `i` on port `port`, which `BB_TEST_HOSTS` points at the address of the relay.
 pub fn relay_url(i: usize, port: u16) -> String {
     format!("ws://r{i}.replay.test:{port}")
@@ -45,6 +61,45 @@ pub struct Stack {
     env: Vec<(&'static str, String)>,
     ch_port: u16,
     metrics_port: u16,
+}
+
+/// Writes `<secrets>/ch_<user>` for each user of `SECRET_USERS`: the line `PASSWORD`, mode 0600, owned by this
+/// process (the file rules of docs/spec/security.md#secrets); returns `<uid>:<gid>` of the files, as which `migrate`
+/// runs. Each file is written in full under a name of its own, then renamed over the name of the user, so a reader
+/// never sees a part of it and a link at that name is replaced, not followed. `secrets` must be a folder, not a link.
+fn write_secrets(secrets: &Path) -> io::Result<String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(secrets)?;
+    if !std::fs::symlink_metadata(secrets)?.is_dir() {
+        return Err(failed(
+            "the secrets folder of the stack",
+            format!("{} is not a folder", secrets.display()),
+        ));
+    }
+    let mut owner = String::new();
+    for user in SECRET_USERS {
+        let part = secrets.join(format!(".ch_{user}.part"));
+        match std::fs::remove_file(&part) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&part)?;
+        // The umask can take bits off the mode of `open`.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        writeln!(file, "{PASSWORD}")?;
+        file.sync_all()?;
+        let meta = file.metadata()?;
+        owner = format!("{}:{}", meta.uid(), meta.gid());
+        std::fs::rename(&part, secrets.join(format!("ch_{user}")))?;
+    }
+    Ok(owner)
 }
 
 /// A port of 127.0.0.1 that is free now.
@@ -74,9 +129,9 @@ fn failed(what: &str, detail: impl std::fmt::Display) -> io::Error {
 }
 
 impl Stack {
-    /// Writes `bigbrotr.toml`, `seeds.txt` and `collect.env` into `dir` for the relays `urls` (the names of
-    /// `relay_url`), whose names `BB_TEST_HOSTS` gives the addresses `ips`. `share` is the share of the network
-    /// events of each relay, for the seed lines.
+    /// Writes `bigbrotr.toml`, `seeds.txt`, `collect.env` and the secret files of `migrate` (`write_secrets`) into
+    /// `dir` for the relays `urls` (the names of `relay_url`), whose names `BB_TEST_HOSTS` gives the addresses `ips`.
+    /// `share` is the share of the network events of each relay, for the seed lines.
     pub fn prepare(
         compose: &Path,
         dir: &Path,
@@ -93,7 +148,8 @@ impl Stack {
         }
         let _ = write!(
             toml,
-            "]\n\n[resources]\nmemory = \"{memory}\"\nbandwidth = \"20MB/s\"\nconnections = \"auto\"\n"
+            "]\n\n[resources]\nmemory = \"{memory}\"\nbandwidth = \"{}MB/s\"\nconnections = \"auto\"\n",
+            BANDWIDTH_BYTES_S / 1_000_000
         );
         std::fs::write(dir.join("bigbrotr.toml"), toml)?;
         // 1 × live is 10 M events a day (docs/spec/flow.md#load-test); r of the test corpus is 9.69.
@@ -119,6 +175,7 @@ impl Stack {
             hosts.join(",")
         );
         std::fs::write(dir.join("collect.env"), env)?;
+        let owner = write_secrets(&dir.join("secrets"))?;
         Ok(Stack {
             compose: vec![compose.to_owned()],
             project: std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| PROJECT.to_owned()),
@@ -127,6 +184,7 @@ impl Stack {
                 ("BB_LOAD_DIR", dir.display().to_string()),
                 ("BB_LOAD_CH_PORT", ch_port.to_string()),
                 ("BB_LOAD_PG_PORT", pg_port.to_string()),
+                ("BB_LOAD_USER", owner),
             ],
             ch_port,
             metrics_port,
@@ -163,17 +221,111 @@ impl Stack {
         c
     }
 
-    /// `docker compose <args>` on this stack; its standard output, or its standard error as the error.
+    /// `docker compose <args>` on this stack; its standard output, or its standard error as the error. An `exec`
+    /// that the daemon refuses because its container is paused runs again when no container of the stack is paused:
+    /// tools/longrun pauses the containers of the job while a full gate runs, and the refusal comes before anything
+    /// of the exec runs.
     pub fn run(&self, args: &[&str]) -> io::Result<String> {
-        let out = self.command(args).stderr(Stdio::piped()).output()?;
-        if !out.status.success() {
+        let mut deadline = None;
+        loop {
+            let out = self.command(args).stderr(Stdio::piped()).output()?;
+            if out.status.success() {
+                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
             let err = String::from_utf8_lossy(&out.stderr);
+            if !err.contains(PAUSED_EXEC) {
+                return Err(failed(
+                    &format!("docker compose {}", args.join(" ")),
+                    err.trim(),
+                ));
+            }
+            self.unpaused(*deadline.get_or_insert_with(|| Instant::now() + PAUSE_MAX))?;
+        }
+    }
+
+    /// Waits until no container of the stack is paused; fails at `deadline`.
+    fn unpaused(&self, deadline: Instant) -> io::Result<()> {
+        loop {
+            let out = self
+                .command(&["ps", "-q", "--status", "paused"])
+                .stderr(Stdio::piped())
+                .output()?;
+            if !out.status.success() {
+                return Err(failed(
+                    "docker compose ps --status paused",
+                    String::from_utf8_lossy(&out.stderr).trim(),
+                ));
+            }
+            if out.stdout.trim_ascii().is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(failed(
+                    "docker compose exec",
+                    format!("the stack stayed paused for {} s", PAUSE_MAX.as_secs()),
+                ));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// Starts `services` with no dependency and waits until the container of each is healthy, with
+    /// gates/wait-healthy: up to `START_SECS` of time in which none was paused. Not `up --wait`: tools/longrun pauses
+    /// the containers of the job while a full gate runs, also while they start; Docker marks a paused container
+    /// unhealthy at once, with no failed check, and `up --wait` and the wait of Compose for a dependency end on that
+    /// mark (#1710). gates/wait-healthy fails only on the failed checks of the container itself.
+    pub fn start(&self, services: &[&str]) -> io::Result<()> {
+        self.run(&[&["up", "-d", "--no-deps", "--no-recreate"], services].concat())?;
+        let ids = self.run(&[&["ps", "-a", "-q"], services].concat())?;
+        let root = super::git(&["rev-parse", "--show-toplevel"])?;
+        let out = Command::new(Path::new(&root).join("gates/wait-healthy"))
+            .args(ids.split_whitespace())
+            .env("WAIT_SECS", START_SECS)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()?;
+        if !out.status.success() {
             return Err(failed(
-                &format!("docker compose {}", args.join(" ")),
-                err.trim(),
+                &format!("gates/wait-healthy {}", services.join(" ")),
+                String::from_utf8_lossy(&out.stderr).trim(),
             ));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(())
+    }
+
+    /// Starts the services in the order of the `depends_on` of tests/load/compose.yaml, each step through any pause:
+    /// the engines until healthy (`start`), then `migrate` until it exits with 0 (`exit_code`), then `collect` until
+    /// healthy.
+    pub fn start_all(&self) -> io::Result<()> {
+        self.start(&["clickhouse", "postgres"])?;
+        self.run(&["up", "-d", "--no-deps", "migrate"])?;
+        let code = self.exit_code("migrate")?;
+        if code != 0 {
+            return Err(failed(
+                "migrate did not exit with 0",
+                format!("exit status: {code}"),
+            ));
+        }
+        self.start(&["collect"])
+    }
+
+    /// The exit code of the container of `service`, once it no longer runs: `docker wait` on its Id, which waits
+    /// through a pause and answers at once for a container that exited before it. Not `compose wait`: before Compose
+    /// 5.6.0 (the hosted runner has 5.1.3) it lists only running containers, so it fails with 1 and "no containers
+    /// for project" when the service exited before that listing (#1761).
+    pub fn exit_code(&self, service: &str) -> io::Result<i64> {
+        let id = self.run(&["ps", "-a", "-q", service])?;
+        if id.trim().is_empty() {
+            return Err(failed(
+                "docker compose ps",
+                format!("no container of {service}"),
+            ));
+        }
+        let code = docker(&["wait", id.trim()])?;
+        code.trim()
+            .parse()
+            .map_err(|e| failed(&format!("docker wait {service}"), format!("{e}: {code}")))
     }
 
     /// Builds the collect image and reads the shares of `memory` with `config check` of that build.
@@ -220,13 +372,12 @@ impl Stack {
             .push(("BB_LOAD_COLLECT_MEM", shape.collect_bytes.to_string()));
         self.env
             .push(("BB_LOAD_PG_MEM", shape.postgres_bytes.to_string()));
-        self.run(&["up", "-d", "--wait", "--wait-timeout", "600"])
-            .map_err(|e| {
-                let logs = self
-                    .run(&["logs", "--no-color", "--tail", "20", "migrate", "collect"])
-                    .unwrap_or_default();
-                failed(&e.to_string(), logs)
-            })?;
+        self.start_all().map_err(|e| {
+            let logs = self
+                .run(&["logs", "--no-color", "--tail", "20", "migrate", "collect"])
+                .unwrap_or_default();
+            failed(&e.to_string(), logs)
+        })?;
         self.psql(BATCH_VIEW)
     }
 
@@ -346,16 +497,15 @@ pub fn cgroup_of(id: &str) -> PathBuf {
     PathBuf::from(format!("/sys/fs/cgroup/system.slice/docker-{id}.scope"))
 }
 
-/// `docker <args>`; its standard error as the error.
-fn docker(args: &[&str]) -> io::Result<()> {
+/// `docker <args>`; its standard output, or its standard error as the error.
+fn docker(args: &[&str]) -> io::Result<String> {
     let out = Command::new("docker")
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()?;
     if out.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     Err(failed(
         &format!("docker {}", args.join(" ")),
@@ -502,12 +652,26 @@ pub fn scrape(addr: &str) -> Option<String> {
 
 /// The sum over every label set of the metric `name` in a `/metrics` text; `None` when it has no sample.
 pub fn metric(text: &str, name: &str) -> Option<f64> {
+    metric_without(text, name, None)
+}
+
+/// The sum over the label sets of the metric `name` that do not hold the label `left_out` (`method="live"`), in a
+/// `/metrics` text; `None` when the metric has no sample.
+pub fn metric_without(text: &str, name: &str, left_out: Option<&str>) -> Option<f64> {
     let mut found = None;
     for line in text.lines().filter(|l| !l.starts_with('#')) {
         let Some(rest) = line.strip_prefix(name) else {
             continue;
         };
         if !(rest.starts_with(' ') || rest.starts_with('{')) {
+            continue;
+        }
+        let labels = rest
+            .strip_prefix('{')
+            .and_then(|r| r.split_once('}'))
+            .map_or("", |(l, _)| l);
+        if left_out.is_some_and(|l| labels.split(',').any(|x| x == l)) {
+            found = Some(found.unwrap_or(0.0));
             continue;
         }
         if let Some(v) = rest.rsplit(' ').next().and_then(|v| v.parse::<f64>().ok()) {

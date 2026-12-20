@@ -24,6 +24,9 @@ pub(crate) enum Method {
     Req,
     /// An id in an `IdList` of a `NEG-MSG`.
     Neg,
+    /// An `EVENT` before the `EOSE` of step 3 of the probe of collect, `REQ {"until": now − 1 h, "limit": 1}`
+    /// (docs/spec/collect.md#class): a measurement, of which collect writes no copy.
+    Probe,
 }
 
 /// Lines of `<relay url> TAB <id hex> TAB <method> TAB <unix ms>`, appended after the frame that carries the copies
@@ -101,6 +104,7 @@ impl ServedLog {
             Method::Live => "live",
             Method::Req => "req",
             Method::Neg => "neg",
+            Method::Probe => "probe",
         };
         let ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)

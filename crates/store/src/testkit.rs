@@ -13,6 +13,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::Provenance;
 use tokio::sync::watch;
 
 use crate::chain::Clock;
@@ -54,11 +55,57 @@ impl TempDb {
         db
     }
 
+    /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
+    /// admin URL with no database: a server of the test's own, with limits that the shared one has not.
+    pub async fn on_postgres(pg_url: &str) -> TempDb {
+        let db = TempDb::unmigrated_on(pg_url.to_owned()).await;
+        if let Err(e) = migrate(&db.store, Mode::Apply).await {
+            panic!("migrate {}: {e}", db.name);
+        }
+        db
+    }
+
+    /// A pair as `new` makes it, whose ClickHouse tables write each part with no fsync: `fsync_after_insert` and
+    /// `fsync_part_directory` are 0 where the migrations set 1. For the tests of what the writer and the chain write,
+    /// not of how durably: a page cache that is lost is the crash drill's case. The test PostgreSQL of `compose.yaml`
+    /// runs with `fsync=off` for the same reason. On the shared disk of the development host an insert into a table
+    /// with fsync took 3 to 4 times as long (#1586), and the chain tests write thousands of them.
+    pub async fn without_fsync() -> TempDb {
+        let db = TempDb::new().await;
+        let tables: Vec<String> = db
+            .clickhouse()
+            .query(
+                "SELECT name FROM system.tables WHERE database = currentDatabase() AND endsWith(engine, 'MergeTree') \
+                 AND match(create_table_query, 'fsync_(after_insert|part_directory) = 1')",
+            )
+            .fetch_all()
+            .await
+            .expect("the tables of the pair");
+        for table in tables {
+            db.clickhouse()
+                .query(&format!(
+                    "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+                ))
+                // Nor of the metadata file that the change writes.
+                .with_setting("fsync_metadata", "0")
+                .execute()
+                .await
+                .expect("ALTER TABLE MODIFY SETTING");
+        }
+        db
+    }
+
     /// An empty pair, for the tests of `migrate` itself.
     pub async fn unmigrated() -> TempDb {
+        TempDb::unmigrated_on(
+            std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned()),
+        )
+        .await
+    }
+
+    async fn unmigrated_on(pg_url: String) -> TempDb {
         let ch_url =
             std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE_URL.to_owned());
-        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
         let ch_admin = ClickHouseUrl {
             database: None,
             ..ClickHouseUrl::parse(&ch_url).expect("BB_TEST_CLICKHOUSE")
@@ -344,7 +391,7 @@ impl Clock for Manual {
 
 /// An open epoch with this number, as `chain::run` makes it.
 pub fn epoch(number: u64) -> Epoch {
-    Epoch::new(number)
+    Epoch::new(number, Provenance::All)
 }
 
 /// Seals `epoch` at `at_ms` with the watermark `w_ms`, as `chain::run` does when the epoch is due: the `ins` of its
@@ -353,10 +400,11 @@ pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
     epoch.seal(at_ms, w_ms);
 }
 
-/// Takes every sighting out of `epoch`: the epoch of a collect with provenance `off`, whose bodies have no sighting
-/// (docs/spec/config.md#provenance). Collect makes such epochs from v0.3 (#644).
+/// The rows pushed into `epoch` from now on follow provenance `off`, as in an epoch of a writer `with_provenance(Off)`:
+/// no sighting, and a copy after the first of its id only counted (docs/spec/config.md#provenance). A sighting pushed
+/// before stays, and `Writer::commit` refuses the epoch.
 pub fn provenance_off(epoch: &mut Epoch) {
-    epoch.drop_sightings();
+    epoch.set_provenance_off();
 }
 
 impl Drop for TempDb {
@@ -423,9 +471,10 @@ async fn remove(name: &str, ch: &ClickHouseUrl, pg: &tokio_postgres::Config) -> 
     dropped.map_err(|e| e.to_string())
 }
 
-/// `t_<unix seconds>_<16 hex digits>`, from the standard library only: the random keys of `RandomState` (new keys per
+/// `t_<unix seconds>_<16 hex digits>`, the name of a test database or of a container of a test's own
+/// (docs/spec/code.md#own-engine). From the standard library only: the random keys of `RandomState` (new keys per
 /// process, a different hasher per call) over a counter of this process.
-fn fresh_name() -> String {
+pub fn fresh_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -12,6 +12,7 @@
     "wss://relay.example.com/nostr"
   ],
   "twin": "ws://relay.example.com",
+  "alias_of": null,
   "discovered": {
     "at_ms": 1710144171000,
     "source": "event"
@@ -25,9 +26,18 @@
     "words": null,
     "answer": null
   },
+  "limited": {
+    "window": "24h",
+    "count": 0,
+    "answer": null
+  },
   "pace": {
     "interval_s": 1800,
-    "stretched": false
+    "base_interval_s": 1800,
+    "stretched": false,
+    "host": "relay.example.com",
+    "host_active_relays": 2,
+    "host_ceiling_per_h": 60
   },
   "live": {
     "socket": "live",

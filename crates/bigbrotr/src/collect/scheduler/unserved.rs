@@ -1,6 +1,8 @@
 //! The end of a NIP-77 session by its unserved ids (docs/spec/collect.md#nip77, "Unserved ids"). No I/O and no clock:
 //! the role gives the `Tally` of a session the size of each `need` list, its wanted ids, each id whose third attempt
-//! failed (`fetch::Step::failed`) and each acked sighting on its relay, and writes the `End` as its final row.
+//! failed and each sighting on its relay that the chain holds, and writes the `End` as its final row. `Tallies` holds
+//! the Tally of every open NEG session, so that the third failure of an id reaches each session that holds it, on
+//! every relay, and a sighting the sessions of its relay.
 //!
 //! The count is made once, at the end, from two facts and not from their order: an id counts when it failed and has
 //! no acked sighting then. So a body and the third failure never race. The Tally keeps the facts only for its wanted
@@ -10,7 +12,7 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{EventId, Window};
+use bigbrotr_core::{EventId, RelayId, SessionId, Window};
 use prometheus_client::metrics::counter::Counter;
 
 /// The failed ids that a session keeps. A failed id frees its wanted row, so the wanted cap does not bound them; a
@@ -62,6 +64,11 @@ impl Tally {
         self.ids.entry(id).or_insert(None);
     }
 
+    /// `id` is wanted and has neither failed nor been sighted.
+    pub(crate) fn is_open(&self, id: &EventId) -> bool {
+        matches!(self.ids.get(id), Some(None))
+    }
+
     /// The third attempt of `id` failed. Only an open id fails; any other call changes nothing.
     pub(crate) fn failed(&mut self, id: EventId) {
         let Some(state @ None) = self.ids.get_mut(&id) else {
@@ -77,8 +84,8 @@ impl Tally {
         }
     }
 
-    /// An acknowledged epoch holds a sighting of `id` on the session's relay: the id no longer counts. After a failure
-    /// that kept no id, a failed id stays counted.
+    /// A sighting of `id` on the session's relay went to the chain before the final row, so the epoch of that row or
+    /// an earlier one holds it: the id no longer counts. After a failure that kept no id, a failed id stays counted.
     pub(crate) fn sighted(&mut self, id: EventId) {
         match self.ids.get(&id) {
             Some(None) => {
@@ -132,6 +139,84 @@ impl Tally {
     }
 }
 
+/// The Tally of each open NEG session, with its relay. The third failure of an id deletes every `wanted` row of the
+/// id, so it fails in every Tally that holds the id open, whatever its relay; a sighting reaches only the Tallies of
+/// its relay (docs/spec/collect.md#nip77, "Unserved ids").
+#[derive(Debug, Default)]
+pub(crate) struct Tallies {
+    of: HashMap<SessionId, (RelayId, Tally)>,
+    /// The sessions in `of` of each relay: a sighting finds them without a pass over every Tally.
+    by_relay: HashMap<RelayId, Vec<SessionId>>,
+}
+
+impl Tallies {
+    /// The NEG session `session` of `relay` starts with an empty Tally.
+    pub(crate) fn start(&mut self, session: SessionId, relay: RelayId) {
+        if self.of.insert(session, (relay, Tally::default())).is_none() {
+            self.by_relay.entry(relay).or_default().push(session);
+        }
+    }
+
+    /// `session` is an open NEG session.
+    pub(crate) fn holds(&self, session: SessionId) -> bool {
+        self.of.contains_key(&session)
+    }
+
+    /// One piece of `session` reconciled `n` need ids.
+    pub(crate) fn need(&mut self, session: SessionId, n: u64) {
+        if let Some((_, t)) = self.of.get_mut(&session) {
+            t.need(n);
+        }
+    }
+
+    /// Need ids of `session` without a body: its `Store::want` comes after this, so no failure misses them.
+    pub(crate) fn wanted(&mut self, session: SessionId, ids: &[EventId]) {
+        if let Some((_, t)) = self.of.get_mut(&session) {
+            for id in ids {
+                t.wanted(*id);
+            }
+        }
+    }
+
+    /// The third attempt of each of `ids` failed: it fails in every Tally that holds it open.
+    pub(crate) fn failed(&mut self, ids: &[EventId]) {
+        for (_, t) in self.of.values_mut() {
+            for id in ids {
+                t.failed(*id);
+            }
+        }
+    }
+
+    /// The chain holds a sighting of `id` on `relay`, in the epoch of a final row sent after this or in an earlier one.
+    pub(crate) fn sighted(&mut self, relay: RelayId, id: &EventId) {
+        let Some(sessions) = self.by_relay.get(&relay) else {
+            return;
+        };
+        for s in sessions {
+            if let Some((_, t)) = self.of.get_mut(s) {
+                t.sighted(*id);
+            }
+        }
+    }
+
+    /// Some Tally holds `id` open: a relay has a `wanted` row of it that a session waits on.
+    pub(crate) fn is_open(&self, id: &EventId) -> bool {
+        self.of.values().any(|(_, t)| t.is_open(id))
+    }
+
+    /// The Tally of `session`, which leaves: no failure and no sighting reaches it any more.
+    pub(crate) fn take(&mut self, session: SessionId) -> Option<Tally> {
+        let (relay, t) = self.of.remove(&session)?;
+        if let Some(sessions) = self.by_relay.get_mut(&relay) {
+            sessions.retain(|s| *s != session);
+            if sessions.is_empty() {
+                self.by_relay.remove(&relay);
+            }
+        }
+        Some(t)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
@@ -141,7 +226,7 @@ mod tests {
     use prometheus_client::metrics::counter::Counter;
     use proptest::prelude::*;
 
-    use super::{End, FAILED_KEPT, Tally};
+    use super::{End, FAILED_KEPT, Tallies, Tally};
     use crate::collect::scheduler::fetch::{self, Fetch, Wanted};
 
     const WINDOW: Window = Window {
@@ -273,6 +358,88 @@ mod tests {
             let window = if status == Status::Ok { WINDOW } else { NOTHING };
             prop_assert_eq!(end, End { status, window, missing, unserved });
             prop_assert_eq!(counter.get(), 7 + missing);
+        }
+    }
+
+    /// One call to `Tallies`, over 6 sessions of 3 relays (session `s` is of relay `s % 3`) and 40 ids.
+    #[derive(Clone, Copy, Debug)]
+    enum Routed {
+        Wanted(u64, u32),
+        Failed(u32),
+        Sighted(u32, u32),
+        Take(u64),
+    }
+
+    fn routed() -> impl Strategy<Value = Routed> {
+        prop_oneof![
+            (0..6u64, 0..40u32).prop_map(|(s, i)| Routed::Wanted(s, i)),
+            (0..40u32).prop_map(Routed::Failed),
+            (0..3u32, 0..40u32).prop_map(|(r, i)| Routed::Sighted(r, i)),
+            (0..6u64).prop_map(Routed::Take),
+        ]
+    }
+
+    fn relay_of(s: u64) -> RelayId {
+        RelayId(u32::try_from(s % 3).unwrap())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// unserved::tallies_route. Race: the third failure of an id, a sighting and the end of a session come in any
+        /// order, also for ids that no session wants and for sessions that ended. The third failure reaches every open
+        /// session that holds the id, whatever its relay; a sighting only the open sessions of its relay; a session
+        /// that ended gets nothing more, and a second end of it finds nothing. Source of truth: that rule of
+        /// docs/spec/collect.md#nip77 ("the id has failed in every open NEG session that has it open, on each relay
+        /// that announced it"; "no acked sighting on the session's relay"), applied here to one `Tally` per session.
+        #[test]
+        fn tallies_route(calls in prop::collection::vec(routed(), 0..1_500)) {
+            let mut all = Tallies::default();
+            let mut own: BTreeMap<SessionId, Tally> = BTreeMap::new();
+            for s in 0..6 {
+                all.start(SessionId(s), relay_of(s));
+                own.insert(SessionId(s), Tally::default());
+            }
+            let counter = Counter::default();
+            for c in calls {
+                match c {
+                    Routed::Wanted(s, i) => {
+                        all.wanted(SessionId(s), &[id(i)]);
+                        if let Some(t) = own.get_mut(&SessionId(s)) {
+                            t.wanted(id(i));
+                        }
+                    }
+                    Routed::Failed(i) => {
+                        all.failed(&[id(i)]);
+                        for t in own.values_mut() {
+                            t.failed(id(i));
+                        }
+                    }
+                    Routed::Sighted(r, i) => {
+                        all.sighted(RelayId(r), &id(i));
+                        for (s, t) in &mut own {
+                            if relay_of(s.0) == RelayId(r) {
+                                t.sighted(id(i));
+                            }
+                        }
+                    }
+                    Routed::Take(s) => {
+                        let got = all.take(SessionId(s)).map(|t| t.end(Status::Ok, WINDOW, &counter));
+                        let want = own.remove(&SessionId(s)).map(|t| t.end(Status::Ok, WINDOW, &counter));
+                        prop_assert_eq!(got, want, "session {}", s);
+                        prop_assert!(!all.holds(SessionId(s)));
+                    }
+                }
+                for i in 0..40 {
+                    let open = own.values().any(|t| t.is_open(&id(i)));
+                    prop_assert_eq!(all.is_open(&id(i)), open, "id {}", i);
+                }
+            }
+            for (s, t) in own {
+                prop_assert!(all.holds(s));
+                let got = all.take(s).map(|t| t.end(Status::Ok, WINDOW, &counter));
+                prop_assert_eq!(got, Some(t.end(Status::Ok, WINDOW, &counter)));
+            }
         }
     }
 

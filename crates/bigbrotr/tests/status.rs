@@ -417,8 +417,9 @@ fn null_at(doc: &Value, paths: &[&str]) {
 // `lag.chain_s` are null; without `stages.collect` the lags of collect and the memory reading of collect are null too;
 // the values with no v0.2 source are null on both; the document is valid under the committed schema, which refuses
 // it without one of these keys, and `--why credit` says "not read" for the same values. A `store` part without
-// `record_bytes` or `volume_bytes` exits 1 with `status-row`, never `disk.used_bytes` 0. Source of truth: docs/spec/api.md#res-status ("Not read is null") and
-// the `DECISIONS.md` row of "not read".
+// `record_bytes` or `volume_bytes` exits 1 with `status-row` and its title, never `disk.used_bytes` 0. Source of truth:
+// docs/spec/api.md#res-status ("Not read is null"), the `DECISIONS.md` row of "not read", and the title as the binary
+// gave it before #1671 (a change with no change of behavior).
 #[tokio::test]
 async fn not_read_is_null() {
     let now = SystemTime::now();
@@ -512,6 +513,10 @@ async fn not_read_is_null() {
             (out.status.code(), problem["type"].as_str()),
             (Some(1), Some("/docs/problems#status-row")),
             "{key}: {problem}"
+        );
+        assert_eq!(
+            problem["title"], "the part of the store in the governor row cannot be read",
+            "{key}"
         );
         assert!(
             problem["detail"].as_str().unwrap().contains(key),

@@ -6,21 +6,28 @@
 #   tools/gate full [commit]         tier 2: every check, in a clean checkout of the commit (default: HEAD
 #                                    of this checkout), then the commit status "gate/full" on GitHub.
 #   tools/gate full --no-status [commit]   the same, with no status (tools/merge-train).
-#   tools/gate checks [commit]       full without cargo test, with no status: hosted CI runs it beside the shares.
+#   tools/gate checks [commit]       full without the engines and the tests, with no status: hosted CI runs it beside
+#                                    the shares. It builds the test binaries, for the check of the shares.
 #   tools/gate tests --part I/N [commit]   share I of N of the test binaries of full, with its engines, no status.
 #   tools/gate tests --list N        the N shares, from cargo metadata of this checkout (no build).
-#   tools/gate weights [log]         the seconds of each slow test binary in a gate log (default .git/gate.log),
-#                                    as lines for WEIGHTS below.
-#   tools/gate self-test             the slot locks, the signal traps, the removal of stale checkouts, the split, the priority.
+#   tools/gate weights [log]         the seconds of each slow test binary in a log of the shares (default
+#                                    .git/gate-tests.log), as lines for WEIGHTS below.
+#   tools/gate self-test             the slot locks, the signal traps, the removal of stale checkouts, the split, the
+#                                    test runner and its file, the test count of a log, the priority.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
 # fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml), no tracked home path, the design site check when design/ differs from origin/dev. Under one minute when warm.
-# full: fast (the engines start in the background meanwhile), the engines up and at their pinned versions, cargo test
-# of the whole workspace (unit, property, integration on the engines, the layer table), the check that each test
-# binary is in a share of "tests", the profile caps and every tool self-test. No release build: hosted
+# full: fast (the engines start in the background meanwhile), the engines up and at their pinned versions, the tests
+# of the whole workspace (unit, property, integration on the engines, the layer table), the doc tests, the check that
+# each test binary is in a share of "tests", the profile caps and every tool self-test. No release build: hosted
 # CI builds the artefact once (release-build). The last line says the seconds and the tests run ("N passed" of
-# cargo test, summed); tools/merge-train logs both, and tools/profile compares seconds per test.
-# The train runs full gates; an agent never runs one in a worktree (AGENTS.md).
+# the test runner, summed); tools/merge-train logs both, and tools/profile compares seconds per test.
+# The test runner of full is cargo-nextest (run_tests below): each test in a process of its own, the tests of every
+# binary at once. nextest runs no doc test: cargo test --doc runs them after it. The shares of "tests" run the same
+# tests under cargo test.
+# The merge train gates on hosted CI (checks and the shares of tests, tools/merge-train); a full gate on this host
+# gates a train only with the owner's tools/merge-train --local; no train does it by itself (tools/merge-train, step 2).
+# An agent never runs one in a worktree (AGENTS.md).
 # The checkout is clean; the build cache is not: one warm target directory per running full gate, so that
 # gate slots do not wait on one cargo lock. Hosted CI sets GATE_TARGET_DIR (a cold build).
 # Slots: slot i is the file $CACHE/gate-slot-i.lock, held with flock by the shell that runs "full" while the gate runs;
@@ -38,8 +45,9 @@
 # gate_slots of tools/profile full gates run at once: host_slots of tools/project.json, lowered so that the gates,
 # the worker builds, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and
 # builds (tools/tick pins the agent session there); 16-23 for tools/longrun; 24-27 for staging. A full gate
-# sets RUST_TEST_THREADS=8 (one test process does not take every core of the shared engines) and unsets the
-# CARGO_BUILD_JOBS of the agents' environment (2): the gate owns its cores.
+# sets RUST_TEST_THREADS=8 (the tests at a time, of nextest in full and of each test binary in a share: they do not
+# take every core of the shared engines) and unsets the CARGO_BUILD_JOBS of the agents' environment (2): the gate
+# owns its cores.
 # Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there); a red run also
 # keeps .git/gate-red-<UTC time>-<commit>.log, the last 20. checks and tests write .git/gate-checks.log and
 # .git/gate-tests.log the same way. On hosted CI the log also goes to stdout as it is written (follow), so that a
@@ -59,11 +67,13 @@ GATE_CPUS=0-15
 
 # Variables that change what a gate runs, skips or reuses count only on hosted CI (GITHUB_ACTIONS=true) and in the
 # self-test: in a real "fast" or "full" each is ignored with a line (the hook also denies setting one before a tool).
+# The same for every NEXTEST_* variable (the settings of the test runner: retries, a profile, a filter) and for the
+# cargo alias that would run another command as "cargo nextest".
 HOSTED_ONLY="CI GATE_PINNED GATE_TARGET_DIR BB_CACHE_DIR BB_TEST_CLICKHOUSE BB_TEST_POSTGRES RUSTFLAGS CARGO_BUILD_RUSTFLAGS
-  CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS RUSTC RUSTC_WORKSPACE_WRAPPER"
+  CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS RUSTC RUSTC_WORKSPACE_WRAPPER CARGO_ALIAS_NEXTEST"
 outside_ci() {
   [ "${GITHUB_ACTIONS:-}" = true ] && return 0
-  for v in $HOSTED_ONLY; do
+  for v in $HOSTED_ONLY $(env | sed -n 's/^\(NEXTEST_[A-Za-z0-9_]*\)=.*/\1/p'); do
     if eval "[ -n \"\${$v+x}\" ]"; then echo "tools/gate: $v is ignored outside hosted CI" >&2; unset "$v"; fi
   done
 }
@@ -202,7 +212,8 @@ prune() {
 # doctest = false), an example or bench with test = true, and required-features stop the gate: a share would run
 # them differently from full.
 # The units come from cargo metadata of the checkout when the gate runs, never from a list of binaries: a test binary
-# added later is in a share at once, and full fails if cargo test ran a binary that is in no unit.
+# added later is in a share at once, and full fails if it built a test binary that is in no unit (nextest runs the
+# test binaries that cargo test --no-run builds).
 # The split: the units by weight, heaviest first (ties by name), each into the share with the least weight so far
 # (ties: the lower share). Greedy on weights, not round robin: a few binaries hold most of the time (collect, ops and
 # chain: 40 % of the test seconds on 2026-12-18), and round robin by name can put two in one share. No state and no clock: every runner computes the same
@@ -215,6 +226,10 @@ WEIGHTS='
 --test collect 102
 --test ops 101
 --test chain 74
+--test chain_1 19
+--test chain_2 19
+--test chain_3 19
+--test chain_4 19
 --bin bigbrotr 46
 --test neg 41
 --test config 40
@@ -238,7 +253,8 @@ WEIGHTS='
 --test metrics 5
 '
 
-# $1: list N | part I N | covered FILE (the JSON of cargo test --no-run) | weights LOG. In the root of a checkout.
+# $1: list N | part I N | covered FILE (the JSON of cargo test --no-run) | weights LOG | config. In the root of a
+# checkout.
 units() {
   WEIGHTS=$WEIGHTS python3 - "$@" <<'EOF'
 import json, os, re, subprocess, sys
@@ -357,7 +373,60 @@ elif mode == "weights":
     for u, s in sorted(seconds.items(), key=lambda kv: (-kv[1], kv[0])):
         if s >= 5:
             print("%s %d" % (u, round(s)))
+elif mode == "config":
+    # .config/nextest.toml of the checkout may only put tests into test groups, which bound how many of them run at
+    # a time, and say which start first. Every other key is refused: some leave a test out, run it again or pass one
+    # that fails (default-filter, retries, slow-timeout with on-timeout = "pass", a wrapper script), and the gate
+    # needs none of the rest.
+    import tomllib
+    path = ".config/nextest.toml"
+    if not os.path.exists(path):
+        sys.exit(0)
+    try:
+        doc = tomllib.load(open(path, "rb"))
+    except tomllib.TOMLDecodeError as e:
+        die("%s: %s" % (path, e))
+    groups = doc.get("test-groups", {})
+    profile = doc.get("profile", {})
+    overrides = profile.get("default", {}).get("overrides", []) if isinstance(profile, dict) else None
+    ok = (set(doc) <= {"test-groups", "profile"} and isinstance(groups, dict) and isinstance(profile, dict)
+          and set(profile) <= {"default"} and set(profile.get("default", {})) <= {"overrides"} and isinstance(overrides, list)
+          and all(isinstance(g, dict) and set(g) == {"max-threads"} and type(g["max-threads"]) is int and g["max-threads"] >= 1
+                  for g in groups.values())
+          and all(isinstance(o, dict) and {"filter", "test-group"} <= set(o) <= {"filter", "test-group", "priority"}
+                  and isinstance(o["filter"], str) and o["test-group"] in groups and type(o.get("priority", 0)) is int
+                  for o in overrides))
+    if not ok:
+        die("%s may hold only test groups ([test-groups.NAME] with max-threads) and [[profile.default.overrides]] "
+            "with filter, test-group (the name of one of them) and priority" % path)
 EOF
+}
+
+# The tests that passed in the gate log $1: "Summary [ S.SSSs] N tests run: P passed ..." of nextest ("R/N tests run"
+# when it stopped at a failure) and "test result: ok. P passed; ..." of each test binary of cargo test, summed.
+passed() {
+  sed -n -e 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' \
+    -e 's/^ *Summary \[[^]]*\] [0-9/]* tests\{0,1\} run: \([0-9][0-9]*\) passed.*/\1/p' "$1" | awk '{ s += $1 } END { print s + 0 }'
+}
+
+# The tests of full: every test binary of the workspace under cargo-nextest. It builds them as cargo test --no-run
+# does, then runs each test in a process of its own, the tests of every binary at once, RUST_TEST_THREADS at a time.
+# cargo test ran one binary after another, each as long as its slowest test, with idle threads. Measured on this
+# host on 2026-12-18, the same commit and engines, cargo test then nextest: 3772 s then 1658 s on a busy host, 1368 s
+# then 916 s, 872 s then 680 s on a calm one (docs/spec/code.md#test-runner).
+# .config/nextest.toml holds the test groups: the tests that must not run beside each other, each with its reason.
+# It is no core file, so the gate refuses every other key in it (units config), and no file and no variable changes
+# these: no retry (a flaky test goes into quarantine, never into a retry loop), no test left out by a default
+# filter, the profile, the tests at a time.
+# The shares of "tests" stay under cargo test: on a hosted runner (4 cores) nextest made no push run shorter (its
+# release-build job is the longest) and the tests that wait on the wall clock failed more often (4 of 10 share jobs
+# red, against 9 of 128).
+run_tests() {
+  cargo nextest --version > /dev/null 2>&1 || {
+    echo "tools/gate: cargo-nextest is missing: cargo install cargo-nextest --locked" >&2; exit 1; }
+  units config
+  cargo nextest run --workspace --locked --profile default --retries 0 --ignore-default-filter \
+    --test-threads "$RUST_TEST_THREADS"
 }
 
 full() {
@@ -365,17 +434,28 @@ full() {
   fast
   engines
   prune || echo "tools/gate: prune of old test databases failed" >&2
-  cargo test --workspace --locked
-  # Every test binary that cargo test ran is a unit of the shares of "tests": none falls out of hosted CI. Fresh: no build.
+  run_tests
+  cargo test --workspace --locked --doc  # nextest runs no doc test
+  covered
+  rest
+}
+
+# Every test binary that cargo test builds, and so nextest runs, is a unit of the shares of "tests": none falls out of
+# hosted CI. After the tests of full it is fresh: no build. In checks it builds the test binaries: a merge train is
+# gated by checks and the shares, with no full, so checks runs this too.
+covered() {
   built=$(mktemp)
   cargo test --workspace --locked --no-run --message-format=json > "$built"
   units covered "$built"
   rm -f "$built"
-  rest
 }
 
-# Share I/N ($1) of the test units: its build while the engines start, then its tests. Each cargo test runs on the
-# whole workspace, as in full, so every crate has the same features; only the target selectors differ.
+# Share I/N ($1) of the test units: its build while the engines start, then its tests, under cargo test (see
+# run_tests). Each cargo test runs on the whole workspace, as the build of full does, so every crate has the same
+# features; only the target selectors differ. --no-fail-fast: a red test binary stops no share. Every test binary
+# of the share runs, and then its doc tests, so a hosted run names every failed test: tools/merge-train reads them
+# as the baseline while hosted dev is red, and a test binary after a red one is never left out. A green share runs
+# the same tests as before. The share is red when a cargo test was.
 share() {
   plan=$(units part "${1%/*}" "${1#*/}")
   targets=$(echo "$plan" | sed -n 1p)  # --lib, --bin NAME, --test NAME
@@ -386,9 +466,11 @@ share() {
   if [ -n "$targets" ]; then cargo test --workspace --locked --no-run $targets; fi
   engines
   prune || echo "tools/gate: prune of old test databases failed" >&2
+  red=0
   # shellcheck disable=SC2086
-  if [ -n "$targets" ]; then cargo test --workspace --locked $targets; fi
-  if [ -n "$doc" ]; then cargo test --workspace --locked --doc; fi
+  if [ -n "$targets" ]; then cargo test --workspace --locked --no-fail-fast $targets || red=$?; fi
+  if [ -n "$doc" ]; then cargo test --workspace --locked --no-fail-fast --doc || red=$?; fi
+  return "$red"
 }
 
 # The checks of full after the tests: those that need no engine.
@@ -410,6 +492,7 @@ usage() { sed -n '2,14p' "$0"; exit 2; }
 self_test() {
   self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
   CACHE=$(mktemp -d); export BB_CACHE_DIR=$CACHE GATE_SLOTS=2; unset GATE_TARGET_DIR  # hosted CI sets it: the slots are under test
+  RUST_TEST_THREADS=8  # as in a gate: run_tests reads it
   repo=$CACHE/repo
   git init -q "$repo" && git -C "$repo" -c user.name=t -c user.email=t@e commit -q --allow-empty -m x
   started() { n=0; until [ -s "$CACHE/$1" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n + 1)); done; [ -s "$CACHE/$1" ]; }
@@ -433,6 +516,8 @@ self_test() {
   stale "$repo"
   [ ! -e "$d" ] && [ ! -e "$d.pid" ] && [ "$(git -C "$repo" worktree list | wc -l)" -eq 1 ] || fail "4. the next gate did not remove a dead checkout"
   rm -rf "$CACHE"
+  ( unset GITHUB_ACTIONS; NEXTEST_RETRIES=3; NEXTEST_PROFILE=x; CARGO_ALIAS_NEXTEST=x; export NEXTEST_RETRIES NEXTEST_PROFILE CARGO_ALIAS_NEXTEST
+    outside_ci 2> /dev/null; [ -z "${NEXTEST_RETRIES+x}${NEXTEST_PROFILE+x}${CARGO_ALIAS_NEXTEST+x}" ] ) || fail "5. NEXTEST_* and the nextest alias count outside hosted CI"
   ( unset GITHUB_ACTIONS; CI=1; RUSTFLAGS=x; export CI RUSTFLAGS; outside_ci 2> /dev/null
     [ -z "${CI+x}" ] && [ -z "${RUSTFLAGS+x}" ] ) || fail "5. CI and RUSTFLAGS count outside hosted CI"
   ( GITHUB_ACTIONS=true; CI=1; outside_ci; [ "$CI" = 1 ] ) || fail "5. hosted CI keeps CI"
@@ -458,7 +543,9 @@ self_test() {
   if (cd "$ws" && units part 3 2) 2> /dev/null; then fail "6. share 3 of 2"; fi
   echo '{"reason":"compiler-artifact","profile":{"test":true},"executable":"/x","target":{"kind":["test"],"name":"new"}}' > "$ws/built"
   if (cd "$ws" && units covered "$ws/built") 2> /dev/null; then fail "7. a binary in no unit passed"; fi
-  sed -n '/^full() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. full does not run units covered"
+  sed -n '/^full() {/,/^}/p' "$self" | grep -q '^  covered$' || fail "7. full does not run covered"
+  sed -n '/^covered() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. covered does not run units covered"
+  grep -q '^      checks) fast; units config; covered; rest ;;' "$self" || fail "7. checks does not run the nextest file check and covered"
   # A target that opts out of cargo test: full skips it, a selector would run it, so the units refuse it.
   for opt in 'doctest = false' 'test = false'; do
     printf '[lib]\n%s\n' "$opt" >> "$ws/a/Cargo.toml"
@@ -484,6 +571,59 @@ self_test() {
     units() { [ "$1" != covered ]; }; rest() { : > "$ws/rest"; }; full ) 2> /dev/null &
   if wait $!; then fail "7. full passed with a failing units covered"; fi
   [ ! -e "$ws/rest" ] || fail "7. full ran on after a failing units covered"
+  # The runner: a share, then full, with cargo as a function that writes its arguments. The share runs its units
+  # under cargo test; full runs every test under nextest, with no retry, no default filter and 8 tests at a time,
+  # then the doc tests under cargo test.
+  ( cd "$ws"; start_engines() { :; }; fast() { :; }; engines() { :; }; prune() { :; }
+    cargo() { echo "$*" >> "$ws/calls"; }; rest() { : > "$ws/rest"; }
+    share 1/1 > /dev/null; units() { :; }; full ) 2> /dev/null &
+  wait $! || fail "12. a share or full failed with every check green"
+  [ -e "$ws/rest" ] || fail "12. full did not reach its last checks"
+  sel="--bin b --lib --test both --test only_a --test only_b"
+  want=$(printf '%s\n' "test --workspace --locked --no-run $sel" "test --workspace --locked --no-fail-fast $sel" "test --workspace --locked --no-fail-fast --doc" \
+    "nextest run --workspace --locked --profile default --retries 0 --ignore-default-filter --test-threads 8" \
+    "test --workspace --locked --doc" "test --workspace --locked --no-run --message-format=json")
+  [ "$(grep -vx 'nextest --version' "$ws/calls")" = "$want" ] || fail "12. a share and full ran: $(cat "$ws/calls")"
+  # A red test binary stops no share: cargo test runs the others (--no-fail-fast), the doc tests run after it, and
+  # the share is red. A build that fails stops the share at once.
+  : > "$ws/calls"
+  ( cd "$ws"; start_engines() { :; }; engines() { :; }; prune() { :; }
+    cargo() { echo "$*" >> "$ws/calls"; case "$*" in *--no-run*|*--doc) ;; *) return 101 ;; esac; }; share 1/1 > /dev/null ) 2> /dev/null &
+  if wait $!; then fail "12. a share with a red test binary passed"; fi
+  [ "$(tail -n 1 "$ws/calls")" = "test --workspace --locked --no-fail-fast --doc" ] || fail "12. a red test binary stopped the doc tests of its share: $(cat "$ws/calls")"
+  : > "$ws/calls"
+  ( cd "$ws"; start_engines() { :; }; engines() { :; }; prune() { :; }
+    cargo() { echo "$*" >> "$ws/calls"; return 101; }; share 1/1 > /dev/null ) 2> /dev/null &
+  if wait $!; then fail "12. a share whose build failed passed"; fi
+  [ "$(wc -l < "$ws/calls")" -eq 1 ] || fail "12. a share ran tests after its build failed: $(cat "$ws/calls")"
+  out=$( (cargo() { [ "$1" != nextest ]; }; run_tests) 2>&1) && fail "12. the tests ran with no cargo-nextest"
+  case "$out" in *"cargo install cargo-nextest --locked"*) ;; *) fail "12. a missing cargo-nextest gave: $out" ;; esac
+  # The test count of a log: the summary of nextest, also of a run that stopped at a failure, and the result lines
+  # of cargo test (the doc tests, a share).
+  printf '%s\n' "     Summary [  61.100s] 6 tests run: 5 passed (1 slow, 1 leaky), 1 failed, 1 skipped" "   Doc-tests a" \
+    "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.20s" > "$ws/log"
+  [ "$(passed "$ws/log")" = 7 ] || fail "13. the tests that passed in a log: $(passed "$ws/log")"
+  echo "     Summary [  71.227s] 28/176 tests run: 27 passed (1 slow), 1 failed, 0 skipped" > "$ws/log"
+  [ "$(passed "$ws/log")" = 27 ] || fail "13. the tests that passed in a run that stopped at a failure"
+  # .config/nextest.toml: no file and test groups alone pass, as the file of this checkout does; a key that leaves a
+  # test out, runs it again or passes one that fails is refused, and so is every other key.
+  (cd "$ws" && units config) || fail "14. a checkout with no .config/nextest.toml failed"
+  (cd "$(dirname "$self")/.." && units config) || fail "14. .config/nextest.toml of this checkout failed"
+  mkdir "$ws/.config"
+  groups='[test-groups.g]\nmax-threads = 1\n[[profile.default.overrides]]\nfilter = "test(x)"\ntest-group = "g"\npriority = 100\n'
+  printf '%b' "$groups" > "$ws/.config/nextest.toml"
+  (cd "$ws" && units config) || fail "14. test groups alone failed"
+  for bad in 'experimental = ["setup-scripts"]' '[profile.default]\nretries = 2' '[profile.default]\ndefault-filter = "not test(x)"' \
+      '[profile.default]\nslow-timeout = { period = "1s", terminate-after = 1, on-timeout = "pass" }' '[profile.other]\nretries = 2' \
+      '[[profile.default.overrides]]\nfilter = "test(y)"\ntest-group = "g"\nretries = 2' \
+      '[[profile.default.overrides]]\nfilter = "test(y)"\ntest-group = "none"' '[[profile.default.overrides]]\nfilter = "test(y)"\npriority = 1' '[test-groups.h]\nmax-threads = 1\nx = 1' 'no toml'; do
+    printf '%b\n%b' "$bad" "$groups" > "$ws/.config/nextest.toml"
+    if (cd "$ws" && units config) 2> /dev/null; then fail "14. a nextest file passed with: $bad"; fi
+  done
+  : > "$ws/calls"  # the file of the last case is still there: the runner stops before nextest (in the background: set -e)
+  (cd "$ws"; cargo() { echo "$*" >> "$ws/calls"; }; run_tests) 2> /dev/null &
+  if wait $!; then fail "14. the tests ran with a refused nextest file"; fi
+  if grep -q '^nextest run' "$ws/calls"; then fail "14. nextest ran with a refused nextest file"; fi
   rm -rf "$ws"
   base=$(ps -o ni= -p $$ | tr -d ' ')  # the nice value of a child of the gate: 10 more for any gate but the train
   [ "$(env -u GITHUB_ACTIONS -u GATE_TRAIN sh "$self" __nice)" -eq $(( base + 10 > 19 ? 19 : base + 10 )) ] || fail "10. a gate that is not the train keeps its priority"
@@ -503,7 +643,7 @@ self_test() {
     done
   done
   rm -f "$f"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, nice +10 but for the train and hosted CI, the log on stdout only on hosted CI with the exit status kept"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a binary in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share runs cargo test and full runs nextest with no retry and no default filter and then the doc tests, the test count of a log, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the log on stdout only on hosted CI with the exit status kept"
 }
 
 mode=${1:-}
@@ -523,7 +663,7 @@ case "$mode" in
     unset CARGO_BUILD_JOBS        # nor their 2 build jobs
     case "$1" in
       full) full ;;
-      checks) fast; rest ;;
+      checks) fast; units config; covered; rest ;;  # full without the engines and the tests
       tests) share "$2" ;;
     esac ;;
   __hold)                      # internal, self-test: take a slot of the repository $1 and hold it
@@ -540,7 +680,7 @@ case "$mode" in
   self-test)
     self_test ;;
   weights)
-    log=${1:-$(git rev-parse --git-common-dir)/gate.log}
+    log=${1:-$(git rev-parse --git-common-dir)/gate-tests.log}
     log=$(cd "$(dirname "$log")" && pwd)/$(basename "$log")
     cd "$(git rev-parse --show-toplevel)" && units weights "$log" ;;
   tests|full|checks)
@@ -580,7 +720,7 @@ case "$mode" in
       cp "$dir.log" "${log%.log}-red-$(date -u +%Y%m%dT%H%M%SZ)-$(echo "$sha" | cut -c1-9).log"
       ls -1t "${log%.log}"-red-*.log | tail -n +21 | while read -r f; do rm -f "$f"; done
     fi
-    tests=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$dir.log" | awk '{ s += $1 } END { print s + 0 }')
+    tests=$(passed "$dir.log")
     [ "$state" = success ] || [ "${GITHUB_ACTIONS:-}" = true ] || tail -n 30 "$dir.log"  # hosted CI: follow printed it
     echo "gate/$name $state for $sha in ${took}s, $tests tests"
     if [ "$status" = yes ]; then

@@ -26,6 +26,10 @@ pub use cdn::{CdnError, CdnRanges};
 
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
+/// The start value of the global pace of new connections (`Table::pace`): the path of the development host carried
+/// 600 of 600 new IPv4 connections at 20 a second, and 1,500 of 1,500 at 50 a second (the owner's measurement on
+/// #1072, after the tunnel; before it the path broke at 20 a second, `DECISIONS.md`, the row of the probe budget).
+pub const NEW_CONNECTIONS_PER_SECOND: usize = 20;
 /// Live sockets of collect per address; the relays beyond get socket state `revisit`.
 pub const LIVE_SOCKETS: usize = 32;
 /// History, audit and body fetch sockets of collect per address.
@@ -109,6 +113,9 @@ pub struct SocketSlot {
     table: Arc<Inner>,
     /// `None` on a CDN address: no cap, nothing to return.
     counted: Option<(IpAddr, Kind)>,
+    /// The host whose open sockets count this one (`Table::host_sockets`): set on the socket that the dial opened,
+    /// never on a place that lost the race.
+    host: Option<String>,
 }
 
 impl fmt::Debug for SocketSlot {
@@ -119,8 +126,31 @@ impl fmt::Debug for SocketSlot {
     }
 }
 
+impl SocketSlot {
+    /// The socket of this place is open: it counts in the open sockets of `relay`'s host until it drops.
+    pub(crate) fn opened(&mut self, relay: &RelayUrl) {
+        let host = relay.host().to_owned();
+        *self
+            .table
+            .state()
+            .host_sockets
+            .entry(host.clone())
+            .or_default() += 1;
+        self.host = Some(host);
+    }
+}
+
 impl Drop for SocketSlot {
     fn drop(&mut self) {
+        if let Some(host) = self.host.take() {
+            let mut state = self.table.state();
+            if let Some(held) = state.host_sockets.get_mut(&host) {
+                *held = held.saturating_sub(1);
+                if *held == 0 {
+                    state.host_sockets.remove(&host);
+                }
+            }
+        }
         if let Some(key) = self.counted {
             if let Some(held) = self.table.state().sockets.get_mut(&key) {
                 *held = held.saturating_sub(1);
@@ -232,7 +262,12 @@ impl Host {
 #[derive(Default)]
 struct State {
     opens: HashMap<IpAddr, Window>,
+    /// The opens of every address, for the global pace (`Table::pace`); `pace` `None`: no global pace.
+    all_opens: Window,
+    pace: Option<usize>,
     sockets: HashMap<(IpAddr, Kind), usize>,
+    /// The open sockets of each host, live and other together (`Table::host_sockets`).
+    host_sockets: HashMap<String, usize>,
     relays: HashMap<String, Window>,
     hosts: HashMap<String, Host>,
     /// The pause ends of the hosts that count in `bb_net_hosts_paused`, the first on top; an end that a longer
@@ -268,8 +303,14 @@ impl State {
 
     /// Sets the pause of the host of `relay`. An end goes onto `ends` only when the host does not count yet or its
     /// end changes: a counted host has its end there already, so refusals that leave the end as it was, a flood of
-    /// them too, add nothing.
-    fn set_pause(&mut self, relay: &RelayUrl, pause: Pause, unix_ms: i64, metrics: &NetMetrics) {
+    /// them too, add nothing. Whether the end went onto `ends`: a pause that began, or one that moved.
+    fn set_pause(
+        &mut self,
+        relay: &RelayUrl,
+        pause: Pause,
+        unix_ms: i64,
+        metrics: &NetMetrics,
+    ) -> bool {
         let host = self.host(relay, unix_ms, metrics);
         let moved = !host.counted || host.pause.is_none_or(|p| p.until_ms != pause.until_ms);
         host.pause = Some(pause);
@@ -283,6 +324,7 @@ impl State {
         }
         // A pause that is already over leaves the gauge at once.
         self.sweep(unix_ms, metrics);
+        moved
     }
 }
 
@@ -296,7 +338,8 @@ enum NoRequest {
 
 struct Inner {
     state: Mutex<State>,
-    /// Woken when a place returns: a socket slot drops, or a live connection stops waiting.
+    /// Woken when a place returns: a socket slot drops, or a live connection stops waiting; and when the pause of a
+    /// host begins or moves, which ends the waits of `admit` (not live) and `request` on that host.
     room: Notify,
     clock: Arc<dyn Clock>,
     metrics: NetMetrics,
@@ -341,6 +384,25 @@ impl Table {
         }
     }
 
+    /// From now on at most `per_s` connection opens in any second over every address of the table, beside the limit
+    /// of each address: a start that dials thousands of relays at once never opens more new connections a second
+    /// than the path of the host carries. `NEW_CONNECTIONS_PER_SECOND` is the start value; a table never paced has
+    /// no global pace. `per_s` 0 opens nothing: the caller refuses it.
+    pub fn pace(&self, per_s: usize) {
+        self.inner.state().pace = Some(per_s);
+    }
+
+    /// The open sockets of the process to relays of the host of `relay`, live and other together: the `host_sockets`
+    /// of an `open` row (docs/spec/census.md#check-result).
+    pub fn host_sockets(&self, relay: &RelayUrl) -> usize {
+        self.inner
+            .state()
+            .host_sockets
+            .get(relay.host())
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// The provider of the CDN range that holds `ip`, for the `cdn` field of an `open` row
     /// (docs/spec/census.md#check-result); `None` outside every range.
     pub fn cdn(&self, ip: IpAddr) -> Option<&str> {
@@ -357,17 +419,22 @@ impl Table {
         &self.inner.metrics
     }
 
-    /// One connection open to `ip` now, or the wait until the address has room.
+    /// One connection open to `ip` now, or the wait until the address and the global pace have room.
     pub fn try_open(&self, ip: IpAddr) -> Result<(), Duration> {
         let now = self.inner.clock.now();
-        let mut state = self.inner.state();
+        let mut guard = self.inner.state();
+        let state = &mut *guard;
         let opens = state.opens.entry(reached(ip)).or_default();
         opens.room(now, SECOND, OPENS_PER_SECOND)?;
+        if let Some(pace) = state.pace {
+            state.all_opens.room(now, SECOND, pace)?;
+            state.all_opens.take(now);
+        }
         opens.take(now);
         Ok(())
     }
 
-    /// Waits until `ip` has room for one more open, and counts it.
+    /// Waits until `ip` and the global pace have room for one more open, and counts it.
     pub async fn open(&self, ip: IpAddr) {
         self.wait(|| self.try_open(ip).map_err(Some)).await;
     }
@@ -386,6 +453,7 @@ impl Table {
             return Some(SocketSlot {
                 table: Arc::clone(&self.inner),
                 counted: None,
+                host: None,
             });
         }
         let held = state.sockets.entry((ip, kind)).or_default();
@@ -396,6 +464,7 @@ impl Table {
         Some(SocketSlot {
             table: Arc::clone(&self.inner),
             counted: Some((ip, kind)),
+            host: None,
         })
     }
 
@@ -411,13 +480,15 @@ impl Table {
     }
 
     /// Waits until `step` gives its answer. A live connection that waits on the host count alone keeps a place of
-    /// that count from the other connections of its host: it goes before them.
+    /// that count from the other connections of its host: it goes before them. A live connection waits for the end
+    /// of the refusal pause of its host; any other ends with the pause (`Err`) when the pause runs at the call or
+    /// begins during the wait: its request cannot go out in the pause (docs/spec/collect.md#backoff, rule 3).
     pub async fn admit(
         &self,
         relay: &RelayUrl,
         addrs: &[SocketAddr],
         kind: Kind,
-    ) -> Vec<(SocketAddr, SocketSlot)> {
+    ) -> Result<Vec<(SocketAddr, SocketSlot)>, Pause> {
         let mut waiter = LiveWaiting {
             table: self,
             host: relay.host(),
@@ -427,7 +498,11 @@ impl Table {
             Kind::Live => Waiter::Live(&mut waiter.keeps),
             Kind::Other => Waiter::Not,
         };
-        self.wait(|| self.step(relay, addrs, kind, &mut role)).await
+        self.wait(|| match (kind, self.paused(relay)) {
+            (Kind::Other, Some(pause)) => Ok(Err(pause)),
+            _ => self.step(relay, addrs, kind, &mut role).map(Ok),
+        })
+        .await
     }
 
     /// The places and the new connection of one dial of `relay` to `addrs`, in one step, or the wait. Nothing is
@@ -595,7 +670,9 @@ impl Table {
                 Pause::next(refusal, own_s, prev, unix_ms, spread)
             }
         };
-        state.set_pause(relay, pause, unix_ms, metrics);
+        if state.set_pause(relay, pause, unix_ms, metrics) {
+            self.inner.room.notify_waiters();
+        }
         pause
     }
 
@@ -617,9 +694,13 @@ impl Table {
     /// whatever budget is left.
     pub fn pause(&self, relay: &RelayUrl, pause: Pause) {
         let unix_ms = self.inner.clock.unix_ms();
-        self.inner
+        let moved = self
+            .inner
             .state()
             .set_pause(relay, pause, unix_ms, &self.inner.metrics);
+        if moved {
+            self.inner.room.notify_waiters();
+        }
     }
 
     /// The refusal pause of the host of `relay`, while it runs.
@@ -631,7 +712,8 @@ impl Table {
     }
 
     /// Runs `attempt` until it gives a value; between tries it sleeps for the wait it names, or until a place
-    /// returns. The notification is armed before each try, so a place that returns during the try is not missed.
+    /// returns or a pause begins (`Inner::room`). The notification is armed before each try, so a place that returns
+    /// during the try is not missed.
     async fn wait<T>(&self, mut attempt: impl FnMut() -> Result<T, Option<Duration>>) -> T {
         loop {
             let mut returned = pin!(self.inner.room.notified());

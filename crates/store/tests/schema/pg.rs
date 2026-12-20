@@ -15,6 +15,7 @@ use bigbrotr_store::pg::rows::backup_proof::{self, Proof};
 use bigbrotr_store::pg::rows::candidate::{self, Attempt, Candidate, Status};
 use bigbrotr_store::pg::rows::derived::{self, Derived};
 use bigbrotr_store::pg::rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
+use bigbrotr_store::pg::rows::epoch_journal;
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::level_raise::{self, LevelRaise};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
@@ -23,7 +24,7 @@ use bigbrotr_store::pg::rows::relay_state::{self, Change};
 use bigbrotr_store::pg::rows::repeats::{self, Table};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::rows::{DAY_START, host, t};
+use crate::rows::{DAY_START, entry, host, sample, t};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_POSTGRES`.
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
@@ -39,7 +40,7 @@ pub(crate) async fn second(db: &TempDb) -> tokio_postgres::Client {
 }
 
 /// The SQLSTATE of a PostgreSQL error, else `None`.
-fn sqlstate<T: std::fmt::Debug>(r: &Result<T, Error>) -> Option<String> {
+pub(crate) fn sqlstate<T: std::fmt::Debug>(r: &Result<T, Error>) -> Option<String> {
     match r {
         Err(Error::Postgres { source, .. }) => source.code().map(|c| c.code().to_owned()),
         _ => None,
@@ -47,7 +48,7 @@ fn sqlstate<T: std::fmt::Debug>(r: &Result<T, Error>) -> Option<String> {
 }
 
 /// Every row of `table` as text, times in UTC, in byte order: what a failed call must leave as it was.
-async fn dump(pg: &tokio_postgres::Client, table: &str) -> Vec<String> {
+pub(crate) async fn dump(pg: &tokio_postgres::Client, table: &str) -> Vec<String> {
     pg.batch_execute("SET TimeZone = 'UTC'").await.unwrap();
     pg.query(
         &format!("SELECT t::text FROM {table} t ORDER BY t::text COLLATE \"C\""),
@@ -62,7 +63,7 @@ async fn dump(pg: &tokio_postgres::Client, table: &str) -> Vec<String> {
 
 /// Waits until a backend of this database other than `pg` waits on a lock that the open transaction of `pg` holds.
 /// No sleep: each round is one query. Panics if `call` ends first.
-async fn until_blocked<T: std::fmt::Debug>(
+pub(crate) async fn until_blocked<T: std::fmt::Debug>(
     pg: &tokio_postgres::Client,
     call: &mut Pin<&mut impl Future<Output = T>>,
 ) {
@@ -403,6 +404,42 @@ async fn repeats_in_epoch_transaction() {
     assert!(repeats::reset(pg, Table::Events, 202_612).await.unwrap());
     assert!(!repeats::reset(pg, Table::Events, 202_601).await.unwrap());
     assert_eq!(repeat_rows(pg).await[0], (s("events"), 202_612, 0, None));
+}
+
+// Property: two writers of one `epoch_journal` row at once: the second waits on the first, takes the row as its own
+// only when it holds the same entries and samples, and leaves the row of the first as it is when only the samples
+// differ; its `delete` of that content then leaves the row too. Source of truth: docs/spec/data.md#postgresql (the
+// samples columns) and the rows read here with SQL.
+#[tokio::test]
+async fn epoch_journal_second_writer() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let other = second(&db).await;
+    let entries = [entry(3, 0)];
+    let found = [sample(1, 7), sample(2, 7)];
+    for (theirs, own) in [(&found[..1], false), (&found[..], true)] {
+        pg.batch_execute("BEGIN").await.unwrap();
+        assert!(
+            epoch_journal::write(pg, 9, 20_796, &entries, &found)
+                .await
+                .unwrap()
+        );
+        let first = dump(pg, "epoch_journal").await;
+        let mut call = pin!(epoch_journal::write(&other, 9, 20_796, &entries, theirs));
+        until_blocked(pg, &mut call).await;
+        pg.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(call.await.unwrap(), own);
+        assert_eq!(dump(pg, "epoch_journal").await, first);
+        assert_eq!(
+            epoch_journal::delete(&other, 9, 20_796, &entries, theirs)
+                .await
+                .unwrap(),
+            own
+        );
+        let left = if own { vec![] } else { first };
+        assert_eq!(dump(pg, "epoch_journal").await, left);
+        pg.batch_execute("DELETE FROM epoch_journal").await.unwrap();
+    }
 }
 
 // Property: migration_announce holds at most one row, `id = 1`: a second write replaces it, also when two writes

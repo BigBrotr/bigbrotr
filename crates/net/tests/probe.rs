@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::policy::Selector;
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Class, Event, EventId, Method, SessionId, Window};
+use bigbrotr_core::{Class, Event, EventId, Kind, KindPolicy, Level, Method, SessionId, Window};
 use bigbrotr_net::actor::{Report, Stop};
 use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
 use bigbrotr_net::probe::{
@@ -23,7 +24,8 @@ use bigbrotr_net::probe::{
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77, Over, Refusal as Mode};
 use common::actor::{
-    BASE_MS, Counter, POOL_BYTES, Run, config, replay, spawn, spawn_at, spawn_probe, spawn_with,
+    BASE_MS, Counter, POOL_BYTES, Run, config, replay, spawn, spawn_admitting, spawn_at,
+    spawn_probe, spawn_with,
 };
 use common::tap::{Frame, Play, Tap, Up};
 
@@ -196,6 +198,119 @@ async fn until_ignored_is_not_paged() {
             .unwrap();
         assert_eq!(step3.filters[0].until, Some(now_s() - HOUR));
         assert_eq!(step3.filters[0].limit, Some(1));
+    }
+}
+
+/// Step 3 reads an event of a kind at `skip` as any other event (docs/spec/collect.md#class, step 3: "one event
+/// arrives with `created_at` ≤ `until`"). Gift wraps (kind 1059) are at `skip`; each relay is class `paged` for
+/// replay, so step 2 fails and step 3 decides the class. (a) A relay that obeys `until` holds a note two hours old, a
+/// gift wrap at `until` and a note half an hour old: it sends the gift wrap, step 3 passes (`below` 1, `above` 0, the
+/// `created_at` of the gift wrap), and the relay is `paged`. (b) A relay that ignores `until` holds the note two hours
+/// old and the gift wrap 1 s above `until`, its newest: step 3 fails (`above` 1) and the relay is `live`. Hostile: (c)
+/// a relay that ignores `until` and `limit` (the tap answers step 3 in its place) sends the gift wrap 1 s above
+/// `until`, then the note two hours old: no pass, as an event above `until` shows a relay that ignores it. A step 3
+/// with an event sends no step 4, though a known id is given. Source of truth: the replay corpus with the step 3 rule
+/// applied by hand, the tap's answer, and the step 3 request on the wire.
+#[tokio::test(start_paused = true)]
+async fn skipped_kind_counts_at_step_three() {
+    let now = now_s();
+    let until = now - HOUR;
+    let key = &fixtures::keys()[0];
+    let note = fixtures::signed(key, now - 2 * HOUR, Kind(1), Vec::new(), "kept".to_owned());
+    let recent = fixtures::signed(key, now - HOUR / 2, Kind(1), Vec::new(), "new".to_owned());
+    let wrap = |at| fixtures::signed(key, at, Kind(1_059), Vec::new(), "wrapped".to_owned());
+    let (below, above) = (wrap(until), wrap(until + 1));
+    let json = |e: &Event| String::from_utf8(e.to_json()).unwrap();
+    let mixed = vec![json(&above), json(&note)];
+
+    let cases = [
+        (
+            "obeys until",
+            vec![note.clone(), below, recent],
+            None,
+            None,
+            (1, 1, 0, Some(until)),
+            Class::Paged,
+        ),
+        (
+            "ignores until",
+            vec![note.clone(), above],
+            Some(Hostile::IgnoreUntil),
+            None,
+            (1, 0, 1, Some(until + 1)),
+            Class::Live,
+        ),
+        (
+            "ignores until and limit",
+            vec![note.clone()],
+            None,
+            Some(mixed),
+            (2, 1, 1, Some(until + 1)),
+            Class::Live,
+        ),
+    ];
+    for (name, corpus, hostile, answer, counts, class) in cases {
+        let mut cfg = config(
+            corpus,
+            usize::from(hostile.is_none()),
+            hostile.into_iter().collect(),
+        );
+        cfg.classes = vec![ReplayClass::Paged];
+        let net = replay(cfg).await;
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| match (step_of(text), &answer) {
+            (Some(3), Some(events)) => {
+                let sub = sub_of(text);
+                let mut frames: Vec<String> = events
+                    .iter()
+                    .map(|e| format!(r#"["EVENT","{sub}",{e}]"#))
+                    .collect();
+                frames.push(format!(r#"["EOSE","{sub}"]"#));
+                Up::Later(frames.into_iter().map(|t| (Duration::ZERO, t)).collect())
+            }
+            _ => Up::Pass(text.to_owned()),
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let policy = KindPolicy::new(&[(Selector::Kind(Kind(1_059)), Level::Skip)], Level::Full);
+        let mut run = spawn_admitting(tap.addr, policy.unwrap(), Arc::new(|_| None));
+        assert_eq!(run.open().await.method, Method::Live, "{name}");
+        let Probed { probe: got, steps } = probed(&run, vec![note.id]).await.unwrap();
+        assert_eq!(
+            (got.class, got.broad_filters_refused),
+            (class, false),
+            "{name}"
+        );
+        assert_eq!(numbers(&steps), [1, 2, 3], "{name}");
+        assert_eq!(steps_sent(&tap), [1, 2, 3], "{name}");
+        let Step::History {
+            end,
+            events,
+            below,
+            above,
+            created_at,
+            ..
+        } = steps[2]
+        else {
+            panic!("{name}: {steps:?}");
+        };
+        assert_eq!(
+            (end, (events, below, above, created_at)),
+            (End::Eose, counts),
+            "{name}"
+        );
+        // Step 3 asked every kind, with `until` = now − 1 h and `limit` 1.
+        let asked: Vec<String> = tap
+            .log()
+            .into_iter()
+            .filter(|f| f.out && step_of(&f.text) == Some(3))
+            .map(|f| f.text)
+            .collect();
+        let sub = sub_of(&asked[0]).to_owned();
+        assert_eq!(
+            asked,
+            [format!(r#"["REQ","{sub}",{{"until":{until},"limit":1}}]"#)],
+            "{name}"
+        );
     }
 }
 

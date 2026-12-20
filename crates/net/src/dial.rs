@@ -12,6 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{self, Block, Network, RelayUrl};
 use hickory_resolver::TokioResolver;
@@ -226,6 +227,9 @@ pub enum DialError {
     /// No live socket: every address of the race holds its cap of live sockets (docs/spec/collect.md#limits). The
     /// relay's socket state is `revisit`; no connection was made and it is no failure.
     Revisit,
+    /// The refusal pause of the host runs: a socket that is not live does not wait for its end (`Table::admit`). No
+    /// connection was made and it is no failure (docs/spec/collect.md#backoff).
+    Paused(Pause),
 }
 
 impl fmt::Display for DialError {
@@ -245,6 +249,7 @@ impl fmt::Display for DialError {
             DialError::Closed => f.write_str("socket closed"),
             DialError::Protocol => f.write_str("protocol"),
             DialError::Revisit => f.write_str("revisit"),
+            DialError::Paused(_) => f.write_str("paused"),
         }
     }
 }
@@ -254,7 +259,8 @@ impl core::error::Error for DialError {}
 impl DialError {
     /// The reason of an `open` row (docs/spec/census.md#check-result) for this failure; `DialError::Http` gives its
     /// status in `http_status`. A socket that the relay closed during TLS or the upgrade broke the handshake:
-    /// `protocol`. `revisit` is no relay evidence: a dial of the census or the CLI (`Kind::Other`) never gets it.
+    /// `protocol`. `revisit` and `paused` are no relay evidence: no connection was made; a dial of the census or the
+    /// CLI (`Kind::Other`) never gets `revisit`, and a live dial never gets `paused`.
     pub fn reason(&self) -> CheckReason {
         match self {
             DialError::NotApplicable => CheckReason::NotApplicable,
@@ -262,7 +268,7 @@ impl DialError {
             DialError::Blocked { .. } => CheckReason::BlockedAddress,
             DialError::PortClosed => CheckReason::PortClosed,
             DialError::Unreachable => CheckReason::Unreachable,
-            DialError::Monitor | DialError::Revisit => CheckReason::Monitor,
+            DialError::Monitor | DialError::Revisit | DialError::Paused(_) => CheckReason::Monitor,
             DialError::Timeout => CheckReason::Timeout,
             DialError::Tls(_) => CheckReason::Tls,
             DialError::Http(_) => CheckReason::Http,
@@ -519,10 +525,11 @@ impl core::error::Error for Failed {}
 /// Opens the WebSocket of `url`: the only way to a relay socket. The binary passes `Guard::default()` with the
 /// engine endpoints, a `HostResolver` and the one `Table` of the process.
 ///
-/// Step 4 sits between the lookup and the connection: `Table::admit` waits for the host's refusal pause and the
-/// hourly counts of the relay and the host with nothing held, then takes a socket place on the addresses of the race
-/// and counts the connection in one step (no live place: `DialError::Revisit`); then one open on each address. The
-/// waits for room are not part of the open timeout.
+/// Step 4 sits between the lookup and the connection: `Table::admit` waits for the hourly counts of the relay and
+/// the host with nothing held, and for the host's refusal pause on a live socket (any other ends there:
+/// `DialError::Paused`), then takes a socket place on the addresses of the race and counts the connection in one step
+/// (no live place: `DialError::Revisit`); then one open on each address. The waits for room are not part of the open
+/// timeout.
 ///
 /// TCP fails only when every family it tried failed; then TLS (`wss`, with the roots of the guard) and the upgrade
 /// run on the attempt that won, each timed apart.
@@ -546,7 +553,10 @@ pub async fn dial(
         ..Phases::default()
     };
     let addrs = resolved.map_err(|reason| Failed::new(reason, dns))?;
-    let mut places = table.admit(url, &attempts(&addrs), kind).await;
+    let mut places = table
+        .admit(url, &attempts(&addrs), kind)
+        .await
+        .map_err(|pause| Failed::new(DialError::Paused(pause), dns))?;
     if places.is_empty() {
         return Err(Failed::new(DialError::Revisit, dns));
     }
@@ -613,7 +623,8 @@ pub async fn dial(
             return Err(failed);
         }
     };
-    let (_, slot) = places.swap_remove(at);
+    let (_, mut slot) = places.swap_remove(at);
+    slot.opened(url);
     Ok(Dialed {
         socket: Socket {
             ws,

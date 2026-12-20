@@ -10,10 +10,12 @@ use super::stages::{
     CHAIN_CALM, CHAIN_HOT, Collect, DEDUPE_FALLBACK, MERGES_CALM, MERGES_HOT, PARTS_CALM,
     PARTS_HOT, PARTS_STOP, WANTED_HOT,
 };
-use super::{RelayDoc, Variant, View, float, whole};
+use super::{RelayDoc, Variant, View};
 use crate::cli::Style;
-use crate::date::Date;
-use crate::render::{size, thousands};
+use crate::render::form::{
+    DASH, bytes, count as n, float, labelled, or_dash, percent as pct, ratio, second, whole,
+};
+use crate::render::inert;
 
 pub(crate) fn status(view: &View, variant: Variant, style: &Style) -> String {
     if style.quiet {
@@ -27,28 +29,9 @@ pub(crate) fn status(view: &View, variant: Variant, style: &Style) -> String {
     }
 }
 
-/// Text from outside the binary (relay errors, collect's keys) with control and bidirectional characters as visible
-/// escapes (docs/spec/security.md#output).
-pub(crate) fn visible(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        let bidi = matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        if c.is_control() || bidi {
-            let _ = write!(out, "\\u{{{:04x}}}", u32::from(c));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// A line with its label: aligned on a terminal, tab-separated in a pipe.
 fn row(s: &mut String, style: &Style, label: &str, text: &str) {
-    let _ = if style.tty {
-        writeln!(s, "{label:<10}{text}")
-    } else {
-        writeln!(s, "{label}\t{text}")
-    };
+    labelled(s, style, 10, label, text);
 }
 
 /// A line under the role line, indented by one column on a terminal.
@@ -60,56 +43,12 @@ fn sub(s: &mut String, style: &Style, label: &str, text: &str) {
     };
 }
 
-/// A count: separators on a terminal, bare digits in a pipe.
-fn n(style: &Style, v: u64) -> String {
-    if style.tty {
-        thousands(v)
-    } else {
-        v.to_string()
-    }
-}
-
-/// A value that `status` did not read, in a line of the default text (docs/spec/api.md#res-status).
-const DASH: &str = "—";
-/// The same, in a line of `--why`.
+/// A value of `--why` that `status` did not read (docs/spec/api.md#res-status); the default text has `DASH`.
 const NOT_READ: &str = "not read";
-
-/// `v` by `f`, or `—` when it was not read.
-fn or_dash<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
-    v.map_or_else(|| DASH.to_owned(), f)
-}
-
-/// A ratio as a percent with one decimal.
-fn pct(r: f64) -> String {
-    format!("{:.1} %", r * 100.0)
-}
-
-fn ratio(a: u64, b: u64) -> f64 {
-    if b == 0 { 0.0 } else { float(a) / float(b) }
-}
-
-/// Bytes for people: MB below 1 GB, with one decimal below 10 MB; else GB or TB.
-fn bytes(b: u64) -> String {
-    if b < 10_000_000 {
-        format!("{:.1} MB", float(b) / 1e6)
-    } else if b < 1_000_000_000 {
-        format!("{} MB", thousands((b + 500_000) / 1_000_000))
-    } else {
-        size(b)
-    }
-}
 
 /// A time of the rows: `YYYY-MM-DD HH:MM:SSZ`, UTC.
 fn time(ms: i64) -> String {
-    let secs = ms.div_euclid(1000);
-    let (day, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    format!(
-        "{} {:02}:{:02}:{:02}Z",
-        Date::from_days(day),
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+    format!("{}Z", second(ms))
 }
 
 /// An age or a wait: ms below 1 s, s below 1 min, then min.
@@ -232,7 +171,7 @@ fn lines(view: &View, style: &Style) -> String {
         ),
     );
     let windows = match (&c.history.open_from, &c.history.open_to) {
-        (Some(from), Some(to)) => format!("open windows {} → {}", visible(from), visible(to)),
+        (Some(from), Some(to)) => format!("open windows {} → {}", inert(from), inert(to)),
         _ => "no open window".to_owned(),
     };
     sub(
@@ -241,7 +180,7 @@ fn lines(view: &View, style: &Style) -> String {
         "history",
         &format!(
             "since {} · {} of {} relays done · {windows}",
-            visible(&c.history.since),
+            inert(&c.history.since),
             n(style, r.history_done.into()),
             n(style, r.history.into())
         ),
@@ -387,7 +326,7 @@ fn stages(view: &View, style: &Style) -> String {
             if d.tables.is_empty() {
                 "none".to_owned()
             } else {
-                visible(&d.tables.join(", "))
+                inert(&d.tables.join(", "))
             }
         },
     );
@@ -574,7 +513,7 @@ fn credit(view: &View, style: &Style) -> String {
         "governor  credit {} · last change: {}",
         g.credit_ratio()
             .map_or_else(|| NOT_READ.to_owned(), |r| format!("{:.0} %", r * 100.0)),
-        visible(&g.reason)
+        inert(&g.reason)
     );
     let mut held = Vec::new();
     let mut input = |s: &mut String, name: &'static str, text: String, past: bool| {
@@ -714,7 +653,7 @@ fn disk(view: &View, style: &Style) -> String {
         bytes(g.disk_free),
         bytes(g.volume_bytes),
         bytes(g.record_bytes),
-        visible(&g.guard)
+        inert(&g.guard)
     );
     let thresholds = [
         ("alert", l.alert, "DiskLow warns"),
@@ -768,11 +707,11 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     let _ = writeln!(
         s,
         "{} · relay {} · {}",
-        visible(&doc.url),
+        inert(&doc.url),
         doc.relay,
         doc.class
             .as_deref()
-            .map_or_else(|| "not probed".to_owned(), visible)
+            .map_or_else(|| "not probed".to_owned(), inert)
     );
     let mut line = |label: &str, text: String| {
         let _ = if style.tty {
@@ -785,12 +724,12 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
         "sockets",
         format!(
             "{} · attempts {} · next attempt {} · last error {}",
-            visible(&doc.socket),
+            inert(&doc.socket),
             doc.attempts,
             doc.next_attempt_ms.map_or_else(none, time),
             doc.last_error
                 .as_deref()
-                .map_or_else(|| "none".to_owned(), visible)
+                .map_or_else(|| "none".to_owned(), inert)
         ),
     );
     line(
@@ -829,7 +768,7 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     let invalid = match doc.invalid.as_ref().and_then(|v| v.as_object()) {
         Some(m) if !m.is_empty() => m
             .iter()
-            .map(|(k, v)| format!("{} {}", visible(k), visible(&v.to_string())))
+            .map(|(k, v)| format!("{} {}", inert(k), inert(&v.to_string())))
             .collect::<Vec<_>>()
             .join(" · "),
         _ => "none today".to_owned(),

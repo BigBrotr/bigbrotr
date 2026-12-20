@@ -9,6 +9,10 @@
 #
 # collect runs on the network of the host: it dials the replay relays of the harness on 127.0.0.2 and reaches the
 # engines on their ports of 127.0.0.1, which its dial guard keeps off the relay addresses.
+#
+# The harness starts the services in the order of their depends_on, one step at a time with --no-deps, and waits
+# for each with gates/wait-healthy, not with `up --wait` (Stack::start_all): tools/longrun pauses the containers while
+# a full gate runs, and Docker marks a paused container unhealthy at once, which ends a wait of Compose (#1710).
 
 x-bigbrotr: &bigbrotr
   build: {context: ../.., dockerfile: tests/load/Dockerfile}
@@ -70,6 +74,11 @@ services:
     command: migrate
     environment:
       BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@127.0.0.1:${BB_LOAD_CH_PORT:?}/bigbrotr
+    # The user step of migrate sets the password of each SQL user from /run/secrets/ch_<user>
+    # (docs/spec/deploy.md#secrets). The harness writes the files (mode 0600) and runs migrate as their owner, the
+    # uid:gid of BB_LOAD_USER, so the file rules of docs/spec/security.md#secrets hold.
+    user: ${BB_LOAD_USER:?}
+    secrets: [ch_collect, ch_census, ch_reader]
     restart: "no"
     depends_on:
       clickhouse: {condition: service_healthy}
@@ -92,6 +101,13 @@ services:
 volumes:
   clickhouse:
   postgres:
+
+# The secret files of the user step of migrate, which the harness writes for each run. Each holds the password of the
+# engine URLs of this file, so the step changes no login.
+secrets:
+  ch_collect: {file: "${BB_LOAD_DIR:-.}/secrets/ch_collect"}
+  ch_census: {file: "${BB_LOAD_DIR:-.}/secrets/ch_census"}
+  ch_reader: {file: "${BB_LOAD_DIR:-.}/secrets/ch_reader"}
 
 # The storage policies of docs/spec/data.md#conventions, as in the compose.yaml of the development engines.
 configs:

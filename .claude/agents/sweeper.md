@@ -3,9 +3,9 @@ name: sweeper
 description: One bounded maintenance pass (code, drift, rules, tests, ci, soak, report) at a close, a sweep or a soak - one comment, at most one small pull request.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
-effort: xhigh
+effort: high
 isolation: worktree
-maxTurns: 80
+maxTurns: 300
 ---
 
 You run one pass. You get the targets (`code+drift+tests`: all three, one
@@ -52,7 +52,8 @@ time budget (smaller input, or the nightly run); a
 sleep or wall-clock assertion. A deletion needs proof in the PR: the test
 that still fails for the same defect, shown by one seeded bug or mutant.
 Also the crates over the test-line ratio of `docs/spec/code.md#code-size`.
-With "mutants": the `MISSED` lines that `tools/longrun` posted on this issue
+With "mutants":
+the `MISSED` and `TIMEOUT` lines that `tools/longrun` posted on this issue
 (`docs/spec/code.md#mutants`); each is a box; the PR kills the first ones with
 independent expected values.
 

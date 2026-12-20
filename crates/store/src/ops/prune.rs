@@ -7,103 +7,24 @@
 //! `prune_pause`, a new token of the collect fence, and a writer of collect that has stopped.
 
 use std::fmt::Write;
-use std::future::Future;
-use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Marks, gigabytes, thousands};
+use super::{Hooks, LOCATORS, Marks, gigabytes, queue, thousands};
 use crate::pg::Again;
+use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::repeats;
-use crate::{Error, Store, ch_error, pg_error};
+use crate::{Error, Store, ch_error};
 
-/// A month of `--before`, `YYYY-MM`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Month {
-    year: u32,
-    month: u32,
-}
-
-impl Month {
-    /// `YYYY-MM`, year 1970 to 9999: the clap parser of `--before`.
-    pub fn parse(text: &str) -> Result<Month, String> {
-        let wrong = || format!("{text}: not a month; write YYYY-MM, for example 2025-01");
-        let (y, m) = text.split_once('-').ok_or_else(wrong)?;
-        if y.len() != 4 || m.len() != 2 || !(y.bytes().chain(m.bytes())).all(|b| b.is_ascii_digit())
-        {
-            return Err(wrong());
-        }
-        let (year, month) = (
-            y.parse().map_err(|_| wrong())?,
-            m.parse().map_err(|_| wrong())?,
-        );
-        if year < 1970 || !(1..=12).contains(&month) {
-            return Err(wrong());
-        }
-        Ok(Month { year, month })
-    }
-
-    /// The partition value of the month, `YYYYMM`, as `toYYYYMM` gives it.
-    pub fn value(self) -> u32 {
-        self.year * 100 + self.month
-    }
-
-    fn of_value(v: u32) -> Month {
-        Month {
-            year: v / 100,
-            month: v % 100,
-        }
-    }
-
-    fn next(self) -> Month {
-        if self.month == 12 {
-            Month {
-                year: self.year + 1,
-                month: 1,
-            }
-        } else {
-            Month {
-                month: self.month + 1,
-                ..self
-            }
-        }
-    }
-
-    /// The first second of the month, Unix seconds UTC.
-    pub fn start_s(self) -> u64 {
-        days_from_civil(self.year, self.month) * 86_400
-    }
-}
-
-impl std::fmt::Display for Month {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:04}-{:02}", self.year, self.month)
-    }
-}
-
-/// Days from 1970-01-01 to the first day of the month (the civil calendar, H. Hinnant's `days_from_civil`).
-fn days_from_civil(year: u32, month: u32) -> u64 {
-    let y = u64::from(if month <= 2 { year - 1 } else { year });
-    let (era, yoe) = (y / 400, y % 400);
-    let mp = u64::from((month + 9) % 12);
-    let doy = (153 * mp + 2) / 5;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
+pub use crate::calendar::Month;
 
 /// The first and the last month that `--before` takes: the partition expression of `events` and `sightings` puts every
 /// `created_at` before 2020 in the partition 0 and from 2040 in the partition 1 (docs/spec/data.md#partitions), and a
 /// drop removes a partition whole, never a part of it.
-const FIRST: Month = Month {
-    year: 2020,
-    month: 1,
-};
-const LAST: Month = Month {
-    year: 2040,
-    month: 1,
-};
+const FIRST: Month = Month::new(2020, 1);
+const LAST: Month = Month::new(2040, 1);
 /// The partition of every `created_at` before 2020.
 const BEFORE_2020: u32 = 0;
 /// The partition of every `created_at` from 2040.
@@ -196,21 +117,8 @@ pub enum PruneFormat {
 /// The tables that `--before` drops from, in the order of the steps: the rows that point to an event (step 2), then the
 /// events (step 3). `transitions` joins step 2 at v0.5.
 const TABLES: [&str; 3] = ["sightings", "samples", "events"];
-/// The locators, rebuilt by maintain for the removed months (docs/spec/data.md#prune, the `removed` marker).
-const LOCATORS: [&str; 4] = ["id_index", "tags", "by_time", "by_author"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
-/// The advisory lock `prune` of one action at a time, as a job lock is named (docs/spec/data.md#postgresql).
-const LOCK: &str = "SELECT pg_try_advisory_lock(hashtext('prune'))";
-const UNLOCK: &str = "SELECT pg_advisory_unlock(hashtext('prune'))";
-/// The advisory lock `prune_pause` of docs/spec/collect.md#prune-pause, as a job lock is named: collect pauses while a
-/// session holds it.
-const PAUSE: &str = "SELECT pg_advisory_lock(hashtext('prune_pause'))";
-const PAUSE_UNLOCK: &str = "SELECT pg_advisory_unlock(hashtext('prune_pause'))";
-/// The unlock that proves the pause (docs/spec/collect.md#prune-pause, step 4): the answer false is an error of the
-/// statement, so false and a session error take the same path.
-const PAUSE_PROVE: &str = "DO $$ BEGIN IF NOT pg_advisory_unlock(hashtext('prune_pause')) THEN \
-                           RAISE EXCEPTION 'this session did not hold prune_pause'; END IF; END $$";
 /// The longest wait for the writer of collect to stop inside the pause: doctor's bound (docs/spec/collect.md#prune-pause,
 /// step 3).
 const STOP_WAIT: Duration = Duration::from_secs(300);
@@ -228,87 +136,21 @@ pub async fn before(
     confirm: Option<&str>,
     dry_run: bool,
 ) -> Result<PruneDoc, Error> {
-    act(store, month, since, confirm, dry_run, None, STOP_WAIT).await
+    act(store, month, since, confirm, dry_run, Hooks::default()).await
 }
 
-/// `before` with `bound` in place of the 300 s of the wait for the writer of collect to stop.
+/// `before`, confirmed, with the hooks of a test at the steps: a `Halt` at step `s` acts once step `s` is logged (with
+/// only `samples` months no row is logged: step 0 is then the point before the drop); `bound` in place of the 300 s
+/// of the wait for the writer of collect to stop.
 #[cfg(feature = "testkit")]
-pub async fn before_bounded(
+pub async fn before_with(
     store: &Store,
     month: Month,
     since: History,
-    bound: Duration,
+    hooks: Hooks<'_, u8>,
 ) -> Result<PruneDoc, Error> {
     let confirm = month.to_string();
-    act(store, month, since, Some(&confirm), false, None, bound).await
-}
-
-/// `before`, stopped as by a kill once step `stop` is logged: the lock goes with its session, the row stays `running`.
-#[cfg(feature = "testkit")]
-pub async fn before_killed_after(
-    store: &Store,
-    month: Month,
-    since: History,
-    stop: u8,
-) -> Result<PruneDoc, Error> {
-    let confirm = month.to_string();
-    act(
-        store,
-        month,
-        since,
-        Some(&confirm),
-        false,
-        Some(Halt::Kill(stop)),
-        STOP_WAIT,
-    )
-    .await
-}
-
-/// `before`, which awaits `then` once step `step` is logged and then goes on: the test acts in the middle of a run.
-/// With only `samples` months no row is logged: step 0 is then the point before the drop.
-#[cfg(feature = "testkit")]
-pub async fn before_awaiting_after(
-    store: &Store,
-    month: Month,
-    since: History,
-    step: u8,
-    then: impl Future<Output = ()> + Send,
-) -> Result<PruneDoc, Error> {
-    let confirm = month.to_string();
-    let halt = Halt::Await(step, Box::pin(then));
-    act(
-        store,
-        month,
-        since,
-        Some(&confirm),
-        false,
-        Some(halt),
-        STOP_WAIT,
-    )
-    .await
-}
-
-/// What the steps do once a step is logged; only the testkit sets one, so a release build constructs no variant.
-#[cfg_attr(not(feature = "testkit"), allow(dead_code))]
-enum Halt<'a> {
-    /// Return at this step as a kill would.
-    Kill(u8),
-    /// Await the future at this step once, then go on.
-    Await(u8, Pin<Box<dyn Future<Output = ()> + Send + 'a>>),
-}
-
-/// True when the run stops here, with `step` logged, as by a kill; awaits the future of `Await` once at its step.
-async fn halted(step: u8, halt: &mut Option<Halt<'_>>) -> bool {
-    match halt {
-        Some(Halt::Kill(s)) => step >= *s,
-        Some(Halt::Await(s, _)) if step >= *s => {
-            if let Some(Halt::Await(_, then)) = halt.take() {
-                then.await;
-            }
-            false
-        }
-        _ => false,
-    }
+    act(store, month, since, Some(&confirm), false, hooks).await
 }
 
 async fn act(
@@ -317,8 +159,7 @@ async fn act(
     since: History,
     confirm: Option<&str>,
     dry_run: bool,
-    mut halt: Option<Halt<'_>>,
-    bound: Duration,
+    mut hooks: Hooks<'_, u8>,
 ) -> Result<PruneDoc, Error> {
     refuse(month, since, confirm, dry_run)?;
     if dry_run {
@@ -327,12 +168,16 @@ async fn act(
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let finished = finish_locked(store, &lock, bound, &mut None).await?;
+    let mut finish = Hooks {
+        bound: hooks.bound,
+        halt: None,
+    };
+    let finished = finish_locked(store, &lock, &mut finish).await?;
     let plan = Plan::read(store, month).await?;
     if plan.months.is_empty() {
         // Only `samples` months, or nothing: a drop of `samples` needs no row, and a run that stops before it is
         // done again whole by the next prune.
-        if !halted(0, &mut halt).await {
+        if !hooks.halted(|&s| s == 0).await {
             drop_partitions(store, &lock, "samples", &plan.samples_months).await?;
         }
         lock.release().await?;
@@ -344,9 +189,9 @@ async fn act(
         return Ok(plan.doc(month, false, None, finished, Vec::new(), free));
     }
     // Before the row of step 0: a prune that gives up in the wait has written nothing (docs/spec/collect.md#prune-pause).
-    let pause = Pause::take(store, bound).await?;
+    let pause = Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?;
     let mut run = Run::start(store, &lock, &plan.months).await?;
-    let rebuilds = steps(store, &lock, pause, &mut run, &mut halt).await?;
+    let rebuilds = steps(store, &lock, pause, &mut run, &mut hooks).await?;
     lock.release().await?;
     let free = crate::disk::volume(store).await?.free;
     Ok(Plan {
@@ -540,20 +385,13 @@ async fn parts(store: &Store, tables: &[&str]) -> Result<Vec<Part>, Error> {
 /// ends the session and frees it. So do a PostgreSQL restart and a terminated backend while the action runs: then a
 /// second action can take it, and this one must stop: each function that changes the record, the row or the job
 /// queue takes the lock and calls `prove` before its statement, so no caller can leave the proof out.
-struct Lock(tokio_postgres::Client);
+struct Lock(JobLock);
 
 impl Lock {
     /// `Err(PruneRunning)` while another process holds it.
     async fn take(store: &Store) -> Result<Lock, Error> {
-        let at = "take the prune lock";
-        let client = super::lock_session(store, "prune").await?;
-        let got: bool = client
-            .query_one(LOCK, &[])
-            .await
-            .map_err(pg_error(at))?
-            .get(0);
-        if got {
-            return Ok(Lock(client));
+        if let Some(lock) = JobLock::try_take(store, Key::PRUNE).await? {
+            return Ok(Lock(lock));
         }
         let detail = match Run::running(store).await?.first() {
             Some(r) => format!("{}, in another process", r.progress()),
@@ -567,19 +405,14 @@ impl Lock {
     /// `take`. With no answer (a PostgreSQL restart, a terminated backend) another action can hold the lock now, so
     /// this one stops with exit 1 and leaves the row as logged: the next start finishes it.
     async fn prove(&self) -> Result<(), Error> {
-        self.0.query_one("SELECT 1", &[]).await.map_err(pg_error(
-            "prove the prune lock: its session ended, so another action can run; this one stopped",
-        ))?;
-        Ok(())
+        self.0
+            .prove("prove the prune lock: its session ended, so another action can run; this one stopped")
+            .await
     }
 
     /// Frees the lock before the session ends, so that the next action of this process takes it at once.
     async fn release(self) -> Result<(), Error> {
-        self.0
-            .query_one(UNLOCK, &[])
-            .await
-            .map_err(pg_error("free the prune lock"))?;
-        Ok(())
+        self.0.release("free the prune lock").await
     }
 }
 
@@ -588,30 +421,14 @@ impl Lock {
 /// the action still runs in another process; `Err(CollectLocked)` when the writer of collect has not stopped in 300 s,
 /// with each row as it was.
 pub async fn finish_running(store: &Store) -> Result<Vec<u64>, Error> {
-    finish_running_within(store, STOP_WAIT, None).await
+    finish_running_with(store, Hooks::default()).await
 }
 
-/// `finish_running` with `bound` in place of the 300 s of the wait for the writer of collect to stop.
-#[cfg(feature = "testkit")]
-pub async fn finish_running_bounded(store: &Store, bound: Duration) -> Result<Vec<u64>, Error> {
-    finish_running_within(store, bound, None).await
-}
-
-/// `finish_running`, which awaits `then` once step `step` of the first row is logged and then goes on, as
-/// `before_awaiting_after` does.
-#[cfg(feature = "testkit")]
-pub async fn finish_running_awaiting_after(
+/// `finish_running` with the hooks of a test: a `Halt` at step `s` acts once step `s` of a row is logged; `bound` in
+/// place of the 300 s of the wait for the writer of collect to stop.
+pub async fn finish_running_with(
     store: &Store,
-    step: u8,
-    then: impl Future<Output = ()> + Send,
-) -> Result<Vec<u64>, Error> {
-    finish_running_within(store, STOP_WAIT, Some(Halt::Await(step, Box::pin(then)))).await
-}
-
-async fn finish_running_within(
-    store: &Store,
-    bound: Duration,
-    mut halt: Option<Halt<'_>>,
+    mut hooks: Hooks<'_, u8>,
 ) -> Result<Vec<u64>, Error> {
     if Run::running(store).await?.is_empty() {
         return Ok(Vec::new());
@@ -619,7 +436,7 @@ async fn finish_running_within(
     // A user that may not drop changes nothing, the pause and the fence token included.
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let finished = finish_locked(store, &lock, bound, &mut halt).await?;
+    let finished = finish_locked(store, &lock, &mut hooks).await?;
     lock.release().await?;
     Ok(finished)
 }
@@ -630,38 +447,28 @@ async fn finish_running_within(
 async fn finish_locked(
     store: &Store,
     lock: &Lock,
-    bound: Duration,
-    halt: &mut Option<Halt<'_>>,
+    hooks: &mut Hooks<'_, u8>,
 ) -> Result<Vec<u64>, Error> {
     let mut finished = Vec::new();
     for mut run in Run::running(store).await? {
-        let pause = Pause::take(store, bound).await?;
+        let pause = Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?;
         tracing::info!(
             id = run.id,
             step = run.step,
             "finishing a prune that stopped in the middle"
         );
-        steps(store, lock, pause, &mut run, halt).await?;
+        steps(store, lock, pause, &mut run, hooks).await?;
         finished.push(run.id);
     }
     Ok(finished)
 }
 
 /// Whether a session holds the advisory lock `prune_pause` of this database: collect pauses while one does
-/// (docs/spec/collect.md#prune-pause). Only the key of `hashtext('prune_pause')` as one bigint counts: `classid` is its
-/// high half and `objid` its low half, with `objsubid` 1 (the PostgreSQL manual, "Advisory locks").
+/// (docs/spec/collect.md#prune-pause).
 pub async fn pause_held(store: &Store) -> Result<bool, Error> {
     store
         .postgres_run(Again::Always, |pg| async move {
-            pg.query_one(
-                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                   AND ((classid::bigint << 32) | objid::bigint) = hashtext('prune_pause')::bigint)",
-                &[],
-            )
-            .await
-            .map(|r| r.get(0))
-            .map_err(pg_error("read the holder of prune_pause"))
+            lock::held(pg, Key::PRUNE_PAUSE).await
         })
         .await
 }
@@ -669,18 +476,13 @@ pub async fn pause_held(store: &Store) -> Result<bool, Error> {
 /// The pause of collect (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause` on a PostgreSQL session of
 /// its own, taken under the lock `prune`. A crash or a dropped `Pause` ends the session and frees it, so collect never
 /// waits for a dead prune.
-struct Pause(tokio_postgres::Client);
+struct Pause(JobLock);
 
 impl Pause {
     /// Takes `prune_pause`, replaces the token of the collect fence, then waits until the writer of collect has
     /// stopped. At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run.
     async fn take(store: &Store, bound: Duration) -> Result<Pause, Error> {
-        let client = super::lock_session(store, "prune_pause").await?;
-        client
-            .query_one(PAUSE, &[])
-            .await
-            .map_err(pg_error("take the lock prune_pause"))?;
-        let pause = Pause(client);
+        let pause = Pause(JobLock::take(store, Key::PRUNE_PAUSE).await?);
         // The token before the first read of the collect lock: a writer that takes its lock after that read finds
         // the new token, and one that took it before is the holder that the wait sees (docs/spec/collect.md#collect-fence).
         let stopped = async {
@@ -701,17 +503,19 @@ impl Pause {
     /// answer false, or a session that ended) means that collect could resume while the steps ran: the caller writes
     /// no `done`, and the next start finishes the row inside a new pause (docs/spec/collect.md#prune-pause, step 4).
     async fn prove(self) -> Result<(), Error> {
-        self.0.batch_execute(PAUSE_PROVE).await.map_err(pg_error(
-            "prove the pause of collect: its session did not hold it to the end, so collect could resume during the \
-             steps with a map that holds a removed id; the row stays running and the next prune or start of maintain \
-             finishes it",
-        ))
+        self.0
+            .release(
+                "prove the pause of collect: its session did not hold it to the end, so collect could resume during \
+                 the steps with a map that holds a removed id; the row stays running and the next prune or start of \
+                 maintain finishes it",
+            )
+            .await
     }
 
     /// Frees the lock on its session where no step ran. An error means that the session has ended, and the lock
     /// with it.
     async fn free(self) {
-        if let Err(e) = self.0.query_one(PAUSE_UNLOCK, &[]).await {
+        if let Err(e) = self.0.release("free prune_pause").await {
             tracing::warn!(error = %e, "free prune_pause: its session has ended, and the lock with it");
         }
     }
@@ -880,11 +684,11 @@ async fn steps(
     lock: &Lock,
     pause: Pause,
     run: &mut Run,
-    halt: &mut Option<Halt<'_>>,
+    hooks: &mut Hooks<'_, u8>,
 ) -> Result<Vec<String>, Error> {
     let kept = kept_from(&run.months).unwrap_or(FIRST);
     // A kill frees the pause with its session.
-    if halted(run.step, halt).await {
+    if hooks.halted(|&s| run.step >= s).await {
         pause.free().await;
         return Ok(Vec::new());
     }
@@ -899,7 +703,7 @@ async fn steps(
         run.rows += drop_partitions(store, lock, "samples", &samples).await?;
         run.step = 2;
         run.log(store, lock, "running").await?;
-        if halted(run.step, halt).await {
+        if hooks.halted(|&s| run.step >= s).await {
             pause.free().await;
             return Ok(Vec::new());
         }
@@ -910,7 +714,7 @@ async fn steps(
         run.rows += drop_partitions(store, lock, "events", &run.months).await?;
         run.step = 3;
         run.log(store, lock, "running").await?;
-        if halted(run.step, halt).await {
+        if hooks.halted(|&s| run.step >= s).await {
             pause.free().await;
             return Ok(Vec::new());
         }
@@ -1004,22 +808,17 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
     Ok(per_partition.iter().map(|(_, n)| n).sum())
 }
 
-/// One `rebuild:<locator>` job per locator, unless one is already queued: a queued rebuild has not started, so it
-/// reads the record after this drop. One statement, under a proof of the lock.
+/// One `rebuild:<locator>` job per locator, rebuilt by maintain for the removed months (docs/spec/data.md#prune, the
+/// `removed` marker), unless one is already queued: a queued rebuild has not started, so it reads the record after this
+/// drop. One statement, under a proof of the lock.
 async fn queue_rebuilds(store: &Store, lock: &Lock, run: &Run) -> Result<Vec<String>, Error> {
     let args = serde_json::json!({ "prune": run.id, "months": run.months }).to_string();
-    let names: Vec<String> = LOCATORS.iter().map(|l| format!("rebuild:{l}")).collect();
+    let names: Vec<String> = LOCATORS
+        .iter()
+        .map(|l| format!("rebuild:{}", l.as_str()))
+        .collect();
     lock.prove().await?;
-    store
-        .postgres()
-        .execute(
-            "INSERT INTO job (name, args, state) SELECT want.name, $2::text::jsonb, 'queued' \
-             FROM unnest($1::text[]) AS want (name) \
-             WHERE NOT EXISTS (SELECT 1 FROM job WHERE job.name = want.name AND state = 'queued')",
-            &[&names, &args],
-        )
-        .await
-        .map_err(pg_error("queue the locator rebuilds"))?;
+    queue(store.postgres(), &names, &args).await?;
     Ok(names)
 }
 
@@ -1110,48 +909,7 @@ impl PruneDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::{FIRST, History, Month, days_from_civil, kept_from, refuse, span};
-
-    // Property: the first second of a month and the month after it, at the boundaries of a year and of a leap year.
-    // Source of truth: `date -u -d 2024-03-01 +%s` and the same for the other days, run by hand.
-    #[test]
-    fn month_start_and_next() {
-        let cases = [
-            ("1970-01", 0),
-            ("2020-01", 1_577_836_800),
-            ("2024-02", 1_706_745_600),
-            ("2024-03", 1_709_251_200),
-            ("2024-12", 1_733_011_200),
-            ("2025-01", 1_735_689_600),
-            ("2040-01", 2_208_988_800),
-        ];
-        for (text, start) in cases {
-            assert_eq!(Month::parse(text).unwrap().start_s(), start, "{text}");
-        }
-        assert_eq!(days_from_civil(2000, 3), 11_017);
-        let dec = Month::parse("2024-12").unwrap();
-        assert_eq!(dec.next(), Month::parse("2025-01").unwrap());
-        assert_eq!(dec.value(), 202_412);
-    }
-
-    // Property: only YYYY-MM with a month 1 to 12 and a year from 1970 is a month. Source of truth: the grammar of
-    // docs/spec/cli.md#prune.
-    #[test]
-    fn month_parse_refuses() {
-        for bad in [
-            "2025-1",
-            "2025-13",
-            "2025-00",
-            "25-01",
-            "2025/01",
-            "1969-12",
-            "2025-01-01",
-            "",
-            "２０２５-01",
-        ] {
-            assert!(Month::parse(bad).is_err(), "{bad}");
-        }
-    }
+    use super::{FIRST, History, Month, kept_from, refuse, span};
 
     // Property: the first month kept is the month after the last month of the marker; the partition before 2020 keeps
     // 2020-01. Source of truth: the months that the plan writes, without a hole up to the month before --before.

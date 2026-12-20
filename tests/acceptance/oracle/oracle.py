@@ -33,15 +33,17 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           the history and NIP-77 oracles: for N relays with an `ok` session of the method, a paged REQ walk of a random
           sub-window (at most --hour s) of the closed part of its window (older than 1 day); every id it returns is in
           sightings of that relay (0 missing); at least F software families. neg: only sessions that ended in the last
-          --fresh s (newest first, polled for up to --wait s), and every id of the record that the walk does not
-          return must be explained: seen on that relay before the session started (its have side), an older version
-          of a replaceable or addressable event, named by a kind 5 of its author that the relay serves, or expired
-          (NIP-40). --in-run: only sessions that started since RUN_START of --run. --bytes-per-id: session bytes over
-          remote_ids, summed over every ok neg session since RUN_START of --run with at least 10,000 remote_ids, at
-          most B.
+          --fresh s (newest first, polled for up to --wait s); a session with `missing` above 100 is not taken, and
+          an id of the walk that is in the `unserved` of the session is counted apart, not as missing (the relay
+          announced it and did not serve it: docs/spec/collect.md#nip77); and every id of the record that the walk
+          does not return must be explained: seen on that relay before the session started (its have side), an older
+          version of a replaceable or addressable event, named by a kind 5 of its author that the relay serves, or
+          expired (NIP-40). --in-run: only sessions that started since RUN_START of --run. --bytes-per-id: session
+          bytes over remote_ids, summed over every ok neg session since RUN_START of --run with at least 10,000
+          remote_ids, at most B.
   refusal --samples FILE [--share 0.10] [--relays 0.05]    the refusal pass value: from per-day counts, each line
-          "<unix s> <url> <day> <connection attempts> <refusals>" (copies of the relay_status day counters at v0.2, the
-          checks rows from v0.3; the largest copy of a day counts), the relays with refusals above the share
+          "<unix s> <url> <day> <connection attempts> <refusals>" (the checks rows, from v0.3; the largest copy of a
+          day counts), the relays with refusals above the share
           of their connection attempts on any day are at most the relay share of the relays of the run; per family.
   check-states --run DIR                                    the census part of the v0.3 run: the relay_state_log rows
           (PostgreSQL, the authority; PG replaces its psql command) of the census rounds that start in
@@ -70,6 +72,7 @@ PG = os.environ.get("PG", "docker compose exec -T postgres psql -U bigbrotr -d b
 DB = os.environ.get("DB", "bigbrotr")
 NOTHING = ("refused_auth", "refused_size", "refused_age", "violation", "inconsistent")  # statuses that cover nothing
 LIVE = ("live", "live_auth")  # the methods of a live arrival
+UNSERVED_MAX = 100  # a neg session lists its first 100 unserved ids; above that, `unserved` does not hold them all (docs/spec/data.md#sessions)
 FAMILIES = os.environ.get("FAMILIES", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "families.tsv"))
 
 # --- NIP-01 id and BIP-340 signature, from the two specifications -------------------------------------------------
@@ -452,6 +455,15 @@ def subwindow(t_from, t_to, size, rnd):
     a = t_from + int(rnd.random() * max(0, t_to - t_from - size))
     return a, min(t_to, a + size)
 
+def window_verdict(got, first, unserved=()):
+    """(missing, counted, extra) of one walk. got: the ids of the walk; first: the ids of the record in the same
+    window; unserved: the ids that the neg session counted unserved (none for req). missing: walk ids with no
+    sighting that the session did not count; counted: walk ids with no sighting that it did count; extra: record ids
+    that the walk lacks. An unserved id that has a sighting is found: it is in neither set."""
+    absent = set(got) - set(first)
+    counted = absent & set(unserved)
+    return absent - counted, counted, set(first) - set(got)
+
 def replaceable(kind):
     return kind in (0, 3) or 10000 <= kind < 20000 or 30000 <= kind < 40000
 
@@ -641,16 +653,22 @@ def explain(url, extra, started_ms, first_ms):
 
 def check_windows(opt):
     day, rnd = int(time.time()) - 86400, random.Random()
-    fresh = opt.method == "neg" and opt.fresh
+    neg = opt.method == "neg"
+    fresh = neg and opt.fresh
     deadline, checked, seen, fail = time.time() + (opt.wait if fresh else 0), [], set(), False
     since = "AND s.started >= fromUnixTimestamp64Milli(toInt64(%d))" % run_start(opt.run) if opt.in_run else ""
+    # neg: the ids that the session counted unserved, and only a session whose `unserved` can hold them all
+    # (docs/EXIT.md#v0.2 row 6). req: no such id, so the history oracle counts every walk id with no sighting.
+    unserved_ids = "arrayStringConcat(arrayMap(x -> lower(hex(x)), s.unserved), ',')" if neg else "''"
+    listed = "AND s.missing <= %d" % UNSERVED_MAX if neg else ""
     while True:
-        rows = sql("SELECT r.nurl, toString(s.id), toString(s.t_from), toString(s.t_to), toString(toUnixTimestamp64Milli(s.started)) "
+        rows = sql("SELECT r.nurl, toString(s.id), toString(s.t_from), toString(s.t_to), toString(toUnixTimestamp64Milli(s.started)), %s "
                    "FROM %s.sessions AS s FINAL INNER JOIN %s AS r ON r.id = s.relay "
-                   "WHERE toString(s.method) = %s AND toString(s.status) = 'ok' AND s.t_to > s.t_from AND s.t_from < %d %s %s "
-                   "ORDER BY %s LIMIT 1 BY r.nurl" % (DB, RELAYS, quote(opt.method), day,
-                   "AND s.ended >= now64(3) - INTERVAL %d SECOND" % opt.fresh if fresh else "", since, "s.ended DESC" if fresh else "rand()"))
-        for url, sid, t_from, t_to, started in rows:
+                   "WHERE toString(s.method) = %s AND toString(s.status) = 'ok' AND s.t_to > s.t_from AND s.t_from < %d %s %s %s "
+                   "ORDER BY %s LIMIT 1 BY r.nurl" % (unserved_ids, DB, RELAYS, quote(opt.method), day,
+                   "AND s.ended >= now64(3) - INTERVAL %d SECOND" % opt.fresh if fresh else "", since, listed,
+                   "s.ended DESC" if fresh else "rand()"))
+        for url, sid, t_from, t_to, started, unserved in rows:
             if len(checked) == opt.relays or url in seen:
                 continue
             seen.add(url)
@@ -667,16 +685,17 @@ def check_windows(opt):
                 "SELECT lower(hex(s.id)), toString(toUnixTimestamp64Milli(min(s.first_seen))) FROM %s.sightings AS s INNER JOIN %s AS r "
                 "ON r.id = s.relay WHERE r.nurl = %s AND s.created_at BETWEEN %d AND %d AND s.src = 0 GROUP BY s.id"
                 % (DB, RELAYS, quote(url), win[0], win[1]))}
-            missing, extra = set(got) - set(first), set(first) - set(got)
-            why = explain(url, extra, int(started), first) if opt.method == "neg" else {}
-            other = sorted(i for i in extra if opt.method == "neg" and not why.get(i))
+            missing, counted, extra = window_verdict(got, first, filter(None, unserved.split(",")))
+            why = explain(url, extra, int(started), first) if neg else {}
+            other = sorted(i for i in extra if neg and not why.get(i))
             wrong = bool(missing or other)
             fail |= wrong
             checked.append(url)
             kinds = ", ".join("%s %d" % (w, sum(v == w for v in why.values())) for w in ("have", "replaced", "deleted", "expired"))
-            print("%s %s session %s window %d..%d: walk %d, record %d, missing %d, extra %d%s" % (
-                "FAIL " if wrong else "ok   ", url, sid, win[0], win[1], len(got), len(first), len(missing), len(extra),
-                " (%s, other %d)" % (kinds, len(other)) if opt.method == "neg" else ""))
+            print("%s %s session %s window %d..%d: walk %d, record %d, missing %d, %sextra %d%s" % (
+                "FAIL " if wrong else "ok   ", url, sid, win[0], win[1], len(got), len(first), len(missing),
+                "unserved %d, " % len(counted) if neg else "", len(extra),
+                " (%s, other %d)" % (kinds, len(other)) if neg else ""))
             for i in sorted(missing)[:5] + other[:5]:
                 print("%s  %s  %s" % ("missing" if i in missing else "other  ", url, i))
         if len(checked) >= opt.relays or time.time() >= deadline:
@@ -1253,6 +1272,11 @@ def self_test():
         lo, hi = subwindow(1000, 100000, 3600, rnd)
         assert 1000 <= lo < hi <= 100000 and hi - lo <= 3600, (lo, hi)
     assert subwindow(10, 500, 3600, rnd) == (10, 500) and subwindow(5, 5, 3600, rnd) is None
+    # A walk id with no sighting is missing, unless the neg session counted it unserved; an unserved id outside the
+    # walk changes nothing, and one with a sighting is found.
+    assert window_verdict({"a", "b", "c"}, {"a", "d"}) == ({"b", "c"}, set(), {"d"}), "req: every walk id with no sighting is missing"
+    assert window_verdict({"a", "b", "c"}, {"a", "d"}, ["b", "x"]) == ({"c"}, {"b"}, {"d"}), "neg: b is counted, c is missing"
+    assert window_verdict({"a", "b"}, {"a", "b"}, ["a"]) == (set(), set(), set()), "an unserved id with a sighting is found"
     # Older versions: the newest created_at wins, then the lowest id; addressable by d; a plain kind is never replaced.
     v = [("0b", 0, "p", 10, ""), ("0a", 0, "p", 20, ""), ("09", 0, "p", 20, ""), ("0c", 30023, "p", 5, "x"), ("0d", 30023, "p", 9, "y"),
          ("0e", 30023, "p", 7, "x")]

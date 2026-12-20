@@ -17,7 +17,7 @@ use crate::metrics::{StoreMetrics, TableLabel};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
 use crate::pg::rows::{governor as row, marked_day, wanted};
-use crate::transfer::{Month, Received};
+use crate::transfer::{MonthCount, Received};
 use crate::{Error, Store, ch_error};
 
 /// The tick of the loop. The thresholds below are constants: start values until the v0.2 load test, changed only by
@@ -52,7 +52,8 @@ pub struct Signals {
     pub chain_ratio: f64,
     /// `DelayedInserts` since the last tick.
     pub delayed_inserts: u64,
-    /// `RejectedInserts` since the last tick. No rule reads it: ClickHouse refuses only past the delay, which is hot.
+    /// `RejectedInserts` since the last tick. No rule of the credit reads it: ClickHouse refuses only past the delay,
+    /// which is hot. The row carries it for `InsertRejected` (docs/spec/flow.md#status).
     pub rejected_inserts: u64,
     /// The lowest free space of the disks of the storage policies, bytes.
     pub disk_free: u64,
@@ -451,7 +452,7 @@ pub struct Governor {
     /// The sockets count the bytes they receive; the governor takes them at each tick.
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
-    month: Option<Month>,
+    month: Option<MonthCount>,
     /// The writer sends the chain time of each epoch at its acknowledgement (`try_send`: a full channel drops a time,
     /// never blocks the chain).
     chain_times: mpsc::Receiver<Duration>,
@@ -522,7 +523,7 @@ impl Governor {
                 .postgres_run(Again::Always, row::read)
                 .await?
                 .and_then(|r| serde_json::from_value(r.stages.get("transfer")?.clone()).ok())
-                .unwrap_or_else(|| Month::start(at)),
+                .unwrap_or_else(|| MonthCount::start(at)),
         };
         let (live, history) = self.received.take();
         let month = month.at(at).add(live, history);
@@ -589,11 +590,11 @@ impl Governor {
         self.state = next;
         self.pressed = pressed;
         let known = read.is_some();
-        // The delayed inserts of this tick: none known when the counters were not read now or had no base.
-        let delayed_tick = read
+        // The delayed and rejected inserts of this tick: none known when the counters were not read now or had no base.
+        let tick_counts = read
             .as_ref()
             .filter(|_| based)
-            .map(|(s, _)| s.delayed_inserts);
+            .map(|(s, _)| (s.delayed_inserts, s.rejected_inserts));
         if known {
             self.last = read;
         }
@@ -611,8 +612,9 @@ impl Governor {
             "transfer": month,
             "store": { "record_bytes": sizes.record, "volume_bytes": sizes.volume },
         });
-        if let Some(n) = delayed_tick {
-            stages["store"]["delayed_inserts"] = n.into();
+        if let Some((delayed_tick, rejected_tick)) = tick_counts {
+            stages["store"]["delayed_inserts"] = delayed_tick.into();
+            stages["store"]["rejected_inserts"] = rejected_tick.into();
         }
         if let Some(part) = self.collect_part() {
             stages["collect"] = part;

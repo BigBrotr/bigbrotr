@@ -117,6 +117,8 @@ struct Wiring {
     /// The actors and the host table run on `PlanNet`, so a refusal pause ends on the plan's clock; else on tokio's
     /// and the wall clock, as in the role, and the rows of the actors have wall-clock times.
     plan_net: bool,
+    /// The steps of the plan before this role: a role that starts after another goes on from its clock.
+    first_step: u64,
 }
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
@@ -137,6 +139,7 @@ impl Default for Wiring {
             hold_fetched: None,
             hold_from: Vec::new(),
             plan_net: false,
+            first_step: 0,
         }
     }
 }
@@ -207,13 +210,18 @@ impl Tapped {
 fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayId> {
     match r {
         Report::Copy { copy, .. } => Some(copy.relay()),
-        Report::Fetched { relay, .. } | Report::Refused { relay, .. } => Some(*relay),
+        Report::Fetched { relay, .. }
+        | Report::Refused { relay, .. }
+        | Report::Answered { relay, .. } => Some(*relay),
+        Report::Dial(d) => Some(d.relay),
+        Report::Delivered(d) => Some(d.relay),
         Report::SessionOpen(o) => Some(o.relay),
         Report::SessionEnd(e) => Some(e.relay),
         Report::Need { session, .. }
         | Report::Have { session, .. }
         | Report::Piece { session, .. }
-        | Report::Checkpoint { session, .. } => sessions.get(session).copied(),
+        | Report::Checkpoint { session, .. }
+        | Report::Samples { session, .. } => sessions.get(session).copied(),
     }
 }
 
@@ -237,6 +245,8 @@ struct Role {
     /// The relays whose host pause runs at each step, by step, on the clock of that step.
     paused_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
+    /// The history credit of the pool: at 0 the plan starts no session.
+    credit: bigbrotr_core::permit::Credit,
     runner_stop: oneshot::Sender<()>,
     runner: JoinHandle<()>,
     stopping: oneshot::Sender<()>,
@@ -300,10 +310,10 @@ impl Role {
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
-            loaded: None,
             shares: flow::Shares::default(),
             hub: Some(hub.clone()),
             refused: None,
+            board: Board::default(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);
@@ -325,7 +335,7 @@ impl Role {
         }));
         let (hold_neg_end, hold_end) = watch::channel(false);
         let (release, mut released) = mpsc::unbounded_channel::<RelayId>();
-        let steps = Arc::new(AtomicU64::new(0));
+        let steps = Arc::new(AtomicU64::new(wiring.first_step));
         let tap = {
             let (tapped, stage_tx) = (Arc::clone(&tapped), stage_tx.clone());
             let steps = Arc::clone(&steps);
@@ -563,6 +573,7 @@ impl Role {
             actors_at,
             paused_at,
             actors,
+            credit: pool.credit(),
             runner_stop,
             runner,
             stopping,
@@ -599,6 +610,30 @@ impl Role {
         })
         .await;
         assert!(waited.is_ok(), "not reached: {what}");
+    }
+
+    /// The stop of a crash: every task of the role ends where it is, with no final row and no last epoch; the actors
+    /// drop their sockets.
+    async fn kill(self) {
+        let Role {
+            runner,
+            actors,
+            tasks,
+            stage,
+            chain,
+            ..
+        } = self;
+        for t in tasks.iter().chain([&runner, &stage]) {
+            t.abort();
+        }
+        chain.abort();
+        let actors = std::mem::take(&mut *actors.write().unwrap());
+        for a in actors.values() {
+            a.stop(Stop::Removed);
+        }
+        for a in actors.into_values() {
+            a.join().await;
+        }
     }
 
     /// The clean stop of the role: the runner, then the actors, then the stage and the chain.
@@ -933,7 +968,7 @@ async fn registry_change_interrupts() {
     .await;
     // A step reads the clock, then takes the instant of its registry read: a step that begins after `t0` has that
     // instant at or after `t0`, and every step that reads the block begins after this one.
-    let t0 = admit::now_ms();
+    let t0 = crate::date::now_ms();
     let counter = Arc::clone(&role.steps);
     let s = role.steps();
     role.until("a step that begins after t0", || async {
@@ -1004,6 +1039,28 @@ async fn registry_change_interrupts() {
     }
 }
 
+/// Writes a `req` sighting of each event on its relay, `src` 0, through the writer: one acknowledged epoch.
+async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
+    let mut writer = db.writer().await;
+    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+    let mut epoch = testkit::epoch(1);
+    for (e, relay) in copies {
+        let r = Received {
+            relay: *relay,
+            session: SessionId(1),
+            method: Method::Req,
+            raw: e.to_json().into(),
+            recv_ms: crate::date::now_ms(),
+            permit: pool.try_take(PoolKind::Live, 1).unwrap(),
+        };
+        let copy = verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
+        epoch.push(copy, Seen::New);
+    }
+    let now = crate::date::now_ms();
+    testkit::seal(&mut epoch, now, now);
+    writer.commit(&epoch).await.unwrap();
+}
+
 /// The probe fields of `relay`: class, `probed_at` in Unix seconds, page.
 async fn probe_row(
     db: &TempDb,
@@ -1030,24 +1087,33 @@ async fn probe_row(
 // ask by NIP-77, no error came, and no probe). Restricted case: relay C answers a filter without `ids` with an empty
 // `EOSE` and serves by id (`Hostile::EmptyAnswer`, as nostr-rs-relay with `limit_scrapers`) and has no known id here,
 // so step 4 has no id to ask: its flag `broad_filters_refused` stays NULL, never a `false` that no step measured; A's
-// step 3 passed, so its flag is `false` (docs/spec/collect.md#class). Oracles: the rows and `sessions FINAL`, read with
-// SQL of this test; the class and the hostile mode of each replay relay.
+// step 3 passed, so its flag is `false`. Hostile case: relay D is a relay of the same kind with two sightings here, of
+// two events of its store older than the probe's `now` − 1 h: step 4 asks it the newer one alone, it serves it, and its
+// flag is `true` (docs/spec/collect.md#class, step 4: the newest known id of that relay). Oracles: the rows and
+// `sessions FINAL`, read with SQL of this test; the requests by id of each replay relay; the class and the hostile
+// mode of each replay relay; the newer event by its `created_at`, then its id, by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn probe_writes_class() {
     let db = TempDb::new().await;
+    let corpus = synthetic(10);
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: synthetic(10),
+        corpus: corpus.clone(),
         relays: 2,
         rate: Rate::off(),
-        hostile: vec![Hostile::EmptyAnswer],
+        hostile: vec![Hostile::EmptyAnswer, Hostile::EmptyAnswer],
         classes: vec![ReplayClass::Paged, ReplayClass::Paged],
         served_log: None,
     })
     .await
     .unwrap();
     let relays = relays(&db, &net).await;
-    let [a, b, refusing] = [relays[0].0, relays[1].0, relays[2].0];
+    let [a, b, refusing, known] = [relays[0].0, relays[1].0, relays[2].0, relays[3].0];
     assert_eq!(probe_row(&db, a).await, None);
+    // D's sightings: two events of the corpus, both of 2023-11, before the plan's first instant.
+    let seen = [&corpus[0], &corpus[1]];
+    sightings_by_writer(&db, &[(seen[0], known), (seen[1], known)]).await;
+    let newest = seen.iter().max_by_key(|e| (e.created_at, e.id.0)).unwrap();
+    assert!(newest.created_at + 3_600 <= START_S);
     let start = UNIX_EPOCH + Duration::from_secs(START_S);
     let nip77 = bigbrotr_store::pg::Probe {
         class: Some(bigbrotr_core::Class::Nip77),
@@ -1086,6 +1152,16 @@ async fn probe_writes_class() {
         }
     };
     assert_eq!((flag(a).await, flag(refusing).await), (Some(false), None));
+    role.until("the probe of the relay with a known id", || async {
+        matches!(probe_row(&db, known).await, Some((Some(_), Some(_), _)))
+    })
+    .await;
+    assert_eq!(flag(known).await, Some(true));
+    assert_eq!(
+        asked_by_id(&net, 3).first(),
+        Some(&BTreeSet::from([newest.id])),
+        "step 4 of D"
+    );
 
     role.until("B probed again: class paged, a later probed_at", || async {
         let (class, probed, _) = probe_row(&db, b).await.unwrap();
@@ -1129,25 +1205,7 @@ async fn local_set_own_sightings_only() {
         .relay_id(&canonical("wss://b.example").unwrap(), "operator")
         .await
         .unwrap();
-    let mut writer = db.writer().await;
-    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
-    let mut epoch = testkit::epoch(1);
-    for (e, relay) in [(&events[0], a), (&events[1], b)] {
-        let r = Received {
-            relay,
-            session: SessionId(1),
-            method: Method::Req,
-            raw: e.to_json().into(),
-            recv_ms: admit::now_ms(),
-            permit: pool.try_take(PoolKind::Live, 1).unwrap(),
-        };
-        let copy = verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
-        epoch.push(copy, Seen::New);
-    }
-    let now = admit::now_ms();
-    testkit::seal(&mut epoch, now, now);
-    writer.commit(&epoch).await.unwrap();
-    drop(writer);
+    sightings_by_writer(&db, &[(&events[0], a), (&events[1], b)]).await;
     let mut role = Role::start(&db, &relays, NOV_1).await;
     let tapped = Arc::clone(&role.tapped);
     role.until("a need list of 2 ids", || async {
@@ -1216,6 +1274,98 @@ async fn november_neg(db: &TempDb, relay: RelayId) -> Option<(String, u64, u64, 
         .fetch_optional()
         .await
         .unwrap()
+}
+
+// neg::wanted_survives_crash. Property: the announcement of a body that no relay gave yet survives a crash of the role,
+// and is fetched after the restart. One NIP-77 replay relay holds 20 events of 2023-11, none in the record. The tap
+// holds the end of its NEG session, so its body fetch never starts: the role crashes when the 20 `wanted` rows and the
+// `open` row of the session are on disk. The rows stay, all 20. The second role closes the open row of the first
+// (`interrupted`, its start repair), asks the window again and fetches each body: each id has its `req` sighting on the
+// relay, every `wanted` row is deleted, no row stays `open`, and a `neg` row ends `ok` with its window. Race: the crash
+// comes while the session waits on its bodies. The SIGKILL of the process is `kill_9_then_restart`. Source of truth:
+// the 20 ids of the corpus given to the replay relay; docs/spec/collect.md#nip77 ("After a crash the open NEG sessions
+// close `interrupted`; their wanted rows stay and are still fetched"); the rows read with SQL of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wanted_survives_crash() {
+    let db = TempDb::new().await;
+    let events = synthetic(20);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let a = relays[0].0;
+    let wanted = || pg_count(&db, "SELECT count(*) FROM wanted WHERE relay = $1", a);
+
+    let mut first = Role::start(&db, &relays, NOV_1).await;
+    first.hold_neg_end.send_replace(true);
+    let tapped = Arc::clone(&first.tapped);
+    first
+        .until(
+            "20 wanted rows, the NEG end held, its open row written",
+            || async {
+                wanted().await == 20
+                    && tapped.lock().unwrap().held.len() == 1
+                    && neg_rows(&db, a).await.iter().any(|(s, ..)| s == "open")
+            },
+        )
+        .await;
+    first.kill().await;
+    let open: Vec<u64> = db
+        .clickhouse()
+        .query("SELECT id FROM sessions FINAL WHERE method = 'neg' AND status = 'open'")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(!open.is_empty());
+    assert_eq!(wanted().await, 20);
+
+    let mut second = Role::start(&db, &relays, NOV_1).await;
+    let ids = hex_ids(&events);
+    let req_sighted = || async {
+        db.clickhouse()
+            .query(
+                "SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ? AND method = 'req'",
+            )
+            .bind(a.0)
+            .fetch_all::<String>()
+            .await
+            .unwrap()
+            .into_iter()
+            .collect::<BTreeSet<String>>()
+    };
+    second
+        .until(
+            "each body fetched, every wanted row deleted, a NEG session ok",
+            || async {
+                wanted().await == 0
+                    && req_sighted().await == ids
+                    && neg_rows(&db, a)
+                        .await
+                        .iter()
+                        .any(|(s, f, t)| s == "ok" && f < t)
+            },
+        )
+        .await;
+    second.stop().await;
+    let rows = neg_rows(&db, a).await;
+    assert!(!rows.iter().any(|(s, ..)| s == "open"), "{rows:?}");
+    for id in open {
+        let status: String = db
+            .clickhouse()
+            .query("SELECT toString(status) FROM sessions FINAL WHERE id = ?")
+            .bind(id)
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(status, "interrupted", "session {id}");
+    }
 }
 
 // scheduler::body_fetch_order, with the rows of a body that came (docs/spec/collect.md#nip77, "Wanted rows and the
@@ -1936,3 +2086,6 @@ async fn rate_limited_fetch_ends() {
     role.stop().await;
     watcher.abort();
 }
+
+mod asks;
+mod neg;

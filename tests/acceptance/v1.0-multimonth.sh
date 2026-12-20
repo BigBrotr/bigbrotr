@@ -7,8 +7,11 @@
 # - backlog cleared within 48 h: `backlog_cleared_s` <= 172,800;
 # - peak disk need at most 1.2 x the largest partition: `peak_disk_need_bytes` <= 1.2 x `largest_partition_bytes`;
 # - `bb.*` reads within 2 x the test corpus values: `read_ms` (p99) of each path at most 2 x its value of
-#   docs/spec/code.md#load-report (id_index 10.3 ms, address 36 ms, by_author 7 ms, tags 17.6 ms, by_time 3 ms,
-#   relay_sightings 13.5 ms), each of the six measured; a path with no value there is reported only;
+#   docs/spec/code.md#load-report, each of the six measured: event_by_id (the name of the id_index path in this row:
+#   bb.event_by_id reads it) 10.3 ms, address 36 ms, by_author 7 ms, tags 17.6 ms, by_time 3 ms, relay_sightings
+#   13.5 ms. A path that the report does not hold fails the row: the script never judges fewer paths than these six.
+#   A report that also holds the id path under its plan name, id_index, has it judged by the same value. A path with
+#   no value there (sightings_of, presence_of) is reported only: the row has no limit for it;
 # - chain under 50% of the epoch: `chain_epoch_max` < 0.5.
 # The script prints the commit of the report (docs/EXIT.md#early-proofs; v1.0-freeze.sh reads it).
 # Tools: jq, git.
@@ -51,12 +54,15 @@ check "$(m months)" ">=" 6 "full months"
 check "$(m backlog_cleared_s)" "<=" 172800 "backlog cleared, s"
 check "$(m peak_disk_need_bytes)" "<=" "$(awk -v l="$(m largest_partition_bytes)" 'BEGIN { printf "%.0f", 1.2 * l }')" \
   "peak disk need against 1.2 x the largest partition (bytes)"
-for path_ms in id_index:10.3 address:36 by_author:7 tags:17.6 by_time:3 relay_sightings:13.5; do
+for path_ms in event_by_id:10.3 address:36 by_author:7 tags:17.6 by_time:3 relay_sightings:13.5; do
   p=${path_ms%:*}; ms=${path_ms#*:}
   check "$(m read_ms path "$p")" "<=" "$(awk -v v="$ms" 'BEGIN { print 2 * v }')" "read $p p99, ms (2 x $ms)"
 done
+if jq -e 'any(.measures[]; .row == "multimonth" and .name == "read_ms" and .path == "id_index")' "$f" > /dev/null; then
+  check "$(m read_ms path id_index)" "<=" 20.6 "read id_index p99, ms (2 x 10.3)"
+fi
 jq -r '.measures[] | select(.row == "multimonth" and .name == "read_ms") | select(.path as $p
-  | ["id_index", "address", "by_author", "tags", "by_time", "relay_sightings"] | index($p) | not)
+  | ["event_by_id", "id_index", "address", "by_author", "tags", "by_time", "relay_sightings"] | index($p) | not)
   | "  reported only: read \(.path) p99 \(.value) ms"' "$f"
 check "$(m chain_epoch_max)" "<" 0.5 "chain over the epoch"
 echo "$ACC_NAME: the multi-month rows pass"

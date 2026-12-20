@@ -5,7 +5,7 @@
 //! builds on those cores and leaves a run alone, the image toolchain is the pinned one. Each file is read as text
 //! here; the sources of truth are the spec rules each test names. The image and the static binary that the
 //! Dockerfile builds: image.rs; the guard of its release tests: release.rs; the system logs of the release
-//! ClickHouse: logs.rs.
+//! ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs; the `cli` service of an install folder: cli.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -14,10 +14,12 @@ use std::process::Command;
 
 use bigbrotr_core::url::canonical;
 
+mod cli;
 mod config_env;
 mod image;
 mod install;
 mod logs;
+mod postgres;
 mod release;
 
 fn root() -> PathBuf {
@@ -601,11 +603,14 @@ impl Project {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
+        // With a count of this process: two threads of one test got the same time, so the same project (measured).
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let name = format!(
-            "t_{}_{}{}",
+            "t_{}_{}{}_{}",
             now.as_secs(),
             std::process::id(),
-            now.subsec_nanos()
+            now.subsec_nanos(),
+            MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -675,7 +680,9 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
-        let _ = self.compose(&["down", "-v", "--remove-orphans"]);
+        // Every profile: `down` leaves a service of a profile that is off running, with its network (s3 of the profile
+        // `test`, which a test starts by name; measured).
+        let _ = self.compose(&["--profile", "*", "down", "-v", "--remove-orphans"]);
     }
 }
 
@@ -747,4 +754,146 @@ fn dev_clickhouse_health_needs_the_container_address() {
         stderr.contains("Code: 210") && stderr.contains("Connection refused"),
         "the check fails by a refused connection, not another error: {stderr}"
     );
+}
+
+/// The stack of the Compose files `files` as Compose resolves it, with the values of the .env that
+/// deploy/staging/install writes (compose.yaml alone needs none): the uid and gid are 4242 and 4343.
+fn stack(files: &[&str]) -> serde_json::Value {
+    let mut cmd = Command::new("docker");
+    cmd.arg("compose");
+    for file in files {
+        cmd.args(["-f", file]);
+    }
+    let out = cmd
+        .args(["config", "--format", "json"])
+        .current_dir(root())
+        .env("BIGBROTR_STAGING_SHA", "0".repeat(40))
+        .env("BIGBROTR_STAGING_ADMIN_SHA256", "0".repeat(64))
+        .env("BIGBROTR_UID", "4242")
+        .env("BIGBROTR_GID", "4343")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "docker compose config: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// The password of an engine URL `<scheme>://<user>:<password>@<host>...`.
+fn url_password(url: &str) -> &str {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split_once('@'))
+        .and_then(|(auth, _)| auth.split_once(':'))
+        .map(|(_, password)| password)
+        .unwrap_or_else(|| panic!("{url}: no password"))
+}
+
+/// The password that a secret file holds: its one line, with or without the newline that ends it.
+fn secret_password(text: &str) -> Option<&str> {
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    (!line.is_empty() && !line.contains('\n')).then_some(line)
+}
+
+/// A new folder with a copy of each file of config/dev-secrets under the file rules of docs/spec/security.md#secrets:
+/// owned by this uid, mode 0600. The files of a checkout have the mode of its umask, so a test reads this copy.
+fn dev_secrets() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "dev-secrets_{}_{}{}",
+        now.as_secs(),
+        std::process::id(),
+        now.subsec_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(root().join("config/dev-secrets")).unwrap() {
+        let entry = entry.unwrap();
+        let copy = dir.join(entry.file_name());
+        std::fs::copy(entry.path(), &copy).unwrap();
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    dir
+}
+
+// Property: in the dev stack and in the staging stack (compose.yaml, then deploy/staging/compose.override.yaml) the
+// service migrate runs as BIGBROTR_UID:BIGBROTR_GID, the uid that owns its secret files, and gets one Compose secret
+// /run/secrets/ch_<user> for each SQL user of the user step, and no other; each file holds, as its one line, the
+// password that the stack already gives that user: the one of the URL of migrate, which a migration gives a user it
+// creates, the admin password of the engine, which every test URL carries, and for collect the one of the URL of
+// collect. So the user step changes no login on the shared engine. Sources of truth: USERS of the user step, the file
+// format and the file rules of docs/spec/security.md#secrets (owned by the running uid), and the files that Compose
+// resolves.
+#[test]
+fn migrate_gets_the_secret_files() {
+    use bigbrotr_store::migrations::users::USERS;
+    // The check refuses a file of two lines and an empty one.
+    assert_eq!(secret_password("pw\n"), Some("pw"));
+    assert_eq!(secret_password("pw\n\n"), None);
+    assert_eq!(secret_password("\n"), None);
+
+    for files in [
+        &["compose.yaml"][..],
+        &["compose.yaml", "deploy/staging/compose.override.yaml"],
+    ] {
+        let doc = stack(files);
+        let services = &doc["services"];
+        let env = |service: &str, key: &str| -> String {
+            services[service]["environment"][key]
+                .as_str()
+                .unwrap_or_else(|| panic!("{files:?}: {service} has no {key}"))
+                .to_owned()
+        };
+        let migrate_url = env("migrate", "BIGBROTR_CLICKHOUSE_URL");
+        let admin = env("clickhouse", "CLICKHOUSE_PASSWORD");
+        let collect_url = env("collect", "BIGBROTR_CLICKHOUSE_URL");
+        assert_eq!(
+            services["migrate"]["user"], "4242:4343",
+            "{files:?}: migrate runs as BIGBROTR_UID:BIGBROTR_GID"
+        );
+
+        let mut got: Vec<(String, String)> = services["migrate"]["secrets"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{files:?}: migrate has no secrets"))
+            .iter()
+            .map(|s| {
+                let source = s["source"].as_str().unwrap().to_owned();
+                (source, s["target"].as_str().unwrap().to_owned())
+            })
+            .collect();
+        got.sort();
+        let mut want: Vec<(String, String)> = USERS
+            .iter()
+            .map(|user| (format!("ch_{user}"), format!("/run/secrets/ch_{user}")))
+            .collect();
+        want.sort();
+        assert_eq!(got, want, "{files:?}: the secrets of migrate");
+
+        for user in USERS {
+            let name = format!("ch_{user}");
+            let file = doc["secrets"][&name]["file"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{files:?}: the secret {name} is no file"));
+            let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let password = secret_password(&text).unwrap_or_else(|| panic!("{file}: not one line"));
+            // No value in a message: a test log shows no password.
+            assert!(
+                password == url_password(&migrate_url),
+                "{file}: not the password of the URL of migrate"
+            );
+            assert!(
+                password == admin,
+                "{file}: not the admin password of the engine"
+            );
+            if user == "collect" {
+                assert!(
+                    password == url_password(&collect_url),
+                    "{file}: not the password of the URL of collect"
+                );
+            }
+        }
+    }
 }

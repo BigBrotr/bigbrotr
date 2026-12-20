@@ -11,9 +11,11 @@ use std::io::Read;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::Error;
+use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::backup::{ConfigFile, Run, run};
+use bigbrotr_store::ops::backup::{BackupCmd, ConfigFile, Expired, Report, Run, run};
+use bigbrotr_store::ops::{Checked, Facts};
 use bigbrotr_store::testkit::TempDb;
 use bytes::Bytes;
 use http_body_util::Full;
@@ -150,8 +152,17 @@ pub(crate) async fn clean(target: &Target) {
 /// The target of `db`: its own folder in the test bucket.
 pub(crate) async fn target(db: &TempDb) -> Target {
     s3_up(db).await;
-    let url = format!("s3://{BUCKET}/{}?endpoint={}", db.name(), endpoint());
-    Target::parse(&url, || Ok(format!("{KEY} {SECRET}\n"))).unwrap()
+    Target::parse(&target_url(db), || Ok(credentials())).unwrap()
+}
+
+/// `BIGBROTR_BACKUP_URL` of the target of `db`.
+pub(crate) fn target_url(db: &TempDb) -> String {
+    format!("s3://{BUCKET}/{}?endpoint={}", db.name(), endpoint())
+}
+
+/// The text of `secrets/backup_credentials` for the test S3 server.
+pub(crate) fn credentials() -> String {
+    format!("{KEY} {SECRET}\n")
 }
 
 /// The collection of a test of its own, `bb_backup_<its database>`, dropped when the test ends, passed or failed, as
@@ -268,6 +279,8 @@ pub(crate) fn plan(at: i64) -> Run {
             bytes: b"[collect]\n".to_vec(),
         }],
         lock_wait: Duration::from_secs(5),
+        // A guard of 1 byte: the disk of the test engine always has room for a piece read.
+        disk_free_min: DiskFreeMin::Bytes(1),
     }
 }
 
@@ -1257,16 +1270,22 @@ async fn pruned_partition_leaves_the_manifest() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_while_a_prune_runs() {
     use super::prune::{M, month, prune_m, setup};
-    use bigbrotr_store::ops::prune::{History, before_awaiting_after};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::prune::{History, before_with};
 
     let (db, _, _) = setup().await;
     let target = target(&db).await;
     let other = super::another_store(&db).await;
     let t0 = start();
     let mut between = None;
-    before_awaiting_after(db.store(), month(M), History::LiveOnly, 2, async {
-        between = Some(run(&other, &target, plan(t0)).await.unwrap());
-    })
+    before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::awaiting(2, async {
+            between = Some(run(&other, &target, plan(t0)).await.unwrap());
+        }),
+    )
     .await
     .unwrap();
     let m1 = manifest(&target, &between.unwrap().id).await;
@@ -1355,7 +1374,8 @@ async fn chain_bad(db: &TempDb, partition: &str) -> bool {
 // holds (no clock), and ClickHouse's RESTORE of each piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partition_dropped_under_the_run() {
-    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
 
     let db = TempDb::new().await;
     let target = target(&db).await;
@@ -1378,20 +1398,25 @@ async fn partition_dropped_under_the_run() {
 
     let other = super::another_store(&db).await;
     let at = Point::Counted("events");
-    let second = run_awaiting_at(&other, &target, plan(t0 + 60), at, async {
-        let refused = db
-            .clickhouse_as("collect")
-            .query("ALTER TABLE events DROP PARTITION ID '202502'")
-            .execute()
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains("ACCESS_DENIED"), "{refused}");
-        for partition in ["202411", "202412", "202501"] {
-            drop_events(&db, partition).await;
-        }
-        insert(&db, DEC, 1, 200).await;
-    })
+    let second = run_with(
+        &other,
+        &target,
+        plan(t0 + 60),
+        Hooks::awaiting(at, async {
+            let refused = db
+                .clickhouse_as("collect")
+                .query("ALTER TABLE events DROP PARTITION ID '202502'")
+                .execute()
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("ACCESS_DENIED"), "{refused}");
+            for partition in ["202411", "202412", "202501"] {
+                drop_events(&db, partition).await;
+            }
+            insert(&db, DEC, 1, 200).await;
+        }),
+    )
     .await
     .unwrap();
     let m2 = manifest(&target, &second.id).await;
@@ -1445,7 +1470,8 @@ async fn partition_dropped_under_the_run() {
 // ClickHouse's RESTORE of the piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partition_dropped_after_the_second_read() {
-    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
 
     let db = TempDb::new().await;
     let target = target(&db).await;
@@ -1456,10 +1482,15 @@ async fn partition_dropped_after_the_second_read() {
     insert(&db, NOV, 3, 100).await;
 
     let other = super::another_store(&db).await;
-    let second = run_awaiting_at(&other, &target, plan(t0 + 60), Point::Checked, async {
-        drop_events(&db, "202411").await;
-        drop_events(&db, "202412").await;
-    })
+    let second = run_with(
+        &other,
+        &target,
+        plan(t0 + 60),
+        Hooks::awaiting(Point::Checked, async {
+            drop_events(&db, "202411").await;
+            drop_events(&db, "202412").await;
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(rows(&db, "202411").await + rows(&db, "202412").await, 0);
@@ -1500,7 +1531,8 @@ async fn sightings(db: &TempDb, partition: &str) -> u64 {
 // chain into a table whose merges are stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rows_are_the_rows_of_the_piece() {
-    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
 
     let db = TempDb::new().await;
     let target = target(&db).await;
@@ -1511,15 +1543,20 @@ async fn rows_are_the_rows_of_the_piece() {
     let other = super::another_store(&db).await;
     let t0 = start();
     let at = Point::Counted("sightings");
-    let first = run_awaiting_at(&other, &target, plan(t0), at, async {
-        assert_eq!(sightings(&db, "202411").await, 10);
-        sightings_do(&db, "OPTIMIZE TABLE sightings PARTITION ID '202411' FINAL").await;
-        sightings_do(
-            &db,
-            &format!("DELETE FROM sightings WHERE created_at >= {DEC}"),
-        )
-        .await;
-    })
+    let first = run_with(
+        &other,
+        &target,
+        plan(t0),
+        Hooks::awaiting(at, async {
+            assert_eq!(sightings(&db, "202411").await, 10);
+            sightings_do(&db, "OPTIMIZE TABLE sightings PARTITION ID '202411' FINAL").await;
+            sightings_do(
+                &db,
+                &format!("DELETE FROM sightings WHERE created_at >= {DEC}"),
+            )
+            .await;
+        }),
+    )
     .await
     .unwrap();
     let m1 = manifest(&target, &first.id).await;
@@ -1528,14 +1565,19 @@ async fn rows_are_the_rows_of_the_piece() {
     restores_to_its_rows(&db, &m1, "a").await;
 
     insert(&db, DEC, 4, 100).await;
-    let second = run_awaiting_at(&other, &target, plan(t0 + 60), at, async {
-        assert_eq!(sightings(&db, "202412").await, 4);
-        sightings_do(
-            &db,
-            &format!("DELETE FROM sightings WHERE created_at = {DEC} + 100"),
-        )
-        .await;
-    })
+    let second = run_with(
+        &other,
+        &target,
+        plan(t0 + 60),
+        Hooks::awaiting(at, async {
+            assert_eq!(sightings(&db, "202412").await, 4);
+            sightings_do(
+                &db,
+                &format!("DELETE FROM sightings WHERE created_at = {DEC} + 100"),
+            )
+            .await;
+        }),
+    )
     .await
     .unwrap();
     let m2 = manifest(&target, &second.id).await;
@@ -1556,7 +1598,8 @@ async fn rows_are_the_rows_of_the_piece() {
 // a point of the run that the test holds (no clock), and ClickHouse's RESTORE of each piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_after_the_piece_is_written() {
-    use bigbrotr_store::ops::backup::{Point, run_awaiting_at};
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
 
     let db = TempDb::new().await;
     let target = target(&db).await;
@@ -1564,13 +1607,18 @@ async fn delete_after_the_piece_is_written() {
     let other = super::another_store(&db).await;
     let t0 = start();
     let at = Point::Copied("sightings");
-    let first = run_awaiting_at(&other, &target, plan(t0), at, async {
-        sightings_do(
-            &db,
-            &format!("DELETE FROM sightings WHERE created_at >= {DEC} + 2"),
-        )
-        .await;
-    })
+    let first = run_with(
+        &other,
+        &target,
+        plan(t0),
+        Hooks::awaiting(at, async {
+            sightings_do(
+                &db,
+                &format!("DELETE FROM sightings WHERE created_at >= {DEC} + 2"),
+            )
+            .await;
+        }),
+    )
     .await
     .unwrap();
     assert_eq!(sightings(&db, "202412").await, 2);
@@ -1593,58 +1641,116 @@ async fn delete_after_the_piece_is_written() {
     clean(&target).await;
 }
 
-async fn piece_database_engine(db: &TempDb) -> Option<String> {
-    db.clickhouse()
-        .query("SELECT engine FROM system.databases WHERE name = ?")
-        .bind(format!("{}_piece", db.name()))
-        .fetch_optional()
-        .await
-        .unwrap()
+/// The scratch database of the piece reads of `db`.
+fn piece_database(db: &TempDb) -> String {
+    format!("{}_piece", db.name())
 }
 
-// Property (restricted, hostile; docs/spec/deploy.md#backup: the rows of a piece are read through the database
-// `<record database>_piece`): no run leaves that database. One that a killed run left is readable by no role user
-// (`collect`, `census`: ACCESS_DENIED), and the next run drops it and passes. A database of that name that is not of
-// the engine `Backup` is not this command's: the run exits 1 and names it before any write at the target, and the
-// database keeps its row. Source of truth: the grants that migrate gives, read by the engine; `system.databases`; the
-// files at the target; the row written here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn piece_database_is_this_commands_only() {
-    let db = TempDb::new().await;
-    let target = target(&db).await;
+/// The tables in the scratch database of `db`, by name; `None` when there is no such database.
+async fn piece_database_tables(db: &TempDb) -> Option<Vec<String>> {
     let ch = db.clickhouse();
-    let scratch = format!("{}_piece", db.name());
-    insert(&db, DEC, 6, 0).await;
-    let t0 = start();
-    let first = run(db.store(), &target, plan(t0)).await.unwrap();
-    assert_eq!(piece_database_engine(&db).await, None);
+    let exists: u64 = ch
+        .query("SELECT count() FROM system.databases WHERE name = ?")
+        .bind(piece_database(db))
+        .fetch_one()
+        .await
+        .unwrap();
+    if exists == 0 {
+        return None;
+    }
+    Some(
+        ch.query("SELECT name FROM system.tables WHERE database = ? ORDER BY name")
+            .bind(piece_database(db))
+            .fetch_all()
+            .await
+            .unwrap(),
+    )
+}
 
-    let m1 = manifest(&target, &first.id).await;
-    ch.query(&format!(
-        "CREATE DATABASE {scratch} ENGINE = Backup('{}', S3(bb_backup, '{}/{}'))",
-        db.name(),
-        db.name(),
-        entry(&m1, "events", "202412").piece
-    ))
-    .execute()
-    .await
-    .unwrap();
-    for user in ["collect", "census"] {
+/// Each role user reads the scratch table `events` of `db`, and ClickHouse refuses.
+async fn role_users_are_refused(db: &TempDb) {
+    for user in ["collect", "census", "reader"] {
         let refused = db
             .clickhouse_as(user)
-            .query(&format!("SELECT count() FROM {scratch}.events"))
+            .query(&format!(
+                "SELECT count() FROM {}.events",
+                piece_database(db)
+            ))
             .fetch_one::<u64>()
             .await
             .unwrap_err()
             .to_string();
         assert!(refused.contains("ACCESS_DENIED"), "{user}: {refused}");
     }
+}
+
+// Property (restricted, race, hostile; docs/spec/deploy.md#backup: the rows of a piece are read by a restore into the
+// database `<record database>_piece`): no run leaves that database. While a run holds a restored piece in it, no role
+// user reads it (`collect`, `census`, `reader`: ACCESS_DENIED), and a second `backup run` gets no job lock, exits 1
+// and leaves the database as it is. A run killed between the restore and the drop leaves the database with its
+// table, which still no role user reads; the next run drops it and passes with the rows of each piece. A database of
+// that name that `backup run` did not make is not this command's: the run exits 1 and names it before any write at
+// the target, and the database keeps its row. Source of truth: the grants that migrate gives, read by the engine;
+// `system.databases` and `system.tables`; the files at the target; the rows written here. The kill is the drop of
+// the run's future at its pause, which ends its session and its job lock; no step waits for a clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_database_is_this_commands_only() {
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
+
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let ch = db.clickhouse();
+    let scratch = piece_database(&db);
+    insert(&db, DEC, 6, 0).await;
+    let t0 = start();
+    run(db.store(), &target, plan(t0)).await.unwrap();
+    assert_eq!(piece_database_tables(&db).await, None);
+
     insert(&db, DEC, 3, 100).await;
-    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
-    assert_eq!(piece_database_engine(&db).await, None);
-    let m2 = manifest(&target, &second.id).await;
-    assert_eq!(entry(&m2, "events", "202412").rows, 9);
-    assert_eq!(entry(&m2, "sightings", "202412").rows, 9);
+    let other = super::another_store(&db).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let killed = run_with(
+        &other,
+        &target,
+        plan(t0 + 60),
+        Hooks::awaiting(Point::Restored("events"), async {
+            assert_eq!(
+                piece_database_tables(&db).await,
+                Some(vec!["events".to_owned()])
+            );
+            role_users_are_refused(&db).await;
+            let second = Run {
+                lock_wait: Duration::ZERO,
+                ..plan(t0 + 120)
+            };
+            let busy = run(db.store(), &target, second).await.unwrap_err();
+            assert!(
+                busy.exit_code() == 1 && busy.to_string().contains("holds the job lock backup"),
+                "{busy}"
+            );
+            assert_eq!(
+                piece_database_tables(&db).await,
+                Some(vec!["events".to_owned()])
+            );
+            tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }),
+    );
+    tokio::select! {
+        ended = killed => panic!("the run ended: {ended:?}"),
+        _ = rx => {}
+    }
+    assert_eq!(
+        piece_database_tables(&db).await,
+        Some(vec!["events".to_owned()])
+    );
+    role_users_are_refused(&db).await;
+    let third = run(db.store(), &target, plan(t0 + 180)).await.unwrap();
+    assert_eq!(piece_database_tables(&db).await, None);
+    let m3 = manifest(&target, &third.id).await;
+    assert_eq!(entry(&m3, "events", "202412").rows, 9);
+    assert_eq!(entry(&m3, "sightings", "202412").rows, 9);
 
     for query in [
         format!("CREATE DATABASE {scratch}"),
@@ -1655,7 +1761,7 @@ async fn piece_database_is_this_commands_only() {
     }
     let before: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
     insert(&db, DEC, 1, 200).await;
-    let e = run(db.store(), &target, plan(t0 + 120)).await.unwrap_err();
+    let e = run(db.store(), &target, plan(t0 + 240)).await.unwrap_err();
     let kept: Vec<u8> = ch
         .query(&format!("SELECT n FROM {scratch}.mine"))
         .fetch_all()
@@ -1674,6 +1780,651 @@ async fn piece_database_is_this_commands_only() {
     );
     let after: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
     assert_eq!(before, after);
+    clean(&target).await;
+}
+
+// Property (race; docs/spec/deploy.md#backup, "The rows of a piece"): a `RESTORE` into the scratch database that
+// ClickHouse still runs for a killed run when the next run starts ends whole before that run drops the database: it
+// ends RESTORED, never failed, and the run passes, leaves no scratch database and names the rows of its pieces.
+// Source of truth: `system.backups`, where that RESTORE is RESTORING before the run and RESTORED after it;
+// `system.databases`; the rows inserted here. The RESTORE is slowed by max_remote_read_network_bandwidth, so it still
+// runs when the next run starts: the ids of the piece do not compress (640 KB), and the limit is 100 KB/s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scratch_drop_waits_for_a_running_restore() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    db.clickhouse()
+        .query(&format!(
+            "INSERT INTO events (id, created_at) SELECT \
+               toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32), {DEC} + number \
+             FROM numbers(20000)"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let m1 = manifest(&target, &first.id).await;
+    let name = format!(
+        "S3(bb_backup, '{}/{}')",
+        db.name(),
+        entry(&m1, "events", "202412").piece
+    );
+    let ch = db.clickhouse();
+    let scratch = piece_database(&db);
+    ch.query(&format!(
+        "CREATE DATABASE {scratch} COMMENT 'bigbrotr backup run: the rows of one piece'"
+    ))
+    .execute()
+    .await
+    .unwrap();
+    // The piece reads of the first run restored from this piece too: the row of this RESTORE is read by its id.
+    let (id, _): (String, i8) = ch
+        .query(&format!(
+            "RESTORE TABLE events AS {scratch}.events FROM {name} ASYNC"
+        ))
+        .with_setting("max_remote_read_network_bandwidth", "100000")
+        .fetch_one()
+        .await
+        .unwrap();
+    let status = "SELECT toString(status) FROM system.backups WHERE id = ?";
+    let before: String = ch.query(status).bind(&id).fetch_one().await.unwrap();
+    assert_eq!(before, "RESTORING");
+    insert(&db, DEC, 5, 5_000).await;
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let ended: String = ch.query(status).bind(&id).fetch_one().await.unwrap();
+    assert_eq!(ended, "RESTORED");
+    assert_eq!(piece_database_tables(&db).await, None);
+    let m2 = manifest(&target, &second.id).await;
+    assert_eq!(entry(&m2, "events", "202412").rows, 20_005);
+    clean(&target).await;
+}
+
+// Property (hostile; docs/spec/deploy.md#backup, "The rows of a piece"): an increment on a chain that is damaged at
+// the target is never named. With the base of 202411 gone and one data file of the base of 202412 gone, under the
+// increments that the newest manifest names, the next run copies both partitions of `events` as a new base, and each
+// entry of its manifest restores to exactly its `rows`. Source of truth: the rows inserted here, the files removed
+// here with the target's own delete, and ClickHouse's RESTORE of each piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn increment_on_a_damaged_chain_becomes_a_base() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let t0 = start();
+    insert(&db, NOV, 4, 0).await;
+    insert(&db, DEC, 6, 0).await;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let m1 = manifest(&target, &first.id).await;
+    insert(&db, NOV, 2, 100).await;
+    insert(&db, DEC, 3, 100).await;
+    run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+
+    target
+        .remove(&entry(&m1, "events", "202411").piece)
+        .await
+        .unwrap();
+    let base = &entry(&m1, "events", "202412").piece;
+    let data = files(&target)
+        .await
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|p| p.starts_with(&format!("{base}/data/")) && p.ends_with("/data.bin"))
+        .unwrap();
+    target.delete(&data).await.unwrap();
+
+    insert(&db, NOV, 1, 200).await;
+    insert(&db, DEC, 1, 200).await;
+    let third = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
+    let events = third.tables.iter().find(|t| t.table == "events").unwrap();
+    assert_eq!(events.bases, ["202411", "202412"], "{third:?}");
+    assert!(events.increments.is_empty(), "{third:?}");
+    let sightings = third
+        .tables
+        .iter()
+        .find(|t| t.table == "sightings")
+        .unwrap();
+    assert_eq!(sightings.increments, ["202411", "202412"], "{third:?}");
+    let m3 = manifest(&target, &third.id).await;
+    for (month, rows) in [("202411", 7), ("202412", 10)] {
+        let e = entry(&m3, "events", month);
+        assert_eq!((e.rows, e.chain.len()), (rows, 0), "{e:?}");
+        assert_eq!(entry(&m3, "sightings", month).chain.len(), 2);
+    }
+    restores_to_its_rows(&db, &m3, "d").await;
+    assert_eq!(piece_database_tables(&db).await, None);
+    clean(&target).await;
+}
+
+// Property (hostile; docs/spec/deploy.md#backup, "The rows of a piece"): a piece that does not restore when the run
+// reads its rows is never named. The target refuses ClickHouse between the `BACKUP` of a base and its read (the secret
+// of the collection changed, S3 answers 403): the run ends with exit 1 and names the restore. A data file of an
+// increment cut to half its bytes at the target after its `BACKUP`: the read fails, and the run copies the partition
+// again as a base and names that. The target refuses ClickHouse between the `BACKUP` of an increment and its read: the
+// read fails, the copy as a base fails too, exit 1. A failed run leaves no scratch database and no manifest, and the
+// next run removes what it wrote and names the rows inserted here. Source of truth: the S3 server, which refuses a wrong
+// secret with 403; the file cut here with the target's own reads and writes; `system.databases`; the rows inserted
+// here and ClickHouse's RESTORE of each named piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_that_does_not_restore_is_never_named() {
+    use bigbrotr_store::ops::Hooks;
+    use bigbrotr_store::ops::backup::{Point, run_with};
+
+    let db = TempDb::new().await;
+    // `restores_to_its_rows` reads through `bb_backup`; the runs go through a collection of this test, which a step
+    // makes refuse.
+    target(&db)
+        .await
+        .write_collection(db.clickhouse())
+        .await
+        .unwrap();
+    let own = OwnCollection::new(&db);
+    let target = own.target(&db, SECRET).await;
+    let refused = || {
+        Hooks::awaiting(
+            Point::Copied("sightings"),
+            own.set("secret_access_key = 'wrong'"),
+        )
+    };
+    let t0 = start();
+    insert(&db, DEC, 6, 0).await;
+    let e = run_with(db.store(), &target, plan(t0), refused())
+        .await
+        .unwrap_err();
+    let base = format!("pieces/sightings/202412/{}", id_of(&db, t0).await);
+    assert!(
+        e.exit_code() == 1
+            && e.to_string()
+                .contains(&format!("restore the piece {base} to count its rows"))
+            && e.to_string().contains("S3_ERROR"),
+        "{e}"
+    );
+    assert_eq!(piece_database_tables(&db).await, None);
+    assert!(all_manifests(&target).await.is_empty());
+    let first = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    assert_eq!(first.expiry_before.incomplete, 1);
+
+    insert(&db, DEC, 3, 100).await;
+    let piece = format!("pieces/sightings/202412/{}", id_of(&db, t0 + 120).await);
+    let cut = async {
+        let (path, bytes) = files(&target)
+            .await
+            .into_iter()
+            .find(|(p, _)| p.starts_with(&format!("{piece}/data/")) && p.ends_with(".bin"))
+            .unwrap();
+        target
+            .put(&path, bytes[..bytes.len() / 2].to_vec())
+            .await
+            .unwrap();
+    };
+    let second = run_with(
+        db.store(),
+        &target,
+        plan(t0 + 120),
+        Hooks::awaiting(Point::Copied("sightings"), cut),
+    )
+    .await
+    .unwrap();
+    let done = |table: &str| second.tables.iter().find(|t| t.table == table).unwrap();
+    assert_eq!(done("sightings").bases, ["202412"], "{second:?}");
+    assert!(done("sightings").increments.is_empty(), "{second:?}");
+    assert_eq!(done("events").increments, ["202412"], "{second:?}");
+    let m2 = manifest(&target, &second.id).await;
+    let e = entry(&m2, "sightings", "202412");
+    assert_eq!(
+        (e.piece.as_str(), e.rows, e.chain.len()),
+        (piece.as_str(), 9, 0)
+    );
+    restores_to_its_rows(&db, &m2, "t").await;
+
+    insert(&db, DEC, 1, 200).await;
+    let e = run_with(db.store(), &target, plan(t0 + 180), refused())
+        .await
+        .unwrap_err();
+    assert!(
+        e.exit_code() == 1 && e.to_string().contains("S3_ERROR"),
+        "{e}"
+    );
+    assert_eq!(piece_database_tables(&db).await, None);
+    assert_eq!(all_manifests(&target).await.len(), 2);
+
+    let last = run(db.store(), &target, plan(t0 + 240)).await.unwrap();
+    assert_eq!(last.expiry_before.incomplete, 1);
+    let m = manifest(&target, &last.id).await;
+    for table in ["events", "sightings"] {
+        assert_eq!(entry(&m, table, "202412").rows, 10);
+    }
+    restores_to_its_rows(&db, &m, "u").await;
+    let failed = [id_of(&db, t0).await, id_of(&db, t0 + 180).await];
+    assert!(
+        files(&target)
+            .await
+            .iter()
+            .all(|(p, _)| failed.iter().all(|id| !p.contains(id.as_str()))),
+        "{failed:?}"
+    );
+    clean(&target).await;
+}
+
+/// The storage policies that ClickHouse holds for a database `<record>_piece` of the engine `Backup` on each piece of
+/// `pieces`. ClickHouse names the policy of such a database by a hash of the database, the database in the backup and
+/// the locator (`buildStoragePolicyName` of `DatabaseBackup.cpp`, each field with its length first; measured on
+/// 26.8.59.11), and no restart-free statement removes one. The names of other databases are not read: the server is
+/// shared, and a test of another checkout can leave its own.
+async fn piece_policies(db: &TempDb, pieces: &BTreeSet<String>) -> Vec<String> {
+    let field = |s: &str| format!("reinterpretAsFixedString(toUInt64(length({s}))), {s}");
+    db.clickhouse()
+        .query(&format!(
+            "SELECT policy_name FROM system.storage_policies WHERE policy_name IN ( \
+                 SELECT concat('__database_backup_config_', lower(hex(sipHash128(concat({}, {}, {}))))) \
+                 FROM (SELECT concat('S3(bb_backup, \\'', ?, '/', arrayJoin(?), '\\')') AS locator)) \
+             ORDER BY policy_name",
+            field("concat(currentDatabase(), '_piece')"),
+            field("currentDatabase()"),
+            field("locator")
+        ))
+        .bind(db.name())
+        .bind(pieces.iter().collect::<Vec<_>>())
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+// Property (#1772, docs/spec/deploy.md#backup: the rows of a piece are read by a restore): the reads of 4 runs on an
+// S3 target, 2 months of `events` and `sightings` and the ledger as a base and then 3 increments (the last on a chain
+// of 3), leave no storage policy of a `Backup` database on any of their pieces: such a policy holds the opened piece,
+// its chain and one S3 client per backup of the chain until the server restarts. Every entry still has the rows that
+// a restore of its piece gives. Source of truth: `system.storage_policies` read by the engine, for the policy names
+// that ClickHouse's own formula gives these pieces (the read through a `Backup` database left one per piece: 17 here,
+// measured before the change); the rows inserted here and ClickHouse's RESTORE.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_reads_leave_no_storage_policy() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let t0 = start();
+    let mut pieces = BTreeSet::new();
+    let mut last = None;
+    for day in 0..4 {
+        insert(&db, NOV, 5, 100 * day).await;
+        insert(&db, DEC, 7, 100 * day).await;
+        let done = run(
+            db.store(),
+            &target,
+            plan(t0 + 60 * i64::try_from(day).unwrap()),
+        )
+        .await
+        .unwrap();
+        let m = manifest(&target, &done.id).await;
+        pieces.extend(m.tables.iter().map(|e| e.piece.clone()));
+        last = Some(m);
+    }
+    let last = last.unwrap();
+    for (month, rows) in [("202411", 20), ("202412", 28)] {
+        for table in ["events", "sightings"] {
+            let e = entry(&last, table, month);
+            assert_eq!((e.rows, e.chain.len()), (rows, 3), "{e:?}");
+        }
+    }
+    restores_to_its_rows(&db, &last, "p").await;
+    // 4 pieces of each of the 4 partitions, and the base of the ledger.
+    assert_eq!(pieces.len(), 17, "{pieces:?}");
+    assert_eq!(piece_policies(&db, &pieces).await, Vec::<String>::new());
+    clean(&target).await;
+}
+
+/// Free space now on the disk of the storage policy `record` of the test engine, as `system.disks` gives it.
+async fn record_disk_free(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query(
+            "SELECT min(free_space) FROM system.disks WHERE name IN \
+             (SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name = 'record')",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The rows of `system.backups` of the `RESTORE`s from the folder of `db` at the target.
+async fn restores_from(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query(
+            "SELECT count() FROM system.backups WHERE startsWith(name, ?) \
+             AND startsWith(toString(status), 'RESTOR')",
+        )
+        .bind(format!("S3(bb_backup, '{}/", db.name()))
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property (hostile; docs/spec/deploy.md#backup, "The rows of a piece"; must-fix 1 of the review of PR #1778 at
+// d003ffe6): the restore that reads the rows of a new piece starts only while free space minus the piece stays above
+// the history guard of `disk_free_min`. A run whose history guard is 10 GB above the free space now stops at its first
+// piece read with exit 1 and says how much room it needs: it restored nothing (no `RESTORE` from its folder in
+// `system.backups`, no scratch database), copied its one changed partition once and never again as a base, and wrote
+// no manifest. A run with the guard 10 GB under the free space then passes: its expiry removes what the stopped run
+// wrote, and each entry has the rows inserted here and restores to them. The failing input at size (a month of 85 GB
+// with 160 GB free) is the unit test `a_month_of_events_restores_only_above_the_history_guard` of verify.rs. Source of
+// truth: the free space of the disk of the policy `record` as `system.disks` gives it, read here (10 GB is far above
+// what other users of the disk write during one run); `system.backups`; the rows inserted here; the files at the
+// target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_read_waits_for_room() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let t0 = start();
+    insert(&db, NOV, 4, 0).await;
+    insert(&db, DEC, 6, 0).await;
+    run(db.store(), &target, plan(t0)).await.unwrap();
+
+    insert(&db, DEC, 3, 100).await;
+    let restores = restores_from(&db).await;
+    let guard = |g: u64| Run {
+        disk_free_min: DiskFreeMin::Bytes(g / 5 * 3),
+        ..plan(t0 + 60)
+    };
+    let tight = guard(record_disk_free(&db).await + 10_000_000_000);
+    let e = run(db.store(), &target, tight).await.unwrap_err();
+    let text = e.to_string();
+    assert_eq!(e.exit_code(), 1, "{text}");
+    let stopped = id_of(&db, t0 + 60).await;
+    assert!(
+        text.contains(&format!(
+            "backup run stops before it restores the piece pieces/sightings/202412/{stopped}"
+        )) && text.contains(" above the history guard (")
+            && text.contains(&format!("backup {stopped} is not complete")),
+        "{text}"
+    );
+    assert_eq!(restores_from(&db).await, restores);
+    assert_eq!(piece_database_tables(&db).await, None);
+    let copies: (u64, u64) = db
+        .clickhouse()
+        .query(
+            "SELECT count(), uniqExact(name) FROM system.backups WHERE startsWith(name, ?) \
+             AND endsWith(name, ?) AND startsWith(toString(status), 'BACKUP')",
+        )
+        .bind(format!("S3(bb_backup, '{}/", db.name()))
+        .bind(format!("/{stopped}')"))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(copies, (1, 1));
+    assert_eq!(all_manifests(&target).await.len(), 1);
+
+    let roomy = Run {
+        at: t0 + 120,
+        ..guard(record_disk_free(&db).await.saturating_sub(10_000_000_000))
+    };
+    let done = run(db.store(), &target, roomy).await.unwrap();
+    assert_eq!(
+        done.expiry_before,
+        Expired {
+            backups: 0,
+            incomplete: 1,
+            pieces: 1
+        }
+    );
+    let m = manifest(&target, &done.id).await;
+    for table in ["events", "sightings"] {
+        assert_eq!(entry(&m, table, "202411").rows, 4);
+        assert_eq!(entry(&m, table, "202412").rows, 9);
+    }
+    restores_to_its_rows(&db, &m, "w").await;
+    assert!(
+        files(&target)
+            .await
+            .iter()
+            .all(|(p, _)| !p.contains(&stopped)),
+        "{:?}",
+        files(&target).await
+    );
+    clean(&target).await;
+}
+
+/// The `job` rows of the job lock `backup`.
+async fn backup_jobs(db: &TempDb) -> i64 {
+    db.postgres()
+        .query_one("SELECT count(*) FROM job WHERE name = 'backup'", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The `Facts` that the binary gives `backup run` for the target of `db`, with no configuration file, and the
+/// credentials file that they name, written here; the caller removes it.
+fn binary_facts(db: &TempDb) -> (Facts, std::path::PathBuf) {
+    let credentials_file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{}-credentials", db.name()));
+    std::fs::write(&credentials_file, credentials()).unwrap();
+    let facts = Facts {
+        backup_url: Some(target_url(db)),
+        credentials: credentials_file.clone(),
+        ..Facts::default()
+    };
+    (facts, credentials_file)
+}
+
+/// `backup run` of the binary with `facts`.
+fn backup_run(facts: &Facts) -> BackupCmd {
+    BackupCmd::Run {
+        tag: None,
+        facts: facts.clone(),
+    }
+}
+
+/// `facts` with the configuration file `path`, checked, with a `disk_free_min` of 1 byte.
+fn checked(facts: &Facts, path: &std::path::Path) -> Facts {
+    Facts {
+        config: Some(Checked {
+            path: path.to_owned(),
+            disk_free_min: DiskFreeMin::Bytes(1),
+        }),
+        ..facts.clone()
+    }
+}
+
+// Property (restricted; docs/spec/deploy.md#backup, "The rows of a piece"): `backup run` of the binary (`BackupCmd`)
+// with no `disk_free_min`, because the app did not read the configuration file or the file did not pass its check,
+// never guesses one: it is refused with exit 2 and names the key, before the job lock and before any write at the
+// target; `backup verify` the same. The reason names both causes, which `Facts` cannot tell apart (review of #1813: the
+// red gate of #1813 read the file, and the check refused it). Given the key, the same command passes. Source of truth:
+// the reason that docs/spec/deploy.md#backup names, the files at the target and the `job` rows of PostgreSQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_run_needs_disk_free_min() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let (facts, credentials_file) = binary_facts(&db);
+    let verify = BackupCmd::Verify {
+        id: None,
+        all: false,
+        facts: facts.clone(),
+    };
+    for (command, e) in [
+        ("backup run", backup_run(&facts).run(db.store()).await),
+        ("backup verify", verify.run(db.store()).await),
+    ] {
+        let e = e.unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{command} needs disk_free_min of [resources], and the configuration file was not read or did not \
+                 pass its check; nothing was written"
+            )
+        );
+    }
+    assert!(files(&target).await.is_empty());
+    assert_eq!(backup_jobs(&db).await, 0);
+
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{}-bigbrotr.toml", db.name()));
+    std::fs::write(&file, "[collect]\n").unwrap();
+    let Report::Run(done) = backup_run(&checked(&facts, &file))
+        .run(db.store())
+        .await
+        .unwrap()
+    else {
+        panic!("not the document of backup run")
+    };
+    assert!(done.ok);
+    assert_eq!(
+        entry(&manifest(&target, &done.id).await, "events", "202412").rows,
+        2
+    );
+    assert_eq!(backup_jobs(&db).await, 1);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_file(&credentials_file).unwrap();
+    clean(&target).await;
+}
+
+// Property (review of #1813, finding on #607; docs/spec/deploy.md#backup: `backup run` takes `disk_free_min` from the
+// configuration file and copies `bigbrotr.toml`; docs/spec/cli.md, the global option `-c`): `backup run` of the binary
+// copies into the backup the file whose `disk_free_min` the app checked (`Checked::path`), byte for byte, and no other
+// file: not the `BIGBROTR_CONFIG` of the process or `/etc/bigbrotr/bigbrotr.toml`, which `-c` overrides. Hostile: the
+// file is gone when the copy reads it (removed after the check). Restricted: it is of mode 000 then. Each is refused
+// with exit 2 and names the file, before the job lock and before any write at the target. Source of truth: the bytes
+// written here, read back from the target, and the `job` rows of PostgreSQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_run_copies_the_checked_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let (facts, credentials_file) = binary_facts(&db);
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{}-bigbrotr.toml", db.name()));
+    let refused = |e: Error, kind: std::io::ErrorKind| {
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert!(
+            e.to_string()
+                .contains(&format!("{} cannot be read: {kind}", file.display())),
+            "{e}"
+        );
+    };
+
+    let gone = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    refused(gone.unwrap_err(), std::io::ErrorKind::NotFound);
+    let bytes = format!("# the file of -c, {}\n[collect]\n", db.name()).into_bytes();
+    std::fs::write(&file, &bytes).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    refused(
+        unreadable.unwrap_err(),
+        std::io::ErrorKind::PermissionDenied,
+    );
+    assert!(files(&target).await.is_empty());
+    assert_eq!(backup_jobs(&db).await, 0);
+
+    let Report::Run(done) = backup_run(&checked(&facts, &file))
+        .run(db.store())
+        .await
+        .unwrap()
+    else {
+        panic!("not the document of backup run")
+    };
+    assert!(done.ok);
+    assert!(
+        manifest(&target, &done.id)
+            .await
+            .config
+            .contains(&"config/bigbrotr.toml".to_owned())
+    );
+    assert_eq!(
+        target
+            .get(&format!("backups/{}/config/bigbrotr.toml", done.id))
+            .await
+            .unwrap(),
+        Some(bytes)
+    );
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_file(&credentials_file).unwrap();
+    clean(&target).await;
+}
+
+// Property (review of #1845, finding on #607; docs/spec/deploy.md#backup): `backup run` copies `Checked::path`, which
+// the check of the app has read once already, only when it is a regular file. Any other path is refused with exit 2
+// and named, before the job lock and before any write at the target: a second read of it does not give the checked
+// bytes. Hostile: `-c /dev/stdin` from a pipe that the check has drained (`/proc/self/fd/<n>`, where `/dev/stdin`
+// leads), and a device; before the fix the run exited 0 with an empty `config/bigbrotr.toml`. Race: the checked file
+// is a FIFO by the time of the copy (a file swapped for one, or `-c` of a FIFO that a loop writes), and a later writer
+// waits on it; before the fix the copy held that writer's bytes, and with no writer it waited for one, before the job
+// lock. Restricted: the folder of the file is of mode 000, so the type of the file cannot be read. Source of truth: the
+// file types of the paths made here, the files at the target and the `job` rows of PostgreSQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_run_copies_only_a_regular_file() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let (facts, credentials_file) = binary_facts(&db);
+    let refused = |e: Error, path: &std::path::Path, why: &str| {
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert!(
+            e.to_string().contains(&format!("{} {why}", path.display())),
+            "{e}"
+        );
+    };
+    let bytes = b"[collect]\n";
+    let not_regular = "is not a regular file";
+
+    let (mut reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(bytes).unwrap();
+    drop(writer);
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).unwrap();
+    assert_eq!(read, bytes, "the check reads the pipe");
+    let stdin = std::path::PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
+    for path in [stdin.as_path(), std::path::Path::new("/dev/null")] {
+        let e = backup_run(&checked(&facts, path)).run(db.store()).await;
+        refused(e.unwrap_err(), path, not_regular);
+    }
+    drop(reader);
+
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(db.name());
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("bigbrotr.toml");
+    let fifo = dir.join("fifo");
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        bytes,
+        "the check reads the file"
+    );
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo: {made}");
+    std::fs::rename(&fifo, &file).unwrap();
+    let later = b"# a later writer\n";
+    // Its open waits for a reader: the copy before the fix, or the read of the test below.
+    let writer = std::thread::spawn({
+        let file = file.clone();
+        move || std::fs::write(file, later)
+    });
+    let e = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    refused(e.unwrap_err(), &file, not_regular);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        later,
+        "the writer still waits"
+    );
+    writer.join().unwrap().unwrap();
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let e = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let denied = std::io::ErrorKind::PermissionDenied;
+    refused(e.unwrap_err(), &file, &format!("cannot be read: {denied}"));
+
+    assert!(files(&target).await.is_empty());
+    assert_eq!(backup_jobs(&db).await, 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_file(&credentials_file).unwrap();
     clean(&target).await;
 }
 

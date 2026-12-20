@@ -1,0 +1,177 @@
+//! Property: the pipe form is tab-separated with no header and words for symbols; `-q` keeps only the result
+//! (`relay list`: the URLs; `status`: the verdict line); `TERM=dumb` gives ASCII only. Source of truth: the rows
+//! "Pipe or file" and "-q" and the symbol list of docs/spec/cli.md#output, applied to the documents of
+//! docs/spec/api.md (`crates/core/tests/golden/`).
+
+use bigbrotr_core::doc::{
+    ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
+};
+
+use super::ascii;
+use super::event::{absence, event};
+use super::examples::golden;
+use super::relay::{checks, relay, relays, sessions};
+use super::status::status;
+use crate::cli::{Style, dumb_terminal, utf8_locale};
+
+/// The text of each v0.3 read document of api.md in `style`, by command.
+fn texts(style: &Style) -> Vec<(&'static str, String)> {
+    let page: SightingsDoc = golden("sightings");
+    vec![
+        ("status", status(&golden::<StatusDoc>("status"), style)),
+        ("event", event(&golden::<EventDoc>("event"), &page, style)),
+        ("event --absence", absence(&page, style)),
+        ("relay list", relays(&golden::<RelaysDoc>("relays"), style)),
+        ("relay show", relay(&golden::<RelayDoc>("relay"), style)),
+        (
+            "--sessions",
+            sessions(&golden::<SessionsDoc>("sessions"), style),
+        ),
+        ("--checks", checks(&golden::<ChecksDoc>("checks"), style)),
+    ]
+}
+
+const PIPE: Style = Style {
+    tty: false,
+    color: false,
+    quiet: false,
+};
+const TTY: Style = Style {
+    tty: true,
+    color: false,
+    quiet: false,
+};
+
+/// A number written with a thousands separator: a digit, a comma, three digits.
+fn grouped(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.windows(5)
+        .any(|w| w[0].is_ascii_digit() && w[1] == b',' && w[2..].iter().all(u8::is_ascii_digit))
+}
+
+#[test]
+fn pipe_is_tab_separated_words() {
+    for (command, text) in texts(&PIPE) {
+        assert!(!text.is_empty(), "{command}");
+        for symbol in ['✓', '✗', '!'] {
+            assert!(!text.contains(symbol), "{command}: {symbol} in {text}");
+        }
+        assert!(
+            !grouped(&text),
+            "{command}: a separator in a number: {text}"
+        );
+        assert!(!text.contains("\n\n"), "{command}: an empty line: {text}");
+    }
+    // A table has one row per item, tab-separated, and no header.
+    let tables = [
+        ("relay list", relays(&golden("relays"), &PIPE), 2),
+        ("--sessions", sessions(&golden("sessions"), &PIPE), 2),
+        ("--checks", checks(&golden("checks"), &PIPE), 2),
+    ];
+    for (command, text, items) in tables {
+        let rows: Vec<&str> = text.lines().collect();
+        assert_eq!(rows.len(), items, "{command}: {text}");
+        assert!(rows.iter().all(|r| r.contains('\t')), "{command}: {text}");
+        let header = TTY_HEADERS.iter().any(|h| text.contains(h));
+        assert!(!header, "{command}: {text}");
+    }
+    let relays_pipe = relays(&golden("relays"), &PIPE);
+    assert!(
+        relays_pipe
+            .starts_with("ws://b4voatfe…ct52c63.onion\tactive\tup\tnip77\t1904\t410204\t0.072\n"),
+        "{relays_pipe}"
+    );
+    // The two tags of the event of api.md are two fields.
+    let event_pipe = event(&golden("event"), &golden("sightings"), &PIPE);
+    assert!(
+        event_pipe.contains("\ntags\tt nostr\tt relays\n"),
+        "{event_pipe}"
+    );
+    // Each line of `status` and `relay show` is its label, a tab, then its parts.
+    let status_pipe = status(&golden("status"), &PIPE);
+    let relay_pipe = relay(&golden("relay"), &PIPE);
+    for line in status_pipe.lines().chain(relay_pipe.lines()) {
+        assert!(line.contains('\t'), "{line}");
+    }
+    assert!(
+        relay_pipe.contains("\naliases\twss://relay.example.com/inbox\twss://relay.example.com/nostr (their sightings count here)\n"),
+        "{relay_pipe}"
+    );
+    assert!(
+        status_pipe
+            .contains("\nnotify\ton\tlast alert sent 2027-05-12 08:53 UTC ok\theartbeat off\n"),
+        "{status_pipe}"
+    );
+}
+
+/// The first words of the header of each table on a terminal.
+const TTY_HEADERS: [&str; 3] = ["URL", "STARTED (UTC)", "TIME (UTC)"];
+
+#[test]
+fn quiet_keeps_the_result() {
+    for style in [TTY, PIPE] {
+        let quiet = Style {
+            quiet: true,
+            ..style
+        };
+        let doc: StatusDoc = golden("status");
+        let text = status(&doc, &quiet);
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.starts_with("verdict"), "{text}");
+        assert_eq!(
+            text,
+            status(&doc, &style).lines().next().unwrap().to_owned() + "\n"
+        );
+        let list = relays(&golden("relays"), &quiet);
+        assert_eq!(
+            list,
+            "ws://b4voatfe…ct52c63.onion\nws://mlzqqphw…te63hyzr.onion\n"
+        );
+    }
+    // On a terminal the table has its header first.
+    for (text, header) in [
+        (relays(&golden("relays"), &TTY), TTY_HEADERS[0]),
+        (sessions(&golden("sessions"), &TTY), TTY_HEADERS[1]),
+        (checks(&golden("checks"), &TTY), TTY_HEADERS[2]),
+    ] {
+        assert!(text.starts_with(header), "{text}");
+    }
+}
+
+#[test]
+fn dumb_terminal_is_ascii() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    };
+    assert!(dumb_terminal(&env(&[("TERM", "dumb")])));
+    assert!(!dumb_terminal(&env(&[("TERM", "xterm-256color")])));
+    // POSIX precedence: LC_ALL, then LC_CTYPE, then LANG; the first set and not empty names the encoding.
+    assert!(utf8_locale(&env(&[("LANG", "en_US.UTF-8")])));
+    assert!(utf8_locale(&env(&[("LC_ALL", "C.utf8"), ("LANG", "C")])));
+    assert!(!utf8_locale(&env(&[
+        ("LC_ALL", "C"),
+        ("LANG", "en_US.UTF-8")
+    ])));
+    assert!(!utf8_locale(&env(&[("LC_ALL", ""), ("LC_CTYPE", "POSIX")])));
+    assert!(!utf8_locale(&env(&[("LANG", "de_DE.ISO-8859-1")])));
+    assert!(utf8_locale(&env(&[])));
+    // The ASCII form of every text, on a terminal and in a pipe, holds ASCII only.
+    for style in [TTY, PIPE] {
+        for (command, text) in texts(&style) {
+            let plain = ascii(&text);
+            assert!(plain.is_ascii(), "{command}: {plain}");
+            assert_eq!(plain.lines().count(), text.lines().count(), "{command}");
+        }
+    }
+    let status_ascii = ascii(&status(&golden("status"), &TTY));
+    assert!(
+        status_ascii
+            .contains("\nnotify    on - last alert sent 2027-05-12 08:53 UTC ok - heartbeat off\n"),
+        "{status_ascii}"
+    );
+}

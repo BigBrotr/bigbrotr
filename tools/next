@@ -42,8 +42,10 @@ held    = "<- stage M": a place two or more stages after the start stage M, or a
           "Refs #<a Close issue>" (a sweeper or close-pass PR) holds nothing: the train settles an overlap. The diff of
           the PR of a Study issue holds only locks.
 FLIGHT  = assigned, or an open PR closes it or says "Refs #N" (a Hardening issue takes several PRs; a Close issue
-          is never FLIGHT by Refs): a worker is on it (one worker per PR or claimed bundle). "stale" = assigned for STALE_HOURS with no PR. A claimed planner
-          run (the label blocked, no PR, no open dependency) holds its worker only, no lane or lock.
+          is never FLIGHT by Refs): one PR or claimed bundle is one worker. It holds its lanes and locks until the
+          merge, but a worker place only while an agent works on it ("start" below). "stale" = assigned for
+          STALE_HOURS with no PR. A claimed planner run (the label blocked, no PR, no open dependency) holds its
+          worker only, no lane or lock.
 blocked = waits for the issues after "<-" ("#N?": #N is not an issue here), or has the label blocked or needs-time
           (needs-owner alone is OWNER). "end of stage: #N": a "Hardening" issue is work for the end of its stage; it
           waits for each other open issue of its lanes (its Lane line and the word after ": " of its title) whose
@@ -61,21 +63,32 @@ later   = the count of issues with the label later.
 fixes   = the defects: RED and correctness issues that nobody works on and that wait for nothing (RED, READY, held),
           "late <job>" of tools/longrun, main behind dev. One such issue over DEFECT_HOURS old, or main behind dev by
           over LAG_HOURS: "fixes first", and no line below start but RED and correctness issues starts. A late job
-          is listed but never sets "fixes first" (it waits for memory; no agent can fix that).
+          is listed but never sets "fixes first" (it waits for memory; no agent can fix that). A correctness issue
+          that waits only for issues of its bundle is READY: it counts, and it starts with them (start, below).
 Lock "process" (ROADMAP.md): the process files that the run changes (tools/next, status, longrun, publish-issues,
 signs, .github/ISSUE_TEMPLATE); read like every lock from the table "Locks".
 Then the action lines, in the order of work of docs/LOOP.md:
-start   = RED and READY issues a worker starts now: up to the workers of tools/profile minus the FLIGHT issues
-          (more while READY issues wait). A FLIGHT study of the next stage with no open PR is a planner run that holds
+start   = RED and READY issues a worker starts now: up to the workers of tools/profile minus the workers in flight
+          (more while READY issues wait). A FLIGHT worker is in flight while an agent works on it: it has no PR yet
+          (claimed: an implementer builds it), or one of its PRs is at step review or fix of tools/merge-train
+          ("tools/merge-train --steps", read once; a PR with no row there counts as at work; with --repo no step is
+          read and every PR counts). A PR at step train, wait, owner or blocked has no agent on it: it holds no
+          worker place, and the line ends ", N with a waiting PR" (the owner, 2026-12-19: 14 FLIGHT workers held the
+          11 places while 2 agents ran). A FLIGHT study of the next stage with no open PR is a planner run that holds
           its worker: it counts in flight; any other study does not. RED always starts. "model=" on a light issue (no
           lane, only the locks docs or plan), and on an issue with the label critical when the critical model of tools/profile is not the
           workers' model. "branch=N-slug": the branch is on origin (git ls-remote): an earlier implementer ended with
           no PR, and the next one continues that branch; a bundle names the branch of each issue that has one: the
           first goes on, the others are merged into it.
-          "#N+#M (lane)": a bundle, one worker: a READY issue N and up to BUNDLE - 1 more of its lanes and milestone,
-          none started, no Hardening, RED, Close or Run: issue; first those linked to it (a Depends on line either way,
-          a common waiter, a common lock), then in the order of the screen. A blocked issue joins only when every open
-          issue it waits for is in the bundle, and never starts without them ("fixes first" starts only the defects).
+          "#N+#M (lane)": a bundle, one worker: a READY issue N and up to BUNDLE - 1 more of its lanes, none started,
+          each with a place up to the stage after the start stage (an issue with a later place starts alone), no
+          Hardening, RED, Close or Run: issue; first those of the earlier stage, and of one stage first those linked to
+          it (a Depends on line either way, a common waiter, a common lock), then in the order of the screen. So an
+          issue of the next stage does not wait behind the lane cap while a bundle of its lane has room. A blocked
+          issue joins only when every open issue it waits for is in the bundle, and never starts without them.
+          "fixes first" starts only the defects of a bundle, each with the issues of the bundle that it waits for,
+          through any chain: its fix builds on them (2026-12-19: #1628 waited for the head of its bundle, no defect;
+          nothing started, and "fixes first" never ended).
           Its members show "READY <- bundle #N". Any critical issue sets model=.
 publish = issue files in plan/wave/ of this checkout (dev) that tools/publish-issues would publish: no open issue has
           the title, and no issue with it was created after the file's last commit (a closed title alone: a
@@ -122,7 +135,8 @@ sweep   = SWEEP merged PRs, or SWEEP_DAYS days with a merge, since the Close iss
 soak    = the staging instance exists (BB_STAGING, default /work/staging/current/bigbrotr.toml) and the Close issue
           has no "Soak:" comment in the last SOAK_HOURS: the sweeper reads staging and opens one correctness issue
           per defect (docs/LOOP.md). None while fixes come first.
-A failed gh call runs again, up to TRIES times, PAUSE seconds apart (about one call in 60 times out); then exit 1.
+A failed gh call, or tools/merge-train --steps, runs again, up to TRIES times, PAUSE seconds apart (about one gh
+call in 60 times out); then exit 1.
 --locks prints the lanes and locks that FLIGHT issues hold: a maintenance agent leaves those paths alone.
 --all lists the blocked issues of later milestones too.
 """
@@ -131,12 +145,12 @@ import argparse, datetime, glob, json, os, re, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository: git reads it
 
 STALE_HOURS = 6       # a choice, not a measurement
-BUNDLE = 8            # issues of one lane and milestone in one PR (the owner, 2026-12-17; 8 from 2026-12-18): a choice
+BUNDLE = 12           # issues of one lane in one PR (the owner, 2026-12-17; 8 from 2026-12-18; two stages from 2026-12-19; 12 from 2026-12-20): a choice
 STARTABLE_DAYS = 3    # a choice
 SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two sweeps: choices
 SOAK_HOURS = 6        # hours between two soak passes: a choice
 STAGING = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the soak instance (deploy.md#staging)
-DEFECT_HOURS, LAG_HOURS = 24, 6   # choices
+DEFECT_HOURS, LAG_HOURS = 24, 48  # choices; LAG 6 -> 48 on 2026-12-19: a red hosted CI froze every start for 18 h while its fix was in flight
 TRIES, PAUSE = 3, 10  # a failed gh call: tries and seconds between them (choices)
 TARGETS = ("code", "drift", "rules", "tests", "ci")
 PREFIX = {"dogfood": "Dogfood:", "simplify": "Simplify:", "tests": "Tests:", "ci": "CI:"}
@@ -144,6 +158,7 @@ REPORT = "Close report:"  # the comment of the run that ends a close: the owner 
 REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}
 LIGHT = {"docs", "plan"}
 WAITS = ("needs-time", "needs-owner")  # the wait labels: the time or the owner, never the plan (DECISIONS.md)
+AT_WORK = ("review", "fix", None)  # the steps of tools/merge-train with an agent on the PR; None: no row there
 GROUP = {"RED": 0, "OWNER": 0, "READY": 0, "held": 1, "FLIGHT": 2, "blocked": 3, "LOOSE": 4}
 ROADMAP = ("## Release train\n| Release | A user can |\n|---|---|\n| `v0.1` first | a |\n| v0.2 | b |\n## Lanes\n| Lane | Paths |\n|---|---|\n"
            "| core | `src/core/`, `tests/core/` |\n| ui | b |\n| io | c |\n| net | d |\n| docs | e |\n| ops | f |\n"
@@ -183,7 +198,7 @@ WANT = ["v0.1: 8 ready, 4 held, 3 in flight, 5 blocked, 2 loose",
         "READY   #13   net     chain  [blocks 2]",
         "READY   #5    -       far  [blocks 1]",  # place v0.1: #24 of v0.1 waits for it
         "READY   #14   net     mid  <- bundle #13",  # it waits only for #13: one PR closes the chain
-        "READY   #16   ui      bump  <- bundle #4",  # same lane and milestone: one place in lane ui; it brings lock deps
+        "READY   #16   ui      bump  <- bundle #4",  # same lane and stage: one place in lane ui; it brings lock deps
         "held    #10   core    index  <- lane core: #9 PR #32",
         "held    #11   io      export  <- lane io: #12, lock format: #9",
         "held    #17   ui,net  both  <- queue lane ui: #4, lane net: #13",  # two lanes: in no bundle of one lane
@@ -269,7 +284,8 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     study has a result (measured()), called only for a READY study that the stage holds; claimed: the bundles of
     bundles_of(), each a list of issue numbers.
     Each row's issue gets "early" (its place is at most the start stage), "next" (its place is the next stage) and
-    "measured"; a FLIGHT issue "group" (its worker); a bundle head "team" (its numbers), a member "head"."""
+    "measured", "pr" (its lowest open PR) and "prs" (each open PR that closes it or says Refs); a FLIGHT issue "group"
+    (its worker); a bundle head "team" (its numbers), a member "head"."""
     for i in issues:  # the marks of a bundle are of this plan only
         for mark in ("group", "team", "head"):
             i.pop(mark, None)
@@ -354,7 +370,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         waited = int((now - stamp(i["startable"])).total_seconds() // 3600) if kind == "OWNER" and now and i.get("startable") else 0
         tail = ("  <- " + note[kind] if kind in note else "  [blocks %d]" % shown * (shown > 0) + "  [critical]" * ("critical" in labels(i))
                 + "  [correctness]" * ("correctness" in labels(i)) + "  [waiting %d h]" % waited * (waited > 0))
-        i["pr"] = pr_of.get(n)
+        i["pr"], i["prs"] = pr_of.get(n), sorted(p for p, ns in closes.items() if n in ns)
         rows.append([kind, i, tail, -shown, b])
     # The order of starts (DECISIONS.md, "Plan ahead, start the earliest stage first ..."). The place of an issue: the earliest
     # stage of it and of the open issues that wait for it, through any chain. It can move with no wait label when it is
@@ -413,12 +429,14 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     key = lambda r: (GROUP[r[0]], rank(r), r[1]["place"][0] if r[1]["place"] and r[1].get("milestone") else (-1, 0),
                      "critical" not in labels(r[1]), r[3], r[1]["number"])
     # READY issues fill a lane up to its cap, a lock up to one; the next waits. A bundle (BUNDLE) holds one place:
-    # a READY head takes up to BUNDLE - 1 more issues of its lanes and milestone, none started: first one linked to the
-    # team (a Depends on line either way, a common waiter, a common lock), then in the order of the screen. A blocked
+    # a READY head takes up to BUNDLE - 1 more issues of its lanes, none started, each with its place up to the stage
+    # after the start stage, as the head: the issues of the earlier stage first, and of one stage first one linked to
+    # the team (a Depends on line either way, a common waiter, a common lock), then in the order of the screen. A blocked
     # issue joins only when every open issue it waits for is in the team: the PR closes the chain at once.
     load = {k: list(v) for k, v in holders.items()}
     rows = sorted(rows, key=key)
-    joins = lambda i: bool(lanes_of(i)) and i.get("milestone") and not (hardening(i) or red(i) or (i.get("title") or "").startswith(("Close ", "Run:")))
+    joins = lambda i: (bool(lanes_of(i)) and i.get("milestone") and (i["early"] or i["next"])  # a correctness issue of a later stage: alone
+                       and not (hardening(i) or red(i) or (i.get("title") or "").startswith(("Close ", "Run:"))))
     links = lambda i: set(needs(i)) | waiters.get(i["number"], set())
     taken = set()
     for row in rows:
@@ -436,14 +454,12 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         while joins(i) and len(team) < BUNDLE:
             nums = {t["number"] for t in team}
             fits = lambda o: (o["number"] not in taken | nums and joins(o) and lanes_of(o) == lanes_of(i)
-                              and o["milestone"].get("title") == i["milestone"].get("title")
                               and all(name in load.get(k, []) or not full(k, load) for k in keys(o)))
             chain = lambda r: (r[0] == "blocked" and r[1].get("open") and set(r[1]["open"]) <= nums and not r[1].get("replaced")
-                               and not labels(r[1]) & {"blocked", *WAITS} and all(d in known for d in needs(r[1]))
-                               and not (start and r[1]["place"] and r[1]["place"][0] > (after or start)[0]))
+                               and not labels(r[1]) & {"blocked", *WAITS} and all(d in known for d in needs(r[1])))
             near = lambda o: not (links(o) & nums or {o["number"]} & {d for t in team for d in links(t)}
                                   or set(field(o.get("body"), "locks")) & {l for t in team for l in field(t.get("body"), "locks")})
-            pick = min((r for r in rows if (r[0] == "READY" or chain(r)) and fits(r[1])), key=lambda r: near(r[1]), default=None)
+            pick = min((r for r in rows if (r[0] == "READY" or chain(r)) and fits(r[1])), key=lambda r: (r[1]["place"][0], near(r[1])), default=None)
             if not pick:
                 break
             team.append(pick[1]); taken.add(pick[1]["number"]); pick[1]["head"] = i["number"]
@@ -490,7 +506,7 @@ def render(rows, milestone, lanes=(), train=(), planned=(), whole=False, inverte
 def defects(rows, now, late=(), lag=0.0):
     """(fixes first, the line or None). rows: of plan(); late: (job, hours) of tools/longrun; lag: hours main is behind.
     A RED or correctness issue counts only while nobody works on it and nothing it waits for is open (RED, READY, held;
-    not FLIGHT, blocked, OWNER or LOOSE). A late job is on the line but never sets "fixes first": it waits for memory."""
+    not FLIGHT, blocked, OWNER or LOOSE), or it waits only for issues of its bundle (READY: they start with it). A late job is on the line but never sets "fixes first": it waits for memory."""
     age = lambda i: (now - stamp(i["createdAt"])).total_seconds() / 3600 if i.get("createdAt") else 0
     items = [("#%d %s" % (r[1]["number"], "red" if r[0] == "RED" else "correctness"), age(r[1])) for r in rows
              if r[0] in ("RED", "READY", "held") and (r[0] == "RED" or "correctness" in labels(r[1]))]
@@ -591,33 +607,46 @@ def reviews(names, comments, diff=changed):
     return out
 
 def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restructure=False, days=0, first=False,
-            spec=(), record=(), soak=False, early=(), branches=None, publish=(), report=False):
+            spec=(), record=(), soak=False, early=(), branches=None, publish=(), report=False, steps=None):
     """The action lines. milestone: the milestone of close; close: its open "Close" issue; comments: its comments,
     oldest first; merged, days: PRs merged and days since the last sweep or close-pass comment, or since close was
     opened; first: "fixes first" is on; spec: conflicts(); record: the "due" names of reviews(); soak: the staging
     instance exists; early: (milestone, its open Close issue number, the "due" names) of hardened(); branches: issue
     number -> a pushed branch "N-slug" (an earlier implementer ended with no PR: the next one continues it);
-    publish: the unpublished files of plan/wave (unpublished()); report: the close pass of close is done, no report yet."""
+    publish: the unpublished files of plan/wave (unpublished()); report: the close pass of close is done, no report yet;
+    steps: PR number -> its step of tools/merge-train (None: no step is known, every PR holds its worker place)."""
     out, model = [], prof["models"]
     # a study takes no worker slot (the planner runs it), but a claimed one of the next stage with no PR holds its worker (5)
-    # a bundle or a PR of several issues holds one worker (plan(): "group")
-    flight = len({r[1].get("group", r[1]["number"]) for r in rows if r[0] == "FLIGHT" and (not study(r[1]) or r[1].get("next") and not r[1].get("pr"))})
+    # a bundle or a PR of several issues holds one worker (plan(): "group"), and its place only while an agent works on
+    # it: no PR yet, or a PR at a step of AT_WORK; a PR that waits (train, wait, owner, blocked) holds no place
+    crew = {}  # worker -> an agent works on it
+    for r in rows:
+        if r[0] == "FLIGHT" and (not study(r[1]) or r[1].get("next") and not r[1].get("pr")):
+            g = r[1].get("group", r[1]["number"])
+            crew[g] = crew.get(g, False) or not r[1].get("prs") or any((steps or {}).get(p) in AT_WORK for p in r[1]["prs"])
+    flight = sum(crew.values())
     studies = [r for r in rows if r[0] == "READY" and study(r[1]) or r[1].get("measured")]  # a result: in flight, any stage
-    ready = [r for r in rows if r[0] in ("RED", "READY") and r not in studies and (not first or r[0] == "RED" or "correctness" in labels(r[1]))]
+    # "fixes first": the defects, and with a defect of a bundle the issues it waits for, through any chain (plan(): each is
+    # in its bundle, or it is no member); its fix builds on them, and without them it never starts and fixes never end
+    at, fix = {r[1]["number"]: r[1] for r in rows}, set()
+    todo = [r[1] for r in rows if first and r[0] == "READY" and "correctness" in labels(r[1])]
+    while todo:
+        for d in todo.pop()["open"]:
+            if d in at and d not in fix:
+                fix.add(d); todo.append(at[d])
+    ready = [r for r in rows if r[0] in ("RED", "READY") and r not in studies and (
+        not first or r[0] == "RED" or "correctness" in labels(r[1]) or r[1]["number"] in fix)]
     lane = lambda i: ",".join(lanes_of(i)) or "-"
     light = lambda i: not lanes_of(i) and field(i.get("body"), "locks") and set(field(i.get("body"), "locks")) <= LIGHT
-    # a bundle is one start and one worker: its first issue in ready stands for it (under "fixes first": its defects only)
-    at, of, mates = {r[1]["number"]: r[1] for r in rows}, lambda i: i.get("head", i["number"]), {}
+    # a bundle is one start and one worker: its first issue in ready stands for it (under "fixes first": the issues above)
+    of, mates = lambda i: i.get("head", i["number"]), {}
     for r in ready:
         mates.setdefault(of(r[1]), []).append(r[1])
-    for h, team in mates.items():  # never a chain member without the open issues it waits for ("fixes first" leaves some out)
-        while [t for t in team if t.get("head") and not set(t["open"]) <= {x["number"] for x in team}]:
-            team[:] = [t for t in team if not t.get("head") or set(t["open"]) <= {x["number"] for x in team}]
-    ready = [r for r in ready if mates[of(r[1])] and mates[of(r[1])][0] is r[1]]
+    ready = [r for r in ready if mates[of(r[1])][0] is r[1]]
     team = lambda i: sorted(mates[of(i)], key=lambda t: (at[of(i)].get("team") or [of(i)]).index(t["number"]))
     w = prof["workers_raised"] if len(ready) > prof["workers"] - flight else prof["workers"]
     go = [r for r in ready if r[0] == "RED"] + [r for r in ready if r[0] == "READY"][:max(0, w - flight)]
-    why = "fixes first" * first or "workers %d, %d in flight" % (w, flight)
+    why = "fixes first" * first or "workers %d, %d in flight" % (w, flight) + ", %d with a waiting PR" % (len(crew) - flight) * (len(crew) > flight)
     hard = lambda i: any("critical" in labels(t) for t in team(i)) and model.get("critical", model.get("workers")) != model.get("workers")
     up = lambda i: " model=" + model["light"] if light(i) else " model=" + model["critical"] if hard(i) else ""
     branch = lambda i: "".join(" branch=" + branches[t["number"]] for t in team(i) if t["number"] in (branches or {}))  # each pushed one: none is lost
@@ -708,9 +737,9 @@ def locks(rows):
 def roadmap(text):  # (the milestone titles of the release train in order, the lanes)
     return [re.match(r"[`*]*([^\s`*,]+)", c).group(1) for c in table(text, "Release train")], table(text, "Lanes")
 
-def call(args, tries=TRIES, pause=PAUSE):  # gh with args; a failure runs again, up to tries times
+def call(args, tries=TRIES, pause=PAUSE, tool="gh"):  # gh (or tool) with args; a failure runs again, up to tries times
     for n in range(tries):
-        run = subprocess.run(("gh",) + tuple(args), capture_output=True, text=True)
+        run = subprocess.run((tool,) + tuple(args), capture_output=True, text=True)
         if run.returncode == 0 or n == tries - 1:
             return run
         time.sleep(pause)
@@ -1045,7 +1074,7 @@ def self_test():
     assert held[0][0] == "held" and defects(held, now)[0], "a held correctness issue waits for its lane and nobody works on it: first"
     in_review = plan([old(99, body="Lane: ops")], set(), "v0.1", [{"number": 300, "closingIssuesReferences": [{"number": 99}]}], now)
     assert in_review[0][0] == "FLIGHT" and defects(in_review, now) == (False, None), "its fix PR is in review: not first"
-    assert defects(rows, now, lag=7)[0] and not defects(rows, now, lag=5)[0] and defects([], now) == (False, None)
+    assert defects(rows, now, lag=49)[0] and not defects(rows, now, lag=47)[0] and defects([], now) == (False, None)
     assert act(rows, prof={"workers": 5, "workers_raised": 6}, first=True) == ["start   #18 (-), #21 (ops)  <- fixes first"], "fixes first: only defects"
     m1 = {"title": "v0.1"}
     issue = lambda n, title, **more: dict({"number": n, "title": title, "body": "", "labels": [], "milestone": m1, "createdAt": "2025-12-01T00:00:00Z"}, **more)
@@ -1128,14 +1157,16 @@ def self_test():
     print("--- lane_cap: a lane takes up to its cap of bundles at once, store-schema 1, a lock 1; an open PR of a FLIGHT issue counts once")
     cap = {"default": 2, "store-schema": 1}
     lane = lambda n, body, **more: dict({"number": n, "title": "t%d" % n, "body": body, "labels": [], "milestone": M1}, **more)
-    capped = [lane(n, "Lane: app") for n in range(120, 137)] + [
+    capped = [lane(n, "Lane: app") for n in range(120, 145)] + [
               lane(103, "Lane: store-schema"), lane(104, "Lane: store-schema", milestone=M2), lane(105, "Lane: core\nLocks: deps"),
-              lane(106, "Lane: io\nLocks: deps"), lane(107, "Lane: web", assignees=[{"login": "a"}]), lane(108, "Lane: web")]
+              lane(106, "Lane: io\nLocks: deps"), lane(107, "Lane: web", assignees=[{"login": "a"}]), lane(108, "Lane: web"),
+              lane(109, "Lane: store-schema, io")]
     got = {r[1]["number"]: (r[0], r[2]) for r in plan(capped, set(), "v0.1", [], now, cap=cap, stages=["v0.1", "v0.2"])}
-    assert [got[n] for n in range(120, 137)] == [("READY", "")] + [("READY", "  <- bundle #120")] * 7 + [("READY", "")] + \
-        [("READY", "  <- bundle #128")] * 7 + [("held", "  <- queue lane app: #120 #128")], "17 issues of one lane: two bundles of 8, the cap; one waits"
-    assert [got[n][0] for n in range(103, 109)] == ["READY", "held", "READY", "held", "FLIGHT", "READY"], got
-    assert got[104][1] == "  <- queue lane store-schema: #103" and got[106][1] == "  <- queue lock deps: #105", "another milestone, another lane: no bundle"
+    assert [got[n] for n in range(120, 145)] == [("READY", "")] + [("READY", "  <- bundle #120")] * 11 + [("READY", "")] + \
+        [("READY", "  <- bundle #132")] * 11 + [("held", "  <- queue lane app: #120 #132")], "25 issues of one lane: two bundles of 12, the cap; one waits"
+    assert [got[n][0] for n in range(103, 110)] == ["READY", "READY", "READY", "held", "FLIGHT", "READY", "held"], got
+    assert got[104][1] == "  <- bundle #103" and got[106][1] == "  <- queue lock deps: #105", "the next stage: in the bundle of its lane; another lane: no bundle"
+    assert got[109][1] == "  <- queue lane store-schema: #103", "two lanes: in no bundle of one lane, behind the cap of store-schema"
     assert [r[2] for r in plan(capped, set(), "v0.1", [], now) if r[1]["number"] == 108] == ["  <- lane web: #107"], "no cap: one per lane, the playbook"
     fix = [lane(150, "Lane: app"), lane(151, "Lane: app", labels=[{"name": "correctness"}]), lane(152, "Lane: app")]
     rows = plan(fix, set(), "v0.1", [], now)
@@ -1145,7 +1176,16 @@ def self_test():
     chain = [lane(150, "Lane: app"), lane(151, "Lane: app\nDepends on: #150", labels=[{"name": "correctness"}])]
     rows = plan(chain, set(), "v0.1", [], now)
     assert {r[1]["number"]: (r[0], r[2].strip()) for r in rows} == {150: ("READY", "[blocks 1]"), 151: ("READY", "<- bundle #150")}, rows
-    assert act(rows, first=True) == ["start   nothing  <- fixes first"], "fixes first: a chain member never starts without #150"
+    assert defects(rows, now)[1] == "  fixes   1 open  <- #151 correctness 0 h", "a defect that waits only for its bundle head counts"
+    assert act(rows, first=True) == ["start   #150+#151 (app)  <- fixes first"], \
+        "fixes first: a defect that waits for its bundle head, no defect, starts with it (#1628 behind #586, 2026-12-19: nothing started)"
+    deep = [lane(150, "Lane: app"), lane(151, "Lane: app\nDepends on: #153", labels=[{"name": "correctness"}]), lane(152, "Lane: app"),
+            lane(153, "Lane: app\nDepends on: #150"), lane(154, "Lane: app\nDepends on: #152"), lane(155, "Lane: io"),
+            lane(156, "Lane: app\nDepends on: #155", labels=[{"name": "correctness"}])]
+    deep = plan(deep, set(), "v0.1", [], now)
+    assert [r[1]["team"] for r in deep if r[1].get("team")] == [[150, 153, 151, 152, 154], [155]] and deep[-1][0] == "blocked", deep
+    assert act(deep, first=True) == ["start   #150+#153+#151 (app)  <- fixes first"], \
+        "fixes first: the chain of the defect starts with it, no other issue of the bundle; a defect that waits outside a bundle does not start"
     red = [dict(next(i for i in FIXTURE if i["number"] == 18), body="Red run: x\nDepends on: #150"), lane(150, "Lane: app")]
     assert act(plan(red, set(), "v0.1", [], now), first=True) == ["start   #18 (-)  <- fixes first"], "RED starts, also while it names an open issue"
     assert act(rows)[0] == "start   #150+#151 (app)  <- workers 2, 0 in flight", act(rows)
@@ -1171,22 +1211,66 @@ def self_test():
     srows = plan(stale, set(), "v0.1", [], now, cap=cap, claimed=[[12, 13, 14], [14]])
     assert {r[1]["number"]: r[1]["group"] for r in srows if r[0] == "FLIGHT"} == {12: "#12", 13: "#12", 14: "#14"}, "the newest line of #14 wins"
     assert locks(rows) == ["lane web: #140", "lock a: #140", "lane web: #141", "lock b: #141", "lane web: #142"], locks(rows)
-    print("--- a bundle: a chain and a common lock first; none started, no Hardening issue, one milestone")
+    print("--- a worker place only while an agent works: a PR at step train, wait, owner or blocked holds none; its lane and locks stay held")
+    park = [lane(180, "Lane: a\nLocks: k"), lane(181, "Lane: b"), lane(182, "Lane: c", assignees=[{"login": "a"}]), lane(183, "Lane: a"),
+            lane(184, "Lane: d"), lane(185, "Lane: e\nLocks: k"), lane(186, "Lane: f")]
+    prows = plan(park, set(), "v0.1", [pull(400, 180), pull(401, 181), {"number": 402, "body": "Refs #181"}], now)
+    got = {r[1]["number"]: (r[0], r[2]) for r in prows}
+    assert [got[n][0] for n in range(180, 187)] == ["FLIGHT", "FLIGHT", "FLIGHT", "held", "READY", "held", "READY"], got
+    assert got[183][1] == "  <- lane a: #180" and got[185][1] == "  <- lock k: #180", "PR #400 holds its lane and its lock at every step"
+    assert locks(prows) == ["lane a: #180", "lock k: #180", "lane b: #181", "lane c: #182"], locks(prows)
+    starts = lambda steps: act(prows, steps=steps)[0]
+    assert starts(None) == "start   nothing  <- workers 3, 3 in flight", "no step is known: every PR holds its place"
+    assert starts({400: "fix", 401: "review", 402: "train"}) == "start   nothing  <- workers 3, 3 in flight", "at fix or review: one place each"
+    assert starts({400: "train", 401: "fix", 402: "train"}) == "start   #184 (d)  <- workers 3, 2 in flight, 1 with a waiting PR", \
+        "PR #400 waits for the train: no place; PR #401 at fix and #182 with no PR: one each"
+    for step in ("train", "wait", "owner", "blocked"):
+        assert starts({400: step, 401: "train", 402: "train"}) == "start   #184 (d), #186 (f)  <- workers 3, 1 in flight, 2 with a waiting PR", step
+    assert starts({400: "train", 401: "train", 402: "fix"}).endswith("2 in flight, 1 with a waiting PR"), "a second PR of #181 (Refs) at fix: its place"
+    assert starts({401: "train", 402: "train"}).endswith("2 in flight, 1 with a waiting PR"), "PR #400 has no row (a fork, a race): it holds its place"
+    print("--- a bundle: a chain and a common lock first; none started, no Hardening issue; the next stage after the start stage")
     pick = [lane(160, "Lane: app\nLocks: x", labels=[{"name": "critical"}]), lane(161, "Lane: app"), lane(162, "Lane: app"),
             lane(163, "Lane: app"), lane(164, "Lane: app"), lane(165, "Lane: app\nLocks: x"), lane(166, "Lane: app\nDepends on: #160, #167"),
             lane(167, "Lane: app\nDepends on: #160"), lane(168, "Lane: app\nDepends on: #169"), lane(169, "Lane: io"),
             lane(170, "Lane: app", title="Hardening v0.1: app"), lane(171, "Lane: app", milestone=M2),
-            lane(172, "Lane: app"), lane(173, "Lane: app"), lane(174, "Lane: app")]
+            lane(172, "Lane: app"), lane(173, "Lane: app"), lane(174, "Lane: app")] + [lane(n, "Lane: app") for n in range(156, 160)]
     rows = plan(pick, set(), "v0.1", [], now, cap=cap, stages=["v0.1", "v0.2"])
     got = {r[1]["number"]: (r[0], r[2], r[1].get("team")) for r in rows}
-    assert got[160][2] == [160, 165, 167, 166, 161, 162, 163, 164], "the lock x, then the chain 167, 166, then the order: %s" % got[160][2]
-    assert got[172] == ("READY", "", [172, 173, 174]) and got[173][1] == got[174][1] == "  <- bundle #172", got
+    assert got[160][2] == [160, 165, 167, 166, 156, 157, 158, 159, 161, 162, 163, 164], "the lock x, then the chain 167, 166, then the order, up to 12: %s" % got[160][2]
+    assert got[172] == ("READY", "", [172, 173, 174, 171]) and got[173][1] == got[174][1] == "  <- bundle #172", got
     assert got[168][:2] == ("blocked", "  <- #169") and got[170][0] == "blocked", "it waits for #169 of no bundle; Hardening at the end"
-    assert got[171][:2] == ("held", "  <- queue lane app: #160 #172"), "another milestone: its own bundle, after the cap"
+    assert got[171][:2] == ("READY", "  <- bundle #172"), "the next stage: the last of a bundle of its lane, not behind the cap"
     models = dict(PROFILE["models"], critical="opus/high", workers="opus/medium")
     assert act(rows, prof={"models": models}, branches={165: "165-x", 161: "161-y"})[0] == \
-        "start   #160+#165+#167+#166+#161+#162+#163+#164 (app) model=opus/high branch=165-x branch=161-y, #169 (io), #172+#173+#174 (app)  <- workers 3, 0 in flight", \
+        "start   #160+#165+#167+#166+#156+#157+#158+#159+#161+#162+#163+#164 (app) model=opus/high branch=165-x branch=161-y, #169 (io), #172+#173+#174+#171 (app)  <- workers 3, 0 in flight", \
         "one worker per bundle; a critical issue sets the model; the pushed branch of each issue of the bundle: none is lost"
+    print("--- a bundle holds the start stage and the stage after it: the start stage first; never a later stage or a Hardening issue")
+    M3, M4, defect = {"title": "v0.3"}, {"title": "v0.4"}, [{"name": "correctness"}]
+    two = [lane(180, "Lane: app\nLocks: x", milestone=M2), lane(181, "Lane: app", milestone=M3), lane(182, "Lane: app", milestone=M2),
+           lane(183, "Lane: app\nDepends on: #180", milestone=M3), lane(184, "Lane: app\nLocks: x", milestone=M2), lane(185, "Lane: app", milestone=M4),
+           lane(186, "Lane: app", milestone=M4, labels=defect), lane(187, "Lane: io", milestone=M3), lane(188, "Lane: app\nDepends on: #185", milestone=M4),
+           lane(189, "Lane: app", title="Hardening v0.3: app", milestone=M3)]
+    rows = plan(two, set(), "v0.2", [], now, cap={"default": 3}, stages=["v0.2", "v0.3", "v0.4"])
+    got = {r[1]["number"]: (r[0], r[2], r[1].get("team")) for r in rows}
+    assert got[180][2] == [180, 184, 182, 183, 181], "v0.2: the lock x brings #184, then #182; v0.3: the chain #183, then #181: %s" % got[180][2]
+    assert got[181][:2] == got[183][:2] == ("READY", "  <- bundle #180"), "v0.3 issues of the lane of a v0.2 head: in its bundle"
+    assert got[185][:2] == ("held", "  <- stage v0.2") and got[188][:2] == ("blocked", "  <- #185"), "v0.4, two stages after the start stage: in no bundle"
+    assert got[186] == ("READY", "  [correctness]", [186]), "a correctness issue of v0.4 starts, alone: its place is no stage of a bundle"
+    assert got[187] == ("READY", "", [187]) and got[189][0] == "blocked" and not got[189][2], "another lane: no bundle; Hardening v0.3: the end of its stage"
+    assert act(rows)[0] == "start   #186 (app), #180+#184+#182+#183+#181 (app), #187 (io)  <- workers 3, 0 in flight", act(rows)
+    assert act(rows, first=True) == ["start   #186 (app)  <- fixes first"], "fixes first: only the defect starts, no bundle of two stages"
+    last = [lane(190, "Lane: app", title="Hardening v0.2: app", milestone=M2), lane(191, "Lane: app", milestone=M3), lane(192, "Lane: app", milestone=M3),
+            lane(193, "Lane: app", milestone=M3, labels=defect), lane(194, "Lane: app", title="Hardening v0.3: app", milestone=M3),
+            lane(206, "Lane: app", milestone=M4, labels=defect)]
+    rows = plan(last, set(), "v0.2", [], now, cap={"default": 3}, stages=["v0.2", "v0.3", "v0.4"])
+    assert [r[1]["team"] for r in rows if r[1].get("team")] == [[193, 191, 192], [206], [190]], \
+        "Hardening v0.2, READY: no head and no member of a bundle; the v0.4 defect: no member of the bundle of the v0.3 defect"
+    assert act(rows, first=True) == ["start   #193 (app), #206 (app)  <- fixes first"], "fixes first: the v0.3 defect starts without its bundle"
+    full = [lane(n, "Lane: app", milestone=M3) for n in (195, 196)] + [lane(n, "Lane: app", milestone=M2) for n in range(197, 209)]
+    rows = plan(full, set(), "v0.2", [], now, cap={"default": 1}, stages=["v0.2", "v0.3"])
+    got = {r[1]["number"]: (r[0], r[2]) for r in rows}
+    assert next(r[1]["team"] for r in rows if r[1].get("team")) == list(range(197, 209)), "12 issues of the start stage fill the bundle before the next stage"
+    assert got[195] == got[196] == ("held", "  <- queue lane app: #197"), "a full bundle: the next stage waits behind the lane cap"
     own = [{"number": 200, "closingIssuesReferences": [{"number": 107}]}]
     assert {r[1]["number"]: r[0] for r in plan(capped, set(), "v0.1", own, now, touched={"lane web": ["PR #200"]}, cap=cap)}[108] == "READY", \
         "the PR of #107 is #107: one holder"
@@ -1268,6 +1352,8 @@ def self_test():
             assert call(["api", "user"], pause=0).stdout.strip() == "api user", "the third try succeeds"
             os.remove(os.path.join(tmp, "n"))
             assert call(["api", "user"], tries=2, pause=0).returncode == 1, "two tries fail: the failure is returned"
+            os.remove(os.path.join(tmp, "n"))
+            assert call(["--steps"], pause=0, tool=os.path.join(tmp, "gh")).stdout.strip() == "--steps", "tools/merge-train --steps: the same tries"
             with open(os.path.join(tmp, "gh"), "w") as f:  # refused: a rate limit
                 f.write('#!/bin/sh\necho "API rate limit exceeded" >&2\nexit 1\n')
             try:
@@ -1361,6 +1447,12 @@ def main():
         days = (now - stamp(since)).days
         merged = len(gh(0, "pr", "list", *repo, "--state", "merged", "--limit", "100", "--search", "merged:>=" + since, "--json", "number"))
     restructure = any(p["title"].startswith("Plan restructure") for p in prs)
+    steps = None  # PR number -> its step; tools/merge-train reads only the repository of the current directory
+    if not opt.repo:
+        run = call(["--steps"], tool=os.path.join(here, "merge-train"))
+        if run.returncode != 0:
+            sys.exit("tools/next: tools/merge-train --steps failed: " + (run.stderr or run.stdout).strip())
+        steps = {r["number"]: r["step"] for r in json.loads(run.stdout)}
     whole = alone(titles[0]) and done(titles[0])
     late = []
     if os.path.exists(os.path.join(here, "longrun")):
@@ -1388,7 +1480,7 @@ def main():
                                                             conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close else [],
                                                             os.path.exists(STAGING), early, branches,
                                                             unpublished(os.path.join(ROOT, "plan", "wave"), {i["title"] for i in issues}, issues + shut),
-                                                            bool(close) and alone(target) and passed(target) and not said(target, REPORT))))
+                                                            bool(close) and alone(target) and passed(target) and not said(target, REPORT), steps)))
 
 if __name__ == "__main__":
     main()
