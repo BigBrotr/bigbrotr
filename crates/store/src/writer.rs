@@ -973,7 +973,14 @@ impl Writer {
                     self.wanted_left = wanted;
                     self.wanted_left.drain(..deleted);
                     // At most as many keys wait as one buffer of an epoch holds: the newest past them are dropped,
-                    // and their rows stay, as at a stop (docs/spec/flow.md#wanted-delete).
+                    // and their rows stay in `wanted` (docs/spec/flow.md#wanted-delete).
+                    let dropped = self.wanted_left.len().saturating_sub(EPOCH_ROWS);
+                    if dropped > 0 {
+                        tracing::warn!(
+                            dropped,
+                            "wanted keys past the limit dropped; their rows stay"
+                        );
+                    }
                     self.wanted_left.truncate(EPOCH_ROWS);
                 }
                 self.acked = Some(epoch.number);

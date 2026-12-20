@@ -580,7 +580,7 @@ Rules for every test:
 
 - A test names its property and its independent source of truth. An expected value copied from the code's output repeats the code.
 - No sleep and no clock assertion in gate tests. Time is injected (a fake clock in `core`); waits are on events.
-- No engine mocks. Tests use the engines of `compose.yaml` (ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1, reached through `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`), started once, each test with its own `t_<unix>_<random>` database; the full gate drops those older than 24 h. Two exceptions: `schema::fold_equals_chain` starts an engine pair of its own from the same pinned images, because it compares global objects ([data.md#fold](data.md#fold)); `chain::wanted_delete_inside_the_staging_share` starts a PostgreSQL of its own from the same image, with the `shared_buffers` of staging and, once its rows are loaded, the memory limit of staging, because it reads the OOM kills of the server's cgroup and the plans in its log ([flow.md#wanted-delete](flow.md#wanted-delete)), and removes it at its end. The rules that keep parallel tests apart: [Isolation on the shared engines](#isolation).
+- No engine mocks. Tests use the engines of `compose.yaml` (ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1, reached through `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`), started once, each test with its own `t_<unix>_<random>` database; the full gate drops those older than 24 h. One exception: `schema::fold_equals_chain` starts an engine pair of its own from the same pinned images, because it compares global objects ([data.md#fold](data.md#fold)). The rules that keep parallel tests apart: [Isolation on the shared engines](#isolation).
 
 Release: v0.1.
 
