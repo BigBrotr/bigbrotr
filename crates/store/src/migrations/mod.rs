@@ -27,6 +27,7 @@ pub use self::cmd::{
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use crate::chain::{Clock, Wall};
 use crate::ops::backup::target::Target as BackupTarget;
+use crate::pg::Again;
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
 /// One file `migrations/<engine>/NNNN_<name>.sql`.
@@ -230,7 +231,8 @@ pub fn list(engine: Engine) -> &'static [Migration] {
 }
 
 /// `Apply` applies what is pending with the `Options::new` of a run with no backup target (the test kit); `Check` only
-/// reads the ledgers, so a role refuses a schema it does not know before it starts.
+/// reads the ledgers, also after the connection of the store ended, so a role refuses a schema it does not know before
+/// it starts, and after it took its schema lock again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Apply,
@@ -322,7 +324,7 @@ struct Row {
 pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
     let files = Files::BINARY;
     match mode {
-        Mode::Check => Ok(steps(&pending(store, files).await?.todo)),
+        Mode::Check => Ok(steps(&pending(store, files, On::Any).await?.todo)),
         Mode::Apply => Ok(steps(&run_locked(store, &Options::new()).await?.applied)),
     }
 }
@@ -358,7 +360,7 @@ async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Erro
 
 async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     lock::clear(store.postgres()).await?;
-    let todo = pending(store, o.files).await?.todo;
+    let todo = pending(store, o.files, On::MigrateLock).await?.todo;
     let confirm = o
         .confirm
         .map(|name| cmd::confirmed(o.files, name))
@@ -397,12 +399,27 @@ struct Pending<'a> {
     clickhouse: Vec<u32>,
 }
 
+/// The PostgreSQL connection on which `pending` reads the ledger.
+#[derive(Clone, Copy)]
+enum On {
+    /// The connection of the store that holds the migrate lock: on a new one the read and every step after it would
+    /// run with no lock, so an ended connection is an error.
+    MigrateLock,
+    /// The connection of the store, opened again when it ended: a read that takes no lock. A role that takes its
+    /// schema lock again after its connections ended checks the schema so, and a failed check ends it (#1942).
+    Any,
+}
+
 /// Reads both ledgers and refuses before it applies anything: first a fingerprint that differs, then a newer
 /// schema (docs/spec/deploy.md#upgrade).
-async fn pending<'a>(store: &Store, files: Files<'a>) -> Result<Pending<'a>, Error> {
+async fn pending<'a>(store: &Store, files: Files<'a>, on: On) -> Result<Pending<'a>, Error> {
+    let postgres = match on {
+        On::MigrateLock => postgres_ledger(store.postgres()).await?,
+        On::Any => store.postgres_run(Again::Always, postgres_ledger).await?,
+    };
     let ledgers = [
         (Engine::ClickHouse, clickhouse_ledger(store).await?),
-        (Engine::Postgres, postgres_ledger(store).await?),
+        (Engine::Postgres, postgres),
     ];
     for (engine, rows) in &ledgers {
         check_fingerprints(files, *engine, rows)?;
@@ -675,8 +692,7 @@ async fn clickhouse_ledger(store: &Store) -> Result<Vec<Row>, Error> {
         .collect())
 }
 
-async fn postgres_ledger(store: &Store) -> Result<Vec<Row>, Error> {
-    let pg = store.postgres();
+async fn postgres_ledger(pg: &tokio_postgres::Client) -> Result<Vec<Row>, Error> {
     let exists: bool = pg
         .query_one("SELECT to_regclass('schema_migrations') IS NOT NULL", &[])
         .await

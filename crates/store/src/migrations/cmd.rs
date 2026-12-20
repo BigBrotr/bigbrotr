@@ -145,7 +145,7 @@ pub struct Rewrite {
 
 /// `--plan`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
-    let pending = super::pending(store, o.files).await?;
+    let pending = super::pending(store, o.files, super::On::Any).await?;
     let backup = backup_check(store, o, &pending.todo).await?;
     let mut planned = Vec::with_capacity(pending.todo.len());
     for (engine, m) in &pending.todo {
