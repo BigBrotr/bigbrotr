@@ -92,9 +92,9 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    tests come from the log of the failed steps (gh run view --log-failed). A share runs cargo test, which prints
    "test <name> ... FAILED" per test, then "test result: FAILED. P passed; F failed; ..." and "error: test failed,
    to rerun pass `-p <crate> --test <target>`" per test binary: a failed test is "<that selector> <name>", and a job
-   whose F is not the number of its names is not read. Not covered: cargo test stops a share at its first red test
-   binary, so the binaries after it in that share run neither in the baseline nor in the train run. Each run of this
-   tool reads the baseline again: after a green push run on dev, or once the issue is closed, there is none. A gh
+   whose F is not the number of its names is not read. A share runs cargo test --no-fail-fast (tools/gate): a red
+   test binary stops no share, so a run names every failed test, and a test binary after a red one is gated too.
+   Each run of this tool reads the baseline again: after a green push run on dev, or once the issue is closed, there is none. A gh
    call that fails here: no baseline.
    A train whose tree passed before (.git/green-trees) is not gated again. The gate line logs the seconds, "N tests"
    when the gate prints them (a hosted run: the sum of its shares) and the hosted run.

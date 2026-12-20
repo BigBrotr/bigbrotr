@@ -452,7 +452,10 @@ covered() {
 
 # Share I/N ($1) of the test units: its build while the engines start, then its tests, under cargo test (see
 # run_tests). Each cargo test runs on the whole workspace, as the build of full does, so every crate has the same
-# features; only the target selectors differ.
+# features; only the target selectors differ. --no-fail-fast: a red test binary stops no share. Every test binary
+# of the share runs, and then its doc tests, so a hosted run names every failed test: tools/merge-train reads them
+# as the baseline while hosted dev is red, and a test binary after a red one is never left out. A green share runs
+# the same tests as before. The share is red when a cargo test was.
 share() {
   plan=$(units part "${1%/*}" "${1#*/}")
   targets=$(echo "$plan" | sed -n 1p)  # --lib, --bin NAME, --test NAME
@@ -463,9 +466,11 @@ share() {
   if [ -n "$targets" ]; then cargo test --workspace --locked --no-run $targets; fi
   engines
   prune || echo "tools/gate: prune of old test databases failed" >&2
+  red=0
   # shellcheck disable=SC2086
-  if [ -n "$targets" ]; then cargo test --workspace --locked $targets; fi
-  if [ -n "$doc" ]; then cargo test --workspace --locked --doc; fi
+  if [ -n "$targets" ]; then cargo test --workspace --locked --no-fail-fast $targets || red=$?; fi
+  if [ -n "$doc" ]; then cargo test --workspace --locked --no-fail-fast --doc || red=$?; fi
+  return "$red"
 }
 
 # The checks of full after the tests: those that need no engine.
@@ -575,10 +580,22 @@ self_test() {
   wait $! || fail "12. a share or full failed with every check green"
   [ -e "$ws/rest" ] || fail "12. full did not reach its last checks"
   sel="--bin b --lib --test both --test only_a --test only_b"
-  want=$(printf '%s\n' "test --workspace --locked --no-run $sel" "test --workspace --locked $sel" "test --workspace --locked --doc" \
+  want=$(printf '%s\n' "test --workspace --locked --no-run $sel" "test --workspace --locked --no-fail-fast $sel" "test --workspace --locked --no-fail-fast --doc" \
     "nextest run --workspace --locked --profile default --retries 0 --ignore-default-filter --test-threads 8" \
     "test --workspace --locked --doc" "test --workspace --locked --no-run --message-format=json")
   [ "$(grep -vx 'nextest --version' "$ws/calls")" = "$want" ] || fail "12. a share and full ran: $(cat "$ws/calls")"
+  # A red test binary stops no share: cargo test runs the others (--no-fail-fast), the doc tests run after it, and
+  # the share is red. A build that fails stops the share at once.
+  : > "$ws/calls"
+  ( cd "$ws"; start_engines() { :; }; engines() { :; }; prune() { :; }
+    cargo() { echo "$*" >> "$ws/calls"; case "$*" in *--no-run*|*--doc) ;; *) return 101 ;; esac; }; share 1/1 > /dev/null ) 2> /dev/null &
+  if wait $!; then fail "12. a share with a red test binary passed"; fi
+  [ "$(tail -n 1 "$ws/calls")" = "test --workspace --locked --no-fail-fast --doc" ] || fail "12. a red test binary stopped the doc tests of its share: $(cat "$ws/calls")"
+  : > "$ws/calls"
+  ( cd "$ws"; start_engines() { :; }; engines() { :; }; prune() { :; }
+    cargo() { echo "$*" >> "$ws/calls"; return 101; }; share 1/1 > /dev/null ) 2> /dev/null &
+  if wait $!; then fail "12. a share whose build failed passed"; fi
+  [ "$(wc -l < "$ws/calls")" -eq 1 ] || fail "12. a share ran tests after its build failed: $(cat "$ws/calls")"
   out=$( (cargo() { [ "$1" != nextest ]; }; run_tests) 2>&1) && fail "12. the tests ran with no cargo-nextest"
   case "$out" in *"cargo install cargo-nextest --locked"*) ;; *) fail "12. a missing cargo-nextest gave: $out" ;; esac
   # The test count of a log: the summary of nextest, also of a run that stopped at a failure, and the result lines
