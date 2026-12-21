@@ -186,11 +186,11 @@ Release: v0.3 (`init` with the four questions; `--store nothing` at v0.5)
 
 | Table | Family | Read by | From |
 |---|---|---|---|
-| `[collect]`, `[collect.kinds]` | what to collect and store | collect; census reads `relays` and `networks` | v0.1 |
-| `[identity]` | who runs the installation, as relays see it | collect, census | v0.5 |
+| `[collect]`, `[collect.kinds]` | what to collect and store | collect; census reads `relays` and `networks`; maintain reads `relays` | v0.1 |
+| `[identity]` | who runs the installation, as relays see it | collect, census; maintain for its notifications | v0.5 |
 | `[census]`, `[census.publish]` | what to measure and publish | census | v0.3 (`canary`), v0.5 (the rest) |
 | `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
-| `[resources]` | how much of the machine | every role, `config env` | v0.1 |
+| `[resources]` | how much of the machine | collect, census, maintain, each its keys ([How a change is applied](#reload)); `config env` | v0.1 |
 | `[serve]` | who may read the instance | serve | v0.6 |
 | `[search]` | whether the text index of NIP-50 search is built | maintain | v0.9 |
 
@@ -707,7 +707,7 @@ changes against the running configuration
       disk about 18.1 GB more (content 17.4 GB × 1.04)
       memory 0.65 GB of the clickhouse share 5.49 GB (estimate: row ≤ 48 GB of text; largest part 5.2 GB of text)
       about 1 h (estimate: 434.4 M rows took 3.6 h on one core; here 120.4 M rows, one partition at a time)
-apply   restart maintain: docker compose restart maintain
+apply   restart maintain and serve: docker compose restart maintain serve
 ```
 
 <a id="search-guard"></a>
@@ -793,7 +793,7 @@ Release: v0.1
 
 It prints:
 
-- the hash of the file, and the hash of the configuration that each running role started with, from its `config_run` row ([data.md#postgresql](data.md#postgresql)). The hash is the sha256 of the normalized configuration: the JSON text, with sorted keys and no spaces, of every table with each key that the build reads at its value or its default (the rule of the `config_log` row, [data.md#small-record](data.md#small-record), over the whole file). It prints its first 8 hex digits, so order, comments and keys written at their default change no hash. The hash only names a configuration: what a change does is compared per role, on the keys that the role reads ([#reload](#reload)). With PostgreSQL unreachable the line says `running: not read`;
+- the hash of the file, and the hash of the configuration that each running role started with, from its `config_run` row ([data.md#postgresql](data.md#postgresql)). The hash is the sha256 of the normalized configuration: the JSON text, with sorted keys and no spaces, of every table with each key that the build reads at its value or its default (the rule of the `config_log` row, [data.md#small-record](data.md#small-record), over the whole file). It prints its first 8 hex digits, so order, comments and keys written at their default change no hash. The hash only names a configuration: what a change does is compared per role, on each key that the role reads, which are the keys whose Restart column names it ([#reload](#reload)). With PostgreSQL unreachable the line says `running: not read`;
 - every value used, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed: <inputs>` for `connections` and `disk_free_min`;
 - what is collected: relays and their count, networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
@@ -892,24 +892,27 @@ A file change applies when the role that reads it restarts. There is one code pa
 
 | Key | Effect | Restart |
 |---|---|---|
-| `relays` | new relays: actor and history from `since`; removed relays: sockets closed, rows stay | collect, census |
+| `relays` | new relays: actor and history from `since`; removed relays: sockets closed, rows stay; the list that `ListedRelayDown` watches ([flow.md#alerts](flow.md#alerts)) | collect, census, maintain |
 | `networks` | turns a network on or off | collect, census, and `config env` + `docker compose up -d` for the proxy service |
 | `since` | further back: new windows; further forward: history stops asking for old months | collect |
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back | maintain |
 | `provenance` | from now on; rows already written stay | collect |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, also `config env` + `docker compose up -d` for the `collect` service | collect |
 | `max_event_size`, `auth` | from now on | collect |
-| `[identity]` | the `User-Agent` and the kind 0 | collect, census |
-| `memory` | new limits for every service | `config env`, then `docker compose up -d` |
+| `[identity]` | the `User-Agent` and the kind 0; the name of the installation in notifications | collect, census, maintain |
+| `memory` | new limits for every service; the collect share and the sockets it holds ([Shares](#shares)); in maintain the memory limit of a check ([data.md#write-chain](data.md#write-chain)), from v0.9 the share that the search guard compares ([The memory guard](#search-guard)), from v0.10 the ranking bound ([[rank]](#rank)) | collect, maintain, and `config env` + `docker compose up -d` for the limits |
 | `connections` | new socket count | collect |
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
 | `bandwidth`, `transfer_per_month` | new governor limits | collect |
+| `new_connections_per_second` | the new gap between two opens of each role ([resources](#resources)) | collect, census |
 | `[census]` | probe, publishing, databases | census |
-| `[rank]`, `[rank.publish]` | seeds, NIP-85 publication | maintain, census |
+| `[rank]`, `[rank.publish]` | seeds, NIP-85 publication; when `seeds` goes from none to some or back, the ranking bound changes the shares ([Shares](#shares)): also `config env` + `docker compose up -d` | maintain, census |
 | `[serve]` | access, origins, proxies, surfaces | serve |
 | `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared | maintain; `config env` for the `admin` profile |
 
-Every role writes the hash and the normalized values of its configuration into its `config_run` row at start ([data.md#postgresql](data.md#postgresql)), and logs the hash. The file is applied when each running role runs the file's value of each key whose Restart column above names that role, read from the `config` values of its row; a row whose values the build cannot read is applied only when its hash is the hash of the file. So after a change of a `[census]` key and a restart of census the file is applied, while the row of collect keeps its older hash. `status` flags a file that is not applied (`config_hash`, `config_applied` of [api.md#res-status](api.md#res-status)), with the hash of the row of a role that does not run it and the hash of the file; `config check` lists, for each running role, each of its keys that differs, with the effect of the change:
+The table has a row for every key of the file, and the Restart column of a row names every role that reads the key: the key sets what the role does or shows after its start. serve shows the file as it loaded it: the whole file on `/v1/config`, facts of it on `/v1/meta` ([api.md#res-meta](api.md#res-meta)), and both on their pages. So from v0.6 serve reads every key: every row also names serve, and the rows and the `Restart:` line of a section do not repeat it. A command (`relay add`, `doctor`, `status`) reads the file at each run and has no row. The test `config::restarts_cover_every_key` holds the rule: a key of the normalized configuration with no row, or a row that names no role, fails.
+
+Every role writes the hash and the normalized values of its configuration into its `config_run` row at start ([data.md#postgresql](data.md#postgresql)), and logs the hash. The file is applied when each running role runs the file's value of each key that it reads, which are the keys whose Restart column names that role, read from the `config` values of its row; a row whose values the build cannot read is applied only when its hash is the hash of the file. So after a change of a `[census]` key and a restart of census (and of serve from v0.6) the file is applied, while the row of collect keeps its older hash; after a change of `new_connections_per_second` it is applied only when collect and census both run the new value. `status` flags a file that is not applied (`config_hash`, `config_applied` of [api.md#res-status](api.md#res-status)), with the hash of the row of a role that does not run it and the hash of the file; `config check` lists, for each running role, each of its keys that differs, with the effect of the change:
 
 ```
 bigbrotr 0.5.0 · config 5be0…91c2 (file changed: 7a1d…e04b, not applied)
