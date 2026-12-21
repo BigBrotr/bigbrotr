@@ -6,9 +6,9 @@
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
-use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Reject, admit};
 use std::collections::BTreeSet;
 
@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use super::*;
 use crate::{At, Config, Handle, Rate, Server};
 
-type Ws = tungstenite::WebSocket<TcpStream>;
+type Ws = tungstenite::WebSocket<Retry<TcpStream>>;
 
 /// Client steps that run while the paused clock stands still; they may hand on a socket.
 type Blocking = Box<dyn FnOnce(&Handle) -> Option<Ws> + Send>;
@@ -61,17 +61,52 @@ fn running() -> Runtime {
     Runtime::new().unwrap()
 }
 
-fn dial(handle: &Handle, relay: usize) -> TcpStream {
-    let tcp = TcpStream::connect(handle.addr(relay)).unwrap();
+/// The socket of a test client: a read or a write that a signal interrupts runs again, as `read_exact` and
+/// `write_all` of std do. With a read limit the kernel ends a blocking read with EINTR when a signal arrives, also
+/// with no handler after a stop and a continue of the process (signal(7), `SO_RCVTIMEO`), and tungstenite returns
+/// that error: a full gate once failed a test so (#605).
+struct Retry<S>(S);
+
+fn again<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match op() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
+}
+
+impl<S: Read> Read for Retry<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        again(|| self.0.read(buf))
+    }
+}
+
+impl<S: Write> Write for Retry<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        again(|| self.0.write(buf))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        again(|| self.0.flush())
+    }
+}
+
+/// A client socket on `addr` with the read limit.
+fn dial_addr(addr: SocketAddr) -> Retry<TcpStream> {
+    let tcp = TcpStream::connect(addr).unwrap();
     tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
-    tcp
+    Retry(tcp)
+}
+
+fn dial(handle: &Handle, relay: usize) -> Retry<TcpStream> {
+    dial_addr(handle.addr(relay))
 }
 
 /// A client with no message or frame limit: `Huge` sends one 64 MiB frame.
 fn try_connect(
     handle: &Handle,
     relay: usize,
-) -> Result<Ws, Box<tungstenite::HandshakeError<ClientHandshake<TcpStream>>>> {
+) -> Result<Ws, Box<tungstenite::HandshakeError<ClientHandshake<Retry<TcpStream>>>>> {
     let config = WebSocketConfig::default()
         .max_message_size(None)
         .max_frame_size(None);
@@ -84,12 +119,12 @@ fn connect(handle: &Handle, relay: usize) -> Ws {
     try_connect(handle, relay).unwrap()
 }
 
-fn send(ws: &mut Ws, msg: &Value) {
+fn send<S: Read + Write>(ws: &mut tungstenite::WebSocket<S>, msg: &Value) {
     ws.send(Message::text(msg.to_string())).unwrap();
 }
 
 /// The next text message, as sent.
-fn text(ws: &mut Ws) -> String {
+fn text<S: Read + Write>(ws: &mut tungstenite::WebSocket<S>) -> String {
     loop {
         match ws.read().unwrap() {
             Message::Text(t) => return t.as_str().to_owned(),
@@ -99,8 +134,64 @@ fn text(ws: &mut Ws) -> String {
     }
 }
 
-fn json(ws: &mut Ws) -> Value {
+fn json<S: Read + Write>(ws: &mut tungstenite::WebSocket<S>) -> Value {
     serde_json::from_str(&text(ws)).unwrap()
+}
+
+/// A socket that fails its next `interrupts` reads with EINTR, the error of the read that failed a full gate (#605),
+/// then reads on.
+struct Interrupting {
+    tcp: TcpStream,
+    interrupts: usize,
+}
+
+impl Read for Interrupting {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.interrupts > 0 {
+            self.interrupts -= 1;
+            return Err(io::Error::from_raw_os_error(4));
+        }
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for Interrupting {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+/// Property: a read that a signal interrupts fails a client of tungstenite alone with the error of the full gate of
+/// #605; the test client reads on through two of them, and its next message is the answer of the relay. Source of
+/// truth: the error in the log of that gate, `Io(Os { code: 4, kind: Interrupted })` (EINTR is 4 on Linux), and the
+/// `EOSE` of NIP-01 for a `REQ` that asks no stored event.
+#[test]
+fn a_read_goes_on_after_a_signal() {
+    let rt = running();
+    let handle = spawn_beside(&rt, Vec::new(), 1, Vec::new());
+    let open = || Interrupting {
+        tcp: dial(&handle, 0).0,
+        interrupts: 0,
+    };
+    let mut alone = tungstenite::client(handle.url(0), open()).unwrap().0;
+    alone.get_mut().interrupts = 1;
+    send(&mut alone, &json!(["REQ", "s", {"limit": 0}]));
+    let Err(tungstenite::Error::Io(e)) = alone.read() else {
+        panic!("the interrupted read gave a message");
+    };
+    assert_eq!(
+        (e.kind(), e.raw_os_error()),
+        (io::ErrorKind::Interrupted, Some(4))
+    );
+
+    let mut ws = tungstenite::client(handle.url(0), Retry(open())).unwrap().0;
+    ws.get_mut().0.interrupts = 2;
+    send(&mut ws, &json!(["REQ", "s", {"limit": 0}]));
+    assert_eq!(json(&mut ws), json!(["EOSE", "s"]));
+    assert_eq!(ws.get_ref().0.interrupts, 0);
 }
 
 /// The raw event of an `EVENT` message of subscription `sub`, as the relay wrote it: a JSON value would merge a
@@ -126,16 +217,7 @@ fn verdict_up_to(
     known: &[(EventId, [u8; 8])],
     max_event_size: usize,
 ) -> Result<bigbrotr_core::verify::Admitted, Reject> {
-    let raw = raw.as_bytes().to_vec();
-    let len = u64::try_from(raw.len()).unwrap();
-    let r = Received {
-        relay: RelayId(0),
-        session: SessionId(0),
-        method: Method::Req,
-        raw: raw.into(),
-        recv_ms: 0,
-        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-    };
+    let r = fixtures::received(raw.as_bytes().to_vec()).unwrap();
     let policy = KindPolicy::all(Level::Full);
     let max = u32::try_from(max_event_size).unwrap();
     admit(&r, &policy, max, |id| {
@@ -1085,19 +1167,19 @@ struct Counting {
     read: usize,
 }
 
-impl std::io::Read for Counting {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+impl Read for Counting {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.tcp.read(buf)?;
         self.read += n;
         Ok(n)
     }
 }
 
-impl std::io::Write for Counting {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+impl Write for Counting {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.tcp.write(buf)
     }
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         self.tcp.flush()
     }
 }
@@ -1144,8 +1226,9 @@ fn limit_conn_third_gets_503() {
     assert_eq!(handle.counters(1).upgrades.len(), 2);
 }
 
-/// Property: after `stop_backend` the open sockets close and every upgrade, also one under the limit, gets HTTP 503
-/// without `Retry-After`. Source of truth: the design of #632.
+/// Property: after `stop_backend` the open sockets close and every request gets HTTP 503 without `Retry-After`: an
+/// upgrade, also one under the limit, and a NIP-11 GET of a relay that served its document before; on a `LimitConn`
+/// relay and on a normal one. Source of truth: the design of #632, and the document set here.
 #[test]
 fn limit_conn_backend_down() {
     let rt = running();
@@ -1153,15 +1236,24 @@ fn limit_conn_backend_down() {
         per_address: 2,
         over: Over::Http503,
     };
-    let handle = spawn(&rt, fixtures::synthetic(3), vec![mode]);
-    let (mut a, mut b) = (subscribed(&handle, 0), subscribed(&handle, 0));
-    handle.stop_backend(0);
-    closes(&mut a);
-    closes(&mut b);
-    for _ in 0..3 {
-        let (status, headers) = refused_upgrade(&handle, 0);
-        assert_eq!(status, 503);
-        assert!(!headers.contains_key("retry-after"), "{headers:?}");
+    let handle = spawn_beside(&rt, fixtures::synthetic(3), 1, vec![mode]);
+    let doc = json!({"name": "backend"});
+    for relay in [1, 0] {
+        handle.set_nip11(relay, Some(doc.clone()));
+        // Before the two sockets: the proxy counts a GET as a connection.
+        assert_eq!(nip11_at(handle.addr(relay), "/"), (200, Some(doc.clone())));
+        let (mut a, mut b) = (subscribed(&handle, relay), subscribed(&handle, relay));
+        handle.stop_backend(relay);
+        closes(&mut a);
+        closes(&mut b);
+        for _ in 0..3 {
+            let (status, headers) = refused_upgrade(&handle, relay);
+            assert_eq!(status, 503);
+            assert!(!headers.contains_key("retry-after"), "{headers:?}");
+        }
+        let (head, _) = nip11_raw(handle.addr(relay), "/");
+        assert!(head.starts_with("http/1.1 503 "), "relay {relay}: {head}");
+        assert!(!head.contains("retry-after"), "{head}");
     }
 }
 
@@ -1183,10 +1275,8 @@ fn broken_aaaa_serves_v4_only() {
     let refused = TcpStream::connect(v6).unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
 
-    let tcp = TcpStream::connect(v4).unwrap();
-    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
     let url = format!("ws://{host}:{}/", v4.port());
-    let (mut ws, answer) = tungstenite::client::client(url, tcp).unwrap();
+    let (mut ws, answer) = tungstenite::client::client(url, dial_addr(v4)).unwrap();
     assert_eq!(answer.status().as_u16(), 101);
     assert_eq!(ids_of(&req(&mut ws, "all", &json!({}))), ids_of(&corpus));
 }
@@ -1484,9 +1574,7 @@ fn paths_on_one_port() {
 
 /// The status of the answer to an upgrade of `path` on the listener `addr`.
 fn upgrade_status(addr: SocketAddr, path: &str) -> u16 {
-    let tcp = TcpStream::connect(addr).unwrap();
-    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
-    match tungstenite::client::client(format!("ws://{addr}{path}"), tcp) {
+    match tungstenite::client::client(format!("ws://{addr}{path}"), dial_addr(addr)) {
         Ok((_, answer)) => answer.status().as_u16(),
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(answer))) => {
             answer.status().as_u16()
@@ -1497,16 +1585,14 @@ fn upgrade_status(addr: SocketAddr, path: &str) -> u16 {
 
 /// A client on `path` of the listener `addr`.
 fn connect_path(addr: SocketAddr, path: &str) -> Ws {
-    let tcp = TcpStream::connect(addr).unwrap();
-    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
-    tungstenite::client::client(format!("ws://{addr}{path}"), tcp)
+    tungstenite::client::client(format!("ws://{addr}{path}"), dial_addr(addr))
         .unwrap()
         .0
 }
 
-/// A NIP-11 GET of `path` on the listener `addr`, written and read by hand: the status, and the document of a 200.
-fn nip11_at(addr: SocketAddr, path: &str) -> (u16, Option<Value>) {
-    use std::io::{Read, Write};
+/// A NIP-11 GET of `path` on the listener `addr`, written and read by hand: the head of the answer in lower case, and
+/// its body.
+fn nip11_raw(addr: SocketAddr, path: &str) -> (String, Vec<u8>) {
     let mut tcp = TcpStream::connect(addr).unwrap();
     tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
     let head =
@@ -1515,10 +1601,20 @@ fn nip11_at(addr: SocketAddr, path: &str) -> (u16, Option<Value>) {
     let mut all = Vec::new();
     tcp.read_to_end(&mut all).unwrap();
     let end = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = std::str::from_utf8(&all[..end]).unwrap();
+    let head = std::str::from_utf8(&all[..end])
+        .unwrap()
+        .to_ascii_lowercase();
+    (head, all.split_off(end + 4))
+}
+
+/// The status of a NIP-11 GET of `path` on the listener `addr`, and the document of a 200.
+fn nip11_at(addr: SocketAddr, path: &str) -> (u16, Option<Value>) {
+    let (head, body) = nip11_raw(addr, path);
     let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    let doc = (status == 200).then(|| serde_json::from_slice(&all[end + 4..]).unwrap());
-    (status, doc)
+    (
+        status,
+        (status == 200).then(|| serde_json::from_slice(&body).unwrap()),
+    )
 }
 
 /// A path of the form the census dials to find a catch-all host (docs/spec/census.md#alias-no-event).

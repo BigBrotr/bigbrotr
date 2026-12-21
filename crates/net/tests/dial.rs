@@ -1,6 +1,7 @@
 //! The dial guard. Sources of truth: the vector tables of docs/spec/census.md#dial-guard and
-//! docs/spec/collect.md#dial-guard (one test per v0.1 row), the address table of `core::url` for the blocks, RFC 8305
-//! for the race, and real sockets on loopback (`test-dial` builds) for what reaches the wire.
+//! docs/spec/collect.md#dial-guard (one test per v0.1 row and per NIP-11 redirect row of v0.5), the address table of
+//! `core::url` for the blocks, RFC 8305 for the race, and real sockets on loopback (`test-dial` builds) for what
+//! reaches the wire.
 
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -17,12 +18,14 @@ mod dial {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::url::{Block, HostError, RelayUrl, Special, UrlError, blocked, canonical};
     use bigbrotr_net::addr::{Kind, TokioClock};
     use bigbrotr_net::dial::{
         ATTEMPT_DELAY, Action, DialError, Dns, Event, Family, Guard, HostResolver, KEPT_CHARS,
         Kept, Outcomes, Race, Resolve, Tcp, Why, dial,
     };
+    use bigbrotr_net::fetch::{Fail, HttpUrl, NotFollowed};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
@@ -278,6 +281,92 @@ mod dial {
             assert_eq!(got, Err(DialError::NotApplicable));
         }
         assert_eq!(table.asked(ONION), 0);
+    }
+
+    // The three NIP-11 redirect rows (v0.5). Between two requests `fetch` runs `HttpUrl::redirect` on the answer,
+    // then the next connection resolves the target through the guard; each test runs those two steps with
+    // `Guard::strict()` and the table resolver. The same rows on sockets are the `fetch::` tests of tests/nip11.rs.
+
+    /// A 302 of `from` to `location`, after `followed` redirects.
+    fn redirect(from: &HttpUrl, location: &str, followed: u8) -> Result<HttpUrl, Fail> {
+        from.redirect(302, Some(location.as_bytes()), followed)
+    }
+
+    #[tokio::test]
+    async fn vector_nip11_redirect_https_to_http_blocked() {
+        let table = Table::new(&[("a.example", &["93.184.215.14"])]);
+        let start = HttpUrl::parse("https://a.example").unwrap();
+        let got = redirect(&start, "http://a.example", 0);
+        assert_eq!(
+            got,
+            Err(Fail::Redirect {
+                status: 302,
+                why: NotFollowed::Downgrade
+            })
+        );
+        assert_eq!(got.unwrap_err().reason(), CheckReason::Http);
+        // The same host over `https` is followed, and its connection gets the checked answer.
+        let next = redirect(&start, "https://a.example/nostr", 0).unwrap();
+        let addrs = Guard::strict().resolve(next.relay(), &table).await;
+        assert_eq!(addrs, Ok(vec![addr("93.184.215.14:443")]));
+        assert_eq!(
+            table.asked("a.example"),
+            1,
+            "the downgrade was never looked up"
+        );
+    }
+
+    #[tokio::test]
+    async fn vector_nip11_redirect_chain_of_4_blocked() {
+        let table = Table::new(&[("a.example", &["93.184.215.14"])]);
+        let guard = Guard::strict();
+        let mut at = HttpUrl::parse("https://a.example").unwrap();
+        for followed in 0..3 {
+            at = redirect(&at, &format!("/hop/{}", followed + 1), followed).unwrap();
+            assert_eq!(
+                guard.resolve(at.relay(), &table).await,
+                Ok(vec![addr("93.184.215.14:443")])
+            );
+        }
+        assert_eq!(at.target(), "/hop/3");
+        let got = redirect(&at, "/hop/4", 3);
+        assert_eq!(
+            got,
+            Err(Fail::Redirect {
+                status: 302,
+                why: NotFollowed::TooMany
+            })
+        );
+        assert_eq!(got.unwrap_err().http_status(), Some(302));
+        assert_eq!(
+            table.asked("a.example"),
+            3,
+            "the fourth target was never looked up"
+        );
+    }
+
+    #[tokio::test]
+    async fn vector_nip11_redirect_to_private_blocked() {
+        let start = HttpUrl::parse("https://a.example").unwrap();
+        let got = redirect(&start, "https://10.0.0.5/", 0).unwrap_err();
+        assert_eq!(
+            got,
+            Fail::Redirect {
+                status: 302,
+                why: NotFollowed::Url(UrlError::Special(Special::Address(block_of("10.0.0.5"))))
+            }
+        );
+        assert_eq!(got.reason(), CheckReason::BlockedAddress);
+        // A name of the target that resolves there is refused by the guard of its connection.
+        let table = Table::new(&[("inside.example", &["10.0.0.5"])]);
+        let next = redirect(&start, "https://inside.example/", 0).unwrap();
+        assert_eq!(
+            Guard::strict().resolve(next.relay(), &table).await,
+            Err(DialError::Blocked {
+                addr: addr("10.0.0.5:443"),
+                why: Why::Table(block_of("10.0.0.5")),
+            })
+        );
     }
 
     // The vector table of collect.md#dial-guard: the v0.1 rows that the table above does not hold. The rows of

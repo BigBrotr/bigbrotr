@@ -147,7 +147,7 @@ impl Coordination {
 const ADDED: &str = "write the attempt of relay add";
 
 /// The time of `clock` now.
-fn time(clock: &dyn Clock) -> SystemTime {
+pub(crate) fn time(clock: &dyn Clock) -> SystemTime {
     let ms = clock.now_ms();
     let span = Duration::from_millis(ms.unsigned_abs());
     if ms >= 0 {
@@ -158,7 +158,7 @@ fn time(clock: &dyn Clock) -> SystemTime {
 }
 
 /// The id of a registry row as a relay id: identity ids start at 1.
-fn relay_id(id: i32) -> RelayId {
+pub(crate) fn relay_id(id: i32) -> RelayId {
     RelayId(u32::try_from(id).unwrap_or(0))
 }
 
