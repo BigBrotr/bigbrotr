@@ -25,6 +25,8 @@ mod common;
 mod flow;
 #[path = "collect/history.rs"]
 mod history;
+#[path = "collect/pause.rs"]
+mod pause;
 #[path = "collect/served.rs"]
 mod served;
 #[path = "collect/start.rs"]
