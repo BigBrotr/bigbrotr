@@ -1685,3 +1685,169 @@ async fn sql_through_the_binary() {
         )
     );
 }
+
+/// The commands that dial a relay inside the hourly budget that collect, the census and the CLI share
+/// (docs/spec/collect.md#limits).
+mod host {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use bigbrotr_core::url::canonical;
+    use bigbrotr_replay::fixtures::synthetic_at;
+    use bigbrotr_replay::{Class, Config, Handle, Rate, Server};
+    use bigbrotr_store::coordination::Coordination;
+
+    use super::*;
+    use crate::common::role::RELAYS_AT;
+
+    /// A replay relay of class `paged` on `RELAYS_AT`, with 5 events two hours old for step 3 of the probe.
+    async fn relay() -> Handle {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let config = Config {
+            corpus: synthetic_at(5, now - 7_200),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![Class::Paged],
+            served_log: None,
+        };
+        Server::spawn_on(RELAYS_AT, config).await.unwrap()
+    }
+
+    /// The exit code and the `--json` document of `bigbrotr relay probe <url>` on the pair of `db`, with PostgreSQL
+    /// at `pg` and the name `relay.test` at `RELAYS_AT`. The process runs off the runtime that serves the relay.
+    async fn probe(db: &TempDb, pg: &str, url: &str) -> (Option<i32>, Value) {
+        let (ch, pg, url) = (urls(db).0, pg.to_owned(), url.to_owned());
+        let hosts = format!("relay.test={RELAYS_AT}");
+        let out = tokio::task::spawn_blocking(move || {
+            bigbrotr(
+                &["relay", "probe", &url, "--json"],
+                &[
+                    ("BIGBROTR_CLICKHOUSE_URL", &ch),
+                    ("BIGBROTR_POSTGRES_URL", &pg),
+                    ("BB_TEST_HOSTS", &hosts),
+                ],
+            )
+        })
+        .await
+        .unwrap();
+        (
+            out.status.code(),
+            serde_json::from_slice(&out.stdout).unwrap(),
+        )
+    }
+
+    /// The UTC hour of `t`, in hours since 1970.
+    fn hour(t: SystemTime) -> u64 {
+        t.duration_since(UNIX_EPOCH).unwrap().as_secs() / 3_600
+    }
+
+    // Property: `relay probe` against a replay relay counts its new connection in the `conns_hour` of the relay, not
+    // of another relay of its host with a lower id; with the host's 60 connections of the hour already counted, or
+    // the host paused, it exits 1 with the wait named and opens no socket; with PostgreSQL unreachable it opens none
+    // either: no dial without its count. It writes no `checks` row. Source of truth: the upgrades that the replay
+    // server counted, `relay_status` read by SQL, the limits of docs/spec/collect.md#limits (12 a relay and 60 a host
+    // per UTC clock hour; the pause wins), and docs/spec/cli.md#exit-codes (1: a retry later can pass).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cli_in_budget() {
+        let db = TempDb::new().await;
+        let pg = urls(&db).1;
+        let net = relay().await;
+        let url = format!("ws://relay.test:{}", net.addr(0).port());
+        // Another relay of the host, with the lower id: the probe counts in the row of the relay it dials.
+        let other = db
+            .store()
+            .relay_id(&canonical(&format!("{url}/other")).unwrap(), "operator")
+            .await
+            .unwrap();
+        let relay = db
+            .store()
+            .relay_id(&canonical(&url).unwrap(), "operator")
+            .await
+            .unwrap();
+        assert!(other.0 < relay.0);
+        let key = i32::try_from(relay.0).unwrap();
+        let upgrades = || net.counters(0).upgrades.len();
+        let conns = async || -> i16 {
+            db.postgres()
+                .query_one(
+                    "SELECT conns_hour FROM relay_status WHERE relay = $1",
+                    &[&key],
+                )
+                .await
+                .unwrap()
+                .get(0)
+        };
+
+        // The first connection of the relay's row: counted, whatever the hour.
+        let (code, doc) = probe(&db, &pg, &url).await;
+        assert_eq!(code, Some(0), "{doc}");
+        assert_eq!(doc["class"], "paged");
+        assert_eq!(upgrades(), 1);
+        assert_eq!(conns().await, 1);
+
+        // Restricted: no PostgreSQL, no count, no dial.
+        let closed = format!(
+            "postgres://bigbrotr:bigbrotr@127.0.0.1:{}/{}",
+            closed_port(),
+            db.name()
+        );
+        let (code, doc) = probe(&db, &closed, &url).await;
+        assert_eq!(
+            (code, doc["type"].as_str()),
+            (Some(1), Some("/docs/problems#store-unavailable")),
+            "{doc}"
+        );
+        assert_eq!(upgrades(), 1);
+
+        // The host at its 60 of this hour, all of the other relay. A case in which the UTC hour turned runs again: its
+        // 60 were of the hour before.
+        let c = Coordination::connect(&pg).await.unwrap();
+        let (code, doc, before, at) = loop {
+            let at = SystemTime::now();
+            for _ in 0..60 {
+                c.count_connection(other, at).await.unwrap();
+            }
+            let (before, counted) = (upgrades(), conns().await);
+            let (code, doc) = probe(&db, &pg, &url).await;
+            if hour(SystemTime::now()) == hour(at) {
+                assert_eq!(conns().await, counted, "{doc}");
+                break (code, doc, before, at);
+            }
+        };
+        assert_eq!(
+            (code, doc["type"].as_str()),
+            (Some(1), Some("/docs/problems#budget-spent")),
+            "{doc}"
+        );
+        assert_eq!(upgrades(), before);
+        let next = format!("{:02}:00:00 UTC", (hour(at) + 1) % 24);
+        assert!(
+            doc["detail"].as_str().unwrap().contains(&next),
+            "{doc} {next}"
+        );
+
+        // A pause of the host: no dial until its end, the pause named before the count of the hour.
+        let until = SystemTime::now() + Duration::from_secs(7_200);
+        c.pause_host(relay, SystemTime::now(), until, 7_200)
+            .await
+            .unwrap();
+        let (code, doc) = probe(&db, &pg, &url).await;
+        assert_eq!(
+            (code, doc["type"].as_str()),
+            (Some(1), Some("/docs/problems#host-paused")),
+            "{doc}"
+        );
+        assert_eq!(upgrades(), before);
+
+        let checks: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM checks")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(checks, 0);
+    }
+}
