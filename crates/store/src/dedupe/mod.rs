@@ -291,6 +291,15 @@ impl Map {
         self.windows.get(&w)?.local_set(relay)
     }
 
+    /// The ids that the map holds, of every fill rule: the value of `bb_store_dedupe_entries`.
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "only the gauge reads the size, as a count"
+    )]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     /// The id as the cited id of a `neg` sighting, when its body is stored or in an epoch.
     pub fn known_id(&self, id: &EventId) -> Option<KnownId> {
         self.entries

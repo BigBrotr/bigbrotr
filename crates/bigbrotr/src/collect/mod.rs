@@ -310,7 +310,7 @@ impl Inputs<'_> {
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
-        let map_of_runner = Arc::clone(&map);
+        let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
         let shared = shared(
             Arc::clone(&self.resolver),
             Guard::default().with_engines(engines),
@@ -410,6 +410,7 @@ impl Inputs<'_> {
             tally: tally.clone(),
             pool: pool.clone(),
             net: handles.net.clone(),
+            map: map_of_flow,
         };
         let flow = tokio::spawn(
             governed_flow(
@@ -714,6 +715,8 @@ fn governed_flow(
         refused,
         schema,
         summary,
+        dedupe_entries: metrics.dedupe_entries.clone(),
+        map_entries: None,
         collect,
         neg,
     }
