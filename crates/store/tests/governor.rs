@@ -1724,33 +1724,32 @@ async fn row_carries_collect_part() {
     );
 }
 
-/// The engine counter `event` of `system.events` now (a missing row means 0).
-async fn counter(db: &TempDb, event: &str) -> u64 {
-    db.clickhouse()
-        .query("SELECT sumIf(value, event = ?) FROM system.events")
-        .bind(event)
-        .fetch_one()
-        .await
-        .unwrap()
+/// The engine count of `sql`, one of `DELAYED` and `REFUSED`, now.
+async fn counter(db: &TempDb, sql: &str) -> u64 {
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
 
-/// A tick at `at`, with the counter `event` read by the test just before and just after it; `stages.store` of its
-/// row.
+/// A tick at `at`, with the count `sql` read by the test just before and just after it; `stages.store` of its row.
 async fn counted_tick(
     g: &mut Governor,
     db: &TempDb,
     at: u64,
-    event: &str,
+    sql: &str,
 ) -> (u64, u64, serde_json::Value) {
-    let before = counter(db, event).await;
+    let before = counter(db, sql).await;
     g.tick(db.store(), time(at)).await.unwrap();
-    let after = counter(db, event).await;
+    let after = counter(db, sql).await;
     let store = stages_by_sql(db).await.unwrap()["store"].clone();
     (before, after, store)
 }
 
-const DELAYED: &str = "DelayedInserts";
-const REJECTED: &str = "RejectedInserts";
+/// The inserts that the engine delayed since its start (a missing row means 0).
+const DELAYED: &str = "SELECT sumIf(value, event = 'DelayedInserts') FROM system.events";
+/// The inserts that the engine refused since its start: `RejectedInserts` (too many parts) and the errors
+/// `NOT_ENOUGH_SPACE` that this server raised (free disk), one per refused insert (a missing row means 0).
+const REFUSED: &str = "SELECT e.parts + r.disk FROM \
+    (SELECT sumIf(value, event = 'RejectedInserts') AS parts FROM system.events) AS e CROSS JOIN \
+    (SELECT sumIf(value, name = 'NOT_ENOUGH_SPACE' AND remote = 0) AS disk FROM system.errors) AS r";
 
 // Property: `stages.store.delayed_inserts` of a row is the growth of the engine counter `DelayedInserts` since the
 // tick before, and the column `delayed` is the counter itself. The test delays 3 inserts of its own between two
@@ -1871,8 +1870,8 @@ fn rejected_key(store: &serde_json::Value) -> Option<u64> {
         .map(|v| v.as_u64().unwrap_or_else(|| panic!("{store}")))
 }
 
-// Property: `stages.store.rejected_inserts` of a row is the growth of the engine counter `RejectedInserts` since the
-// tick before, and the column `rejected` is the counter itself. The test makes ClickHouse refuse 3 inserts of its own
+// Property: `stages.store.rejected_inserts` of a row is the growth of the inserts that the engine refused (`REFUSED`)
+// since the tick before, and the column `rejected` is that count itself. The test makes ClickHouse refuse 3 inserts of its own
 // between two ticks (an insert into a partition with at least `parts_to_throw_insert` active parts). Other tests on the
 // engine can refuse inserts too, so the value lies between the growth seen from just after the tick before to just
 // before this one, and from just before the tick before to just after this one (the window rule of
@@ -1883,8 +1882,8 @@ fn rejected_key(store: &serde_json::Value) -> Option<u64> {
 // again) writes no key at its first tick, never the refusal as a count of its own; the column `rejected` of its row
 // holds the counter with the refusal in it. Two governors that tick in turn each write the growth since their own tick
 // before. Restricted: a governor on the store of the ClickHouse user `collect` counts a refusal with its own grants.
-// Source of truth: `system.events` read by the test around each tick and the refusals that the test caused (each
-// answered with code 252); docs/spec/flow.md#status (`rejected_inserts`, the rejected inserts of its tick; the column
+// Source of truth: `system.events` and `system.errors` read by the test around each tick and the refusals that the
+// test caused (each answered with code 252); docs/spec/flow.md#status (`rejected_inserts`, the rejected inserts of its tick; the column
 // `rejected` is the engine counter) and #governor (the difference of the last value).
 #[tokio::test]
 async fn store_part_has_rejected_inserts() {
@@ -1910,14 +1909,14 @@ async fn store_part_has_rejected_inserts() {
     let column = |r: &row::Governor| u64::try_from(r.rejected).unwrap();
 
     let mut t = DEC_13_NOON;
-    let (mut before, mut after, store) = counted_tick(&mut g, &db, t, REJECTED).await;
+    let (mut before, mut after, store) = counted_tick(&mut g, &db, t, REFUSED).await;
     assert_eq!(rejected_key(&store), None, "first tick: {store}");
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert!((before..=after).contains(&column(&r)), "{r:?}");
 
     refuse(&db, "refuse", 3).await;
     t += 10;
-    let (b, a, store) = counted_tick(&mut g, &db, t, REJECTED).await;
+    let (b, a, store) = counted_tick(&mut g, &db, t, REFUSED).await;
     assert!(
         b - after >= 3,
         "the 3 own refusals are not counted: {b} - {after}"
@@ -1941,7 +1940,7 @@ async fn store_part_has_rejected_inserts() {
     let mut quiet = false;
     for _ in 0..50 {
         t += 10;
-        let (b, a, store) = counted_tick(&mut g, &db, t, REJECTED).await;
+        let (b, a, store) = counted_tick(&mut g, &db, t, REFUSED).await;
         let got = rejected_key(&store).unwrap();
         assert!(
             (b - after..=a - before).contains(&got),
@@ -1962,7 +1961,7 @@ async fn store_part_has_rejected_inserts() {
     refuse(&db, "refuse", 1).await;
     let (mut second, _sw) = new_governor(&pool, metrics::StoreMetrics::default());
     t += 3;
-    let (b2, a2, store) = counted_tick(&mut second, &db, t, REJECTED).await;
+    let (b2, a2, store) = counted_tick(&mut second, &db, t, REFUSED).await;
     assert_eq!(
         rejected_key(&store),
         None,
@@ -1972,7 +1971,7 @@ async fn store_part_has_rejected_inserts() {
     assert!(column(&r) > after, "{} <= {after}", r.rejected);
     // The two in turn: the old one counts the refusal from its own base, the second only what came after its own.
     t += 3;
-    let (b, a, store) = counted_tick(&mut g, &db, t, REJECTED).await;
+    let (b, a, store) = counted_tick(&mut g, &db, t, REFUSED).await;
     let got = rejected_key(&store).unwrap();
     assert!(b - after >= 1, "{b} - {after}");
     assert!(
@@ -1982,7 +1981,7 @@ async fn store_part_has_rejected_inserts() {
         a - before
     );
     t += 3;
-    let (b, a, store) = counted_tick(&mut second, &db, t, REJECTED).await;
+    let (b, a, store) = counted_tick(&mut second, &db, t, REFUSED).await;
     let got = rejected_key(&store).unwrap();
     assert!(
         (b - a2..=a - b2).contains(&got),
@@ -2013,4 +2012,113 @@ async fn store_part_has_rejected_inserts() {
     assert!(store.get("record_bytes").is_some(), "{store}");
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert!(column(&r) > after, "the column keeps the counter: {r:?}");
+}
+
+/// `n` inserts into `table`, each refused by the engine for free disk with `NOT_ENOUGH_SPACE` (code 243): an insert
+/// that passes fails.
+async fn refuse_for_disk(db: &TempDb, table: &str, n: u64) {
+    for x in 0..n {
+        let e = db
+            .clickhouse()
+            .query(&format!("INSERT INTO {table} VALUES ({x})"))
+            .execute()
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("Code: 243"), "{e}");
+    }
+}
+
+// Property: an insert that ClickHouse refuses for free disk (code 243, `NOT_ENOUGH_SPACE`, which leaves
+// `RejectedInserts` as it was) is a rejected insert: `stages.store.rejected_inserts` of the tick after it, the column
+// `rejected` and `bb_store_inserts_rejected_total` count each such refusal, and each refusal for too many parts
+// (code 252) still counts. The test refuses 3 inserts for free disk (a table whose `min_free_disk_bytes_to_perform_insert`
+// is above any free disk) and 2 for parts between two ticks. Other tests on the engine can refuse inserts too, so the
+// value lies in the window of `store_part_has_rejected_inserts`, of the refusals read by the test just before and just
+// after each tick (`REFUSED`). Restricted: the governor runs on the store of the ClickHouse user `collect`, which reads
+// only the columns `name`, `value` and `remote` of `system.errors`. Source of truth: the refusals that ClickHouse
+// answered (codes 243 and 252), and `system.events` and `system.errors` read by the test around each tick;
+// docs/spec/flow.md#governor (the signal `rejected`).
+#[tokio::test]
+async fn refusal_for_free_disk_is_rejected() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    for sql in [
+        "CREATE TABLE no_space (x UInt64) ENGINE = MergeTree ORDER BY x \
+         SETTINGS min_free_disk_bytes_to_perform_insert = 18446744073709551615",
+        "CREATE TABLE refuse (x UInt64) ENGINE = MergeTree ORDER BY x PARTITION BY tuple() \
+         SETTINGS parts_to_throw_insert = 1, parts_to_delay_insert = 1",
+        "SYSTEM STOP MERGES refuse",
+        "INSERT INTO refuse VALUES (0)",
+    ] {
+        ch.query(sql).execute().await.unwrap();
+    }
+    let collect = db.store_as("collect").await;
+    let pool = Pool::new(MB, MAX, MB);
+    let mut registry = Registry::default();
+    let (mut g, _w) = new_governor(&pool, metrics::register(&mut registry));
+    let mut t = DEC_13_NOON;
+    let tick = async |g: &mut Governor, t: u64| {
+        let before = counter(&db, REFUSED).await;
+        g.tick(&collect, time(t)).await.unwrap();
+        let after = counter(&db, REFUSED).await;
+        let r = row::read(db.postgres()).await.unwrap().unwrap();
+        let store = stages_by_sql(&db).await.unwrap()["store"].clone();
+        (
+            before,
+            after,
+            u64::try_from(r.rejected).unwrap(),
+            rejected_key(&store),
+        )
+    };
+    let (mut before, mut after, column, key) = tick(&mut g, t).await;
+    assert_eq!(key, None, "first tick");
+    assert!(
+        (before..=after).contains(&column),
+        "{column} not in {before}..={after}"
+    );
+
+    refuse_for_disk(&db, "no_space", 3).await;
+    refuse(&db, "refuse", 2).await;
+    t += 10;
+    let (b, a, column, key) = tick(&mut g, t).await;
+    assert!(
+        b - after >= 5,
+        "the 5 own refusals are not counted: {b} - {after}"
+    );
+    let got = key.unwrap();
+    assert!(
+        (b - after..=a - before).contains(&got),
+        "{got} not in {}..={}",
+        b - after,
+        a - before
+    );
+    assert!((b..=a).contains(&column), "{column} not in {b}..={a}");
+    let mut text = String::new();
+    prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
+    assert!(
+        text.contains(&format!("\nbb_store_inserts_rejected_total {got}\n")),
+        "{got}: {text}"
+    );
+    (before, after) = (b, a);
+
+    // Ticks with no refusal of this test, until one in which no other test refused an insert either: 0.
+    let mut quiet = false;
+    for _ in 0..50 {
+        t += 10;
+        let (b, a, _, key) = tick(&mut g, t).await;
+        let got = key.unwrap();
+        assert!(
+            (b - after..=a - before).contains(&got),
+            "{got} not in {}..={}",
+            b - after,
+            a - before
+        );
+        quiet = a == before;
+        (before, after) = (b, a);
+        if quiet {
+            assert_eq!(got, 0);
+            break;
+        }
+    }
+    assert!(quiet, "other tests refused inserts across 50 ticks");
 }
