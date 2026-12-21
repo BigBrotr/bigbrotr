@@ -11,6 +11,8 @@ pub mod target;
 pub mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -101,7 +103,7 @@ impl BackupCmd {
     /// The command of the binary: the target and the checked configuration file of `Facts`; for `run` the config
     /// files: that file, which the check has just read, so a failed read or a path that is not a regular file is a
     /// refusal (`read_again`); and the `.env` of the working folder (the install folder in the `cli` container) when
-    /// it exists.
+    /// it exists (`read_env`).
     pub async fn run(self, store: &Store) -> Result<Report, Error> {
         match self {
             BackupCmd::Run { tag, facts } => {
@@ -111,7 +113,7 @@ impl BackupCmd {
                     name: "bigbrotr.toml",
                     bytes: read_again(&checked.path)?,
                 }];
-                if let Some(bytes) = read_optional(Path::new(".env"))? {
+                if let Some(bytes) = read_env(Path::new(".env"))? {
                     config.push(ConfigFile {
                         name: "env",
                         bytes: env_lines(&String::from_utf8_lossy(&bytes)).into_bytes(),
@@ -205,31 +207,60 @@ pub(crate) fn credentials_in(path: &Path) -> Result<String, Error> {
         .map_err(|_| refused("not UTF-8 text".to_owned()))
 }
 
-/// The bytes of the checked configuration file `path`, which the check of the app has read once already. Only a
-/// regular file: a pipe (`-c /dev/stdin`, `-c <(…)`), a FIFO or a device gives its bytes to the first read, so a second
-/// read copies none or other bytes, and the open of a FIFO waits for a writer that has ended (review of #1845). The
-/// type is read before the open for that reason.
+/// `O_NONBLOCK` of Linux on x86_64 and aarch64, as `migrations::secret` takes it: std names no open flag, and the
+/// workspace takes no `libc` for one constant. The open of a FIFO returns at once instead of waiting for a writer; a
+/// regular file reads the same with it.
+const O_NONBLOCK: i32 = 0o4000;
+
+/// The bytes of the checked configuration file `path`, which the check of the app has read once already
+/// (`read_regular`); a missing file is a refusal too.
 fn read_again(path: &Path) -> Result<Vec<u8>, Error> {
-    let meta = std::fs::metadata(path).map_err(|e| unreadable(path, e.kind()))?;
-    if !meta.is_file() {
-        return Err(Error::BackupRefused {
-            reason: format!(
-                "{} is not a regular file, so a copy of it is not the bytes that the check read",
-                path.display()
-            ),
-            fix: "give -c the path of bigbrotr.toml in the install folder".to_owned(),
-        });
-    }
-    std::fs::read(path).map_err(|e| unreadable(path, e.kind()))
+    read_regular(
+        path,
+        "a copy of it is not the bytes that the check read",
+        "give -c the path of bigbrotr.toml in the install folder",
+    )?
+    .ok_or_else(|| unreadable(path, std::io::ErrorKind::NotFound))
 }
 
-/// The bytes of `path`, `None` when it does not exist.
-fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(unreadable(path, e.kind())),
+/// The bytes of `.env` at `path` (`read_regular`), `None` when it does not exist.
+fn read_env(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    read_regular(
+        path,
+        "its lines cannot be copied",
+        "make .env in the install folder a regular file",
+    )
+}
+
+/// The bytes of a config file that `backup run` copies, `None` when `path` does not exist. Only a regular file: a
+/// pipe (`-c /dev/stdin`, `-c <(…)`), a FIFO or a device gives its bytes to the first read, so a second read copies
+/// none or other bytes, and the open of a FIFO waits for a writer that has ended (review of #1845). A file of another
+/// type is refused with `<path> is not a regular file, so <why>` and `fix`. The type is read on the path, so such a file there
+/// is never opened, and again on the opened file: opened with `O_NONBLOCK`, a FIFO put in place of the file between
+/// the two returns at once and is refused, before the job lock (review of #1882).
+fn read_regular(path: &Path, why: &str, fix: &str) -> Result<Option<Vec<u8>>, Error> {
+    let cannot = |e: std::io::Error| unreadable(path, e.kind());
+    let not_regular = || Error::BackupRefused {
+        reason: format!("{} is not a regular file, so {why}", path.display()),
+        fix: fix.to_owned(),
+    };
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(cannot(e)),
+        Ok(meta) if !meta.is_file() => return Err(not_regular()),
+        Ok(_) => {}
     }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+        .map_err(cannot)?;
+    if !file.metadata().map_err(cannot)?.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(cannot)?;
+    Ok(Some(bytes))
 }
 
 /// The refusal of a config file that `backup run` copies and cannot read.
@@ -1316,11 +1347,15 @@ async fn backup_piece(
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::{SAME_FS_SLACK, Target, credentials_in, env_lines, one_file_system};
+    use super::{
+        O_NONBLOCK, SAME_FS_SLACK, Target, credentials_in, env_lines, one_file_system, read_again,
+        read_env,
+    };
     use crate::Error;
 
     /// Credentials of the right form, whose secret is a marker that no refusal may hold.
@@ -1344,6 +1379,15 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         std::fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
         path
+    }
+
+    /// A FIFO at `path`, made by mkfifo(1): std makes none, and the workspace forbids the unsafe of a `libc` call.
+    fn mkfifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo: {made}");
     }
 
     /// The rule of the refusal `read` of the credentials file `path`: exit 2, a text that names the file and holds no
@@ -1408,11 +1452,7 @@ mod tests {
             format!("owned by uid 0, not by uid {uid}, which runs bigbrotr")
         );
         let fifo = dir.join("fifo");
-        let made = std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap();
-        assert!(made.success(), "mkfifo: {made}");
+        mkfifo(&fifo);
         std::fs::set_permissions(&fifo, Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             refused(&link("to-fifo", &fifo)),
@@ -1509,6 +1549,110 @@ mod tests {
                 }
             }
         });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Property (race; review of #1882, finding on #607): another thread puts, again and again, a regular file and a
+    // FIFO at the path of the checked configuration file, each by the atomic rename of a hard link, and after each
+    // turn opens the FIFO for writing and writes a marker, which only a reader that has it open lets it do. Every read
+    // gives the bytes of the regular file, or the refusal of a path that is not a regular file: no open waits for a
+    // writer, and the marker is never copied. Before the fix the type was read on the path only, so a FIFO put in
+    // place between that read and the open made the open wait for a writer, and the copy then held the marker. The
+    // reads go on until 1,000 are done and both outcomes were seen: no time decides it. Source of truth: the two files
+    // made here, rename(2), and fifo(7): an open for writing with O_NONBLOCK fails with ENXIO while no reader has the
+    // FIFO open.
+    #[test]
+    fn config_swapped_for_a_fifo_while_read() {
+        let dir = folder("config-swap");
+        let right = b"[collect]\n";
+        let regular = file(&dir, "regular", right, 0o600);
+        let fifo = dir.join("fifo");
+        mkfifo(&fifo);
+        let path = dir.join("bigbrotr.toml");
+        std::fs::hard_link(&regular, &path).unwrap();
+        let refusal = format!(
+            "{} is not a regular file, so a copy of it is not the bytes that the check read; nothing was written",
+            path.display()
+        );
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let swapper = s.spawn(|| {
+                let next = dir.join("next");
+                while !done.load(Ordering::Relaxed) {
+                    for from in [&fifo, &regular] {
+                        std::fs::hard_link(from, &next).unwrap();
+                        std::fs::rename(&next, &path).unwrap();
+                    }
+                    let writer = std::fs::OpenOptions::new()
+                        .write(true)
+                        .custom_flags(O_NONBLOCK)
+                        .open(&fifo);
+                    if let Ok(mut w) = writer {
+                        // The reader may close the FIFO first: the write then fails (EPIPE), and nothing reads it.
+                        let _ = w.write_all(b"# the marker of the FIFO\n");
+                    }
+                }
+            });
+            let _stop = Stop(&done);
+            let (mut reads, mut used, mut refused) = (0, 0, 0);
+            while reads < 1_000 || used == 0 || refused == 0 {
+                assert!(!swapper.is_finished(), "the swapper ended");
+                reads += 1;
+                match read_again(&path) {
+                    Ok(bytes) => {
+                        assert!(bytes == right, "copied {bytes:?}, not the regular file");
+                        used += 1;
+                    }
+                    Err(e) => {
+                        assert_eq!(e.exit_code(), 2, "{e}");
+                        assert_eq!(e.to_string(), refusal);
+                        refused += 1;
+                    }
+                }
+            }
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Property (hostile; review of #1882): `.env` is copied only when it is a regular file, as the checked file is. A
+    // FIFO is never opened: a writer that waits on it still waits after the read, so with no writer the read could not
+    // have waited either; a device is refused too. Each refusal is exit 2 and names the path. A missing `.env` is no
+    // file to copy, and a regular one gives its bytes. Before the fix the read opened the FIFO and copied the bytes of
+    // its writer. Source of truth: the file types made here, and fifo(7): the open of the writer returns only once a
+    // reader opens the FIFO.
+    #[test]
+    fn env_only_a_regular_file() {
+        let dir = folder("env");
+        let path = dir.join(".env");
+        assert!(read_env(&path).unwrap().is_none());
+        mkfifo(&path);
+        let later = b"BIGBROTR_DATA=./later\n";
+        let writer = std::thread::spawn({
+            let path = path.clone();
+            move || std::fs::write(path, later)
+        });
+        for refused in [path.as_path(), Path::new("/dev/null")] {
+            let e = read_env(refused).unwrap_err();
+            assert_eq!(e.exit_code(), 2, "{e}");
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "{} is not a regular file, so its lines cannot be copied; nothing was written",
+                    refused.display()
+                )
+            );
+        }
+        let mut waited = Vec::new();
+        std::fs::File::open(&path)
+            .unwrap()
+            .read_to_end(&mut waited)
+            .unwrap();
+        assert!(waited == later, "the writer still waits");
+        writer.join().unwrap().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let lines = b"BIGBROTR_DATA=./data\n";
+        file(&dir, ".env", lines, 0o600);
+        assert_eq!(read_env(&path).unwrap().as_deref(), Some(&lines[..]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

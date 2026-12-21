@@ -246,8 +246,9 @@ async fn pg_rows(db: &TempDb) -> Vec<(String, i64)> {
 // table of v0.3, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
 // each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
 // every invariant 0, the user logs in with the new password only, and neither the document, its text nor the query
-// log of the server holds the password. Source of truth: the rows written into A, the manifest, count() on B, and
-// the login of the server.
+// log of the server holds the password. The log is read once it holds the two statements that set the password:
+// ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of
+// truth: the rows written into A, the manifest, count() on B, the login and the query log of the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
@@ -334,11 +335,17 @@ async fn backup_verify_restores_counts() {
     for text in [json, doc.render(Marks::PIPE)] {
         assert!(!text.contains(&user.password));
     }
-    b.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
+    let set: Vec<String> = b
+        .query_log(
+            &format!(
+                "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                 AND (startsWith(query, 'CREATE USER IF NOT EXISTS {0} ') OR startsWith(query, 'ALTER USER {0} '))",
+                user.name
+            ),
+            2,
+        )
+        .await;
+    assert_eq!(set.len(), 2, "the statements that set the password");
     let leaks: u64 = b
         .clickhouse()
         .query(&format!(

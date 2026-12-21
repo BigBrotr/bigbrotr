@@ -1456,28 +1456,30 @@ async fn waits_for_a_killed_insert() {
         .unwrap();
     assert_eq!(doc.id, Some(1));
     assert_eq!(sightings_of(&db, RelayId(99)).await, 0);
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS query_log")
-        .execute()
-        .await
-        .unwrap();
-    let (ended, dropped): (i64, i64) = db
-        .clickhouse()
-        .query(
-            "SELECT assumeNotNull((SELECT max(toUnixTimestamp64Micro(event_time_microseconds)) FROM system.query_log \
-               WHERE query_id = ? AND type != 'QueryStart')), \
-             assumeNotNull((SELECT min(toUnixTimestamp64Micro(query_start_time_microseconds)) FROM system.query_log \
-               WHERE current_database = ? AND type = 'QueryStart' \
-               AND startsWith(query, 'ALTER TABLE `sightings` DROP PARTITION')))",
+    // The end row of the killed insert comes to the log after the engine ended it (#1935): read until it is there.
+    // The inserts of the chain have the same id, so the row is that of the statement sent here.
+    let ended: Vec<i64> = db
+        .query_log(
+            &format!(
+                "SELECT toUnixTimestamp64Micro(event_time_microseconds) FROM system.query_log \
+                 WHERE current_database = ? AND query_id = '{id}' AND type != 'QueryStart' \
+                 AND startsWith(query, 'INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                   SELECT ')"
+            ),
+            1,
         )
-        .bind(&id)
-        .bind(db.name())
-        .fetch_one()
-        .await
-        .unwrap();
+        .await;
+    let dropped: Vec<i64> = db
+        .query_log(
+            "SELECT toUnixTimestamp64Micro(query_start_time_microseconds) FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryStart' \
+             AND startsWith(query, 'ALTER TABLE `sightings` DROP PARTITION') ORDER BY query_start_time_microseconds",
+            1,
+        )
+        .await;
     assert!(
-        ended > 0 && dropped > ended,
-        "insert ended {ended}, drop started {dropped}"
+        ended.len() == 1 && dropped.first() > ended.first(),
+        "insert ended {ended:?}, drops started {dropped:?}"
     );
 }
 
