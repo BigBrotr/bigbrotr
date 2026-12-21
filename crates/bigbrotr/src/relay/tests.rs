@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -354,25 +354,19 @@ async fn add_list_late_not_failed() {
 async fn add_one_unpaced() {
     let db = TempDb::new().await;
     let ip = Ipv4Addr::new(127, 1, 3, 100);
-    // An IPv6 loopback socket bound and not listening on the port of the replay relay: its SYN is refused. A port
-    // that is taken on ::1 gets another replay relay; a host with no IPv6 loopback fails here, not by a hang.
+    // The port of the replay relay, free on the IPv6 loopback: a listener bound there and dropped at once, so a SYN
+    // to it is refused (only net's dial.rs opens a socket that connects: crates/net/tests/dial.rs). A port that is
+    // taken on ::1 gets another replay relay; a host with no IPv6 loopback fails here, not by a hang.
     let mut tries = 0;
-    let (net, _closed) = loop {
+    let net = loop {
         tries += 1;
         assert!(
             tries <= 20,
             "no free port on ::1: the host has no IPv6 loopback"
         );
         let net = replay_on(ip).await;
-        let v6 = tokio::net::TcpSocket::new_v6().unwrap();
-        if v6
-            .bind(SocketAddr::new(
-                IpAddr::V6(Ipv6Addr::LOCALHOST),
-                net.addr(0).port(),
-            ))
-            .is_ok()
-        {
-            break (net, v6);
+        if std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, net.addr(0).port())).is_ok() {
+            break net;
         }
     };
     let mut hosts = Fixed::default();
