@@ -25,7 +25,6 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::date::Date;
-use crate::key::Refused;
 use derived::Load;
 pub(crate) use derived::{
     AUTO_FLOOR, COLD_PER_RELAY, Collect, Connections, Disk, DiskFreeMin, Free, HISTORY_FLOOR,
@@ -314,9 +313,12 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, 
         ("BIGBROTR_NOTIFY_URL_FILE", "notify off"),
         ("BIGBROTR_HEARTBEAT_URL_FILE", "heartbeat off"),
     ] {
-        let on = match set(variable).map(|path| (crate::key::read_secret(Path::new(&path)), path)) {
-            None | Some((Err(Refused::Missing), _)) => false,
-            Some((Ok(secret), _)) => !secret.bytes().trim_ascii().is_empty(),
+        // The one read of maintain (`alerts::notify::read_url`): a file that maintain refuses is an error here too.
+        let on = match set(variable)
+            .map(|path| (crate::alerts::notify::read_url(Path::new(&path)), path))
+        {
+            None => false,
+            Some((Ok(url), _)) => url.is_some(),
             Some((Err(why), path)) => {
                 errors.push(Finding {
                     key: String::new(),

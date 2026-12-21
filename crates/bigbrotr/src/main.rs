@@ -8,10 +8,6 @@ macro_rules! site {
     };
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "maintain evaluates the rules with #558")
-)]
 mod alerts;
 mod census;
 mod cli;
@@ -150,8 +146,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Key(cmd) => key::command(cmd, out),
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
-        // #625: the jobs of the maintain role.
-        Command::Maintain { cmd: None } => maintain::role(out),
+        Command::Maintain { cmd: None } => maintain::role(global, out),
         Command::Maintain {
             cmd: Some(MaintainCmd::Rebuild { table, .. }),
         } => maintain::rebuild(&table, out),

@@ -15,6 +15,7 @@ use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::Governor;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
+use bigbrotr_store::pg::rows::role_status::RoleStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,8 @@ pub(crate) struct Rows {
     pub(crate) marked_days: usize,
     /// The highest version of the PostgreSQL ledger; `None` with no row, or when the user may not read the ledger.
     pub(crate) postgres_schema: Option<i32>,
+    /// The `role_status` row of each role but collect that ever ran.
+    pub(crate) roles: Vec<RoleStatus>,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -63,6 +66,7 @@ pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
         epochs: s.epochs,
         marked_days: s.marked_days.len(),
         postgres_schema,
+        roles: s.roles,
     })
 }
 
