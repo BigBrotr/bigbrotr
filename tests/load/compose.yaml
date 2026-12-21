@@ -17,7 +17,9 @@
 
 x-bigbrotr: &bigbrotr
   build: {context: ../.., dockerfile: tests/load/Dockerfile}
-  image: bigbrotr-loadtest/bigbrotr:test-dial
+  # A tag of the project (the harness sets BB_LOAD_TAG): a run starts its containers from the image it built, also
+  # when another checkout builds its own image between that build and the start (#1955).
+  image: bigbrotr-loadtest/bigbrotr:${BB_LOAD_TAG:?}
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]

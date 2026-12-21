@@ -330,7 +330,10 @@ impl Stack {
         for file in &self.compose {
             c.arg("-f").arg(file);
         }
+        // BB_LOAD_TAG: the tag of the images that the stack builds, its project, so a build of another checkout never
+        // replaces the image of this one between its build and its start (#1955).
         c.args(args)
+            .env("BB_LOAD_TAG", &self.project)
             .envs(self.env.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null());
         c

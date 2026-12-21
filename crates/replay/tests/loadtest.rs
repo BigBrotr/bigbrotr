@@ -4511,7 +4511,7 @@ mod image {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
 
-    use super::{docker, fresh_name};
+    use super::{TempStack, fresh_name, stack};
 
     /// A source tree in the layout that tests/load/Dockerfile copies: the crate `bigbrotr-net` with the feature
     /// `test-dial` and the constant `MARK`, and the binary `bigbrotr`, which prints it. Every file has the time
@@ -4564,40 +4564,60 @@ mod image {
         }
     }
 
-    /// An image of the test, removed at the end.
-    struct TempImage(String);
+    /// The stack of tests/load/compose.yaml copied into the tree `dir`, in a project of the test, with the image of
+    /// that project removed at the end. Its compose file builds the tree, as tests/load/compose.yaml builds a checkout.
+    struct TreeStack(TempStack);
 
-    impl Drop for TempImage {
+    impl TreeStack {
+        fn new(dir: &Path) -> TreeStack {
+            let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/load");
+            let load = dir.join("tests/load");
+            std::fs::create_dir_all(&load).unwrap();
+            for file in ["compose.yaml", "Dockerfile"] {
+                std::fs::copy(repo.join(file), load.join(file)).unwrap();
+            }
+            let name = fresh_name();
+            let run = dir.join("run");
+            std::fs::create_dir_all(&run).unwrap();
+            let stack =
+                stack::Stack::prepare(&load.join("compose.yaml"), &run, &[], &[], "24GB", 0.0)
+                    .unwrap()
+                    .in_project(&name);
+            TreeStack(TempStack { stack, dir: run })
+        }
+
+        fn build(&self) {
+            self.0.stack.run(&["build", "collect"]).unwrap();
+        }
+
+        /// What the binary of the service `collect` prints.
+        fn output(&self) -> String {
+            self.0
+                .stack
+                .run(&["run", "--rm", "--no-deps", "-T", "collect"])
+                .unwrap()
+                .trim()
+                .to_owned()
+        }
+    }
+
+    impl Drop for TreeStack {
         fn drop(&mut self) {
+            let image = format!("bigbrotr-loadtest/bigbrotr:{}", self.0.stack.project());
             let _ = std::process::Command::new("docker")
-                .args(["rmi", "-f", &self.0])
+                .args(["rmi", "-f", &image])
                 .output();
         }
     }
 
-    /// Builds tests/load/Dockerfile on the tree `dir` and returns what the binary of the image prints.
-    fn build_and_run(dir: &Path) -> String {
-        let dockerfile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/load/Dockerfile");
-        let iid = dir.join("iid");
-        docker(&[
-            "build",
-            "-q",
-            "--iidfile",
-            iid.to_str().unwrap(),
-            "-f",
-            dockerfile.to_str().unwrap(),
-            dir.to_str().unwrap(),
-        ]);
-        let image = TempImage(std::fs::read_to_string(&iid).unwrap().trim().to_owned());
-        docker(&["run", "--rm", &image.0])
-    }
-
-    // Property (#1955): the binary of the image is built from the sources of its own tree, never from the crates that
-    // a build of another tree left in a cache. Hostile: tree A is built first, so its outputs are newer than every
-    // file of tree B, which differs from A only in the content of one source file of a library crate, under the same
-    // paths and with the same Cargo.lock. Race: then two trees C and D, of the same kind, build at the same time. The
-    // first build runs on a host where no build of these trees ran (the restricted case: nothing to reuse). Source of
-    // truth: the mark of each tree, a random text written into its source, against what the built binary prints.
+    // Property (#1955): a stack of tests/load/compose.yaml starts the binary built from the sources of its own tree,
+    // never the crates that a build of another tree left in a cache, nor the image that another tree built. Hostile:
+    // tree A is built first, so its outputs are newer than every file of tree B, which differs from A only in the
+    // content of one source file of a library crate, under the same paths and with the same Cargo.lock. Race: A starts
+    // after B was built (a build of another checkout between the build and the start of a run), and two trees C and
+    // D build at the same time. The first build runs on a host where no build of these trees ran (the restricted
+    // case: nothing to reuse). Source of truth: the mark of each tree, a random text written into its source, against
+    // what the built binary prints.
     #[test]
     fn the_image_holds_the_code_of_its_own_tree() {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
@@ -4606,15 +4626,28 @@ mod image {
             .iter()
             .map(|t| format!("{}-{t}", fresh_name()))
             .collect();
-        for (i, mark) in marks.iter().enumerate() {
-            tree(&root.join(i.to_string()), mark, old);
-        }
-        assert_eq!(build_and_run(&root.join("0")), marks[0]);
-        assert_eq!(build_and_run(&root.join("1")), marks[1]);
-        let (c, d) = (root.join("2"), root.join("3"));
-        let c = std::thread::spawn(move || build_and_run(&c));
-        assert_eq!(build_and_run(&d), marks[3]);
-        assert_eq!(c.join().unwrap(), marks[2]);
+        let stacks: Vec<TreeStack> = marks
+            .iter()
+            .enumerate()
+            .map(|(i, mark)| {
+                let dir = root.join(i.to_string());
+                tree(&dir, mark, old);
+                TreeStack::new(&dir)
+            })
+            .collect();
+        stacks[0].build();
+        assert_eq!(stacks[0].output(), marks[0]);
+        stacks[1].build();
+        assert_eq!(stacks[1].output(), marks[1]);
+        assert_eq!(stacks[0].output(), marks[0]);
+        std::thread::scope(|s| {
+            let c = s.spawn(|| stacks[2].build());
+            stacks[3].build();
+            c.join().unwrap();
+        });
+        assert_eq!(stacks[2].output(), marks[2]);
+        assert_eq!(stacks[3].output(), marks[3]);
+        drop(stacks);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
