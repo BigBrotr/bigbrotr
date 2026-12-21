@@ -219,7 +219,7 @@ pub(super) async fn relays(
         .filter_map(|r| {
             let facts = facts.get(&r.id);
             let host_active = active_on.get(&r.host.0).copied().unwrap_or(0);
-            let health = relay::health(r, facts.and_then(|f| f.last_ms), host_active, now_ms);
+            let health = relay::health(r, facts, host_active, now_ms);
             let i = item(r, health, facts, collect);
             filter.matches(r, &i).then_some(i)
         })

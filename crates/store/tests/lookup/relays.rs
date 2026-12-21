@@ -13,6 +13,7 @@ use bigbrotr_store::lookup::{
     self, CheckFilter, Collect, LookupError, RelayFilter, Relays, Requires, Scope, SessionFilter,
     Sort,
 };
+use bigbrotr_store::pg::rows::candidate::Status as CandidateStatus;
 use bigbrotr_store::pg::rows::relay_status::Socket;
 use bigbrotr_store::testkit::TempDb;
 
@@ -524,28 +525,108 @@ async fn open_success_counts() {
     assert_eq!(f.attempted - (f.ok + f.limited + f.unknown + f.refused), 2);
 }
 
-// Property: the list and the relay show the census word of an `active` relay while its latest census check that ran
-// is at most 3 intervals old, and `unknown` once it is older or when it has none: 30 min for a relay that answers,
-// 60 min on a host of 40 active relays (the host ceiling), 6 h for a `down` relay, 24 h for one that refuses; a row of
-// collect and a `skip` of the census renew nothing. Boundary: exactly 3 intervals keeps the word, 1 ms more does not.
-// Source of truth: docs/spec/api.md (Relay words) and docs/spec/census.md#pace (2 checks an hour per relay under 60
-// connections an hour per host), with the times below stated by hand.
+// Property: the list and the relay show the census word of an `active` relay while its latest check is at most 3
+// intervals old, and `unknown` once it is older or when it has none: 30 min for a relay that answers, 60 min on a host
+// of 40 active relays (the host ceiling), 6 h for a `down` relay, 24 h for one that refuses. Its checks are the census
+// rows that are relay evidence: a row of collect, a `skip` and an `unknown` of the census renew nothing. A `down` relay
+// that collect reads (socket `backoff` or `connected`), which the census does not check, is renewed by the `open` and
+// `live` rows of collect; with the socket `probe` the census checks it, so they renew nothing. Boundary: exactly 3
+// intervals keeps the word, 1 ms more does not. Source of truth: docs/spec/api.md (Relay words), docs/spec/census.md
+// #cadence (collect's connection rows are the rounds of a relay that collect reads) and #pace (2 checks an hour per
+// relay under 60 connections an hour per host), with the times below stated by hand.
 #[tokio::test]
 async fn health_unknown_when_checks_stop() {
     let db = fixture::database().await;
-    // (id, host, health, refusing, the age of its latest census check that ran, the word shown)
-    type Case = (u32, u32, &'static str, bool, Option<i64>, Health);
-    let cases: [Case; 10] = [
-        (1, 1, "up", false, Some(90 * MIN), Health::Up),
-        (2, 2, "up", false, Some(90 * MIN + 1), Health::Unknown),
-        (3, 3, "flaky", false, None, Health::Unknown),
-        (4, 4, "down", false, Some(18 * HOUR), Health::Down),
-        (5, 5, "down", false, Some(18 * HOUR + 1), Health::Unknown),
-        (6, 6, "up", true, Some(3 * DAY), Health::Up),
-        (7, 7, "up", true, Some(3 * DAY + 1), Health::Unknown),
-        (8, 40, "up", false, Some(180 * MIN), Health::Up),
-        (9, 40, "flaky", false, Some(180 * MIN + 1), Health::Unknown),
-        (10, 10, "up", false, Some(2 * HOUR), Health::Unknown),
+    // (id, host, health, socket, refusing, the age of its latest census check that ran, the word shown)
+    type Case = (
+        u32,
+        u32,
+        &'static str,
+        &'static str,
+        bool,
+        Option<i64>,
+        Health,
+    );
+    let cases: [Case; 15] = [
+        (1, 1, "up", "", false, Some(90 * MIN), Health::Up),
+        (2, 2, "up", "", false, Some(90 * MIN + 1), Health::Unknown),
+        (3, 3, "flaky", "", false, None, Health::Unknown),
+        (4, 4, "down", "", false, Some(18 * HOUR), Health::Down),
+        (
+            5,
+            5,
+            "down",
+            "",
+            false,
+            Some(18 * HOUR + 1),
+            Health::Unknown,
+        ),
+        (6, 6, "up", "connected", true, Some(3 * DAY), Health::Up),
+        (
+            7,
+            7,
+            "up",
+            "connected",
+            true,
+            Some(3 * DAY + 1),
+            Health::Unknown,
+        ),
+        (8, 40, "up", "", false, Some(180 * MIN), Health::Up),
+        (
+            9,
+            40,
+            "flaky",
+            "",
+            false,
+            Some(180 * MIN + 1),
+            Health::Unknown,
+        ),
+        (
+            10,
+            10,
+            "up",
+            "connected",
+            false,
+            Some(2 * HOUR),
+            Health::Unknown,
+        ),
+        (
+            51,
+            51,
+            "down",
+            "backoff",
+            false,
+            Some(19 * HOUR),
+            Health::Down,
+        ),
+        (
+            52,
+            52,
+            "down",
+            "connected",
+            false,
+            Some(19 * HOUR),
+            Health::Down,
+        ),
+        (
+            53,
+            53,
+            "down",
+            "backoff",
+            false,
+            Some(19 * HOUR),
+            Health::Unknown,
+        ),
+        (
+            54,
+            54,
+            "down",
+            "probe",
+            false,
+            Some(19 * HOUR),
+            Health::Unknown,
+        ),
+        (55, 55, "up", "", false, Some(2 * HOUR), Health::Unknown),
     ];
     let mut relays: Vec<R> = cases
         .iter()
@@ -557,12 +638,11 @@ async fn health_unknown_when_checks_stop() {
     relays.extend((11..=48).map(|id| R::active(id, &format!("wss://h{id:02}.example"), 40, "up")));
     registry(&db, &relays).await;
     let mut rows = Vec::new();
-    for (id, host, _, refusing, age, _) in cases {
-        if refusing {
-            let since = Some(NOW - 8 * DAY);
+    for (id, host, _, socket, refusing, age, _) in cases {
+        if !socket.is_empty() {
             let s = Status {
-                socket: "connected",
-                refused_since: since,
+                socket,
+                refused_since: refusing.then_some(NOW - 8 * DAY),
                 at: NOW - MIN,
                 ..Status::default()
             };
@@ -572,9 +652,18 @@ async fn health_unknown_when_checks_stop() {
             rows.extend(answered(id, host, NOW - age));
         }
     }
-    // relay 10: a collect row and a skip of the census a minute ago renew nothing
+    // relay 10, which answers: a collect row and a skip of the census a minute ago renew nothing
     rows.push(Chk::collect("open", 10, 10, NOW - MIN, "ok"));
     rows.push(Chk::census("open", 10, 10, NOW - MIN, "skip").reason("monitor"));
+    // collect reads 51 and 52: a failed attempt of its ladder an hour ago, a live session whose last event came 10
+    // minutes ago; 53 last failed as long ago as its census check; 54 is in `probe`, so the census checks it
+    rows.push(Chk::collect("open", 51, 51, NOW - HOUR, "fail").reason("timeout"));
+    rows.push(Chk::live(52, 52, NOW - 2 * HOUR, NOW - 10 * MIN));
+    rows.push(Chk::collect("open", 53, 53, NOW - 19 * HOUR, "fail").reason("timeout"));
+    rows.push(Chk::collect("open", 54, 54, NOW - HOUR, "fail").reason("timeout"));
+    // relay 55: a round whose canary failed a minute ago is no evidence on it
+    rows.push(Chk::census("open", 55, 55, NOW - MIN, "unknown").reason("timeout"));
+    rows.push(Chk::census("read", 55, 55, NOW - MIN, "skip").reason("dependency"));
     for id in 11..=48 {
         rows.extend(answered(id, 40, NOW - MIN));
     }
@@ -597,12 +686,171 @@ async fn health_unknown_when_checks_stop() {
             .unwrap();
         assert_eq!(doc.health, want, "show {u}");
     }
+    let host_40 = |u: &str| ("wss://h11.example"..="wss://h48.example").contains(&u);
     assert!(
         list.items
             .iter()
-            .filter(|i| i.url.as_str() > "wss://h10.example")
+            .filter(|i| host_40(&i.url))
             .all(|i| i.health == Health::Up)
     );
+    // the filter reads the shown word: `--health down` holds the relays that collect still renews
+    let down = RelayFilter {
+        health: vec![Health::Down],
+        ..filter
+    };
+    let urls: Vec<String> = lookup::relays(&store, &collect, &down, 100, None, NOW)
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.url)
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "wss://h04.example",
+            "wss://h51.example",
+            "wss://h52.example"
+        ]
+    );
+}
+
+// Property: the candidate queue pages in byte order of the URL (`-` before letters, which a locale order would not
+// keep), each row with its source and validation state as written; `matching` is the whole queue on every page, and
+// the last page has no `next`. An empty queue gives no row, `matching` 0 and no `next`. Race: a candidate that enters
+// between two pages after the cursor comes on a later page, one before it on none, and `matching` counts both from
+// then on. Hostile: a cursor of the relay list, a cut cursor and text that is no cursor are `Cursor`. Source of truth:
+// the test's own SQL over `candidate`, and docs/spec/api.md#pagination.
+#[tokio::test]
+async fn candidates_page() {
+    let db = fixture::database().await;
+    let store = reader(&db).await;
+    let empty = lookup::candidates(&store, 3, None).await.unwrap();
+    assert_eq!(
+        (empty.items.len(), empty.matching, empty.next),
+        (0, 0, None)
+    );
+    world::pg(
+        &db,
+        "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, attempts, \
+           next_attempt_at, last_reason, status) VALUES \
+         ('wss://ab.example', 'clearnet', to_timestamp(1796000000), 'event', to_timestamp(1796000100), 0, \
+           to_timestamp(1796000200), NULL, 'waiting'), \
+         ('wss://a-c.example', 'clearnet', to_timestamp(1796000000), 'seed', to_timestamp(1796000000), 3, NULL, \
+           'timeout', 'expired'), \
+         ('wss://m.example', 'clearnet', to_timestamp(1796000000), 'operator', to_timestamp(1796000000), 1, \
+           to_timestamp(1796003600), 'dns', 'waiting'), \
+         ('ws://z.example', 'clearnet', to_timestamp(1796000000), 'directory', to_timestamp(1796000000), 0, NULL, \
+           NULL, 'waiting')",
+    )
+    .await;
+    candidates(
+        &db,
+        &["wss://b.example", "wss://c.example", "wss://d.example"],
+    )
+    .await;
+    let want: Vec<String> = db
+        .postgres()
+        .query("SELECT url FROM candidate ORDER BY url COLLATE \"C\"", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(want.len(), 7);
+    let mut got = Vec::new();
+    let mut matching = Vec::new();
+    let mut after: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let page = lookup::candidates(&store, 3, after.as_deref())
+            .await
+            .unwrap();
+        assert!(page.items.len() <= 3);
+        got.extend(page.items.iter().map(|c| c.url.clone()));
+        matching.push(page.matching);
+        pages += 1;
+        if pages == 1 {
+            // one after the cursor, one before it
+            world::pg(
+                &db,
+                "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+                 VALUES ('wss://zz.example', 'clearnet', now(), 'event', now(), 'waiting'), \
+                        ('wss://a-a.example', 'clearnet', now(), 'event', now(), 'waiting')",
+            )
+            .await;
+        }
+        match page.next {
+            Some(n) => after = Some(n),
+            None => break,
+        }
+    }
+    let mut want_after: Vec<String> = want.clone();
+    want_after.push("wss://zz.example".to_owned());
+    assert_eq!(got, want_after);
+    assert_eq!(matching, [7, 9, 9]);
+    let first = lookup::candidates(&store, 9, None).await.unwrap();
+    assert_eq!(first.next, None);
+    assert_eq!(first.items.len(), 9);
+    let ac = first
+        .items
+        .iter()
+        .find(|c| c.url == "wss://a-c.example")
+        .unwrap();
+    assert_eq!(
+        (
+            ac.source.as_str(),
+            ac.status,
+            ac.attempts,
+            ac.next_attempt_ms,
+            ac.last_reason.as_deref()
+        ),
+        ("seed", CandidateStatus::Expired, 3, None, Some("timeout"))
+    );
+    let m = first
+        .items
+        .iter()
+        .find(|c| c.url == "wss://m.example")
+        .unwrap();
+    assert_eq!(
+        (
+            m.source.as_str(),
+            m.status,
+            m.attempts,
+            m.next_attempt_ms,
+            m.last_reason.as_deref()
+        ),
+        (
+            "operator",
+            CandidateStatus::Waiting,
+            1,
+            Some(1_796_003_600_000),
+            Some("dns")
+        )
+    );
+    let ab = first
+        .items
+        .iter()
+        .find(|c| c.url == "wss://ab.example")
+        .unwrap();
+    assert_eq!(
+        (ab.network, ab.discovered_ms, ab.last_mentioned_ms),
+        (Network::Clearnet, 1_796_000_000_000, 1_796_000_100_000)
+    );
+    // hostile cursors: one of another page (its filter hash), a cut one, text
+    let page_cursor = lookup::candidates(&store, 1, None)
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    for c in [
+        "eyJrIjoid3NzOi8vYWIuZXhhbXBsZSIsImYiOiIwMDAwMDAwMDAwMDAwMDAwIn0".to_owned(),
+        page_cursor[1..].to_owned(),
+        "not a cursor".to_owned(),
+    ] {
+        let got = lookup::candidates(&store, 3, Some(&c)).await;
+        assert!(matches!(got, Err(LookupError::Cursor)), "{c}: {got:?}");
+    }
 }
 
 const ONION: &str = "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion";
@@ -768,7 +1016,7 @@ async fn relay_list_filters() {
     .await;
     let fresh_since = |age: i64| {
         format!(
-            "SELECT relay FROM checks WHERE type IN ('open', 'read') AND status != 'skip' AND method < 128 \
+            "SELECT relay FROM checks WHERE type IN ('open', 'read') AND status IN ('ok', 'fail') AND method < 128 \
              GROUP BY relay HAVING max(at) >= fromUnixTimestamp64Milli({})",
             NOW - age
         )

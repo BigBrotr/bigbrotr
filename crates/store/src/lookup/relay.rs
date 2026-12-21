@@ -66,7 +66,7 @@ pub(super) async fn relay(
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
-        health: health(&r, measured.last_check_ms, host_active, now_ms),
+        health: health(&r, measured.facts.as_ref(), host_active, now_ms),
         collected,
         class: r.class,
         aliases: aliases(&reads, &r.url).await?,
@@ -128,8 +128,8 @@ struct Measured {
     tested_nips: Vec<u16>,
     latency: Latency,
     open_success: OpenSuccess,
-    /// The latest census check of the relay that ran.
-    last_check_ms: Option<i64>,
+    /// The census facts of the relay, for the health read rule.
+    facts: Option<Facts>,
 }
 
 impl Measured {
@@ -163,7 +163,7 @@ impl Measured {
                 refused: 0,
                 unknown: 0,
             },
-            last_check_ms: None,
+            facts: None,
         })
     }
 
@@ -210,7 +210,7 @@ impl Measured {
             tested_nips: evidence::tested_nips(facts.as_ref(), r.class),
             latency: latency(facts.as_ref(), vantage),
             open_success: judged.open_success,
-            last_check_ms: facts.and_then(|f| f.last_ms),
+            facts,
         })
     }
 }
@@ -282,19 +282,31 @@ fn host_interval_s(host_active: u64) -> u32 {
 }
 
 /// The health that a surface shows at `now_ms` (docs/spec/api.md, Relay words): the word of the census, or `unknown`
-/// for an `active` relay whose latest census check that ran (`last_check_ms`, none: never) is older than 3 times the
-/// longest interval of its checks. That is the interval of its host with `host_active` active relays for a relay
-/// that answers, a day for one that refuses, and the last step of the failure ladder for a `down` one, so a word
-/// that the census still renews stays. The relay list and the relay show it alike.
+/// for an `active` relay whose latest check is older than 3 times the longest interval of its checks, or that has
+/// none. Its checks are the census `open` and `read` rows that are relay evidence (`ok` or `fail`), and for a `down`
+/// relay that collect reads (socket `connected` or `backoff`), which the census does not check, the `open` and
+/// `live` rows of collect too: they are its rounds (docs/spec/census.md#cadence). The longest interval is the one of
+/// its host with `host_active` active relays for a relay that answers, a day for one that refuses, and the last step
+/// of the failure ladder for a `down` one, so a word that the census still renews stays. The relay list and the relay
+/// show it alike.
 pub(super) fn health(
     r: &Registered,
-    last_check_ms: Option<i64>,
+    facts: Option<&Facts>,
     host_active: u64,
     now_ms: i64,
 ) -> Health {
     if r.state != RelayState::Active {
         return r.health;
     }
+    let collect_reads =
+        r.health == Health::Down && matches!(r.socket, Some(Socket::Connected | Socket::Backoff));
+    let last = facts.and_then(|f| {
+        if collect_reads {
+            f.checked_ms.max(f.collect_ms)
+        } else {
+            f.checked_ms
+        }
+    });
     let longest_s = if r.refused_since_ms.is_some() {
         DAILY_S
     } else if r.health == Health::Down {
@@ -302,7 +314,7 @@ pub(super) fn health(
     } else {
         host_interval_s(host_active)
     };
-    match last_check_ms {
+    match last {
         Some(at) if now_ms - at <= 3 * i64::from(longest_s) * 1_000 => r.health,
         _ => Health::Unknown,
     }

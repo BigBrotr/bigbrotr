@@ -7,6 +7,7 @@
 //! the addresses of the relay counts (`address_counts`).
 
 mod addresses;
+mod candidates;
 mod cursor;
 mod event;
 mod evidence;
@@ -33,6 +34,7 @@ use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
+pub use candidates::{Candidate, Candidates};
 pub use event::{Found, Plan};
 pub use page::Word;
 pub use pages::{CheckFilter, SessionFilter};
@@ -104,12 +106,17 @@ impl std::error::Error for LookupError {
     }
 }
 
-/// One event with its presence summary at `at_ms` (default: `as_of`, the W of the newest `batch` row of collect; the
-/// time now before the first epoch of collect).
+/// One event with its presence summary at `at_ms` (default: `as_of`, the W of the newest `batch` row of collect; before
+/// the first epoch of collect `now_ms`, the time of the caller).
 /// An id goes through `bb.event_by_id`; an address gives the current version of its coordinate
 /// (docs/spec/data.md#current-state, future rule included).
-pub async fn event(store: &Store, input: &Input, at_ms: Option<i64>) -> Result<Found, LookupError> {
-    event_in(store, input, at_ms, Hooks::default()).await
+pub async fn event(
+    store: &Store,
+    input: &Input,
+    at_ms: Option<i64>,
+    now_ms: i64,
+) -> Result<Found, LookupError> {
+    event_in(store, input, at_ms, now_ms, Hooks::default()).await
 }
 
 /// `event` with the hook of a test, awaited once between the read of the marks and the read of the id.
@@ -118,19 +125,21 @@ pub async fn event_with(
     store: &Store,
     input: &Input,
     at_ms: Option<i64>,
+    now_ms: i64,
     hooks: Hooks<'_, ()>,
 ) -> Result<Found, LookupError> {
-    event_in(store, input, at_ms, hooks).await
+    event_in(store, input, at_ms, now_ms, hooks).await
 }
 
 async fn event_in(
     store: &Store,
     input: &Input,
     at_ms: Option<i64>,
+    now_ms: i64,
     hooks: Hooks<'_, ()>,
 ) -> Result<Found, LookupError> {
     let reads = Reads::of(store).await?;
-    let at_ms = reads.at(at_ms).await?;
+    let at_ms = reads.at(at_ms, now_ms).await?;
     let (body, plan) = match input {
         Input::Event(id) | Input::Hex(id) => (reads.by_id(id, hooks).await?, Plan::IdIndex),
         Input::Address(c) => (reads.current(c).await?, Plan::Address),
@@ -150,9 +159,10 @@ pub async fn event_scan(
     id: &EventId,
     since: u64,
     at_ms: Option<i64>,
+    now_ms: i64,
 ) -> Result<Found, LookupError> {
     let reads = Reads::of(store).await?;
-    let at_ms = reads.at(at_ms).await?;
+    let at_ms = reads.at(at_ms, now_ms).await?;
     let body = reads.scan(id, since).await?;
     Ok(Found {
         doc: reads.document(body, at_ms, false).await?,
@@ -166,13 +176,14 @@ pub async fn sightings(
     store: &Store,
     id: &EventId,
     at_ms: Option<i64>,
+    now_ms: i64,
     word: Word,
     limit: usize,
     after: Option<&str>,
 ) -> Result<SightingsDoc, LookupError> {
     let reads = Reads::of(store).await?;
     let filter = page::Filter::of(id, word, at_ms);
-    let at_ms = reads.at(at_ms).await?;
+    let at_ms = reads.at(at_ms, now_ms).await?;
     let body = reads.by_id(id, Hooks::default()).await?;
     page::sightings(&reads, &body, at_ms, &filter, limit, after).await
 }
@@ -200,6 +211,16 @@ pub async fn relays(
     now_ms: i64,
 ) -> Result<RelaysDoc, LookupError> {
     relays::relays(store, collect, filter, limit, after, now_ms).await
+}
+
+/// The page of the candidate queue (`relay list --candidates`), in byte order of the URL: at most `limit` rows after
+/// the cursor `after`, a `next` of an earlier page.
+pub async fn candidates(
+    store: &Store,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<Candidates, LookupError> {
+    candidates::candidates(store, limit, after).await
 }
 
 /// The page of the checks of the relay of `url` (`-/checks`), newest first.
@@ -241,9 +262,10 @@ pub async fn presence(
     id: &EventId,
     relay: &RelayUrl,
     at_ms: Option<i64>,
+    now_ms: i64,
 ) -> Result<OnRelay, LookupError> {
     let reads = Reads::of(store).await?;
-    let at_ms = reads.at(at_ms).await?;
+    let at_ms = reads.at(at_ms, now_ms).await?;
     let body = reads.by_id(id, Hooks::default()).await?;
     if reads.provenance(&body).await? == Provenance::Off {
         return Ok(OnRelay::NotRecorded);
@@ -305,8 +327,9 @@ impl<'s> Reads<'s> {
     }
 
     /// `at_ms`, else `as_of`: W of the newest `batch` row of collect. Before the first epoch of collect with a W (a
-    /// record of imports alone) it is the time now, the default of docs/spec/cli.md#event, never 1970.
-    async fn at(&self, at_ms: Option<i64>) -> Result<i64, Error> {
+    /// record of imports alone) it is `now_ms`, the time of the caller: the default of docs/spec/cli.md#event is now,
+    /// never 1970.
+    async fn at(&self, at_ms: Option<i64>, now_ms: i64) -> Result<i64, Error> {
         match at_ms {
             Some(at) => Ok(at),
             None => Ok(self
@@ -314,7 +337,7 @@ impl<'s> Reads<'s> {
                 .w_ms()
                 .await?
                 .filter(|w| *w > 0)
-                .unwrap_or_else(crate::chain::now_ms)),
+                .unwrap_or(now_ms)),
         }
     }
 

@@ -246,6 +246,11 @@ pub(super) struct Facts {
     /// rows of a check ran).
     pub(super) last_ms: Option<i64>,
     pub(super) last: (String, String),
+    /// The latest census `open` or `read` that is relay evidence (`ok` or `fail`; an `unknown` of a round whose canary
+    /// failed is not), and the latest `open` or `live` row of collect that is (a live session by its last event).
+    /// The health read rule reads them (`relay::health`).
+    pub(super) checked_ms: Option<i64>,
+    pub(super) collect_ms: Option<i64>,
     /// The `ok` census `open` and `read` checks of 24 h, and the median `ms` of each (nearest rank).
     pub(super) opens: u64,
     pub(super) open_p50: u32,
@@ -286,7 +291,7 @@ pub(super) fn tested_nips(facts: Option<&Facts>, class: Option<Class>) -> Vec<u1
     out
 }
 
-/// The `Facts` of every relay with a census `open` or `read`, or of the relay `one` (id, host), at `now_ms`, from one
+/// The `Facts` of every relay with an `open`, `read` or `live` row, or of the relay `one` (id, host), at `now_ms`, from one
 /// read of `checks`. The medians are of the nearest rank (`quantileExactLow`), so a median is a measured `ms`.
 pub(super) async fn facts(
     reads: &Reads<'_>,
@@ -308,12 +313,15 @@ pub(super) async fn facts(
                toUnixTimestamp64Milli(maxIfOrNull(at, census AND status != 'skip')) AS last_ms, \
                argMaxIf(tuple(toString(status), toString(reason)), tuple(at, toInt8(type)), \
                         census AND status != 'skip') AS last, \
+               toUnixTimestamp64Milli(maxIfOrNull(at, census AND status IN ('ok', 'fail'))) AS checked_ms, \
+               toUnixTimestamp64Milli(maxIfOrNull(coalesce(last_at, at), NOT census AND type IN ('open', 'live') \
+                                                 AND status IN ('ok', 'fail'))) AS collect_ms, \
                countIf({ok_open}) AS opens, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_open}) AS open_p50, \
                countIf({ok_read}) AS reads, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
                maxIf(auth_challenge, type = 'read' AND at >= fromUnixTimestamp64Milli({month})) AS auth, \
                argMaxIf(CAST(cdn AS String), at, census AND type = 'open' AND status IN ('ok', 'fail')) AS cdn \
-             FROM (SELECT *, method < {COLLECT_METHOD} AS census FROM checks \
-                   WHERE type IN ('open', 'read') AND relay != 0 {only}) \
+             FROM (SELECT *, method < {COLLECT_METHOD} AND type != 'live' AS census FROM checks \
+                   WHERE type IN ('open', 'read', 'live') AND relay != 0 {only}) \
              GROUP BY relay ORDER BY relay",
             month = now_ms - TESTED_42_MS,
         ))

@@ -62,7 +62,7 @@ pub(crate) async fn read(
     let found = match (args.scan, input) {
         (true, Input::Event(id) | Input::Hex(id)) => {
             let since = args.since.map_or(0, |t| since_s(t, now_ms));
-            lookup::event_scan(store, id, since, at_ms).await
+            lookup::event_scan(store, id, since, at_ms, now_ms).await
         }
         (true, _) => {
             return Err(Failure::usage(
@@ -71,7 +71,7 @@ pub(crate) async fn read(
                 vec!["write the event as hex, note1… or nevent1…".into()],
             ));
         }
-        (false, input) => lookup::event(store, input, at_ms).await,
+        (false, input) => lookup::event(store, input, at_ms, now_ms).await,
     }
     .map_err(|e| refused(&e, input))?;
     let doc = found.doc;
@@ -89,7 +89,7 @@ pub(crate) async fn read(
     // The page reads the instant of the document, so both documents say one instant.
     let at = doc.presence.as_ref().map(|p| p.at_ms).or(at_ms);
     if args.absence {
-        let page = lookup::sightings(store, &id, at, Word::Absent, PAGE, None)
+        let page = lookup::sightings(store, &id, at, now_ms, Word::Absent, PAGE, None)
             .await
             .map_err(|e| refused(&e, input))?;
         return Ok(Read::Absence(Box::new(page)));
@@ -98,7 +98,7 @@ pub(crate) async fn read(
         // The scan reads no locator, and the sightings read through the id index (`lookup::event_scan`).
         empty_page(&doc)
     } else {
-        lookup::sightings(store, &id, at, Word::Seen, PAGE, None)
+        lookup::sightings(store, &id, at, now_ms, Word::Seen, PAGE, None)
             .await
             .map_err(|e| refused(&e, input))?
     };
