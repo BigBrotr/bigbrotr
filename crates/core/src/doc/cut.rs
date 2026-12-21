@@ -32,6 +32,11 @@ pub enum Question {
     Overlap,
     /// `stats relay <url>`.
     Relay,
+    ArrivalSpread,
+    IdChecks,
+    DeletionCompliance,
+    NoHolderLeft,
+    SelectiveAbsence,
 }
 
 impl Question {
@@ -44,6 +49,11 @@ impl Question {
             Question::Deletions => "deletions",
             Question::Overlap => "overlap",
             Question::Relay => "relay",
+            Question::ArrivalSpread => "arrival-spread",
+            Question::IdChecks => "id-checks",
+            Question::DeletionCompliance => "deletion-compliance",
+            Question::NoHolderLeft => "no-holder-left",
+            Question::SelectiveAbsence => "selective-absence",
         }
     }
 
@@ -54,8 +64,16 @@ impl Question {
     pub fn per_insert_day(self) -> bool {
         match self {
             Question::Replication(count_by) => count_by == CountBy::SeenAtAnyTime,
-            Question::ActiveAuthors | Question::Overlap => false,
-            Question::Events | Question::Deletions | Question::Relay => true,
+            Question::ActiveAuthors
+            | Question::Overlap
+            | Question::DeletionCompliance
+            | Question::NoHolderLeft
+            | Question::SelectiveAbsence => false,
+            Question::Events
+            | Question::Deletions
+            | Question::Relay
+            | Question::ArrivalSpread
+            | Question::IdChecks => true,
         }
     }
 }
@@ -74,11 +92,14 @@ pub enum CountBy {
 
 /// The denominator slot of `cite`, by the table of docs/spec/api.md#cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Denominator {
+pub enum Denominator<'a> {
     /// `relays covered <covered> of <collected>`: the coverage of the month (and kind) that the table names.
     Covered { covered: u64, collected: u64 },
     /// `denominator none`: the question counts what was seen.
     None,
+    /// A v0.8 or v0.10 question: the `params` of the answer as `name value` pairs (`min_answers 20`), or
+    /// `params none`; the `slot` of the type of its `params` writes it.
+    Params(&'a str),
 }
 
 /// The parts of a `cite` line that come from the question and its answer, not from the cut.
@@ -90,7 +111,7 @@ pub struct Cited<'a> {
     /// The arguments of `bigbrotr stats <word>` that repeat the answer, `--as-of` left out:
     /// `--month 2026-11 --kinds 1`; empty for none.
     pub args: &'a str,
-    pub denominator: Denominator,
+    pub denominator: Denominator<'a>,
 }
 
 impl Cut {
@@ -119,6 +140,7 @@ impl Cut {
                 thousands(collected)
             ),
             Denominator::None => "denominator none".to_owned(),
+            Denominator::Params(pairs) => pairs.to_owned(),
         };
         let as_of = if cited.question.per_insert_day() {
             format!(" --as-of {}", self.ins_max)
