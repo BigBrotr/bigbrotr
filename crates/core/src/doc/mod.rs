@@ -34,11 +34,29 @@ macro_rules! format_word {
     };
 }
 
+mod author;
+mod count;
+mod coverage;
+mod cut;
 mod event;
+mod events;
+mod page;
 mod presence;
 mod problem;
 mod relay;
+mod stats;
 mod status;
+
+pub use author::{
+    AuthorDoc, AuthorEvents, AuthorFormat, DeclaredRelay, DeclaredRelayFields, FoundOn, KindEvents,
+    Marker, MonthEvents, OutboxError, OutboxReason, Profile,
+};
+pub use count::{CountDoc, CountFormat};
+pub use coverage::{
+    CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, NextWindow,
+    RelayCoverage, Window,
+};
+pub use cut::{Answer, Cited, CountBy, Cut, Denominator, Question, Rebuilding};
 
 pub use event::{
     AbsentWord, ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks,
@@ -46,6 +64,9 @@ pub use event::{
     SightingCounts, SightingsDoc, SightingsFormat, Stored, Transition, TransitionState,
     UnknownReason, UnknownWord, Verified, VerifiedAt,
 };
+pub use events::{EventItem, EventsDoc, EventsFormat};
+pub use page::Page;
+use presence::add_up;
 pub use presence::{
     CountError, Presence, PresenceCounts, StoppedByCause, UnknownByReason, WriteRelayCounts,
     WriteRelays,
@@ -60,11 +81,19 @@ pub use relay::{
     RetentionEntry, RuleError, SeenOnlyHere, SelfLink, SessionItem, SessionsDoc, SessionsFormat,
     Sockets, SslCheck, Vantage, YesNoUnknown,
 };
+pub use stats::{
+    ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat, ArrivalDelay, ContentGroups, Deletions,
+    DeletionsDoc, DeletionsFormat, EventsPerPeriod, Form, KindMonth, Marked, MonthCoverage,
+    MonthGroups, MonthKindCoverage, NotStored, OverlapDoc, OverlapFormat, OverlapPair, Period,
+    RelayOverlap, Replication, ReplicationDoc, ReplicationFormat, StatsEventsDoc,
+    StatsEventsFormat, StatsRelayDoc, StatsRelayFormat, Targets,
+};
 pub use status::{
     AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,
-    Delivery, Disk, Governor, Ingest, Lag, LargestPart, MaintainStatus, Memory, MemoryUse, NextJob,
-    RankRun, RoleState, Roles, SchemaVersions, ServeStatus, SetupGap, SetupId, SetupState,
-    StatusDoc, StatusFormat, TextIndex, TextIndexStop, Verdict, VerdictState, VerifyCycle,
+    Delivery, Disk, Governor, Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory,
+    MemoryUse, NextJob, RankRun, RoleState, Roles, SchemaVersions, ServeStatus, SetupGap, SetupId,
+    SetupState, StatusDoc, StatusFormat, TextIndex, TextIndexStop, Verdict, VerdictState,
+    VerifyCycle,
 };
 
 /// One document type of core.
@@ -119,6 +148,56 @@ pub const DOCUMENTS: &[Document] = &[
         major: 1,
         schema: schema_of::<ProblemDoc>,
     },
+    Document {
+        name: "events",
+        major: 1,
+        schema: schema_of::<EventsDoc>,
+    },
+    Document {
+        name: "count",
+        major: 1,
+        schema: schema_of::<CountDoc>,
+    },
+    Document {
+        name: "author",
+        major: 1,
+        schema: schema_of::<AuthorDoc>,
+    },
+    Document {
+        name: "coverage",
+        major: 1,
+        schema: schema_of::<CoverageDoc>,
+    },
+    Document {
+        name: "stats.events",
+        major: 1,
+        schema: schema_of::<StatsEventsDoc>,
+    },
+    Document {
+        name: "stats.replication",
+        major: 1,
+        schema: schema_of::<ReplicationDoc>,
+    },
+    Document {
+        name: "stats.active_authors",
+        major: 1,
+        schema: schema_of::<ActiveAuthorsDoc>,
+    },
+    Document {
+        name: "stats.deletions",
+        major: 1,
+        schema: schema_of::<DeletionsDoc>,
+    },
+    Document {
+        name: "stats.overlap",
+        major: 1,
+        schema: schema_of::<OverlapDoc>,
+    },
+    Document {
+        name: "stats.relay",
+        major: 1,
+        schema: schema_of::<StatsRelayDoc>,
+    },
 ];
 
 fn schema_of<T: JsonSchema>() -> Schema {
@@ -140,6 +219,9 @@ pub enum MissingWord {
     /// The census or the job that measures it is off, or an input kind is stored at `meta`.
     #[serde(rename = "not measured")]
     NotMeasured,
+    /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
+    #[serde(rename = "not kept per insert day")]
+    NotKeptPerInsertDay,
 }
 
 /// `missing`: the path of each `null` field that is missing for a known cause, with its word, in the order of the

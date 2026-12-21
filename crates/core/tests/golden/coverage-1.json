@@ -1,0 +1,21 @@
+{
+  "format": "bigbrotr.coverage/1",
+  "items": [
+    {
+      "month": "2026-11",
+      "relays_collected": 1482,
+      "relays_covered": 1294,
+      "partial": 92,
+      "refused": 40,
+      "paused": 12,
+      "not_asked": 44,
+      "weighted_ratio": 0.91,
+      "low_coverage": false,
+      "events": 58200000
+    }
+  ],
+  "complete_to": "2026-12-09",
+  "next": null,
+  "plan": "coverage",
+  "as_of_ms": 1796812937104
+}

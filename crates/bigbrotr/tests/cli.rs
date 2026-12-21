@@ -163,8 +163,11 @@ async fn schema_docs_prints_schema_md() {
     );
 }
 
-/// Property: `migrate` applies every migration of this binary on empty engines and exits 0; a second run applies
-/// nothing; `--json` prints `bigbrotr.migrate/1` with `ok`. Source of truth: the files of migrations/, read here.
+/// Property: on empty engines the text of `migrate --plan` in a pipe names the first migration of each engine as
+/// pending, with its type, and applies nothing, so `migrate` then applies every migration of this binary and exits 0;
+/// a second run applies nothing and says so; `--json` prints `bigbrotr.migrate/1` with `ok`. Source of truth: the
+/// files of migrations/ and their first lines (the type), read here, and the line of a pending migration of
+/// docs/spec/cli.md#migrate, as the upgrade check of docs/EXIT.md#v0.3 (row 3) reads it from a file.
 #[tokio::test]
 async fn migrate_applies_once() {
     let db = TempDb::unmigrated().await;
@@ -175,6 +178,31 @@ async fn migrate_applies_once() {
         ("BIGBROTR_POSTGRES_URL", pg.as_str()),
         ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
+    let plan = bigbrotr(&["migrate", "--plan"], &env);
+    assert_eq!(
+        plan.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let text = String::from_utf8(plan.stdout).unwrap();
+    for (engine, short) in [("clickhouse", "ch"), ("postgres", "pg")] {
+        let (_, version, name) = files().into_iter().find(|f| f.0 == engine).unwrap();
+        // The type is the first line of the file: `-- online` or `-- heavy` (docs/spec/data.md#migrations).
+        let file = format!(
+            "{}/../../migrations/{engine}/{version:04}_{name}.sql",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let first_line = std::fs::read_to_string(file).unwrap();
+        let kind = first_line.lines().next().unwrap().trim_start_matches("-- ");
+        let pending = format!("  {short} {version:04}_{name} ");
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with(&pending) && l.contains(&format!(" {kind} "))),
+            "{pending}{kind}: {text}"
+        );
+    }
+    assert!(!text.contains("nothing to apply"), "{text}");
     let first = bigbrotr(&["migrate", "--json"], &env);
     assert_eq!(
         first.status.code(),
@@ -202,7 +230,8 @@ async fn migrate_applies_once() {
     let second = bigbrotr(&["migrate"], &env);
     assert_eq!(second.status.code(), Some(0));
     let text = String::from_utf8(second.stdout).unwrap();
-    assert!(!text.contains("applied\t"), "{text}");
+    assert!(text.starts_with("ok nothing to apply "), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
     let third = bigbrotr(&["migrate", "--json"], &env);
     let doc: Value = serde_json::from_slice(&third.stdout).unwrap();
     assert_eq!(doc["applied"], serde_json::json!([]));
@@ -1586,11 +1615,12 @@ async fn maintain_finishes_a_stopped_prune() {
 /// prints the one `bigbrotr.sql/1` document of the rows, a pipe gets one JSON object per row, the same objects; an id
 /// written as admin comes back from `bb_event`, and from the raw table as hex; a value that is not UTF-8 is printed,
 /// never refused, also from a literal with such an escape; a statement that chooses the form of its answer with a
-/// setting exits 2 with `sql-refused`; the ClickHouse error on stderr is inert (docs/spec/security.md#output); a
-/// statement over a limit of `bb_reader` exits 1 with the problem `sql-failed` that holds the ClickHouse error; with
-/// no statement and no `clickhouse` program on PATH it exits 2 with `sql-refused` and the command to run in the
-/// ClickHouse container. Source of truth: docs/spec/cli.md#sql and #exit-codes, the rows of `numbers(3)` (UInt64, a
-/// JSON number) and the profile of docs/spec/api.md#sql-limits (`max_memory_usage` 4 GB CONST).
+/// setting exits 2 with `sql-refused`; the ClickHouse error on stderr is inert, and so are the problem and the rows of
+/// `--json` (docs/spec/security.md#output); a statement over a limit of `bb_reader` exits 1 with the problem
+/// `sql-failed` that holds the ClickHouse error; with no statement and no `clickhouse` program on PATH it exits 2 with
+/// `sql-refused` and the command to run in the ClickHouse container. Source of truth: docs/spec/cli.md#sql and
+/// #exit-codes, the rows of `numbers(3)` (UInt64, a JSON number), the profile of docs/spec/api.md#sql-limits
+/// (`max_memory_usage` 4 GB CONST), and RFC 8259 section 7 (a `\u` escape is the same character).
 #[tokio::test]
 async fn sql_through_the_binary() {
     use std::os::unix::fs::PermissionsExt;
@@ -1700,6 +1730,34 @@ async fn sql_through_the_binary() {
         stderr.contains("ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J"),
         "{stderr}"
     );
+    // With `--json`, the problem on stdout that holds such an error, with DEL, a C1 control and U+202E, and the row of
+    // such a string: each a line with these characters as JSON escapes, which reads back as the same string.
+    let hidden = "concat('ab', char(127), char(194, 133), char(226, 128, 174), 'cd')";
+    let json_line = |out: &Output| -> Value {
+        let line = String::from_utf8(out.stdout.clone()).unwrap();
+        let body = line.strip_suffix('\n').unwrap();
+        assert!(
+            !body.chars().any(|c| c.is_control() || c == '\u{202e}'),
+            "{body:?}"
+        );
+        serde_json::from_str(body).unwrap()
+    };
+    let failed = format!("SELECT toUInt64({hidden}) AS x");
+    let out = bigbrotr(&["sql", &failed, "--json"], &env);
+    assert_eq!(out.status.code(), Some(1));
+    let doc = json_line(&out);
+    assert_eq!(doc["type"], "/docs/problems#sql-failed");
+    assert!(
+        doc["detail"]
+            .as_str()
+            .unwrap()
+            .contains("ab\u{7f}\u{85}\u{202e}cd"),
+        "{doc}"
+    );
+    let row = format!("SELECT {hidden} AS s");
+    let out = bigbrotr(&["sql", &row, "--json"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json_line(&out)["items"][0]["s"], "ab\u{7f}\u{85}\u{202e}cd");
 
     let out = bigbrotr(
         &[

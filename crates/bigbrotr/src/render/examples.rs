@@ -10,6 +10,25 @@ pub(super) fn spec(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+/// The output that follows the line `command` in the section `anchor` of a spec file: up to the next command line
+/// or the end of the code block.
+pub(super) fn output(file: &str, anchor: &str, command: &str) -> String {
+    let text = spec(file);
+    let section = &text[text
+        .find(&format!("<a id=\"{anchor}\"></a>"))
+        .unwrap_or_else(|| panic!("{file}#{anchor}"))..];
+    let start = section
+        .find(&format!("{command}\n"))
+        .unwrap_or_else(|| panic!("{command}"))
+        + command.len()
+        + 1;
+    section[start..]
+        .lines()
+        .take_while(|l| !l.starts_with("```") && !l.starts_with("$ "))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
 /// The document of api.md kept as `crates/core/tests/golden/<name>-1.json`.
 pub(super) fn golden<T: DeserializeOwned>(name: &str) -> T {
     let path = format!(

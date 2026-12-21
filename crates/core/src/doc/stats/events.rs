@@ -1,0 +1,34 @@
+//! `bigbrotr.stats.events/1`: events per day or month and kind (`kind_day`).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{MonthCoverage, Period};
+use crate::doc::{Answer, Page};
+
+format_word!(StatsEventsFormat, "bigbrotr.stats.events/1");
+
+/// A page of the events per day or month and kind, with the coverage of each month.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StatsEventsDoc {
+    pub format: StatsEventsFormat,
+    pub items: Vec<EventsPerPeriod>,
+    /// One item per month of the answer, kind-less: a month in which many relays refused history has fewer events.
+    pub coverage: Vec<MonthCoverage>,
+    #[serde(flatten)]
+    pub answer: Answer,
+    #[serde(flatten)]
+    pub page: Page,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsPerPeriod {
+    /// `day` or `month`.
+    pub period: Period,
+    /// The first day of the period, `YYYY-MM-DD`.
+    pub start: String,
+    pub kind: u16,
+    pub events: u64,
+    /// The bytes of `content` of these events as signed, at every storage level.
+    pub content_bytes: u64,
+}
