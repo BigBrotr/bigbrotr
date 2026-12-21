@@ -478,16 +478,6 @@ pub(crate) fn anchor(name: &str) -> String {
     s
 }
 
-/// The commands of the `fix` of `RoleDown` for `role`.
-pub(crate) fn role_fix(role: &str) -> Vec<String> {
-    rule("RoleDown")
-        .map(Rule::commands)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| c.replace("<role>", role))
-        .collect()
-}
-
 /// The name of a role of `role_status`.
 fn role_name(role: Role) -> &'static str {
     match role {
@@ -508,49 +498,6 @@ pub(crate) fn role_rows(rows: &[RoleStatus], now_ms: i64) -> Vec<RoleRow> {
             restarts: 0,
         })
         .collect()
-}
-
-/// The judgement of collect of the evaluator (docs/spec/flow.md#alerts: collect evaluates only `RoleDown` for
-/// maintain): the value of `RoleDown` for the row of maintain at `now_ms`, by the condition of the rule; `None` while
-/// maintain has no row, stopped cleanly, or ticks.
-pub(crate) fn maintain_down(rows: &[RoleStatus], now_ms: i64) -> Option<String> {
-    let maintain: Vec<RoleRow> = role_rows(rows, now_ms)
-        .into_iter()
-        .filter(|r| r.role == "maintain")
-        .collect();
-    let probe = Inputs {
-        roles: maintain,
-        ..Inputs::unread()
-    };
-    rule("RoleDown").and_then(|r| (r.condition)(&probe))
-}
-
-impl Inputs {
-    /// Inputs with no value read: no rule holds on them.
-    pub(crate) fn unread() -> Inputs {
-        Inputs {
-            live_lag_p95_s: None,
-            credit: None,
-            rejected_total: None,
-            rejected_inserts: None,
-            repeated_bodies: None,
-            disk_free: None,
-            disk_alert: 0,
-            history_guard: 0,
-            growth_per_day: None,
-            clock_offset_s: None,
-            sole_source: None,
-            refused_hosts: (0, 0),
-            roles: Vec::new(),
-            parts: None,
-            chain: None,
-            commit_limit_ms: None,
-            backup: None,
-            listed_down: Vec::new(),
-            record_parts_broken: None,
-            scrub_failed: None,
-        }
-    }
 }
 
 /// The hosts refused more than once on the UTC day of `now_ms`, and the hosts with a status row of that day: the day

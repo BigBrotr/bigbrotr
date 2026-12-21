@@ -19,8 +19,7 @@ fn collect(row_ms: i64, part_ms: i64) -> row::Governor {
 // maintain::tick_writes_its_row (part of #625). Property: on the engines of compose.yaml, each tick of injected time
 // takes the shared schema lock, writes the status row of maintain (`running`, its heartbeat at the tick, its start
 // `since`), and evaluates the rules on the rows: a collect whose part is 31 s old fires `RoleDown`, and a fresh part
-// resolves it. A clean stop writes `stopped`, which `RoleDown` (collect's judgement of maintain) does not take as down
-// however old, while a `running` row 31 s old is down. A tick never writes `alert_state`: the rows wait for #2042.
+// resolves it. A clean stop writes `stopped`. A tick never writes `alert_state`: the rows wait for #2042.
 // Source of truth: docs/spec/code.md#roles (the 10 s tick), docs/spec/data.md#postgresql (`role_status`, `stopped` at
 // a clean stop), docs/spec/flow.md#alerts, the rows read back here.
 #[tokio::test]
@@ -92,13 +91,6 @@ async fn tick_writes_its_row() {
     m.status(at(NOW + 60_000), State::Stopped).await;
     let roles = reader.snapshot(0).await.unwrap().roles;
     assert_eq!(roles[0].state, State::Stopped);
-    assert_eq!(alerts::maintain_down(&roles, NOW + 86_400_000), None);
-    m.status(at(NOW + 70_000), State::Running).await;
-    let roles = reader.snapshot(0).await.unwrap().roles;
-    assert_eq!(
-        alerts::maintain_down(&roles, NOW + 101_000).as_deref(),
-        Some("maintain status row 31 s old")
-    );
     if let Some(lock) = m.lock.take() {
         lock.release().await.unwrap();
     }

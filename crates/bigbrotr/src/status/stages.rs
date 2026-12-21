@@ -19,11 +19,6 @@ pub(crate) struct Collect {
     pub(crate) memory: Memory,
     pub(crate) history: History,
     pub(crate) stages: Stages,
-    /// The value of `RoleDown` for maintain as collect judged it at this tick: collect evaluates only this rule, so a
-    /// dead evaluator shows in `status` (docs/spec/flow.md#alerts). Absent while maintain ticks, stopped cleanly, or
-    /// never ran.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) maintain_down: Option<String>,
 }
 
 /// The lags that collect measures, each a p95 of the last minute, in seconds.
