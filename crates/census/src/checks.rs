@@ -13,8 +13,8 @@
 //! relay text never enters a log.
 //!
 //! The loop of rounds does not run these checks yet: a census epoch takes a check row only with the copy of its
-//! relay, which the census cannot read yet (#1950); `cycle` stores them from #1951, and the role builds its `Net` from
-//! #1952.
+//! relay, which the census cannot read yet (#1950); `cycle` stores them from #1951. The role builds its `Net`, which
+//! its validation attempts use already (`validate`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
@@ -60,14 +60,40 @@ const CLOSE_WAIT: Duration = Duration::from_secs(1);
 const SEND_WAIT: Duration = Duration::from_secs(10);
 const HOUR_MS: i64 = 3_600_000;
 
-/// What the checks of a round dial with: the one guard, resolver and per-address table of the process, its clock
-/// (the waits between two starts on a host), and the coordination rows of the shared budget.
+/// What the checks of a round and the validation attempts dial with: the one guard, resolver and per-address table of
+/// the process, its clock (the waits between two starts on a host), and the coordination rows of the shared budget.
 pub struct Net<R> {
-    pub guard: Guard,
-    pub resolver: R,
-    pub table: Table,
-    pub clock: Arc<dyn Clock>,
-    pub coordination: Coordination,
+    pub(crate) guard: Guard,
+    pub(crate) resolver: R,
+    pub(crate) table: Table,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) coordination: Coordination,
+}
+
+impl<R> Net<R> {
+    /// The dialer of a census run, with `table` paced at `gap`, the census part of `[resources]
+    /// new_connections_per_second` (docs/spec/census.md#pace, rule 6): every open of a check or of a validation
+    /// attempt waits for its turn, one every `gap` over all addresses. The table is paced here, before any dial, and
+    /// every dial path of the census takes this `Net`. The wait for a turn is outside the open timeout and `ms`
+    /// (`net::dial::dial`), so a check that waits is late, never failed; its `at` stays the start of the check, the
+    /// instant of its count. A zero gap paces nothing: the role passes the gap of `config check`, never zero.
+    pub fn new(
+        guard: Guard,
+        resolver: R,
+        table: Table,
+        clock: Arc<dyn Clock>,
+        coordination: Coordination,
+        gap: Duration,
+    ) -> Net<R> {
+        table.pace(gap);
+        Net {
+            guard,
+            resolver,
+            table,
+            clock,
+            coordination,
+        }
+    }
 }
 
 /// The rows of the checks of one round and the copies of the hosts they cite.
@@ -424,7 +450,7 @@ fn host_copy(r: &CensusRelay) -> HostCopy {
     }
 }
 
-fn system_time(ms: i64) -> SystemTime {
+pub(crate) fn system_time(ms: i64) -> SystemTime {
     let d = Duration::from_millis(ms.unsigned_abs());
     if ms >= 0 {
         UNIX_EPOCH + d
