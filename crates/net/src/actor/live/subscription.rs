@@ -69,8 +69,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// when the token bucket held some of its unread time, whether it ended a session or came in the wait of the
     /// restart: a relay above the bucket never reads 60 s without a pause, so it ends one session only. A wait on this
     /// side alone (a permit, the message pool, the cold quota, the channel) is no fault of the relay: it ends the
-    /// session and counts nothing. The third count within the hour closes the subscription for the no-thrash
-    /// hour (docs/spec/collect.md#live, rules 1 to 3).
+    /// session and counts nothing. The third count within the hour closes the subscription for the no-thrash hour
+    /// (docs/spec/collect.md#live, rules 1 to 3).
     pub(super) async fn pause_passed(&mut self, c: &mut Conn, now: Duration, pass: Pass) {
         if !c.live.subscribed {
             return;

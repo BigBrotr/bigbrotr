@@ -358,7 +358,7 @@ impl Pauses {
         }
         let mut inside = self.spans.iter().filter(|s| !s.within(now).is_zero());
         let first = inside.clone().next().map(|s| s.from_ms);
-        let bucket = inside.any(|s| s.bucket) || (self.counts.is_some() && self.bucket);
+        let bucket = inside.any(|s| s.bucket) || self.bucket;
         let first = first.or(self.counts.map(|(_, ms)| ms));
         self.spans.clear();
         self.counts = None;
