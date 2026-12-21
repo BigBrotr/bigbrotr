@@ -33,7 +33,8 @@ bigbrotr-net = { workspace = true, features = ["test-dial"] }
 bigbrotr-replay.workspace = true
 # TempDb and the census writer as the user census (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+# test-util: the paused clock of the test of the pace of a validation pass (`validate::seeds_paced`).
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true
