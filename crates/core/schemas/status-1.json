@@ -543,6 +543,30 @@
         "repeated_bodies_ratio"
       ]
     },
+    "KeepNext": {
+      "description": "The month that `keep` removes next: `status` prints \"keep removes 2025-06 in 23 h (keep = 18 months)\".",
+      "type": "object",
+      "properties": {
+        "at_ms": {
+          "description": "The time from which maintain removes it, 24 h after the announcement.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "keep": {
+          "description": "The value of the key `keep` that chose it, as the file writes it: `18 months`, `390GB`.",
+          "type": "string"
+        },
+        "month": {
+          "description": "The `created_at` month that goes, `YYYY-MM`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "month",
+        "at_ms",
+        "keep"
+      ]
+    },
     "Lag": {
       "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A\nstage with no sample is null.",
       "type": "object",
@@ -622,6 +646,17 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "keep": {
+          "description": "The removal that `keep` has announced (docs/spec/config.md#keep); null while none is announced.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeepNext"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "next": {
           "type": "array",

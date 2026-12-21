@@ -1476,6 +1476,67 @@ async fn set_grown_after_its_count_is_no_age() {
     assert_eq!(refused_and_reconciled(&tap).0, [w, newer]);
 }
 
+/// Property (case table): a refused piece whose count its newer piece and the set that the relay served prove to be
+/// no size refusal asks one more `COUNT` for proof of its age; when that `COUNT` gets `CLOSED` or silence, nothing
+/// proves the age: the piece is cut as one refused for its size, the session goes on without `COUNT`, and it never
+/// ends `refused_age` (docs/spec/collect.md#nip77, "Windows"). The relay holds 1,000 events over 8 days and serves
+/// any set; the tap refuses the `NEG-OPEN` of the whole window and of its older half with `NEG-ERR blocked: too old`
+/// and a maximum of 500, then passes every request; it answers the second `COUNT` of the older half with `CLOSED`, or
+/// drops it. Source of truth: the corpus spread evenly; the tap's log of the windows.
+#[tokio::test(start_paused = true)]
+async fn second_count_unanswered_is_no_age() {
+    let w = eight_days();
+    let mid = w.t_from + 4 * DAY;
+    let older = Window {
+        t_from: w.t_from,
+        t_to: mid,
+    };
+    let newer = Window {
+        t_from: mid,
+        t_to: w.t_to,
+    };
+    for silent in [false, true] {
+        let (counted, refused) = (AtomicU64::new(0), AtomicU64::new(0));
+        let play = Play {
+            up: Box::new(move |text| {
+                let sub = text.split('"').nth(3).unwrap_or_default();
+                if text.starts_with(r#"["COUNT""#) && counted.fetch_add(1, Ordering::SeqCst) == 3 {
+                    if silent {
+                        return Up::Later(Vec::new());
+                    }
+                    return Up::Answer(format!(r#"["CLOSED","{sub}","error: try later"]"#));
+                }
+                if text.starts_with(r#"["NEG-OPEN""#)
+                    && number(text, "since") < mid
+                    && refused.fetch_add(1, Ordering::SeqCst) < 2
+                {
+                    return Up::Answer(format!(r#"["NEG-ERR","{sub}","blocked: too old",500]"#));
+                }
+                Up::Pass(text.to_owned())
+            }),
+            ..Play::pass()
+        };
+        let (got, tap) = blocked_row(w, 1_000_000, play).await;
+        assert_eq!(
+            (got.end.status, got.end.window),
+            (Status::Ok, w),
+            "silent {silent}"
+        );
+        assert_eq!(got.end.remote_ids, 1_000);
+        assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), 1_000);
+        // The whole window, its newer half, its older half, and the older half again: no answer to the last.
+        let counted: Vec<Window> = frames(&tap, "COUNT", true).iter().map(asked).collect();
+        assert_eq!(counted, [w, newer, older, older], "silent {silent}");
+        assert_eq!(counts(&tap), [1_000, 500, 500]);
+        let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+        let quarter = |i: u64| Window {
+            t_from: w.t_from + 2 * i * DAY,
+            t_to: w.t_from + 2 * (i + 1) * DAY,
+        };
+        assert_eq!(opens, [w, newer, older, quarter(1), quarter(0)]);
+    }
+}
+
 /// Property: `stop` between the pieces of a refused window ends the session `interrupted` at that instant, covering
 /// nothing: the lists of the piece that completed were reported, no piece is asked after the stop, and every permit
 /// returns. The relay refuses the window and its newer half, serves the newest quarter, and never answers the `COUNT`
@@ -2460,9 +2521,12 @@ async fn history_dial_refused() {
 }
 
 /// A NIP-77 relay whose first session ran `ok` and left the history socket open, then every request slot of its host
-/// taken for the minute: the next session's `COUNT` waits for a slot with no dial and no read on the way. The tap,
-/// the run, and the number of `COUNT`s sent so far.
-async fn waiting_for_a_slot(w: Window) -> (bigbrotr_replay::Handle, Tap, Run, usize) {
+/// taken for the minute: the next session's `COUNT`, against `local`, waits for a slot with no dial and no read on the
+/// way. The tap, the run, and the number of `COUNT`s sent so far.
+async fn waiting_for_a_slot(
+    w: Window,
+    local: Option<LocalSet>,
+) -> (bigbrotr_replay::Handle, Tap, Run, usize) {
     let (net, tap, mut run) = nip77(spread(100, w, 22), 1_000_000, Play::pass(), limits()).await;
     run.actor.history(w, Class::Nip77, SessionId(101), None);
     assert_eq!(
@@ -2471,7 +2535,7 @@ async fn waiting_for_a_slot(w: Window) -> (bigbrotr_replay::Handle, Tap, Run, us
     );
     while run.table.try_request(&run.url).is_ok() {}
     let counts = frames(&tap, "COUNT", true).len();
-    run.actor.history(w, Class::Nip77, SessionId(102), None);
+    run.actor.history(w, Class::Nip77, SessionId(102), local);
     let open = run.held().await;
     assert!(matches!(open, Report::SessionOpen(o) if o.session == SessionId(102)));
     for _ in 0..100 {
@@ -2491,7 +2555,7 @@ async fn credit_0_while_waiting_for_a_slot() {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let (_net, tap, mut run, counts) = waiting_for_a_slot(w).await;
+    let (_net, tap, mut run, counts) = waiting_for_a_slot(w, None).await;
     run.pool.credit().set(0);
     let (before, end) = run.until_end().await;
     assert_eq!((end.session, end.status), (SessionId(102), Status::Budget));
@@ -2499,6 +2563,23 @@ async fn credit_0_while_waiting_for_a_slot() {
     assert!(before.is_empty(), "{before:?}");
     assert_eq!(frames(&tap, "COUNT", true).len(), counts);
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Property: while the `COUNT` of a session waits for a slot of the host ceiling on the open history socket, the
+/// status snapshot holds the permit of its local set (`credit_bytes`, docs/spec/flow.md#status); before, it held 0 up
+/// to the first read. Source of truth: the pool's own count, and 40 B per id of the set.
+#[tokio::test(start_paused = true)]
+async fn credit_while_waiting_for_a_slot() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let local = LocalSet(local_of(&spread(1_000, w, 23)));
+    let (_net, tap, run, counts) = waiting_for_a_slot(w, Some(local)).await;
+    assert_eq!(frames(&tap, "COUNT", true).len(), counts);
+    let held = run.pool.in_use(PoolKind::History);
+    assert_eq!(held, 1_000 * LOCAL_ID_BYTES);
+    assert_eq!(run.actor.status().credit_bytes, held);
 }
 
 /// Property: a refusal of another session of the host, while this session's request waits for room under the host
@@ -2511,7 +2592,7 @@ async fn pause_while_waiting_for_a_slot() {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let (_net, tap, mut run, counts) = waiting_for_a_slot(w).await;
+    let (_net, tap, mut run, counts) = waiting_for_a_slot(w, None).await;
     run.table
         .refused(&run.url, Refusal::ClosedRateLimited, Some(120), 0);
     let (before, end) = run.until_end().await;
@@ -2530,7 +2611,7 @@ async fn stop_while_waiting_for_a_slot() {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let (_net, tap, run, counts) = waiting_for_a_slot(w).await;
+    let (_net, tap, run, counts) = waiting_for_a_slot(w, None).await;
     let stopped_ms = run.clock.unix_ms();
     let pool = run.pool.clone();
     let rest = run.stop(Stop::Removed).await;
