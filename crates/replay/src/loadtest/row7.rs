@@ -61,6 +61,8 @@ const FILL_PER_S: f64 = 200.0;
 const FILL_MONTHS: u32 = 3;
 /// The flood relay: fed relay 0, with new events that no other relay gives, below its live token bucket of 500
 /// events a second (docs/spec/collect.md#live), so its sole-source share is above `SOLE_SOURCE_HIGH` from the start.
+/// It holds them (`Relays::hold`): a copy that a guard or the pause limit leaves unread in its socket comes back by
+/// the recovery of the gap, as from a relay of the network, and row 0 judges that.
 const FLOOD: u16 = 0;
 const FLOOD_PER_S: f64 = 450.0;
 /// The events of one batch of a generated source; two batches wait ahead of the feed.
@@ -360,7 +362,8 @@ async fn run_in(args: &Args, dir: &Path, compose: &Path, shape: &Shape) -> io::R
     let volume = dir.join("volume");
     std::fs::create_dir_all(&volume)?;
     std::fs::File::create(volume.join("volume.img"))?.set_len(VOLUME_BYTES)?;
-    let net = Relays::spawn(NORMAL, &dir.join("served.log"), None, LIVE_BUDGET).await?;
+    let mut net = Relays::spawn(NORMAL, &dir.join("served.log"), None, LIVE_BUDGET).await?;
+    net.hold(usize::from(FLOOD));
     let urls: Vec<String> = (0..NORMAL).map(|i| net.registry_url(i)).collect();
     let ips: Vec<_> = (0..NORMAL).map(|i| net.ip(i)).collect();
     let share = CORPUS_R / float(u64::try_from(RELAYS).unwrap_or(1));

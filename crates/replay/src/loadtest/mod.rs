@@ -255,6 +255,8 @@ const RELAYS_PER_ADDRESS: usize = 32;
 pub struct Relays {
     servers: Vec<Handle>,
     budget: LiveBudget,
+    /// The relay that holds what it is fed (`Relays::hold`).
+    holding: Option<usize>,
 }
 
 /// The loopback address `k` of the replay relays, from `RELAYS_AT` on. One past 127.0.2.254 is an error, never
@@ -341,7 +343,15 @@ impl Relays {
         Ok(Relays {
             servers,
             budget: LiveBudget::new(budget),
+            holding: None,
         })
+    }
+
+    /// From now on relay `relay` holds each event that it is fed, as a relay does, and answers a `REQ` or a NIP-77
+    /// session for the past with it (`Handle::publish`): the flood relay of row 7, whose gaps come back only by a
+    /// recovery or a history session (docs/spec/code.md#load-row7). Its live copies take no room of the budget.
+    fn hold(&mut self, relay: usize) {
+        self.holding = Some(relay);
     }
 
     /// Stops every relay: no listener, no connection, so collect can neither read nor reconnect.
@@ -389,7 +399,11 @@ impl Relays {
 
     fn feed(&self, relay: usize, event: &bigbrotr_core::Event) {
         let (server, r) = self.at(relay);
-        server.feed(r, event, &self.budget);
+        if self.holding == Some(relay) {
+            server.publish(r, event.clone());
+        } else {
+            server.feed(r, event, &self.budget);
+        }
     }
 
     /// The URL of the served log of relay `relay`.
@@ -2729,6 +2743,64 @@ mod tests {
             std::thread::yield_now();
         }
         true
+    }
+
+    // Property: a relay that holds what it is fed (the flood relay of row 7) sends each copy live as the others do,
+    // and answers a `REQ` for the past with every copy fed to it, also one fed while no client read it (a gap of the
+    // live session), each with a served-log line; a relay that does not hold answers the same `REQ` with nothing.
+    // Source of truth: the copies fed here, and the messages that the clients read with tungstenite.
+    #[test]
+    fn a_held_relay_answers_a_recovery_with_what_it_was_fed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = temp_log("held");
+        let mut net = rt
+            .block_on(Relays::spawn(2, &log, None, LIVE_BUDGET))
+            .unwrap();
+        net.hold(0);
+        let key = &crate::fixtures::keys()[0];
+        let base = crate::fixtures::signed(key, 1_700_000_000, Kind(1), Vec::new(), "c".into());
+        let (live, gap) = (copy(&base, 1), copy(&base, 2));
+        let mut ws = subscribed(&net, 0);
+        for relay in [0, 1] {
+            net.feed(relay, &live);
+        }
+        end(&net, 0);
+        assert_eq!(read_to_end(&mut ws), [hex(&live.id.0)]);
+        drop(ws);
+        assert!(gone(&net, 0), "the live connection did not end");
+        for relay in [0, 1] {
+            net.feed(relay, &gap);
+        }
+        let asked = |relay: usize| -> Vec<String> {
+            let (server, r) = net.at(relay);
+            let tcp = TcpStream::connect(server.addr(r)).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(120)))
+                .unwrap();
+            let (mut ws, _) = tungstenite::client::client(server.url(r), tcp).unwrap();
+            let since = base.created_at - 120;
+            ws.send(Message::text(
+                json!(["REQ", "r", {"since": since}]).to_string(),
+            ))
+            .unwrap();
+            let mut ids = Vec::new();
+            loop {
+                let msg = text(&mut ws);
+                if msg == json!(["EOSE", "r"]) {
+                    ids.sort();
+                    return ids;
+                }
+                assert_eq!(msg[0], "EVENT");
+                ids.push(msg[2]["id"].as_str().unwrap().to_owned());
+            }
+        };
+        let mut both = vec![hex(&live.id.0), hex(&gap.id.0)];
+        both.sort();
+        assert_eq!(asked(0), both);
+        assert!(asked(1).is_empty());
+        let url = net.served_url(0);
+        let lines = served(&log);
+        assert!(lines.iter().all(|(u, _)| *u == url), "{lines:?}");
+        assert_eq!(lines.len(), 3, "one live copy and two answered: {lines:?}");
     }
 
     // Property: a connection that ends gives the bytes of its unsent copies back, so the budget does not shrink over
