@@ -3,6 +3,9 @@
 # of tests/load/compose.yaml and the test corpus, with the flags of this command; it prints rows_passed <n> last.
 # tools/longrun job loadtest runs it. The test corpus is read only: BB_CORPUS, default the archive of the dev host.
 #   tests/load/run [--rows 0-5] [--steps 1,10,50,100] [--minutes 20] [--memory 24GB] [--quick]
+#   tests/load/run --rows 6,7 [--quick]   the v0.3 rows: the id_index rebuild at 10 x live, and the guards and
+#                                   prune --before on an 8 GiB volume (tests/load/row7.yaml: ClickHouse privileged,
+#                                   its data on a loop device of a file in the run's work folder); no step
 #   tests/load/run --scale [--minutes 20] [--quick]       one step of the scale test (5,000 relays)
 #   tests/load/run --read-load [--minutes 20] [--quick]   the read load, three phases
 #   tests/load/run --machine ssd|hdd [--rows 0,1,3] [--steps 1,10]

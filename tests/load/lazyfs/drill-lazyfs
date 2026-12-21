@@ -1,0 +1,17 @@
+#!/bin/bash
+# One command to LazyFS of the crash drill (docs/spec/code.md#crash-drill) through its FIFO, and its answer.
+#   drill-lazyfs COMMAND PATTERN   sends COMMAND and prints the first line of the LazyFS log after it that matches
+#                                  the extended regular expression PATTERN
+# The caller sends the next command only after the answer: LazyFS reads its FIFO in chunks, and two lines in one
+# chunk are one wrong command. It fails after 600 tries of 0.2 s, about 2 minutes, so a LazyFS that never answers
+# stops the drill, not only the timeout of its job.
+set -eu
+log=/run/drill/lazyfs.log
+from=$(($(wc -l < "$log") + 1))
+echo "$1" > /run/drill/faults.fifo
+tries=0
+until tail -n "+$from" "$log" | grep -m 1 -E "$2"; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 600 ] || { echo "drill-lazyfs: no answer of LazyFS to $1" >&2; exit 1; }
+  sleep 0.2
+done

@@ -46,6 +46,9 @@ pub const RELAY_STATUS: &str =
     "postgresql('postgres:5432', 'bigbrotr', 'relay_status', 'bigbrotr', 'bigbrotr')";
 pub const REGISTRY: &str =
     "postgresql('postgres:5432', 'bigbrotr', 'relay', 'bigbrotr', 'bigbrotr')";
+/// The row `governor` of collect (docs/spec/data.md#postgresql), which row 7 reads at each of its readings.
+pub const GOVERNOR: &str =
+    "postgresql('postgres:5432', 'bigbrotr', 'governor', 'bigbrotr', 'bigbrotr')";
 
 /// The SQL users of the user step of `migrate` (docs/spec/deploy.md#secrets): the `secrets` of `migrate` in
 /// tests/load/compose.yaml, one file `ch_<user>` each.
@@ -282,6 +285,27 @@ impl Stack {
         })
     }
 
+    /// Adds the keys `collect` to the table `[collect]` and the keys `resources` to the table `[resources]` of the
+    /// `bigbrotr.toml` of `prepare`, each one or more lines (`since = "2026-10-01"`): row 7 writes the window of
+    /// history and `disk_free_min`. `[resources]` is the last table of that file, so its keys go at the end.
+    pub fn add_keys(&self, collect: &str, resources: &str) -> io::Result<()> {
+        let path = self.dir.join("bigbrotr.toml");
+        let toml = std::fs::read_to_string(&path)?;
+        if !toml.starts_with("[collect]\n") {
+            return Err(failed(
+                "bigbrotr.toml of the stack",
+                "it does not start with [collect]",
+            ));
+        }
+        let toml = toml.replacen("[collect]\n", &format!("[collect]\n{collect}\n"), 1);
+        std::fs::write(&path, format!("{toml}{resources}\n"))
+    }
+
+    /// The Compose project of the stack: the container of a `run --name` takes it as its prefix.
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
     /// Reads `file` after the files before it: Compose merges each service of it into theirs.
     pub fn and_file(mut self, file: &Path) -> Stack {
         self.compose.push(file.to_owned());
@@ -306,7 +330,10 @@ impl Stack {
         for file in &self.compose {
             c.arg("-f").arg(file);
         }
+        // BB_LOAD_TAG: the tag of the images that the stack builds, its project, so a build of another checkout never
+        // replaces the image of this one between its build and its start (#1955).
         c.args(args)
+            .env("BB_LOAD_TAG", &self.project)
             .envs(self.env.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null());
         c

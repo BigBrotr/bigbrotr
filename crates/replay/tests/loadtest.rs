@@ -14,7 +14,7 @@ use bigbrotr_replay::loadtest::ch::Ch;
 use bigbrotr_replay::loadtest::pass::{self, Item, Op, ROW5_PARTS, ROWS, Verdict};
 use bigbrotr_replay::loadtest::report::Measure;
 use bigbrotr_replay::loadtest::stack::Container;
-use bigbrotr_replay::loadtest::{oom, row4, stack};
+use bigbrotr_replay::loadtest::{oom, row4, row7, stack};
 use serde_json::json;
 
 const EXIT: &str = include_str!("../../../docs/EXIT.md");
@@ -77,7 +77,7 @@ fn numbers(cell: &str) -> Vec<f64> {
     out
 }
 
-// Property: every pass value and setup number the harness uses for rows 0 to 5 is the number of the cell of
+// Property: every pass value and setup number the harness uses for rows 0 to 7 is the number of the cell of
 // docs/EXIT.md#load-test at the same place, and the stage is the cell's. Source of truth: the table, read here by a
 // parser that shares no code with the harness.
 #[test]
@@ -180,8 +180,8 @@ fn measures(row: u8, failing: &str) -> Vec<Measure> {
 // Property: the harness holds one named check per part of row 5 of docs/EXIT.md#load-test: the cell, split at `;`,
 // has the parts of `ROW5_PARTS` in their order, their measures are those of the items of row 5 in that order and
 // the names of row 5 of docs/spec/code.md#load-report; each measure at its pass value passes the row, and each one
-// alone at a failing value fails the row with its name and no other. The same for row 4. Source of truth: the two
-// documents, read here by a parser that shares no code with the harness.
+// alone at a failing value fails the row with its name and no other. The same for rows 4, 6 and 7. Source of truth:
+// the two documents, read here by a parser that shares no code with the harness.
 #[test]
 fn row5_checks_every_part() {
     let (_, _, cell) = exit_rows().into_iter().find(|(r, _, _)| *r == 5).unwrap();
@@ -194,7 +194,7 @@ fn row5_checks_every_part() {
         .iter()
         .flat_map(|(_, m)| m.iter().copied())
         .collect();
-    for row in [4, 5] {
+    for row in [4, 5, 6, 7] {
         let r = ROWS.iter().find(|r| r.row == row).unwrap();
         let names = pass::measures_of(r);
         assert_eq!(names, code_md_measures(&row.to_string()), "row {row}");
@@ -1214,6 +1214,191 @@ fn oom_kill_skips_a_start_the_harness_made() {
     docker(&["stop", id]);
     docker(&["start", id]);
     assert_eq!(watch.end(now_ms(), &[made, other]).unwrap(), 1);
+}
+
+// Property: the bytes that the prune frees are those of the active parts of the months before its month: a month
+// before it counts, its own month never, and a dropped month no more. Source of truth: `bytes_on_disk` of
+// `system.parts`, summed per partition here.
+#[test]
+fn the_freed_bytes_are_the_months_before_the_prune() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    // In 2023-11, 2023-12 and 2024-01.
+    for created_at in [1_700_000_000_u64, 1_702_600_000, 1_705_300_000] {
+        ch.query(&format!(
+            "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {created_at}, unhex(lpad(hex(number), 64, '0')), 1, 'live', 0, now64(3), 1, 1 FROM numbers(1000)"
+        ))
+        .unwrap();
+    }
+    let part = |p: &str| -> u64 {
+        ch.query(&format!(
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = '{name}' AND partition_id = '{p}'"
+        ))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+    };
+    let (nov, dec) = (part("202311"), part("202312"));
+    assert!(nov > 0 && dec > 0, "{nov} {dec}");
+    assert_eq!(row7::month_bytes(ch, name, 202_312).unwrap(), nov);
+    assert_eq!(row7::month_bytes(ch, name, 202_401).unwrap(), nov + dec);
+    ch.query(&format!(
+        "ALTER TABLE {name}.sightings DROP PARTITION ID '202311'"
+    ))
+    .unwrap();
+    assert_eq!(row7::month_bytes(ch, name, 202_401).unwrap(), dec);
+}
+
+// Property: an insert that ClickHouse refuses because free disk is under `min_free_disk_bytes_to_perform_insert`
+// counts as a rejected insert of row 7, and fails row 7 with that measure named alone, while every other measure of
+// the row is at its pass value; the same row with no rejected insert passes; an insert of another database or of
+// before the window counts not. Source of truth: the engine setting of a table of the migration raised above the
+// free disk by hand, and the refusal (`NOT_ENOUGH_SPACE`) that ClickHouse answers to the insert.
+#[test]
+fn row7_fails_on_a_rejected_insert() {
+    let db = TempCh::new();
+    let other = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    other.table("sightings");
+    // The clock of the server, which writes the times of `system.query_log`.
+    let now = || -> u64 {
+        ch.query("SELECT toUnixTimestamp64Milli(now64(3))")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    // Before the window: a refusal that the count leaves out.
+    let raise = |db: &str| {
+        ch.query(&format!(
+            "ALTER TABLE {db}.sightings MODIFY SETTING min_free_disk_bytes_to_perform_insert = 1000000000000000000"
+        ))
+        .unwrap();
+    };
+    raise(name);
+    assert!(ch.query(&sighting(name, 1, 1, "live", T0)).is_err());
+    // The window opens at the next millisecond of the server, after the refusal before it.
+    let from = now() + 1;
+    while now() < from {}
+    let refused = ch.query(&sighting(name, 1, 2, "live", T0)).unwrap_err();
+    assert!(
+        refused.to_string().contains("NOT_ENOUGH_SPACE"),
+        "{refused}"
+    );
+    raise(&other.name);
+    assert!(ch.query(&sighting(&other.name, 1, 3, "live", T0)).is_err());
+    let n = row7::rejected_inserts(ch, name, from).unwrap();
+    assert_eq!(n, 1);
+
+    let mut facts = row7::Facts {
+        volume_bytes: row7::VOLUME_BYTES,
+        judged: row7::Judged {
+            history: Some((1, 4_900_000_000)),
+            collection: Some((2, 3_900_000_000)),
+            credit_zero_tick: Some(3),
+            credit_zero_ticks: Some(1),
+            live_held_at_guard: Some(0),
+            live_before: 10,
+        },
+        inserts_rejected: n,
+        prune_freed_bytes: 1,
+        resume_s: 1.0,
+        gaps_not_req: 0,
+    };
+    let row = ROWS.iter().find(|r| r.row == 7).unwrap();
+    let judged = |f: &row7::Facts| {
+        let m: Vec<Measure> = row7::measures(f)
+            .into_iter()
+            .map(|(name, v)| Measure::new(7, None, name, json!(v)))
+            .collect();
+        pass::judge(row, &m, None)
+    };
+    assert_eq!(
+        judged(&facts),
+        Verdict::Fail(vec!["inserts_rejected 1 against 0".to_owned()])
+    );
+    facts.inserts_rejected = 0;
+    assert_eq!(judged(&facts), Verdict::Pass);
+}
+
+// Property: a live session that ended `interrupted` in the window returns as `req` only through a recovery of
+// docs/spec/collect.md#live: a `req` session of the same relay that started at or after the end of the live
+// session, with no `limit`, whose `since` and `until` hold that end. A gap with no `req`, with a page of history
+// (`limit` 500), with a `req` that started before the gap, with a `req` from after the gap start or of another relay
+// counts; a live session that ended `ok` or outside the window counts not. Source of truth: the session rows planted
+// here.
+#[test]
+fn gaps_return_only_as_a_recovery() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sessions");
+    let gap = T0;
+    let s = gap / 1000;
+    let req = |id: u64, relay: u32, started: u64, filter: String| {
+        ch.query(&format!(
+            "INSERT INTO {name}.sessions (id, relay, access, method, filter, started, ended, status) VALUES \
+             ({id}, {relay}, 'anon', 'req', '{filter}', fromUnixTimestamp64Milli({started}), \
+             fromUnixTimestamp64Milli({}), 'interrupted')",
+            started + 100
+        ))
+        .unwrap();
+    };
+    for relay in 1..=7 {
+        ch.query(&live_session(
+            name,
+            relay,
+            u64::from(relay),
+            gap - 60_000,
+            gap,
+            "interrupted",
+        ))
+        .unwrap();
+    }
+    ch.query(&live_session(name, 8, 8, gap - 60_000, gap, "ok"))
+        .unwrap();
+    ch.query(&live_session(
+        name,
+        9,
+        9,
+        gap - 600_000,
+        gap - 300_000,
+        "interrupted",
+    ))
+    .unwrap();
+    let window = |since: u64, until: u64| format!("{{\"since\":{since},\"until\":{until}}}");
+    // Relay 1: its recovery. Relay 2: none.
+    req(101, 1, gap + 5_000, window(s - 120, s + 5));
+    // Relay 3: a page of history over the gap.
+    req(
+        103,
+        3,
+        gap + 5_000,
+        format!(
+            "{{\"since\":{},\"until\":{},\"limit\":500}}",
+            s - 120,
+            s + 5
+        ),
+    );
+    // Relay 4: a recovery that started before the gap.
+    req(104, 4, gap - 10_000, window(s - 130, s - 10));
+    // Relay 5: a later request that does not reach back to the gap start.
+    req(105, 5, gap + 5_000, window(s + 1, s + 5));
+    // Relay 6: the recovery of relay 7, not its own. Relay 7: its recovery.
+    req(106, 7, gap + 5_000, window(s - 120, s + 5));
+    assert_eq!(
+        row7::gaps_not_req(ch, name, gap - 120_000, gap + 1).unwrap(),
+        5
+    );
+    req(107, 6, gap + 6_000, window(s - 120, s + 6));
+    req(108, 2, gap + 6_000, window(s - 120, s + 6));
+    assert_eq!(
+        row7::gaps_not_req(ch, name, gap - 120_000, gap + 1).unwrap(),
+        3
+    );
 }
 
 /// A live session row of `relay` with key `id`, written as collect writes its final row (ReplacingMergeTree by
@@ -3227,6 +3412,15 @@ services:
       migrate: {condition: service_completed_successfully}
 "#;
 
+    /// The failed checks that the error of gates/wait-healthy names. It names the failing streak that it read, not the
+    /// retries: Docker runs the next check one interval later, and on a busy host the next read of the state can come
+    /// after it. Seen on a hosted runner: "3 checks failed in a row" at retries 2 (#1958).
+    fn failed_checks(err: &str) -> u32 {
+        err.split_once(" checks failed in a row")
+            .and_then(|(before, _)| before.rsplit(' ').next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no failed checks named: {err}"))
+    }
+
     /// Writes the file `name` into the folder that every service sees as `/shared`.
     fn mark(t: &TempStack, name: &str) {
         std::fs::write(t.dir.join(name), b"").unwrap();
@@ -3380,8 +3574,9 @@ services:
 
     // Property: the start ends with an error, and no later step runs, when migrate exits with another code than 0
     // (collect then has no container), and when collect fails its own health checks `retries` times in a row (the
-    // error names them). Source of truth: the exit code that the compose file gives migrate, the containers that
-    // `docker compose ps` lists, and the retries of the compose file.
+    // error names the failed checks that ended it: at least the retries, and fewer than the 600 of the compose file
+    // when `COLLECT_RETRIES` is not set). Source of truth: the exit code that the compose file gives migrate, the
+    // containers that `docker compose ps` lists, and the retries of the health check as `docker inspect` reports them.
     #[test]
     fn the_start_ends_on_a_failed_migrate_and_on_failed_checks() {
         let mut t = temp_stack(ORDERED);
@@ -3398,7 +3593,18 @@ services:
         t.stack.set_env("MIGRATE_EXIT", "0".to_owned());
         t.stack.set_env("COLLECT_RETRIES", "2".to_owned());
         let err = t.stack.start_all().unwrap_err().to_string();
-        assert!(err.contains("2 checks failed in a row"), "{err}");
+        let streak = failed_checks(&err);
+        let collect = t.stack.run(&["ps", "-a", "-q", "collect"]).unwrap();
+        let retries: u32 = docker(&[
+            "inspect",
+            "-f",
+            "{{.Config.Healthcheck.Retries}}",
+            collect.trim(),
+        ])
+        .parse()
+        .unwrap();
+        assert_eq!(retries, 2);
+        assert!((retries..600).contains(&streak), "{err}");
     }
 
     // Property: the exit code of a service whose container exited before the wait began is the code of that
@@ -3548,10 +3754,10 @@ services:
     // starts with a budget of 5 retries, a pause of more than one interval in its start included. With a start
     // period in place of the retries (the head of round 1 of #1972) the same input ended with "2 checks failed in a
     // row": after an unpause Docker counts each failed check of the start period. A budget of 2 retries ends the
-    // start of the same engine at its second failed check (restricted: the budget holds), and an engine that exits
-    // ends it at once (hostile: no wait of the whole budget for a dead engine). Source of truth: the tries that the
-    // check counts in its container, the failing streak and state that `docker inspect` reports, and Docker's own
-    // count of failed checks for the span of the pause.
+    // start of the same engine from its second failed check on, before its fifth check passes (restricted: the budget
+    // holds), and an engine that exits ends it at once (hostile: no wait of the whole budget for a dead engine).
+    // Source of truth: the tries that the check counts in its container, the failing streak and state that `docker
+    // inspect` reports, and Docker's own count of failed checks for the span of the pause.
     #[test]
     fn a_slow_first_start_of_an_engine_holds_through_a_pause() {
         let mut slow = load_stack(&[SLOW_ENGINE]);
@@ -3584,7 +3790,8 @@ services:
             .stack
             .set_env("BB_LOAD_START_RETRIES", "2".to_owned());
         let err = counted.stack.start(&["postgres"]).unwrap_err().to_string();
-        assert!(err.contains("2 checks failed in a row"), "{err}");
+        // At least the 2 retries, and before the fifth check, which passes.
+        assert!((2..5).contains(&failed_checks(&err)), "{err}");
 
         let dead = load_stack(&[
             SLOW_ENGINE,
@@ -4296,4 +4503,262 @@ fn dead_work_removed() {
     assert!(runs.join("none/work/store/events.bin").exists());
     assert!(remove_dead_work(&runs.join("absent")).unwrap().is_empty());
     std::fs::remove_dir_all(&runs).unwrap();
+}
+
+/// The collect image of tests/load/compose.yaml, built from tests/load/Dockerfile.
+mod image {
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    use super::{TempStack, docker, fresh_name, stack};
+
+    /// A source tree in the layout that tests/load/Dockerfile copies: the crate `bigbrotr-net` with the feature
+    /// `test-dial` and the constant `MARK`, and the binary `bigbrotr`, which prints it. Every file has the time
+    /// `mtime`: COPY keeps it, and cargo judges a workspace crate fresh by it.
+    fn tree(dir: &Path, mark: &str, mtime: SystemTime) {
+        let files = [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/net\", \"crates/bigbrotr\"]\nresolver = \"3\"\n".to_owned(),
+            ),
+            (
+                "Cargo.lock",
+                "version = 4\n\n[[package]]\nname = \"bigbrotr\"\nversion = \"0.1.0\"\ndependencies = [\n \
+                 \"bigbrotr-net\",\n]\n\n[[package]]\nname = \"bigbrotr-net\"\nversion = \"0.1.0\"\n"
+                    .to_owned(),
+            ),
+            (
+                "crates/net/Cargo.toml",
+                "[package]\nname = \"bigbrotr-net\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\n\
+                 test-dial = []\n"
+                    .to_owned(),
+            ),
+            (
+                "crates/net/src/lib.rs",
+                format!("pub const MARK: &str = \"{mark}\";\n"),
+            ),
+            (
+                "crates/bigbrotr/Cargo.toml",
+                "[package]\nname = \"bigbrotr\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n\
+                 bigbrotr-net = { path = \"../net\" }\n"
+                    .to_owned(),
+            ),
+            (
+                "crates/bigbrotr/src/main.rs",
+                "fn main() {\n    println!(\"{}\", bigbrotr_net::MARK);\n}\n".to_owned(),
+            ),
+            ("migrations/none", String::new()),
+            ("config/none", String::new()),
+        ];
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+        }
+    }
+
+    /// The stack of tests/load/compose.yaml copied into the tree `dir`, in a project of the test, with the image of
+    /// that project removed at the end. Its compose file builds the tree, as tests/load/compose.yaml builds a checkout.
+    struct TreeStack(TempStack);
+
+    impl TreeStack {
+        fn new(dir: &Path) -> TreeStack {
+            let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/load");
+            let load = dir.join("tests/load");
+            std::fs::create_dir_all(&load).unwrap();
+            for file in ["compose.yaml", "Dockerfile"] {
+                std::fs::copy(repo.join(file), load.join(file)).unwrap();
+            }
+            let name = fresh_name();
+            let run = dir.join("run");
+            std::fs::create_dir_all(&run).unwrap();
+            let stack =
+                stack::Stack::prepare(&load.join("compose.yaml"), &run, &[], &[], "24GB", 0.0)
+                    .unwrap()
+                    .in_project(&name);
+            TreeStack(TempStack { stack, dir: run })
+        }
+
+        fn build(&self) {
+            self.0.stack.run(&["build", "collect"]).unwrap();
+        }
+
+        /// The image of the service `collect` as the compose file names it for this project.
+        fn image(&self) -> String {
+            let doc: serde_json::Value =
+                serde_json::from_str(&self.0.stack.run(&["config", "--format", "json"]).unwrap())
+                    .unwrap();
+            doc["services"]["collect"]["image"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+
+        /// What the binary of that image prints. `docker run`, not `compose run`: the start of a service creates the
+        /// network of the project, and a busy host can have no address pool left for it.
+        fn output(&self) -> String {
+            docker(&["run", "--rm", &self.image()])
+        }
+    }
+
+    impl Drop for TreeStack {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("docker")
+                .args(["rmi", "-f", &self.image()])
+                .output();
+        }
+    }
+
+    // Property (#1955): a stack of tests/load/compose.yaml starts the binary built from the sources of its own tree,
+    // never the crates that a build of another tree left in a cache, nor the image that another tree built. Hostile:
+    // tree A is built first, so its outputs are newer than every file of tree B, which differs from A only in the
+    // content of one source file of a library crate, under the same paths and with the same Cargo.lock. Race: A starts
+    // after B was built (a build of another checkout between the build and the start of a run), and two trees C and
+    // D build at the same time. The first build runs on a host where no build of these trees ran (the restricted
+    // case: nothing to reuse). Source of truth: the mark of each tree, a random text written into its source, against
+    // what the built binary prints.
+    #[test]
+    fn the_image_holds_the_code_of_its_own_tree() {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        let marks: Vec<String> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|t| format!("{}-{t}", fresh_name()))
+            .collect();
+        let stacks: Vec<TreeStack> = marks
+            .iter()
+            .enumerate()
+            .map(|(i, mark)| {
+                let dir = root.join(i.to_string());
+                tree(&dir, mark, old);
+                TreeStack::new(&dir)
+            })
+            .collect();
+        stacks[0].build();
+        assert_eq!(stacks[0].output(), marks[0]);
+        stacks[1].build();
+        assert_eq!(stacks[1].output(), marks[1]);
+        assert_eq!(stacks[0].output(), marks[0]);
+        std::thread::scope(|s| {
+            let c = s.spawn(|| stacks[2].build());
+            stacks[3].build();
+            c.join().unwrap();
+        });
+        assert_eq!(stacks[2].output(), marks[2]);
+        assert_eq!(stacks[3].output(), marks[3]);
+        drop(stacks);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// The ClickHouse data volume of load test row 7: tests/load/row7.yaml over tests/load/compose.yaml
+/// (docs/spec/code.md#load-row7).
+mod volume {
+    use std::path::{Path, PathBuf};
+
+    use bigbrotr_replay::loadtest::ch::Ch;
+
+    use super::{TempStack, fresh_name, stack};
+
+    /// The size of the volume file of the test. The entry point does not depend on it, and a small file starts fast.
+    const BYTES: u64 = 512 << 20;
+
+    /// The service `clickhouse` of tests/load/compose.yaml with the overlay of row 7, then the files `overrides`, in
+    /// a project and a folder of the test, on a new sparse volume file of `BYTES` in that folder.
+    fn volume_stack(overrides: &[&str]) -> TempStack {
+        let name = fresh_name();
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
+        let volume = dir.join("volume");
+        std::fs::create_dir_all(&volume).unwrap();
+        std::fs::File::create(volume.join("volume.img"))
+            .unwrap()
+            .set_len(BYTES)
+            .unwrap();
+        let load = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/load");
+        let mut stack =
+            stack::Stack::prepare(&load.join("compose.yaml"), &dir, &[], &[], "24GB", 0.0)
+                .unwrap()
+                .in_project(&name)
+                .and_file(&load.join("row7.yaml"));
+        for (i, text) in overrides.iter().enumerate() {
+            let file = dir.join(format!("override-{i}.yaml"));
+            std::fs::write(&file, text).unwrap();
+            stack = stack.and_file(&file);
+        }
+        stack.set_env("BB_LOAD_VOLUME_DIR", volume.display().to_string());
+        TempStack { stack, dir }
+    }
+
+    /// The output of the shell command `cmd` in the ClickHouse container of `t`.
+    fn sh(t: &TempStack, cmd: &str) -> String {
+        t.stack
+            .run(&["exec", "-T", "clickhouse", "sh", "-c", cmd])
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    // Property: the overlay of row 7 puts the data folder of ClickHouse on a file system of its own in the volume file,
+    // on a loop device of the size of the file, with no blocks kept for root, and ClickHouse takes that file system as
+    // its disk `default`: the free disk of the guards is that of the volume. Hostile: the image declares its data
+    // folder a volume, so Docker mounts one there first, on the disk of the host; ClickHouse must read the file system
+    // over it, never that volume. Restricted: with no `privileged` the start fails, and the log of ClickHouse names
+    // the cause. Race: two stacks start at the same time, and each gets a loop device of its own: the device that
+    // `losetup -f` names can be taken by the other before the mount, and the entry point then tries the next one.
+    // Source of truth: the block device and the file system that the kernel reports in each container (`df`,
+    // `blockdev`, `stat -f`), the superblock (`tune2fs -l`), and `system.disks` of ClickHouse.
+    #[test]
+    fn the_volume_of_row7_is_the_disk_of_clickhouse() {
+        let denied = volume_stack(&["services:\n  clickhouse:\n    privileged: false\n"]);
+        let err = denied.stack.start(&["clickhouse"]).unwrap_err().to_string();
+        let log = denied
+            .stack
+            .run(&["logs", "--no-color", "clickhouse"])
+            .unwrap();
+        assert!(
+            log.contains("the container needs privileged"),
+            "{err}\n{log}"
+        );
+        drop(denied);
+
+        let (a, b) = (volume_stack(&[]), volume_stack(&[]));
+        std::thread::scope(|s| {
+            let started = s.spawn(|| b.stack.start(&["clickhouse"]));
+            a.stack.start(&["clickhouse"]).unwrap();
+            started.join().unwrap().unwrap();
+        });
+        let device = "df --output=source /var/lib/clickhouse | tail -n 1";
+        let (dev_a, dev_b) = (sh(&a, device), sh(&b, device));
+        assert!(dev_a.starts_with("/dev/loop"), "{dev_a}");
+        assert!(dev_b.starts_with("/dev/loop"), "{dev_b}");
+        assert_ne!(dev_a, dev_b);
+        assert_eq!(
+            sh(&a, &format!("blockdev --getsize64 {dev_a}")),
+            BYTES.to_string()
+        );
+        assert_eq!(
+            sh(
+                &a,
+                &format!("tune2fs -l {dev_a} | grep '^Reserved block count:'")
+            ),
+            "Reserved block count:     0"
+        );
+        // The blocks of the file system and their size.
+        let fs = sh(&a, "stat -f -c '%b %S' /var/lib/clickhouse");
+        let n: Vec<u64> = fs.split(' ').map(|v| v.parse().unwrap()).collect();
+        let ch = Ch::parse(&a.stack.ch_url()).unwrap();
+        let total: u64 = ch
+            .query("SELECT total_space FROM system.disks WHERE name = 'default'")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(total, n[0] * n[1], "{fs}");
+    }
 }
