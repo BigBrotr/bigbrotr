@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_replay::loadtest::ch::Ch;
@@ -455,18 +455,114 @@ fn row0_finds_a_missing_copy() {
         (3, 2, 1)
     );
 
-    // In pieces of one served line each (the run checks a step of 90 M copies in pieces), every step gives the
-    // same counts.
+    // Hostile repeats: a lost pair served twice in a step (live, then req) is one missing pair; an extra pair with a
+    // row per method is one extra pair (relay 2 id 08); the joins hold every repeat, DISTINCT runs on their output.
+    row0::load(
+        ch,
+        name,
+        4,
+        format!(
+            "ws://127.0.2.2:4000\t{a}\tlive\t{t}\nws://127.0.2.2:4000\t{a}\treq\t{t}\n",
+            a = id(9),
+            t = T0 + 130_000
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    for method in ["live", "req"] {
+        ch.query(&sighting(name, 2, 8, method, T0 + 130_000))
+            .unwrap();
+    }
+    let repeats = row0::check(ch, name, name, 4, T0 + 120_000, T0 + 180_000).unwrap();
+    assert_eq!((repeats.missing, repeats.extra), (1, 1));
+
+    // With a join bound of 1,000 bytes each join of a step goes to disk in buckets (a phase of the read load passes
+    // 1 GB, #2023): every step gives the same counts as in memory.
     for (step, from, to) in [
         (1, T0, T0 + 60_000),
         (1, T0 + 31, T0 + 60_000),
         (2, T0 + 60_000, T0 + 120_000),
         (3, T0, T0 + 60_000),
+        (4, T0 + 120_000, T0 + 180_000),
     ] {
         let whole = row0::check(ch, name, name, step, from, to).unwrap();
-        let pieces = row0::check_in_pieces(ch, name, name, step, from, to, "1", 1.0).unwrap();
-        assert_eq!(pieces, whole, "step {step}");
+        let spilled = row0::check_bounded(ch, name, name, step, from, to, "1", 1_000).unwrap();
+        assert_eq!(spilled, whole, "step {step}");
     }
+}
+
+// Property: a join of row 0 that needs more buckets than ClickHouse allows (1,024) under its bound fails the check;
+// no count comes from a join past its bound. 3,000 served lines and 1,500 sightings need more than 1,024 buckets of
+// 1 byte. Source of truth: the grace hash join's own limit, `LIMIT_EXCEEDED` (290), read from the error text, and the
+// 1,500 lines planted with no sighting.
+#[test]
+fn row0_fails_past_its_join_bound() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    row0::create(ch, name).unwrap();
+    let log: String = (0..3_000u16)
+        .map(|n| format!("ws://127.0.2.1:4000\t{}\tlive\t{}\n", neg_id(n), T0 + 10))
+        .collect();
+    row0::load(ch, name, 1, log.as_bytes()).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT 1700000000, unhex(repeat(leftPad(lower(hex(number)), 4, '0'), 16)), 0, 'live', 0, \
+         fromUnixTimestamp64Milli({}), 1, 1 FROM numbers(1500)",
+        T0 + 20
+    ))
+    .unwrap();
+    let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", 1).unwrap_err();
+    assert!(err.to_string().contains("Code: 290."), "{err}");
+    let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
+    assert_eq!((c.missing, c.extra), (1_500, 0));
+}
+
+// Property: rows that a writer inserts while row 0 counts change no count of the pairs they do not touch: sightings
+// of another relay, first seen after the window, written in a loop during 20 counts (half of them with the joins on
+// disk), leave each count at 1 missing and 0 extra. Source of truth: the served lines and the sighting planted by
+// hand; the writer's rows are of no served pair and outside the window.
+#[test]
+fn row0_counts_beside_a_writer() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    row0::create(ch, name).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.relay_map VALUES ('ws://127.0.2.1:4000', 1)"
+    ))
+    .unwrap();
+    let id = |b: u8| format!("{b:02x}").repeat(32);
+    let log = format!(
+        "ws://127.0.2.1:4000\t{}\tlive\t{t}\nws://127.0.2.1:4000\t{}\tlive\t{t}\n",
+        id(1),
+        id(2),
+        t = T0 + 10
+    );
+    row0::load(ch, name, 1, log.as_bytes()).unwrap();
+    ch.query(&sighting(name, 1, 1, "live", T0 + 20)).unwrap();
+    let stop = AtomicBool::new(false);
+    let written = std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            let mut n: u32 = 0;
+            // At most 40 rows: the bound of 1,000 bytes holds them in fewer than 1,024 buckets.
+            while !stop.load(Ordering::Relaxed) && n < 40 {
+                let b = u8::try_from(3 + n).unwrap();
+                ch.query(&sighting(name, 2, b, "live", T0 + 120_000))
+                    .unwrap();
+                n += 1;
+            }
+            n
+        });
+        for k in 0..20 {
+            let bytes = if k % 2 == 0 { row0::JOIN_BYTES } else { 1_000 };
+            let c = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", bytes).unwrap();
+            assert_eq!((c.missing, c.extra, c.unserved), (1, 0, 0), "count {k}");
+        }
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap()
+    });
+    assert!(written > 0, "the writer wrote while row 0 counted");
 }
 
 /// One `neg` session of relay 1 over `[T0, T0 + 20 ms]`, planted with `status`, `missing` and `unserved`, and the
@@ -542,7 +638,11 @@ impl NegCase {
             unserved.join(", ")
         ))
         .unwrap();
-        row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap()
+        let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
+        // The exemption with its joins on disk judges the same.
+        let spilled = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", 1_000).unwrap();
+        assert_eq!(spilled, c);
+        c
     }
 }
 
@@ -2584,11 +2684,51 @@ mod readload {
     use bigbrotr_replay::loadtest::pass::{self, Item, READ, Verdict};
     use bigbrotr_replay::loadtest::readload::{
         COPIES, Clients, FED_EVENTS_PER_S, POINT_CLIENTS, PhaseMeasures, Read, SCAN_CLIENTS,
-        chain_of, measures_of,
+        chain_of, lookup_ids, measures_of,
     };
     use bigbrotr_replay::loadtest::stack;
 
-    use super::{code_md_measures, fresh_name, numbers, stage_row};
+    use super::{TempCh, code_md_measures, fresh_name, numbers, row0, stage_row};
+
+    // Property: the ids that the lookup clients draw from are the `n` ids of the served log with the least
+    // `cityHash64`: with no line, none; with a log inside the part of the hash range that `lookup_ids` groups
+    // (4 x n x COPIES lines); and with a log 75 times larger, each id with COPIES lines, one with a single line.
+    // Source of truth: the GROUP BY of the whole log, ordered by the hash, which ClickHouse answers on its own.
+    #[test]
+    fn lookup_ids_are_the_least_hashes() {
+        let db = TempCh::new();
+        let (ch, name) = (&db.ch, db.name.as_str());
+        row0::create(ch, name).unwrap();
+        let n: u64 = 20;
+        let whole = || {
+            let ids = ch
+                .query(&format!(
+                    "SELECT lower(hex(id)) FROM {name}.served GROUP BY id ORDER BY cityHash64(id) LIMIT {n}"
+                ))
+                .unwrap();
+            ids.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert!(lookup_ids(ch, name, n).unwrap().is_empty());
+        let fill = |ids: u64| {
+            ch.query(&format!(
+                "INSERT INTO {name}.served SELECT concat('ws://127.0.2.', toString(c), ':4000'), \
+                 unhex(repeat(leftPad(lower(hex(e)), 4, '0'), 16)), 'live', 0, 1 \
+                 FROM (SELECT intDiv(number, {COPIES}) AS e, number % {COPIES} AS c FROM numbers({ids} * {COPIES}))"
+            ))
+            .unwrap();
+        };
+        fill(30);
+        assert_eq!(lookup_ids(ch, name, n).unwrap(), whole());
+        ch.query(&format!("TRUNCATE TABLE {name}.served")).unwrap();
+        fill(6_000);
+        ch.query(&format!(
+            "INSERT INTO {name}.served VALUES ('ws://127.0.2.1:4000', unhex(repeat('ffff', 16)), 'live', 0, 1)"
+        ))
+        .unwrap();
+        let least = lookup_ids(ch, name, n).unwrap();
+        assert_eq!(least.len(), 20);
+        assert_eq!(least, whole());
+    }
 
     // Property: the pass values of the read load are the numbers of the pass cell of row 17 of docs/EXIT.md#v0.3
     // in their order, its setup (300,000 sightings/s and 20,000 events/s fed, 128 and 32 clients) the numbers of
@@ -2719,12 +2859,9 @@ mod readload {
         [\"CMD-SHELL\", \"clickhouse-client --host \\\"$$(hostname -i)\\\" --user bigbrotr --password bigbrotr -q \
         'SELECT 1'\"], interval: 1s, retries: 120}\n";
 
-    // Property: every query of the read load clients reaches ClickHouse as `reader`, none as the admin user of the
-    // stack: the query log holds exactly the queries the clients asked, each with the user `reader`. The reads fail
-    // here (the engine has no `bb` views), and a failed query is logged with its user too. Source of truth:
-    // `system.query_log` of the engine, against the reads the clients counted.
-    #[test]
-    fn clients_are_reader() {
+    /// `OwnEngine` with the user `reader`, `settings` its user settings (empty: none); the admin client, then the
+    /// reader client.
+    fn reader_engine(settings: &str) -> (OwnEngine, Ch, Ch) {
         let name = fresh_name();
         let dir = std::env::temp_dir().join(&name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2742,23 +2879,37 @@ mod readload {
             .unwrap();
         let admin = Ch::parse(&engine.stack.ch_url()).unwrap();
         admin
-            .query("CREATE USER reader IDENTIFIED WITH sha256_password BY 'bigbrotr'")
+            .query(&format!(
+                "CREATE USER reader IDENTIFIED WITH sha256_password BY 'bigbrotr' {settings}"
+            ))
             .unwrap();
         admin.query("GRANT SELECT ON *.* TO reader").unwrap();
         let reader = Ch::parse(&engine.stack.reader_url()).unwrap();
+        (engine, admin, reader)
+    }
 
+    /// The distinct queries of the clients in the query log that hold `filter`: each sample names its own read, and
+    /// the clients' queries contain `FROM bb.`, the test's own do not.
+    fn client_queries(admin: &Ch, filter: &str) -> f64 {
+        admin.query("SYSTEM FLUSH LOGS").unwrap();
+        admin
+            .number(&format!(
+                "SELECT uniqExact(query_id) FROM system.query_log \
+                 WHERE position(query, concat('FROM ', 'bb.')) > 0 AND {filter}"
+            ))
+            .unwrap()
+    }
+
+    // Property: every query of the read load clients reaches ClickHouse as `reader`, none as the admin user of the
+    // stack: the query log holds exactly the queries the clients asked, each with the user `reader`. The reads fail
+    // here (the engine has no `bb` views), and a failed query is logged with its user too. Source of truth:
+    // `system.query_log` of the engine, against the reads the clients counted.
+    #[test]
+    fn clients_are_reader() {
+        let (_engine, admin, reader) = reader_engine("");
         let ids = Arc::new(vec!["ab".repeat(32)]);
         let clients = Clients::start(&reader, 2, 1, ids, Arc::new(vec![1]));
-        // Each sample names its own read: harness queries in the log contain `FROM bb.`, this test's own do not.
-        let harness = "position(query, concat('FROM ', 'bb.')) > 0";
-        let count = |filter: &str| {
-            admin.query("SYSTEM FLUSH LOGS").unwrap();
-            admin
-                .number(&format!(
-                    "SELECT uniqExact(query_id) FROM system.query_log WHERE {harness} AND {filter}"
-                ))
-                .unwrap()
-        };
+        let count = |filter: &str| client_queries(&admin, filter);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while count("1") < 30.0 {
             assert!(std::time::Instant::now() < deadline, "no 30 reads in 120 s");
@@ -2774,6 +2925,62 @@ mod readload {
         );
         assert_eq!(count("user = 'reader'"), f64::from(asked));
         assert_eq!(count("user = 'bigbrotr'"), 0.0, "no read as the admin user");
+    }
+
+    // Property: a read that `reader` refuses when the clients stop is asked again until it runs, and its sample holds
+    // each ask: the reads still refused at the end of a phase are its longest waits, and they count in its latency
+    // (docs/spec/code.md#load-report, `phase_refused`). With 1 slot, which a query of the test holds, the 3 clients
+    // are refused across the stop; they ask again 30 times more after it; once the slot is free, the query log holds
+    // exactly the asks that their samples count. Source of truth: `system.query_log` of the engine (refused asks
+    // have the code 202 there), against the asks of the samples.
+    #[test]
+    fn a_read_refused_at_the_stop_runs() {
+        let (_engine, admin, reader) =
+            reader_engine("SETTINGS max_concurrent_queries_for_user = 1");
+        let ids = Arc::new(vec!["ab".repeat(32)]);
+        let clients = Clients::start(&reader, 2, 1, ids, Arc::new(vec![1]));
+        let count = |filter: &str| client_queries(&admin, filter);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let before_deadline = |what: &str| {
+            assert!(std::time::Instant::now() < deadline, "{what} in 120 s");
+        };
+        // The test holds the one slot with a query that runs until it is killed.
+        let holder = std::thread::spawn({
+            let reader = reader.clone();
+            move || {
+                loop {
+                    match reader.query("SELECT count() FROM system.numbers") {
+                        Err(e) if e.to_string().contains("Code: 202.") => {}
+                        other => return other,
+                    }
+                }
+            }
+        });
+        let held = "SELECT count() FROM system.processes WHERE user = 'reader' \
+                    AND position(query, 'system.numbers') > 0";
+        while admin.number(held).unwrap() < 1.0 {
+            before_deadline("the slot held");
+        }
+        let stopped = std::thread::spawn(move || clients.stop());
+        // Refused asks logged after the stop: the clients ask again while the slot is held. The host and the engine
+        // read one clock.
+        let after_stop = format!(
+            "exception_code = 202 AND event_time_microseconds > fromUnixTimestamp64Micro({})",
+            super::now_ms() * 1000
+        );
+        while count(&after_stop) < 30.0 {
+            before_deadline("30 refused asks after the stop");
+        }
+        admin
+            .query(
+                "KILL QUERY WHERE user = 'reader' AND position(query, 'system.numbers') > 0 SYNC",
+            )
+            .unwrap();
+        let samples = stopped.join().unwrap();
+        assert!(holder.join().unwrap().is_err(), "the holder was killed");
+        let asked: u32 = samples.iter().map(|s| 1 + s.refused).sum();
+        assert!(samples.iter().any(|s| s.refused > 0));
+        assert_eq!(count("1"), f64::from(asked), "every ask is in a sample");
     }
 }
 
@@ -3394,7 +3601,7 @@ mod row3_kit {
     use std::process::{Command, Stdio};
 
     /// One event of a fixture: `(id, created_at, kind, relays)`.
-    pub(super) type Row<'a> = (u8, u64, u16, &'a [&'a str]);
+    pub(super) type Row<'a> = (u8, i64, u16, &'a [&'a str]);
 
     /// A corpus fixture made by DuckDB: `events/<file>.parquet` per entry of `files`, each row `(id, created_at,
     /// kind, relays)` with the corpus columns; `None` when DuckDB is missing on hosted CI, which has none.
@@ -3440,7 +3647,7 @@ TO '{}' (FORMAT parquet)",
     }
 
     /// The JSON of a fixture event as a frame carries it, written here, not by DuckDB.
-    pub(super) fn json(id: u8, at: u64, kind: u16) -> String {
+    pub(super) fn json(id: u8, at: i64, kind: u16) -> String {
         format!(
             "{{\"id\":\"{}{id:02x}\",\"pubkey\":\"{}\",\"created_at\":{at},\"kind\":{kind},\"tags\":[[\"t\",\"x\"]],\
              \"content\":\"c\",\"sig\":\"{}\"}}",
@@ -3462,8 +3669,8 @@ TO '{}' (FORMAT parquet)",
 #[test]
 fn history_export_least_bytes() {
     use bigbrotr_replay::loadtest::row3;
-    const DAY: u64 = 86_400;
-    const T: u64 = 1_700_000_000;
+    const DAY: i64 = 86_400;
+    const T: i64 = 1_700_000_000;
     let (a, b, c, d, e) = ("wss://a/", "wss://b/", "wss://c/", "wss://d/", "wss://e/");
     // Ranks: a 6 sightings (0), b and c 3 each (b by name: 1, c: 2), d and e 1 each (d: 3; e is out of the top 4).
     let rows: [row3_kit::Row; 10] = [
@@ -3587,6 +3794,80 @@ fn history_export_least_bytes() {
         err.contains("hold 8 events") && err.contains("needs 9"),
         "{err}"
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Property: each cut of the history export counts an event in the day of its `created_at` (`created_at // 86400`,
+// which rounds toward 0, so day 0 holds the seconds from -86,399 to 86,399), also at the first and the last second of
+// a day, at `created_at` 0 (the least of the test corpus) and below 0: the cuts read one day, then one second, as a
+// range on `created_at` (#2022). The history for the least bytes of the k newest history events is those events, and
+// the live events are the newest ones before them: one live event leaves the other event of its second to the
+// history, and three live events cross a day edge. Source of truth: the fixture below, one relay of rank 0 (64 B per
+// pair and the JSON once), counted by hand.
+#[test]
+fn history_export_cuts_at_day_edges() {
+    use bigbrotr_replay::loadtest::row3;
+    const DAY: i64 = 86_400;
+    let a: &[&str] = &["wss://a/"];
+    // Newest first: two events of the first second of day 2 (the higher id first), the edges of day 1, then day 0
+    // (its newest second, 0, -1 and its oldest second) and the edges of day -1.
+    let rows: [row3_kit::Row; 10] = [
+        (10, 2 * DAY, 1, a),
+        (1, 2 * DAY, 1, a),
+        (2, 2 * DAY - 1, 1, a),
+        (3, DAY, 1, a),
+        (4, DAY - 1, 1, a),
+        (5, 0, 1, a),
+        (6, -1, 1, a),
+        (7, 1 - DAY, 1, a),
+        (8, -DAY, 1, a),
+        (9, 1 - 2 * DAY, 1, a),
+    ];
+    let Some(dir) = row3_kit::corpus(&[("a", &rows[..5]), ("b", &rows[5..])]) else {
+        return;
+    };
+    // The JSON length follows the digits of `created_at`, so each event counts its own least bytes.
+    let least = |r: &row3_kit::Row| 64 + u64::try_from(row3_kit::json(r.0, r.1, 1).len()).unwrap();
+    let line = |r: &row3_kit::Row| format!("0\t{}", row3_kit::json(r.0, r.1, 1));
+    let lines = |p: &Path| -> Vec<String> {
+        std::fs::read_to_string(p)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    for (live, k) in (1..=9)
+        .map(|k| (1, k))
+        .chain([(2, 1), (2, 8), (3, 1), (3, 7)])
+    {
+        let history = &rows[live..live + k];
+        let target: u64 = history.iter().map(least).sum();
+        let work = dir.join(format!("live{live}-k{k}"));
+        std::fs::create_dir_all(&work).unwrap();
+        let got = row3::export(
+            &dir,
+            &work,
+            u64::try_from(live).unwrap(),
+            target,
+            4,
+            524_288,
+            2,
+            row3::HISTORY_PART_BYTES,
+        )
+        .unwrap();
+        let got_history: Vec<String> = got.history.iter().flat_map(|p| lines(p)).collect();
+        let want: Vec<String> = history.iter().rev().map(line).collect();
+        assert_eq!(got_history, want, "live {live}, {k} events of history");
+        let mut got_live = lines(&got.live);
+        got_live.sort();
+        let mut want_live: Vec<String> = rows[..live].iter().map(line).collect();
+        want_live.sort();
+        assert_eq!(got_live, want_live, "live {live}, {k} events of history");
+        assert_eq!(
+            got.least_bytes, target,
+            "live {live}, {k} events of history"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

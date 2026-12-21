@@ -120,7 +120,7 @@ configs:
       read -r _ < /tmp/hold
 ",
     );
-    let exec = |script: &str| project.compose(&["exec", "-T", "postgres", "sh", "-c", script]);
+    let exec = |script: &str| project.exec(&["postgres", "sh", "-c", script]);
     ok(&project.compose(&["up", "-d", "postgres"]), "up");
     let id = ok(&project.compose(&["ps", "-q", "postgres"]), "ps");
     let id = id.trim();
@@ -163,8 +163,6 @@ configs:
         // As the owner of the FIFO: in /tmp the kernel refuses root the open of a FIFO of another user
         // (fs.protected_fifos, 1 on the development host).
         let end = [
-            "exec",
-            "-T",
             "--user",
             "postgres",
             "postgres",
@@ -172,7 +170,7 @@ configs:
             "-c",
             "echo > /tmp/hold",
         ];
-        ok(&project.compose(&end), "end the hold");
+        ok(&project.exec(&end), "end the hold");
         listen.join().unwrap()
     });
     assert_eq!(

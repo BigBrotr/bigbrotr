@@ -187,6 +187,7 @@ async fn guard_closes_subscriptions() {
         board: Board::default(),
         tally: Tally::default(),
         evidence: None,
+        provenance: true,
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -777,6 +778,7 @@ impl Role {
             board: board.clone(),
             tally: tally.clone(),
             evidence: Some(Evidence::new(shared.table.clone())),
+            provenance: true,
         };
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();

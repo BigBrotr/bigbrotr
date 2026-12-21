@@ -113,12 +113,12 @@ pub fn check_where(
     to_ms: u64,
     keep: &str,
 ) -> io::Result<Completeness> {
-    check_in_pieces(ch, record, harness, step, from_ms, to_ms, keep, CHECK_PIECE)
+    check_bounded(ch, record, harness, step, from_ms, to_ms, keep, JOIN_BYTES)
 }
 
-/// `check_where`, in pieces of the ids of at most about `per_piece` served lines each.
+/// `check_where`, with each join holding at most `join_bytes` in memory.
 #[allow(clippy::too_many_arguments)]
-pub fn check_in_pieces(
+pub fn check_bounded(
     ch: &Ch,
     record: &str,
     harness: &str,
@@ -126,49 +126,37 @@ pub fn check_in_pieces(
     from_ms: u64,
     to_ms: u64,
     keep: &str,
-    per_piece: f64,
+    join_bytes: u64,
 ) -> io::Result<Completeness> {
-    let served = |filter: &str| {
-        format!(
-            "SELECT DISTINCT m.relay AS relay, s.id AS id, s.method AS method FROM {harness}.served AS s \
-             LEFT JOIN {harness}.relay_map AS m ON s.url = m.url {filter}"
-        )
-    };
+    let bound = bound(join_bytes);
     let sighted = sighted(record);
-    // The pairs of the step with no sighting, of the ids in `piece` (a condition on `id`).
-    let lost_in = |piece: &str| {
-        format!(
-            "SELECT v.relay AS relay, v.id AS id FROM (SELECT DISTINCT relay, id FROM ({}) WHERE {keep} \
-             AND {piece}) AS v LEFT ANTI JOIN ({sighted} AND {piece}) AS g ON v.relay = g.relay AND v.id = g.id",
-            served(&format!("WHERE s.step = {step}"))
-        )
+    // DISTINCT runs on the output of a join only, the pairs lost or extra: few in a run that passes. A DISTINCT of
+    // the log or of the record holds each of their pairs in memory.
+    let lost = format!(
+        "SELECT DISTINCT relay, id FROM (SELECT v.relay AS relay, v.id AS id FROM (SELECT relay, id FROM ({}) \
+         WHERE {keep}) AS v LEFT ANTI JOIN ({sighted}) AS g ON v.relay = g.relay AND v.id = g.id)",
+        lines(harness, &format!("WHERE s.step = {step}"))
+    );
+    let lost_n = count(ch.number(&format!("SELECT count() FROM ({lost}) {bound}"))?);
+    let extra = count(ch.number(&format!(
+        "SELECT count() FROM (SELECT DISTINCT relay, id FROM (SELECT g.relay AS relay, g.id AS id FROM \
+         (SELECT relay, id FROM {record}.sightings FINAL WHERE src = 0 \
+         AND first_seen >= fromUnixTimestamp64Milli({from_ms}) AND first_seen < fromUnixTimestamp64Milli({to_ms})) \
+         AS g LEFT ANTI JOIN (SELECT relay, id FROM ({})) AS v ON g.relay = v.relay AND g.id = v.id)) {bound}",
+        lines(harness, "")
+    ))?);
+    // Only a pair that its relay announced and never served can be exempt: with none lost, or no `neg` line in the
+    // log (the read load has none), no session is read.
+    let neg_lines = || {
+        ch.number(&format!(
+            "SELECT count() FROM {harness}.served WHERE method = 'neg'"
+        ))
     };
-    // The check runs in pieces of the ids, so that its hash tables hold at most about `CHECK_PIECE` pairs.
-    let lines = ch.number(&format!("SELECT count() FROM {harness}.served"))?;
-    let pieces = count((lines / per_piece).ceil()).max(1);
-    let (mut lost_n, mut extra) = (0, 0);
-    for k in 0..pieces {
-        let piece = format!("cityHash64(id) % {pieces} = {k}");
-        lost_n += count(ch.number(&format!("SELECT count() FROM ({})", lost_in(&piece)))?);
-        extra += count(ch.number(&format!(
-            "SELECT count() FROM (SELECT DISTINCT relay, id FROM {record}.sightings FINAL \
-             WHERE src = 0 AND first_seen >= fromUnixTimestamp64Milli({from_ms}) \
-             AND first_seen < fromUnixTimestamp64Milli({to_ms}) AND {piece}) AS g LEFT ANTI JOIN \
-             (SELECT relay, id FROM ({}) WHERE {piece}) AS v ON v.relay = g.relay AND v.id = g.id",
-            served("")
-        ))?);
-    }
-    // Only a pair that its relay announced and never served can be exempt: with none lost, no session is read. The
-    // sessions hold their ids whole, so this part runs in one piece: only rows 3 and 5 have `neg` lines.
-    let lost = lost_in("1");
-    let only_announced = only_announced(harness);
-    let semi = |set: &str| {
-        format!(
-            "SELECT count() FROM ({lost}) AS l LEFT SEMI JOIN ({set}) AS e ON l.relay = e.relay AND l.id = e.id"
-        )
-    };
-    let unserved = if lost_n > 0 && count(ch.number(&semi(&only_announced))?) > 0 {
-        count(ch.number(&semi(&exempt(record, harness, &sighted, &only_announced)))?)
+    let unserved = if lost_n > 0 && neg_lines()? > 0.0 {
+        count(ch.number(&format!(
+            "SELECT count() FROM ({lost}) AS l LEFT SEMI JOIN ({}) AS e ON l.relay = e.relay AND l.id = e.id {bound}",
+            exempt(record, harness, &sighted)
+        ))?)
     } else {
         0
     };
@@ -179,17 +167,37 @@ pub fn check_in_pieces(
     })
 }
 
-/// The served lines per piece of `check_where`: a phase of the read load serves 90 M copies with `--quick`, whose
-/// check in one piece passed the 11 GB of the ClickHouse of the stack.
-pub const CHECK_PIECE: f64 = 20_000_000.0;
+/// The bytes that one join of row 0 holds in memory; past them ClickHouse splits both of its sides into buckets on
+/// disk and joins one bucket at a time (a grace hash join). A hash join holds its whole right side, and row 0 reads
+/// every pair of the run. Measured at the size of one read load phase, 360 M served lines against 360 M sightings, on
+/// a ClickHouse of 11 GiB (#2023): a hash join of 20 M of the pairs, one piece of the ids in 18, passed the 11 GiB
+/// alone; with this bound the `missing` join of all of them peaked at 1.63 GiB in 9.7 min, the `extra` join at
+/// 1.69 GiB in 8.8 min, each with 26 to 27 GiB on disk.
+pub const JOIN_BYTES: u64 = 1_000_000_000;
+
+/// The settings of a row 0 query: each join a grace hash join that holds at most `bytes` in memory. With more than
+/// 1,024 buckets (`grace_hash_join_max_buckets`) the query fails: no count comes from a join past its bound.
+fn bound(bytes: u64) -> String {
+    format!("SETTINGS join_algorithm = 'grace_hash', max_bytes_in_join = {bytes}")
+}
+
+/// The lines of the served log that hold `filter` (on `s`, the table `served`): `relay` the registry id of the URL,
+/// 0 for a URL with none, `id` and `method`.
+fn lines(harness: &str, filter: &str) -> String {
+    format!(
+        "SELECT m.relay AS relay, s.id AS id, s.method AS method FROM {harness}.served AS s \
+         LEFT JOIN {harness}.relay_map AS m ON s.url = m.url {filter}"
+    )
+}
 
 /// The lines that row 0 during row 3 counts: the copies. A `neg` line is an announced id, judged by `held` for each
 /// `ok` session; a `probe` line is a measurement of which collect writes no copy (docs/spec/code.md#load-row3).
 pub const COPIES: &str = "method IN ('live', 'req')";
 
-/// The pairs `(relay, id)` of the record: the local sightings.
+/// The pairs `(relay, id)` of the record, the local sightings, once per row: the right side of a join needs no
+/// DISTINCT. `FINAL` merges only rows of one pair, so the pairs are the same without it.
 fn sighted(record: &str) -> String {
-    format!("SELECT DISTINCT relay, id FROM {record}.sightings FINAL WHERE src = 0")
+    format!("SELECT relay, id FROM {record}.sightings WHERE src = 0")
 }
 
 /// The pairs of the store that `held` loads into ClickHouse at once: at most about 64 MB of TSV.
@@ -256,7 +264,8 @@ pub fn held(
         load(&mut piece)?;
     }
     // Per held pair without a sighting: `n` the pairs of its session without one; then per pair whether a session
-    // exempts it. Only the sightings of the store relays can answer a held pair.
+    // exempts it. Only the sightings of the store relays can answer a held pair; the join holds at most `JOIN_BYTES`,
+    // as in `check_where`.
     let lacking = format!(
         "SELECT h.relay AS relay, h.id AS id, h.session AS session, count() OVER (PARTITION BY h.session) AS n \
          FROM {harness}.history AS h LEFT ANTI JOIN ({} AND relay IN ({ids})) AS g \
@@ -270,7 +279,8 @@ pub fn held(
          ON l.session = k.id GROUP BY relay, id"
     );
     let counts = ch.query(&format!(
-        "SELECT countIf(exempt = 0), countIf(exempt = 1) FROM ({judged}) FORMAT TSV"
+        "SELECT countIf(exempt = 0), countIf(exempt = 1) FROM ({judged}) {}",
+        bound(JOIN_BYTES)
     ))?;
     let mut counts = counts.split_whitespace().map(str::parse::<u64>);
     let (Some(Ok(missing)), Some(Ok(unserved))) = (counts.next(), counts.next()) else {
@@ -286,16 +296,15 @@ pub fn held(
     })
 }
 
-/// The pairs `(relay, id)` of the served log that have a `neg` line and no line of a body.
-fn only_announced(harness: &str) -> String {
-    format!(
+/// The pairs `(relay, id)` that an `ok` `neg` session exempts, as `check_where` says. The pairs with only `neg`
+/// lines are grouped over the lines of the ids that have one, never over the whole log.
+fn exempt(record: &str, harness: &str, sighted: &str) -> String {
+    let only_announced = format!(
         "SELECT m.relay AS relay, s.id AS id FROM {harness}.served AS s \
-         INNER JOIN {harness}.relay_map AS m ON s.url = m.url GROUP BY relay, id HAVING min(s.method = 'neg') = 1"
-    )
-}
-
-/// The pairs `(relay, id)` that an `ok` `neg` session exempts, as `check_where` says.
-fn exempt(record: &str, harness: &str, sighted: &str, only_announced: &str) -> String {
+         INNER JOIN {harness}.relay_map AS m ON s.url = m.url \
+         WHERE s.id IN (SELECT id FROM {harness}.served WHERE method = 'neg') \
+         GROUP BY relay, id HAVING min(s.method = 'neg') = 1"
+    );
     let announced = format!(
         "SELECT DISTINCT k.id AS sid, k.relay AS relay, a.id AS id, has(k.unserved, a.id) AS listed, \
          k.missing AS missing FROM (SELECT m.relay AS relay, s.id AS id, s.ms AS ms FROM {harness}.served AS s \

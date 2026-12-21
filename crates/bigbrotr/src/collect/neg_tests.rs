@@ -171,6 +171,7 @@ impl<'a> Harness<'a> {
             board: Board::default(),
             tally: super::stages::Tally::default(),
             evidence: None,
+            provenance: true,
         };
         let unserved_ids = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);

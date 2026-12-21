@@ -1,0 +1,296 @@
+//! The relay list (docs/spec/api.md#res-relays): every relay of the registry with the census facts of `checks`, the
+//! filters and the sort of the page, `matching`, and the registry `counts` with their addresses. The registry is
+//! small, so the page is cut from the whole filtered list, and `matching` is exact.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::{
+    AddressCounts, Health, Missing, MissingWord, Network, RegistryCounts, RelayItem, RelayState,
+    RelaysDoc, RelaysFormat, SelfLink,
+};
+use bigbrotr_core::relay_state::Words;
+use serde::Serialize;
+
+use super::evidence::{self, Facts};
+use super::registry::{self, Collect, Registered};
+use super::relay::relay_path;
+use super::{LookupError, Reads, address_counts, cursor};
+use crate::{Store, count};
+
+/// Which relays a list holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// The relays with `collected` true.
+    #[default]
+    Collected,
+    /// Every relay of the registry.
+    Known,
+}
+
+/// The order of a list; ties go by URL.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    /// Highest first, relays with none last.
+    #[default]
+    #[serde(rename = "events_30d")]
+    Events30d,
+    Url,
+    /// Lowest first, relays with none last.
+    OpenMsP50,
+    /// Newest first, relays with none last.
+    LastCheck,
+}
+
+/// The filters of `GET /v1/relays` and `relay list`; an empty set and `None` filter nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelayFilter {
+    pub scope: Scope,
+    pub state: Vec<RelayState>,
+    pub health: Vec<Health>,
+    pub network: Vec<Network>,
+    /// A NIP of `TESTED` by `tested_nips`, any other by `declared_nips`.
+    pub nip: Option<u16>,
+    pub software: Option<String>,
+    /// A substring of the URL, in any case.
+    pub q: Option<String>,
+    pub sort: Sort,
+}
+
+/// The NIPs that the census tests (docs/spec/census.md#checks): a filter on one of them reads `tested_nips`.
+const TESTED: [u16; 3] = [11, 42, 77];
+
+/// The sort key of an item: its value under the sort (`None` for none) and its URL.
+type Key = (Option<i64>, String);
+
+impl RelayFilter {
+    fn hash(&self) -> String {
+        let mut f = cursor::Fields::new();
+        f.insert("scope", word(&self.scope));
+        f.insert("sort", word(&self.sort));
+        for (name, set) in [
+            ("state", words(&self.state)),
+            ("health", words(&self.health)),
+            ("network", words(&self.network)),
+        ] {
+            if !set.is_empty() {
+                f.insert(name, set.into());
+            }
+        }
+        if let Some(n) = self.nip {
+            f.insert("nip", n.into());
+        }
+        if let Some(s) = &self.software {
+            f.insert("software", s.as_str().into());
+        }
+        if let Some(q) = &self.q {
+            f.insert("q", q.as_str().into());
+        }
+        cursor::hash(&f)
+    }
+
+    fn matches(&self, i: &RelayItem) -> bool {
+        (self.scope == Scope::Known || i.collected)
+            && any(&self.state, &i.state)
+            && any(&self.health, &i.health)
+            && any(&self.network, &i.network)
+            && self.nip.is_none_or(|n| {
+                if TESTED.contains(&n) {
+                    i.tested_nips.contains(&n)
+                } else {
+                    i.declared_nips.as_ref().is_some_and(|d| d.contains(&n))
+                }
+            })
+            && self.software.as_ref().is_none_or(|s| {
+                i.software
+                    .as_ref()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(s))
+            })
+            && self
+                .q
+                .as_ref()
+                .is_none_or(|q| i.url.to_lowercase().contains(&q.to_lowercase()))
+    }
+
+    fn key(&self, i: &RelayItem) -> Key {
+        let value = match self.sort {
+            Sort::Events30d => i.events_30d.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+            Sort::Url => None,
+            Sort::OpenMsP50 => i.open_ms_p50.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+            Sort::LastCheck => i.last_check_ms,
+        };
+        (value, i.url.clone())
+    }
+
+    /// The order of two keys: the value in the direction of the sort, none last, then the URL.
+    fn order(&self, a: &Key, b: &Key) -> Ordering {
+        let by_value = match (a.0, b.0) {
+            (Some(x), Some(y)) if self.sort == Sort::OpenMsP50 => x.cmp(&y),
+            (Some(x), Some(y)) => y.cmp(&x),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        };
+        by_value.then_with(|| a.1.cmp(&b.1))
+    }
+}
+
+/// A word as serde writes it.
+fn word<T: Serialize>(v: &T) -> serde_json::Value {
+    serde_json::to_value(v).unwrap_or_default()
+}
+
+/// A set of words in their order: the hash of a filter does not hang on the order the caller gave them in.
+fn words<T: Serialize>(set: &[T]) -> Vec<serde_json::Value> {
+    let mut w: Vec<serde_json::Value> = set.iter().map(word).collect();
+    w.sort_by_key(ToString::to_string);
+    w.dedup();
+    w
+}
+
+/// An empty set holds every value.
+fn any<T: PartialEq>(set: &[T], v: &T) -> bool {
+    set.is_empty() || set.contains(v)
+}
+
+/// The page of `filter` at `now_ms`: at most `limit` items, at least 1, after the item of the cursor `after`.
+pub(super) async fn relays(
+    store: &Store,
+    collect: &Collect,
+    filter: &RelayFilter,
+    limit: usize,
+    after: Option<&str>,
+    now_ms: i64,
+) -> Result<RelaysDoc, LookupError> {
+    let limit = limit.max(1);
+    let hash = filter.hash();
+    let after: Option<Key> = after
+        .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
+        .transpose()?;
+    let reads = Reads::of(store).await?;
+    let registry = registry::all(store).await?;
+    let candidates = registry::candidates(store).await?;
+    let facts: HashMap<u32, Facts> = evidence::facts(&reads, None, now_ms)
+        .await?
+        .into_iter()
+        .map(|f| (f.relay, f))
+        .collect();
+    let as_of_ms = reads.as_of().await?;
+    let counts = counts(store, collect, &registry, candidates, now_ms).await?;
+    let mut items: Vec<RelayItem> = registry
+        .iter()
+        .map(|r| item(r, facts.get(&r.id), collect))
+        .filter(|i| filter.matches(i))
+        .collect();
+    let matching = count(items.len());
+    items.sort_by(|a, b| filter.order(&filter.key(a), &filter.key(b)));
+    if let Some(after) = &after {
+        items.retain(|i| filter.order(&filter.key(i), after) == Ordering::Greater);
+    }
+    items.truncate(limit.saturating_add(1));
+    let next = (items.len() > limit)
+        .then(|| {
+            items
+                .get(limit - 1)
+                .map(|i| cursor::next(filter.key(i), &hash))
+        })
+        .flatten();
+    items.truncate(limit);
+    Ok(RelaysDoc {
+        format: RelaysFormat::V1,
+        matching,
+        counts,
+        items,
+        next,
+        plan: "relays".to_owned(),
+        as_of_ms,
+    })
+}
+
+/// The registry totals, whatever the filter, with the addresses of the collected and of the known relays.
+async fn counts(
+    store: &Store,
+    collect: &Collect,
+    registry: &[Registered],
+    candidates: u64,
+    now_ms: i64,
+) -> Result<RegistryCounts, LookupError> {
+    let collected: Vec<&Registered> = registry.iter().filter(|r| collect.collects(r)).collect();
+    let sets: [Vec<RelayId>; 2] = [
+        collected.iter().map(|r| RelayId(r.id)).collect(),
+        registry.iter().map(|r| RelayId(r.id)).collect(),
+    ];
+    let addresses = address_counts(store, &sets).await?;
+    let of = |i: usize| addresses.get(i).copied().unwrap_or_default();
+    let (mut paused, mut refusing) = (0, 0);
+    for r in &collected {
+        match r.words(false, false, now_ms) {
+            Some(Words::Paused) => paused += 1,
+            Some(_) => refusing += 1,
+            None => {}
+        }
+    }
+    Ok(RegistryCounts {
+        collected: count(collected.len()),
+        known: count(registry.len()),
+        paused,
+        refusing,
+        candidates,
+        aliases: count(
+            registry
+                .iter()
+                .filter(|r| r.state == RelayState::Alias)
+                .count(),
+        ),
+        addresses: AddressCounts {
+            collected: of(0).addresses,
+            collected_cdn: of(0).cdn,
+            known: of(1).addresses,
+            known_cdn: of(1).cdn,
+        },
+    })
+}
+
+/// The item of one relay. The fields of the record are `null` before v0.4 (`events_30d`, `seen_only_here`) and v0.5
+/// (`removals`, NIP-11 and `geo`), and for a relay that is not collected, with `missing` "not collected".
+fn item(r: &Registered, facts: Option<&Facts>, collect: &Collect) -> RelayItem {
+    let collected = collect.collects(r);
+    let missing = if collected {
+        Vec::new()
+    } else {
+        ["events_30d", "seen_only_here", "removals", "history"]
+            .into_iter()
+            .map(|k| (k.to_owned(), MissingWord::NotCollected))
+            .collect()
+    };
+    RelayItem {
+        url: r.url.clone(),
+        network: r.network,
+        state: r.state,
+        state_reason: r.state_reason.clone(),
+        health: r.health,
+        collected,
+        class: r.class,
+        software: None,
+        version: None,
+        declared_nips: None,
+        tested_nips: evidence::tested_nips(facts, r.class),
+        open_ms_p50: facts.and_then(Facts::open_ms_p50),
+        last_check_ms: facts.and_then(|f| f.last_ms),
+        last_check_reason: facts.and_then(Facts::last_check_reason),
+        country: None,
+        cdn: facts.map(|f| f.cdn.clone()).filter(|c| !c.is_empty()),
+        events_30d: None,
+        seen_only_here: None,
+        removals: None,
+        history: None,
+        reach: None,
+        missing: Missing(missing),
+        links: SelfLink {
+            self_: relay_path(&r.url),
+        },
+    }
+}

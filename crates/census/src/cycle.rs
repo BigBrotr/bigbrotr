@@ -4,9 +4,12 @@
 //! stop is never stored, and a loop that wakes a whole slice late starts its next round at that time, not at the
 //! boundary it missed, so no round claims a time in which the census did nothing.
 //!
-//! The rows go to the census chain of the store (`chain::census`), which writes them in its 10 s epochs; when the
-//! chain is held, the send waits and the loop with it (docs/spec/flow.md#path, step 12). Until the canary exists,
-//! each round is stored `ok`; the checks, the life cycle and the canary of later issues fill the round.
+//! Each round runs the `open` + `read` checks of its due relays from its start (`checks`), and its rows wait until it
+//! ends: the round is sent as one epoch, its checks before its `rounds` row, so a round row never comes without its
+//! checks and a stopped round stores none. The rows go to the census chain of the store (`chain::census`), which
+//! writes them in its 10 s epochs; when the chain is held, the send waits and the loop with it
+//! (docs/spec/flow.md#path, step 12). Until the canary exists, each round is stored `ok`; the life cycle and the
+//! canary of later issues fill the round.
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
@@ -15,17 +18,18 @@
 
 use std::future::Future;
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain::{self, Clock};
-use bigbrotr_store::writer::{CensusEpoch, Round, RoundRow};
+use bigbrotr_store::writer::{CensusEpoch, CheckRow, Round, RoundRow};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::Error;
-use crate::checks::{Net, system_time};
+use crate::checks::{Checked, Checks, Net, system_time};
 use crate::metrics::CensusMetrics;
 use crate::validate;
 
@@ -49,27 +53,51 @@ pub fn next_start(finished: i64, now_ms: i64) -> i64 {
     }
 }
 
-/// Runs rounds numbered from `first` until `stop` resolves, and sends the row of each closed round to the census
-/// chain on `rows`. The first round starts at the time of the call. The round open at the stop is not stored, nor a
-/// closed round whose send the stop ends. `Err(ChainEnded)` when the chain no longer takes rows.
-pub async fn rounds(
+/// Runs the rounds of `held`, numbered from its first, until `stop` resolves, and sends each closed round to the census
+/// chain on `rows`: the rows of its checks with the copies they cite (`Held::epoch`), then its `rounds` row. A round
+/// runs the checks of its due relays (`Checks::round`) from its start, then waits for its end, so the deadline of
+/// `clock` is set once the checks of the open round have ended. The first round starts at the time of the call. The
+/// round open at the stop is not stored, nor any of its checks, nor a closed round whose send the stop ends. A round
+/// whose registry, statuses or copies cannot be read is not stored either: its time is a gap, as at a stop, the next
+/// round takes its number, and the `dormant` relays it checked stay due (`Checks::stored`). `Err(ChainEnded)` when
+/// the chain no longer takes rows.
+pub async fn rounds<R: Resolve + Sync>(
+    store: &Store,
+    held: &Held,
+    checks: &mut Checks<'_, R>,
     clock: &dyn Clock,
-    first: u32,
     rows: &mpsc::Sender<CensusEpoch>,
     metrics: &CensusMetrics,
     stop: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     tokio::pin!(stop);
-    let mut number = first;
+    let mut number = held.first;
     let mut started = clock.now_ms();
     loop {
         let round = Round::open(number, MONITOR);
         let finished = slice_end(started);
-        tokio::select! {
+        let closed = async {
+            let epoch = match checks.round(store, clock, started, finished).await {
+                Ok(Checked { rows, dormant }) => {
+                    held.epoch(&round, rows).await.map(|e| (e, dormant))
+                }
+                Err(e) => Err(e),
+            };
+            clock.until(finished).await;
+            epoch
+        };
+        let closed = tokio::select! {
             () = &mut stop => return Ok(()),
-            () = clock.until(finished) => {}
-        }
-        let mut epoch = CensusEpoch::new();
+            epoch = closed => epoch,
+        };
+        let (mut epoch, dormant) = match closed {
+            Ok(closed) => closed,
+            Err(e) => {
+                tracing::warn!(round = number, error = %e, "a round whose checks are not read is not stored");
+                started = next_start(finished, clock.now_ms());
+                continue;
+            }
+        };
         epoch.push_round(
             round,
             RoundRow {
@@ -87,6 +115,8 @@ pub async fn rounds(
             () = &mut stop => return Ok(()),
             sent = rows.send(epoch) => sent.map_err(|_| Error::ChainEnded)?,
         }
+        // The chain holds the round: it commits it, or the run ends. Only now are its dormant checks done.
+        checks.stored(dormant);
         metrics.round_closed(finished, true);
         // u32 rounds of 5 min last 40,000 years.
         number = number.saturating_add(1);
@@ -104,6 +134,31 @@ impl Held {
     /// The number of the first round of the run: one above the last round of the database.
     pub fn first(&self) -> u32 {
         self.first
+    }
+
+    /// The census epoch of `rows`, the checks of `round`: the copies of each relay that they cite and of its host,
+    /// read on the session of the lock (`CensusLock::copies`), then the rows. A row that the epoch refuses would be a
+    /// fault of the census: it is not stored, and the log names its relay.
+    pub async fn epoch(&self, round: &Round, rows: Vec<CheckRow>) -> Result<CensusEpoch, Error> {
+        let relays: Vec<RelayId> = rows.iter().map(|r| RelayId(r.relay)).collect();
+        let copies = self.lock.copies(&relays).await.map_err(Error::Store)?;
+        let mut epoch = CensusEpoch::new();
+        for (relay, host) in copies {
+            let id = relay.id.0;
+            if let Err(e) = epoch
+                .push_host_copy(host)
+                .and_then(|()| epoch.push_relay_copy(relay))
+            {
+                tracing::warn!(relay = id, error = %e, "a copy is refused: the checks of its relay are not stored");
+            }
+        }
+        for row in rows {
+            let id = row.relay;
+            if let Err(e) = epoch.push_check(round, row) {
+                tracing::warn!(relay = id, error = %e, "a check of the census is refused: it is not stored");
+            }
+        }
+        Ok(epoch)
     }
 
     /// Enters the seed list `urls` of `release` at `at_ms`, once per release (docs/spec/census.md#sources): each URL
@@ -134,16 +189,16 @@ pub async fn start(store: &Store) -> Result<Held, bigbrotr_store::Error> {
     })
 }
 
-/// Runs the rounds of `held` on `clock` until `stop` resolves, through a census chain on the writer of `store`, and
-/// sets the census metrics: the registry counts from a read at the start and one after each stored epoch. A read
-/// runs beside the rounds, which never wait for it, and it has no timer: an epoch stored while a read still runs
-/// drops that read for a new one. With `validate` (`relays = "discovered"`, docs/spec/census.md#scope) a validation
-/// pass on `net` runs beside them too, at the start and after each stored epoch once the pass before has ended; with
-/// a list of relays the candidates wait. After the stop the chain commits the last closed round, then the run ends.
-/// `Err(LockLost)` as soon as the session of the lock ends, whatever the run waits for then: an open round, a held
-/// chain, a read of the registry counts, a validation pass, or the chain that sends an epoch again. The chain is
-/// stopped first, so the run sends no insert after the loss; an insert that the server took before it still lands
-/// (docs/spec/data.md#writer-stopped).
+/// Runs the rounds of `held` on `clock` until `stop` resolves, with the checks of each round on `net`, through a census
+/// chain on the writer of `store`, and sets the census metrics: the registry counts from a read at the start and one
+/// after each stored epoch. A read runs beside the rounds, which never wait for it, and it has no timer: an epoch
+/// stored while a read still runs drops that read for a new one. With `validate` (`relays = "discovered"`,
+/// docs/spec/census.md#scope) a validation pass on `net` runs beside them too, at the start and after each stored
+/// epoch once the pass before has ended; with a list of relays the candidates wait. After the stop the chain commits
+/// the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock ends, whatever the run
+/// waits for then: an open round or its checks, a held chain, a read of the registry counts, a validation pass, or
+/// the chain that sends an epoch again. The chain is stopped first, so the run sends no insert after the loss; an
+/// insert that the server took before it still lands (docs/spec/data.md#writer-stopped).
 pub async fn run<R: Resolve + Sync>(
     store: &Store,
     held: Held,
@@ -153,15 +208,15 @@ pub async fn run<R: Resolve + Sync>(
     metrics: &CensusMetrics,
     stop: impl Future<Output = ()>,
 ) -> Result<(), Error> {
-    let Held { lock, first } = held;
     let writer = store.writer().await.map_err(Error::Store)?;
     let (acks, mut acked) = watch::channel(None);
     let (rows, rows_rx) = mpsc::channel(1);
     let mut chain = Chain(tokio::spawn(chain::census::run(rows_rx, writer, acks)));
     let until_stop = async {
-        let looped = rounds(clock, first, &rows, metrics, stop);
+        let mut checks = Checks::new(net);
+        let looped = rounds(store, &held, &mut checks, clock, &rows, metrics, stop);
         let read = counts(store, metrics);
-        let pass = validated(net, store, &lock, clock);
+        let pass = validated(net, store, &held.lock, clock);
         tokio::pin!(looped, read, pass);
         let mut reading = true;
         let mut passing = validate;
@@ -174,7 +229,7 @@ pub async fn run<R: Resolve + Sync>(
                     read.set(counts(store, metrics));
                     reading = true;
                     if validate && !passing {
-                        pass.set(validated(net, store, &lock, clock));
+                        pass.set(validated(net, store, &held.lock, clock));
                         passing = true;
                     }
                 }
@@ -183,13 +238,13 @@ pub async fn run<R: Resolve + Sync>(
     };
     tokio::select! {
         ended = until_stop => ended?,
-        () = lock.lost() => return Err(chain.lost().await),
+        () = held.lock.lost() => return Err(chain.lost().await),
     }
     // The clean stop: the chain commits what it holds once the sender is gone.
     drop(rows);
     let committed = tokio::select! {
         ended = &mut chain.0 => ended,
-        () = lock.lost() => return Err(chain.lost().await),
+        () = held.lock.lost() => return Err(chain.lost().await),
     };
     committed.map_err(|_| Error::ChainEnded)
 }
@@ -236,69 +291,7 @@ async fn counts(store: &Store, metrics: &CensusMetrics) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use bigbrotr_store::testkit::Manual;
-    use tokio::sync::oneshot;
-
     use super::*;
-
-    /// The loop of `rounds` from round 1 on a task of its own, with the sender of its stop.
-    fn spawn(
-        clock: &Manual,
-        rows: &mpsc::Sender<CensusEpoch>,
-        metrics: &CensusMetrics,
-    ) -> (
-        oneshot::Sender<()>,
-        tokio::task::JoinHandle<Result<(), Error>>,
-    ) {
-        let (stop, stopped) = oneshot::channel();
-        let (clock, rows, metrics) = (clock.clone(), rows.clone(), metrics.clone());
-        let task = tokio::spawn(async move {
-            rounds(&clock, 1, &rows, &metrics, async {
-                let _ = stopped.await;
-            })
-            .await
-        });
-        (stop, task)
-    }
-
-    // Property: a stop ends the loop at once also while the chain holds the send of a closed round, and that round is
-    // not sent; a chain that ended is `ChainEnded` at the first closed round, never a loop that runs on with no
-    // writer. Source of truth: docs/spec/census.md#canary ("Gaps": a round that is not stored judges nothing);
-    // docs/spec/flow.md#path step 12 (a held chain holds the round). The runtime has one thread, so the loop, woken by
-    // the clock, runs into the send before the test sends the stop.
-    #[tokio::test]
-    async fn stop_and_chain_end() {
-        let clock = Manual::new(0);
-        let metrics = CensusMetrics::default();
-        let (rows, mut held) = mpsc::channel(1);
-        rows.send(CensusEpoch::new()).await.unwrap();
-        let (stop, task) = spawn(&clock, &rows, &metrics);
-        clock
-            .deadline()
-            .wait_for(|d| *d == Some(SLICE_MS))
-            .await
-            .unwrap();
-        clock.set(SLICE_MS);
-        tokio::task::yield_now().await;
-        stop.send(()).unwrap();
-        assert!(task.await.unwrap().is_ok());
-        assert!(held.try_recv().unwrap().is_empty());
-        assert!(held.try_recv().is_err());
-        assert_eq!(metrics.last_round_timestamp_seconds.get(), 0);
-
-        let clock = Manual::new(0);
-        drop(held);
-        let (_stop, task) = spawn(&clock, &rows, &metrics);
-        clock
-            .deadline()
-            .wait_for(|d| *d == Some(SLICE_MS))
-            .await
-            .unwrap();
-        clock.set(SLICE_MS);
-        assert!(matches!(task.await.unwrap(), Err(Error::ChainEnded)));
-    }
 
     // Property: a slice end is the next multiple of 5 min after a time, also for a time on a boundary and before
     // 1970; the next round starts at the end of the last one while the clock is in the next slice, else at the

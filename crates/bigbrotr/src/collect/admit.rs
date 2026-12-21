@@ -348,6 +348,8 @@ pub(super) struct Admission {
     pub(super) tally: stages::Tally,
     /// The `checks` rows of collect's own connections (`Report::Dial`, `Report::Answered`); `None`: none are written.
     pub(super) evidence: Option<Evidence>,
+    /// `[collect] provenance` is `all`: with `off` no `neg` sighting and no sample leaves the stage (`Stage::send`).
+    pub(super) provenance: bool,
 }
 
 /// `step` until it succeeds: after each error a warning with `failed` and the wait, which doubles from
@@ -576,6 +578,7 @@ struct Stage {
     board: Board,
     tally: stages::Tally,
     evidence: Option<Evidence>,
+    provenance: bool,
 }
 
 impl Stage {
@@ -607,6 +610,7 @@ impl Stage {
             board: admission.board,
             tally: admission.tally,
             evidence: admission.evidence,
+            provenance: admission.provenance,
         }
     }
 
@@ -1159,14 +1163,20 @@ impl Stage {
     }
 
     /// Sends `item`; a sighting that it holds then reaches the Tallies of its relay: the final row of a session
-    /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`).
+    /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`). With provenance
+    /// `off` a `neg` sighting or a sample is not sent: the writer keeps no relay link of any kind, and its chain ends
+    /// at such an item (docs/spec/config.md#provenance). The Tallies still get the sighting: the relay announced the
+    /// id and its body came, so the id is served all the same (docs/spec/collect.md#nip77, "Unserved ids").
     async fn send(&self, item: Item) -> Result<(), Closed> {
         let sighting = match &item {
             Item::Copy(a, ..) => Some((a.relay(), a.event().id)),
             Item::Announced { id, relay, .. } => Some((*relay, id.id())),
             _ => None,
         };
-        self.items.send(item).await.map_err(|_| Closed)?;
+        let linked = matches!(item, Item::Announced { .. } | Item::Sample(_));
+        if self.provenance || !linked {
+            self.items.send(item).await.map_err(|_| Closed)?;
+        }
         if let (Some((relay, id)), Some(hub)) = (sighting, &self.hub) {
             hub.state().tallies.sighted(relay, &id);
         }
@@ -1474,6 +1484,7 @@ mod tests {
                     board: Board::default(),
                     tally: tally.clone(),
                     evidence: None,
+                    provenance: true,
                 },
                 stopping_rx,
             ));
@@ -1564,9 +1575,16 @@ mod tests {
     // Source of truth: docs/spec/collect.md#nip77 ("When a body arrives, in the same epoch: the relay that served it
     // gets a `req` sighting, every other relay that announced it gets a `neg` sighting, and its wanted rows are
     // deleted"), docs/spec/flow.md#move-order (a cursor move follows its final row), and the items this test reads
-    // off the chain's channel.
+    // off the chain's channel. With provenance `off` the same items go but the `neg` sightings, which the chain of that
+    // provenance refuses (docs/spec/config.md#provenance: "no relay link of any kind").
     #[tokio::test]
     async fn runner_rows_follow_their_final_row() {
+        for provenance in [true, false] {
+            runner_rows_with(provenance).await;
+        }
+    }
+
+    async fn runner_rows_with(provenance: bool) {
         let (actor, reports) = mpsc::channel(8);
         let (items, mut chain) = mpsc::channel(64);
         let (_acks, acks_rx) = watch::channel(None);
@@ -1615,6 +1633,7 @@ mod tests {
                 shares: Shares::default(),
                 tally: stages::Tally::default(),
                 evidence: None,
+                provenance,
             },
             stopping_rx,
         ));
@@ -1694,17 +1713,18 @@ mod tests {
             .collect();
         let x = hex::encode(events[0].id.0);
         let t = now - 4_500;
-        assert_eq!(
-            after,
-            [
-                format!("neg 1 {x} {t}"),
-                format!("neg 3 {x} {t}"),
-                format!("move 1 Keep [\"{x}\"]"),
-                format!("move 2 Keep [\"{x}\"]"),
-                format!("move 3 Keep [\"{x}\"]"),
-                "move 1 Set(5) []".to_owned(),
-            ]
-        );
+        let mut want = vec![
+            format!("neg 1 {x} {t}"),
+            format!("neg 3 {x} {t}"),
+            format!("move 1 Keep [\"{x}\"]"),
+            format!("move 2 Keep [\"{x}\"]"),
+            format!("move 3 Keep [\"{x}\"]"),
+            "move 1 Set(5) []".to_owned(),
+        ];
+        if !provenance {
+            want.retain(|i| !i.starts_with("neg "));
+        }
+        assert_eq!(after, want, "provenance {provenance}");
         assert!(
             !seen[..row]
                 .iter()
@@ -1781,6 +1801,7 @@ mod tests {
             shares: Shares::default(),
             tally: stages::Tally::default(),
             evidence: None,
+            provenance: true,
         }
     }
 
@@ -2855,6 +2876,7 @@ mod tests {
                 shares: Shares::default(),
                 tally: stages::Tally::default(),
                 evidence: None,
+                provenance: true,
             },
         );
         let skipped = as_kind(&events[2], 20_001);

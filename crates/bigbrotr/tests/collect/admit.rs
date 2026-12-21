@@ -8,12 +8,13 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic, synthetic_at};
 use bigbrotr_replay::loadtest::row5;
-use bigbrotr_replay::{Class, Config, Hostile, Rate, Server};
+use bigbrotr_replay::{Class, Config, Hostile, Nip77, Rate, Server};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::testkit::TempDb;
 
 use super::common::role::{Collect, RELAYS_AT, count, live_open, replay, urls, wait_until};
+use super::flow::{history_done, probed};
 use super::history::history_env;
 use super::{assert_doctor_zero, assert_invariants_zero, env, invariants, live_only};
 
@@ -336,6 +337,133 @@ async fn encrypted_group() {
     .await;
     assert_eq!(tags, 6, "lean keeps the tags");
     assert_invariants_zero(&invariants(&db).await, "");
+}
+
+// Property: with `provenance = "off"` collect writes each body once and no relay link of any kind, and the session rows
+// still count every copy; back at `"all"` the copies write sightings again and no body twice. 3 NIP-77 replay relays
+// hold the same 250 events of 2 days ago, which history asks of all three at once, and push the same 250 events of now
+// live, then one marker event each: `events` holds the 500 by `FINAL`, `sightings` and `samples` nothing, and the
+// final live rows found 753 copies. Then a restart with `"all"`, the same live events pushed again: 750 live
+// sightings, one per relay and id, and `events` holds 503 rows without `FINAL` after both runs (merges stopped, so a
+// repeated body would show). Each start wrote one `config_log` row with its provenance and the levels of the file.
+// Race: the three relays announce the same ids in one NIP-77 round, so the stage has a `neg` sighting for each relay
+// that did not serve the body, which the chain of provenance `off` refuses (exit 1); the three copies of one live id
+// come at once on three sockets. Hostile: after the restart every live copy is of a body that the record holds with no
+// sighting, which only the fallback read finds. Restricted: collect writes as the ClickHouse user `collect`,
+// `config_log` too.
+// Source of truth: docs/spec/config.md#provenance ("no sighting at all, and no relay link of any kind"),
+// docs/spec/collect.md#levels (the rows `provenance = "off"` and back to `"all"`), docs/spec/data.md#small-record; the
+// corpus and push list of the replay server; the rows by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provenance_off() {
+    let db = TempDb::new().await;
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES events")
+        .execute()
+        .await
+        .unwrap();
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // 2 days ago: inside `since = "3 days"`, in a hot month.
+    let past = synthetic_at(250, now_s - 172_800);
+    let live = synthetic_at(250, now_s);
+    // With provenance `off` no row shows a known copy: a marker of each relay, pushed after the live events on its one
+    // socket, is a new body once every copy before it was counted.
+    let markers = synthetic_at(3, now_s - 3_600);
+    let served: Vec<EventId> = past.iter().chain(&live).map(|e| e.id).collect();
+    let net = Server::spawn_with_paths_on(
+        RELAYS_AT,
+        Config {
+            corpus: past.clone(),
+            relays: 3,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![Class::Nip77(Nip77::default()); 3],
+            served_log: None,
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let urls = urls(&net);
+    let relays = probed(&db, &urls, &[Class::Nip77(Nip77::default()); 3]).await;
+    let publish = || {
+        for e in &live {
+            for r in 0..3 {
+                net.publish(r, e.clone());
+            }
+        }
+    };
+
+    let off = with_kinds(history_env(&db, &urls), "off", "provenance = \"off\"\n", "");
+    live_open(&db, &off, 3).await;
+    wait_until("history wrote the 250 bodies and ended", &off, || async {
+        count(&db, "SELECT count() FROM events FINAL").await == 250
+            && history_done(&db, &relays).await
+    })
+    .await;
+    publish();
+    for (r, m) in markers.iter().enumerate() {
+        net.publish(r, m.clone());
+    }
+    let marked: Vec<EventId> = markers.iter().map(|e| e.id).collect();
+    wait_until("the marker of each relay is a body", &off, || async {
+        bodies(&db, &marked).await.len() == 3
+    })
+    .await;
+    let (status, log) = off.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(bodies(&db, &served).await.len(), 500);
+    assert_eq!(count(&db, "SELECT count() FROM sightings").await, 0);
+    assert_eq!(count(&db, "SELECT count() FROM samples").await, 0);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT sum(found) FROM sessions FINAL WHERE method = 'live' AND status != 'open'"
+        )
+        .await,
+        753,
+        "the copies counted"
+    );
+
+    let all = with_kinds(history_env(&db, &urls), "all", "provenance = \"all\"\n", "");
+    live_open(&db, &all, 3).await;
+    publish();
+    let sighted =
+        "SELECT count() FROM (SELECT DISTINCT id, relay FROM sightings WHERE method = 'live')";
+    wait_until("every live copy is a sighting", &all, || async {
+        count(&db, sighted).await >= 750
+    })
+    .await;
+    let (status, log) = all.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(count(&db, sighted).await, 750);
+    assert_eq!(
+        count(&db, "SELECT count() FROM events").await,
+        503,
+        "a second body row"
+    );
+
+    let rows: Vec<(String, String)> = db
+        .clickhouse()
+        .query("SELECT toString(provenance), levels FROM config_log ORDER BY at")
+        .fetch_all()
+        .await
+        .unwrap();
+    let levels = r#"{"default":"full","encrypted":"lean"}"#.to_owned();
+    assert_eq!(
+        rows,
+        [
+            ("off".to_owned(), levels.clone()),
+            ("all".to_owned(), levels)
+        ]
+    );
+    assert_eq!(
+        count(&db, "SELECT uniqExact(config_hash) FROM config_log").await,
+        2
+    );
 }
 
 /// A replay relay `<name>0.replay.test` with a server of its own, so it holds `corpus` and no other event; its class

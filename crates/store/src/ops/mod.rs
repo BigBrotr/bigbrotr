@@ -157,8 +157,14 @@ pub enum OpsReport {
 }
 
 impl OpsCmd {
-    /// The document types of these commands, for `bigbrotr schema json`.
+    /// The document types of these commands, and `BACKUP.json` (`backup`), the manifest that `backup run` writes at the
+    /// target, for `bigbrotr schema json`.
     pub const DOCUMENTS: &[Document] = &[
+        Document {
+            name: "backup",
+            major: 1,
+            schema: || schemars::schema_for!(backup::manifest::Manifest),
+        },
         Document {
             name: "backup.run",
             major: 1,

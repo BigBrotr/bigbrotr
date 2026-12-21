@@ -62,10 +62,13 @@ const QUICK_MINUTES: u64 = 4;
 /// pages of the file it writes.
 const EXPORT_MEMORY_GB: u64 = 4;
 /// The DuckDB memory of one export thread. The threads of the export are `EXPORT_MEMORY_GB` over this, so the
-/// export fits its memory on a host of any core count. Measured on the export of a full run (the newest 23,479,167
-/// events of the first 10 files, #1441): with 8 threads it ran out of 4 GB at 97 % of the rows; with 4 its peak was
-/// 2.3 GB.
-const EXPORT_THREAD_MEMORY_GB: u64 = 1;
+/// export fits its memory on a host of any core count. A thread holds the column chunks of one row group of the
+/// corpus (up to 146 MiB) and the JSON built from them. Measured: on the export of a full run (the newest 23,479,167
+/// events of the first 10 files, #1441) 8 threads ran out of 4 GB and 4 peaked at 2.3 GB; on the row 3 export of 15
+/// files (#2022) 4 threads peaked at 3.4 GiB and then ran out of 4 GB, while 2 threads built the JSON of all 15 files
+/// in 1.5 GB at a peak of 1.0 GB, and ran the whole row 3 export of the load test in 4 GB (its pass over the files at
+/// a peak of 2.2 GiB, the sort of its 27 parts at 3.6 GiB).
+const EXPORT_THREAD_MEMORY_GB: u64 = 2;
 /// Events of the test corpus in one Parquet file of `events/` (about 2.6 M, measured): the export reads enough files.
 const EVENTS_PER_FILE: u64 = 2_500_000;
 /// The replay relays of the run (docs/spec/flow.md#load-test): the fed relays, which serve the corpus live, and
@@ -1618,22 +1621,42 @@ async fn measure(
 
 /// One step of `x` × live for `step_s`, with its row 0.
 async fn step(run: &mut Run<'_>, source: &mut Source, x: u32, step_s: u64) -> io::Result<Step> {
-    step_at(run, source, x, f64::from(x) * LIVE_EVENTS_PER_S, step_s).await
+    let fed = feed_step(run, source, f64::from(x) * LIVE_EVENTS_PER_S, step_s).await;
+    judge_step(run, x, fed).await
 }
 
-/// `target` events a second for `step_s`, with its row 0 under `x` in the harness table `served`: a step of rows 1
-/// and 2, or a phase of the read load at its own rate.
-async fn step_at(
-    run: &mut Run<'_>,
-    source: &mut Source,
-    x: u32,
+/// The feed of a step: `target` events a second from `t0` to `t1`, and the copies that the relays skipped before it.
+struct StepFeed {
     target: f64,
-    step_s: u64,
-) -> io::Result<Step> {
+    t0: u64,
+    t1: u64,
+    fed: feed::Fed,
+    skipped_before: u64,
+}
+
+/// `target` events a second for `step_s`: a step of rows 1 and 2, or a phase of the read load at its own rate.
+async fn feed_step(run: &Run<'_>, source: &mut Source, target: f64, step_s: u64) -> StepFeed {
     let t0 = now_ms();
     let skipped_before = run.net.skipped();
     let fed = feed::feed(run.net, source, target, Duration::from_secs(step_s)).await;
-    let t1 = now_ms();
+    StepFeed {
+        target,
+        t0,
+        t1: now_ms(),
+        fed,
+        skipped_before,
+    }
+}
+
+/// The step of `feed`, with its row 0 under `x` in the harness table `served`.
+async fn judge_step(run: &mut Run<'_>, x: u32, feed: StepFeed) -> io::Result<Step> {
+    let StepFeed {
+        target,
+        t0,
+        t1,
+        fed,
+        skipped_before,
+    } = feed;
     let (completeness, t2, quiesced) = run.settle(x, t0, "1").await?;
     let ch = &run.ch;
     let seconds = float(t1 - t0) / 1000.0;

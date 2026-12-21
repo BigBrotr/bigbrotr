@@ -203,6 +203,20 @@ async fn restore_into(b: &TempDb, target: &Target, r: &Restore<'_>) -> RestoreDo
     restore::run(b.store(), target, r).await.unwrap()
 }
 
+/// The document of the restore of the backup `id` at `target` into a new empty pair, whose SQL user takes its password
+/// from a secret file of the test.
+pub(crate) async fn on_a_new_host(target: &Target, id: &str) -> RestoreDoc {
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    restore_into(&b, target, &plan_of(id, &secrets, &users, &toml)).await
+}
+
 /// The rows of every table of the PostgreSQL schema of `db`, by name.
 async fn pg_rows(db: &TempDb) -> Vec<(String, i64)> {
     let pg = db.postgres();
