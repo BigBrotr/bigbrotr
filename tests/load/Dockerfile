@@ -8,10 +8,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY migrations migrations
 COPY config config
-# Its own cache id: the target folder of a test-dial build never mixes with the one of the release image.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=bigbrotr-loadtest-target,target=/src/target \
-    cargo build --release --locked -p bigbrotr --features bigbrotr-net/test-dial \
+# No cache of target/, as in the release image: cargo judges a workspace crate fresh by mtime, and COPY keeps the
+# mtimes of the context, so a target folder that every checkout of the host shares gave the crates of a checkout that
+# built later than the last change here (#1955). The cache keeps only the downloads, checked against Cargo.lock: the
+# CARGO_HOME of the release image (its Dockerfile says why its own id).
+RUN --mount=type=cache,id=bigbrotr-cargo,target=/cargo \
+    CARGO_HOME=/cargo cargo build --release --locked -p bigbrotr --features bigbrotr-net/test-dial \
     && cp target/release/bigbrotr /bigbrotr
 
 FROM scratch

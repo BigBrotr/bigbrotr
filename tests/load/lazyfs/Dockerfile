@@ -40,5 +40,5 @@ COPY --from=build /lazyfs/lazyfs/build/lazyfs /usr/local/bin/lazyfs
 COPY --from=build /lazyfs/libs/libpcache/build/libpcache.so* /usr/local/lib/
 RUN ldconfig
 COPY lazyfs.toml /etc/lazyfs.toml
-COPY drill-clickhouse drill-crash /usr/local/bin/
+COPY drill-clickhouse drill-crash drill-lazyfs /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/drill-clickhouse"]
