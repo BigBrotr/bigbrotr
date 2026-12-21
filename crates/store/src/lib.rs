@@ -350,7 +350,9 @@ impl Store {
     /// `system.processes`; a user without it gets the engine's `ACCESS_DENIED`, never 0.
     pub async fn chain_inserts_running(&self) -> Result<u64, Error> {
         self.pg
-            .run(pg::Again::Always, |c| writer::ChainIds::read(&self.ch, c))
+            .run(pg::Again::Always, |c| {
+                writer::ChainIds::read(&self.ch, c, writer::Form::Collect)
+            })
             .await?
             .running(&self.ch)
             .await

@@ -307,6 +307,211 @@ async fn last_round_never_reused() {
     assert_eq!(last(&db, &census).await, (15, 15, [12, 13, 14, 15]));
 }
 
+/// The token of `chain_token`, read by SQL.
+async fn token(db: &TempDb) -> String {
+    db.postgres()
+        .query_one("SELECT token::text FROM chain_token", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The census id of `table` with `token`, in the form of docs/spec/data.md#writer-stopped, built here.
+fn census_id(db: &TempDb, table: &str, token: &str) -> String {
+    format!("census:{}:{table}:{token}", db.name())
+}
+
+/// The queries with the id `id` that run the text `sleepEachRow` of this test, as the admin user reads
+/// `system.processes`. The text keeps out the `SELECT 1` of a take, which the server lists with the same id until a
+/// moment after its answer (#1518).
+async fn listed(db: &TempDb, id: &str) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM system.processes WHERE query_id = ? AND position(query, 'sleepEachRow') > 0")
+        .bind(id)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// Waits until the server lists the query `id` that `task` sends. A task that ends first fails the test: the wait is
+/// for a fact on either side.
+async fn until_listed<T>(db: &TempDb, id: &str, task: &tokio::task::JoinHandle<T>) {
+    within("the query is listed", async {
+        while listed(db, id).await != 1 {
+            assert!(!task.is_finished(), "the query ended before it ran");
+        }
+    })
+    .await;
+}
+
+/// A query of `ch` with the id `id` that runs until it is stopped: 10,000 blocks of 100 rows, one each 0.1 s, so the
+/// engine checks a cancel between blocks. Its client is held by the task.
+fn hold(
+    ch: clickhouse::Client,
+    id: &str,
+) -> tokio::task::JoinHandle<Result<(), clickhouse::error::Error>> {
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        ch.query(
+            "SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100",
+        )
+        .with_setting("query_id", id)
+        .execute()
+        .await
+    })
+}
+
+/// Stops the query `id` of this test as the admin user and waits until it ended.
+async fn kill(db: &TempDb, id: &str) {
+    db.clickhouse()
+        .query("KILL QUERY WHERE query_id = ? SYNC")
+        .bind(id)
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(listed(db, id).await, 0);
+}
+
+// Property: a census start waits until the inserts of the earlier census have ended, so a round number is never used
+// twice (docs/spec/data.md#writer-stopped, "The census ids"; docs/spec/census.md#check-result). Rounds 1 to 4 are
+// stored; a `rounds` insert of round 5 as the user `census`, with the census id of `rounds`, runs on the server for up
+// to 180 s (one block of one row each 0.1 s) after its client is cut, as after a kill or a lost lock. Two takes at once
+// (the race of two starts): one is CensusLocked, and when the other gives the lock, the server lists the insert no
+// more; the query log holds its end, the `rounds` count after that end is the count read when the lock was given,
+// and `last_round` is the highest stored round, so the next round is in no row. Hostile: queries of the reader with
+// the census id of `rounds` with no token or a wrong one hold nothing, and the take stops neither. Restricted: when a
+// query of another user holds the true id (code 216, as an insert that the engine cannot stop in its 60 s), the take
+// is the error `ChainHeld` of `rounds`, exit 1, with no token in its text, and the lock is not kept; once that query
+// ended, a take holds it. Source of truth: the id built here from the token read by SQL, `system.processes` and
+// `system.query_log` as the admin user, `pg_locks`, and the rounds counted with the SQL of this file.
+#[tokio::test]
+async fn lock_waits_for_the_earlier_insert() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+    for round in 1..=4 {
+        round_row(&db, round, "ok", "ok", "v4v6").await;
+    }
+    let token = token(&db).await;
+    let id = census_id(&db, "rounds", &token);
+    let started = T0 + 4 * ROUND_MS;
+    let insert = tokio::spawn({
+        let (ch, id) = (db.clickhouse_as("census"), id.clone());
+        async move {
+            ch.query(
+                "INSERT INTO rounds (round, monitor, started, finished, canary, status, subjects, families, vantage, \
+                   vantage_asn) \
+                 SELECT 5, 1, fromUnixTimestamp64Milli(?), fromUnixTimestamp64Milli(?), 'ok', 'ok', 50, 'v4v6', 'u0', \
+                   64496 FROM (SELECT count() FROM numbers(1800) WHERE sleepEachRow(0.1) = 0) \
+                 SETTINGS max_block_size = 1",
+            )
+            .bind(started)
+            .bind(started + ROUND_MS)
+            .with_setting("query_id", id)
+            .execute()
+            .await
+        }
+    });
+    until_listed(&db, &id, &insert).await;
+    // The client is cut: its connection closes, and the server goes on with the insert.
+    insert.abort();
+    assert!(insert.await.unwrap_err().is_cancelled());
+    assert_eq!(listed(&db, &id).await, 1);
+
+    let (a, b) = (db.store_as("census").await, db.store_as("census").await);
+    let (a, b) = within("two takes", async {
+        tokio::join!(a.census_lock(), b.census_lock())
+    })
+    .await;
+    let lock = match (a, b) {
+        (Ok(l), e) | (e, Ok(l)) => {
+            assert!(locked(e));
+            l
+        }
+        (Err(a), Err(b)) => panic!("neither take holds the lock: {a}; {b}"),
+    };
+    assert_eq!(
+        listed(&db, &id).await,
+        0,
+        "the lock was given beside the insert"
+    );
+    let rounds = "SELECT count() FROM rounds";
+    let at_lock: u64 = db.clickhouse().query(rounds).fetch_one().await.unwrap();
+    // The end of the insert, as the server logged it: after the flush of the logs, a wait on the server.
+    let ended: Vec<u64> = db
+        .query_log(
+            &format!(
+                "SELECT written_rows FROM system.query_log WHERE current_database = ? AND query_id = '{id}' \
+                 AND type != 'QueryStart' AND position(query, 'sleepEachRow') > 0"
+            ),
+            1,
+        )
+        .await;
+    let [written] = ended[..] else {
+        panic!("{} end rows of the insert", ended.len());
+    };
+    let after: u64 = db.clickhouse().query(rounds).fetch_one().await.unwrap();
+    assert_eq!((at_lock, after), (4 + written, 4 + written));
+    let census = db.store_as("census").await;
+    let (got, max, _) = last(&db, &census).await;
+    assert_eq!(got, max);
+    let next: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM rounds WHERE round = ?")
+        .bind(got + 1)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(next, 0, "round {} is used", got + 1);
+    drop(lock);
+    key_free(&pg).await;
+
+    // Hostile: the id with no token and with a wrong one, held by the reader, hold nothing and stay.
+    let wrong: String = db
+        .postgres()
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let foreign = [
+        format!("census:{}:rounds", db.name()),
+        census_id(&db, "rounds", &wrong),
+    ];
+    let reader = db.reader().await;
+    let held: Vec<_> = foreign
+        .iter()
+        .map(|f| hold(db.clickhouse_as(&reader), f))
+        .collect();
+    for (f, h) in foreign.iter().zip(&held) {
+        until_listed(&db, f, h).await;
+    }
+    drop(census.census_lock().await.unwrap());
+    key_free(&pg).await;
+    for (f, h) in foreign.iter().zip(held) {
+        assert_eq!(listed(&db, f).await, 1, "a foreign query was stopped");
+        kill(&db, f).await;
+        assert!(h.await.unwrap().is_err());
+    }
+
+    // Restricted: the true id held by another user. The take fails and keeps no lock.
+    let held = hold(db.clickhouse_as(&reader), &id);
+    until_listed(&db, &id, &held).await;
+    let e = census
+        .census_lock()
+        .await
+        .err()
+        .expect("a lock beside a held id");
+    assert!(matches!(e, Error::ChainHeld { table: "rounds" }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(
+        !e.to_string().contains(&token) && !format!("{e:?}").contains(&token),
+        "the error holds the token"
+    );
+    key_free(&pg).await;
+    kill(&db, &id).await;
+    assert!(held.await.unwrap().is_err());
+    drop(census.census_lock().await.unwrap());
+}
+
 /// The rows of `census status` that the test counts with its own SQL: relays by state and health in the order of the
 /// stored words, candidates waiting and expired, rounds `unknown`, `checks` rows.
 async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {

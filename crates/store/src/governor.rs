@@ -60,8 +60,10 @@ pub struct Signals {
     pub chain_ratio: f64,
     /// `DelayedInserts` since the last tick.
     pub delayed_inserts: u64,
-    /// `RejectedInserts` since the last tick. No rule of the credit reads it: ClickHouse refuses only past the delay,
-    /// which is hot. The row carries it for `InsertRejected` (docs/spec/flow.md#status).
+    /// The inserts that ClickHouse refused since the last tick: `RejectedInserts` (too many parts) and the local
+    /// `NOT_ENOUGH_SPACE` errors (free disk). No rule of the credit reads it: ClickHouse refuses for parts only past
+    /// the delay, which is hot, and for free disk only below the guards of docs/spec/flow.md#disk. The row carries it
+    /// for `InsertRejected` (docs/spec/flow.md#status).
     pub rejected_inserts: u64,
     /// The lowest free space of the disks of the storage policies, bytes.
     pub disk_free: u64,
@@ -406,14 +408,18 @@ async fn read(store: &Store) -> Result<Reading, Error> {
     let ch = store.clickhouse();
     let at = "read the governor signals";
     let partitions = disk::partitions(store).await?;
-    // One row of aggregates: a metric or an event that has no row yet counts 0.
+    // One row of aggregates: a metric, an event or an error that has no row yet counts 0. A refusal for free disk
+    // (code 243) leaves `RejectedInserts` as it was; `system.errors` counts it once per refused insert, and `remote = 0`
+    // keeps the errors that this server raised (docs/spec/flow.md#governor, #1936).
     let (merge_tasks, merge_size, uptime, delayed, rejected): (i64, i64, u64, u64, u64) = ch
         .query(
-            "SELECT task, size, toUInt64(uptime()), delayed, rejected FROM \
+            "SELECT task, size, toUInt64(uptime()), delayed, parts + disk FROM \
              (SELECT sumIf(value, metric = 'BackgroundMergesAndMutationsPoolTask') AS task, \
                      sumIf(value, metric = 'BackgroundMergesAndMutationsPoolSize') AS size FROM system.metrics) AS m \
              CROSS JOIN (SELECT sumIf(value, event = 'DelayedInserts') AS delayed, \
-                     sumIf(value, event = 'RejectedInserts') AS rejected FROM system.events) AS e",
+                     sumIf(value, event = 'RejectedInserts') AS parts FROM system.events) AS e \
+             CROSS JOIN (SELECT sumIf(value, name = 'NOT_ENOUGH_SPACE' AND remote = 0) AS disk \
+                     FROM system.errors) AS r",
         )
         .fetch_one()
         .await
@@ -854,7 +860,8 @@ struct Sizes {
     volume: u64,
 }
 
-/// The engine counters `DelayedInserts` and `RejectedInserts`, counted since the server start, and the server uptime.
+/// The engine counters of delayed and of refused inserts (`DelayedInserts`; `RejectedInserts` with the local
+/// `NOT_ENOUGH_SPACE` errors), counted since the server start, and the server uptime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Counters {
     uptime: u64,
