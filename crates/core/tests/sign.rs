@@ -1,11 +1,14 @@
 //! Property: the public key of a secret key is its x-only public key of BIP-340, the npub that `key show` prints, and
 //! only the numbers from 1 to n - 1 are secret keys (docs/spec/security.md#secrets, docs/spec/cli.md#key). No byte of
 //! a secret key reaches a `Debug` output. A `Signer` signs events that `verify::admit` and the `nostr` crate accept,
-//! with the signature that BIP-340 gives for its auxiliary bytes (docs/spec/census.md#keys).
+//! with the signature that BIP-340 gives for its auxiliary bytes (docs/spec/census.md#keys). The NIP-85 service key of
+//! a view follows from `nip85_key`, the version and the seed set only, and prints no byte of either secret
+//! (docs/spec/nip85.md#service-key).
 //! Sources of truth: the test vectors of BIP-340 (bip-0340/test-vectors.csv of github.com/bitcoin/bips, rows 0 to 3
 //! copied below; every row is checked by `sign::bip340_vectors` in src/sign.rs), the generator G of secp256k1 and its
-//! order n (SEC 2, section 2.4.1), and the `nostr` crate (a dev-dependency only), which derives the key, computes the
-//! id and checks the signature with its own serializer and its own secp256k1 build (0.30, not the 0.33 of core).
+//! order n (SEC 2, section 2.4.1), the `nostr` crate (a dev-dependency only), which derives the key, computes the id
+//! and checks the signature with its own serializer and its own secp256k1 build (0.30, not the 0.33 of core), and
+//! the NIP-85 vector file tests/data/nip85-derivation.json, computed apart with Python and OpenSSL (its `source`).
 
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -14,8 +17,10 @@ mod common;
 
 // In `mod sign`, so that the names are `sign::<name>`.
 mod sign {
-    use bigbrotr_core::nip19::{Bad, nsec};
-    use bigbrotr_core::sign::{BadKey, SecretKey, Signer, Template};
+    use bigbrotr_core::nip19::{self, Bad, Input, nsec};
+    use bigbrotr_core::sign::{
+        BadKey, Nip85Secret, SecretKey, Signer, Template, derive_service_key, seeds_hash,
+    };
     use bigbrotr_core::verify::{Check, Reject, admit};
     use bigbrotr_core::{Event, Kind, KindPolicy, Level, PubKey};
     use nostr::prelude::{Keys, SecretKey as NostrSecretKey, ToBech32};
@@ -254,19 +259,41 @@ mod sign {
         .as_bytes()
     }
 
+    /// `shown` holds no 4 bytes in a row of `secret`: neither in hex of either case nor as 8 characters of its `nsec1…`
+    /// form (of the `nostr` crate). A failure names where, never the text, which would print the piece; a caller
+    /// prints `shown` only after this check.
+    fn assert_hides(shown: &str, secret: [u8; 32]) {
+        for (at, w) in secret.windows(4).enumerate() {
+            let hex = hex::encode(w);
+            assert!(
+                !shown.contains(&hex) && !shown.contains(&hex.to_uppercase()),
+                "bytes {at} to {} of a secret in hex",
+                at + 3
+            );
+        }
+        let nsec = NostrSecretKey::from_slice(&secret)
+            .unwrap()
+            .to_bech32()
+            .unwrap();
+        let data = &nsec["nsec1".len()..];
+        for k in 0..=data.len() - 8 {
+            assert!(
+                !shown.contains(&data[k..k + 8]),
+                "characters {k} to {} of the nsec of a secret",
+                k + 7
+            );
+        }
+    }
+
     /// `{:?}` and `{:#?}` of a signer, alone, in an `Option`, in a `Result` and in a tuple, show `Signer(<npub>)`
-    /// with the npub of the `nostr` crate, and no 4 bytes in a row of the secret: neither in hex of either case nor as
-    /// 8 characters of its `nsec1…` form (of the `nostr` crate). A refused secret shows as `BadKey`, which holds no
-    /// byte of it; 0, the order and above it are refused, 1 and n - 1 are keys (G and -G).
+    /// with the npub of the `nostr` crate, and no 4 bytes in a row of the secret (`assert_hides`). A refused secret
+    /// shows as `BadKey`, which holds no byte of it; 0, the order and above it are refused, 1 and n - 1 are keys (G
+    /// and -G).
     #[test]
     fn secret_never_printed() {
         for i in 0..32 {
             let secret = test_secret(&format!("secret_never_printed {i}"));
             let npub = nostr::prelude::PublicKey::from_byte_array(nostr_public_key(secret))
-                .to_bech32()
-                .unwrap();
-            let nsec = NostrSecretKey::from_slice(&secret)
-                .unwrap()
                 .to_bech32()
                 .unwrap();
             let signer = Signer::from_secret(secret).unwrap();
@@ -280,21 +307,8 @@ mod sign {
                 format!("{ok:#?}"),
                 format!("{:?}", ("identity_key", &ok)),
             ] {
+                assert_hides(&shown, secret);
                 assert!(shown.contains(&npub), "{shown}");
-                for w in secret.windows(4) {
-                    let hex = hex::encode(w);
-                    assert!(
-                        !shown.contains(&hex) && !shown.contains(&hex.to_uppercase()),
-                        "4 bytes of the secret in hex: {shown}"
-                    );
-                }
-                let data = &nsec["nsec1".len()..];
-                for k in 0..=data.len() - 8 {
-                    assert!(
-                        !shown.contains(&data[k..k + 8]),
-                        "a piece of the nsec: {shown}"
-                    );
-                }
             }
         }
         let mut above = bytes(ORDER);
@@ -486,5 +500,193 @@ mod sign {
             prop_assert_eq!(event.id.0, want);
             prop_assert!(nostr_verifies(&event));
         }
+    }
+
+    /// A row of tests/data/nip85-derivation.json, computed apart from this code (its `source` field).
+    struct Nip85Row {
+        nip85_key: [u8; 32],
+        seeds: Vec<PubKey>,
+        seeds_hash: [u8; 32],
+        version: u16,
+        secret: [u8; 32],
+        service_key: [u8; 32],
+    }
+
+    fn nip85_rows() -> Vec<Nip85Row> {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("data/nip85-derivation.json")).unwrap();
+        let rows = file["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        rows.iter()
+            .map(|r| {
+                let field = |name: &str| bytes(r[name].as_str().unwrap());
+                Nip85Row {
+                    nip85_key: field("nip85_key"),
+                    seeds: r["seeds"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|s| PubKey(bytes(s.as_str().unwrap())))
+                        .collect(),
+                    seeds_hash: field("seeds_hash"),
+                    version: u16::try_from(r["version"].as_u64().unwrap()).unwrap(),
+                    secret: field("secret"),
+                    service_key: field("service_key"),
+                }
+            })
+            .collect()
+    }
+
+    /// Property: a service signer derived from `nip85_key` prints as `Signer(<npub>)` with the npub of the `nostr`
+    /// crate, alone, in its `Result`, in an `Option` and in a tuple, and holds no 4 bytes in a row of its secret or
+    /// of `nip85_key` (`assert_hides`); `Nip85Secret` prints as `Nip85Secret(..)`; the one error of the derivation,
+    /// `BadKey`, is a fixed text that holds no byte. Sources of truth: the secrets of tests/data/nip85-derivation.json
+    /// (computed apart; `sign::nip85::derivation_vectors` checks that they are the derived ones) and the `nostr`
+    /// crate (npub and nsec).
+    #[test]
+    fn derived_signer_prints_no_secret() {
+        for row in nip85_rows() {
+            let nip85_key = Nip85Secret::from_bytes(row.nip85_key);
+            let npub = nostr::prelude::PublicKey::from_byte_array(row.service_key)
+                .to_bech32()
+                .unwrap();
+            let derived = derive_service_key(&nip85_key, row.version, &row.seeds_hash);
+            let signer = derive_service_key(&nip85_key, row.version, &row.seeds_hash).unwrap();
+            assert_eq!(format!("{signer:?}"), format!("Signer({npub})"));
+            assert_eq!(format!("{nip85_key:?}"), "Nip85Secret(..)");
+            assert_eq!(format!("{nip85_key:#?}"), "Nip85Secret(..)");
+            for shown in [
+                format!("{derived:?}"),
+                format!("{derived:#?}"),
+                format!("{:?}", Some(&signer)),
+                format!("{:#?}", ("service_key", &signer, &nip85_key)),
+            ] {
+                assert_hides(&shown, row.secret);
+                assert_hides(&shown, row.nip85_key);
+                assert!(shown.contains(&npub), "{shown}");
+            }
+        }
+        let refused: Result<Signer, BadKey> = Err(BadKey);
+        assert_eq!(format!("{refused:?}"), "Err(BadKey)");
+        assert_eq!(
+            BadKey.to_string(),
+            "no secret key: zero, or not below the order of secp256k1"
+        );
+    }
+
+    /// The 10 test seeds of the kind 0 example of docs/spec/nip85.md#kind-0, as listed there.
+    const TEN_SEEDS: [&str; 10] = [
+        "npub1qtvl2em0llpnnllffhat8zltugwwz97x79gfmxfz4qk52n6zpk3qq87dze",
+        "npub1xapjgsushef5wwn78vac6pxuaqlke9g5hqdfjlanky3uquh0nauqx0cnde",
+        "npub105j88a8ty4fx97tl30zukscejagr7tkn6zcn8vd4u3fzn73mqrlsyc7m0f",
+        "npub1nxy56ame2gfnfj6fjylzxwq7r94phvgwt037mmvwr60qsqlaseksswlnxl",
+        "npub14f26g7dddy6dpltc70da3pg4e5w2p4apzzqjuugnsr2ema6e3y6s2xv7lu",
+        "npub1cmmswlckn82se7f2jeftl6ll4szlc6zzh8hrjyyfm9vm3t2afr7svqlr6f",
+        "npub16a7m863zhkzpd5ezzkz08rlr900eateap5dwamynssysdv6hhhqsctuk9g",
+        "npub1m4ym5v0vuse8k6mx7pf2flw0ryaz779cafc2dh5a9lulrdw0yacsf8sglv",
+        "npub1mhcr4j594hsrnen594d7700n2t03n8gdx83zhxzculk6sh9nhwlq7uc226",
+        "npub1ml8k4eq3rsdm98vvm9kls7f6ahknfau8vj6s38dr9c8nahm6nchsz2nu2l",
+    ];
+
+    /// Property: `seeds_hash` is SHA-256 of the set of seed keys in byte order: the order of the list and a key listed
+    /// twice change nothing, and one key more changes it. Sources of truth: the 10 seeds of the kind 0 example and
+    /// their hash `be68fc87…fa61` there (docs/spec/nip85.md#kind-0, from the study of the ranking); the seeds and the
+    /// hashes of the vector file; SHA-256 of no bytes (the empty message, e3b0c442…b855) for an empty list.
+    #[test]
+    fn seeds_hash_of_a_set() {
+        let ten: Vec<PubKey> = TEN_SEEDS
+            .iter()
+            .map(|s| match nip19::decode(s) {
+                Ok(Input::Author(key)) => key,
+                other => panic!("{s}: {other:?}"),
+            })
+            .collect();
+        let want = "be68fc87747462f452c6b8c0d94caf27a6e33a82d066567260b570d929b7fa61";
+        let mut reversed_twice: Vec<PubKey> = ten.iter().rev().copied().collect();
+        reversed_twice.extend(ten.iter().copied());
+        for seeds in [&ten, &reversed_twice] {
+            assert_eq!(hex::encode(seeds_hash(seeds)), want);
+        }
+        assert_ne!(hex::encode(seeds_hash(&ten[..9])), want);
+
+        for row in nip85_rows() {
+            let mut listed = row.seeds.clone();
+            assert_eq!(seeds_hash(&listed), row.seeds_hash);
+            listed.reverse();
+            listed.push(listed[0]);
+            assert_eq!(seeds_hash(&listed), row.seeds_hash);
+        }
+        assert_eq!(
+            hex::encode(seeds_hash(&[])),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    /// Property: the limits of each input give a key: `nip85_key` of 32 zero bytes with version 0, and of 32 bytes
+    /// 0xff with version 65535. Source of truth: the same computation as the vector file (Python and OpenSSL, its
+    /// `source` field), run for these inputs, where counter 0x00 gives a key.
+    #[test]
+    fn service_key_at_limits() {
+        let one = vec![PubKey(bytes(
+            "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+        ))];
+        let two = vec![
+            one[0],
+            PubKey(bytes(
+                "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
+            )),
+        ];
+        for (key, seeds, version, want) in [
+            (
+                [0; 32],
+                one,
+                0,
+                "d8767894b2f30d2fc7a21bd0f51fb0371d50963960ff6c785c01f39b42256b8e",
+            ),
+            (
+                [0xff; 32],
+                two,
+                u16::MAX,
+                "91b75c99288101340e093ae9041e9367f98628063627d39ff47534bfde54794e",
+            ),
+        ] {
+            let signer =
+                derive_service_key(&Nip85Secret::from_bytes(key), version, &seeds_hash(&seeds))
+                    .unwrap();
+            assert_eq!(
+                hex::encode(signer.public_key().0),
+                want,
+                "version {version}"
+            );
+        }
+    }
+
+    /// Race: threads that derive the service keys of the vector file at once, from shared secrets, each get the keys
+    /// of the file: the derivation keeps no state from one call to the next.
+    #[test]
+    fn concurrent_service_keys_agree() {
+        let rows = nip85_rows();
+        let secrets: Vec<Nip85Secret> = rows
+            .iter()
+            .map(|r| Nip85Secret::from_bytes(r.nip85_key))
+            .collect();
+        let want: Vec<[u8; 32]> = rows.iter().map(|r| r.service_key).collect();
+        let derive_all = || {
+            rows.iter()
+                .zip(&secrets)
+                .map(|(r, s)| {
+                    derive_service_key(s, r.version, &r.seeds_hash)
+                        .unwrap()
+                        .public_key()
+                        .0
+                })
+                .collect::<Vec<_>>()
+        };
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8).map(|_| scope.spawn(derive_all)).collect();
+            for h in handles {
+                assert_eq!(h.join().unwrap(), want);
+            }
+        });
     }
 }
