@@ -112,7 +112,7 @@ pub struct Planned {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BackupCheck {
     pub result: BackupResult,
-    /// The tag that the check looks for, `pre-<version of this binary>`.
+    /// The tag that the check looks for, `pre-<version of this binary without its suffix>`.
     pub tag: String,
     /// The id of the newest complete backup with the tag, when found.
     pub id: Option<String>,
@@ -268,7 +268,7 @@ pub(super) async fn backup_check(
     o: &Options<'_>,
     todo: &[(Engine, &Migration)],
 ) -> Result<BackupCheck, Error> {
-    let tag = format!("pre-{}", o.release);
+    let tag = pre_tag(o.release);
     let (result, id) = if todo.is_empty() {
         (BackupResult::NotNeeded, None)
     } else if o.no_backup {
@@ -301,6 +301,14 @@ pub(super) async fn backup_check(
         (BackupResult::NoTarget, None)
     };
     Ok(BackupCheck { result, tag, id })
+}
+
+/// The tag of the backup before the migrations of `release`: `pre-` and the version without its suffix, the part before
+/// the first `-`, as `upgrade` takes it, so a candidate build `0.2.0-next` asks for `pre-0.2.0`
+/// (docs/spec/deploy.md#upgrade, docs/spec/cli.md#upgrade).
+fn pre_tag(release: &str) -> String {
+    let version = release.split_once('-').map_or(release, |(v, _)| v);
+    format!("pre-{version}")
 }
 
 /// The rows of the record tables: those on the storage policy `record`, as `backup run` copies them.

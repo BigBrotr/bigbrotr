@@ -6,11 +6,13 @@
 //! this step makes again what those files made for the users, then sets the password of each one. ClickHouse 26.8
 //! writes the file of a user, a settings profile or a workload with no fsync, so a power loss can empty such a file or
 //! take it back to an older state, while the ledger names its migration as applied (docs/spec/deploy.md#power-loss,
-//! #1969); the next start repairs it.
+//! #1969); the next start repairs it. Last, it sets the reader limits of the machine (docs/spec/flow.md#reader-limits):
+//! the statements made again set the profile `bb_reader` of the file, so the limits come after them.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::limits::{self, Machine, ReaderLimits};
 use super::secret::read_secret;
 use super::{CLICKHOUSE, Target, clickhouse_ledger, statements};
 use crate::{Error, Store, ch_error};
@@ -72,8 +74,14 @@ const UNREADABLE: &str = "Code: 515.";
 /// Makes each user of `users` again and sets its password from `<dir>/ch_<user>`. Every file is read before the first
 /// change, so a file that is missing or breaks the file rules changes no user. Then a user whose file ClickHouse cannot
 /// read is dropped, the statements of the applied ClickHouse files that make the users run again (`access`), and each
-/// password is set.
-pub async fn set_users(store: &Store, dir: &Path, users: &[&str]) -> Result<(), UserError> {
+/// password is set. Last, with a `machine` (the ClickHouse share that the binary read from its configuration file),
+/// the reader limits of that machine; with none, the profile keeps the values of the file.
+pub async fn set_users(
+    store: &Store,
+    dir: &Path,
+    users: &[&str],
+    machine: Option<Machine>,
+) -> Result<(), UserError> {
     let mut passwords = Vec::with_capacity(users.len());
     for user in users {
         let file = dir.join(format!("ch_{user}"));
@@ -116,6 +124,11 @@ pub async fn set_users(store: &Store, dir: &Path, users: &[&str]) -> Result<(), 
                 .map_err(ch_error(format!("set the password of the user {user}")))
                 .map_err(UserError::Engine)?;
         }
+    }
+    if let Some(m) = machine {
+        limits::set(ch, &ReaderLimits::of(m))
+            .await
+            .map_err(UserError::Engine)?;
     }
     Ok(())
 }

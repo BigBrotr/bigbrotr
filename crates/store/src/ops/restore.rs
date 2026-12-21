@@ -245,7 +245,7 @@ async fn restore(
         },
     )
     .await?;
-    set_users(store, r.secrets, r.users)
+    set_users(store, r.secrets, r.users, None)
         .await
         .map_err(|e| match e {
             UserError::Secret { .. } => Error::BackupRefused {

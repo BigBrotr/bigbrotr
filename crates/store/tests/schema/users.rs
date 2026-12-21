@@ -198,7 +198,7 @@ async fn coordination_tables_only_bigbrotr() {
 }
 
 /// A folder of its own for the secret files of one test.
-fn secrets(db: &TempDb) -> PathBuf {
+pub(crate) fn secrets(db: &TempDb) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("secrets_{}", db.name()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -207,7 +207,7 @@ fn secrets(db: &TempDb) -> PathBuf {
 
 /// Writes `bytes` as the secret file `name` of `dir` with `mode`. A file of this uid with mode 0600 or 0400 keeps the
 /// file rules of docs/spec/security.md#secrets.
-fn secret_file(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
+pub(crate) fn secret_file(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
     let file = dir.join(name);
     std::fs::write(&file, bytes).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -242,7 +242,7 @@ async fn user_step_sets_passwords() {
         format!("{}\n", db.clickhouse_password()).as_bytes(),
         0o600,
     );
-    let error = set_users(db.store(), &dir, &USERS).await.unwrap_err();
+    let error = set_users(db.store(), &dir, &USERS, None).await.unwrap_err();
     assert_eq!(error.exit_code(), 2);
     assert_eq!(
         error.to_string(),
@@ -253,11 +253,11 @@ async fn user_step_sets_passwords() {
     let user = format!("census_{}", db.name());
     let name = format!("ch_{user}");
     secret_file(&dir, &name, b"first-password\n", 0o600);
-    set_users(db.store(), &dir, &[&user]).await.unwrap();
+    set_users(db.store(), &dir, &[&user], None).await.unwrap();
     assert_eq!(login(&db, &user, "first-password").await, None);
 
     secret_file(&dir, &name, b"second-password\n", 0o600);
-    set_users(db.store(), &dir, &[&user]).await.unwrap();
+    set_users(db.store(), &dir, &[&user], None).await.unwrap();
     let old = login(&db, &user, "first-password").await;
     let new = login(&db, &user, "second-password").await;
     db.clickhouse()
@@ -287,7 +287,7 @@ async fn known(db: &TempDb, users: &[&str]) -> u64 {
 /// Asserts that the user step over `users` stops at `file` with `rule`, exit 2, before any change: the engine knows
 /// none of `users`. The text names the path and the rule, never a byte of the file.
 async fn refused_at(db: &TempDb, dir: &Path, users: &[&str], file: &Path, rule: &str) {
-    let error = set_users(db.store(), dir, users).await.unwrap_err();
+    let error = set_users(db.store(), dir, users, None).await.unwrap_err();
     assert!(matches!(error, UserError::Secret { .. }), "{error:?}");
     assert_eq!(error.exit_code(), 2);
     let text = error.to_string();
@@ -339,7 +339,7 @@ async fn key_file_rules() {
 
     secret_file(&dir, &name, b"s3cret-marker\n", 0o640);
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    set_users(db.store(), &dir, &users).await.unwrap();
+    set_users(db.store(), &dir, &users, None).await.unwrap();
     let logins = [
         login(&db, &good, "good-password").await,
         login(&db, &census, "s3cret-marker").await,
@@ -649,7 +649,7 @@ async fn collect_reads_error_counts() {
 /// `clickhouse-storage` config and the health check of its service, on a free port of 127.0.0.1. SQL users are global
 /// to a server, so a test that breaks them needs a server of its own (docs/spec/code.md#isolation). The container and
 /// its data volume go when the test ends.
-struct OwnClickHouse {
+pub(crate) struct OwnClickHouse {
     name: String,
     image: String,
     /// The shell command of the health check of the service, which Compose runs as `sh -c` in the container.
@@ -658,7 +658,7 @@ struct OwnClickHouse {
 }
 
 impl OwnClickHouse {
-    fn start() -> OwnClickHouse {
+    pub(crate) fn start() -> OwnClickHouse {
         let compose = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compose.yaml"),
         )
@@ -746,7 +746,7 @@ impl OwnClickHouse {
 
     /// The address of the server, `http://127.0.0.1:<port>`: the published port changes when the container starts
     /// again.
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         format!("http://{}", self.docker(&["port", &self.name, "8123/tcp"]))
     }
 
@@ -864,7 +864,7 @@ async fn access_state(ch: &clickhouse::Client) -> Vec<String> {
 }
 
 /// The admin user of the server at `url`, as the entrypoint of the image makes it.
-fn admin(url: &str) -> clickhouse::Client {
+pub(crate) fn admin(url: &str) -> clickhouse::Client {
     clickhouse::Client::default()
         .with_url(url)
         .with_user("bigbrotr")
@@ -892,7 +892,7 @@ async fn migrate_and_users(url: &str, db: &TempDb, dir: &Path) {
     bigbrotr_store::migrations::run(&store, &bigbrotr_store::migrations::Options::new())
         .await
         .unwrap();
-    set_users(&store, dir, &USERS).await.unwrap();
+    set_users(&store, dir, &USERS, None).await.unwrap();
 }
 
 // Property: after a power loss at any point of `migrate`, the next start leaves collect, census and reader with their
