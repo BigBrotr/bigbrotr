@@ -1216,11 +1216,6 @@ fn oom_kill_skips_a_start_the_harness_made() {
     assert_eq!(watch.end(now_ms(), &[made, other]).unwrap(), 1);
 }
 
-// Property: an insert that ClickHouse refuses because free disk is under `min_free_disk_bytes_to_perform_insert`
-// counts as a rejected insert of row 7, and fails row 7 with that measure named alone, while every other measure of
-// the row is at its pass value; the same row with no rejected insert passes; an insert of another database or of
-// before the window counts not. Source of truth: the engine setting of a table of the migration raised above the
-// free disk by hand, and the refusal (`NOT_ENOUGH_SPACE`) that ClickHouse answers to the insert.
 // Property: the bytes that the prune frees are those of the active parts of the months before its month: a month
 // before it counts, its own month never, and a dropped month no more. Source of truth: `bytes_on_disk` of
 // `system.parts`, summed per partition here.
@@ -1257,6 +1252,11 @@ fn the_freed_bytes_are_the_months_before_the_prune() {
     assert_eq!(row7::month_bytes(ch, name, 202_401).unwrap(), dec);
 }
 
+// Property: an insert that ClickHouse refuses because free disk is under `min_free_disk_bytes_to_perform_insert`
+// counts as a rejected insert of row 7, and fails row 7 with that measure named alone, while every other measure of
+// the row is at its pass value; the same row with no rejected insert passes; an insert of another database or of
+// before the window counts not. Source of truth: the engine setting of a table of the migration raised above the
+// free disk by hand, and the refusal (`NOT_ENOUGH_SPACE`) that ClickHouse answers to the insert.
 #[test]
 fn row7_fails_on_a_rejected_insert() {
     let db = TempCh::new();
@@ -1340,7 +1340,9 @@ fn gaps_return_only_as_a_recovery() {
     let s = gap / 1000;
     let req = |id: u64, relay: u32, started: u64, filter: String| {
         ch.query(&format!(
-            "INSERT INTO {name}.sessions (id, relay, access, method, filter, started, ended, status) VALUES              ({id}, {relay}, 'anon', 'req', '{filter}', fromUnixTimestamp64Milli({started}),              fromUnixTimestamp64Milli({}), 'interrupted')",
+            "INSERT INTO {name}.sessions (id, relay, access, method, filter, started, ended, status) VALUES \
+             ({id}, {relay}, 'anon', 'req', '{filter}', fromUnixTimestamp64Milli({started}), \
+             fromUnixTimestamp64Milli({}), 'interrupted')",
             started + 100
         ))
         .unwrap();
@@ -3410,6 +3412,15 @@ services:
       migrate: {condition: service_completed_successfully}
 "#;
 
+    /// The failed checks that the error of gates/wait-healthy names. It names the failing streak that it read, not the
+    /// retries: Docker runs the next check one interval later, and on a busy host the next read of the state can come
+    /// after it. Seen on a hosted runner: "3 checks failed in a row" at retries 2 (#1958).
+    fn failed_checks(err: &str) -> u32 {
+        err.split_once(" checks failed in a row")
+            .and_then(|(before, _)| before.rsplit(' ').next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no failed checks named: {err}"))
+    }
+
     /// Writes the file `name` into the folder that every service sees as `/shared`.
     fn mark(t: &TempStack, name: &str) {
         std::fs::write(t.dir.join(name), b"").unwrap();
@@ -3582,12 +3593,7 @@ services:
         t.stack.set_env("MIGRATE_EXIT", "0".to_owned());
         t.stack.set_env("COLLECT_RETRIES", "2".to_owned());
         let err = t.stack.start_all().unwrap_err().to_string();
-        // gates/wait-healthy names the failing streak that it read, not the retries: Docker runs a check each second,
-        // and on a busy host a read of the state comes later than that, after a third failed check (#1958).
-        let streak: u32 = err
-            .split_once(" checks failed in a row")
-            .and_then(|(before, _)| before.rsplit(' ').next()?.parse().ok())
-            .unwrap_or_else(|| panic!("no failed checks named: {err}"));
+        let streak = failed_checks(&err);
         let collect = t.stack.run(&["ps", "-a", "-q", "collect"]).unwrap();
         let retries: u32 = docker(&[
             "inspect",
@@ -3748,8 +3754,9 @@ services:
     // starts with a budget of 5 retries, a pause of more than one interval in its start included. With a start
     // period in place of the retries (the head of round 1 of #1972) the same input ended with "2 checks failed in a
     // row": after an unpause Docker counts each failed check of the start period. A budget of 2 retries ends the
-    // start of the same engine at its second failed check (restricted: the budget holds), and an engine that exits
-    // ends it at once (hostile: no wait of the whole budget for a dead engine). Source of truth: the tries that the
+    // start of the same engine from its second failed check on, before its fifth check passes (restricted: the budget
+    // holds), and an engine that exits ends it at once (hostile: no wait of the whole budget for a dead engine).
+    // Source of truth: the tries that the
     // check counts in its container, the failing streak and state that `docker inspect` reports, and Docker's own
     // count of failed checks for the span of the pause.
     #[test]
@@ -3784,7 +3791,8 @@ services:
             .stack
             .set_env("BB_LOAD_START_RETRIES", "2".to_owned());
         let err = counted.stack.start(&["postgres"]).unwrap_err().to_string();
-        assert!(err.contains("2 checks failed in a row"), "{err}");
+        // At least the 2 retries, and before the fifth check, which passes.
+        assert!((2..5).contains(&failed_checks(&err)), "{err}");
 
         let dead = load_stack(&[
             SLOW_ENGINE,

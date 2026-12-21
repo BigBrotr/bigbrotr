@@ -328,7 +328,7 @@ pub fn month_before(now_s: u64, k: u32) -> (u64, String) {
 pub struct Ran {
     /// The measures, or why the row did not run.
     pub measures: Result<Vec<(&'static str, f64)>, String>,
-    /// Row 0 `during` 7: before the prune and after it.
+    /// Row 0 `during` 7: the copies of the flood relay from the start of the fill.
     pub completeness: Completeness,
     pub facts: Facts,
     /// The month that the prune named, how the prune ended, and how long it took.
@@ -477,8 +477,8 @@ fn volume_size(stack: &Stack) -> io::Result<u64> {
 }
 
 /// The row on the running stack: the live subscriptions first, then the fill and the flood until the collection
-/// guard held, row 0 of the copies so far, the prune, the resume, the recovery of each gap, row 0 of the copies
-/// after the prune, then the idle reading once no relay can send.
+/// guard held, the prune, the resume, the recovery of each gap, row 0 of the copies of the flood relay, then the idle
+/// reading once no relay can send.
 async fn measure(
     stack: &Stack,
     net: &Relays,
