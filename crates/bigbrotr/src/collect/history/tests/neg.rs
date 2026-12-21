@@ -452,6 +452,91 @@ async fn failed_delete_stopped() {
     assert_eq!(wanted_rows(&db, r).await, 0, "no row left");
 }
 
+// neg::held_body_left_by_the_sweep (the handoff of PR #1924 to PR #1897). Property: the sweep asks no body again for the
+// `wanted` row of a NEG session's own need id whose body came on another relay while the session waited for its end:
+// the delete of that row goes with the end of the session, and until an acknowledged epoch holds it the sweep leaves
+// the rows of its relay. R announces one event of 2023-11 and serves nothing by id; Q holds it out of its NIP-77 set
+// and serves on its live socket what the test publishes. The tap holds R's NEG end; the test publishes the event on
+// Q; with Q's sighting in the record the stage holds the body for R's session. Then the chain is held, so no delete
+// commits, and the tap gives the stage R's end: R's session has no other wanted id, so its final row leaves the
+// runner at once, with no delete of its own, and R has no running session. Race: the sweep reads `wanted` after the
+// session left the runner and before the delete of its row commits: the pages at two plan steps after the final row
+// read the row and give the fetch no id, and R is never asked for the event. With the chain free the row goes, and R has
+// its `neg` sighting. Hostile: R serves nothing by id, so a request of the sweep would also count a failed attempt.
+// Oracles: the `sweep page` events of the runner; the final rows that the runner sent, as the tap saw them; the
+// request log of R; `wanted` and `sightings` read with SQL of this test; docs/spec/collect.md#sweep ("it asks no body
+// again for a row whose delete the stage has sent") and #nip77 ("When a body arrives").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_body_left_by_the_sweep() {
+    let db = TempDb::new().await;
+    let e = hidden(&[1]).remove(0);
+    let (net, relays) = announcers_and_source(&db, vec![e.clone()], 1).await;
+    let (r, q) = (relays[0].0, relays[1].0);
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.hold_neg_end.send_replace(true);
+    let tapped = Arc::clone(&role.tapped);
+    role.until("R's NEG end held, its row written", || async {
+        tapped.lock().unwrap().held.len() == 1 && wanted_rows(&db, r).await == 1
+    })
+    .await;
+    net.publish(1, e.clone());
+    role.until("Q's copy written", || async {
+        sightings_of(&db, &e.id)
+            .await
+            .contains(&(q.0, "live".to_owned()))
+    })
+    .await;
+    role.hold_chain.send_replace(true);
+    let ended = |t: &Tapped| t.ended.iter().filter(|e| e.0 == r).count();
+    let before = ended(&tapped.lock().unwrap());
+    role.release(r);
+    role.until("the runner sent R's final row", || async {
+        ended(&tapped.lock().unwrap()) > before
+    })
+    .await;
+    let (from, read) = {
+        let t = tapped.lock().unwrap();
+        (role.steps(), t.pages.len())
+    };
+    role.until("two pages of the sweep at later steps", || async {
+        let t = tapped.lock().unwrap();
+        t.pages[read..].iter().filter(|p| p.0 > from).count() >= 2
+    })
+    .await;
+    assert_eq!(
+        wanted_rows(&db, r).await,
+        1,
+        "the delete waits in the chain"
+    );
+    {
+        let t = tapped.lock().unwrap();
+        assert!(
+            t.pages.iter().all(|p| p.2 == 0),
+            "a page gave the fetch an id: {:?}",
+            t.pages
+        );
+        let later = t.pages[read..].iter().filter(|p| p.0 > from);
+        let rows: Vec<u64> = later.map(|p| p.1).collect();
+        assert!(rows.iter().all(|n| *n == 1), "R's row read: {rows:?}");
+    }
+    role.hold_chain.send_replace(false);
+    role.until("R's neg sighting, its row gone", || async {
+        wanted_rows(&db, r).await == 0
+            && sightings_of(&db, &e.id)
+                .await
+                .contains(&(r.0, "neg".to_owned()))
+    })
+    .await;
+    role.stop().await;
+    assert_eq!(times_asked(&net, 0, &e.id), 0);
+    assert_eq!(
+        sightings_of(&db, &e.id).await,
+        BTreeSet::from([(q.0, "live".to_owned()), (r.0, "neg".to_owned())])
+    );
+    let (status, _, missing, unserved) = november_neg(&db, r).await.unwrap();
+    assert_eq!((status.as_str(), missing, unserved.as_str()), ("ok", 0, ""));
+}
+
 // neg::unserved_reverse_order. Property: a body that comes on another relay while its id waits on its third body
 // request gives the announcer its `neg` sighting and deletes its row (docs/spec/collect.md#nip77, "When a body
 // arrives"), so the `EOSE` of the third request that comes after counts nothing: the announcer's `ok` row has
@@ -798,10 +883,12 @@ async fn need_ids_sighted_or_counted() {
 
 // neg::session_end_reads_own_rows. Property: the end of a NEG session reads the `wanted` rows of its own ids only, so a
 // relay with 1,000,000 rows costs it 10 rows (issue #1781: collect read every row of the relay at each end, and the
-// kernel killed it at its memory limit). The test writes 999,990 rows of made-up ids of relay R by SQL, under the cap
-// of NIP-77 credit; R holds 10 events of 2023-11, which its NEG session announces: 1,000,000 rows when the tap holds
-// the session's end. The read of rows that the runner makes at an end then returns those 10 rows, with 0 attempts, and
-// no other; after the release each of the 10 is fetched once, and only the 999,990 rows stay. Hostile: the rows of R
+// kernel killed it at its memory limit). R holds 10 events of 2023-11, which its NEG session announces; with the end of
+// the session held by the tap, the test writes 999,990 rows of made-up ids of R by SQL: 1,000,000 rows. Not before the
+// session runs: the sweep fetches the rows of a relay with no running NEG session, and its failed fetches delete such
+// rows (docs/spec/collect.md#sweep). The read of rows that the runner makes at an end then returns those 10 rows,
+// with 0 attempts, and no other; after the release each of the 10 is fetched once, and none of the 10 rows stays. The
+// made-up rows are the sweep's from the final row on, so the test counts them only before it. Hostile: the rows of R
 // that the session did not announce. Oracles: the 10 ids of the corpus given to R, the request log of R, `wanted` read
 // with SQL of this test; docs/spec/collect.md#nip77.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -820,22 +907,24 @@ async fn session_end_reads_own_rows() {
     .unwrap();
     let relays = relays(&db, &net).await;
     let r = relays[0].0;
+    let relay = i32::try_from(r.0).unwrap();
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.hold_neg_end.send_replace(true);
+    let tapped = Arc::clone(&role.tapped);
+    role.until("R's NEG end held, its 10 rows written", || async {
+        tapped.lock().unwrap().held.len() == 1 && wanted_rows(&db, r).await == 10
+    })
+    .await;
     let others = 999_990_i64;
     db.postgres()
         .execute(
             "INSERT INTO wanted (id, relay, at) \
              SELECT sha256(int8send(i)), $1, now() FROM generate_series(1, $2::bigint) AS i",
-            &[&i32::try_from(r.0).unwrap(), &others],
+            &[&relay, &others],
         )
         .await
         .unwrap();
-    let mut role = Role::start(&db, &relays, NOV_1).await;
-    role.hold_neg_end.send_replace(true);
-    let tapped = Arc::clone(&role.tapped);
-    role.until("1,000,000 wanted rows of R, its NEG end held", || async {
-        wanted_rows(&db, r).await == 1_000_000 && tapped.lock().unwrap().held.len() == 1
-    })
-    .await;
+    assert_eq!(wanted_rows(&db, r).await, 1_000_000);
     let ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
     // The read of the end, as the runner makes it: a read of every row of R would give 1,000,000.
     let read = session_rows(db.store(), r, &ids).await.unwrap();
@@ -843,11 +932,28 @@ async fn session_end_reads_own_rows() {
         read,
         ids.iter().map(|id| (*id, 0)).collect::<HashMap<_, _>>()
     );
+    assert_eq!(
+        wanted_rows(&db, r).await,
+        1_000_000,
+        "no row of R goes while its session runs"
+    );
 
     role.release(r);
+    let own: Vec<&[u8]> = ids.iter().map(|id| id.0.as_slice()).collect();
     role.until(
-        "R's final row of 2023-11, only the made-up rows left",
-        || async { november_neg(&db, r).await.is_some() && wanted_rows(&db, r).await == others },
+        "R's final row of 2023-11, none of its 10 rows left",
+        || async {
+            let left: i64 = db
+                .postgres()
+                .query_one(
+                    "SELECT count(*) FROM wanted WHERE relay = $1 AND id = ANY($2)",
+                    &[&relay, &own],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            november_neg(&db, r).await.is_some() && left == 0
+        },
     )
     .await;
     role.stop().await;

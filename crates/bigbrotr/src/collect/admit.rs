@@ -949,14 +949,19 @@ impl Stage {
             self.send(item).await?;
         }
         if !arrived.is_empty() {
-            self.send(Item::Cursor(CursorMove {
+            // A delivery, as the rows of every body that came: the sweep leaves the rows of the relay until an
+            // acknowledged epoch holds this delete, so it asks none of these bodies again (`Hub::leave`).
+            if let Some(hub) = &self.hub {
+                hub.state().sending += 1;
+            }
+            let rows = CursorMove {
                 relay: e.relay,
                 stream: Stream::History,
                 pos: Change::Keep,
                 pinned: Change::Keep,
                 wanted: arrived,
-            }))
-            .await?;
+            };
+            self.deliver(Vec::new(), vec![rows]).await?;
         }
         Ok(())
     }
