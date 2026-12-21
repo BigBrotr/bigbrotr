@@ -102,3 +102,70 @@ async fn logs_hold_no_relay_bytes() {
         }
     }
 }
+
+// evidence::live_row_at_clean_stop. Property: SIGTERM inside a bucket writes the `live` row of that bucket: each relay
+// has the row of the bucket of its last event, with that event inside `[at, last_at]` and `last_at` before the end of
+// the stop; one row per relay and bucket. The stop comes seconds after the event, inside the minute that a row waits
+// after the end of its bucket, so the stop wrote the row.
+// Source of truth: the receive time of each event from its sighting; docs/spec/collect.md#backoff ("at a clean stop
+// for the bucket in progress").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_row_at_clean_stop() {
+    const BUCKET_MS: i64 = 300_000;
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 2).await;
+    let events = recent(2);
+    for (i, e) in events.iter().enumerate() {
+        net.publish(i, e.clone());
+    }
+    wait_until("both events are in the record", &c, || async {
+        count(&db, "SELECT count() FROM sightings WHERE method = 'live'").await == 2
+    })
+    .await;
+    let (status, log) = c.term().await;
+    let stopped_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let seen: Vec<(u32, i64)> = db
+        .clickhouse()
+        .query(
+            "SELECT relay, toUnixTimestamp64Milli(min(first_seen)) FROM sightings WHERE method = 'live' \
+             GROUP BY relay ORDER BY relay",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(seen.len(), 2);
+    for (relay, received_ms) in seen {
+        let rows: Vec<(i64, i64, u32)> = db
+            .clickhouse()
+            .query(
+                "SELECT toUnixTimestamp64Milli(at), toUnixTimestamp64Milli(assumeNotNull(last_at)), \
+                   assumeNotNull(events) FROM checks WHERE type = 'live' AND method = 128 AND relay = ? ORDER BY at",
+            )
+            .bind(relay)
+            .fetch_all()
+            .await
+            .unwrap();
+        let bucket = |ms: i64| ms - ms.rem_euclid(BUCKET_MS);
+        let mut buckets: Vec<i64> = rows.iter().map(|r| bucket(r.0)).collect();
+        buckets.dedup();
+        assert_eq!(buckets.len(), rows.len(), "{rows:?}");
+        let last = rows
+            .iter()
+            .find(|r| bucket(r.0) == bucket(received_ms))
+            .unwrap_or_else(|| panic!("no row of the bucket of the event: {rows:?}"));
+        assert!(
+            last.0 <= received_ms && received_ms <= last.1 && last.1 <= stopped_ms,
+            "{last:?} {received_ms} {stopped_ms}"
+        );
+        assert!(last.2 >= 1, "{last:?}");
+    }
+}

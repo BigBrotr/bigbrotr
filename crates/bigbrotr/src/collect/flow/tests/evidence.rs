@@ -2,12 +2,167 @@
 //! actors, read by SQL after the clean stop wrote the last epoch, against what the replay relays and the listeners of
 //! the test saw.
 
-use bigbrotr_net::addr::CdnRanges;
-use bigbrotr_replay::Header;
+use bigbrotr_core::Class;
+use bigbrotr_net::addr::{CdnRanges, Clock};
+use bigbrotr_replay::{Header, Over};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
+
+/// The span of the bucket of a `live` row (docs/spec/collect.md#backoff).
+const BUCKET_MS: i64 = 300_000;
+
+/// The `live` rows of `relay`: `(at, last_at, events)` in the order of `at`. Each is collect's (`method` 128, `round`
+/// 0), `ok`, on the host `host`.
+async fn live_rows(db: &TempDb, relay: RelayId, host: u32) -> Vec<(i64, i64, u32)> {
+    let rows: Vec<(i64, i64, u32, u32, u8, u32, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT toUnixTimestamp64Milli(at), toUnixTimestamp64Milli(assumeNotNull(last_at)), \
+               assumeNotNull(events), host, method, round, toString(status) \
+             FROM checks WHERE type = 'live' AND relay = ? ORDER BY at",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|(at, last_at, events, h, method, round, status)| {
+            assert_eq!(
+                (h, method, round, status.as_str()),
+                (host, 128, 0, "ok"),
+                "relay {relay:?}"
+            );
+            (at, last_at, events)
+        })
+        .collect()
+}
+
+/// The bucket of each row: `at` and `last_at` lie in it, `at` first, and no two rows share one.
+fn one_per_bucket(rows: &[(i64, i64, u32)]) -> Vec<i64> {
+    let buckets: Vec<i64> = rows
+        .iter()
+        .map(|&(at, last_at, _)| {
+            let bucket = at - at.rem_euclid(BUCKET_MS);
+            assert!(at <= last_at && last_at < bucket + BUCKET_MS, "{rows:?}");
+            bucket
+        })
+        .collect();
+    let unique: BTreeSet<i64> = buckets.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        buckets.len(),
+        "two rows of one bucket: {rows:?}"
+    );
+    buckets
+}
+
+/// The limits of the governor under which one calm tick gives a credit that holds the reservation of a page of a walk
+/// (500 events of 2,500 B): 5% of 64 MiB.
+fn wide() -> governor::Limits {
+    governor::Limits {
+        max: 64 << 20,
+        ..calm()
+    }
+}
+
+/// A clock that runs as tokio's, from `base_ms` on, and that the test moves forward: `now` and `unix_ms` jump by the
+/// move, and each sleep that the move passes ends at once.
+#[derive(Clone)]
+struct Moved(Arc<Moving>);
+
+struct Moving {
+    start: tokio::time::Instant,
+    base_ms: i64,
+    moved: watch::Sender<Duration>,
+}
+
+impl Moved {
+    fn new(base_ms: i64) -> Moved {
+        Moved(Arc::new(Moving {
+            start: tokio::time::Instant::now(),
+            base_ms,
+            moved: watch::channel(Duration::ZERO).0,
+        }))
+    }
+
+    fn forward(&self, by: Duration) {
+        self.0.moved.send_modify(|m| *m += by);
+    }
+
+    /// The table of the actors on this clock, and the clock.
+    fn wiring(&self) -> Option<(Table, Arc<dyn Clock>)> {
+        let clock: Arc<dyn Clock> = Arc::new(self.clone());
+        Some((
+            Table::new(Arc::clone(&clock), &NetMetrics::default()),
+            clock,
+        ))
+    }
+}
+
+impl Clock for Moved {
+    fn now(&self) -> Duration {
+        self.0.start.elapsed() + *self.0.moved.borrow()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        self.0.base_ms + i64::try_from(self.now().as_millis()).unwrap()
+    }
+
+    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let (clock, until) = (self.clone(), self.now() + wait);
+        Box::pin(async move {
+            let mut moved = clock.0.moved.subscribe();
+            loop {
+                let now = clock.now();
+                if now >= until {
+                    return;
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(until - now) => {}
+                    _ = moved.changed() => {}
+                }
+            }
+        })
+    }
+}
+
+/// A start 10 s into a bucket three buckets before the wall clock: the record keeps every time of the test below the
+/// wall clock, as the watermark of the stage reads it.
+fn past_bucket() -> i64 {
+    let wall = now_ms();
+    wall - wall.rem_euclid(BUCKET_MS) - 3 * BUCKET_MS
+}
+
+/// The role with the actors, the table and the `live` rows on `clock`.
+async fn role_on(db: &TempDb, clock: &Moved, limits: governor::Limits) -> Role {
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        clock: Arc::new(store_chain::Wall),
+        checks: false,
+        table: clock.wiring(),
+    };
+    Role::start_with(db, Counter::from(0), limits, wiring).await
+}
+
+/// Moves `clock` into the next bucket, then 60 s further, each time until the relays `pinged` answered a ping more:
+/// the live part pings 60 s after its last ping, so each move asks one, and the pong of the first ping comes before
+/// the second ping goes out.
+async fn next_bucket(clock: &Moved, net: &bigbrotr_replay::Handle, pinged: &[usize]) {
+    for by in [BUCKET_MS, 60_000] {
+        let before: Vec<u64> = pinged.iter().map(|&i| net.counters(i).pings).collect();
+        clock.forward(Duration::from_millis(u64::try_from(by).unwrap()));
+        reached("a ping on each live socket after the move", || async {
+            pinged
+                .iter()
+                .zip(&before)
+                .all(|(&i, b)| net.counters(i).pings > *b)
+        })
+        .await;
+    }
+}
 
 /// The `checks` rows of `relay`, each as an object of its columns, in the order of `at` (an `open` row before the
 /// `read` row of its connection).
@@ -96,12 +251,18 @@ async fn no_tls(ip: Ipv4Addr) -> (u16, tokio::task::JoinHandle<()>) {
 // docs/spec/collect.md#backoff ("collect's evidence for the census"). Race: relay 0 stops while its live session runs
 // and starts again, so its actor dials while nothing listens and then reconnects: a second live connection, whose
 // `read` row is its own. Restricted: a relay row with no host (`Board::add` with host 0) gives no row, and no refused
-// row stops the chain.
+// row stops the chain. The live part: each relay with a host has its `live` rows, one per 5-min bucket, each inside its
+// bucket and the time of the run, and the `EVENT` messages of its sockets are their `events`: none on the live sockets,
+// whose `REQ` asks only new events, and each event of the corpus at least once on the history socket of relay 1, whose
+// walk asks them all. Source of truth: the corpus that the relay holds; docs/spec/collect.md#backoff (one `live` row per relay
+// and 5-min bucket in which a socket of collect delivered, live or history).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn collect_rows_are_checks() {
+    const HISTORY_EVENTS: usize = 40;
     let db = TempDb::new().await;
+    let started_ms = now_ms();
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: Vec::new(),
+        corpus: synthetic(HISTORY_EVENTS),
         relays: 3,
         rate: Rate::off(),
         hostile: Vec::new(),
@@ -120,7 +281,7 @@ async fn collect_rows_are_checks() {
             .await,
         );
     }
-    let role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let mut role = Role::start(&db, Counter::from(0), wide(), Hot::Every).await;
     for (id, url, host) in &relays[..2] {
         role.spawn_on(*id, url, *host);
     }
@@ -128,6 +289,24 @@ async fn collect_rows_are_checks() {
     role.spawn(*no_host, url);
     reached("every relay has its live subscription", || async {
         (0..3).all(|i| net.live_subscriptions(i) == 1)
+    })
+    .await;
+    // The history socket of relay 1 walks the corpus.
+    role.tick_alone(&db, SystemTime::now()).await;
+    let (walker, _, _) = relays[1];
+    let corpus = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + u64::try_from(HISTORY_EVENTS).unwrap(),
+    };
+    read_actors(&role.actors)[&walker].history(corpus, Class::Paged, SessionId(1_000_000), None);
+    reached("the walk of relay 1 read the corpus", || async {
+        db.clickhouse()
+            .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'req'")
+            .bind(walker.0)
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+            == u64::try_from(HISTORY_EVENTS).unwrap()
     })
     .await;
     let (first, _, _) = relays[0];
@@ -148,20 +327,38 @@ async fn collect_rows_are_checks() {
     })
     .await;
     role.stop().await;
+    let stopped_ms = now_ms();
 
     for (i, (id, _, host)) in relays[..2].iter().enumerate() {
         let rows = rows_of(&db, *id).await;
+        let live = live_rows(&db, *id, *host).await;
+        let rows: Vec<Value> = rows.into_iter().filter(|r| r["type"] != "live").collect();
         collect_rows(&rows, *id, *host);
         let opens = of_type(&rows, "open");
         let ok: Vec<_> = opens.iter().filter(|r| r["status"] == "ok").collect();
         let accepted = net.counters(i).upgrades.len();
         assert_eq!(ok.len(), accepted, "relay {i}: {rows:?}");
+        // Relay 1 has a history socket beside its live one.
         let reads = of_type(&rows, "read");
         assert_eq!(
             reads.len(),
-            accepted,
+            accepted - usize::from(i == 1),
             "relay {i}: one per live connection: {rows:?}"
         );
+        assert!(!live.is_empty(), "relay {i}");
+        for b in one_per_bucket(&live) {
+            assert!(
+                b + BUCKET_MS > started_ms && b <= stopped_ms,
+                "relay {i}: {live:?}"
+            );
+        }
+        // A walk that pages back asks the second of its oldest event again, so an event can come twice.
+        let events = usize::try_from(live.iter().map(|r| r.2).sum::<u32>()).unwrap();
+        if i == 1 {
+            assert!(events >= HISTORY_EVENTS, "relay {i}: {live:?}");
+        } else {
+            assert_eq!(events, 0, "relay {i}: {live:?}");
+        }
         for (open, read) in ok.iter().zip(&reads) {
             assert_eq!(read["at"], open["at"], "{rows:?}");
             assert_eq!(
@@ -280,7 +477,10 @@ async fn open_row_fields() {
             cold_quota: store_chain::COLD_QUOTA_MAX,
             clock: Arc::new(store_chain::Wall),
             checks: false,
-            table: Some(Table::with_cdn(clock, &NetMetrics::default(), cdn)),
+            table: Some((
+                Table::with_cdn(Arc::clone(&clock), &NetMetrics::default(), cdn),
+                clock,
+            )),
         },
     )
     .await;
@@ -488,5 +688,151 @@ async fn read_row_answers() {
         (v("ok"), v(""), v(""), true, Value::from(1)),
         "{}",
         read[2]
+    );
+}
+
+// evidence::live_row_per_bucket. Property: a relay whose live socket delivers events in buckets 1 and 3 and only pongs
+// in bucket 2 has three `live` rows, `events` 2, 0 and 1; a relay in replay mode `NoPong` with no events has the row of
+// the bucket of its `EOSE` and none of the bucket after its last answer, which held only its unanswered pings; never
+// two rows for one relay and bucket. The clock of the actors moves by
+// the test, so the buckets pass with no wait. Source of truth: the events published in each bucket by the test, the
+// pings that each replay relay counted; docs/spec/collect.md#backoff, docs/spec/census.md#check-result (`at`, `last_at`,
+// `events` of a `live` row). Hostile: a relay that never answers a ping. Race: the bucket of the pong ends while its
+// row waits for the clean stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_row_per_bucket() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![Hostile::NoPong],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let mut relays = Vec::new();
+    for i in 0..2 {
+        let url = format!("ws://r{i}.replay.test:{}", net.addr(i).port());
+        relays.push(registered(&db, &url).await);
+    }
+    let b1 = past_bucket();
+    let clock = Moved::new(b1 + 10_000);
+    let role = role_on(&db, &clock, calm()).await;
+    for (id, url, host) in &relays {
+        role.spawn_on(*id, url, *host);
+    }
+    reached("both relays answered their live subscription", || async {
+        (0..2).all(|i| net.live_subscriptions(i) == 1 && net.counters(i).eoses >= 1)
+    })
+    .await;
+    let (relay, _, host) = relays[0];
+    let events = synthetic_at(3, wall_s());
+    let stored = |n: u64| {
+        let db = &db;
+        async move {
+            db.clickhouse()
+                .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'live'")
+                .bind(relay.0)
+                .fetch_one::<u64>()
+                .await
+                .unwrap()
+                == n
+        }
+    };
+    for e in &events[..2] {
+        net.publish(0, e.clone());
+    }
+    reached("the events of bucket 1 are stored", || stored(2)).await;
+    next_bucket(&clock, &net, &[0]).await;
+    next_bucket(&clock, &net, &[0]).await;
+    net.publish(0, events[2].clone());
+    reached("the event of bucket 3 is stored", || stored(3)).await;
+    role.stop().await;
+
+    let rows = live_rows(&db, relay, host).await;
+    let buckets = one_per_bucket(&rows);
+    assert_eq!(
+        buckets,
+        vec![b1, b1 + BUCKET_MS, b1 + 2 * BUCKET_MS],
+        "{rows:?}"
+    );
+    let events: Vec<u32> = rows.iter().map(|r| r.2).collect();
+    assert_eq!(events, vec![2, 0, 1], "{rows:?}");
+    // The silent relay: the row of its `EOSE`, none in bucket 2, which held only its unanswered pings; two missed
+    // pongs end its socket in bucket 3, where the `EOSE` of a new socket may come before the stop.
+    let (silent, _, host) = relays[1];
+    assert!(net.counters(1).pings >= 2);
+    let rows = live_rows(&db, silent, host).await;
+    let buckets = one_per_bucket(&rows);
+    assert_eq!(buckets[0], b1, "{rows:?}");
+    assert!(
+        buckets[1..].iter().all(|&b| b == b1 + 2 * BUCKET_MS),
+        "{rows:?}"
+    );
+    assert!(rows.iter().all(|r| r.2 == 0), "{rows:?}");
+}
+
+// evidence::live_rows_beside_limits. Property: a relay behind a proxy in replay mode `LimitConn` that answers each
+// fresh connection past the open live socket with HTTP 503 has its `fail` `open` row of the refused history dial, and
+// keeps one `live` row per bucket from its open live socket: three buckets, three rows. Source of truth: the upgrades
+// that the proxy counted, the buckets that the test moves through; docs/spec/collect.md#backoff, docs/spec/census.md#
+// health-evidence ("Live evidence"). Restricted: one connection per address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_rows_beside_limits() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(10),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::LimitConn {
+            per_address: 1,
+            over: Over::Http503,
+        }],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (relay, url, host) =
+        registered(&db, &format!("ws://r0.replay.test:{}", net.addr(0).port())).await;
+    let b1 = past_bucket();
+    let clock = Moved::new(b1 + 10_000);
+    let mut role = role_on(&db, &clock, wide()).await;
+    role.spawn_on(relay, &url, host);
+    reached("the live subscription is answered", || async {
+        net.live_subscriptions(0) == 1 && net.counters(0).eoses >= 1
+    })
+    .await;
+    role.tick_alone(&db, SystemTime::now()).await;
+    let window = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 10,
+    };
+    read_actors(&role.actors)[&relay].history(window, Class::Paged, SessionId(1_000_000), None);
+    reached("the history dial got its 503", || async {
+        net.counters(0).upgrades.len() == 2
+    })
+    .await;
+    next_bucket(&clock, &net, &[0]).await;
+    next_bucket(&clock, &net, &[0]).await;
+    role.stop().await;
+
+    let rows = rows_of(&db, relay).await;
+    let refused: Vec<_> = of_type(&rows, "open")
+        .into_iter()
+        .filter(|r| r["status"] == "fail")
+        .collect();
+    assert_eq!(refused.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&refused[0]["reason"], &refused[0]["http_status"]),
+        (&Value::from("http"), &Value::from(503))
+    );
+    let live = live_rows(&db, relay, host).await;
+    assert_eq!(
+        one_per_bucket(&live),
+        vec![b1, b1 + BUCKET_MS, b1 + 2 * BUCKET_MS],
+        "{live:?}"
     );
 }

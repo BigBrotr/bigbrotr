@@ -711,8 +711,9 @@ struct Wiring {
     clock: Arc<dyn store_chain::Clock>,
     /// The tap answers each spot check step with no ids (`tap`).
     checks: bool,
-    /// The dial table of the actors, for its CDN ranges; `None`: the table of the role.
-    table: Option<Table>,
+    /// The dial table of the actors, for its CDN ranges, and the clock of the actors, of that table and of the
+    /// `live` rows; `None`: those of the role.
+    table: Option<(Table, Arc<dyn bigbrotr_net::addr::Clock>)>,
 }
 
 impl Role {
@@ -762,8 +763,8 @@ impl Role {
         let tally = Tally::default();
         let net = NetMetrics::default();
         let mut shared = shared(ids, &net, &map);
-        if let Some(table) = wiring.table {
-            shared.table = table;
+        if let Some((table, clock)) = wiring.table {
+            (shared.table, shared.clock) = (table, clock);
         }
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
@@ -777,7 +778,10 @@ impl Role {
             refused: Some(refused),
             board: board.clone(),
             tally: tally.clone(),
-            evidence: Some(Evidence::new(shared.table.clone())),
+            evidence: Some(Evidence::new(
+                shared.table.clone(),
+                Arc::clone(&shared.clock),
+            )),
             provenance: true,
         };
         let (stage_tx, stage_rx) = mpsc::channel(512);
@@ -2686,3 +2690,4 @@ fn bandwidth_config(bandwidth: &str) -> config::Derived {
 mod chain;
 mod evidence;
 mod stages;
+mod transfer;
