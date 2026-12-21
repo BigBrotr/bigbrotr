@@ -16,6 +16,11 @@ Output: one comment that you post (`gh issue comment <N> --body-file`), and
 at most one PR, one mechanism, with `Refs #<issue>`. Never a new
 issue but in soak: the rest are boxes in the comment.
 
+Build phase (`phase` of `tools/project.json` is `build`): only `soak` and
+`ci` run (the soak, flaky tests, the speed of CI). `code`, `drift`,
+`rules`, `tests` and `report` are work of the harden phase: asked for one,
+end and say so.
+
 Bounds. Run `gh pr list --state open --json files --jq '.[].files[].path'`
 and `tools/next --locks`. Never touch a file of an open PR; a path under a
 lock only when no in-flight issue holds it; never a settled or frozen format
