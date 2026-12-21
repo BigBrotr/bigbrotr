@@ -34,6 +34,7 @@ use tokio::time::MissedTickBehavior;
 use super::flow::Shares;
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
+use super::scheduler::fetch;
 use super::scheduler::unserved::{Tallies, Tally};
 use super::stages::{self, Decided};
 use crate::date::now_ms;
@@ -128,8 +129,13 @@ pub(super) struct Body {
     pub(super) at_ms: i64,
 }
 
+/// The `wanted` rows whose deletes are on the way: the sweep asks none of their bodies (`Hub::leave`).
+pub(super) struct Leave {
+    pub(super) relays: HashSet<RelayId>,
+    pub(super) ids: HashSet<EventId>,
+}
+
 /// What the runner attaches to a final row: the stage sends it right after that row.
-#[derive(Default)]
 struct Ending {
     cursors: Vec<CursorMove>,
     bodies: Vec<Body>,
@@ -152,6 +158,16 @@ pub(super) struct Hub {
 struct HubState {
     /// The runner has ended (`Hub::close`).
     closed: bool,
+    /// The sessions of the sweep, one per relay (`Hub::sweep`): a body that comes on one deletes its `wanted` rows
+    /// with no final row (docs/spec/collect.md#sweep).
+    sweeps: HashSet<SessionId>,
+    /// The bodies that came on a sweep session, went to the chain, and whose rows the stage has not deleted yet.
+    swept: Vec<Body>,
+    /// The deliveries (`Stage::deliver`) that took their rows and have not marked the relays of their deletes yet.
+    sending: usize,
+    /// The relays of the `wanted` deletes that the stage sent, each with the W it had sent before the last one: an
+    /// acknowledged epoch whose W is above it holds that delete (`Stage::confirm`).
+    deleting: HashMap<RelayId, i64>,
     sessions: HashSet<SessionId>,
     tallies: Tallies,
     endings: HashMap<SessionId, Ending>,
@@ -179,6 +195,39 @@ impl Hub {
         if neg {
             s.tallies.start(session, relay);
         }
+    }
+
+    /// `session` is the sweep session of a relay: its fetch reports go to the runner, and each body that comes on it
+    /// deletes the `wanted` rows of its id with no final row (docs/spec/collect.md#sweep).
+    pub(super) fn sweep(&self, session: SessionId) {
+        let mut s = self.state();
+        s.sessions.insert(session);
+        s.sweeps.insert(session);
+    }
+
+    /// The rows that the sweep leaves now, as their deletes are on the way (docs/spec/collect.md#sweep): every row of
+    /// the relays of a delete that the stage sent and no acknowledged epoch holds yet, or that a final row holds; every
+    /// row of the ids of the bodies whose deletes the stage holds (a final row waits for W, or a batch of the sweep).
+    /// `None` while a delivery runs: the stage has not read the announcers of its bodies yet.
+    pub(super) fn leave(&self) -> Option<Leave> {
+        let s = self.state();
+        if s.sending > 0 {
+            return None;
+        }
+        let mut leave = Leave {
+            relays: s.deleting.keys().copied().collect(),
+            ids: s.swept.iter().map(|b| b.id).collect(),
+        };
+        for e in s.endings.values() {
+            leave.ids.extend(e.bodies.iter().map(|b| b.id));
+            leave.relays.extend(
+                e.cursors
+                    .iter()
+                    .filter(|c| !c.wanted.is_empty())
+                    .map(|c| c.relay),
+            );
+        }
+        Some(leave)
     }
 
     /// The runner gives the final row of `session` to the stage itself, with `cursors` and the rows of `bodies` to
@@ -294,6 +343,8 @@ pub(super) struct Admission {
     pub(super) board: Board,
     /// The tally of the stage summary: each copy sent to the chain, and the copies that wait here.
     pub(super) tally: stages::Tally,
+    /// `[collect] provenance` is `all`: with `off` no `neg` sighting and no sample leaves the stage (`Stage::send`).
+    pub(super) provenance: bool,
 }
 
 /// `step` until it succeeds: after each error a warning with `failed` and the wait, which doubles from
@@ -398,8 +449,10 @@ pub(super) async fn stage(
             changed = acks.changed(), if acks_open => {
                 match changed {
                     Ok(()) => {
-                        let epoch = acks.borrow_and_update().map(|a| a.epoch);
-                        s.confirm(epoch.unwrap_or(0));
+                        let ack = *acks.borrow_and_update();
+                        if let Some(a) = ack {
+                            s.confirm(a.epoch, a.w_ms);
+                        }
                     }
                     Err(_) => acks_open = false,
                 }
@@ -420,9 +473,12 @@ pub(super) async fn stage(
         }
     }
     // Every actor has ended, and with it every session: each row it read is above, so W is the end of the last
-    // session, and every session closes at W or before (docs/spec/collect.md#live, "Clean stop of collect").
+    // session, and every session closes at W or before (docs/spec/collect.md#live, "Clean stop of collect"). The
+    // bodies of the sweep that came last delete their rows before it.
     let last = s.last_end_ms;
-    let _ = s.advance(last).await;
+    if s.sweep_rows().await.is_ok() {
+        let _ = s.advance(last).await;
+    }
 }
 
 /// A copy that waits for its fallback answer, with the permit of its bytes.
@@ -516,6 +572,7 @@ struct Stage {
     refused: Option<mpsc::UnboundedSender<RelayId>>,
     board: Board,
     tally: stages::Tally,
+    provenance: bool,
 }
 
 impl Stage {
@@ -546,6 +603,7 @@ impl Stage {
             refused: admission.refused,
             board: admission.board,
             tally: admission.tally,
+            provenance: admission.provenance,
         }
     }
 
@@ -571,6 +629,15 @@ impl Stage {
                 refused,
                 budget,
             } => {
+                // The copies of the request came before its end: the rows of the bodies of the sweep that went to the
+                // chain go now, before the runner asks for more.
+                if self
+                    .hub
+                    .as_ref()
+                    .is_some_and(|h| h.state().sweeps.contains(&session))
+                {
+                    self.sweep_rows().await?;
+                }
                 let t = Toward::Fetched {
                     session,
                     relay,
@@ -796,7 +863,8 @@ impl Stage {
     /// `fresh`: the map did not know the id when the copy came. A fresh body of an id that an open NEG session waits
     /// on, from any socket but a body fetch of the runner, is a body that arrives (docs/spec/collect.md#nip77): each
     /// other relay with a `wanted` row of it gets its `neg` sighting, then the rows go (`bodies`). A body of a fetch
-    /// gets them after the final row of the session that asked for it.
+    /// gets them after the final row of the session that asked for it. A body of the sweep, fresh or not, gets them
+    /// in the next batch of the sweep (`sweep_rows`, docs/spec/collect.md#sweep).
     async fn send_copy(
         &mut self,
         p: Pending,
@@ -827,16 +895,73 @@ impl Stage {
             p.copy.session(),
         );
         self.send(Item::Copy(p.copy, seen, p.permit)).await?;
-        let arrives = fresh
-            && self.hub.as_ref().is_some_and(|hub| {
-                let s = hub.state();
-                !s.tallies.holds(session) && s.tallies.is_open(&id)
-            });
-        if arrives {
-            let body = Body { id, server, at_ms };
-            for item in self.bodies(vec![body]).await {
-                self.send(item).await?;
+        let Some(hub) = self.hub.clone() else {
+            return Ok(());
+        };
+        let body = Body { id, server, at_ms };
+        let (swept, arrives) = {
+            let mut s = hub.state();
+            if s.sweeps.contains(&session) {
+                s.swept.push(body.clone());
+                (s.swept.len(), false)
+            } else {
+                let arrives = fresh && !s.tallies.holds(session) && s.tallies.is_open(&id);
+                if arrives {
+                    s.sending += 1;
+                }
+                (0, arrives)
             }
+        };
+        if swept >= fetch::IDS_PER_REQUEST {
+            self.sweep_rows().await?;
+        }
+        if arrives {
+            self.deliver(vec![body], Vec::new()).await?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the `wanted` rows of the bodies that came on the sweep (docs/spec/collect.md#sweep), in one batch: one
+    /// read of their announcers. Their copies went to the chain before, so no row leaves before the sightings that
+    /// replace it.
+    async fn sweep_rows(&mut self) -> Result<(), Closed> {
+        let Some(hub) = &self.hub else {
+            return Ok(());
+        };
+        let bodies = {
+            let mut s = hub.state();
+            if s.swept.is_empty() {
+                return Ok(());
+            }
+            s.sending += 1;
+            std::mem::take(&mut s.swept)
+        };
+        self.deliver(bodies, Vec::new()).await
+    }
+
+    /// Sends the rows of `bodies` (`bodies`) and then `cursors`, and marks the relays of their `wanted` deletes with
+    /// the W sent before them: the sweep leaves the rows of those relays until an acknowledged epoch holds the deletes
+    /// (`confirm`). The caller counted this delivery in `sending` when it took the rows, so the sweep waits while
+    /// their relays are not known yet.
+    async fn deliver(&mut self, bodies: Vec<Body>, cursors: Vec<CursorMove>) -> Result<(), Closed> {
+        let mut items = self.bodies(bodies).await;
+        items.extend(cursors.into_iter().map(Item::Cursor));
+        let relays: Vec<RelayId> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Cursor(c) if !c.wanted.is_empty() => Some(c.relay),
+                _ => None,
+            })
+            .collect();
+        for item in items {
+            self.send(item).await?;
+        }
+        if let Some(hub) = &self.hub {
+            let mut s = hub.state();
+            for relay in relays {
+                s.deleting.insert(relay, self.w_ms);
+            }
+            s.sending = s.sending.saturating_sub(1);
         }
         Ok(())
     }
@@ -872,10 +997,18 @@ impl Stage {
     /// by the fill rules only. Some of them can be in the next epoch still. That is safe because the chain sends an
     /// epoch again until it is acknowledged and never gives one up: no id leaves the map by a failed epoch, and the
     /// confirmation only keeps the map's list of open epochs short.
-    fn confirm(&mut self, epoch: u64) {
+    ///
+    /// `w_ms`: the W of the acknowledged epoch. A `wanted` delete that the stage sent while the last W it had sent was
+    /// below `w_ms` came to the chain before the W of that epoch, so that epoch or an earlier one holds it, and the
+    /// sweep may read the rows of its relay again (docs/spec/collect.md#sweep). A delete that waits in the writer for
+    /// cold rows of its relay (docs/spec/flow.md#wanted-delete) is the exception: the sweep may ask its bodies once more.
+    fn confirm(&mut self, epoch: u64, w_ms: i64) {
         if epoch > self.acked {
             write_map(&self.map).confirm(self.acked + 1);
             self.acked = epoch;
+        }
+        if let Some(hub) = &self.hub {
+            hub.state().deleting.retain(|_, sent| *sent >= w_ms);
         }
     }
 
@@ -887,6 +1020,7 @@ impl Stage {
             write_map(&self.map).expire(now);
             self.expired_ms = now;
         }
+        self.sweep_rows().await?;
         self.advance(now - GRACE_MS).await
     }
 
@@ -933,16 +1067,14 @@ impl Stage {
             self.sessions.remove(&row.id);
             let id = row.id;
             self.send(Item::Session(row, pos)).await?;
-            let ending = self
-                .hub
-                .as_ref()
-                .and_then(|h| h.state().endings.remove(&id))
-                .unwrap_or_default();
-            for item in self.bodies(ending.bodies).await {
-                self.send(item).await?;
-            }
-            for c in ending.cursors {
-                self.send(Item::Cursor(c)).await?;
+            let ending = self.hub.as_ref().and_then(|h| {
+                let mut s = h.state();
+                let ending = s.endings.remove(&id)?;
+                s.sending += 1;
+                Some(ending)
+            });
+            if let Some(ending) = ending {
+                self.deliver(ending.bodies, ending.cursors).await?;
             }
         }
         Ok(())
@@ -1001,14 +1133,20 @@ impl Stage {
     }
 
     /// Sends `item`; a sighting that it holds then reaches the Tallies of its relay: the final row of a session
-    /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`).
+    /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`). With provenance
+    /// `off` a `neg` sighting or a sample is not sent: the writer keeps no relay link of any kind, and its chain ends
+    /// at such an item (docs/spec/config.md#provenance). The Tallies still get the sighting: the relay announced the
+    /// id and its body came, so the id is served all the same (docs/spec/collect.md#nip77, "Unserved ids").
     async fn send(&self, item: Item) -> Result<(), Closed> {
         let sighting = match &item {
             Item::Copy(a, ..) => Some((a.relay(), a.event().id)),
             Item::Announced { id, relay, .. } => Some((*relay, id.id())),
             _ => None,
         };
-        self.items.send(item).await.map_err(|_| Closed)?;
+        let linked = matches!(item, Item::Announced { .. } | Item::Sample(_));
+        if self.provenance || !linked {
+            self.items.send(item).await.map_err(|_| Closed)?;
+        }
         if let (Some((relay, id)), Some(hub)) = (sighting, &self.hub) {
             hub.state().tallies.sighted(relay, &id);
         }
@@ -1315,6 +1453,7 @@ mod tests {
                     refused: None,
                     board: Board::default(),
                     tally: tally.clone(),
+                    provenance: true,
                 },
                 stopping_rx,
             ));
@@ -1405,9 +1544,16 @@ mod tests {
     // Source of truth: docs/spec/collect.md#nip77 ("When a body arrives, in the same epoch: the relay that served it
     // gets a `req` sighting, every other relay that announced it gets a `neg` sighting, and its wanted rows are
     // deleted"), docs/spec/flow.md#move-order (a cursor move follows its final row), and the items this test reads
-    // off the chain's channel.
+    // off the chain's channel. With provenance `off` the same items go but the `neg` sightings, which the chain of that
+    // provenance refuses (docs/spec/config.md#provenance: "no relay link of any kind").
     #[tokio::test]
     async fn runner_rows_follow_their_final_row() {
+        for provenance in [true, false] {
+            runner_rows_with(provenance).await;
+        }
+    }
+
+    async fn runner_rows_with(provenance: bool) {
         let (actor, reports) = mpsc::channel(8);
         let (items, mut chain) = mpsc::channel(64);
         let (_acks, acks_rx) = watch::channel(None);
@@ -1455,6 +1601,7 @@ mod tests {
                 board: Board::default(),
                 shares: Shares::default(),
                 tally: stages::Tally::default(),
+                provenance,
             },
             stopping_rx,
         ));
@@ -1534,17 +1681,18 @@ mod tests {
             .collect();
         let x = hex::encode(events[0].id.0);
         let t = now - 4_500;
-        assert_eq!(
-            after,
-            [
-                format!("neg 1 {x} {t}"),
-                format!("neg 3 {x} {t}"),
-                format!("move 1 Keep [\"{x}\"]"),
-                format!("move 2 Keep [\"{x}\"]"),
-                format!("move 3 Keep [\"{x}\"]"),
-                "move 1 Set(5) []".to_owned(),
-            ]
-        );
+        let mut want = vec![
+            format!("neg 1 {x} {t}"),
+            format!("neg 3 {x} {t}"),
+            format!("move 1 Keep [\"{x}\"]"),
+            format!("move 2 Keep [\"{x}\"]"),
+            format!("move 3 Keep [\"{x}\"]"),
+            "move 1 Set(5) []".to_owned(),
+        ];
+        if !provenance {
+            want.retain(|i| !i.starts_with("neg "));
+        }
+        assert_eq!(after, want, "provenance {provenance}");
         assert!(
             !seen[..row]
                 .iter()
@@ -1620,6 +1768,7 @@ mod tests {
             board: Board::default(),
             shares: Shares::default(),
             tally: stages::Tally::default(),
+            provenance: true,
         }
     }
 
@@ -2693,6 +2842,7 @@ mod tests {
                 board: Board::default(),
                 shares: Shares::default(),
                 tally: stages::Tally::default(),
+                provenance: true,
             },
         );
         let skipped = as_kind(&events[2], 20_001);

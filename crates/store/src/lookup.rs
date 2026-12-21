@@ -1,18 +1,27 @@
-//! The key reads of v0.3 behind `bigbrotr event` (docs/spec/code.md#interfaces, docs/spec/api.md#query-core): one
-//! event, its sightings and its presence words, read from the `bb.*` lookup views and the keys of the record as the
-//! ClickHouse user of the store, `reader` for the CLI. From v0.4 `query` calls the same functions. The views give the
-//! words and their proofs (`bb.presence`, `bb.presence_of`, `bb.sightings_of`); this module counts them and fills
-//! the documents of `core::doc`, and adds no rule of presence of its own. Beside them, the addresses of the relay
-//! counts (`address_counts`).
+//! The key reads of v0.3 behind `bigbrotr event` and `bigbrotr relay` (docs/spec/code.md#interfaces,
+//! docs/spec/api.md#query-core): one event, its sightings and its presence words, read from the `bb.*` lookup views
+//! and the keys of the record as the ClickHouse user of the store, `reader` for the CLI; one relay, the relay list,
+//! and the checks and sessions of a relay, from the registry and the census rows. From v0.4 `query` calls the same
+//! functions. The views give the words and their proofs (`bb.presence`, `bb.presence_of`, `bb.sightings_of`); this
+//! module counts them and fills the documents of `core::doc`, and adds no rule of presence of its own. Beside them,
+//! the addresses of the relay counts (`address_counts`).
 
 mod addresses;
+mod cursor;
 mod event;
+mod evidence;
 mod page;
+mod pages;
+mod registry;
+mod relay;
+mod relays;
 
 use std::fmt;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{Provenance, Sighting, SightingsDoc};
+use bigbrotr_core::doc::{
+    ChecksDoc, Provenance, RelayDoc, RelaysDoc, SessionsDoc, Sighting, SightingsDoc,
+};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
@@ -26,6 +35,9 @@ use crate::{Error, Store, ch_error};
 pub use addresses::{AddressCount, address_counts};
 pub use event::{Found, Plan};
 pub use page::Word;
+pub use pages::{CheckFilter, SessionFilter};
+pub use registry::{Collect, Relays};
+pub use relays::{RelayFilter, Scope, Sort};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.
 #[derive(Debug)]
@@ -37,9 +49,9 @@ pub enum LookupError {
     IndexIncomplete,
     /// An author reference (`npub1…`, `nprofile1…`) where an event is asked.
     NotAnEvent,
-    /// The relay of a presence question is not in the registry.
+    /// The relay of a presence question or of a relay document is not in the registry.
     NoRelay,
-    /// A cursor that no page of this event, word and instant gave (`400 cursor-filter-mismatch`), or no cursor.
+    /// A cursor that no page of this list and filter gave (`400 cursor-filter-mismatch`), or no cursor.
     Cursor,
     /// A view gave a row outside its documented words: a bug of the view, never an answer.
     Row {
@@ -162,6 +174,53 @@ pub async fn sightings(
     let at_ms = reads.at(at_ms).await?;
     let body = reads.by_id(id, Hooks::default()).await?;
     page::sightings(&reads, &body, at_ms, &filter, limit, after).await
+}
+
+/// The document of the relay of `url` (any address: an alias gives its own document, with no measurements) at
+/// `now_ms`, the instant of the windows of its counts (docs/spec/api.md#res-relay), for an installation whose collect
+/// is `collect`. A URL that the registry does not hold is `NoRelay`.
+pub async fn relay(
+    store: &Store,
+    url: &RelayUrl,
+    collect: &Collect,
+    now_ms: i64,
+) -> Result<RelayDoc, LookupError> {
+    relay::relay(store, url, collect, now_ms).await
+}
+
+/// The page of the relays of `filter` at `now_ms` (docs/spec/api.md#res-relays), at most `limit` items after the
+/// cursor `after`, with `matching` and the registry `counts`.
+pub async fn relays(
+    store: &Store,
+    collect: &Collect,
+    filter: &RelayFilter,
+    limit: usize,
+    after: Option<&str>,
+    now_ms: i64,
+) -> Result<RelaysDoc, LookupError> {
+    relays::relays(store, collect, filter, limit, after, now_ms).await
+}
+
+/// The page of the checks of the relay of `url` (`-/checks`), newest first.
+pub async fn checks(
+    store: &Store,
+    url: &RelayUrl,
+    filter: &CheckFilter,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<ChecksDoc, LookupError> {
+    pages::checks(store, url, filter, limit, after).await
+}
+
+/// The page of the sessions of the address of `url` (`-/sessions`), newest first.
+pub async fn sessions(
+    store: &Store,
+    url: &RelayUrl,
+    filter: &SessionFilter,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<SessionsDoc, LookupError> {
+    pages::sessions(store, url, filter, limit, after).await
 }
 
 /// The answer of `presence` on one relay.

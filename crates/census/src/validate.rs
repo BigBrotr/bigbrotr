@@ -1,0 +1,338 @@
+//! The validation of candidates by the census (docs/spec/census.md#validation): steps 1 to 3 of `net::validate` on
+//! the `Net` of the run, inside the budget that the census shares with collect (docs/spec/collect.md#limits), the
+//! attempt ladder, and the write of each outcome on the session of the census lock
+//! (docs/spec/census.md#registry-writes). The seeds of a release enter as candidates (`cycle::Held::seed`), and each
+//! pass of the run validates the due ones.
+//!
+//! Budget, before each dial: the counts and the pause of the host of the URL (`Coordination::url_host`), then the
+//! count of the dial (`Coordination::count_url`). A host with no relay has no budget row yet: nothing counts its
+//! connections (docs/spec/collect.md#limits). A host at its hourly ceiling, or a budget that cannot be read or
+//! counted, gets no dial and no write: the next pass tries again. A refused answer is no attempt: it pauses the host
+//! for both roles, and the next attempt comes after the pause.
+//!
+//! Hostile relays: `net::validate` reads every answer within its timeouts; a relay text never enters a log or a row.
+
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use bigbrotr_core::relay_state::CheckReason;
+use bigbrotr_core::url::RelayUrl;
+use bigbrotr_net::addr::CONNECTIONS_PER_HOST;
+use bigbrotr_net::dial::Resolve;
+use bigbrotr_net::validate::{self as steps, Failure, Validation as Step};
+use bigbrotr_store::Store;
+use bigbrotr_store::census::CensusLock;
+use bigbrotr_store::chain;
+use bigbrotr_store::pg::rows::candidate::{Attempt, Candidate, Status};
+use bigbrotr_store::registry::Validation;
+use futures_util::StreamExt;
+
+use crate::Error;
+use crate::checks::{HOST_GAP, Net, PARALLEL, system_time};
+
+/// The attempts of a candidate, in ms after the first: +0, +10 min, +1 h, +1 day, +7 days (start values,
+/// docs/spec/census.md#validation). After the failure of the last one the candidate is `expired`.
+pub const LADDER_MS: [i64; 5] = [0, 600_000, 3_600_000, 86_400_000, 604_800_000];
+/// A URL that this census does not dial (an overlay network before v0.5), or an attempt that found no route on this
+/// host, is no evidence on the relay: it does not count, and it is made again this much later.
+pub const AGAIN_MS: i64 = 3_600_000;
+/// The candidates of one pass at most: the oldest due ones first.
+pub const PASS_MAX: u32 = 1_000;
+
+/// How one attempt ended, for its write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Steps 1 to 3 passed: the candidate enters the registry.
+    Passed,
+    /// A failed attempt: it counts on the ladder.
+    Failed(Failure),
+    /// No attempt counted: a refused answer, a pause of the host, or no evidence on the relay. The next attempt
+    /// comes at this time.
+    Later(SystemTime),
+    /// No dial: the host is at its hourly ceiling, or its budget was not read or counted. Nothing is written, and the
+    /// next pass tries again.
+    Late,
+}
+
+/// One attempt on `url` at `at_ms` (the instant of its count): the budget of its host, then steps 1 to 3 on `net`.
+/// A refused answer writes its pause into the rows of the host, for collect.
+pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64) -> Outcome {
+    let at = system_time(at_ms);
+    let coordination = &net.coordination;
+    match coordination.url_host(url, at).await {
+        Err(e) => {
+            tracing::warn!(error = %e, "the budget of a candidate's host is not read: the attempt waits");
+            return Outcome::Late;
+        }
+        Ok(Some((_, host))) => {
+            if let Some(until) = host.refused_until.filter(|u| *u > at) {
+                return Outcome::Later(until);
+            }
+            if usize::try_from(host.conns_hour).unwrap_or(usize::MAX) >= CONNECTIONS_PER_HOST {
+                return Outcome::Late;
+            }
+            if let Err(e) = coordination.count_url(url, at).await {
+                tracing::warn!(error = %e, "a connection of a candidate is not counted: the attempt waits");
+                return Outcome::Late;
+            }
+        }
+        Ok(None) => {}
+    }
+    match steps::attempt(url, &net.guard, &net.resolver, &net.table).await {
+        Step::Pass => Outcome::Passed,
+        Step::Fail(f) if matches!(f.reason, CheckReason::NotApplicable | CheckReason::Monitor) => {
+            Outcome::Later(system_time(at_ms.saturating_add(AGAIN_MS)))
+        }
+        Step::Fail(f) => Outcome::Failed(f),
+        Step::Paused(pause) => Outcome::Later(system_time(pause.until_ms)),
+        // `steps::attempt` paused the host in the table of the process; its rows in PostgreSQL get it too.
+        Step::Refused(..) => match net.table.paused(url) {
+            Some(pause) => {
+                let until = system_time(pause.until_ms);
+                let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
+                if let Err(e) = coordination.pause_url(url, at, until, wait).await {
+                    tracing::warn!(error = %e, "the pause of a candidate's host is not written");
+                }
+                Outcome::Later(until)
+            }
+            None => Outcome::Later(system_time(at_ms.saturating_add(AGAIN_MS))),
+        },
+    }
+}
+
+/// The write of `outcome` of an attempt at `at_ms` of a candidate that had `attempts` failed attempts before it;
+/// `None` writes nothing. A failure counts, and the next step of the ladder comes its gap after this attempt; the last
+/// one makes the candidate `expired`. `attempts` counts every failure of the URL, and the ladder starts again after
+/// each fifth: `relay add` makes an `expired` candidate `waiting` with its count, and its next failure is the first
+/// of a new ladder.
+pub fn written(attempts: i16, outcome: &Outcome, at_ms: i64) -> Option<Validation> {
+    match outcome {
+        Outcome::Passed => Some(Validation::Passed),
+        Outcome::Later(until) => Some(Validation::Refused(*until)),
+        Outcome::Late => None,
+        Outcome::Failed(failure) => {
+            let steps = i16::try_from(LADDER_MS.len()).unwrap_or(i16::MAX);
+            // The failures of this ladder with this one: 1 to 5.
+            let failed = usize::try_from(attempts.rem_euclid(steps)).unwrap_or(0) + 1;
+            let (status, next) = match LADDER_MS.get(failed) {
+                Some(step) => (
+                    Status::Waiting,
+                    Some(system_time(
+                        at_ms.saturating_add(step - LADDER_MS[failed - 1]),
+                    )),
+                ),
+                None => (Status::Expired, None),
+            };
+            Some(Validation::Failed(Attempt {
+                attempts: attempts.saturating_add(1),
+                next_attempt_at: next,
+                last_reason: Some(reason(failure)),
+                status,
+            }))
+        }
+    }
+}
+
+/// The `last_reason` of a failure: the reason word of docs/spec/census.md#check-result, with the HTTP status after it.
+pub fn reason(failure: &Failure) -> String {
+    let word = serde_json::to_value(failure.reason)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    match failure.http_status {
+        Some(status) => format!("{word} {status}"),
+        None => word,
+    }
+}
+
+/// The candidates of `urls` that a seed of the shipped list enters at `at_ms`: source `seed`, due at once
+/// (docs/spec/census.md#sources).
+pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
+    let at = system_time(at_ms);
+    urls.iter()
+        .map(|url| Candidate {
+            url: url.clone(),
+            discovered_at: at,
+            discovered_source: "seed".to_owned(),
+            discovered_from: None,
+            last_mentioned_at: at,
+            attempts: 0,
+            next_attempt_at: Some(at),
+            last_reason: None,
+            status: Status::Waiting,
+        })
+        .collect()
+}
+
+/// One pass: the candidates due at the time of `clock` (`Store::due_candidates`), the URLs of one host one after the
+/// other, `HOST_GAP` apart, at most `PARALLEL` hosts at once; each outcome is written as soon as its attempt ends,
+/// with the time of `clock` at the start of the attempt. A candidate that another writer took meanwhile (a `relay
+/// block`, a listed URL) gets no write (`CensusLock::validated`). `Err` at the first read or write that fails.
+pub async fn pass<R: Resolve + Sync>(
+    net: &Net<R>,
+    store: &Store,
+    lock: &CensusLock,
+    clock: &dyn chain::Clock,
+) -> Result<(), Error> {
+    let due = store
+        .due_candidates(system_time(clock.now_ms()), PASS_MAX)
+        .await
+        .map_err(Error::Store)?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let mut by_host: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+    for c in due {
+        by_host.entry(c.url.host().to_owned()).or_default().push(c);
+    }
+    let hosts = futures_util::stream::iter(by_host.into_values())
+        .map(|candidates| host(net, lock, clock, candidates))
+        .buffer_unordered(PARALLEL)
+        .collect::<Vec<_>>()
+        .await;
+    let mut tally = Tally::default();
+    for done in hosts {
+        tally.add(&done?);
+    }
+    tracing::info!(
+        passed = tally.passed,
+        failed = tally.failed,
+        expired = tally.expired,
+        later = tally.later,
+        late = tally.late,
+        "a validation pass ended"
+    );
+    Ok(())
+}
+
+/// The attempts of the due candidates of one host, `HOST_GAP` apart when one dialled.
+async fn host<R: Resolve + Sync>(
+    net: &Net<R>,
+    lock: &CensusLock,
+    clock: &dyn chain::Clock,
+    candidates: Vec<Candidate>,
+) -> Result<Tally, Error> {
+    let mut tally = Tally::default();
+    let mut dialed = false;
+    for c in candidates {
+        if dialed {
+            net.clock.sleep(HOST_GAP).await;
+        }
+        let at_ms = clock.now_ms();
+        let outcome = attempt(net, &c.url, at_ms).await;
+        dialed = matches!(outcome, Outcome::Passed | Outcome::Failed(_));
+        let Some(v) = written(c.attempts, &outcome, at_ms) else {
+            tally.late += 1;
+            continue;
+        };
+        if lock
+            .validated(&c.url, system_time(at_ms), &v)
+            .await
+            .map_err(Error::Store)?
+        {
+            tally.count(&v);
+        }
+    }
+    Ok(tally)
+}
+
+/// The written outcomes of a pass, for its log line.
+#[derive(Default)]
+struct Tally {
+    passed: u64,
+    failed: u64,
+    expired: u64,
+    later: u64,
+    late: u64,
+}
+
+impl Tally {
+    fn count(&mut self, v: &Validation) {
+        match v {
+            Validation::Passed => self.passed += 1,
+            Validation::Failed(a) if a.status == Status::Expired => self.expired += 1,
+            Validation::Failed(_) => self.failed += 1,
+            Validation::Refused(_) => self.later += 1,
+        }
+    }
+
+    fn add(&mut self, other: &Tally) {
+        self.passed += other.passed;
+        self.failed += other.failed;
+        self.expired += other.expired;
+        self.later += other.later;
+        self.late += other.late;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::Duration;
+
+    use super::*;
+
+    const T: i64 = 1_796_853_600_000;
+
+    fn failed(reason: CheckReason, http_status: Option<u16>) -> Outcome {
+        Outcome::Failed(Failure {
+            reason,
+            http_status,
+        })
+    }
+
+    // Property: five failures in a row from a new candidate are written with the next attempt at +10 min, +1 h, +1 day
+    // and +7 days after the first, then `expired` with no next attempt; the sixth failure (after `relay add` made the
+    // candidate `waiting` again) is the first of a new ladder, next at +10 min. A refused answer moves the next attempt
+    // and does not count; a late attempt writes nothing; a pass enters the relay. Source of truth: the ladder of
+    // docs/spec/census.md#validation ("+0, +10 min, +1 h, +1 day, +7 days", "a refused answer ... does not count"),
+    // the sums worked out here.
+    #[test]
+    fn ladder_steps() {
+        let mut at = T;
+        let mut nexts = Vec::new();
+        for attempts in 0..5i16 {
+            let Some(Validation::Failed(a)) =
+                written(attempts, &failed(CheckReason::Timeout, None), at)
+            else {
+                panic!("a failure writes an attempt");
+            };
+            assert_eq!(a.attempts, attempts + 1);
+            assert_eq!(a.last_reason.as_deref(), Some("timeout"));
+            match a.next_attempt_at {
+                Some(next) => {
+                    assert_eq!(a.status, Status::Waiting);
+                    at = i64::try_from(
+                        next.duration_since(SystemTime::UNIX_EPOCH)
+                            .unwrap()
+                            .as_millis(),
+                    )
+                    .unwrap();
+                    nexts.push((at - T) / 60_000);
+                }
+                None => assert_eq!((attempts, a.status), (4, Status::Expired)),
+            }
+        }
+        assert_eq!(nexts, [10, 60, 24 * 60, 7 * 24 * 60]);
+        let Some(Validation::Failed(again)) = written(5, &failed(CheckReason::Http, Some(404)), T)
+        else {
+            panic!("a failure writes an attempt");
+        };
+        assert_eq!(
+            (again.attempts, again.status, again.last_reason.as_deref()),
+            (6, Status::Waiting, Some("http 404"))
+        );
+        assert_eq!(
+            again.next_attempt_at,
+            Some(system_time(T) + Duration::from_secs(600))
+        );
+        let until = system_time(T + 120_000);
+        assert_eq!(
+            written(2, &Outcome::Later(until), T),
+            Some(Validation::Refused(until))
+        );
+        assert_eq!(written(2, &Outcome::Late, T), None);
+        assert_eq!(written(4, &Outcome::Passed, T), Some(Validation::Passed));
+    }
+}

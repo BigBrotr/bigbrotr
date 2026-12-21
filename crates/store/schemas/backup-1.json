@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manifest",
+  "description": "`bigbrotr.backup/1`, `BACKUP.json`: the manifest of one backup. Written last: a backup with it is complete.",
+  "type": "object",
+  "properties": {
+    "bigbrotr": {
+      "description": "The version of the binary that wrote it.",
+      "type": "string"
+    },
+    "bytes_written": {
+      "description": "The bytes that this backup wrote at the target before its manifest: its own pieces as ClickHouse wrote them\n(`system.backups.compressed_size`, without the files of a base), the PostgreSQL files and the config files.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "config": {
+      "description": "The config files, paths under the backup's folder.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "database": {
+      "description": "The ClickHouse database that the pieces were taken from: a `RESTORE` names the tables as the piece holds them.",
+      "type": "string"
+    },
+    "epoch": {
+      "$ref": "#/$defs/Cut"
+    },
+    "format": {
+      "$ref": "#/$defs/ManifestFormat"
+    },
+    "id": {
+      "description": "The UTC start time to the minute, `2027-05-16T0911Z`.",
+      "type": "string"
+    },
+    "postgres": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PostgresFile"
+      }
+    },
+    "schema": {
+      "$ref": "#/$defs/SchemaVersions"
+    },
+    "tables": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TableEntry"
+      }
+    },
+    "tag": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "format",
+    "id",
+    "bigbrotr",
+    "database",
+    "bytes_written",
+    "schema",
+    "epoch",
+    "tables",
+    "postgres",
+    "config"
+  ],
+  "$defs": {
+    "Cut": {
+      "description": "The last acknowledged epoch and its insert day; `null` before the first epoch.",
+      "type": "object",
+      "properties": {
+        "ins": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "last_acked": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      }
+    },
+    "ManifestFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.backup/1"
+      ]
+    },
+    "PostgresFile": {
+      "type": "object",
+      "properties": {
+        "blake3": {
+          "description": "BLAKE3 of the file as written, hex.",
+          "type": "string"
+        },
+        "file": {
+          "description": "The path under the backup's folder.",
+          "type": "string"
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "rows",
+        "file",
+        "blake3"
+      ]
+    },
+    "SchemaVersions": {
+      "description": "The highest `version` of each engine's ledger.",
+      "type": "object",
+      "properties": {
+        "clickhouse": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "postgres": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "clickhouse",
+        "postgres"
+      ]
+    },
+    "TableEntry": {
+      "description": "One partition of a record table: the piece that holds its data and the pieces under it, oldest first.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "The bytes of the partition that a restore of the piece with its chain writes (`system.backups.total_size` of\nits `BACKUP`, base files included): the room that `backup verify` needs for it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "chain": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "partition": {
+          "description": "The `partition_id` of `system.parts`; `all` for a table with no `PARTITION BY`.",
+          "type": "string"
+        },
+        "piece": {
+          "type": "string"
+        },
+        "rows": {
+          "description": "`count()` of the piece, read from the piece after its `BACKUP`: the rows that a restore of the piece with its\nchain gives, without the rows that a lightweight `DELETE` hid.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "partition",
+        "rows",
+        "bytes",
+        "piece",
+        "chain"
+      ]
+    }
+  }
+}

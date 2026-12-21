@@ -127,9 +127,7 @@ fn ended(out: &Output) -> (Option<i32>, String) {
 
 /// The answer of ClickHouse to `sql` as `user` with `password`, run in its container; `Err` holds the error text.
 fn as_user(project: &Project, user: &str, password: &str, sql: &str) -> Result<String, String> {
-    let out = project.compose(&[
-        "exec",
-        "-T",
+    let out = project.exec(&[
         "clickhouse",
         "clickhouse-client",
         "--user",
@@ -148,9 +146,7 @@ fn as_user(project: &Project, user: &str, password: &str, sql: &str) -> Result<S
 
 /// The files under the backup target, as the shell of the S3 server of the test lists them.
 fn target_files(project: &Project) -> String {
-    let out = project.compose(&[
-        "exec",
-        "-T",
+    let out = project.exec(&[
         "s3",
         "sh",
         "-c",
@@ -276,9 +272,7 @@ secrets:
     .unwrap();
 
     project.up(&["clickhouse", "postgres", "s3"]);
-    let bucket = project.compose(&[
-        "exec",
-        "-T",
+    let bucket = project.exec(&[
         "s3",
         "sh",
         "-c",

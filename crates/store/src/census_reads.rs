@@ -449,12 +449,12 @@ fn change(r: &Row, i: usize, at: &str) -> Result<Option<Change>, Error> {
     }))
 }
 
-fn get<'a, T: FromSql<'a>>(r: &'a Row, i: usize, at: &str) -> Result<T, Error> {
+pub(crate) fn get<'a, T: FromSql<'a>>(r: &'a Row, i: usize, at: &str) -> Result<T, Error> {
     r.try_get(i).map_err(pg_error(at))
 }
 
 /// A word of a `text` column as an enum of `core` that serde names: a word outside the enum fails the read.
-struct Word<T>(T);
+pub(crate) struct Word<T>(pub(crate) T);
 
 impl<'a, T: DeserializeOwned> FromSql<'a> for Word<T> {
     fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Word<T>, BoxError> {
@@ -510,12 +510,12 @@ fn parse<T: DeserializeOwned>(text: &str) -> Result<T, serde::de::value::Error> 
 }
 
 /// An enum word of a ClickHouse row.
-fn word<T: DeserializeOwned>(text: &str, at: &str) -> Result<T, Error> {
+pub(crate) fn word<T: DeserializeOwned>(text: &str, at: &str) -> Result<T, Error> {
     parse(text).map_err(|e| ch_error(at)(clickhouse::error::Error::Custom(e.to_string())))
 }
 
 /// The `reason` of a `checks` row: `''` is none.
-fn reason(text: &str, at: &str) -> Result<Option<CheckReason>, Error> {
+pub(crate) fn reason(text: &str, at: &str) -> Result<Option<CheckReason>, Error> {
     if text.is_empty() {
         return Ok(None);
     }

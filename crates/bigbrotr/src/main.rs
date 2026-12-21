@@ -104,7 +104,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
-        Command::Census(cmd) => census::command(&cmd, out),
+        Command::Census(cmd) => census::command(&cmd, global, out),
         Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
         Command::Status(args) => status::command(&args, global, out),
@@ -329,13 +329,20 @@ fn schema_docs(out: &Out) -> u8 {
 /// What the file of `-c` gives, checked as `config check` checks it. `Err` is the exit code after the problem, whose
 /// title ends with `without`: what the command cannot do without the file.
 fn derived(global: &Global, out: &Out, without: &str) -> Result<config::Derived, u8> {
-    let checked = config::check(
-        &global.config,
-        date::Date::today(),
-        config::seeds::Seeds::load(),
-    );
+    checked_file(global, config::seeds::Seeds::load(), out, without).map(|(_, derived)| derived)
+}
+
+/// `derived` with the seed list `seeds` (`Seeds::load`), and the file itself: a role that also reads the list reads
+/// it once, so the list it enters is the list that was checked.
+fn checked_file(
+    global: &Global,
+    seeds: Option<Result<config::seeds::Seeds, String>>,
+    out: &Out,
+    without: &str,
+) -> Result<(config::Config, config::Derived), u8> {
+    let checked = config::check(&global.config, date::Date::today(), seeds);
     match checked.valid.or(checked.unbuilt) {
-        Some((_, derived)) => Ok(derived),
+        Some(file) => Ok(file),
         None => Err(Failure::config(
             format!("{} has an error, so {without}", global.config.display()),
             checked

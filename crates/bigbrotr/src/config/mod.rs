@@ -217,7 +217,8 @@ pub(crate) struct Checked {
     /// Facts that never change the exit code (encrypted content not stored).
     pub(crate) notes: Vec<String>,
     pub(crate) valid: Option<(Config, Derived)>,
-    /// A file that only collect of this build refuses (`this-build`): what it gives, for the output. No role runs it.
+    /// A file that only collect of this build refuses (`this-build`): what it gives, for the output and for the roles
+    /// other than collect (the census validates candidates with `"discovered"`).
     pub(crate) unbuilt: Option<(Config, Derived)>,
 }
 
