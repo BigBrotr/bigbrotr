@@ -120,14 +120,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 },
                 ids.len(),
                 |copy| {
-                    // An asked id whose kind is now at `skip` (a policy change) is served as any other: the relay
-                    // answered it, whatever this installation keeps.
-                    let id = match copy {
-                        Ok(copy) => copy.event().id,
-                        Err(Reject::Skipped { id, .. }) => id,
-                        Err(_) => return,
-                    };
-                    if ids.contains(&id) {
+                    if copy.is_ok_and(|copy| ids.contains(&copy.event().id)) {
                         served = served.saturating_add(1);
                     }
                 },

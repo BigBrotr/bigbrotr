@@ -810,27 +810,43 @@ async fn flagged_relay_has_no_live_req() {
     assert_eq!(lives(&net), before + 1);
 }
 
-/// Step 4 asks a known id whose kind is now at `skip` (the policy changed since its sighting): the relay that answers
-/// broad filters with an empty `EOSE` serves it, so it counts as served and the relay is flagged `broad filters
-/// refused` (docs/spec/collect.md#class, step 5: "Step 4 serves an id"). Before, only an admitted copy counted, and
-/// the relay kept its live subscription. Source of truth: the replay corpus of one gift wrap (kind 1059 at `skip`)
-/// and the step 5 table.
+/// Step 4 asks an id, and the relay answers it with a body of a kind at `skip` (20001: ephemeral, at `skip` by the
+/// default policy). Admission counts such a copy before steps 5 to 7, so it is never verified: here its id is not its
+/// hash and its signature is all zeros. A served id needs a body that passes the full verification
+/// (docs/spec/collect.md#spot-checks: "A served id whose body fails verification counts as not served"), so the id is
+/// not served and the relay is not flagged `broad filters refused`. Source of truth: the tap's answer and that rule.
 #[tokio::test(start_paused = true)]
-async fn skipped_kind_counts_at_step_four() {
-    let key = &fixtures::keys()[0];
-    let wrap = fixtures::signed(
-        key,
-        now_s() - 2 * HOUR,
-        Kind(1_059),
-        Vec::new(),
-        "wrapped".to_owned(),
+async fn forged_skipped_copy_is_not_served() {
+    let asked = EventId([0xee; 32]);
+    let forged = format!(
+        r#"{{"id":"{}","pubkey":"{}","created_at":1,"kind":20001,"tags":[],"content":"","sig":"{}"}}"#,
+        "ee".repeat(32),
+        "11".repeat(32),
+        "00".repeat(64)
     );
-    let net = replay(config(vec![wrap.clone()], 0, vec![Hostile::EmptyAnswer])).await;
-    let policy = KindPolicy::new(&[(Selector::Kind(Kind(1_059)), Level::Skip)], Level::Full);
-    let mut run = spawn_admitting(net.addr(0), policy.unwrap(), Arc::new(|_| None));
+    let net = replay(config(old_events(3), 1, Vec::new())).await;
+    let mut play = Play::pass();
+    play.up = Box::new(move |text| {
+        let sub = sub_of(text);
+        match step_of(text) {
+            Some(3) => Up::Answer(format!(r#"["EOSE","{sub}"]"#)),
+            Some(4) => Up::Later(vec![
+                (Duration::ZERO, format!(r#"["EVENT","{sub}",{forged}]"#)),
+                (Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)),
+            ]),
+            _ => Up::Pass(text.to_owned()),
+        }
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let policy = KindPolicy::new(&[], Level::Full).unwrap();
+    assert_eq!(policy.level(Kind(20_001)), Level::Skip);
+    let mut run = spawn_admitting(tap.addr, policy, Arc::new(|_| None));
     assert_eq!(run.open().await.method, Method::Live);
-    let Probed { probe: got, steps } = probed(&run, vec![wrap.id]).await.unwrap();
-    assert_eq!((got.class, got.broad_filters_refused), (Class::Nip77, true));
+    let Probed { probe: got, steps } = probed(&run, vec![asked]).await.unwrap();
+    assert_eq!(
+        (got.class, got.broad_filters_refused),
+        (Class::Nip77, false)
+    );
     assert_eq!(numbers(&steps), [1, 2, 3, 4]);
     let Step::Ids {
         asked, end, served, ..
@@ -838,7 +854,7 @@ async fn skipped_kind_counts_at_step_four() {
     else {
         panic!("{steps:?}");
     };
-    assert_eq!((asked, end, served), (1, End::Eose, 1));
+    assert_eq!((asked, end, served), (1, End::Eose, 0));
 }
 
 /// A refused upgrade of the history socket is a refusal, not a class: the host pause, `Report::Refused` with the
