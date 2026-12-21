@@ -10,10 +10,13 @@
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
-//! waits for.
+//! waits for. Beside the rounds it validates the due candidates (`validate::pass`): at its start and after each
+//! stored epoch, so one pass a round, each one after the pass before has ended.
 
 use std::future::Future;
 
+use bigbrotr_core::url::RelayUrl;
+use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain::{self, Clock};
@@ -22,7 +25,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::Error;
+use crate::checks::{Net, system_time};
 use crate::metrics::CensusMetrics;
+use crate::validate;
 
 /// The length of a round: one slice of the clock (start value, docs/spec/census.md#canary).
 pub const SLICE_MS: i64 = 300_000;
@@ -100,6 +105,16 @@ impl Held {
     pub fn first(&self) -> u32 {
         self.first
     }
+
+    /// Enters the seed list `urls` of `release` at `at_ms`, once per release (docs/spec/census.md#sources): each URL
+    /// that has no row in `relay` or `candidate` becomes a candidate of source `seed`, due at once
+    /// (`CensusLock::seed`). Returns the candidates entered: 0 at a later start of the same release.
+    pub async fn seed(&self, urls: &[RelayUrl], release: &str, at_ms: i64) -> Result<u64, Error> {
+        self.lock
+            .seed(&validate::seeds(urls, at_ms), release, system_time(at_ms))
+            .await
+            .map_err(Error::Store)
+    }
 }
 
 /// Takes the census lock of the database of `store`, then reads the number of its last round. `Err(CensusLocked)`
@@ -122,14 +137,18 @@ pub async fn start(store: &Store) -> Result<Held, bigbrotr_store::Error> {
 /// Runs the rounds of `held` on `clock` until `stop` resolves, through a census chain on the writer of `store`, and
 /// sets the census metrics: the registry counts from a read at the start and one after each stored epoch. A read
 /// runs beside the rounds, which never wait for it, and it has no timer: an epoch stored while a read still runs
-/// drops that read for a new one. After the stop the chain commits the last closed round, then the run ends.
+/// drops that read for a new one. With `validate` (`relays = "discovered"`, docs/spec/census.md#scope) a validation
+/// pass on `net` runs beside them too, at the start and after each stored epoch once the pass before has ended; with
+/// a list of relays the candidates wait. After the stop the chain commits the last closed round, then the run ends.
 /// `Err(LockLost)` as soon as the session of the lock ends, whatever the run waits for then: an open round, a held
-/// chain, a read of the registry counts, or the chain that sends an epoch again. The chain is stopped first, so the
-/// run sends no insert after the loss; an insert that the server took before it still lands
+/// chain, a read of the registry counts, a validation pass, or the chain that sends an epoch again. The chain is
+/// stopped first, so the run sends no insert after the loss; an insert that the server took before it still lands
 /// (docs/spec/data.md#writer-stopped).
-pub async fn run(
+pub async fn run<R: Resolve + Sync>(
     store: &Store,
     held: Held,
+    net: &Net<R>,
+    validate: bool,
     clock: &dyn Clock,
     metrics: &CensusMetrics,
     stop: impl Future<Output = ()>,
@@ -142,15 +161,22 @@ pub async fn run(
     let until_stop = async {
         let looped = rounds(clock, first, &rows, metrics, stop);
         let read = counts(store, metrics);
-        tokio::pin!(looped, read);
+        let pass = validated(net, store, &lock, clock);
+        tokio::pin!(looped, read, pass);
         let mut reading = true;
+        let mut passing = validate;
         loop {
             tokio::select! {
                 ended = &mut looped => return ended,
                 () = &mut read, if reading => reading = false,
+                () = &mut pass, if passing => passing = false,
                 Ok(()) = acked.changed() => {
                     read.set(counts(store, metrics));
                     reading = true;
+                    if validate && !passing {
+                        pass.set(validated(net, store, &lock, clock));
+                        passing = true;
+                    }
                 }
             }
         }
@@ -184,6 +210,18 @@ impl Chain {
 impl Drop for Chain {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// One validation pass. A pass that fails is said in the log: the next one comes after the next stored epoch.
+async fn validated<R: Resolve + Sync>(
+    net: &Net<R>,
+    store: &Store,
+    lock: &CensusLock,
+    clock: &dyn Clock,
+) {
+    if let Err(e) = validate::pass(net, store, lock, clock).await {
+        tracing::warn!(error = %e, "a validation pass ended early");
     }
 }
 
