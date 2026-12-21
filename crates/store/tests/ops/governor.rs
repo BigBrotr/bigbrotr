@@ -14,8 +14,9 @@ use futures_util::FutureExt as _;
 use tokio::sync::{Mutex, oneshot, watch};
 
 use super::doctor::within;
-use super::prune::{log, month, partitions, setup};
-use bigbrotr_store::ops::prune::{self, History};
+use super::prune::{form_setup, log, month, partitions, setup};
+use bigbrotr_store::Error;
+use bigbrotr_store::ops::prune::{self, Action, History, Poorer};
 
 /// A fresh `governor` row at the disk guard `guard` with the go-ahead `bulk`.
 pub(crate) fn at_guard(guard: Disk, bulk: Bulk) -> row::Governor {
@@ -127,8 +128,11 @@ pub(crate) async fn with_go_ahead<T>(db: &TempDb, work: impl Future<Output = T>)
 // Property: with the `governor` row at the history guard (credit 0, bulk work paused) and then at the collection
 // guard (every live subscription closed, bulk work stopped), `prune --before` waits for no go-ahead: the drop runs,
 // and no part of a dropped partition holds a row afterwards, active or waiting for removal, so the space is free at
-// once. Source of truth: docs/spec/flow.md#disk ("Dropping whole partitions ... runs under every guard, also the
-// collection guard"), the governor rows written here, and `system.parts`, which lists a part until its files are gone.
+// once. The rewrites of v0.5 (`--kind 4 --to lean`, `--author`) are refused (exit 2) at the collection guard with no
+// `prune_log` row, and run to `done` at the history guard (smallest partition first: `room::tests::smallest_first`).
+// Source of truth: docs/spec/flow.md#disk ("Dropping whole partitions ... runs under every guard, also the collection
+// guard"; a rewrite "runs under the history guard, never under the collection guard"), the governor rows written here,
+// and `system.parts`, which lists a part until its files are gone.
 #[tokio::test]
 async fn prune_under_history_guard() {
     let (db, _, _) = setup().await;
@@ -169,6 +173,45 @@ async fn prune_under_history_guard() {
         assert_eq!(left, 0, "{guard:?}: parts of {gone} still hold rows");
     }
     assert_eq!(log(&db).await.len(), 2);
+
+    let (db, events) = form_setup().await;
+    let rewrites = [
+        Action::Kind {
+            kind: 4,
+            to: Some(Poorer::Lean),
+            before: None,
+            stores: bigbrotr_core::Level::Lean,
+        },
+        Action::Author(events[0].pubkey),
+    ];
+    Held::new(&db, Disk::Collection, Bulk::Stop)
+        .await
+        .during(async {
+            for action in rewrites {
+                let name = action.name();
+                let e = prune::apply(db.store(), action, Some(&name), false)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(e, Error::PruneRefused { .. }), "{action:?}: {e}");
+                assert!(e.to_string().contains("collection guard"), "{e}");
+            }
+        })
+        .await;
+    assert!(log(&db).await.is_empty());
+    Held::new(&db, Disk::History, Bulk::Pause)
+        .await
+        .during(async {
+            for action in rewrites {
+                let name = action.name();
+                let doc = prune::apply(db.store(), action, Some(&name), false)
+                    .await
+                    .unwrap();
+                assert!(doc.ok && doc.id.is_some(), "{action:?}: {doc:?}");
+            }
+        })
+        .await;
+    let states: Vec<String> = log(&db).await.into_iter().map(|r| r.3).collect();
+    assert_eq!(states, ["done", "done"]);
 }
 
 /// The backend of the session that holds the row.

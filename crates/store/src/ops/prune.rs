@@ -12,6 +12,7 @@
 mod keys;
 mod level;
 mod provenance;
+mod room;
 
 use std::fmt::Write;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -328,6 +329,8 @@ pub(super) async fn run(store: &Store, args: Args) -> Result<PruneDoc, Error> {
 pub struct PruneDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: PruneFormat,
+    /// `false` when a prune by kind, author or id stopped for room before its last partition: its `prune_log` row
+    /// stays `running` and the next prune or start of maintain with room goes on (docs/spec/flow.md#disk).
     pub ok: bool,
     /// The form, as `what` of its `prune_log` row: `months` (`--before`), `provenance`, `kind`, `level`
     /// (`--kind --to`), `author` or `id`.
@@ -450,6 +453,9 @@ async fn act(
     refuse(&action, confirm, dry_run)?;
     if dry_run {
         let plan = Plan::read(store, &action).await?;
+        if let Some(form) = &plan.form {
+            room::admit(store, form, &plan.months).await?;
+        }
         return Ok(plan.doc(&action, true, None, Vec::new(), Vec::new(), None));
     }
     can_drop(store).await?;
@@ -474,21 +480,46 @@ async fn act(
         };
         return Ok(plan.doc(&action, false, None, finished, Vec::new(), free));
     };
-    // Before the row of step 0: a prune that gives up in the wait has written nothing (docs/spec/collect.md#prune-pause).
+    // Before the row of step 0: a rewrite with no room and a prune that gives up in the wait have written nothing
+    // (docs/spec/flow.md#disk, docs/spec/collect.md#prune-pause).
+    room::admit(store, &form, &plan.months).await?;
     let pause = if form.removes_events() {
         Some(Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?)
     } else {
         None
     };
     let mut run = Run::start(store, &lock, form).await?;
-    let rebuilds = steps(store, &lock, pause, &mut run, &mut hooks).await?;
+    let (ok, rebuilds) = match steps(store, &lock, pause, &mut run, &mut hooks).await {
+        Ok(rebuilds) => (true, rebuilds),
+        Err(Stop::NoRoom(reason)) => {
+            tracing::warn!(id = run.id, %reason, "the prune stopped for room: its row stays running");
+            (false, Vec::new())
+        }
+        Err(Stop::Failed(e)) => return Err(e),
+    };
     lock.release().await?;
     let free = crate::disk::volume(store).await?.free;
-    Ok(Plan {
+    let mut doc = Plan {
         rows: run.rows,
         ..plan
     }
-    .doc(&action, false, Some(run.id), finished, rebuilds, Some(free)))
+    .doc(&action, false, Some(run.id), finished, rebuilds, Some(free));
+    doc.ok = ok;
+    Ok(doc)
+}
+
+/// Why the steps of a run ended before `done`.
+pub(super) enum Stop {
+    Failed(Error),
+    /// A rewrite found no room for its next partition (docs/spec/flow.md#disk): the row stays `running` at its last
+    /// step, and the next prune or start of maintain with room goes on from there.
+    NoRoom(String),
+}
+
+impl From<Error> for Stop {
+    fn from(e: Error) -> Stop {
+        Stop::Failed(e)
+    }
 }
 
 /// The checks that need no engine: a refusal is exit 2 and changes nothing.
@@ -900,6 +931,12 @@ async fn finish_locked(
 ) -> Result<Vec<u64>, Error> {
     let mut finished = Vec::new();
     for mut run in Run::running(store).await? {
+        // A rewrite with no room waits, and its row stays `running`: a drop under the same full disk, and the start
+        // of maintain, must not wait for it (docs/spec/flow.md#disk: "the guards must not block the way out").
+        if let Some(reason) = room::waits(store, &run.form).await? {
+            tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
+            continue;
+        }
         let pause = if run.form.removes_events() {
             Some(Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?)
         } else {
@@ -910,8 +947,13 @@ async fn finish_locked(
             step = run.step,
             "finishing a prune that stopped in the middle"
         );
-        steps(store, lock, pause, &mut run, hooks).await?;
-        finished.push(run.id);
+        match steps(store, lock, pause, &mut run, hooks).await {
+            Ok(_) => finished.push(run.id),
+            Err(Stop::NoRoom(reason)) => {
+                tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
+            }
+            Err(Stop::Failed(e)) => return Err(e),
+        }
     }
     Ok(finished)
 }
@@ -1078,6 +1120,12 @@ impl Form {
         matches!(self, Form::Months(_) | Form::Keys(_))
     }
 
+    /// A form that deletes rows or writes poorer copies in place of dropping partitions needs room for one partition
+    /// until maintain compacts it (docs/spec/flow.md#disk); a drop runs under every guard.
+    fn rewrites(&self) -> bool {
+        matches!(self, Form::Keys(_) | Form::Level(_))
+    }
+
     /// The months of a drop, the `removed` marker; empty for the other forms.
     pub(super) fn months(&self) -> &[u32] {
         match self {
@@ -1238,44 +1286,22 @@ async fn steps(
     pause: Option<Pause>,
     run: &mut Run,
     hooks: &mut Hooks<'_, u8>,
-) -> Result<Vec<String>, Error> {
+) -> Result<Vec<String>, Stop> {
     // A kill frees the pause with its session.
     if hooks.halted(|&s| run.step >= s).await {
         free(pause).await;
         return Ok(Vec::new());
     }
     for step in run.step + 1..=3 {
-        let removed = match (&run.form, step) {
-            (Form::Keys(select), 1) => {
-                keys::write(store, lock, run.id, *select).await?;
-                0
+        if step == 1 && !matches!(run.form, Form::Keys(_)) {
+            continue;
+        }
+        let removed = match work(store, lock, run, step).await {
+            Ok(removed) => removed,
+            Err(stop) => {
+                free(pause).await;
+                return Err(stop);
             }
-            (_, 1) => continue,
-            (Form::Months(months), 2) => {
-                let kept = kept_from(months).unwrap_or(FIRST);
-                let samples: Vec<u32> = parts(store, &["samples"])
-                    .await?
-                    .iter()
-                    .map(|p| p.value)
-                    .filter(|v| *v < kept.value())
-                    .collect();
-                drop_partitions(store, lock, "sightings", months).await?
-                    + drop_partitions(store, lock, "samples", &samples).await?
-            }
-            (Form::Provenance(months), 2) => {
-                drop_partitions(store, lock, "sightings", months).await?
-            }
-            (Form::Keys(_), 2) => keys::sightings(store, lock, run.id).await?,
-            (Form::Level(rewrite), 2) => {
-                level::insert(store, lock, *rewrite).await?;
-                0
-            }
-            // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop
-            // the partitions again, so it keeps the rows that collect wrote into them since.
-            (Form::Months(months), _) => drop_partitions(store, lock, "events", months).await?,
-            (Form::Provenance(_), _) => 0,
-            (Form::Keys(select), _) => keys::events(store, lock, run.id, *select).await?,
-            (Form::Level(rewrite), _) => level::delete(store, lock, *rewrite).await?,
         };
         run.rows += removed;
         run.step = step;
@@ -1287,21 +1313,12 @@ async fn steps(
     }
     // The end. Its deletes are the last changes of the record: only a pause held since its take lets the row say
     // `done`.
-    let months = match &run.form {
-        Form::Months(months) => {
-            let kept = kept_from(months).unwrap_or(FIRST);
-            run.rows += torn(store, lock, run, kept).await?;
-            months.clone()
+    let months = match end(store, lock, run).await {
+        Ok(months) => months,
+        Err(stop) => {
+            free(pause).await;
+            return Err(stop);
         }
-        Form::Keys(_) => {
-            // collect writes beside a run that stopped after step 2 until `finish_running` pauses it again: a copy of
-            // a removed id is then a sighting whose body step 3 dropped. With the writer stopped, the sightings of
-            // the keys go again.
-            run.rows += keys::sightings(store, lock, run.id).await?;
-            keys::months(store, run.id).await?
-        }
-        Form::Provenance(months) => months.clone(),
-        Form::Level(rewrite) => level::months(store, *rewrite).await?,
     };
     if let Some(pause) = pause {
         pause.prove().await?;
@@ -1312,6 +1329,60 @@ async fn steps(
     }
     run.log(store, lock, "done").await?;
     Ok(rebuilds)
+}
+
+/// Step `step` of `run`: the rows it removed.
+async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, Stop> {
+    Ok(match (&run.form, step) {
+        (Form::Keys(select), 1) => {
+            keys::write(store, lock, run.id, *select).await?;
+            0
+        }
+        (Form::Months(months), 2) => {
+            let kept = kept_from(months).unwrap_or(FIRST);
+            let samples: Vec<u32> = parts(store, &["samples"])
+                .await?
+                .iter()
+                .map(|p| p.value)
+                .filter(|v| *v < kept.value())
+                .collect();
+            drop_partitions(store, lock, "sightings", months).await?
+                + drop_partitions(store, lock, "samples", &samples).await?
+        }
+        (Form::Provenance(months), 2) => drop_partitions(store, lock, "sightings", months).await?,
+        (Form::Keys(_), 2) => keys::sightings(store, lock, run.id).await?,
+        (Form::Level(rewrite), 2) => {
+            level::insert(store, lock, *rewrite).await?;
+            0
+        }
+        // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop
+        // the partitions again, so it keeps the rows that collect wrote into them since.
+        (Form::Months(months), _) => drop_partitions(store, lock, "events", months).await?,
+        (Form::Provenance(_), _) => 0,
+        (Form::Keys(select), _) => keys::events(store, lock, run.id, *select).await?,
+        (Form::Level(rewrite), _) => level::delete(store, lock, *rewrite).await?,
+    })
+}
+
+/// The deletes of the end, which add to the rows of `run`; returns the months whose locators maintain rebuilds.
+async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop> {
+    Ok(match &run.form {
+        Form::Months(months) => {
+            let months = months.clone();
+            let kept = kept_from(&months).unwrap_or(FIRST);
+            run.rows += torn(store, lock, run, kept).await?;
+            months
+        }
+        Form::Keys(_) => {
+            // collect writes beside a run that stopped after step 2 until `finish_running` pauses it again: a copy of
+            // a removed id is then a sighting whose body step 3 dropped. With the writer stopped, the sightings of
+            // the keys go again.
+            run.rows += keys::sightings(store, lock, run.id).await?;
+            keys::months(store, run.id).await?
+        }
+        Form::Provenance(months) => months.clone(),
+        Form::Level(rewrite) => level::months(store, *rewrite).await?,
+    })
 }
 
 /// Drops the partitions `values` of `table`, under a proof of the lock; returns the rows they held. A partition
@@ -1440,6 +1511,23 @@ async fn queue_rebuilds(
 }
 
 /// The name of a partition value: `before 2020`, `from 2040` or `YYYY-MM`.
+/// The `created_at` of the partition `p` of `events` and `sightings`: before 2020, from 2040, or one month
+/// (docs/spec/data.md#partitions).
+fn window(p: u32) -> String {
+    match p {
+        BEFORE_2020 => "created_at < 1577836800".to_owned(),
+        FROM_2040 => "created_at >= 2208988800".to_owned(),
+        _ => {
+            let m = Month::of_value(p);
+            format!(
+                "created_at >= {} AND created_at < {}",
+                m.start_s(),
+                m.next().start_s()
+            )
+        }
+    }
+}
+
 fn partition_name(v: u32) -> String {
     match v {
         BEFORE_2020 => "before 2020".to_owned(),
@@ -1642,6 +1730,14 @@ impl PruneDoc {
         }
         let _ = match self.free_bytes {
             None => writeln!(s, "dry run: nothing was changed"),
+            Some(free) if !self.ok => writeln!(
+                s,
+                "{} stopped for room: the next partition would leave free space ({} now) under the collection guard or \
+                 the engine refusal; the partitions before it are done. Free space (bigbrotr prune --before \
+                 YYYY-MM), then run this prune again: it goes on from there, as does the next start of maintain",
+                marks.error,
+                gigabytes(free)
+            ),
             Some(_) if self.what == "level" => writeln!(
                 s,
                 "{} rewrote {} rows to {to} · queued {n} partition{} · progress: bigbrotr status",

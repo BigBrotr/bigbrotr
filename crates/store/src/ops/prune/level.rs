@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Lock, Month, Plan, Poorer, delete_marked, freed};
+use super::{Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
 use crate::ops::PER_PARTITION;
 use crate::{Error, Store, ch_error};
 
@@ -102,22 +102,6 @@ impl Rewrite {
     }
 }
 
-/// The `created_at` of the partition `p`: before 2020, from 2040, or one month (docs/spec/data.md#partitions).
-fn window(p: u32) -> String {
-    match p {
-        0 => "created_at < 1577836800".to_owned(),
-        1 => "created_at >= 2208988800".to_owned(),
-        _ => {
-            let m = Month::of_value(p);
-            format!(
-                "created_at >= {} AND created_at < {}",
-                m.start_s(),
-                m.next().start_s()
-            )
-        }
-    }
-}
-
 /// The rows of each partition that the rewrite changes: after the merge of each key (`FINAL`, one partition at a
 /// time, as a key lives in one partition), the rows whose surviving version is richer than the target, and their
 /// levels; with the space that the compaction frees, an estimate.
@@ -163,38 +147,68 @@ pub(super) async fn plan(store: &Store, rewrite: Rewrite) -> Result<Plan, Error>
     })
 }
 
-/// The partitions that hold rows of the kind at `levels`, smallest on disk first (docs/spec/data.md#prune, "Rewrites
-/// under a full disk"): each rewrite takes room until maintain compacts it, so the most partitions fit first.
-async fn partitions(store: &Store, rewrite: Rewrite, levels: &[&str]) -> Result<Vec<u32>, Error> {
+/// The partitions that hold rows that `filter` finds, oldest first.
+async fn partitions(store: &Store, filter: &str) -> Result<Vec<u32>, Error> {
     store
         .clickhouse()
         .query(&format!(
-            "SELECT k.p FROM (SELECT DISTINCT toUInt32(_partition_id) AS p FROM events WHERE {}) AS k \
-             LEFT JOIN (SELECT toUInt32(partition_id) AS p, sum(bytes_on_disk) AS b FROM system.parts \
-                        WHERE active AND database = currentDatabase() AND table = 'events' GROUP BY p) AS s \
-             USING p ORDER BY s.b, k.p",
-            rewrite.rows(levels)
+            "SELECT DISTINCT toUInt32(_partition_id) AS p FROM events WHERE {filter} ORDER BY p"
         ))
         .fetch_all()
         .await
         .map_err(ch_error("read the partitions to rewrite"))
 }
 
-/// Step 2: the poorer copy of each row above the target, with its `ins`, one partition at a time under a proof of
-/// the lock: one `INSERT` writes into one partition, below the engine's limit of partitions per insert. A step that
-/// runs again writes the same rows, which merge into one.
-pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<(), Error> {
+/// Whether `events` holds a row that `filter` finds: a partition with nothing left to do needs no room.
+async fn any(store: &Store, filter: &str) -> Result<bool, Error> {
+    store
+        .clickhouse()
+        .query(&format!("SELECT count() > 0 FROM events WHERE {filter}"))
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the rows to rewrite"))
+}
+
+impl Rewrite {
+    /// The rows above the target in `window` that have no poorer copy yet: what step 2 writes there.
+    fn uncopied(self, window: &str) -> String {
+        format!(
+            "{window} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {})",
+            self.rows(self.richer()),
+            self.rows(&[self.to.as_str()])
+        )
+    }
+
+    /// The rows above the target in `window` whose poorer copy is there: what step 3 deletes there.
+    fn copied(self, window: &str) -> String {
+        format!(
+            "{window} AND {} AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {window} AND {})",
+            self.rows(self.richer()),
+            self.rows(&[self.to.as_str()])
+        )
+    }
+}
+
+/// Step 2: the poorer copy of each row above the target that has none yet, with its `ins`, one partition at a time,
+/// smallest first, each under a check of its room and a proof of the lock: one `INSERT` writes into one partition,
+/// below the engine's limit of partitions per insert. A step that runs again writes only the copies still missing,
+/// so a run that stopped for room takes no room twice.
+pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<(), Stop> {
     let ch = store.clickhouse();
-    for p in partitions(store, rewrite, rewrite.richer()).await? {
+    let richer = partitions(store, &rewrite.rows(rewrite.richer())).await?;
+    for p in room::smallest_first(store, "events", richer).await? {
+        if !any(store, &rewrite.uncopied(&window(p))).await? {
+            continue;
+        }
+        room::check(store, "events", p).await?;
         lock.prove().await?;
         ch.query(&format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              SELECT kind, pubkey, created_at, id, {}, content_len, '{}', ins FROM events FINAL \
-             WHERE {} AND {} {PER_PARTITION}",
+             WHERE {} {PER_PARTITION}",
             rewrite.poorer_columns(),
             rewrite.to.as_str(),
-            window(p),
-            rewrite.rows(rewrite.richer())
+            rewrite.uncopied(&window(p))
         ))
         .execute()
         .await
@@ -207,35 +221,32 @@ pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Resu
     Ok(())
 }
 
-/// Step 3: the richer rows, one partition at a time. A richer row goes only when its poorer copy is there, so a row
-/// that a writer adds after step 2 is never lost. Returns the rows deleted, each id once.
-pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Error> {
+/// Step 3: the richer rows, one partition at a time, smallest first, each under a check of its room. A richer row
+/// goes only when its poorer copy is there, so a row that a writer adds after step 2 is never lost. Returns the rows
+/// deleted, each id once.
+pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
     let mut deleted = 0;
-    for p in partitions(store, rewrite, rewrite.richer()).await? {
-        let filter = format!(
-            "{} AND {} AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {} AND {})",
-            window(p),
-            rewrite.rows(rewrite.richer()),
-            window(p),
-            rewrite.rows(&[rewrite.to.as_str()])
-        );
-        deleted += delete_marked(store, lock, "events", &filter, "id").await?;
+    let richer = partitions(store, &rewrite.rows(rewrite.richer())).await?;
+    for p in room::smallest_first(store, "events", richer).await? {
+        if !any(store, &rewrite.copied(&window(p))).await? {
+            continue;
+        }
+        room::check(store, "events", p).await?;
+        deleted += delete_marked(store, lock, "events", &rewrite.copied(&window(p)), "id").await?;
     }
     Ok(deleted)
 }
 
 /// The partitions whose rows are at the target now, oldest first, for the rebuild job of `tags`.
 pub(super) async fn months(store: &Store, rewrite: Rewrite) -> Result<Vec<u32>, Error> {
-    let mut months = partitions(store, rewrite, &[rewrite.to.as_str()]).await?;
-    months.sort_unstable();
-    Ok(months)
+    partitions(store, &rewrite.rows(&[rewrite.to.as_str()])).await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Rewrite, window};
+    use super::Rewrite;
     use crate::calendar::Month;
-    use crate::ops::prune::Poorer;
+    use crate::ops::prune::{Poorer, window};
 
     // Property: the window of a partition holds exactly its created_at: before 2020, from 2040, or the month, and the
     // rows of `--to meta` are those of the two richer levels. Source of truth: the partition expression of

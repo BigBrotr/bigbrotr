@@ -1920,7 +1920,7 @@ fn form_events() -> Vec<Event> {
 }
 
 /// The record of `form_events()` as collect writes it: two relays serve every event, at level full.
-async fn form_setup() -> (TempDb, Vec<Event>) {
+pub(crate) async fn form_setup() -> (TempDb, Vec<Event>) {
     let db = TempDb::new().await;
     let events = form_events();
     record(&db, &events).await;
@@ -2665,57 +2665,159 @@ async fn removed_marker() {
     doctor_clean(&db).await;
 }
 
-// Property (restricted: a full disk): while the engine refuses inserts into `events` (its refusal above the free
-// space, as `disk_free_min` sets it), `--kind 4 --to lean` exits 1 at its first poorer copy and loses nothing: every
-// row keeps its body after the merge and the row stays `running` at step 0 (a form with no keys logs no step 1), so
-// `doctor` warns; once the engine accepts inserts again, the start of maintain finishes it to `done` with every row
-// of kind 4 at `lean`. Source of truth: docs/spec/data.md#prune ("Order of `--to`": insert first, a crash loses nothing; "Rewrites under a full
-// disk"), docs/spec/flow.md#disk (the engine refusal), the rows read before the prune.
-#[tokio::test]
-async fn level_on_a_full_disk() {
-    let (db, _) = form_setup().await;
-    let before = bodies(&db).await;
-    let refuse = |bytes: u64| {
-        format!("ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {bytes}")
-    };
+/// The engine refusal of `events` at `bytes`, as maintain writes it from `disk_free_min` (docs/spec/flow.md#disk).
+async fn engine_refusal(db: &TempDb, bytes: u64) {
     db.clickhouse()
-        .query(&refuse(u64::MAX / 2))
+        .query(&format!(
+            "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {bytes}"
+        ))
         .execute()
         .await
         .unwrap();
+}
+
+// Property (restricted: a full disk; the review of #2192): with the engine refusal of `events` above the free space,
+// so free space is under the collection guard, `--kind 4 --to lean` and `--author` are refused (exit 2), as a dry run
+// too, and write no row. A `--to lean` stopped after step 0 then waits for room: `prune --before 2024-12` drops its
+// month beside it, the start of maintain (`finish_running`) finishes nothing and returns, and `doctor` exits 0 with
+// the warning; once the engine has room the next start finishes it, and each row of kind 4 left is `lean`. A form by
+// key stopped after step 2 waits the same way, without a pause of collect. Before the fix, the drop and the start ran
+// the insert of the waiting row first and failed with it. Source of truth: docs/spec/flow.md#disk ("The guards must
+// not block the way out"; a rewrite "never under the collection guard"; a drop "under every guard"),
+// docs/spec/data.md#prune-restart, and the rows read here.
+#[tokio::test]
+async fn level_on_a_full_disk() {
+    let (db, events) = form_setup().await;
+    let before = bodies(&db).await;
     let lean = Action::Kind {
         kind: 4,
         to: Some(Poorer::Lean),
         before: None,
         stores: bigbrotr_core::Level::Lean,
     };
-    let e = prune::apply(db.store(), lean, Some("4"), false)
-        .await
-        .unwrap_err();
-    assert_eq!(e.exit_code(), 1, "{e}");
+    let author = Action::Author(events[2].pubkey);
+    engine_refusal(&db, u64::MAX / 2).await;
+    for action in [lean, author] {
+        for dry_run in [true, false] {
+            let name = action.name();
+            let e = prune::apply(db.store(), action, Some(&name), dry_run)
+                .await
+                .unwrap_err();
+            assert!(matches!(e, Error::PruneRefused { .. }), "{action:?}: {e}");
+            assert!(e.to_string().contains("collection guard"), "{e}");
+        }
+    }
+    assert!(forms_logged(&db).await.is_empty());
     assert_eq!(bodies(&db).await, before);
-    let logged = forms_logged(&db).await;
-    assert_eq!(
-        logged
-            .iter()
-            .map(|r| (r.3.as_str(), r.4))
-            .collect::<Vec<_>>(),
-        [("running", 0)]
-    );
+
+    engine_refusal(&db, 0).await;
+    prune::apply_with(db.store(), lean, Hooks::killed(0))
+        .await
+        .unwrap();
+    engine_refusal(&db, u64::MAX / 2).await;
+    let doc = prune::before(
+        db.store(),
+        month("2024-12"),
+        History::LiveOnly,
+        Some("2024-12"),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!((doc.finished, doc.months), (Vec::new(), vec![202_411]));
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
     let (code, doc) = doctor(&db).await;
     assert_eq!(code, 0, "{doc:?}");
-    assert_eq!(doc.prune.map(|p| p.what), Some("level".to_owned()));
-
-    db.clickhouse().query(&refuse(0)).execute().await.unwrap();
-    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
-    let after = bodies(&db).await;
-    assert_eq!(after.iter().filter(|b| b.level == "lean").count(), 12);
-    assert!(
-        after
-            .iter()
-            .filter(|b| b.kind == 4)
-            .all(|b| b.content.is_empty())
+    assert_eq!(
+        doc.prune.map(|p| (p.what, p.step)),
+        Some(("level".to_owned(), 0))
     );
-    assert_eq!(forms_logged(&db).await[0].3, "done");
+    assert_eq!(
+        forms_logged(&db)
+            .await
+            .iter()
+            .map(|r| (r.0.as_str(), r.3.as_str()))
+            .collect::<Vec<_>>(),
+        [("level", "running"), ("months", "done")]
+    );
+
+    engine_refusal(&db, 0).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    let fours: Vec<Body> = bodies(&db)
+        .await
+        .into_iter()
+        .filter(|b| b.kind == 4)
+        .collect();
+    // 2024-11 is dropped: three months of three authors are left.
+    assert_eq!(fours.len(), 9);
+    assert!(
+        fours
+            .iter()
+            .all(|b| b.level == "lean" && b.content.is_empty())
+    );
+    doctor_clean(&db).await;
+
+    prune::apply_with(db.store(), author, Hooks::killed(2))
+        .await
+        .unwrap();
+    engine_refusal(&db, u64::MAX / 2).await;
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+    engine_refusal(&db, 0).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![3]);
+    let left: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events WHERE pubkey = unhex(?)")
+        .bind(hex::encode(events[2].pubkey.0))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    doctor_clean(&db).await;
+}
+
+// Property (the owner's test of a form that removes bodies, the #764 comment of 2026-12-15): a copy of an id that
+// `--id` removed, arriving after `done`, brings its body and a sighting again: collect resumes after the pause with a
+// new dedupe map, so the id is new to it. The record holds the body once, at its level with its content, one
+// sighting, no `prune_keys` row, and `doctor` exits 0. The collect side, the new map after the pause, is tested in
+// `crates/bigbrotr/tests/collect/pause.rs` (lane collect) for `--before`. Source of truth: that comment,
+// docs/spec/collect.md#prune-pause, and the event of the fixture.
+#[tokio::test]
+async fn removed_id_comes_back() {
+    let (db, events) = form_setup().await;
+    let e = &events[7];
+    confirmed(db.store(), Action::Id(e.id)).await;
+    let pruned_ms: i64 = db
+        .clickhouse()
+        .query("SELECT toUnixTimestamp64Milli(max(updated)) FROM prune_log FINAL")
+        .fetch_one()
+        .await
+        .unwrap();
+    let relays = super::relays(&db, 1).await;
+    let mut again = testkit::epoch(2);
+    again.push(copy(e, relays[0], pruned_ms + 86_400_000), Seen::New);
+    testkit::seal(&mut again, pruned_ms + 86_400_000, pruned_ms + 86_400_000);
+    db.writer().await.commit(&again).await.unwrap();
+
+    let id = hex::encode_upper(e.id.0);
+    let back: Vec<Body> = bodies(&db)
+        .await
+        .into_iter()
+        .filter(|b| b.id == id)
+        .collect();
+    assert_eq!(back.len(), 1);
+    assert_eq!(
+        (back[0].level.as_str(), back[0].content.as_str()),
+        ("full", e.content.as_str())
+    );
+    let seen: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM sightings WHERE id = unhex(?)")
+        .bind(hex::encode(e.id.0))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(seen, 1);
+    assert_eq!(keys_left(&db).await, 0);
     doctor_clean(&db).await;
 }

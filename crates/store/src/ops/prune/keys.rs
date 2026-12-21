@@ -7,7 +7,7 @@
 use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
-use super::{Lock, Month, Plan, SIGHTING_KEY, delete_marked, freed, npub};
+use super::{Lock, Month, Plan, SIGHTING_KEY, Stop, delete_marked, freed, npub, room, window};
 use crate::pg::rows::derived::{self, State};
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Error, Store, ch_error};
@@ -213,8 +213,8 @@ pub(super) async fn write(
 }
 
 /// Step 2, and again at the end: the sightings of the keys. Returns the sightings removed, each key once.
-pub(super) async fn sightings(store: &Store, lock: &Lock, id: u64) -> Result<u64, Error> {
-    delete_marked(store, lock, "sightings", &keys(id), SIGHTING_KEY).await
+pub(super) async fn sightings(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
+    by_partition(store, lock, id, "sightings", &keys(id), SIGHTING_KEY).await
 }
 
 /// Step 3: the events of the keys. Returns the events removed, each id once.
@@ -223,9 +223,41 @@ pub(super) async fn events(
     lock: &Lock,
     id: u64,
     select: Select,
-) -> Result<u64, Error> {
+) -> Result<u64, Stop> {
     let filter = format!("{} AND {}", select.narrow(), keys(id));
-    delete_marked(store, lock, "events", &filter, "id").await
+    by_partition(store, lock, id, "events", &filter, "id").await
+}
+
+/// The delete of `filter` from `table`, one partition of the keys at a time, smallest first, each under a check of
+/// its room (docs/spec/flow.md#disk): a lightweight delete frees its space only when maintain compacts the partition.
+async fn by_partition(
+    store: &Store,
+    lock: &Lock,
+    id: u64,
+    table: &str,
+    filter: &str,
+    key: &str,
+) -> Result<u64, Stop> {
+    let mut removed = 0;
+    for p in room::smallest_first(store, table, months(store, id).await?).await? {
+        let filter = format!("{} AND {filter}", window(p));
+        if !any(store, table, &filter).await? {
+            continue;
+        }
+        room::check(store, table, p).await?;
+        removed += delete_marked(store, lock, table, &filter, key).await?;
+    }
+    Ok(removed)
+}
+
+/// Whether `table` holds a row that `filter` finds: a partition with nothing left to delete needs no room.
+async fn any(store: &Store, table: &str, filter: &str) -> Result<bool, Error> {
+    store
+        .clickhouse()
+        .query(&format!("SELECT count() > 0 FROM {table} WHERE {filter}"))
+        .fetch_one()
+        .await
+        .map_err(ch_error(format!("read the rows to remove from {table}")))
 }
 
 /// The partitions of the keys of the run `id`, for the rebuild jobs of the locators.
