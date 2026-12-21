@@ -156,7 +156,7 @@ pub fn reading(open: &Open, read: Option<&Read>) -> Option<Step1> {
 /// The tests of step 1 of a census run on the dialer of the run, and each key whose last test had no result, with the
 /// time from which it is due again.
 pub struct Tester<'n, R> {
-    net: &'n Net<R>,
+    pub(crate) net: &'n Net<R>,
     waits: Mutex<HashMap<EndpointKey, i64>>,
 }
 
@@ -277,8 +277,10 @@ impl<'n, R: Resolve + Sync> Tester<'n, R> {
         if validate::budget(net, url, at).await != Budget::Dial {
             return None;
         }
-        // The test writes no `open` row, so the sockets of the host are not counted.
-        let (open, read) = net.open_read(url, 0).await;
+        // The test writes no `open` row, so the sockets of the host are not counted. The random path has no relay row,
+        // so its request, as its refusal, goes into the day counters of no relay (data.md#postgresql), as a
+        // candidate's.
+        let (open, read, _) = net.open_read(url, 0).await;
         if let Some((refusal, own)) = monitor::refusal(&open, read.as_ref(), at_ms) {
             let spread = rand::random_range(-SPREAD_PERMILLE..=SPREAD_PERMILLE);
             net.table.refused(url, refusal, own, spread);

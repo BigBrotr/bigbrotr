@@ -139,9 +139,10 @@ pub(crate) async fn write_pause<R>(
 
 /// The write of `outcome` of an attempt at `at_ms` of a candidate that had `attempts` failed attempts before it;
 /// `None` writes nothing. A failure counts, and the next step of the ladder comes its gap after this attempt; the last
-/// one makes the candidate `expired`. `attempts` counts every failure of the URL, and the ladder starts again after
-/// each fifth: `relay add` makes an `expired` candidate `waiting` with its count, and its next failure is the first
-/// of a new ladder.
+/// one makes the candidate `expired`. `attempts` counts every written failure of the URL: a failure made on a count
+/// that another attempt changed meanwhile (one of `relay add`) is written by neither writer (`CensusLock::validated`),
+/// so it does not count. The ladder starts again after each fifth: `relay add` makes an `expired` candidate `waiting`
+/// with its count, and its next failure is the first of a new ladder.
 pub fn written(attempts: i16, outcome: &Outcome, at_ms: i64) -> Option<Validation> {
     match outcome {
         Outcome::Passed => Some(Validation::Passed),
@@ -204,19 +205,20 @@ pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
 /// One pass: the candidates due at the time of `clock` (`Store::due_candidates`), the URLs of one host one after the
 /// other, `HOST_GAP` apart, at most `PARALLEL` hosts at once; each outcome is written as soon as its attempt ends,
 /// with the time of `clock` at the start of the attempt. A candidate that another writer took meanwhile (a `relay
-/// block`, a listed URL) gets no write (`CensusLock::validated`). `Err` at the first read or write that fails.
+/// block`, a listed URL), or whose count another attempt changed meanwhile, gets no write (`CensusLock::validated`).
+/// Returns the tally of the pass, which its log line gives; `Err` at the first read or write that fails.
 pub async fn pass<R: Resolve + Sync>(
     net: &Net<R>,
     store: &Store,
     lock: &CensusLock,
     clock: &dyn chain::Clock,
-) -> Result<(), Error> {
+) -> Result<Tally, Error> {
     let due = store
         .due_candidates(system_time(clock.now_ms()), PASS_MAX)
         .await
         .map_err(Error::Store)?;
     if due.is_empty() {
-        return Ok(());
+        return Ok(Tally::default());
     }
     let mut by_host: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     for c in due {
@@ -237,9 +239,10 @@ pub async fn pass<R: Resolve + Sync>(
         expired = tally.expired,
         later = tally.later,
         late = tally.late,
+        taken = tally.taken,
         "a validation pass ended"
     );
-    Ok(())
+    Ok(tally)
 }
 
 /// The attempts of the due candidates of one host, `HOST_GAP` apart when one dialled.
@@ -268,19 +271,29 @@ async fn host<R: Resolve + Sync>(
             .map_err(Error::Store)?
         {
             tally.count(&v);
+        } else {
+            tally.taken += 1;
         }
     }
     Ok(tally)
 }
 
-/// The written outcomes of a pass, for its log line.
-#[derive(Default)]
-struct Tally {
-    passed: u64,
-    failed: u64,
-    expired: u64,
-    later: u64,
-    late: u64,
+/// The attempts of a pass by how they ended: each attempt is in one column.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Written: the candidate entered the registry.
+    pub passed: u64,
+    /// Written: a failure, the candidate still `waiting`.
+    pub failed: u64,
+    /// Written: the last failure of a ladder, the candidate `expired`.
+    pub expired: u64,
+    /// Written: no attempt counted, the next one later (`Outcome::Later`).
+    pub later: u64,
+    /// Nothing to write: no dial (`Outcome::Late`).
+    pub late: u64,
+    /// Not written: another writer took the candidate meanwhile, or another attempt changed its count
+    /// (`CensusLock::validated`).
+    pub taken: u64,
 }
 
 impl Tally {
@@ -299,6 +312,7 @@ impl Tally {
         self.expired += other.expired;
         self.later += other.later;
         self.late += other.late;
+        self.taken += other.taken;
     }
 }
 

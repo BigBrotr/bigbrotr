@@ -24,8 +24,11 @@ use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Hostile, Rate, Refusal, Server, fixtures};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::migrations::{
+    self, CLICKHOUSE, Files, Migration, Options, POSTGRES, SchemaLock,
+};
 use bigbrotr_store::testkit::{Manual, TempDb};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary.
 const T0: i64 = 1_796_853_600_000;
@@ -637,16 +640,21 @@ async fn in_the_run() {
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts).await;
         let store = db.store_as("census").await;
-        let held = cycle::start(&store).await.unwrap();
+        let held = cycle::start(&store, &clock).await.unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let run = {
             let clock = clock.clone();
             tokio::spawn(async move {
                 let metrics = CensusMetrics::default();
                 let listed = listed.then_some(&list[..]);
-                cycle::run(&store, held, &dialer, listed, &clock, &metrics, async {
+                // No governor tick: the run reads no announcement of a migration.
+                let (_ticks, ticked) = mpsc::channel::<SystemTime>(1);
+                let stop = async {
                     let _ = stopped.await;
-                })
+                };
+                cycle::run(
+                    &store, held, &dialer, listed, &clock, &metrics, ticked, stop,
+                )
                 .await
             })
         };
@@ -746,7 +754,7 @@ async fn two_connections_per_host_at_most() {
     let clock = Manual::new(T0);
     let dialer = dialer(&db, &clock, hosts).await;
     let store = db.store_as("census").await;
-    let held = cycle::start(&store).await.unwrap();
+    let held = cycle::start(&store, &clock).await.unwrap();
     let candidate = canonical(&format!("ws://held.test:{port}/c")).unwrap();
     assert_eq!(held.seed(&[candidate], "test", T0).await.unwrap(), 1);
     let (stop, stopped) = oneshot::channel::<()>();
@@ -754,10 +762,12 @@ async fn two_connections_per_host_at_most() {
         let clock = clock.clone();
         tokio::spawn(async move {
             let metrics = CensusMetrics::default();
-            cycle::run(&store, held, &dialer, None, &clock, &metrics, async {
+            // No governor tick: the run reads no announcement of a migration.
+            let (_ticks, ticked) = mpsc::channel::<SystemTime>(1);
+            let stop = async {
                 let _ = stopped.await;
-            })
-            .await
+            };
+            cycle::run(&store, held, &dialer, None, &clock, &metrics, ticked, stop).await
         })
     };
     let first = Instant::now();
@@ -775,4 +785,130 @@ async fn two_connections_per_host_at_most() {
     stop.send(()).unwrap();
     run.await.unwrap().unwrap();
     assert!(silent.most.load(Ordering::SeqCst) <= 2, "{:?}", silent.most);
+}
+
+/// The sessions of this database that hold an advisory lock in shared mode on a named connection, by name, sorted:
+/// the schema lock of each role (docs/spec/deploy.md#upgrade).
+async fn holders(db: &TempDb) -> Vec<String> {
+    db.postgres()
+        .query(
+            "SELECT a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted AND a.application_name <> '' \
+             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             ORDER BY a.application_name",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// Waits until the schema lock holders of `db` are `names`.
+async fn holders_are(db: &TempDb, names: &[&str]) {
+    let first = Instant::now();
+    while holders(db).await != names {
+        assert!(first.elapsed() < DEADLINE, "{:?}", holders(db).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+// Property: the wait of a key whose step 1 had no result lasts over a pause for a migration, as it lasts in the
+// process: the first pass after the pause does not test that key again, and tests a key that became due during the
+// pause. Source of truth: docs/spec/census.md#alias-test ("No result: tried again after 1 day", in the memory of the
+// run) and docs/spec/deploy.md#upgrade (a pause keeps the process: the run goes on at the end of the announcement);
+// the upgrades that the replay relay received. The order of the keys of one host (`""` before `/x` before `/y`) is
+// the sync point: a random path below `/y` comes after the test of `""` ended, one below `/x` after the next pass
+// passed `""`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_result_waits_over_a_pause() {
+    let db = TempDb::new().await;
+    let net = Server::spawn(config(0, vec![upgrade(502, None)]))
+        .await
+        .unwrap();
+    let port = net.addr(0).port();
+    let mut hosts = Fixed::default();
+    hosts.name("pause.test");
+    pair(&db, "pause.test", port).await;
+    for p in ["/y/a", "/y/b"] {
+        relay(&db, &format!("ws://pause.test:{port}{p}"), "active").await;
+    }
+    let clock = Manual::new(T0);
+    let dialer = dialer(&db, &clock, hosts).await;
+    let store = db.store_as("census").await;
+    let held = cycle::start(&store, &clock).await.unwrap();
+    let (ticks, ticked) = mpsc::channel::<SystemTime>(1);
+    let (stop, stopped) = oneshot::channel::<()>();
+    let run = {
+        let clock = clock.clone();
+        tokio::spawn(async move {
+            let metrics = CensusMetrics::default();
+            let stop = async {
+                let _ = stopped.await;
+            };
+            cycle::run(&store, held, &dialer, None, &clock, &metrics, ticked, stop).await
+        })
+    };
+    let below = |parent: &str| {
+        paths(&net, 0)
+            .iter()
+            .filter(|p| random_below(p, parent))
+            .count()
+    };
+    let first = Instant::now();
+    while below("/y") == 0 {
+        assert!(first.elapsed() < DEADLINE, "no test of /y");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // A `migrate` with one file more, which gives up: another role holds the schema lock to its end.
+    let other = SchemaLock::read(db.store(), "maintain").await.unwrap();
+    let next = Migration {
+        version: CLICKHOUSE.last().map_or(0, |m| m.version) + 1,
+        name: "catch_all_pause_probe",
+        sql: "-- online\nCREATE TABLE IF NOT EXISTS catch_all_pause_probe (x UInt64 CODEC(LZ4)) ENGINE = MergeTree \
+              ORDER BY x",
+    };
+    let files: Vec<Migration> = CLICKHOUSE.iter().copied().chain([next]).collect();
+    let migrate_clock = Manual::new(0);
+    let o = Options {
+        files: Files {
+            clickhouse: &files,
+            postgres: POSTGRES,
+        },
+        clock: &migrate_clock,
+        ..Options::new()
+    };
+    let mut gives_up = std::pin::pin!(migrations::run(db.store(), &o));
+    tokio::select! {
+        r = &mut gives_up => panic!("migrate ended with the lock held: {r:?}"),
+        () = async {
+            let mut asked = migrate_clock.deadline();
+            let announced = tokio::time::timeout(DEADLINE, asked.wait_for(Option::is_some)).await;
+            assert!(announced.is_ok(), "migrate wrote no announcement");
+            ticks.send(SystemTime::now()).await.unwrap();
+            holders_are(&db, &["bigbrotr maintain"]).await;
+        } => {}
+    }
+    // Paused: a key that becomes due now is tested only after the pause.
+    for p in ["/x/a", "/x/b"] {
+        relay(&db, &format!("ws://pause.test:{port}{p}"), "active").await;
+    }
+    migrate_clock.set(300_000);
+    let e = tokio::time::timeout(DEADLINE, gives_up)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    clock.set(T0 + 10_000);
+    while below("/x") == 0 {
+        assert!(first.elapsed() < DEADLINE, "no test of /x after the pause");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    holders_are(&db, &["bigbrotr census", "bigbrotr maintain"]).await;
+    stop.send(()).unwrap();
+    run.await.unwrap().unwrap();
+    other.release().await.unwrap();
+    assert_eq!(below(""), 1);
 }
