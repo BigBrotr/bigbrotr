@@ -324,7 +324,9 @@ async fn cold_rows_go_before_the_drop() {
 // from 2023-12 on. E's body and a sighting from another relay are in the record, so the window load makes E `Known`:
 // the session holds it as a `neg` sighting of B and waits on the wanted ids of the others when the prune asks. After
 // the resume the window is asked again, E's body is gone, and E is a wanted id of B; its id is below about 99.6 % of
-// the others (its first byte is 0), so the first body request asks it. Sources of truth: docs/spec/collect.md#prune-pause
+// the others (its first byte is 0), so the first body request asks it. collect asks history with `since = "all"`; the
+// prune reads `since = "none"`, its own file, as a prune of v0.4 that removes ids beside such a history does (its
+// refusal of a `since` before the month is not under test here). Sources of truth: docs/spec/collect.md#prune-pause
 // (step 2: "A NIP-77 session ends `interrupted`, so its held `neg` sightings are never written and its window is asked
 // again"), #nip77 ("When a body arrives: the relay that served it gets a `req` sighting"); the request log of B;
 // `sessions FINAL` and `sightings` by SQL.
@@ -412,7 +414,7 @@ async fn neg_session_open_across_the_pause() {
     assert_eq!(
         neg_sessions(&db, relay).await,
         Vec::new(),
-        "the session ended"
+        "a session of 2023-11 ended before the prune"
     );
 
     let doc = done(&db, prune_before(&db, "2025-01")).await;
@@ -481,7 +483,11 @@ async fn start_waits_for_the_pause() {
         .await
         .unwrap();
     logged(&first, "collect paused for a prune", 1).await;
-    assert_eq!(lock_holder(&db).await, None);
+    // The connection of the lock closed with the writer; its backend ends a moment later.
+    wait_until("the paused collect holds no lock", &first, || async {
+        lock_holder(&db).await.is_none()
+    })
+    .await;
     first.kill();
 
     let written = (epochs(&db).await, record(&db).await);
@@ -489,6 +495,10 @@ async fn start_waits_for_the_pause() {
     logged(&second, "collect waits for a prune", 1).await;
     // The start has taken the lock and let it go: it holds nothing and writes nothing while it waits, here and once
     // the prune waits for the pause too.
+    wait_until("the waiting start holds no lock", &second, || async {
+        lock_holder(&db).await.is_none()
+    })
+    .await;
     let waits = || async {
         assert_eq!(lock_holder(&db).await, None);
         assert_eq!((epochs(&db).await, record(&db).await), written);
@@ -557,12 +567,10 @@ async fn lost_lock_session_during_a_prune() {
             .await
             .unwrap();
     }
-    let paused_or_ended = |c: &Collect| c.ended() || c.count("collect paused for a prune") > 0;
-    let first = tokio::time::Instant::now();
-    while !paused_or_ended(&c) {
-        assert!(first.elapsed() < DEADLINE, "log:\n{}", c.log());
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait_until("collect paused, or ended fenced", &c, || async {
+        c.ended() || c.count("collect paused for a prune") > 0
+    })
+    .await;
     // An ended process is reaped by `term`: the signal to it changes nothing.
     let (c, starts) = if c.ended() {
         let (status, log) = c.term().await;
