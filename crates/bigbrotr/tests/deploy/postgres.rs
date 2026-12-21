@@ -2,14 +2,10 @@
 //! connections, never on the server of the image's first start, so `up --wait` returns when migrate can connect.
 
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
 
 use bigbrotr_store::coordination::Coordination;
 
-use super::{Project, healthcheck, read, root};
-
-/// The longest wait for a fact of a start; it only ends a test that hangs.
-const DEADLINE: Duration = Duration::from_secs(300);
+use super::{Project, healthcheck, read, root, until};
 
 /// The `test` of the PostgreSQL healthcheck of the dev compose.yaml, as Compose reads it.
 fn dev_health() -> Vec<String> {
@@ -58,14 +54,6 @@ fn ok(out: &Output, what: &str) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-/// Calls `probe` until it holds. Each probe is a docker command, so the loop needs no pause.
-fn until(what: &str, mut probe: impl FnMut() -> bool) {
-    let first = Instant::now();
-    while !probe() {
-        assert!(first.elapsed() < DEADLINE, "not reached: {what}");
-    }
 }
 
 /// The health state of the container `id`, as Docker keeps it (`State.Health`, with the last 5 checks).
@@ -214,13 +202,6 @@ fn docker(args: &[&str]) -> Output {
     Command::new("docker").args(args).output().unwrap()
 }
 
-/// The address that Compose published for port 5432 of postgres, as `127.0.0.1:<port>`.
-fn published(project: &Project) -> String {
-    ok(&project.compose(&["port", "postgres", "5432"]), "port")
-        .trim()
-        .to_owned()
-}
-
 // Property: on a new volume, up --wait returns only when PostgreSQL takes TCP connections: the one-try connect of the
 // product (Coordination::connect, as migrate opens PostgreSQL) right after it succeeds, 20 times in a row on each of 6
 // stacks that start at once. The check of compose.yaml runs every 100 ms here, so that it meets the first server: at
@@ -257,7 +238,7 @@ fn tcp_answers_right_after_up_wait() {
                         );
                         let url = format!(
                             "postgres://bigbrotr:bigbrotr@{}/bigbrotr",
-                            published(&project)
+                            project.published("postgres", "5432")
                         );
                         if let Err(e) = rt.block_on(Coordination::connect(&url)) {
                             failed.push(format!("stack {stack}, round {round}: {e}"));

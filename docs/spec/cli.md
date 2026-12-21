@@ -1393,16 +1393,17 @@ The line `config` names the keys and tables of `bigbrotr.toml` that the release 
 ```
 $ ./bigbrotr migrate --plan
 schema  clickhouse 0012 → 0014 · postgres 0008 → 0009
-  ch 0013_checks_profile   add column to checks              online  < 1 s
-  ch 0014_tags_codec       codec of the derived table tags   heavy   88 partitions, 0.31 TB, about 50 min
-                           needs 6 GB free at most, one partition at a time · free now 2.3 TB ✓
-  pg 0009_own_events       new tables own_events, own_event_send  online  < 1 s
+  ch 0013_checks_profile  online  < 1 s
+  ch 0014_tags_codec      heavy   88 partitions, 1,412,000,000 rows, 310.00 GB, about 51 min 40 s
+                          needs 6.00 GB free at most, one partition at a time · free now 2.30 TB ✓
+  pg 0009_own_events      online  < 1 s
 config  new keys: [identity] · removed keys: none
 backup  pre-0.5.0 of 2027-05-18T0911Z ✓
 at start: online migrations; the rewrite of 0014 waits for bigbrotr migrate --confirm=0014_tags_codec
           while collection runs on the new schema
 $ ./bigbrotr migrate --confirm=0014_tags_codec
-✓ 0014_tags_codec queued · maintain rewrites 88 partitions under the governor · progress: bigbrotr status
+rewrite 0014_tags_codec queued · maintain rewrites it under the governor · progress: bigbrotr status
+✓ nothing to apply · schema clickhouse 0014 · postgres 0009
 $ ./bigbrotr status      # an old binary after the new migrate ran
 error: schema is newer than this binary: clickhouse 0014, postgres 0009
 bigbrotr 0.4.0 knows up to clickhouse 0012 and postgres 0008, and never runs on a schema it does not know.
@@ -1411,6 +1412,8 @@ bigbrotr 0.4.0 knows up to clickhouse 0012 and postgres 0008, and never runs on 
 $ echo $?
 2
 ```
+
+The text says "nothing to apply" only when nothing was applied and nothing is pending. A pipe or a file gets the same lines, with the words of the symbols and bare counts: the plan is read by a person before an upgrade.
 
 Migration names, numbers and versions in these examples are made up and fix nothing: each file takes the next free number of its engine when its pull request merges ([data.md#migrations](data.md#migrations)), and `--confirm` takes the full name that `--plan` prints. A test finds a migration by its name part (`tags_codec`), never by its number.
 
