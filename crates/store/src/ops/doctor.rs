@@ -749,12 +749,13 @@ async fn invariants(
         Some(d) => day::stored(pg, d).await?,
         None => Default::default(),
     };
-    // `--full` reads every day, one `created_at` partition at a time; else the days after the stored ones in one
-    // read.
+    // `--full` reads every day, one `created_at` partition at a time; else the days after the stored ones as one
+    // range. Each check reads them in parts of the keys that fit its memory limit (`day::parts`).
     let days = Days {
         after: checked_to,
         to: None,
         partition: None,
+        keys: None,
     };
     let partitions: Vec<Option<u32>> = if full {
         record_partitions(ch).await?.into_iter().map(Some).collect()
@@ -772,15 +773,16 @@ async fn invariants(
     // The writer acknowledges the events of an epoch before its sightings, so one read can find the bodies of the
     // epoch in flight with no sighting. A key counts only when a second read, after that epoch is over, finds it
     // too; a sighting is never written before its body, so its second read needs no wait.
-    let mut first = Vec::new();
+    let mut first: [Vec<(Days, HashSet<Key>)>; 2] = Default::default();
     for partition in partitions {
-        let days = Days { partition, ..days };
-        let found = [
-            keys(ch, CHECKS[0], days, memory).await?,
-            keys(ch, CHECKS[1], days, memory).await?,
-        ];
-        if found.iter().any(|k| !k.is_empty()) {
-            first.push((days, found));
+        for (check, found) in CHECKS.into_iter().zip(&mut first) {
+            let at = read_at(check, memory);
+            for part in day::parts(ch, check, Days { partition, ..days }, memory, &at).await? {
+                let keys = keys(ch, check, part, memory).await?;
+                if !keys.is_empty() {
+                    found.push((part, keys));
+                }
+            }
         }
         if let Some(bar) = bar.as_mut() {
             bar.add(1);
@@ -793,19 +795,20 @@ async fn invariants(
     // the wait has seen acknowledged. It is read before the second read of the bodies: a start of collect that
     // completes a row between the two has written its sightings before it deleted the row, so no cut body counts,
     // and a row that the second read finds sighted gives no warning (docs/spec/data.md#write-chain).
-    let journal = if first.iter().any(|(_, [_, events])| !events.is_empty())
-        && settle(store, wait).await? == Ended::Stopped
-    {
+    let [first_sightings, first_events] = first;
+    let journal = if !first_events.is_empty() && settle(store, wait).await? == Ended::Stopped {
         epoch_journal::read(pg).await?
     } else {
         Vec::new()
     };
     let mut sightings_without_event = stored[0].0;
     let mut events_again = HashSet::new();
-    for (days, [sightings, events]) in first {
+    for (part, sightings) in first_sightings {
         sightings_without_event +=
-            crate::count(still(ch, sightings, CHECKS[0], days, memory).await?.len());
-        events_again.extend(still(ch, events, CHECKS[1], days, memory).await?);
+            crate::count(still(ch, sightings, CHECKS[0], part, memory).await?.len());
+    }
+    for (part, events) in first_events {
+        events_again.extend(still(ch, events, CHECKS[1], part, memory).await?);
     }
     let (events_cut, cuts) = cut(&events_again, &journal);
     let events_without_sighting = stored[1].0 + events_cut;

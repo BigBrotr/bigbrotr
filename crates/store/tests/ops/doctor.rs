@@ -26,7 +26,8 @@ use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
 use serde_json::Value;
 
 use super::{
-    SHARE_6GB, SHARE_32GB, W_MS, another_store, copy, json, record, schema_errors, session,
+    SHARE_6GB, SHARE_9GB, SHARE_32GB, W_MS, another_store, copy, json, record, schema_errors,
+    session,
 };
 
 async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
@@ -1700,24 +1701,32 @@ async fn check_day_waits_for_a_running_prune() {
 }
 
 /// The memory limit of each read of a record check in the query log of `db`, in the order the reads started:
-/// `("day", limit)` for a read of `check_day`, `("doctor", limit)` for one of doctor, the limit "" for a read that set
-/// none; once there are `n`.
+/// `("parts", limit)` for the count of the rows of its parts, `("day", limit)` for a read of `check_day`,
+/// `("doctor", limit)` for one of doctor, the limit "" for a read that set none; once there are `n`.
 async fn check_limits(db: &TempDb, n: usize) -> Vec<(String, String)> {
     db.query_log(
-        "SELECT if(startsWith(query, 'SELECT count() FROM (SELECT'), 'day', 'doctor'), \
-         Settings['max_memory_usage'] FROM system.query_log \
-         WHERE current_database = ? AND type = 'QueryFinish' \
-           AND (startsWith(query, 'SELECT count() FROM (SELECT') \
-             OR startsWith(query, 'SELECT created_at, id FROM sightings WHERE') \
-             OR startsWith(query, 'SELECT DISTINCT created_at, id FROM events WHERE')) \
-         ORDER BY query_start_time_microseconds",
+        &format!(
+            "SELECT {READ_KIND}, Settings['max_memory_usage'] FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND {CHECK_READ} \
+             ORDER BY query_start_time_microseconds"
+        ),
         n,
     )
     .await
 }
 
-// Property: each read of the two record checks, by `check_day` and by doctor on the open days, carries the memory
-// limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"` (1.19 GB), 8 GB at
+/// A read of a record check in `system.query_log`: the count of the rows of its parts, a read of `check_day`, or a
+/// read of doctor.
+const CHECK_READ: &str = "(startsWith(query, 'SELECT bitShiftRight(reinterpretAsUInt64(id)') \
+     OR startsWith(query, 'SELECT count() FROM (SELECT') \
+     OR startsWith(query, 'SELECT created_at, id FROM sightings WHERE') \
+     OR startsWith(query, 'SELECT DISTINCT created_at, id FROM events WHERE'))";
+/// The kind of a `CHECK_READ`: "parts", "day" or "doctor".
+const READ_KIND: &str = "multiIf(startsWith(query, 'SELECT bitShiftRight'), 'parts', \
+     startsWith(query, 'SELECT count() FROM (SELECT'), 'day', 'doctor')";
+
+// Property: each read of the two record checks, by `check_day` and by doctor on the open days, the count of the rows
+// of its parts included, carries the memory limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"` (1.19 GB), 8 GB at
 // `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's own
 // `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (2.39 GB and 18.51 GB in its table) and
 // the rule of docs/spec/data.md#write-chain.
@@ -1747,7 +1756,7 @@ async fn check_memory_follows_the_share() {
                 .unwrap()
                 .map(|checks| checks.map(|c| c.value));
             assert_eq!(values, Some([1, 1]));
-            want.extend(["day"; 2].map(|r| (r.to_owned(), limit.clone())));
+            want.extend(["parts", "day", "parts", "day"].map(|r| (r.to_owned(), limit.clone())));
         }
         // Today is D: day D is open, so doctor reads it on the record.
         let doc = run_with(
@@ -1761,7 +1770,10 @@ async fn check_memory_follows_the_share() {
         .await
         .unwrap();
         assert_eq!(record_checks(&doc), (1, 1));
-        want.extend(["doctor"; 4].map(|r| (r.to_owned(), limit.clone())));
+        want.extend(
+            ["parts", "doctor", "parts", "doctor", "doctor", "doctor"]
+                .map(|r| (r.to_owned(), limit.clone())),
+        );
     }
     assert_eq!(check_limits(&db, want.len()).await, want);
 }
@@ -1815,6 +1827,217 @@ async fn check_over_its_memory_fails_alone() {
             (D, "sightings_without_event".to_owned(), 1),
         ]
     );
+}
+
+/// The keys `k` from 0 to `n`, on D at `created_at` 1700000000 + k / 100, with the id SHA-256(`tag` k) whose bytes from
+/// `at` are `fixed` (hex): a sighting from each of `relays` for k < `n`, a body for k > 0. So key 0 is a sighting
+/// without event and key `n` an event without sighting, and the other keys are no fault. The split reads the first 8
+/// bytes of an id as a little-endian `u64`: bytes 7 and 8 are its top 16 bits.
+async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (at, fixed): (usize, &str), tag: &str) {
+    // `h`: the SHA-256 of key `k`; the id is `h` with `fixed` from byte `at`.
+    let id = format!(
+        "toFixedString(concat(substring(h, 1, {at}), unhex('{fixed}'), substring(h, {})), 32)",
+        at + fixed.len() / 2 + 1
+    );
+    let h = format!("SHA256(concat('{tag}', toString(k))) AS h");
+    let per = relays.len();
+    let relays = relays
+        .iter()
+        .map(|r| r.0.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ch = db.clickhouse();
+    ch.query(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex(repeat('01', 32)), 1700000000 + intDiv(k, 100), {id}, unhex(repeat('00', 64)), [], '', \
+         0, 'meta', {D} FROM (SELECT number AS k, {h} FROM numbers(1, {n}))"
+    ))
+    .execute()
+    .await
+    .unwrap();
+    ch.query(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT 1700000000 + intDiv(k, 100), {id}, [{relays}][number % {per} + 1], 'req', 0, now64(3), {D}, 1 \
+         FROM (SELECT number, intDiv(number, {per}) AS k, {h} FROM numbers({n} * {per}))"
+    ))
+    .execute()
+    .await
+    .unwrap();
+}
+
+/// Doctor on D, with every day open, at the ClickHouse share `share`.
+async fn doctor_at_share(store: &Store, share: u64) -> Result<DoctorDoc, bigbrotr_store::Error> {
+    run_with(
+        store,
+        Args {
+            today: D,
+            clickhouse_share: Some(share),
+            ..Args::waiting(NO_BOUND)
+        },
+    )
+    .await
+}
+
+/// The reads of the record checks in the query log of `db`, once there are `n`: per read its kind (`READ_KIND`), the
+/// memory it used and its memory limit.
+async fn check_memory(db: &TempDb, n: usize) -> Vec<(String, u64, String)> {
+    db.query_log(
+        &format!(
+            "SELECT {READ_KIND}, memory_usage, Settings['max_memory_usage'] FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND {CHECK_READ} \
+             ORDER BY query_start_time_microseconds"
+        ),
+        n,
+    )
+    .await
+}
+
+// Property (hostile input, #2027): 10 M sightings of 5 M keys, all on open days with no stored check, as on a v0.2
+// installation where no role stores a day: at the ClickHouse share of `"9GB"` doctor answers `doctor/1` with both
+// record invariants, and each read of the checks stays under its limit min(8 GB, share / 2) = 2.12 GB: the checks
+// read the keys in parts, at least 5 of `sightings_without_event` (10 M rows, 2.12 M rows a part) and 3 of
+// `events_without_sighting`. One read of all 5 M keys needs more (2.48 GiB at 6 M keys, measured), so the old one
+// read failed here. Source of truth: ClickHouse's own `system.query_log` (`memory_usage`, `Settings`), the one fault
+// of each check seeded here with SQL, the rule of docs/spec/data.md#write-chain and the share of
+// docs/spec/config.md#shares.
+#[tokio::test]
+async fn open_days_read_in_parts() {
+    let db = TempDb::new().await;
+    let (relays, _) = record(&db, &synthetic(1)).await;
+    keyed(&db, 5_000_000, &relays, (0, ""), "open").await;
+    let doc = doctor_at_share(db.store(), SHARE_9GB).await.unwrap();
+    let text = json(&OpsReport::Doctor(Box::new(doc.clone())));
+    assert!(
+        text.starts_with("{\"format\":\"bigbrotr.doctor/1\","),
+        "{text}"
+    );
+    assert_eq!(record_checks(&doc), (1, 1));
+
+    let limit = SHARE_9GB / 2;
+    assert_eq!(limit, 2_124_280_069);
+    // The count of each check, its parts, and the second read of the part of each fault.
+    let reads = check_memory(&db, 2 + 5 + 3 + 2).await;
+    for (kind, memory, setting) in &reads {
+        assert!(*memory < limit, "{kind}: {memory} B");
+        assert_eq!(*setting, limit.to_string(), "{kind}");
+    }
+    let doctor = reads.iter().filter(|r| r.0 == "doctor").count();
+    assert!(doctor >= 5 + 3 + 2, "{reads:?}");
+}
+
+// Property (race): collect writes epochs while doctor reads the open days in parts, and no key that it writes then is
+// a fault or is lost: beside 800 k sightings of 400 k keys, read in parts at a share of 400 MB (at most 200 k rows a
+// part), epochs of collect commit between the first and the last read of the parts, and doctor counts the one fault
+// of each check that is seeded, no more. A body without sighting found beside the live collect counts once collect
+// has acknowledged a later epoch. Source of truth: the faults seeded here with SQL, the write order of
+// docs/spec/data.md#write-chain, and ClickHouse's own `system.query_log`, which shows the inserts of the writer
+// between the reads.
+#[tokio::test]
+async fn epochs_between_the_parts_are_no_fault() {
+    let events = synthetic(50);
+    let db = TempDb::new().await;
+    let (relays, _) = record(&db, &events[..1]).await;
+    keyed(&db, 400_000, &relays, (0, ""), "race").await;
+    let collect = another_store(&db).await;
+    let collect = collect.collect_lock().await.unwrap();
+    let store = another_store(&db).await;
+    let run = tokio::spawn(async move { doctor_at_share(&store, 400_000_000).await });
+    let mut writer = db.writer().await;
+    // Collect seals one epoch after the other: one with the next new event while a read of a check runs, else an
+    // empty one, which writes no ClickHouse row. So its events land during the reads, and their parts stay few.
+    let (doc, sent) = within("doctor ends beside a collect that writes epochs", async {
+        let (mut next, mut sent) = (2, 1);
+        while !run.is_finished() {
+            let reading: u64 = db
+                .clickhouse()
+                .query(&format!(
+                    "SELECT count() FROM system.processes \
+                     WHERE current_database = currentDatabase() AND {CHECK_READ}"
+                ))
+                .fetch_one()
+                .await
+                .unwrap();
+            let new = if reading > 0 && sent < events.len() {
+                sent += 1;
+                &events[sent - 1..sent]
+            } else {
+                &[]
+            };
+            writer
+                .commit(&epoch_on(next, new, relays[0], D))
+                .await
+                .unwrap();
+            next += 1;
+        }
+        (run.await.unwrap().unwrap(), sent)
+    })
+    .await;
+    drop(collect);
+    assert_eq!(record_checks(&doc), (1, 1));
+    assert!(sent > 1, "no epoch with an event during a read");
+
+    // Each insert of the writer into sightings, and each read of the checks: (insert, start, end) in microseconds.
+    let log: Vec<(bool, i64, i64)> = db
+        .query_log(
+            &format!(
+                "SELECT query_kind = 'Insert', toUnixTimestamp64Micro(query_start_time_microseconds), \
+                 toUnixTimestamp64Micro(event_time_microseconds) FROM system.query_log \
+                 WHERE current_database = ? AND type = 'QueryFinish' \
+                   AND (has(tables, concat(current_database, '.sightings')) AND query_kind = 'Insert' OR {CHECK_READ})"
+            ),
+            // The counts of the two checks, 4 parts of sightings and 2 of events, the second reads of the faults.
+            2 + 4 + 2 + 2,
+        )
+        .await;
+    let reads = log.iter().filter(|r| !r.0);
+    let first = reads.clone().map(|r| r.1).min().unwrap();
+    let last = reads.map(|r| r.2).max().unwrap();
+    let between = log
+        .iter()
+        .filter(|r| r.0 && r.1 > first && r.2 < last)
+        .count();
+    assert!(between > 0, "{log:?}");
+}
+
+// Property (hostile input, restricted): ids that share the bytes that the split reads first, which no real event id
+// does (it is a SHA-256), are split by smaller buckets: 300 k keys that share bytes 7 and 8 are read in parts at a
+// share of 400 MB, with the one fault of each check counted once and each read under its limit. 500 k keys that
+// share their first 8 bytes are one bucket that no smaller bucket splits: at a share of 100 MB their read needs more
+// than its limit of 50 MB (173 MB measured) and fails as its own query (`MEMORY_LIMIT_EXCEEDED`, code 241) with a
+// line that names the check and the limit, and `check_day` stores no row. Source of truth: the faults seeded here
+// with SQL, the engine's own error and `system.query_log`, and docs/spec/data.md#write-chain.
+#[tokio::test]
+async fn shared_prefix_split_deeper() {
+    let db = TempDb::new().await;
+    let (relays, _) = record(&db, &synthetic(1)).await;
+    keyed(&db, 300_000, &relays, (6, "abcd"), "two").await;
+    let share = 400_000_000;
+    let doc = doctor_at_share(db.store(), share).await.unwrap();
+    assert_eq!(record_checks(&doc), (1, 1));
+    // Per check: the count of all ids, the count of the bucket of the prefix by smaller buckets, at least 2 parts
+    // (sightings: 600 k rows), and the second read of the fault.
+    let reads = check_memory(&db, 2 * (2 + 2 + 1)).await;
+    for (kind, memory, setting) in &reads {
+        assert!(*memory < share / 2, "{kind}: {memory} B");
+        assert_eq!(*setting, (share / 2).to_string(), "{kind}");
+    }
+    assert!(
+        reads.iter().filter(|r| r.0 == "parts").count() >= 4,
+        "{reads:?}"
+    );
+
+    keyed(&db, 500_000, &relays[..1], (0, "0123456789abcdef"), "eight").await;
+    let e = check_day(db.store(), D, SystemTime::now(), 100_000_000)
+        .await
+        .unwrap_err();
+    let text = e.to_string();
+    assert!(
+        text.contains(
+            "check sightings_without_event of 2026-12-09 with a memory limit of 50000000 B"
+        ) && text.contains("MEMORY_LIMIT_EXCEEDED"),
+        "{text}"
+    );
+    assert_eq!(stored_rows(&db).await, Vec::new());
 }
 
 /// The `epoch-cut` text of docs/spec/cli.md#doctor for epoch `epoch` and `k` sightings.
