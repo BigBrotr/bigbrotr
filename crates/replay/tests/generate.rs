@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{KindPolicy, Level};
+use bigbrotr_replay::fixtures;
 use bigbrotr_replay::generate::{self, Args, SPAN, Shape, UNIT, UNTIL};
 use serde_json::Value;
 
@@ -87,15 +87,7 @@ fn events_verify() {
     for line in lines(&path.0) {
         let parsed = bigbrotr_core::parse(&line).unwrap();
         assert_eq!(parsed.extra_keys, 0);
-        let len = u64::try_from(line.len()).unwrap();
-        let r = Received {
-            relay: RelayId(0),
-            session: SessionId(0),
-            method: Method::Req,
-            raw: line.into(),
-            recv_ms: 0,
-            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-        };
+        let r = fixtures::received(line).unwrap();
         // No size limit here: the largest kinds of the corpus pass 512 KiB at p99.9, as the corpus does.
         let admitted = admit(&r, &policy, u32::MAX, |_| None).unwrap();
         let e = admitted.event();
@@ -112,56 +104,64 @@ fn events_verify() {
     assert!(authors.len() > 9_000, "{} authors", authors.len());
 }
 
-/// Property: on 1,000,000 events the share of each kind and the rate of `nsec1` in content (case-insensitive, as
-/// the reference analyses match it) are within 1% absolute of the table, and the content-size quartiles within 5%.
-/// Source of truth: `corpus-shape.tsv`, measured on the test corpus by DuckDB (the row `all` for the rate and the
-/// quartiles).
+/// Property: on 1,000,000 events the count of each kind, the count of events with `nsec1` in content
+/// (case-insensitive, as the reference analyses match it) in each kind and in all, are each within 5 standard
+/// deviations of their binomial mean, plus 1 for a mean under 1; a kind whose rate is 0 has none; and the content-size
+/// quartiles are within 5%. So a kind of the smallest share (0.01%: mean 103) is drawn 52 to 155 times, never 0.
+/// Source of truth: `corpus-shape.tsv`, measured on the test corpus by DuckDB (the row `all` for the quartiles), and
+/// the binomial law: each event is one draw of its kind by the shares of the table, and one draw of `nsec1` by the
+/// rate of the row of its kind.
 #[test]
 fn shape_matches_table() {
     let n = 1_000_000;
     let path = generate(n, 11, 8, "shape.jsonl.zst");
     let shape = Shape::corpus().unwrap();
-    let mut kinds: HashMap<u64, u64> = HashMap::new();
+    // Per kind: the events, and those with `nsec1`.
+    let mut kinds: HashMap<u64, (u64, u64)> = HashMap::new();
     let mut sizes = Vec::with_capacity(1_000_000);
-    let mut nsec1 = 0u64;
     for line in lines(&path.0) {
         let v: Value = serde_json::from_slice(&line).unwrap();
-        *kinds.entry(v["kind"].as_u64().unwrap()).or_default() += 1;
         let content = v["content"].as_str().unwrap();
         sizes.push(content.len());
-        nsec1 += u64::from(content.to_lowercase().contains("nsec1"));
+        let kind = kinds.entry(v["kind"].as_u64().unwrap()).or_default();
+        kind.0 += 1;
+        kind.1 += u64::from(content.to_lowercase().contains("nsec1"));
     }
     assert_eq!(sizes.len(), 1_000_000);
-    // Exact integer arithmetic: `got / n` is within `1 / 100` of `want / unit` when
-    // `100 * |got * unit - want * n| <= n * unit`.
-    let near = |got: u64, want: u64, unit: u64| {
-        let (got, want, unit, n) = (
-            i128::from(got),
-            i128::from(want),
-            i128::from(unit),
-            i128::from(n),
-        );
-        100 * (got * unit - want * n).abs() <= n * unit
+    let float = |x: u64| f64::from(u32::try_from(x).unwrap());
+    // `got` of `trials` draws, each a success with `p = share / unit`.
+    let binomial = |got: u64, trials: u64, share: u64, unit: u64| {
+        let p = float(share) / float(unit);
+        let mean = float(trials) * p;
+        (float(got) - mean).abs() <= 5.0 * (mean * (1.0 - p)).sqrt() + 1.0
     };
     let total: u64 = shape.kinds.iter().map(|r| r.share).sum();
+    let smallest = shape.kinds.iter().map(|r| r.share).min().unwrap();
+    assert!(
+        !binomial(0, n, smallest, total),
+        "a kind never drawn passes"
+    );
+    let mut nsec1 = 0;
     for row in &shape.kinds {
-        let got = kinds.remove(&u64::from(row.kind.unwrap().0)).unwrap_or(0);
+        let kind = row.kind.unwrap().0;
+        let (got, with) = kinds.remove(&u64::from(kind)).unwrap_or((0, 0));
         assert!(
-            near(got, row.share, total),
-            "kind {:?}: {got} of {n} against {} of {total}",
-            row.kind,
+            binomial(got, n, row.share, total),
+            "kind {kind}: {got} of {n} against {} of {total}",
             row.share
         );
+        assert!(
+            binomial(with, got, row.nsec1, UNIT) && (row.nsec1 > 0 || with == 0),
+            "kind {kind}: nsec1 in {with} of {got} against {} of {UNIT}",
+            row.nsec1
+        );
+        nsec1 += with;
     }
     assert!(kinds.is_empty(), "kinds outside the table: {kinds:?}");
     let rate = shape.all.nsec1;
     assert!(
-        near(nsec1, rate, UNIT),
+        binomial(nsec1, n, rate, UNIT),
         "nsec1 {nsec1} of {n} against {rate} of {UNIT}"
-    );
-    assert!(
-        nsec1 > 0,
-        "no nsec1 at all: the reference analyses would find no set"
     );
     sizes.sort_unstable();
     // p25, p50, p75 are columns 5, 10 and 15 of the sizes (p0, p5, ...); the index of quantile_disc of DuckDB.

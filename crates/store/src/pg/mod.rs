@@ -8,11 +8,13 @@ mod shared;
 
 pub(crate) use shared::{Again, Ended, Shared, Timeouts, server_end};
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, RelayId, SessionId};
 use tokio::sync::Mutex;
 use tokio_postgres::Client;
@@ -21,6 +23,7 @@ use crate::chain::Clock;
 use crate::writer::{Ack, Change, Epoch, Stream};
 use crate::{Error, Store, pg_error, registry};
 use lock::Key;
+use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::marked_day::{self, Locator};
 use rows::{collect_fence, collect_stop, epoch_journal, relay_status, repeats, text_enum, wanted};
 
@@ -490,6 +493,67 @@ impl Store {
         })
         .await
     }
+
+    /// Every relay of the registry, as `relays` gives it, with the key of the endpoint and parent path of its URL and
+    /// the `endpoint` row of that key: the result of step 1 of the path test (docs/spec/census.md#alias-test), which
+    /// the census reads for its round and collect for the one walk per endpoint (docs/spec/collect.md#one-walk). The
+    /// key comes from the stored URL by the URL rules of `core`. A relay with no host row (an import pseudo relay) or
+    /// whose stored URL the rules refuse has no key; the others go on. A row that breaks the rule of the table
+    /// (`catch_all` true with no `random_access` or `random_event`, or a `random_doc_norm` not of 32 bytes) counts as
+    /// none, in one log line: the census tests that key again and its result replaces the row. Two statements, the
+    /// registry, then the whole `endpoint` table (one row per tested key, fewer than the relays): a result written
+    /// between them shows at the next read.
+    pub async fn relay_endpoints(&self) -> Result<Vec<RelayEndpoint>, Error> {
+        let at = "read the endpoint rows";
+        let relays = self.relays().await?;
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query(
+                    "SELECT host, scheme, port, parent, catch_all, catch_all_at, random_access, random_event, \
+                       random_doc_norm FROM endpoint",
+                    &[],
+                )
+                .await
+                .map_err(pg_error(at))
+            })
+            .await?;
+        let mut stored = HashMap::with_capacity(rows.len());
+        let mut bad = 0_usize;
+        for r in &rows {
+            match endpoint_row(r).map_err(pg_error(at))? {
+                Some(e) => {
+                    stored.insert(EndpointKey::of(&e), e);
+                }
+                None => bad += 1,
+            }
+        }
+        if bad > 0 {
+            tracing::warn!(
+                rows = bad,
+                "endpoint rows with catch_all true and no valid answers of the random path: read as none"
+            );
+        }
+        Ok(relays
+            .into_iter()
+            .map(|relay| {
+                let key = endpoint_key(&relay);
+                let row = key.as_ref().and_then(|k| stored.get(k)).cloned();
+                RelayEndpoint { relay, key, row }
+            })
+            .collect())
+    }
+
+    /// Writes one result of step 1 of the path test into the `endpoint` row of its key: a new row, or every column of
+    /// the row that has it, so a second result replaces the first with its `catch_all_at`
+    /// (docs/spec/census.md#alias-test). A key whose host has no `host` row is refused by its foreign key, and nothing
+    /// is written. The write runs again after an end of its connection: it gives the row the same values.
+    pub async fn endpoint_result(&self, e: &Endpoint) -> Result<(), Error> {
+        self.postgres_run(
+            Again::Always,
+            |pg| async move { endpoint::upsert(pg, e).await },
+        )
+        .await
+    }
 }
 
 /// The transaction of `Store::fetch_failed` on the connection of `slot`, a new one when it ended (`seen`: the count of
@@ -556,6 +620,97 @@ pub struct Registered {
     pub state: State,
     /// The id of its host row; 0 for a row with none, as an import pseudo relay (`host_id`).
     pub host: u32,
+}
+
+/// The key of an `endpoint` row: the host row, scheme and port of a relay URL, and its parent path, the path without
+/// its last segment: `""` at the root and for a path of one segment, `/relay` for `/relay/x`
+/// (docs/spec/census.md#alias-test).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointKey {
+    pub host: i32,
+    pub scheme: Scheme,
+    /// The port to dial, the default port of the scheme included.
+    pub port: i32,
+    pub parent: String,
+}
+
+impl EndpointKey {
+    fn of(e: &Endpoint) -> EndpointKey {
+        EndpointKey {
+            host: e.host,
+            scheme: e.scheme,
+            port: e.port,
+            parent: e.parent.clone(),
+        }
+    }
+}
+
+/// By hand: `Scheme`, of lane store-schema, has no `Hash`.
+impl Hash for EndpointKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.host, self.scheme.as_str(), self.port, &self.parent).hash(state);
+    }
+}
+
+/// One relay of the registry with the endpoint and parent path of its URL (`Store::relay_endpoints`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayEndpoint {
+    pub relay: Registered,
+    /// `None` for a relay with no host row, an import pseudo relay, and for a stored URL that the URL rules refuse.
+    pub key: Option<EndpointKey>,
+    /// The `endpoint` row of `key`; `None` when that key has none.
+    pub row: Option<Endpoint>,
+}
+
+/// The key of the endpoint and parent path of `relay`: its host row, and the scheme, the port and the path of its
+/// stored URL read by the URL rules. The canonical path is `""` or `/` and segments, none empty.
+fn endpoint_key(relay: &Registered) -> Option<EndpointKey> {
+    let host = i32::try_from(relay.host).ok().filter(|h| *h > 0)?;
+    let url = canonical(&relay.url).ok()?;
+    let parent = url.path().rsplit_once('/').map_or("", |(parent, _)| parent);
+    Some(EndpointKey {
+        host,
+        scheme: if url.tls() { Scheme::Wss } else { Scheme::Ws },
+        port: i32::from(url.port()),
+        parent: parent.to_owned(),
+    })
+}
+
+/// One row of `endpoint` read back, in the columns of `Store::relay_endpoints`. `None` for a row with `catch_all` true
+/// and no `random_access`, no `random_event`, or a `random_doc_norm` not of 32 bytes: no `Step1` holds it. With
+/// `catch_all` not true the answers of the random path are not read, as the table keeps them NULL then.
+fn endpoint_row(r: &tokio_postgres::Row) -> Result<Option<Endpoint>, tokio_postgres::Error> {
+    let step1 = match r.try_get::<_, Option<bool>>(4)? {
+        None => Step1::NoResult,
+        Some(false) => Step1::ByPath,
+        Some(true) => {
+            let access: Option<String> = r.try_get(6)?;
+            let event: Option<bool> = r.try_get(7)?;
+            let doc_norm = match r.try_get::<_, Option<Vec<u8>>>(8)? {
+                None => None,
+                Some(d) => match <[u8; 32]>::try_from(d) {
+                    Ok(d) => Some(d),
+                    Err(_) => return Ok(None),
+                },
+            };
+            let (Some(access), Some(event)) = (access, event) else {
+                return Ok(None);
+            };
+            Step1::CatchAll(Random {
+                access,
+                event,
+                doc_norm,
+            })
+        }
+    };
+    Ok(Some(Endpoint {
+        host: r.try_get(0)?,
+        scheme: r.try_get(1)?,
+        port: r.try_get(2)?,
+        parent: r.try_get(3)?,
+        step1,
+        catch_all_at: r.try_get(5)?,
+    }))
 }
 
 /// The host id of a `relay` row as its `relays` copy holds it (`Writer::copy_registry`): 0 for none, the host of an

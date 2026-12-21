@@ -1,7 +1,8 @@
 //! The coverage reads of collect's scheduler on `sessions FINAL` (docs/spec/collect.md#history-asks,
-//! #recovery-windows, #sessions, #scheduler rule 3), as the ClickHouse user `collect`. The source of truth is a fold,
-//! written here from those rules and from the merge rule of the table (`ReplacingMergeTree(ended)` on
-//! `(relay, method, id)`: the row with the latest `ended` stays), of the rows that the test inserts with SQL.
+//! #recovery-windows, #sessions, #scheduler rule 3) and the history sums (docs/spec/data.md#sessions), as the
+//! ClickHouse user `collect`. The source of truth is a fold, written here from those rules and from the merge rule of
+//! the table (`ReplacingMergeTree(ended)` on `(relay, method, id)`: the row with the latest `ended` stays), of the rows
+//! that the test inserts with SQL.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeMap, HashMap};
@@ -10,7 +11,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Method, RelayId, Window};
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::Refused;
+use bigbrotr_store::coverage::{HistorySum, Refused};
 use bigbrotr_store::testkit::TempDb;
 
 /// The time of the reads: 2026-12-09 00:00:00 UTC, in ms.
@@ -29,7 +30,9 @@ struct Row {
     t_to: u64,
     started_ms: i64,
     ended_ms: i64,
+    found: u64,
     bytes: u64,
+    pages: u32,
     status: &'static str,
 }
 
@@ -44,16 +47,19 @@ fn req(id: u64, relay: u32, t_from: u64, t_to: u64, ended_ms: i64, status: &'sta
         t_to,
         started_ms: ended_ms - H,
         ended_ms,
+        found: 10 + id,
         bytes: 1_000 + id,
+        pages: u32::try_from(id % 1_000).unwrap() + 1,
         status,
     }
 }
 
 async fn insert(ch: &clickhouse::Client, r: &Row) {
     ch.query(
-        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, bytes, tls, status) \
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, bytes, pages, \
+           tls, status) \
          SELECT ?, ?, 'anon', ?, ?, ?, ?, fromUnixTimestamp64Milli(toInt64(?)), \
-           fromUnixTimestamp64Milli(toInt64(?)), ?, 'none', ?",
+           fromUnixTimestamp64Milli(toInt64(?)), ?, ?, ?, 'none', ?",
     )
     .bind(r.id)
     .bind(r.relay)
@@ -63,7 +69,9 @@ async fn insert(ch: &clickhouse::Client, r: &Row) {
     .bind(r.t_to)
     .bind(r.started_ms)
     .bind(r.ended_ms)
+    .bind(r.found)
     .bind(r.bytes)
+    .bind(r.pages)
     .bind(r.status)
     .execute()
     .await
@@ -440,7 +448,9 @@ fn rec(id: u64, relay: u32, since: u64, until: u64, status: &'static str) -> Row
         t_to: until + 1,
         started_ms,
         ended_ms: started_ms + 1_000,
+        found: 0,
         bytes: 0,
+        pages: 0,
         status,
     }
 }
@@ -1171,4 +1181,234 @@ async fn history_ends_bad_filter() {
             }
         ]
     );
+}
+
+/// The months of the history sums fixture: the start of each UTC month that a fixture time falls in, with its
+/// partition value (`date -u -d <month>-01 +%s`). Below 2020 every second is in partition 0, from 2040 in partition 1
+/// (docs/spec/data.md#partitions).
+const MONTHS: [(u64, u32); 5] = [
+    (1_577_836_800, 202_001),
+    (1_790_812_800, 202_610),
+    (1_793_491_200, 202_611),
+    (1_796_083_200, 202_612),
+    (2_206_310_400, 203_912),
+];
+const PARTITION_1: u64 = 2_208_988_800;
+const OCT: u64 = MONTHS[1].0;
+const NOV: u64 = MONTHS[2].0;
+const DEC: u64 = MONTHS[3].0;
+
+/// The month of second `t`, from the table: a time in a month that the table does not hold stops the test.
+fn month(t: u64) -> u32 {
+    if t < MONTHS[0].0 {
+        return 0;
+    }
+    if t >= PARTITION_1 {
+        return 1;
+    }
+    let (start, m) = MONTHS
+        .iter()
+        .rev()
+        .find(|(start, _)| *start <= t)
+        .copied()
+        .unwrap();
+    assert!(
+        t - start < 31 * 86_400,
+        "{t}: a month not in the table after {m}"
+    );
+    m
+}
+
+/// Per relay and month of `t_to − 1` (the top second asked; 0 for `t_to = 0`), the sums of `found`, `bytes` and
+/// `pages` of the closed history sessions and their count, each sum stopped at `u64::MAX`.
+fn sums(rows: &[Row]) -> BTreeMap<RelayId, BTreeMap<u32, HistorySum>> {
+    let mut out: BTreeMap<RelayId, BTreeMap<u32, HistorySum>> = BTreeMap::new();
+    for r in latest(rows) {
+        if !history(&r) || r.status == "open" {
+            continue;
+        }
+        let sum = out
+            .entry(RelayId(r.relay))
+            .or_default()
+            .entry(month(r.t_to.saturating_sub(1)))
+            .or_default();
+        sum.found = sum.found.saturating_add(r.found);
+        sum.bytes = sum.bytes.saturating_add(r.bytes);
+        sum.pages = sum.pages.saturating_add(u64::from(r.pages));
+        sum.sessions += 1;
+    }
+    out
+}
+
+/// The rows of the month cases: relay 4 in four months and both overflow partitions, relay 5 at the extremes.
+fn month_cases() -> Vec<Row> {
+    let open = |r: Row| Row {
+        status: "open",
+        ended_ms: 0,
+        ..r
+    };
+    let replaced = req(46, 4, NOV + 500, NOV + 600, AT - 9 * H, "ok");
+    let closing = req(44, 4, DEC + 10, DEC + 20, AT - 3 * H, "interrupted");
+    vec![
+        req(40, 4, NOV + 100, DEC, AT - 8 * H, "ok"),
+        // A whole month that covered nothing: `t_from = t_to` is the first second of the next month.
+        Row {
+            method: "neg",
+            ..req(41, 4, DEC, DEC, AT - 7 * H, "refused_size")
+        },
+        req(42, 4, DEC, DEC + 86_400, AT - 6 * H, "ok"),
+        // Empty, with its top at the first second of November: October.
+        req(43, 4, NOV, NOV, AT - 5 * H, "refused_auth"),
+        // An open row and its final row; an open row alone.
+        open(closing.clone()),
+        closing,
+        open(req(45, 4, DEC + 30, DEC + 40, AT - 2 * H, "ok")),
+        // Replaced: the final row of a closed row.
+        replaced.clone(),
+        Row {
+            t_from: NOV + 600,
+            found: 0,
+            bytes: 7,
+            pages: 1,
+            ended_ms: replaced.ended_ms + 1_000,
+            status: "violation",
+            ..replaced
+        },
+        // A live recovery in December: `t_to` is above its started second.
+        Row {
+            t_from: AT_S - 99,
+            t_to: AT_S - 99,
+            started_ms: i64::try_from(AT_S - 100).unwrap() * 1000,
+            ..req(47, 4, 0, 0, AT - 1_000, "interrupted")
+        },
+        // A live session that ended.
+        Row {
+            method: "live",
+            ..req(48, 4, 0, 0, AT - 1_000, "ok")
+        },
+        // The edges of the partitions: the last second of partition 0, the first of 2020-01, the last of 2039-12, the
+        // first of partition 1.
+        req(50, 4, MONTHS[0].0 - 10, MONTHS[0].0, AT - 10 * H, "ok"),
+        req(51, 4, MONTHS[0].0, MONTHS[0].0 + 1, AT - 10 * H, "ok"),
+        Row {
+            started_ms: i64::try_from(PARTITION_1).unwrap() * 1000,
+            ended_ms: i64::try_from(PARTITION_1).unwrap() * 1000 + H,
+            ..req(52, 4, PARTITION_1 - 5, PARTITION_1, 0, "ok")
+        },
+        Row {
+            started_ms: i64::try_from(PARTITION_1).unwrap() * 1000 + 1_000,
+            ended_ms: i64::try_from(PARTITION_1).unwrap() * 1000 + H,
+            ..req(53, 4, PARTITION_1, PARTITION_1 + 1, 0, "ok")
+        },
+        // Sums past `u64::MAX`, the largest pages, and `t_to = 0`.
+        Row {
+            found: u64::MAX,
+            bytes: u64::MAX,
+            pages: u32::MAX,
+            ..req(60, 5, OCT, OCT + 10, AT - H, "ok")
+        },
+        Row {
+            method: "neg",
+            found: u64::MAX,
+            bytes: 1,
+            pages: u32::MAX,
+            ..req(61, 5, OCT + 10, OCT + 20, AT - H, "ok")
+        },
+        req(62, 5, 0, 0, AT - H, "refused_age"),
+    ]
+}
+
+// Property: per relay and month, the sums of `found`, `bytes` and `pages` of the closed history sessions and their
+// count equal the fold of the same rows: an open row alone is out, an open row and its final row count once, a replaced
+// row counts by its final row, a `live` session and a live recovery `req` row are out; a session counts in the month of
+// its top second, so a window that covered nothing at the start of a month counts in the month before; the edges of
+// partitions 0 and 1, sums past `u64::MAX`, `t_to = 0`, and the cases of `reads_sessions` (with relay `u32::MAX`).
+// Read as the user `collect`, before and after a merge. Source of truth: the fold above, from the merge rule and the
+// columns of docs/spec/data.md#sessions, the history rule of docs/spec/collect.md#history-asks, and the month table
+// above for docs/spec/data.md#partitions.
+#[tokio::test]
+async fn history_sums() {
+    let db = TempDb::new().await;
+    let mut rows = cases();
+    rows.extend(month_cases());
+    insert_unmerged(&db, &rows).await;
+    let collect = db.store_as("collect").await;
+    let want = sums(&rows);
+    assert_eq!(collect.history_sums().await.unwrap(), want);
+
+    // The fold names each case, so the read cannot pass empty.
+    let sum = |found, bytes, pages, sessions| HistorySum {
+        found,
+        bytes,
+        pages,
+        sessions,
+    };
+    let r4 = &want[&RelayId(4)];
+    assert_eq!(
+        r4.keys().copied().collect::<Vec<u32>>(),
+        [0, 1, 202_001, 202_610, 202_611, 202_612, 203_912]
+    );
+    // 40, 41 and 46 (by its final row).
+    assert_eq!(
+        r4[&202_611],
+        sum(50 + 51, 1_040 + 1_041 + 7, 41 + 42 + 1, 3)
+    );
+    // 42 and 44 (once).
+    assert_eq!(r4[&202_612], sum(52 + 54, 1_042 + 1_044, 43 + 45, 2));
+    assert_eq!(r4[&202_610].sessions, 1);
+    assert_eq!(
+        want[&RelayId(5)],
+        BTreeMap::from([
+            (0, sum(72, 1_062, 63, 1)),
+            (202_610, sum(u64::MAX, u64::MAX, 2 * u64::from(u32::MAX), 2))
+        ])
+    );
+    assert!(want.contains_key(&RelayId(u32::MAX)));
+
+    optimize(&db).await;
+    assert_eq!(collect.history_sums().await.unwrap(), want);
+}
+
+// Property: a read while final rows land gives the fold of the rows inserted before it: a session closed during the
+// read counts once or not yet, never as its open row and its final row. Source of truth: the fold of each prefix of
+// the inserts, in the order of the test.
+#[tokio::test]
+async fn history_sums_while_sessions_close() {
+    let db = TempDb::new().await;
+    let finals: Vec<Row> = (0..20)
+        .map(|i| req(200 + i, 6, NOV + i * 10, NOV + i * 10 + 5, AT - H, "ok"))
+        .collect();
+    let opens: Vec<Row> = finals
+        .iter()
+        .map(|r| Row {
+            status: "open",
+            ended_ms: 0,
+            ..r.clone()
+        })
+        .collect();
+    insert_unmerged(&db, &opens).await;
+    let collect = db.store_as("collect").await;
+    let write = async {
+        for r in &finals {
+            insert(db.clickhouse(), r).await;
+        }
+    };
+    let read = async {
+        let mut seen = Vec::new();
+        loop {
+            let got = collect.history_sums().await.unwrap();
+            let n = got
+                .get(&RelayId(6))
+                .map_or(0, |m| usize::try_from(m[&202_611].sessions).unwrap());
+            let mut rows = opens.clone();
+            rows.extend_from_slice(&finals[..n]);
+            assert_eq!(got, sums(&rows));
+            seen.push(n);
+            if n == finals.len() {
+                return seen;
+            }
+        }
+    };
+    let ((), seen) = tokio::join!(write, read);
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
 }

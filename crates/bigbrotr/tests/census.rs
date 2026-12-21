@@ -464,7 +464,7 @@ mod health {
             let clock = clock.clone();
             tokio::spawn(async move {
                 let metrics = CensusMetrics::default();
-                cycle::run(&store, held, &net, true, &clock, &metrics, async {
+                cycle::run(&store, held, &net, None, &clock, &metrics, async {
                     let _ = stopped.await;
                 })
                 .await
@@ -770,7 +770,7 @@ mod pace {
             coordination,
             gap,
         );
-        let mut checks = Checks::new(&net);
+        let mut checks = Checks::new(&net, None);
         let first = Instant::now();
         let drive = async {
             loop {

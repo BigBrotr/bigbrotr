@@ -935,15 +935,50 @@ fn row0_counts_a_late_copy_again() {
     assert_eq!(once.missing, 1);
 }
 
-/// A container of its own, removed at the end.
+/// A container of its own, removed at the end with its anonymous volumes: the engine images declare a `VOLUME`
+/// (docs/spec/code.md#own-engine).
 struct TempContainer(String);
 
 impl Drop for TempContainer {
     fn drop(&mut self) {
         let _ = std::process::Command::new("docker")
-            .args(["rm", "-f", &self.0])
+            .args(["rm", "-f", "-v", &self.0])
             .output();
     }
+}
+
+/// The names of the volumes that the container `id` mounts.
+fn volumes(id: &str) -> Vec<String> {
+    let names = docker(&[
+        "inspect",
+        "-f",
+        "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}",
+        id,
+    ]);
+    names.split_whitespace().map(str::to_owned).collect()
+}
+
+/// Whether Docker has the volume `name`.
+fn volume_exists(name: &str) -> bool {
+    std::process::Command::new("docker")
+        .args(["volume", "inspect", name])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+// Property: a container of a test leaves no volume: the anonymous volume of the `VOLUME` of the PostgreSQL 18 image
+// goes with the container when its `TempContainer` is dropped. Source of truth: `docker volume inspect` of the volume
+// that `docker inspect` names in the mounts of the container.
+#[test]
+fn a_temp_container_leaves_no_volume() {
+    let container = limited_container(RUNS_ON);
+    let mounted = volumes(&container.0);
+    assert_eq!(mounted.len(), 1, "{mounted:?}");
+    assert!(volume_exists(&mounted[0]));
+    drop(container);
+    assert!(!volume_exists(&mounted[0]), "{} is left", mounted[0]);
 }
 
 fn docker(args: &[&str]) -> String {
@@ -2425,16 +2460,20 @@ struct TempStack {
 impl Drop for TempStack {
     fn drop(&mut self) {
         let _ = self.stack.run(&["down", "-v", "--timeout", "5"]);
+        let _ = stack::remove_images(self.stack.project());
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
 /// The service `collect`: the PostgreSQL 18 image of compose.yaml with the restart policy `on-failure`. On the first
 /// start of its container it waits for /dev/shm/go, then exits with 1, once; every later start runs on until `TERM`.
-/// The product image has no shell, and `docker kill` starts no restart policy.
+/// The product image has no shell, and `docker kill` starts no restart policy. A tmpfs holds the `VOLUME` of the
+/// image: a recreate hands an anonymous volume on to the new container, and then neither `rm -v` nor `down -v`
+/// removes it (docs/spec/code.md#own-engine).
 const EXITS_ONCE: &str = "services:\n  collect:\n    image: postgres:18\n    restart: on-failure\n    \
-    entrypoint: [\"sh\", \"-c\"]\n    command: [\"trap 'exit 0' TERM; if [ -e /once ]; then sleep 1000000 & wait; \
-    exit 0; fi; while [ ! -e /dev/shm/go ]; do sleep 0.05; done; touch /once; exit 1\"]\n";
+    tmpfs: [/var/lib/postgresql]\n    entrypoint: [\"sh\", \"-c\"]\n    command: [\"trap 'exit 0' TERM; \
+    if [ -e /once ]; then sleep 1000000 & wait; exit 0; fi; while [ ! -e /dev/shm/go ]; do sleep 0.05; done; \
+    touch /once; exit 1\"]\n";
 
 /// A Compose project of the test, of the compose file `text`, in a folder of its own.
 fn temp_stack(text: &str) -> TempStack {
@@ -2447,6 +2486,62 @@ fn temp_stack(text: &str) -> TempStack {
         .unwrap()
         .in_project(&name);
     TempStack { stack, dir }
+}
+
+/// A service that Compose builds: the PostgreSQL 18 image of compose.yaml with one label more, tagged with the
+/// project as tests/load/compose.yaml tags the collect image.
+const BUILT: &str = "services:\n  built:\n    build: {context: ., dockerfile_inline: \"FROM postgres:18\\nLABEL \
+    bigbrotr.test=built\\n\"}\n    image: bigbrotr-loadtest/test:${BB_LOAD_TAG:?}\n";
+
+// Property: `remove_images` removes the tag of each image that Compose built for its project, and nothing else: the
+// image that another project built from the same file stays, and so does the image that both were built from
+// (`postgres:18`); an image that a container still uses stays, and the call fails; a call with nothing to remove is
+// no error, as at the end of a run that built nothing. A dropped `TempStack` removes the images of its project too.
+// Source of truth: the tags that `docker image ls` lists, and the label `com.docker.compose.project` that
+// `docker image inspect` reads on each built image.
+#[test]
+fn remove_images_takes_only_the_tags_of_its_project() {
+    let (a, b) = (temp_stack(BUILT), temp_stack(BUILT));
+    let tag = |t: &TempStack| format!("bigbrotr-loadtest/test:{}", t.stack.project());
+    let exists = |image: &str| !docker(&["image", "ls", "-q", image]).is_empty();
+    for t in [&a, &b] {
+        t.stack.run(&["build", "built"]).unwrap();
+        let label = docker(&[
+            "image",
+            "inspect",
+            "-f",
+            "{{index .Config.Labels \"com.docker.compose.project\"}}",
+            &tag(t),
+        ]);
+        assert_eq!(label, t.stack.project());
+    }
+    let user = TempContainer(docker(&[
+        "run",
+        "-d",
+        "--name",
+        &fresh_name(),
+        "--memory",
+        "32m",
+        "--entrypoint",
+        "sh",
+        &tag(&a),
+        "-c",
+        RUNS_ON,
+    ]));
+    let err = stack::remove_images(a.stack.project())
+        .unwrap_err()
+        .to_string();
+    assert!(err.starts_with("docker image rm"), "{err}");
+    assert!(exists(&tag(&a)));
+    drop(user);
+    stack::remove_images(a.stack.project()).unwrap();
+    assert!(!exists(&tag(&a)));
+    assert!(exists(&tag(&b)));
+    assert!(exists("postgres:18"));
+    stack::remove_images(a.stack.project()).unwrap();
+    let b_tag = tag(&b);
+    drop(b);
+    assert!(!exists(&b_tag));
 }
 
 /// The services of tests/load/compose.yaml with `migrate` in the busybox image: the shell of the test in place of the
@@ -2589,8 +2684,9 @@ fn migrate_gets_its_secret_files() {
 
 // Property: the reading of the row `idle` (`collect_container`, `collect_started_ms`) is equal at two reads with no
 // start between them; a start by the restart policy and a `docker restart` each change the start time and keep the
-// container; a recreated service changes the container; no container is an error, not a reading. Source of truth:
-// the `die` and `start` events of Docker, and the container Ids that `docker compose` prints.
+// container; a recreated service changes the container; no container is an error, not a reading. Neither container
+// mounts a volume, so the test leaves none. Source of truth: the `die` and `start` events of Docker, the container Ids
+// that `docker compose` prints, and the mounts that `docker inspect` lists.
 #[test]
 fn every_start_of_a_service_changes_its_reading() {
     use bigbrotr_replay::loadtest::idle::reading;
@@ -2603,6 +2699,7 @@ fn every_start_of_a_service_changes_its_reading() {
     assert!(a.started_ms > 0);
     assert_eq!(reading(s, "collect").unwrap(), a);
     let id = a.container.clone();
+    assert_eq!(volumes(&id), Vec::<String>::new());
 
     let mut events = Events::follow(&id);
     docker(&["exec", &id, "touch", "/dev/shm/go"]);
@@ -2631,6 +2728,8 @@ fn every_start_of_a_service_changes_its_reading() {
     let ids = s.run(&["ps", "-a", "-q", "--no-trunc", "collect"]).unwrap();
     assert_eq!(recreated.container, ids.trim());
     assert_ne!(recreated.container, a.container);
+
+    assert_eq!(volumes(&recreated.container), Vec::<String>::new());
 
     s.run(&["rm", "-s", "-f", "collect"]).unwrap();
     let err = reading(s, "collect").unwrap_err().to_string();
@@ -3023,9 +3122,8 @@ mod readload {
         COPIES, Clients, FED_EVENTS_PER_S, POINT_CLIENTS, PhaseMeasures, Read, SCAN_CLIENTS,
         chain_of, lookup_ids, measures_of,
     };
-    use bigbrotr_replay::loadtest::stack;
 
-    use super::{TempCh, code_md_measures, fresh_name, numbers, row0, stage_row};
+    use super::{TempCh, TempStack, code_md_measures, numbers, row0, stage_row, temp_stack};
 
     // Property: the ids that the lookup clients draw from are the `n` ids of the served log with the least
     // `cityHash64`: with no line, none; with a log inside the part of the hash range that `lookup_ids` groups
@@ -3176,52 +3274,44 @@ mod readload {
         assert!(why[0].starts_with("point_p99_ms"), "{why:?}");
     }
 
-    /// A ClickHouse 26.8 of the test's own Compose project, removed at the end: the user `reader` is global, so the
-    /// test makes it on an engine that no other test shares.
-    struct OwnEngine {
-        stack: stack::Stack,
-        dir: std::path::PathBuf,
-    }
+    /// The `mem_limit` of `ENGINE`, 2g.
+    const ENGINE_MEMORY: u64 = 2 << 30;
 
-    impl Drop for OwnEngine {
-        fn drop(&mut self) {
-            let _ = self.stack.run(&["down", "-v", "--timeout", "5"]);
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
+    /// A ClickHouse 26.8 of the test's own Compose project: the user `reader` is global, so the test makes it on an
+    /// engine that no other test shares. Under a memory limit, on a port of 127.0.0.1 that Docker chooses
+    /// (docs/spec/code.md#own-engine).
     const ENGINE: &str = "services:\n  clickhouse:\n    image: clickhouse/clickhouse-server:26.8\n    \
-        ports: [\"127.0.0.1:${BB_LOAD_CH_PORT:?}:8123\"]\n    environment: {CLICKHOUSE_USER: bigbrotr, \
+        mem_limit: 2g\n    ports: [\"127.0.0.1::8123\"]\n    environment: {CLICKHOUSE_USER: bigbrotr, \
         CLICKHOUSE_PASSWORD: bigbrotr, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: \"1\"}\n    healthcheck: {test: \
         [\"CMD-SHELL\", \"clickhouse-client --host \\\"$$(hostname -i)\\\" --user bigbrotr --password bigbrotr -q \
         'SELECT 1'\"], interval: 1s, retries: 120}\n";
 
-    /// `OwnEngine` with the user `reader`, `settings` its user settings (empty: none); the admin client, then the
-    /// reader client.
-    fn reader_engine(settings: &str) -> (OwnEngine, Ch, Ch) {
-        let name = fresh_name();
-        let dir = std::env::temp_dir().join(&name);
-        std::fs::create_dir_all(&dir).unwrap();
-        let compose = dir.join("compose.yaml");
-        std::fs::write(&compose, ENGINE).unwrap();
-        let engine = OwnEngine {
-            stack: stack::Stack::prepare(&compose, &dir, &[], &[], "24GB", 0.0)
-                .unwrap()
-                .in_project(&name),
-            dir,
-        };
+    /// The stack of `ENGINE`, up, with the user `reader`, `settings` its user settings (empty: none); the admin
+    /// client, then the reader client.
+    fn reader_engine(settings: &str) -> (TempStack, Ch, Ch) {
+        let engine = temp_stack(ENGINE);
         engine
             .stack
             .run(&["up", "-d", "--wait", "--wait-timeout", "120"])
             .unwrap();
-        let admin = Ch::parse(&engine.stack.ch_url()).unwrap();
+        let memory = std::fs::read_to_string(
+            engine
+                .stack
+                .cgroup("clickhouse")
+                .unwrap()
+                .join("memory.max"),
+        )
+        .unwrap();
+        assert_eq!(memory.trim(), ENGINE_MEMORY.to_string());
+        let addr = engine.stack.run(&["port", "clickhouse", "8123"]).unwrap();
+        let admin = Ch::parse(&format!("http://bigbrotr:bigbrotr@{}", addr.trim())).unwrap();
         admin
             .query(&format!(
                 "CREATE USER reader IDENTIFIED WITH sha256_password BY 'bigbrotr' {settings}"
             ))
             .unwrap();
         admin.query("GRANT SELECT ON *.* TO reader").unwrap();
-        let reader = Ch::parse(&engine.stack.reader_url()).unwrap();
+        let reader = Ch::parse(&format!("http://reader:bigbrotr@{}", addr.trim())).unwrap();
         (engine, admin, reader)
     }
 
@@ -4716,7 +4806,8 @@ mod image {
     }
 
     /// The stack of tests/load/compose.yaml copied into the tree `dir`, in a project of the test, with the image of
-    /// that project removed at the end. Its compose file builds the tree, as tests/load/compose.yaml builds a checkout.
+    /// that project removed at the end (`TempStack`). Its compose file builds the tree, as tests/load/compose.yaml
+    /// builds a checkout.
     struct TreeStack(TempStack);
 
     impl TreeStack {
@@ -4756,14 +4847,6 @@ mod image {
         /// network of the project, and a busy host can have no address pool left for it.
         fn output(&self) -> String {
             docker(&["run", "--rm", &self.image()])
-        }
-    }
-
-    impl Drop for TreeStack {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("docker")
-                .args(["rmi", "-f", &self.image()])
-                .output();
         }
     }
 
