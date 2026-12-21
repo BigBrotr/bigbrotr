@@ -684,7 +684,7 @@ mod pace {
             waits: Arc::default(),
         });
         let clock: Arc<dyn Clock> = turns.clone();
-        let mut checks = Checks::new(Net::new(
+        let net = Net::new(
             Guard::default(),
             hosts,
             Table::with_cdn(
@@ -695,7 +695,8 @@ mod pace {
             clock,
             coordination,
             gap,
-        ));
+        );
+        let mut checks = Checks::new(&net);
         let first = Instant::now();
         let drive = async {
             loop {

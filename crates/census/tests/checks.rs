@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::checks::{Checked, Checks, Net};
+use bigbrotr_census::cycle::Held;
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CheckStatus, Network};
+use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::addr::{CdnRanges, Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -22,9 +23,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Header, Hostile, Rate, Refusal, Server};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::{
-    CensusEpoch, CheckKind, CheckRow, Family, RelayCopy, Round, RoundRow, Tcp,
-};
+use bigbrotr_store::writer::{CheckKind, CheckRow, Family, Round, RoundRow, Tcp};
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
 const T0: i64 = 1_796_853_600_000;
@@ -70,21 +69,22 @@ impl Clock for Virtual {
     }
 }
 
-/// The checks of a census on `db` at the clock `census`, with `hosts` as the resolver and `cdn` as the CDN ranges.
-async fn checks(db: &TempDb, census: &Manual, hosts: Fixed, cdn: CdnRanges) -> Checks<Fixed> {
+/// The dialer of the checks of a census on `db` at the clock `census`, with `hosts` as the resolver and `cdn` as the
+/// CDN ranges.
+async fn dialer(db: &TempDb, census: &Manual, hosts: Fixed, cdn: CdnRanges) -> Net<Fixed> {
     let clock = Arc::new(Virtual {
         census: census.clone(),
         waited_ms: AtomicU64::new(0),
     });
     // Paced at the census gap of the default key: 200 ms (docs/spec/census.md#pace, rule 6).
-    Checks::new(Net::new(
+    Net::new(
         Guard::default(),
         hosts,
         Table::with_cdn(clock.clone(), &NetMetrics::default(), cdn),
         clock,
         Coordination::connect(&db.postgres_url()).await.unwrap(),
         Duration::from_millis(200),
-    ))
+    )
 }
 
 fn config(relays: usize, hostile: Vec<Hostile>) -> Config {
@@ -154,51 +154,23 @@ fn at(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
 }
 
-/// Writes `checked` as round `number` through the census writer, with the copies of its relays read here from the
-/// registry, as one census epoch.
-async fn store(db: &TempDb, checked: Checked, number: u32, started: i64) {
-    let mut e = CensusEpoch::new();
-    for h in checked.hosts {
-        e.push_host_copy(h).unwrap();
-    }
-    let mut ids: Vec<i32> = checked
-        .rows
-        .iter()
-        .map(|r| i32::try_from(r.relay).unwrap())
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    for r in db
-        .postgres()
-        .query(
-            "SELECT id, url, host, norm_version, secret_path, (extract(epoch FROM discovered_at) * 1000)::bigint, \
-               discovered_source FROM relay WHERE id = ANY($1)",
-            &[&ids],
-        )
-        .await
-        .unwrap()
-    {
-        e.push_relay_copy(RelayCopy {
-            id: RelayId(u32::try_from(r.get::<_, i32>(0)).unwrap()),
-            url: r.get(1),
-            network: Network::Clearnet,
-            host: u32::try_from(r.get::<_, i32>(2)).unwrap(),
-            norm_version: u8::try_from(r.get::<_, i16>(3)).unwrap(),
-            secret_path: r.get(4),
-            discovered_at_ms: r.get(5),
-            discovered_source: r.get(6),
-        })
-        .unwrap();
-    }
+/// Writes `checked` as round `number`, `[started, finished)`, through the census writer: the epoch of the loop of
+/// rounds (`Held::epoch`, the copies read on the session of the census lock), then its `rounds` row.
+async fn commit(
+    db: &TempDb,
+    held: &Held,
+    checked: Checked,
+    number: u32,
+    started: i64,
+    finished: i64,
+) {
     let round = Round::open(number, bigbrotr_census::cycle::MONITOR);
-    for row in checked.rows {
-        e.push_check(&round, row).unwrap();
-    }
+    let mut e = held.epoch(&round, checked).await.unwrap();
     e.push_round(
         round,
         RoundRow {
             started_ms: started,
-            finished_ms: started + PERIOD,
+            finished_ms: finished,
             canary_ok: true,
             unknown: false,
             subjects: 0,
@@ -262,7 +234,8 @@ mod monitor {
             ids.push(relay(&db, &url, "active", "up").await);
         }
         let clock = Manual::new(T0);
-        let mut census = checks(&db, &clock, hosts, CdnRanges::default()).await;
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let mut census = Checks::new(&dialer);
         let store = db.store_as("census").await;
 
         let close = async {
@@ -359,8 +332,7 @@ mod monitor {
         );
         assert!(refused_until(&db, ids[6]).await.unwrap() >= at(T0 + 120_000));
 
-        // One copy of each host, and the census time of each check.
-        assert_eq!(checked.hosts.len(), 7);
+        // The census time of each check, and its host.
         assert!(checked.rows.iter().all(|r| r.at_ms == T0 && r.host != 0));
     }
 }
@@ -383,7 +355,8 @@ mod dial {
         hosts.0.insert(host.clone(), vec![v6.ip(), v4.ip()]);
         relay(&db, &format!("ws://{host}:{}", v4.port()), "active", "up").await;
         let clock = Manual::new(T0);
-        let mut census = checks(&db, &clock, hosts, CdnRanges::default()).await;
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let mut census = Checks::new(&dialer);
         let store = db.store_as("census").await;
         let mut opens = Vec::new();
         for k in 0..3 {
@@ -429,13 +402,16 @@ mod dial {
 mod host {
     use super::*;
 
-    // Property: a replay host with 40 relays, both roles, 2 simulated hours of 5-min rounds: the census interval of
-    // the host is 60 min (each relay checked once in the first hour, which collect leaves alone); in the second hour
-    // collect counts 12 connections to one relay and 1 to each of 30 others, and the census opens only what the host
-    // has left: 18, none to the relay at its 12 (a budget at 0 for that relay). In every clock hour the connections of
-    // both roles are at most 12 per relay and 60 for the host. Source of truth: docs/spec/census.md#pace, rule 2 (the
-    // 40-relay example), docs/spec/collect.md#limits; the hourly counts of `relay_status` read with
-    // `Coordination::host`, and the upgrades that the replay relays counted.
+    // Property: a replay host with 40 relays, both roles, 2 simulated hours of 5-min rounds, each round stored as the
+    // loop of rounds stores it: the census interval of the host is 60 min (each relay checked once in the first hour,
+    // which collect leaves alone); in the second hour collect counts 12 connections to one relay and 1 to each of 30
+    // others, and the census opens only what the host has left: 18, none to the relay at its 12 (a budget at 0 for
+    // that relay). In each UTC clock hour the stored census `open` rows and the connections of collect are at most 12
+    // per relay and 60 for the host, and together they are the hourly count of the budget. Source of truth:
+    // docs/spec/census.md#pace, rules 2 and 6 (the 40-relay example; the connections of a clock hour counted from
+    // `checks` are those of the budget), docs/spec/collect.md#limits, docs/EXIT.md#v0.3 row 11; the `checks` rows
+    // counted with SQL, the hourly counts of `relay_status` read with `Coordination::host`, and the upgrades that the
+    // replay relays counted.
     #[tokio::test]
     async fn budget_enforced() {
         let db = TempDb::new().await;
@@ -462,17 +438,18 @@ mod host {
         .unwrap();
         let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
         let clock = Manual::new(T0);
-        let mut census = checks(&db, &clock, hosts, CdnRanges::default()).await;
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let mut census = Checks::new(&dialer);
         let store = db.store_as("census").await;
+        let held = bigbrotr_census::cycle::start(&store).await.unwrap();
 
         let slice = 5 * MIN;
-        let mut census_per_hour: [HashMap<u32, usize>; 2] = Default::default();
+        let mut budget = Vec::new();
         for k in 0..24 {
             let started = T0 + k * slice;
             if k == 12 {
                 // The end of hour 1, as the budget columns count it: the census alone.
-                let h1 = coordination.host(host, at(started - 1)).await.unwrap();
-                assert_eq!(h1.conns_hour, 40);
+                budget.push(coordination.host(host, at(started - 1)).await.unwrap());
                 // collect, in the second hour: 12 to relay 0, 1 to each of relays 1 to 30.
                 for _ in 0..12 {
                     coordination
@@ -492,32 +469,51 @@ mod host {
                 .round(&store, &clock, started, started + slice)
                 .await
                 .unwrap();
-            for r in checked.rows.iter().filter(|r| r.kind == CheckKind::Open) {
-                assert_ne!(r.status, CheckStatus::Skip, "{r:?}");
-                *census_per_hour[usize::try_from(k / 12).unwrap()]
-                    .entry(r.relay)
-                    .or_default() += 1;
-            }
+            let number = u32::try_from(k + 1).unwrap();
+            commit(&db, &held, checked, number, started, started + slice).await;
         }
-        // Hour 1: each relay once, 60 min apart in the interval; hour 2: 60 - 42 for the census, none to relay 0.
-        assert_eq!(census_per_hour[0].len(), 40);
-        assert!(census_per_hour[0].values().all(|n| *n == 1));
-        let h2: usize = census_per_hour[1].values().sum();
-        assert_eq!(h2, 18, "{:?}", census_per_hour[1]);
-        assert!(!census_per_hour[1].contains_key(&ids[0].0));
-        for (relay, n) in &census_per_hour[1] {
-            let collect = if *relay == ids[0].0 {
+        budget.push(coordination.host(host, at(T0 + 119 * MIN)).await.unwrap());
+        let collect = |relay: u32| {
+            if relay == ids[0].0 {
                 12
-            } else if ids[1..=30].iter().any(|i| i.0 == *relay) {
+            } else if ids[1..=30].iter().any(|i| i.0 == relay) {
                 1
             } else {
                 0
-            };
-            assert!(n + collect <= 12);
-        }
-        let h2_counted = coordination.host(host, at(T0 + 119 * MIN)).await.unwrap();
-        assert_eq!(h2_counted.conns_hour, 60);
-        // Each census connection reached its relay once: the counts are real connections.
+            }
+        };
+
+        // The stored census rows: (relay, host, UTC hour, `open` rows, `skip` among them, `read` rows).
+        let rows: Vec<(u32, u32, i64, u64, u64, u64)> = db
+            .clickhouse()
+            .query(
+                "SELECT relay, host, intDiv(toUnixTimestamp64Milli(at), 3600000) * 3600000 AS hour, \
+                   countIf(type = 'open'), countIf(type = 'open' AND status = 'skip'), countIf(type = 'read') \
+                 FROM checks WHERE method < 128 GROUP BY relay, host, hour ORDER BY hour, relay",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        assert!(
+            rows.iter().all(|r| r.1 == host && r.4 == 0 && r.5 == r.3),
+            "{rows:?}"
+        );
+        let hour = |h: i64| rows.iter().filter(move |r| r.2 == h);
+        // Hour 1: each relay once, 60 min apart in the interval; hour 2: 60 - 42 for the census, none to relay 0.
+        assert_eq!(hour(T0).count(), 40);
+        assert!(hour(T0).all(|r| r.3 == 1));
+        assert!(hour(T0 + 60 * MIN).all(|r| r.0 != ids[0].0 && r.3 + collect(r.0) <= 12));
+        let opens = |h: i64| hour(h).map(|r| r.3).sum::<u64>();
+        assert_eq!((opens(T0), opens(T0 + 60 * MIN)), (40, 18));
+        assert_eq!(rows.iter().map(|r| r.2).max(), Some(T0 + 60 * MIN));
+        // The host in each hour: the census rows and collect's 42 are the count of the budget, at its ceiling of 60.
+        let counted = |h: i64, collect: u64| i64::try_from(opens(h) + collect).unwrap();
+        assert_eq!(
+            (budget[0].conns_hour, budget[1].conns_hour),
+            (counted(T0, 0), counted(T0 + 60 * MIN, 42))
+        );
+        assert_eq!(budget[1].conns_hour, 60);
+        // Each stored `open` row reached its relay once: the counts are real connections.
         let upgrades: usize = (0..40).map(|i| net.counters(i).upgrades.len()).sum();
         assert_eq!(upgrades, 58);
     }
@@ -596,7 +592,8 @@ async fn pause_rounds() {
         .await
         .unwrap();
     let clock = Manual::new(T0);
-    let mut census = checks(&db, &clock, hosts, CdnRanges::default()).await;
+    let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+    let mut census = Checks::new(&dialer);
     let store = db.store_as("census").await;
     let paused = [
         (
@@ -699,7 +696,8 @@ mod cycle {
         }
         let cdn = CdnRanges::parse("127.0.0.3/32 testcdn https://cdn.example/ranges\n").unwrap();
         let clock = Manual::new(T0);
-        let mut census = checks(&db, &clock, hosts, cdn).await;
+        let dialer = dialer(&db, &clock, hosts, cdn).await;
+        let mut census = Checks::new(&dialer);
         let store = db.store_as("census").await;
         let checked = census.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
         let opens: Vec<&CheckRow> = checked
@@ -710,7 +708,8 @@ mod cycle {
         assert_eq!(opens.len(), 9);
         assert!(opens.iter().all(|r| r.status == CheckStatus::Ok));
         assert_eq!(opens.iter().filter(|r| r.cdn == "testcdn").count(), 3);
-        store_rows(&db, checked).await;
+        let held = bigbrotr_census::cycle::start(&store).await.unwrap();
+        commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
 
         let addresses = status::addresses(&store).await.unwrap();
         let read = store.census_status().await.unwrap();
@@ -718,9 +717,5 @@ mod cycle {
         assert_eq!(doc.registry.relays, 9);
         assert_eq!((doc.active.addresses, doc.active.addresses_cdn), (2, 1));
         assert_eq!((doc.dormant.addresses, doc.dormant.addresses_cdn), (0, 0));
-    }
-
-    async fn store_rows(db: &TempDb, checked: Checked) {
-        store(db, checked, 1, T0).await;
     }
 }

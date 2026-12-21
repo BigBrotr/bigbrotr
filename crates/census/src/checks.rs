@@ -1,7 +1,6 @@
 //! The `open` + `read` checks of a round (docs/spec/census.md#checks, #cadence, #pace): which relays are due, the
 //! budget that the census shares with collect (docs/spec/collect.md#limits), the pause of a refused answer, and the
-//! check itself on a fresh connection. A round holds its rows until it ends, and returns them with the host copies
-//! that they cite.
+//! check itself on a fresh connection. A round holds its rows until it ends; `cycle` stores them with the round.
 //!
 //! Budget, before each dial: the counts and the pause of the host from `Coordination::host`, read anew, so the
 //! connections of collect count; the count of the relay from the `relay_status` rows of the round start; then
@@ -9,12 +8,11 @@
 //! check is late, the relay is due again in the next round, and no row is written. A paused host gets `skip`
 //! `monitor` rows. A refused answer pauses the host in the table of the process and in PostgreSQL, for both roles.
 //!
+//! A check runs in the round of its `at`: one that would start at or after the end of its round does not start in it.
+//! It is late, as at the ceiling, so the rows of a round never hold a time of the next one.
+//!
 //! Hostile relays: an open and a read each end at their timeout (10 s), a message is read up to `MESSAGE_MAX`, and a
 //! relay text never enters a log.
-//!
-//! The loop of rounds does not run these checks yet: a census epoch takes a check row only with the copy of its
-//! relay, which the census cannot read yet (#1950); `cycle` stores them from #1951. The role builds its `Net`, which
-//! its validation attempts use already (`validate`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
@@ -22,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CheckStatus, Health, Network as DocNetwork, RelayState};
+use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Table};
 use bigbrotr_net::dial::{self, Guard, Resolve, Socket};
@@ -33,7 +31,7 @@ use bigbrotr_store::census_reads::CensusRelay;
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{RelayStatus, Socket as SocketState};
-use bigbrotr_store::writer::{CheckKind, CheckRow, HostCopy};
+use bigbrotr_store::writer::{CheckKind, CheckRow};
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
@@ -96,17 +94,16 @@ impl<R> Net<R> {
     }
 }
 
-/// The rows of the checks of one round and the copies of the hosts they cite.
+/// The rows of the checks of one round.
 #[derive(Debug, Default)]
 pub struct Checked {
-    pub hosts: Vec<HostCopy>,
     pub rows: Vec<CheckRow>,
 }
 
-/// The checks of a census run: the relays that waited for the budget in the last round, and the last check of each
-/// `dormant` relay in this run.
-pub struct Checks<R> {
-    net: Net<R>,
+/// The checks of a census run on the dialer of the run: the relays that waited in the last round, and the last check
+/// of each `dormant` relay in this run.
+pub struct Checks<'n, R> {
+    net: &'n Net<R>,
     late: HashSet<RelayId>,
     dormant_checked: HashMap<RelayId, i64>,
 }
@@ -114,12 +111,13 @@ pub struct Checks<R> {
 /// How the check of one relay ended.
 enum Done {
     Rows(Box<[CheckRow; 2]>),
-    /// The host or the relay is at its hourly ceiling, or the count failed: no connection, no row.
+    /// The host or the relay is at its hourly ceiling, the count failed, or the round ended before the check started:
+    /// no connection, no row.
     Late,
 }
 
-impl<R: Resolve + Sync> Checks<R> {
-    pub fn new(net: Net<R>) -> Checks<R> {
+impl<'n, R: Resolve + Sync> Checks<'n, R> {
+    pub fn new(net: &'n Net<R>) -> Checks<'n, R> {
         Checks {
             net,
             late: HashSet::new(),
@@ -129,7 +127,8 @@ impl<R: Resolve + Sync> Checks<R> {
 
     /// The checks of the round `[started, finished)`: each due relay of `Store::census_relays`, on a fresh connection,
     /// the relays of one host one after the other, at most `PARALLEL` hosts at once. The time of each check is the
-    /// time of `clock` at its start.
+    /// time of `clock` at its start; a check whose time would be `finished` or later is late, so each row is inside
+    /// the round.
     pub async fn round(
         &mut self,
         store: &Store,
@@ -159,14 +158,16 @@ impl<R: Resolve + Sync> Checks<R> {
                 *live_on.entry(r.host).or_default() += 1;
             }
         }
-        let mut by_host: BTreeMap<u32, Vec<&CensusRelay>> = BTreeMap::new();
-        for r in &registry.relays {
+        // Owned by host: a stream of borrowed relays would make the future of the round `Send` for one lifetime only,
+        // and the loop of rounds runs on a task of its own.
+        let mut by_host: BTreeMap<u32, Vec<CensusRelay>> = BTreeMap::new();
+        for r in registry.relays {
             let is_due = match (r.state, r.health) {
                 _ if self.late.contains(&r.id) => true,
                 // Only clearnet before v0.5 (docs/spec/census.md#networks).
                 _ if r.network != Network::Clearnet => false,
                 (RelayState::Active, Health::Down) => {
-                    !collect_reads(status(r)) && due(r.id, DOWN_MS, started, finished)
+                    !collect_reads(status(&r)) && due(r.id, DOWN_MS, started, finished)
                 }
                 (RelayState::Active, _) => due(
                     r.id,
@@ -187,14 +188,13 @@ impl<R: Resolve + Sync> Checks<R> {
             }
         }
         let hosts = futures_util::stream::iter(by_host.into_values())
-            .map(|relays| self.host(relays, &statuses, &live_on, clock))
+            .map(|relays| self.host(relays, &statuses, &live_on, clock, finished))
             .buffer_unordered(PARALLEL)
             .collect::<Vec<_>>()
             .await;
         self.late.clear();
         let mut out = Checked::default();
         for (relays, done) in hosts {
-            let mut copied = false;
             for (r, d) in relays.into_iter().zip(done) {
                 match d {
                     Done::Late => {
@@ -205,10 +205,6 @@ impl<R: Resolve + Sync> Checks<R> {
                         if r.state == RelayState::Dormant && rows[0].status != CheckStatus::Skip {
                             self.dormant_checked.insert(r.id, rows[0].at_ms);
                         }
-                        if !copied {
-                            out.hosts.push(host_copy(r));
-                            copied = true;
-                        }
                         out.rows.extend(*rows);
                     }
                 }
@@ -218,13 +214,14 @@ impl<R: Resolve + Sync> Checks<R> {
     }
 
     /// The checks of the due relays of one host, one after the other, `HOST_GAP` apart.
-    async fn host<'a>(
+    async fn host(
         &self,
-        relays: Vec<&'a CensusRelay>,
+        relays: Vec<CensusRelay>,
         statuses: &HashMap<String, RelayStatus>,
         live_on: &HashMap<u32, u16>,
         clock: &dyn chain::Clock,
-    ) -> (Vec<&'a CensusRelay>, Vec<Done>) {
+        finished: i64,
+    ) -> (Vec<CensusRelay>, Vec<Done>) {
         let mut done = Vec::with_capacity(relays.len());
         let mut dialed = false;
         for r in &relays {
@@ -233,24 +230,29 @@ impl<R: Resolve + Sync> Checks<R> {
             }
             let collect = live_on.get(&r.host).copied().unwrap_or(0);
             let d = self
-                .relay(r, statuses.get(r.url.as_str()), collect, clock)
+                .relay(r, statuses.get(r.url.as_str()), collect, clock, finished)
                 .await;
-            // A check whose host was paused, or that waited for the budget, started no connection.
+            // A check whose host was paused, or that waits, started no connection.
             dialed = matches!(&d, Done::Rows(rows) if rows[0].status != CheckStatus::Skip);
             done.push(d);
         }
         (relays, done)
     }
 
-    /// The check of one relay: the budget, then the `open` and the `read`, then the pause of a refused answer.
+    /// The check of one relay in the round that ends at `finished`: the budget, then the `open` and the `read`, then
+    /// the pause of a refused answer.
     async fn relay(
         &self,
         r: &CensusRelay,
         status: Option<&RelayStatus>,
         collect_sockets: u16,
         clock: &dyn chain::Clock,
+        finished: i64,
     ) -> Done {
         let at_ms = clock.now_ms();
+        if at_ms >= finished {
+            return Done::Late;
+        }
         let at = system_time(at_ms);
         let s = Subject {
             relay: r.id,
@@ -435,19 +437,6 @@ pub fn offset(relay: RelayId, period: i64) -> i64 {
     z ^= z >> 31;
     let period = u64::try_from(period.max(1)).unwrap_or(1);
     i64::try_from(z % period).unwrap_or(0)
-}
-
-fn host_copy(r: &CensusRelay) -> HostCopy {
-    HostCopy {
-        id: r.host,
-        name: r.host_name.clone(),
-        network: match r.network {
-            Network::Clearnet => DocNetwork::Clearnet,
-            Network::Tor => DocNetwork::Tor,
-            Network::I2p => DocNetwork::I2p,
-            Network::Loki => DocNetwork::Loki,
-        },
-    }
 }
 
 pub(crate) fn system_time(ms: i64) -> SystemTime {
