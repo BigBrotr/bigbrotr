@@ -233,13 +233,16 @@ pub struct Args {
     pub today: Day,
     pub full: bool,
     pub disk_free_min: Option<disk::DiskFreeMin>,
+    /// The ClickHouse share of `[resources] memory` in bytes, which sets the memory limit of the reads of the record
+    /// checks (`day::memory`); `None` with no checked configuration file.
+    pub clickhouse_share: Option<u64>,
     /// The backup target, or the error that reading it gave; `None` with no target.
     pub target: Option<Result<crate::ops::backup::target::Target, Error>>,
 }
 
 impl Args {
-    /// The run of a test: today, no `--full`, `disk_free_min` "auto", no backup target, and `wait` in place of
-    /// `ACK_WAIT`, so a test takes the bound away, or reaches it, with no wall clock.
+    /// The run of a test: today, no `--full`, `disk_free_min` "auto", no ClickHouse share, no backup target, and
+    /// `wait` in place of `ACK_WAIT`, so a test takes the bound away, or reaches it, with no wall clock.
     #[cfg(feature = "testkit")]
     pub fn waiting(wait: Duration) -> Args {
         Args {
@@ -247,13 +250,14 @@ impl Args {
             today: day::today(),
             full: false,
             disk_free_min: Some(disk::DiskFreeMin::Auto),
+            clickhouse_share: None,
             target: None,
         }
     }
 }
 
-/// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` of the checked configuration
-/// file and the backup target.
+/// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` and the ClickHouse share of
+/// the checked configuration file, and the backup target.
 pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, Error> {
     check(
         store,
@@ -262,6 +266,7 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
             today: day::today(),
             full,
             disk_free_min: facts.config.as_ref().map(|c| c.disk_free_min),
+            clickhouse_share: facts.config.as_ref().map(|c| c.clickhouse_share),
             target: facts.backup_url.as_ref().map(|_| facts.target()),
         },
     )
@@ -297,6 +302,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         today,
         full,
         disk_free_min,
+        clickhouse_share,
         target,
     } = args;
     let engines = engines(store).await?;
@@ -308,7 +314,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         let before = Run::running(store).await?.into_iter().next();
         let data = data(store).await?;
         let (invariants, checked_to, stored_days, cuts) =
-            invariants(store, wait, today, full).await?;
+            invariants(store, wait, today, full, day::memory(clickhouse_share)).await?;
         let detached = parts::detached(store).await?;
         let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();
@@ -717,13 +723,15 @@ async fn data(store: &Store) -> Result<Data, Error> {
 }
 
 /// The six invariants, the last day whose two record checks are stored, per check the stored days above 0, and the
-/// epochs that a stopped collect cut after their bodies. `Error::EpochInFlight` when an epoch of collect is still in
-/// flight after `wait`: then no count of `events_without_sighting` is true, and none is given.
+/// epochs that a stopped collect cut after their bodies; each read of the record checks has the memory limit `memory`.
+/// `Error::EpochInFlight` when an epoch of collect is still in flight after `wait`: then no count of
+/// `events_without_sighting` is true, and none is given.
 async fn invariants(
     store: &Store,
     wait: Duration,
     today: Day,
     full: bool,
+    memory: u64,
 ) -> Result<(Invariants, Option<Day>, [Vec<Day>; 2], Vec<Cut>), Error> {
     let ch = store.clickhouse();
     let pg = store.postgres();
@@ -768,8 +776,8 @@ async fn invariants(
     for partition in partitions {
         let days = Days { partition, ..days };
         let found = [
-            keys(ch, CHECKS[0], days).await?,
-            keys(ch, CHECKS[1], days).await?,
+            keys(ch, CHECKS[0], days, memory).await?,
+            keys(ch, CHECKS[1], days, memory).await?,
         ];
         if found.iter().any(|k| !k.is_empty()) {
             first.push((days, found));
@@ -795,8 +803,9 @@ async fn invariants(
     let mut sightings_without_event = stored[0].0;
     let mut events_again = HashSet::new();
     for (days, [sightings, events]) in first {
-        sightings_without_event += crate::count(still(ch, sightings, CHECKS[0], days).await?.len());
-        events_again.extend(still(ch, events, CHECKS[1], days).await?);
+        sightings_without_event +=
+            crate::count(still(ch, sightings, CHECKS[0], days, memory).await?.len());
+        events_again.extend(still(ch, events, CHECKS[1], days, memory).await?);
     }
     let (events_cut, cuts) = cut(&events_again, &journal);
     let events_without_sighting = stored[1].0 + events_cut;
@@ -932,35 +941,45 @@ struct Key {
 const ACK_WAIT: Duration = Duration::from_secs(300);
 const ACK_POLL: Duration = Duration::from_millis(100);
 
-/// The keys that break `check` on `days` (`day::keys_sql`). The keys stay in this file: doctor prints counts only.
-/// The keys of the first read are held in this process, about 50 to 90 B each in the set; the second read streams. A
-/// healthy record has none but the epoch in flight and the rows that a crash cut.
-async fn keys(ch: &clickhouse::Client, check: DayCheck, days: Days) -> Result<HashSet<Key>, Error> {
+/// The keys that break `check` on `days` (`day::keys_sql`), read with the memory limit `memory`. The keys stay in this
+/// file: doctor prints counts only. The keys of the first read are held in this process, about 50 to 90 B each in the
+/// set; the second read streams. A healthy record has none but the epoch in flight and the rows that a crash cut.
+async fn keys(
+    ch: &clickhouse::Client,
+    check: DayCheck,
+    days: Days,
+    memory: u64,
+) -> Result<HashSet<Key>, Error> {
     Ok(ch
-        .query(&day::keys_sql(check, days))
+        .query(&day::limited(&day::keys_sql(check, days), memory))
         .fetch_all::<Key>()
         .await
-        .map_err(ch_error(read_at(check)))?
+        .map_err(ch_error(read_at(check, memory)))?
         .into_iter()
         .collect())
 }
 
-/// The keys of `first` that a read of `check` on `days` now finds again, each once.
+/// The keys of `first` that a read of `check` on `days`, with the memory limit `memory`, now finds again, each once.
 async fn still(
     ch: &clickhouse::Client,
     mut first: HashSet<Key>,
     check: DayCheck,
     days: Days,
+    memory: u64,
 ) -> Result<HashSet<Key>, Error> {
     let mut found = HashSet::new();
     if first.is_empty() {
         return Ok(found);
     }
     let mut again = ch
-        .query(&day::keys_sql(check, days))
+        .query(&day::limited(&day::keys_sql(check, days), memory))
         .fetch::<Key>()
-        .map_err(ch_error(read_at(check)))?;
-    while let Some(key) = again.next().await.map_err(ch_error(read_at(check)))? {
+        .map_err(ch_error(read_at(check, memory)))?;
+    while let Some(key) = again
+        .next()
+        .await
+        .map_err(ch_error(read_at(check, memory)))?
+    {
         if let Some(key) = first.take(&key) {
             found.insert(key);
         }
@@ -977,9 +996,12 @@ enum Ended {
     Stopped,
 }
 
-/// What the read of `check` is called in an error.
-fn read_at(check: DayCheck) -> String {
-    format!("read the {}", check.as_str().replace('_', " "))
+/// What the read of `check` with the memory limit `memory` is called in an error.
+fn read_at(check: DayCheck, memory: u64) -> String {
+    format!(
+        "read the {} with a memory limit of {memory} B",
+        check.as_str().replace('_', " ")
+    )
 }
 
 /// Waits until the epoch of collect that was in flight at the call is over: a `batch` row of collect newer than the

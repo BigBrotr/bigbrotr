@@ -10,9 +10,23 @@ use crate::pg::lock::{self, Key};
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
 use crate::{Error, Store, ch_error, pg_error};
 
-/// The memory of the check of one closed day (docs/spec/data.md#write-chain): above the 4 GB of a reader, for the
-/// set of one day's keys (about 0.4 GB at 10 G events) and the read of the other table by those keys.
+/// The most memory of a check of insert days (docs/spec/data.md#write-chain): above the 4 GB of a reader, for the set
+/// of one day's keys (about 0.4 GB at 10 G events) and the read of the other table by those keys.
 const DAY_MEMORY: u64 = 8_000_000_000;
+
+/// The memory limit of each read of a check of insert days, of `maintain` and of `doctor`
+/// (docs/spec/data.md#write-chain): min(8 GB, `share` / 2), where `share` is the ClickHouse share of `[resources]
+/// memory` in bytes (docs/spec/config.md#shares). A read that needs more fails as its own query, and the other half of
+/// the share stays for the inserts of the writer and the merges. `None`, with no checked configuration file: 8 GB. At
+/// least 1 B: ClickHouse reads `max_memory_usage = 0` as no limit.
+pub(super) fn memory(share: Option<u64>) -> u64 {
+    share.map_or(DAY_MEMORY, |s| (s / 2).clamp(1, DAY_MEMORY))
+}
+
+/// `sql`, a read of a check, with the memory limit `memory`; the limit is a setting of the whole query.
+pub(super) fn limited(sql: &str, memory: u64) -> String {
+    format!("{sql} SETTINGS max_memory_usage = {memory}")
+}
 
 /// An insert day: days since 1970-01-01 UTC, the column `ins`.
 pub type Day = i32;
@@ -192,25 +206,36 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
 
 /// Runs the two checks of the closed day `d` and writes one `invariant_day` row each, with the time it took; a check
 /// run again replaces its row. The caller gives a closed day (`closed_days`): no epoch of it is in flight, so one
-/// read is the count. `None`, and no row, while a `prune` or `keep` action is `running` before or after the reads:
-/// between its steps the two checks can count what the action removes in part (docs/spec/data.md#prune-restart),
-/// and a stored count is never read again.
-pub async fn check_day(store: &Store, d: Day, at: SystemTime) -> Result<Option<[Check; 2]>, Error> {
+/// read is the count. Each read has the memory limit of `memory(Some(share))`, with `share` the ClickHouse share of
+/// the file of the caller; a read over it is the error of the call, and no row is written. `None`, and no row, while
+/// a `prune` or `keep` action is `running` before or after the reads: between its steps the two checks can count what
+/// the action removes in part (docs/spec/data.md#prune-restart), and a stored count is never read again.
+pub async fn check_day(
+    store: &Store,
+    d: Day,
+    at: SystemTime,
+    share: u64,
+) -> Result<Option<[Check; 2]>, Error> {
     if !Run::running(store).await?.is_empty() {
         return Ok(None);
     }
+    let memory = memory(Some(share));
     let mut checks = Vec::with_capacity(CHECKS.len());
     for name in CHECKS {
         let start = Instant::now();
         let value: u64 = store
             .clickhouse()
-            .query(&format!(
-                "SELECT count() FROM ({}) SETTINGS max_memory_usage = {DAY_MEMORY}",
-                keys_sql(name, Days::one(d))
+            .query(&limited(
+                &format!("SELECT count() FROM ({})", keys_sql(name, Days::one(d))),
+                memory,
             ))
             .fetch_one()
             .await
-            .map_err(ch_error(format!("check {} of one day", name.as_str())))?;
+            .map_err(ch_error(format!(
+                "check {} of {} with a memory limit of {memory} B",
+                name.as_str(),
+                date(d)
+            )))?;
         checks.push(Check {
             ins: d,
             name,
@@ -260,7 +285,22 @@ pub(super) fn date(d: Day) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::date;
+    use super::{date, memory};
+
+    // Property: the memory limit of a check is min(8 GB, share / 2), 8 GB with no share, and never 0, which ClickHouse
+    // reads as no limit. Source of truth: the rule of docs/spec/data.md#write-chain; the share of `"6GB"` of
+    // docs/spec/config.md#shares, 2.39 GB; `max_memory_usage` in the ClickHouse settings documentation ("0 means
+    // unlimited").
+    #[test]
+    fn memory_of_a_check() {
+        assert_eq!(memory(None), 8_000_000_000);
+        assert_eq!(memory(Some(0)), 1);
+        assert_eq!(memory(Some(1)), 1);
+        assert_eq!(memory(Some(2_388_560_138)), 1_194_280_069);
+        assert_eq!(memory(Some(15_999_999_998)), 7_999_999_999);
+        assert_eq!(memory(Some(16_000_000_002)), 8_000_000_000);
+        assert_eq!(memory(Some(u64::MAX)), 8_000_000_000);
+    }
 
     // Property: an insert day prints as its UTC date. Source of truth: `date -u -d @<d * 86400>` of GNU date.
     #[test]

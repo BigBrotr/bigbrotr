@@ -2218,12 +2218,14 @@ fn backup_run(facts: &Facts) -> BackupCmd {
     }
 }
 
-/// `facts` with the configuration file `path`, checked, with a `disk_free_min` of 1 byte.
+/// `facts` with the configuration file `path`, checked, with a `disk_free_min` of 1 byte and the ClickHouse share of
+/// `"6GB"`.
 fn checked(facts: &Facts, path: &std::path::Path) -> Facts {
     Facts {
         config: Some(Checked {
             path: path.to_owned(),
             disk_free_min: DiskFreeMin::Bytes(1),
+            clickhouse_share: super::SHARE_6GB,
         }),
         ..facts.clone()
     }
