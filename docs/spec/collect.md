@@ -302,7 +302,7 @@ Why 10 s in 60 s: at the live rate cap of 500 events/s, 10 s is 5,000 events, un
 | `CLOSED` with `rate-limited:` | End of session; the host pause ([#backoff](#backoff)); after it, a new subscription and the recovery `req`. | `refused` |
 | A `NOTICE` of the refused class | The host pause; the live subscription stays open and is read. | stays open |
 | Other `CLOSED`, socket closed, TLS error, two missed pongs | End of session, failure ladder. | `interrupted` |
-| Reading paused more than 10 s in 60 s (bucket, permits, cold quota, ClickHouse down) | Ends at the instant reading stopped; after 60 s of reading without a pause a new session and the recovery `req`; the third such end within 1 h: `CLOSE` for 1 h, then one recovery `req`. | `interrupted`, then a new `open` |
+| Reading paused more than 10 s in 60 s (bucket, permits, cold quota, ClickHouse down) | Ends at the instant reading stopped; after 60 s of reading without a pause a new session and the recovery `req`; the third pass that rule 3 counts within 1 h: `CLOSE` for 1 h, then one recovery `req`. | `interrupted`, then a new `open` |
 | `CLOSE` sent by a disk guard | Ends at that instant; the socket stays; on resume a new subscription and the recovery `req`. | `interrupted` |
 | More than 1% invalid ids or signatures | Close, violation wait from 15 min. | `violation` |
 | 24 h since the session opened | Close the subscription and open a new one on the same socket; the switch is covered by the recovery `req` (below). | `ok`, then a new `open` |

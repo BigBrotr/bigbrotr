@@ -1426,7 +1426,7 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then `checked N · bad id N · bad signature N` and the first 100 bad ids. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). `--sample 0` is a usage error: it would check nothing. | 0 all good; 3 at least one bad row, or a schema older than this binary as for `reconcile`; 2 `--sample 0`; 1 engine unreachable |
 | `schema json <command>` · `schema metrics` · `schema docs` · `schema openapi` | the JSON Schema of the `--json` document of a command; the name, type, unit and help text of every metric, as Markdown; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`); the OpenAPI document, the bytes that `/openapi.json` serves | 0; 2 for an unknown command |
 
-Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`), v0.6 (`open`)
+Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`), v0.6 (`open`, `schema openapi`)
 
 <a id="errors"></a>
 ## Errors under stress
