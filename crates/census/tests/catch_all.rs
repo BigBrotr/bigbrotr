@@ -6,10 +6,11 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr};
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::catch_all::Tester;
@@ -672,4 +673,106 @@ async fn in_the_run() {
         assert_eq!(random, usize::from(!listed), "listed: {listed}");
         assert_eq!(endpoint(&db, "run.test", port, "").await.is_some(), !listed);
     }
+}
+
+/// A host that accepts each TCP connection and never answers, so a census dial holds its connection until its open
+/// timeout (10 s) ends it. It counts the connections open at once, and keeps the request path of each closed one.
+#[derive(Default)]
+struct Silent {
+    open: AtomicUsize,
+    most: AtomicUsize,
+    closed: Mutex<Vec<String>>,
+}
+
+impl Silent {
+    /// Listens on a port of 127.0.0.1, one thread per connection.
+    fn spawn() -> (SocketAddr, Arc<Silent>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let silent = Arc::new(Silent::default());
+        let of = Arc::clone(&silent);
+        std::thread::spawn(move || {
+            for tcp in listener.incoming() {
+                let Ok(mut tcp) = tcp else { return };
+                let of = Arc::clone(&of);
+                std::thread::spawn(move || {
+                    let now = of.open.fetch_add(1, Ordering::SeqCst) + 1;
+                    of.most.fetch_max(now, Ordering::SeqCst);
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n @ 1..) = tcp.read(&mut buf) {
+                        head.extend_from_slice(&buf[..n]);
+                    }
+                    of.open.fetch_sub(1, Ordering::SeqCst);
+                    // `GET <path> HTTP/1.1`
+                    let path = String::from_utf8_lossy(&head)
+                        .split(' ')
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_owned();
+                    of.closed.lock().unwrap().push(path);
+                });
+            }
+        });
+        (addr, silent)
+    }
+
+    fn closed(&self) -> Vec<String> {
+        self.closed.lock().unwrap().clone()
+    }
+}
+
+// Property: a census run with `relays = "discovered"` keeps at most 2 connections to one host at a time, when a round
+// checks a relay of the host, a candidate of the host is due, and step 1 is due on its endpoint, each connection held
+// open by a host that never answers. Source of truth: docs/spec/census.md#pace, rule 2 ("at most 2 connections to one
+// host at the same time"); the connections counted by the listener of the test.
+#[tokio::test]
+async fn two_connections_per_host_at_most() {
+    let db = TempDb::new().await;
+    let (addr, silent) = Silent::spawn();
+    let port = addr.port();
+    let mut hosts = Fixed::default();
+    hosts.name("held.test");
+    // `/a` and `/b` make step 1 due; `/d` is `dormant` and due in the first round; `/c` is a due candidate.
+    pair(&db, "held.test", port).await;
+    relay(&db, &format!("ws://held.test:{port}/d"), "dormant").await;
+    db.postgres()
+        .execute(
+            "UPDATE relay SET recheck_at = $1 WHERE url = $2",
+            &[&at(T0 - MIN), &format!("ws://held.test:{port}/d")],
+        )
+        .await
+        .unwrap();
+    let clock = Manual::new(T0);
+    let dialer = dialer(&db, &clock, hosts).await;
+    let store = db.store_as("census").await;
+    let held = cycle::start(&store).await.unwrap();
+    let candidate = canonical(&format!("ws://held.test:{port}/c")).unwrap();
+    assert_eq!(held.seed(&[candidate], "test", T0).await.unwrap(), 1);
+    let (stop, stopped) = oneshot::channel::<()>();
+    let run = {
+        let clock = clock.clone();
+        tokio::spawn(async move {
+            let metrics = CensusMetrics::default();
+            cycle::run(&store, held, &dialer, None, &clock, &metrics, async {
+                let _ = stopped.await;
+            })
+            .await
+        })
+    };
+    let first = Instant::now();
+    loop {
+        let closed = silent.closed();
+        if closed.iter().any(|p| random_below(p, ""))
+            && closed.iter().any(|p| p == "/c")
+            && closed.iter().any(|p| p == "/d")
+        {
+            break;
+        }
+        assert!(first.elapsed() < DEADLINE, "{closed:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    stop.send(()).unwrap();
+    run.await.unwrap().unwrap();
+    assert!(silent.most.load(Ordering::SeqCst) <= 2, "{:?}", silent.most);
 }
