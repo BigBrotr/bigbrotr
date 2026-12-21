@@ -637,9 +637,10 @@ async fn recovery_window_keeps_cursor() {
 // scheduler::recovery_window_hostile. Property: a relay that cuts each answer at 100 events, below its `page` of 500,
 // gives its recovery 100 of the 500 events of its gap, and history walks the asked window of that recovery to a
 // sighting of every event. Hostile: the cut below the page (`Hostile::PageCap`). Restricted: 100 of the events are of
-// kind 1059 with a `p` tag, and each gets its sighting. That no spot check asks one of them waits on #586: the runner
-// samples no check before it, and this relay serves every event to the walk, so no sample could hold one (finding on
-// #600). Oracles: `sessions FINAL` and `sightings`, read with SQL of this test; the events published.
+// kind 1059 with a `p` tag, and each gets its sighting. No spot check could ask one of them: this relay serves every
+// event to the walk, so no known id is missing, and a restricted id is never in a sample
+// (spot::restricted_never_sampled). Oracles: `sessions FINAL` and `sightings`, read with SQL of this test; the events
+// published.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recovery_window_hostile() {
     let db = TempDb::new().await;
@@ -701,7 +702,8 @@ async fn runner_alone(
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(&map),
-        None,
+        // No stage reads the reports, so no NIP-77 session waits for samples that nobody gives.
+        (None, false),
         &NetMetrics::default(),
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);

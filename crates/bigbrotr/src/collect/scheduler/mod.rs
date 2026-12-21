@@ -20,7 +20,10 @@ pub(crate) mod plan;
 pub(crate) mod registry;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the spot checks ask the samples with #586")
+    expect(
+        dead_code,
+        reason = "the held-elsewhere sample, the probe pool and the class after failures wait for #1879"
+    )
 )]
 pub(crate) mod samples;
 pub(crate) mod unserved;

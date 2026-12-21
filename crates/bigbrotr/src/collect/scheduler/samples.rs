@@ -37,14 +37,52 @@ pub(crate) struct Held {
 /// guess: a relay that knows the sample hides the rest.
 pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<EventId> {
     let mut seen = HashSet::new();
-    let mut pool: Vec<EventId> = ids
+    let mut sample = Reservoir::new(seed);
+    for k in ids
         .iter()
         .filter(|k| !k.kind.is_restricted() && seen.insert(k.id))
-        .map(|k| k.id)
-        .collect();
-    shuffle(&mut pool, seed);
-    pool.truncate(SAMPLE);
-    pool
+    {
+        sample.offer(k.id);
+    }
+    sample.ids()
+}
+
+/// A random sample of at most `SAMPLE` of the ids offered one at a time, each id equally likely (Algorithm R, J.
+/// Vitter): it holds `SAMPLE` ids however many come, so a list of any length is sampled in that memory while it
+/// arrives. The caller offers each id once and no id of a kind of the restricted set; `random` does both.
+#[derive(Debug)]
+pub(crate) struct Reservoir {
+    ids: Vec<EventId>,
+    offered: u64,
+    state: u64,
+}
+
+impl Reservoir {
+    /// `seed` as for `random`.
+    pub(crate) fn new(seed: u64) -> Reservoir {
+        Reservoir {
+            ids: Vec::new(),
+            offered: 0,
+            state: seed,
+        }
+    }
+
+    pub(crate) fn offer(&mut self, id: EventId) {
+        self.offered += 1;
+        if self.ids.len() < SAMPLE {
+            self.ids.push(id);
+            return;
+        }
+        // The n-th id takes a place with probability SAMPLE / n, a random one of the places.
+        let at = splitmix(&mut self.state) % self.offered;
+        if let Some(place) = usize::try_from(at).ok().and_then(|at| self.ids.get_mut(at)) {
+            *place = id;
+        }
+    }
+
+    pub(crate) fn ids(self) -> Vec<EventId> {
+        self.ids
+    }
 }
 
 /// The sample "absence of ids held elsewhere": ids of `window` that other relays gave, the most replicated first,
@@ -149,15 +187,19 @@ pub(crate) fn class_after(probed: Class, since_probe: &[Ended]) -> After {
 fn shuffle<T>(items: &mut [T], seed: u64) {
     let mut state = seed;
     for i in (1..items.len()).rev() {
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^= z >> 31;
         let bound = u64::try_from(i + 1).unwrap_or(u64::MAX);
-        let j = usize::try_from(z % bound).unwrap_or(0);
+        let j = usize::try_from(splitmix(&mut state) % bound).unwrap_or(0);
         items.swap(i, j);
     }
+}
+
+/// The next number of SplitMix64 (S. Vigna) from `state`.
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 #[cfg(test)]
@@ -171,7 +213,7 @@ mod tests {
     use bigbrotr_core::policy::{ENCRYPTED, Selector};
     use bigbrotr_core::{KindPolicy, Level};
 
-    use super::{After, Ended, Held, Known, class_after, elsewhere, probe_pool, random};
+    use super::{After, Ended, Held, Known, Reservoir, class_after, elsewhere, probe_pool, random};
 
     /// The restricted set as the table of docs/spec/collect.md#restricted lists it, not the constant of `core`.
     const RESTRICTED: [u16; 4] = [4, 78, 1059, 30078];
@@ -320,6 +362,34 @@ mod tests {
                 .filter(|h| !restricted(h.kind) && h.created_at + DAY >= now && h.created_at + 3_600 <= now)
                 .map(|h| h.id).collect();
             check("probe_pool", &got, &eligible)?;
+        }
+    }
+
+    // Property: a reservoir keeps every id when 20 or fewer come, and of 50 ids each one with probability 20 / 50:
+    // over 4,000 seeds each id is kept 1,600 times, within 6 standard deviations of the binomial count (31 each), so
+    // no place of the list is favoured, the first ones that fill the places nor the last ones.
+    // Source of truth: docs/spec/collect.md#spot-checks ("at most 20, random; all if fewer"); the binomial
+    // distribution, computed here.
+    #[test]
+    fn reservoir_keeps_each_id_alike() {
+        for n in [0_u64, 1, 19, 20] {
+            let mut r = Reservoir::new(n);
+            (0..n).for_each(|i| r.offer(id(i)));
+            assert_eq!(r.ids(), (0..n).map(id).collect::<Vec<_>>(), "{n} ids");
+        }
+        let mut kept = [0_u32; 50];
+        for seed in 0..4_000 {
+            let mut r = Reservoir::new(seed);
+            (0..50).for_each(|i| r.offer(id(i)));
+            let ids = r.ids();
+            assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 20);
+            for k in ids {
+                kept[usize::try_from(u64::from_be_bytes(k.0[..8].try_into().unwrap())).unwrap()] +=
+                    1;
+            }
+        }
+        for (i, n) in kept.iter().enumerate() {
+            assert!((1_414..=1_786).contains(n), "id {i} kept {n} times");
         }
     }
 

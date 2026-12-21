@@ -7,10 +7,11 @@
 //! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
 //! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`); the
 //! bandwidth budget of history, and the relay status rows with the host pauses they share (`rows`); the stage summary
-//! that the governor row carries (`stages`). v0.3: the schema lock in shared mode from start step 2, the pause for a
-//! migration announcement and the resume as after a start (docs/spec/collect.md#start-stop-crash, "An upgrade"), the
-//! same pause for a prune that removes bodies, whose resume takes the collect lock again and loads a new dedupe map
-//! (docs/spec/collect.md#prune-pause), and the kind policy of `default` and `[collect.kinds]`.
+//! that the governor row carries (`stages`); the ids of the spot checks (`spot`). v0.3: the schema lock in shared mode
+//! from start step 2, the pause for a migration announcement and the resume as after a start
+//! (docs/spec/collect.md#start-stop-crash, "An upgrade"), the same pause for a prune that removes bodies, whose resume
+//! takes the collect lock again and loads a new dedupe map (docs/spec/collect.md#prune-pause), and the kind policy of
+//! `default` and `[collect.kinds]`.
 
 mod admit;
 mod evidence;
@@ -20,6 +21,7 @@ mod history;
 pub(crate) mod metrics;
 mod rows;
 mod scheduler;
+mod spot;
 mod stages;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -317,7 +319,7 @@ impl Inputs<'_> {
             }),
             self.admitting.clone(),
             admit::fingerprints(&map),
-            bandwidth,
+            (bandwidth, provenance),
             &handles.net,
         );
 
@@ -640,16 +642,17 @@ where
     gone(store, ticks).await;
 }
 
-/// What the actors of the role share (`net::actor::Shared`), with the bandwidth budget of `bandwidth`, bytes a second,
-/// `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the start, on the
-/// clock of the table. The role and the tests build it here.
+/// What the actors of the role share (`net::actor::Shared`). History: the bandwidth budget of `bandwidth`, bytes a
+/// second, `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the start,
+/// on the clock of the table; and with `samples` each NIP-77 session asks the samples of its spot checks, which
+/// provenance `off` has not (docs/spec/collect.md#nip77). The role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
     (limits, policy): (Limits, Arc<KindPolicy>),
     fingerprints: Fingerprints,
-    bandwidth: Option<u64>,
+    (bandwidth, samples): (Option<u64>, bool),
     net: &NetMetrics,
 ) -> Shared<R> {
     let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
@@ -664,7 +667,7 @@ pub(super) fn shared<R>(
         policy,
         fingerprints,
         verify: bigbrotr_net::verify::Verify::per_core(),
-        samples: false,
+        samples,
         evidence: true,
     }
 }
