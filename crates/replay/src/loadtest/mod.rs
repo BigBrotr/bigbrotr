@@ -63,10 +63,11 @@ const QUICK_MINUTES: u64 = 4;
 const EXPORT_MEMORY_GB: u64 = 4;
 /// The DuckDB memory of one export thread. The threads of the export are `EXPORT_MEMORY_GB` over this, so the
 /// export fits its memory on a host of any core count. A thread holds the column chunks of one row group of the
-/// corpus (about 135 MB) and the JSON built from them. Measured: on the export of a full run (the newest 23,479,167
+/// corpus (up to 146 MiB) and the JSON built from them. Measured: on the export of a full run (the newest 23,479,167
 /// events of the first 10 files, #1441) 8 threads ran out of 4 GB and 4 peaked at 2.3 GB; on the row 3 export of 15
 /// files (#2022) 4 threads peaked at 3.4 GiB and then ran out of 4 GB, while 2 threads built the JSON of all 15 files
-/// in 1.5 GB at a peak of 1.0 GB.
+/// in 1.5 GB at a peak of 1.0 GB, and ran the whole row 3 export of the load test in 4 GB (its pass over the files at
+/// a peak of 2.2 GiB, the sort of its 27 parts at 3.6 GiB).
 const EXPORT_THREAD_MEMORY_GB: u64 = 2;
 /// Events of the test corpus in one Parquet file of `events/` (about 2.6 M, measured): the export reads enough files.
 const EVENTS_PER_FILE: u64 = 2_500_000;
