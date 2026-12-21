@@ -478,8 +478,9 @@ pub struct ReadCheck {
     #[schemars(with = "String")]
     pub reason_text: Option<String>,
     pub ms: Option<u64>,
-    /// Events before `EOSE`, 0 or 1.
-    pub events: Option<u8>,
+    /// Events before `EOSE` as the `read` row keeps them (`UInt32`): the census also counts a relay that sends more
+    /// than the `limit` of 1.
+    pub events: Option<u32>,
 }
 
 /// The NIP-11 fields as the relay states them, and the conformance errors of the rules (v0.5).

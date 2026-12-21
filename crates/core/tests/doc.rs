@@ -1434,3 +1434,34 @@ fn check_item_fields() {
         ])
     );
 }
+
+// Property: `latest.read.events` of `bigbrotr.relay/1` holds every value of the `events` column of the `read` row it
+// comes from: a count above 255 (a relay that sends more than the `limit` of 1 before its `EOSE`) and the largest
+// value of the column read and write back unchanged and are valid under the schema, as `null` (no count) does; one
+// more than the largest, a negative count, a fraction and a string are refused by the type and by the schema.
+// Source of truth: the type of the `events` column of `checks` in docs/spec/data.md#census-tables, parsed here, and
+// the values written here by hand.
+#[test]
+fn read_check_events() {
+    let line = spec_line("data.md", "census-tables", "  events ");
+    assert!(line.contains(" Nullable(UInt32) "), "{line}");
+    // The largest UInt32: 2^32 - 1.
+    let largest: u64 = (1 << 32) - 1;
+    for events in [json!(256), json!(largest), Value::Null] {
+        let doc = relay_with(|d| d["latest"]["read"]["events"] = events.clone())
+            .unwrap_or_else(|e| panic!("{events}: {e}"));
+        assert_eq!(
+            doc.latest.read.unwrap().events.map(u64::from),
+            events.as_u64()
+        );
+    }
+    for bad in [json!(largest + 1), json!(-1), json!(1.5), json!("256")] {
+        let mut doc: Value = serde_json::from_str(&golden("relay")).unwrap();
+        doc["latest"]["read"]["events"] = bad.clone();
+        assert!(!schema_errors("relay", &doc).is_empty(), "schema: {bad}");
+        assert!(
+            serde_json::from_value::<RelayDoc>(doc).is_err(),
+            "type: {bad}"
+        );
+    }
+}
