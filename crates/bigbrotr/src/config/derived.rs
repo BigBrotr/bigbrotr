@@ -378,3 +378,31 @@ pub(crate) fn sockets_of_need(relays: u64, bandwidth: Option<u64>) -> u64 {
 fn mul_div(value: u64, num: u64, den: u64) -> u64 {
     u64::try_from(u128::from(value) * u128::from(num) / u128::from(den)).unwrap_or(u64::MAX)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property (#1917): every value that `config check` takes, 1 to 1,000, gives the census a gap of ⌈4,000 / value⌉
+    // ms and collect one of ⌈4,000 / (3 × value)⌉ ms, never zero, so no role that dials at the gap of its file runs
+    // unpaced (`Table::pace` reads a zero gap as no pace). Source of truth: the formula of
+    // docs/spec/config.md#resources, checked by the definition of the ceiling: the smallest whole m with m × parts >=
+    // 4,000.
+    #[test]
+    fn gaps_never_zero() {
+        let ceiling = |m: u128, parts: u128| m * parts >= 4_000 && (m - 1) * parts < 4_000;
+        for value in 1..=1_000_u128 {
+            let per_second = usize::try_from(value).unwrap_or(usize::MAX);
+            let census = census_gap(per_second).as_millis();
+            let collect = collect_gap(per_second).as_millis();
+            assert!(census > 0 && ceiling(census, value), "{value}: {census} ms");
+            assert!(
+                collect > 0 && ceiling(collect, 3 * value),
+                "{value}: {collect} ms"
+            );
+        }
+        assert_eq!(census_gap(1), Duration::from_secs(4));
+        assert_eq!(census_gap(5), Duration::from_millis(800));
+        assert_eq!(census_gap(1_000), Duration::from_millis(4));
+    }
+}

@@ -8,9 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bigbrotr_census::Error;
+use bigbrotr_census::checks::Net;
 use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::metrics::CensusMetrics;
+use bigbrotr_net::addr::{Clock, Table, TokioClock};
+use bigbrotr_net::dial::{Dns, Guard, Resolve};
+use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::{self, Inputs};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::CensusEpoch;
 use prometheus_client::registry::Registry;
@@ -92,8 +97,9 @@ impl Run {
         let first = held.first();
         let (stop, stopped) = oneshot::channel();
         let (run, of_run) = (clock.clone(), metrics.clone());
+        let net = idle_net(db).await;
         let task = tokio::spawn(async move {
-            cycle::run(&store, held, &run, &of_run, async {
+            cycle::run(&store, held, &net, true, &run, &of_run, async {
                 let _ = stopped.await;
             })
             .await
@@ -117,6 +123,28 @@ impl Run {
     async fn ended(self) -> Result<(), Error> {
         within(self.task).await
     }
+}
+
+/// A resolver that knows no name: the runs of this file have no candidate to validate.
+struct NoNames;
+
+impl Resolve for NoNames {
+    async fn lookup(&self, _host: &str) -> Result<Vec<std::net::IpAddr>, Dns> {
+        Err(Dns::NoName)
+    }
+}
+
+/// The dialer of a run, paced at the census gap of the default key (200 ms, docs/spec/census.md#pace, rule 6).
+async fn idle_net(db: &TempDb) -> Net<NoNames> {
+    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+    Net::new(
+        Guard::default(),
+        NoNames,
+        Table::new(Arc::clone(&clock), &NetMetrics::default()),
+        clock,
+        Coordination::connect(&db.postgres_url()).await.unwrap(),
+        Duration::from_millis(200),
+    )
 }
 
 /// The end of the task of a run; a run that does not end fails the test at `DEADLINE`.

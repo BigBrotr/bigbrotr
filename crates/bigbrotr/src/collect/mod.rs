@@ -8,8 +8,9 @@
 //! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`); the
 //! bandwidth budget of history, and the relay status rows with the host pauses they share (`rows`); the stage summary
 //! that the governor row carries (`stages`). v0.3: the schema lock in shared mode from start step 2, the pause for a
-//! migration announcement and the resume as after a start (docs/spec/collect.md#start-stop-crash, "An upgrade"), and
-//! the kind policy of `default` and `[collect.kinds]`.
+//! migration announcement and the resume as after a start (docs/spec/collect.md#start-stop-crash, "An upgrade"), the
+//! same pause for a prune that removes bodies, whose resume takes the collect lock again and loads a new dedupe map
+//! (docs/spec/collect.md#prune-pause), and the kind policy of `default` and `[collect.kinds]`.
 
 mod admit;
 mod flow;
@@ -42,8 +43,8 @@ use bigbrotr_store::dedupe::{Map, fallback};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
-use bigbrotr_store::ops::{LOCATORS, reconcile};
-use bigbrotr_store::pg::SessionIds;
+use bigbrotr_store::ops::{LOCATORS, prune, reconcile};
+use bigbrotr_store::pg::{CollectLock, SessionIds};
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Hot, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
@@ -87,8 +88,9 @@ pub(crate) enum Stopped {
     Interrupt,
 }
 
-/// How one start of the role ended: stopped by a signal, or paused for a migration announcement with its last epoch
-/// acknowledged and the schema lock released (docs/spec/collect.md#start-stop-crash, "An upgrade").
+/// How one start of the role ended: stopped by a signal, or paused for a migration announcement or a prune with its
+/// last epoch acknowledged, the schema lock released and the writer closed (docs/spec/collect.md#start-stop-crash, "An
+/// upgrade"; #prune-pause, step 2).
 enum Outcome {
     Stopped(Stopped),
     Paused,
@@ -258,9 +260,10 @@ async fn run(
     loop {
         match Box::pin(inputs.once(&mut signals)).await? {
             Outcome::Stopped(how) => return Ok(how),
-            // Paused: nothing is written until the announcement is gone, then the role resumes as after a start.
+            // Paused: nothing is written until the announcement and the pause of a prune are gone, then the role
+            // resumes as after a start.
             Outcome::Paused => tokio::select! {
-                () = gone(|| connect(ch, pg), governor::Every::new()) => {}
+                () = gone_after_free(|| connect(ch, pg)) => {}
                 how = signals.next() => return Ok(how),
             },
         }
@@ -268,7 +271,7 @@ async fn run(
 }
 
 impl Inputs<'_> {
-    /// One start of the role and its run, to a signal or to the pause of an announcement.
+    /// One start of the role and its run, to a signal or to the pause of an announcement or a prune.
     async fn once(&self, signals: &mut Signals) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
         let (pool, governed, bandwidth, cold_quota) = self.pools.clone();
@@ -329,6 +332,9 @@ impl Inputs<'_> {
             acks: acks_rx.clone(),
             running: writer.chain_running(),
         };
+        let keys = writer.wanted_keys();
+        // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
+        let (neg, neg_rx) = watch::channel(governor::State::START.neg);
         let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
         // No endpoint serves this registry: the admission metrics count on it until the served registry registers
         // them (#1329, then #1396).
@@ -393,7 +399,7 @@ impl Inputs<'_> {
                 governed,
                 Arc::clone(&actors),
                 shares,
-                (chain_out, epoch),
+                (chain_out, epoch, neg),
                 (rows, refused_rx, flow::Schema::new(schema, ask)),
                 &handles.store,
                 summary,
@@ -423,6 +429,8 @@ impl Inputs<'_> {
                 unserved,
                 hot,
                 tally,
+                neg: neg_rx,
+                keys,
             },
             self.setup.clone(),
         );
@@ -442,13 +450,14 @@ impl Inputs<'_> {
         // runner: once they end, the lock goes with the writer.
         drop(shared);
 
-        // The chain ends before the stage only when another process holds the collect lock: collect exits 1 at once,
-        // also during the clean stop, which cannot write its last epoch then (docs/spec/collect.md#role). `None`: the
-        // flow read a live announcement.
+        // The chain ends before the stage only when another process holds the collect lock or a prune fenced the
+        // writer: collect exits 1 at once, also during the clean stop, which cannot write its last epoch then
+        // (docs/spec/collect.md#role, #collect-fence). `Err`: the flow read a live announcement or a held
+        // `prune_pause`.
         let how = tokio::select! {
-            how = signals.next() => Some(how),
+            how = signals.next() => Ok(how),
             Ok(asked) = &mut asked => match asked {
-                flow::Asked::Pause => None,
+                flow::Asked::Pause(why) => Err(why),
                 flow::Asked::Lost(why) => return Err(schema_lost(chain, why).await),
             },
             ended = &mut chain => return Err(lost(ended)),
@@ -493,23 +502,35 @@ impl Inputs<'_> {
         if let Some(rows) = &rows {
             rows.last(std::time::SystemTime::now(), last).await;
         }
+        // The chain has ended, and the writer with it. Its connection held the collect lock, and so did each clone of
+        // its session ids: those of the actors and the runner, which have ended. So the lock is free once this
+        // returns, and a prune that waits for the writer of collect goes on (docs/spec/collect.md#prune-pause, step 3).
         chain_ended(ended)?;
-        let Some(how) = how else {
-            // After the last epoch: `migrate` takes the lock in exclusive mode only once no row of this run can come.
-            // A release that fails had lost its connection, and the lock with it.
-            if let Some(schema) = schema
-                && let Err(e) = schema.release().await
-            {
-                tracing::warn!(error = %e, "the schema lock ended with its connection");
+        let why = match how {
+            Ok(how) => {
+                tracing::info!("collect stopped: the last epoch is acknowledged");
+                return Ok(Outcome::Stopped(how));
             }
-            tracing::warn!(
+            Err(why) => why,
+        };
+        // After the last epoch: `migrate` takes the lock in exclusive mode only once no row of this run can come. A
+        // release that fails had lost its connection, and the lock with it.
+        if let Some(schema) = schema
+            && let Err(e) = schema.release().await
+        {
+            tracing::warn!(error = %e, "the schema lock ended with its connection");
+        }
+        match why {
+            flow::Pause::Migration => tracing::warn!(
                 "collect paused for a migration: the last epoch is acknowledged and the schema lock released; it \
                  resumes once the announcement is gone"
-            );
-            return Ok(Outcome::Paused);
-        };
-        tracing::info!("collect stopped: the last epoch is acknowledged");
-        Ok(Outcome::Stopped(how))
+            ),
+            flow::Pause::Prune => tracing::warn!(
+                "collect paused for a prune: every cold row and the last epoch are acknowledged and the writer closed; \
+                 it resumes with a new dedupe map once the prune ends"
+            ),
+        }
+        Ok(Outcome::Paused)
     }
 }
 
@@ -521,26 +542,49 @@ async fn schema_lost(chain: JoinHandle<Result<(), Error>>, why: &'static str) ->
     Ended::SchemaLost(why)
 }
 
-/// Paused (docs/spec/collect.md#start-stop-crash, "An upgrade"): at each tick of `ticks` the announcement is read on a
-/// store of `store` with no lock, until no live one is there; then start step 2 takes the schema lock again. So the
-/// paused role holds nothing that `migrate` waits for or names (docs/spec/deploy.md#upgrade, steps 2 and 4), and
-/// nothing is written. A read that fails is tried again at the next tick: a lost engine pauses the role as long as it
-/// is lost. Also returns when `ticks` ends.
+/// Paused (docs/spec/collect.md#start-stop-crash, "An upgrade"; #prune-pause, step 4): at each tick of `ticks` the
+/// announcement and the lock `prune_pause` are read on a store of `store` with no lock, until no live announcement is
+/// there and no session holds `prune_pause`; then start step 2 takes the collect lock and the schema lock again. So the
+/// paused role holds nothing that `migrate` or a prune waits for or names (docs/spec/deploy.md#upgrade, steps 2 and 4),
+/// and nothing is written. A read that fails is tried again at the next tick: a lost engine pauses the role as long as
+/// it is lost. Also returns when `ticks` ends.
 async fn gone<F>(store: impl Fn() -> F, mut ticks: impl governor::Clock)
 where
     F: Future<Output = Result<Store, Error>>,
 {
     while ticks.tick().await.is_some() {
-        let free =
-            async { Ok::<_, Error>(migrations::announcement(&store().await?).await?.is_none()) };
+        let free = async {
+            let store = store().await?;
+            Ok::<_, Error>(
+                migrations::announcement(&store).await?.is_none()
+                    && !prune::pause_held(&store).await?,
+            )
+        };
         match free.await {
             Ok(true) => return,
             Ok(false) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, "the announcement is not read; read again at the next tick")
-            }
+            Err(e) => tracing::warn!(
+                error = %e,
+                "the announcement or prune_pause is not read; read again at the next tick"
+            ),
         }
     }
+}
+
+/// `gone` after this process let the collect lock go: the first read is one tick later, not at once. The next take
+/// of the lock is on a new connection, which knows no backend of this process, so it reads the backend of the lock
+/// that went as another collect (`CollectLocked`, exit 1) until that backend has ended. A read at once that finds the
+/// announcement or `prune_pause` just gone would let the take come that early. The backend was idle when its
+/// connection closed, so it ends at once; the tick (`governor::TICK`, 10 s) is twice the wait of a take for a backend
+/// of its own (`LOCK_WAIT_MS` of the store).
+async fn gone_after_free<F>(store: impl Fn() -> F)
+where
+    F: Future<Output = Result<Store, Error>>,
+{
+    let mut ticks = governor::Every::new();
+    // The first tick of an `Every` comes at once.
+    governor::Clock::tick(&mut ticks).await;
+    gone(store, ticks).await;
 }
 
 /// What the actors of the role share (`net::actor::Shared`), with the bandwidth budget of `bandwidth`, bytes a second,
@@ -573,7 +617,8 @@ pub(super) fn shared<R>(
 }
 
 /// The governor of the role over the credit of the pool of `summary`, with its inputs: the cold bytes, the
-/// acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits).
+/// acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits),
+/// and its `neg` goes to the history runner on `neg` at each tick (docs/spec/flow.md#neg).
 /// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names, and reads `schema`
 /// at its tick. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row
 /// at each tick from `summary` (docs/spec/flow.md#status).
@@ -581,7 +626,11 @@ fn governed_flow(
     limits: governor::Limits,
     actors: flow::Actors,
     shares: flow::Shares,
-    (chain, epoch): (flow::ChainOut, watch::Sender<Duration>),
+    (chain, epoch, neg): (
+        flow::ChainOut,
+        watch::Sender<Duration>,
+        watch::Sender<governor::Neg>,
+    ),
     (rows, refused, schema): (rows::Rows, mpsc::UnboundedReceiver<RelayId>, flow::Schema),
     metrics: &StoreMetrics,
     summary: flow::Summary,
@@ -612,6 +661,7 @@ fn governed_flow(
         schema,
         summary,
         collect,
+        neg,
     }
 }
 
@@ -628,10 +678,10 @@ impl governor::Clock for Until {
 }
 
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
-/// takes the collect lock, then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 loads the dedupe
-/// map; the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 the `pos` statement
-/// (`Writer::live_gaps`) gives each relay the live `pos` from which its actor asks its gap. A resume after a pause runs
-/// the same steps.
+/// takes the collect lock outside the pause of a prune (`collect_lock`), then the schema lock in shared mode
+/// (`schema`); step 3 is `repair`; step 4 loads the dedupe map; the actors dial at 4 opens per second per address in
+/// `net::addr` (step 5); for step 6 the `pos` statement (`Writer::live_gaps`) gives each relay the live `pos` from which
+/// its actor asks its gap. A resume after a pause runs the same steps, so its map is loaded after the prune.
 async fn start(
     ch: &str,
     pg: &str,
@@ -640,7 +690,7 @@ async fn start(
     metrics: &StoreMetrics,
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
-    let lock = store.collect_lock().await?;
+    let lock = collect_lock(&store, || connect(ch, pg)).await?;
     let schema = schema(&store).await?;
     let mut writer = store
         .collect_writer(lock)
@@ -666,6 +716,29 @@ async fn start(
         gaps,
         map,
     })
+}
+
+/// Start step 2 beside a prune (docs/spec/collect.md#prune-pause, step 4): the collect lock, then one read of
+/// `prune_pause`. While a session holds it, the lock goes with its connection, so the writer that it would open is
+/// closed and the prune's wait for a stopped writer passes; collect waits until the pause is free (`gone_after_free`,
+/// on stores of `store_of`), then takes the lock and reads once more. The take writes a new token of the collect
+/// fence, and the prune writes its token before it reads the lock, so a start and a prune never both go on: the start
+/// reads the pause held, or the prune reads the lock held and waits for the pause of the role (#collect-fence).
+async fn collect_lock<F>(store: &Store, store_of: impl Fn() -> F) -> Result<CollectLock, Error>
+where
+    F: Future<Output = Result<Store, Error>>,
+{
+    loop {
+        let lock = store.collect_lock().await?;
+        if !prune::pause_held(store).await? {
+            return Ok(lock);
+        }
+        drop(lock);
+        tracing::warn!(
+            "collect waits for a prune: the collect lock is free, and nothing is written until prune_pause is free"
+        );
+        gone_after_free(&store_of).await;
+    }
 }
 
 /// Step 3: the completion of the epochs that an earlier process cut after their `events` step, the cursor part of
