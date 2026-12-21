@@ -319,7 +319,7 @@ Release: v0.3, v0.6, v0.7
 
 **The design directory.** `design/study/system/` (tokens, components) is a build input of the web interface and of the documentation site and stays; `design/study/tools/build.py --check` checks it. This specification is the home of the product content.
 
-**Repositories and issues.** One repository, `BigBrotr/bigbrotr`, holds code, documentation, design, plan and issues. A second repository needs three conditions at once: other users, another release rhythm, no shared build input; a new one always needs the owner's agreement. Issues live only in GitHub issues of this repository: a milestone is a stage; types Bug, Feature, Task; five labels: `needs-owner`, `blocked`, `critical`, `correctness`, `later`. An issue is ready when its dependencies are closed, whatever its stage ([../../DECISIONS.md](../../DECISIONS.md)).
+**Repositories and issues.** One repository, `BigBrotr/bigbrotr`, holds code, documentation, design, plan and issues. A second repository needs three conditions at once: other users, another release rhythm, no shared build input; a new one always needs the owner's agreement. Issues live only in GitHub issues of this repository: a milestone is a stage; types Bug, Feature, Task; seven labels: `needs-owner`, `needs-time`, `blocked`, `critical`, `correctness`, `later`, and `harden` for work parked for the harden phase. An issue is ready when its dependencies are closed, whatever its stage ([../../DECISIONS.md](../../DECISIONS.md)).
 
 | Output | Ships | Where and when | If not: the trigger |
 |---|---|---|---|
