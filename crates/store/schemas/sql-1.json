@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SqlDoc",
+  "description": "`bigbrotr.sql/1`: the rows of one statement, one item per row, its keys the columns in the order of the statement\n(docs/spec/cli.md#sql). The list form of a command document, whose `next` is always `null`. The items are printed\nas the rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of\n`--out`, which has no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.",
+  "type": "object",
+  "properties": {
+    "format": {
+      "$ref": "#/$defs/SqlFormat"
+    },
+    "items": {
+      "description": "One object per row; empty with `--out`.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "next": {
+      "description": "Always `null`: one statement is one page.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "out": {
+      "description": "With `--out`: the file written.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Written"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "format",
+    "ok",
+    "items",
+    "next"
+  ],
+  "$defs": {
+    "SqlFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.sql/1"
+      ]
+    },
+    "Written": {
+      "description": "The file of `--out`.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "path": {
+          "description": "As given to `--out`.",
+          "type": "string"
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "rows",
+        "bytes"
+      ]
+    }
+  }
+}

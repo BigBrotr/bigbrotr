@@ -39,25 +39,28 @@ pub const LOCATORS: [Locator; 4] = [
 ];
 
 /// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
-/// found no error other than the refusal of collect of this build (`this-build`; docs/spec/deploy.md#backup): its path
-/// and its `[resources] disk_free_min`. One value, so `backup run` copies the file whose `disk_free_min` it runs with:
-/// the `BIGBROTR_CONFIG` of the process names another file when `-c` is given.
+/// found no error other than the refusal of collect of this build (`this-build`; docs/spec/deploy.md#backup): its path,
+/// its `[resources] disk_free_min` and the ClickHouse share of its `memory`. One value, so `backup run` copies the file
+/// whose `disk_free_min` it runs with: the `BIGBROTR_CONFIG` of the process names another file when `-c` is given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub path: PathBuf,
     pub disk_free_min: DiskFreeMin,
+    /// The ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares): `doctor` reads the record
+    /// checks with half of it as their memory limit, at most 8 GB (docs/spec/data.md#write-chain).
+    pub clickhouse_share: u64,
 }
 
-/// What a command needs from outside the store: the configuration file and its `[resources] disk_free_min`, the backup
-/// target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the secret files, the SQL users and the
-/// path of `bigbrotr.toml.restored`. A database command does not read the configuration file: the app that has read
-/// and checked it sets `config`. clap fills it with `Default`: the environment of the process, and no `config`, so a
-/// command that needs it and was not given it never guesses a `disk_free_min` that differs from the file collect runs
-/// with.
+/// What a command needs from outside the store: the configuration file with its `[resources] disk_free_min` and its
+/// ClickHouse share, the backup target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the secret
+/// files, the SQL users and the path of `bigbrotr.toml.restored`. A database command does not read the configuration
+/// file: the app that has read and checked it sets `config`. clap fills it with `Default`: the environment of the
+/// process, and no `config`, so a command that needs it and was not given it never guesses a `disk_free_min` that
+/// differs from the file collect runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
     /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
-    /// refuse; `doctor` shows no guards.
+    /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
     /// `None`: no target, a setup gap (docs/spec/deploy.md#backup).
     pub backup_url: Option<String>,

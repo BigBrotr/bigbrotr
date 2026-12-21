@@ -1293,15 +1293,17 @@ GROUP BY created_at, id
 HAVING min(ins) = {d}
   AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.events
          WHERE (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d}))
-SETTINGS max_memory_usage = 8000000000;
+SETTINGS max_memory_usage = {limit};
 
 -- events_without_sighting (provenance all on day d, no removed month): bodies of day d with no sighting
 SELECT count() FROM bigbrotr.events
 WHERE ins = {d}
   AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings
          WHERE (created_at, id) IN (SELECT created_at, id FROM bigbrotr.events WHERE ins = {d}))
-SETTINGS max_memory_usage = 8000000000;
+SETTINGS max_memory_usage = {limit};
 ```
+
+**The memory limit of a check.** `{limit}` is min(8 GB, ClickHouse share / 2) in bytes, where the share is that of `[resources] memory` ([config.md#shares](config.md#shares)), and at least 1 B: ClickHouse reads 0 as no limit (start value). Each read of the two checks carries it as a setting of its own query: the reads of `maintain` and the reads of `doctor`, on the open days and with `--full`. Why: 8 GB alone is above the whole ClickHouse share of a small installation (2.39 GB at `"6GB"`, 5.49 GB at `"11GB"`), so a check could grow to the limit of the server, and the next allocation could then fail an insert of the writer or a merge (the kind of defect of #1226). With half the share as its limit, a check that needs more fails as its own query (`MEMORY_LIMIT_EXCEEDED`, code 241) with a line that names the check and its limit, stores no `invariant_day` row, and leaves the other half to the writer and the merges. Values: 1.19 GB at `"6GB"`, 2.74 GB at `"11GB"`, 4.29 GB at `"16GB"`, 8 GB from `"28GB"`. 8 GB stays the most: the set of one day's keys is about 0.4 GB at 10 G events (below). `doctor` takes the share from the configuration file that it reads and checks; with no such file it uses 8 GB. Tests: `doctor::check_memory_follows_the_share`, `doctor::check_over_its_memory_fails_alone`.
 
 A sighting of a later day counts for a body of day *d*: an epoch whose `events` step landed and whose transaction did not is sent again by the next writer with the insert day of its new seal, so its bodies keep day *d* and its sightings have the later day (test `chain::many_months_stopped_between_partitions`). The day is checked when it closes, so a sighting that lands later leaves the stored value as it was; `doctor --full` counts the day again. Each fault belongs to one day, so `doctor` reads the open days as one range with the same rule, and the stored days and the open days count each fault once.
 

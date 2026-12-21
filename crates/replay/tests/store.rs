@@ -112,7 +112,7 @@ fn build(dir: &Path, lines: &[Line], relays: usize) -> Store {
         .collect();
     std::fs::write(&file, text).unwrap();
     let (store, built) = Store::build(
-        &file,
+        &[&file],
         &dir.join("store"),
         relays,
         MAX_EVENT_SIZE,
@@ -438,7 +438,7 @@ fn skips_as_feed() {
     let dir = folder("skips");
     std::fs::write(dir.join("export.tsv"), lines.concat()).unwrap();
     let (store, built) = Store::build(
-        &dir.join("export.tsv"),
+        &[dir.join("export.tsv")],
         &dir.join("store"),
         2,
         MAX_EVENT_SIZE,

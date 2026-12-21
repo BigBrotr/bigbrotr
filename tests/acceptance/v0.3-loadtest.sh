@@ -12,7 +12,7 @@
 # - load test row 0 (completeness) passes during each of rows 6 and 7: `missing` 0 and `extra` 0
 #   (docs/spec/code.md#load-report).
 # The script reads the newest report.json of `tests/load/run --rows 6,7` with the code under test (tools/longrun job
-# `loadtest`), else it runs the harness now.
+# `loadtest-v03`), else it runs the harness now.
 # Tools: jq, git.
 set -eu
 ACC_NAME=v0.3-loadtest

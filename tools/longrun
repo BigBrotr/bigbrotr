@@ -230,6 +230,11 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
     "mutants": (None, None, None),
     "crash": ("tests/load/crash-drill --cycles 20", r"acked_epochs_checked (\d+)", 24),       # v0.2
     "loadtest": ("tests/load/run", r"rows_passed (\d+)", 168),                                # v0.2, then each stage that touches writes
+    # Rows 6 and 7 (EXIT v0.3 row 12) are a job of their own: v0.2-loadtest.sh and v0.2-idle-pools.sh read the report
+    # of rows 0 to 5, and v0.3-loadtest.sh reads the report of these flags (HELD_OUT; the self-test compares them).
+    # The harness takes "--rows 6,7" before it has the two rows, so the job is due only once row 7 is in origin/dev
+    # (REQUIRES, #665); "add" queues it at any time.
+    "loadtest-v03": ("tests/load/run --rows 6,7", r"rows_passed (\d+)", 168),
     # The flags of scale and readload are those whose report the held-out scripts read (EXIT v0.3 rows 2 and 17:
     # v0.3-scale.sh, v0.3-readload.sh); the self-test compares them.
     "scale": ("tests/load/run --scale --minutes 20", r"rows_passed (\d+)", 168),              # 5,000 relays, 2,500 live sockets (EXIT v0.3, v1.0)
@@ -284,6 +289,7 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
 }
 REQUIRES = {"density": "gates/density/run", "crash": "tests/load/crash-drill",
             "loadtest": "tests/load/run", "scale": "tests/load/run", "readload": "tests/load/run",
+            "loadtest-v03": "crates/replay/src/loadtest/row7.rs",
             "machine-ssd": "tests/load/machine.yaml", "machine-hdd": "tests/load/machine.yaml", "multimonth": "gates/multimonth/run",
             "alias": "gates/alias/run", "alias-no-event": "gates/alias/run", "nip77-share": "gates/nip77-share/run",
             "nip66-feed": "gates/nip66-readers/run", "nip66-keep": "gates/nip66-readers/run",
@@ -292,13 +298,13 @@ REQUIRES = {"density": "gates/density/run", "crash": "tests/load/crash-drill",
 READY = {"session-bytes": ("gates/session-bytes/run", "--ready")}  # and only when this file of origin/dev, run with these arguments, exits 0
 PATHS = {"crash": ["crates", "migrations"],
          "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"],
-         "readload": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
+         "readload": ["crates", "migrations", "compose.yaml"], "loadtest-v03": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
-STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "readload": 24000000, "multimonth": 24000000,
+STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "loadtest-v03": 24000000, "readload": 24000000, "multimonth": 24000000,
             "scale": 11000000, "machine-ssd": 8000000, "machine-hdd": 8000000, "write-path": 15500000, "mutants": 13631488}
                        # the compose limits of the containers a job starts: memory = "24GB" of the load test
-                       # (docs/spec/flow.md), the same bound for readload, density, crash and multimonth; the machine
+                       # (docs/spec/flow.md), the same bound for loadtest-v03, readload, density, crash and multimonth; the machine
                        # jobs: memory = "8GB" of the small machine (MEMORY of the harness, loadtest/machine.rs); scale runs at the
                        # computed memory of the whole network, "11GB" (docs/spec/config.md); write-path: the ClickHouse share
                        # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml);
@@ -321,7 +327,7 @@ OK_EXIT = {"mutants": (0, 2, 3)}     # cargo mutants (its docs): 2, a mutant sur
                                      # failed) and the rest are failures
 STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112, "write-path": 526,
          "probe-keep": 1190, "session-bytes": 955}  # the study issue that waits, with the label needs-time, for the job's result
-PAUSE = {"density", "crash", "loadtest", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
+PAUSE = {"density", "crash", "loadtest", "loadtest-v03", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
 DEV = "origin/dev"     # the branch whose commits run
 CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
 DOCKER = "docker"
@@ -332,10 +338,12 @@ GRACE = 120            # seconds from the TERM to the job's group to the KILL: "
 DEFAULT_TIMEOUT = 12 * 3600          # (estimate); every other job: a full-density month, 10 G sightings at 300,000
                                       # rows/s, is about 9.3 h (estimate)
 
-# The jobs whose report a held-out script reads, and that script. The harness keeps the arguments of a run with no
-# --rows as the flags of its report (flags in crates/replay/src/loadtest/mod.rs), and the script finds the report by
-# them (report in tests/acceptance/lib.sh): the arguments of the job are the flags that the script names.
-HELD_OUT = {"scale": "tests/acceptance/v0.3-scale.sh", "readload": "tests/acceptance/v0.3-readload.sh"}
+# The jobs whose report a held-out script reads, and that script. The harness keeps the arguments of a run as the
+# flags of its report, "--rows" with its value as given first (flags in crates/replay/src/loadtest/mod.rs), and the
+# script finds the report by them (report in tests/acceptance/lib.sh): the arguments of the job are the flags that
+# the script names. The job loadtest has no entry: it runs with no "--rows", its report says "--rows 0-5", the default.
+HELD_OUT = {"scale": "tests/acceptance/v0.3-scale.sh", "readload": "tests/acceptance/v0.3-readload.sh",
+            "loadtest-v03": "tests/acceptance/v0.3-loadtest.sh"}
 
 def held_out(root, jobs, scripts):
     """A line for each job of scripts whose arguments are not the flags of the one report that its script reads."""

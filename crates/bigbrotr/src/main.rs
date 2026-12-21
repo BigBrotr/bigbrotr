@@ -260,6 +260,7 @@ fn with_disk_free_min(
         .map(|(c, _)| bigbrotr_store::ops::Checked {
             path: global.config.clone(),
             disk_free_min: c.disk_free_min.of_store(),
+            clickhouse_share: config::Split::of(c.memory).clickhouse,
         });
     cmd
 }

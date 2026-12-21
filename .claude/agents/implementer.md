@@ -3,7 +3,7 @@ name: implementer
 description: Does one issue or bundle of the wave as one pull request and ends when the PR is open; or repairs one open PR after a red gate, a conflict, a must-fix or an open box. The coordinator starts it as a subagent with issue numbers, or a PR number and the reason.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
-effort: high
+effort: xhigh
 isolation: worktree
 maxTurns: 600
 ---

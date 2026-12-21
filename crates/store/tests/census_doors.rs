@@ -8,11 +8,14 @@
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::{CheckStatus, Health, Network, RelayState};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::census::{Holder, RelayCount, StoredRound};
 use bigbrotr_store::testkit::TempDb;
-use bigbrotr_store::writer::{Families, RoundRow};
+use bigbrotr_store::writer::{
+    CensusEpoch, CheckKind, CheckRow, Families, HostCopy, RelayCopy, Round, RoundRow,
+};
 use bigbrotr_store::{Error, Store};
 use futures_util::FutureExt;
 use tokio_postgres::{Client, NoTls};
@@ -610,4 +613,165 @@ async fn status_is_one_snapshot() {
     let (relays, waiting, ..) = counted(&db).await;
     assert_eq!((after.relays, after.candidates_waiting), (relays, waiting));
     assert_eq!(waiting, 1);
+}
+
+/// A `relays` copy with the name of its host: id, URL, host, `norm_version`, `secret_path`, `discovered_at` in ms,
+/// `discovered_source`, host name.
+type CopyRow = (u32, String, u32, u8, u8, i64, String, String);
+
+/// The `relays` and `hosts` copies of the registry rows of `ids` that have a host, in id order, read with SQL here:
+/// `discovered_at` in ms rounded down, as `DateTime64(3)` holds it.
+async fn copies_by_sql(pg: &Client, ids: &[i32]) -> Vec<(RelayCopy, HostCopy)> {
+    pg.query(
+        "SELECT r.id, r.url, r.network, r.host, h.name, h.network, r.norm_version, r.secret_path, \
+           floor(extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
+         FROM relay r JOIN host h ON h.id = r.host WHERE r.id = ANY($1) ORDER BY r.id",
+        &[&ids],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| {
+        let network = |i: usize| match r.get::<_, &str>(i) {
+            "clearnet" => Network::Clearnet,
+            other => panic!("a network of this fixture: {other}"),
+        };
+        let host = u32::try_from(r.get::<_, i32>(3)).unwrap();
+        (
+            RelayCopy {
+                id: RelayId(u32::try_from(r.get::<_, i32>(0)).unwrap()),
+                url: r.get(1),
+                network: network(2),
+                host,
+                norm_version: u8::try_from(r.get::<_, i16>(6)).unwrap(),
+                secret_path: r.get(7),
+                discovered_at_ms: r.get(8),
+                discovered_source: r.get(9),
+            },
+            HostCopy {
+                id: host,
+                name: r.get(4),
+                network: network(5),
+            },
+        )
+    })
+    .collect()
+}
+
+// Property: the census gets the `relays` and `hosts` copies of the relays it checked, each equal to its registry row:
+// three relays on two hosts, one with a secret path and a `discovered_at` with microseconds; an id with no row and an
+// import pseudo relay give none, and an id given twice gives one. A census epoch with these copies takes a census
+// `open` row of each relay, and the `relays` and `hosts` copies in ClickHouse then equal the registry rows. A lock
+// whose session ended reads none. Source of truth: the registry rows read with SQL of this file, the ClickHouse copies
+// read with SQL, and `pg_locks` for the session of the lock.
+#[tokio::test]
+async fn copies_of_checked_relays() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+    let mut ids = Vec::new();
+    for url in [
+        "wss://copies.example.com/a",
+        "wss://copies.example.com/b",
+        "wss://other.example.com",
+    ] {
+        let id = db
+            .store()
+            .relay_id(&canonical(url).unwrap(), "operator")
+            .await
+            .unwrap();
+        ids.push(i32::try_from(id.0).unwrap());
+    }
+    pg.execute(
+        "UPDATE relay SET secret_path = true, discovered_source = 'seed', \
+           discovered_at = '2026-12-09 22:13:20.123756+00' WHERE id = $1",
+        &[&ids[1]],
+    )
+    .await
+    .unwrap();
+    let pseudo: i32 = pg
+        .query_one(
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             VALUES ('import:1', 1, 'import', 'active', now(), now(), 'import:1') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let none = pseudo + 1_000;
+    let expected = copies_by_sql(&pg, &ids).await;
+    assert_eq!(expected.len(), 3);
+    assert_eq!(
+        expected[1].0.discovered_at_ms % 1_000,
+        123,
+        "rounded down: {expected:?}"
+    );
+
+    let lock = db.store().census_lock().await.unwrap();
+    let asked: Vec<RelayId> = [ids[2], none, pseudo, ids[0], ids[1], ids[0], -1]
+        .iter()
+        .map(|&id| RelayId(u32::try_from(id).unwrap_or(u32::MAX)))
+        .collect();
+    let copies = lock.copies(&asked).await.unwrap();
+    assert_eq!(copies, expected);
+    assert!(lock.copies(&[]).await.unwrap().is_empty());
+
+    let mut epoch = CensusEpoch::new();
+    for (relay, host) in copies.clone() {
+        epoch.push_host_copy(host).unwrap();
+        epoch.push_relay_copy(relay).unwrap();
+    }
+    let round = Round::open(1, 1);
+    for (relay, host) in &copies {
+        let mut open = CheckRow::new(CheckKind::Open, host.id, relay.id.0, T0, CheckStatus::Ok);
+        open.method = 1;
+        epoch.push_check(&round, open).unwrap();
+    }
+    db.census_writer()
+        .await
+        .commit_census(&mut epoch)
+        .await
+        .unwrap();
+    let stored: Vec<CopyRow> = db
+        .clickhouse()
+        .query(
+            "SELECT r.id, r.url, r.host, r.norm_version, r.secret_path, toUnixTimestamp64Milli(r.discovered_at), \
+               r.discovered_source, h.name FROM relays AS r FINAL JOIN hosts AS h FINAL ON h.id = r.host ORDER BY r.id",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let registry: Vec<CopyRow> = expected
+        .iter()
+        .map(|(r, h)| {
+            (
+                r.id.0,
+                r.url.clone(),
+                r.host,
+                r.norm_version,
+                u8::from(r.secret_path),
+                r.discovered_at_ms,
+                r.discovered_source.clone(),
+                h.name.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(stored, registry);
+    let checks: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM checks WHERE type = 'open'")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(checks, 3);
+
+    // A lock whose session ended reads no copy: it never opens another session.
+    let (holder, _) = holders(&pg).await[0].clone();
+    pg.execute("SELECT pg_terminate_backend($1)", &[&holder])
+        .await
+        .unwrap();
+    within("the lock is lost", lock.lost()).await;
+    assert!(matches!(
+        lock.copies(&asked).await,
+        Err(Error::Postgres { .. })
+    ));
 }
