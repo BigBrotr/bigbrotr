@@ -108,7 +108,8 @@ impl CensusLock {
 
     /// Writes the result `v` of a validation attempt of `url` at `at`, in one transaction under the URL lock
     /// (`registry::validated`): only a `waiting` candidate is written, so a URL that another writer took meanwhile
-    /// (a listed URL, `relay block`) gets nothing. Returns whether the URL had a `waiting` candidate.
+    /// (a listed URL, `relay block`) gets nothing, and a failure only on the count it was made from, so one that
+    /// overlapped an attempt of `relay add` gets nothing. Returns whether it wrote.
     pub async fn validated(
         &self,
         url: &RelayUrl,
