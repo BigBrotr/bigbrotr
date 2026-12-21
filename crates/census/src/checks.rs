@@ -103,10 +103,12 @@ pub struct Checked {
     pub dormant: Vec<(RelayId, i64)>,
 }
 
-/// The checks of a census run on the dialer of the run: the relays that waited in the last round, and the last check
-/// of each `dormant` relay in a stored round of this run.
+/// The checks of a census run on the dialer of the run: the relays that the run measures, the relays that waited in
+/// the last round, and the last check of each `dormant` relay in a stored round of this run.
 pub struct Checks<'n, R> {
     net: &'n Net<R>,
+    /// The URLs of `[collect] relays = [list]`, read at the start of the run; `None` for `"discovered"`.
+    listed: Option<HashSet<RelayUrl>>,
     late: HashSet<RelayId>,
     dormant_checked: HashMap<RelayId, i64>,
 }
@@ -120,18 +122,21 @@ enum Done {
 }
 
 impl<'n, R: Resolve + Sync> Checks<'n, R> {
-    pub fn new(net: &'n Net<R>) -> Checks<'n, R> {
+    /// The checks of a run on `net`. With `listed`, the list of `[collect] relays`, a round checks only the relays of
+    /// the list; with `None` (`"discovered"`), every relay of the registry (docs/spec/census.md#scope).
+    pub fn new(net: &'n Net<R>, listed: Option<&[RelayUrl]>) -> Checks<'n, R> {
         Checks {
             net,
+            listed: listed.map(|l| l.iter().cloned().collect()),
             late: HashSet::new(),
             dormant_checked: HashMap::new(),
         }
     }
 
-    /// The checks of the round `[started, finished)`: each due relay of `Store::census_relays`, on a fresh connection,
-    /// the relays of one host one after the other, at most `PARALLEL` hosts at once. The time of each check is the
-    /// time of `clock` at its start; a check whose time would be `finished` or later is late, so each row is inside
-    /// the round.
+    /// The checks of the round `[started, finished)`: each due relay of `Store::census_relays` that the run measures
+    /// (`Checks::new`), on a fresh connection, the relays of one host one after the other, at most `PARALLEL` hosts at
+    /// once. The time of each check is the time of `clock` at its start; a check whose time would be `finished` or
+    /// later is late, so each row is inside the round.
     pub async fn round(
         &mut self,
         store: &Store,
@@ -150,6 +155,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             .map(|l| (l.url, l.row))
             .collect();
         let status = |r: &CensusRelay| statuses.get(r.url.as_str());
+        // Every `active` relay of the host, listed or not, as `relay show` counts them (docs/spec/api.md#res-relay,
+        // `host_active_relays`).
         let mut active_on: HashMap<u32, usize> = HashMap::new();
         // The live sockets of collect to each host (`connected`), for `host_sockets`.
         let mut live_on: HashMap<u32, u16> = HashMap::new();
@@ -166,6 +173,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let mut by_host: BTreeMap<u32, Vec<CensusRelay>> = BTreeMap::new();
         for r in registry.relays {
             let is_due = match (r.state, r.health) {
+                // With a list, only its relays (docs/spec/census.md#scope).
+                _ if self.listed.as_ref().is_some_and(|l| !l.contains(&r.url)) => false,
                 _ if self.late.contains(&r.id) => true,
                 // Only clearnet before v0.5 (docs/spec/census.md#networks).
                 _ if r.network != Network::Clearnet => false,

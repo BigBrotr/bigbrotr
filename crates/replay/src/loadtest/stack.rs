@@ -266,7 +266,7 @@ impl Stack {
         let owner = write_secrets(&dir.join("secrets"))?;
         Ok(Stack {
             compose: vec![compose.to_owned()],
-            project: std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| PROJECT.to_owned()),
+            project: run_project(),
             dir: dir.to_owned(),
             env: vec![
                 ("BB_LOAD_DIR", dir.display().to_string()),
@@ -536,7 +536,8 @@ impl Stack {
         stop_start(service, id.trim(), down)
     }
 
-    /// Stops the stack and removes its containers and volumes; the folder of the run stays.
+    /// Stops the stack and removes its containers and volumes; the images that it built (`remove_images`) and the
+    /// folder of the run stay.
     pub fn down(&self) -> io::Result<()> {
         self.run(&["down", "-v", "--remove-orphans", "--timeout", "40"])
             .map(drop)
@@ -555,14 +556,15 @@ impl Stack {
         Ok(cgroup_of(id))
     }
 
+    /// The container of `service` as `inspect` reads it; no container is an error.
+    pub fn container(&self, service: &'static str) -> io::Result<Container> {
+        let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
+        inspect(service, id.trim())
+    }
+
     /// The container of each service of `SERVICES` as `inspect` reads it.
     pub fn containers(&self) -> io::Result<Vec<Container>> {
-        let mut out = Vec::new();
-        for service in SERVICES {
-            let id = self.run(&["ps", "-a", "-q", "--no-trunc", service])?;
-            out.push(inspect(service, id.trim())?);
-        }
-        Ok(out)
+        SERVICES.iter().map(|s| self.container(s)).collect()
     }
 
     pub fn dir(&self) -> &Path {
@@ -584,6 +586,34 @@ impl Stack {
     pub fn metrics_addr(&self) -> String {
         format!("127.0.0.1:{}", self.metrics_port)
     }
+}
+
+/// The Compose project of the stacks of a run: `COMPOSE_PROJECT_NAME`, else `PROJECT`.
+pub(crate) fn run_project() -> String {
+    std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| PROJECT.to_owned())
+}
+
+/// Removes the tag of each image that Compose built for the project `project`: Compose gives an image that it builds
+/// the label `com.docker.compose.project`. These are the collect image of tests/load/compose.yaml and the ClickHouse
+/// image of the crash drill, each tagged with the project (`BB_LOAD_TAG`), so a run under a project of its own would
+/// leave one tag each. A run calls it once, after its last stack is down; `Stack::down` does not, as rows 3 and 7 and
+/// the steps run stacks of one project one after the other, all from the image of one build. An image that a
+/// container still uses stays, and is an error.
+pub fn remove_images(project: &str) -> io::Result<()> {
+    let label = format!("label=com.docker.compose.project={project}");
+    let images = docker(&[
+        "image",
+        "ls",
+        "--filter",
+        &label,
+        "--format",
+        "{{.Repository}}:{{.Tag}}",
+    ])?;
+    // An image with no tag (`<none>:<none>`) is no tag that the run left.
+    for image in images.lines().filter(|i| !i.ends_with(":<none>")) {
+        docker(&["image", "rm", image])?;
+    }
+    Ok(())
 }
 
 /// The one function of the harness that stops a container and starts it again (docs/spec/code.md#load-report):

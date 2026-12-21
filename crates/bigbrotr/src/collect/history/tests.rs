@@ -166,6 +166,8 @@ struct Wiring {
     plan_net: bool,
     /// The steps of the plan before this role: a role that starts after another goes on from its clock.
     first_step: u64,
+    /// `Tapped::fail_first` from before the runner starts.
+    fail_first: Vec<(RelayId, Status)>,
     /// A governor with this bound on `wanted` (`Governor::with_wanted_max`) ticks at each `every` and gives the runner
     /// its `neg`, as the flow of the role does; else new NIP-77 sessions may always start.
     wanted_max: Option<u64>,
@@ -183,6 +185,8 @@ enum Trigger {
     Need,
     /// A copy of this id.
     Copy(EventId),
+    /// The spot check of a stretch of a walk that holds this second.
+    Check(u64),
     /// The end of a body request.
     Fetched,
 }
@@ -197,6 +201,7 @@ impl Default for Wiring {
             hold_from: Vec::new(),
             plan_net: false,
             first_step: 0,
+            fail_first: Vec::new(),
             wanted_max: None,
             wanted_limit: None,
             credit: CREDIT,
@@ -241,6 +246,10 @@ struct Tapped {
     /// The final rows of the history sessions as the runner sent them, each with the plan step at that send: the step
     /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
+    /// The first end of a NEG session with a need list of each of these relays reaches the stage with this status, as
+    /// the end of a session that failed a check would, and is never held: the relay's samples passed, so a failed
+    /// check comes only this way.
+    fail_first: Vec<(RelayId, Status)>,
     /// Each change of the governor's `neg` (`Wiring::wanted_max`), with the plan step at which the runner got it.
     neg: Vec<(governor::Neg, u64)>,
     /// The relay of each body fetch end (`Report::Fetched`) that the tap passed, with the plan step then.
@@ -286,8 +295,12 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Pages {
 
 impl Tapped {
     /// The relay of `r` when the tap holds it by `hold_from`: its trigger is this report or came before it, and the
-    /// test has not released the relay.
+    /// test has not released the relay. A `Samples` passes, ahead of the held reports: its actor waits on the reply,
+    /// so a held one would stop the session before its end, which the tests wait for.
     fn holds(&self, r: &Report, free: &HashSet<RelayId>) -> Option<RelayId> {
+        if matches!(r, Report::Samples { .. }) {
+            return None;
+        }
         let relay = relay_of(r, &self.relay_of)?;
         if free.contains(&relay) {
             return None;
@@ -300,6 +313,9 @@ impl Tapped {
                 && match (trigger, r) {
                     (Trigger::Need, Report::Need { .. }) => true,
                     (Trigger::Copy(id), Report::Copy { copy, .. }) => copy.event().id == id,
+                    (Trigger::Check(at), Report::Checkpoint { stretch, .. }) => {
+                        stretch.contains(at)
+                    }
                     (Trigger::Fetched, Report::Fetched { .. }) => true,
                     _ => false,
                 }
@@ -448,6 +464,7 @@ impl Role {
         let tapped = Arc::new(Mutex::new(Tapped {
             hold_fetched: wiring.hold_fetched,
             hold_from: wiring.hold_from,
+            fail_first: wiring.fail_first,
             ..Tapped::default()
         }));
         let (hold_neg_end, hold_end) = watch::channel(false);
@@ -507,6 +524,25 @@ impl Role {
                             continue;
                         }
                     }
+                    let r = match r {
+                        Report::SessionEnd(mut e) if e.method == Method::Neg => {
+                            let failed = {
+                                let mut t = tapped.lock().unwrap();
+                                let at = t.fail_first.iter().position(|(of, _)| *of == e.relay);
+                                at.filter(|_| t.need.contains_key(&e.session))
+                                    .map(|at| t.fail_first.remove(at).1)
+                            };
+                            if let Some(status) = failed {
+                                e.status = status;
+                                if stage_tx.send(Report::SessionEnd(e)).await.is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            Report::SessionEnd(e)
+                        }
+                        r => r,
+                    };
                     match &r {
                         Report::Fetched { missed, relay, .. } => {
                             let mut t = tapped.lock().unwrap();
@@ -560,7 +596,7 @@ impl Role {
                 Arc::new(KindPolicy::all(Level::Full)),
             ),
             admit::fingerprints(&map),
-            None,
+            (None, true),
             &NetMetrics::default(),
         );
         if wiring.plan_net {
@@ -923,7 +959,8 @@ async fn sighted(db: &TempDb, relay: RelayId) -> BTreeSet<String> {
 // bodies. The chain is held from the 2nd plan step to the 5th: no epoch is acknowledged while sessions end, so the
 // plan reads their written windows from RAM, and no window is asked twice. Oracles, with SQL of this test: the
 // written windows of `sessions FINAL` of each relay hold [2023-10-01, 2023-12-01) and every replay id, each relay has
-// a sighting of each id, the written windows of a relay never overlap, each history cursor read at an ack is the
+// a sighting of each id (on a NIP-77 relay a `neg` one when a walk stored the body first, after the samples of its
+// session pass), the written windows of a relay never overlap, each history cursor read at an ack is the
 // `t_from` of a closed session of its relay; and the request log of each paged relay holds no walk twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_covers_replay() {
@@ -999,13 +1036,11 @@ async fn history_covers_replay() {
                 .all(|(_, pos, _)| *pos == i64::try_from(OCT_1).unwrap())
     })
     .await;
-    // Each paged relay served each id. A NIP-77 relay announces the ids whose bodies the walks stored: those `neg`
-    // sightings wait for the samples of #586, so only the record of each body is checked there.
     role.until(
-        "a sighting of each id on each paged relay, and each body",
+        "a sighting of each id on each relay, and each body",
         || async {
             let mut all = true;
-            for (r, _) in &relays[..3] {
+            for (r, _) in &relays {
                 all &= sighted(&db, *r).await.is_superset(&ids);
             }
             let stored: BTreeSet<String> = db
@@ -1212,6 +1247,11 @@ async fn registry_change_interrupts() {
 
 /// Writes a `req` sighting of each event on its relay, `src` 0, through the writer: one acknowledged epoch.
 async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
+    sightings_by_writer_as(db, copies, Method::Req).await;
+}
+
+/// `sightings_by_writer` with the method `method`.
+async fn sightings_by_writer_as(db: &TempDb, copies: &[(&Event, RelayId)], method: Method) {
     let mut writer = db.writer().await;
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
     let mut epoch = testkit::epoch(1);
@@ -1219,7 +1259,7 @@ async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
         let r = Received {
             relay: *relay,
             session: SessionId(1),
-            method: Method::Req,
+            method,
             raw: e.to_json().into(),
             recv_ms: crate::date::now_ms(),
             permit: pool.try_take(PoolKind::Live, 1).unwrap(),
@@ -1542,14 +1582,17 @@ async fn wanted_survives_crash() {
 // scheduler::body_fetch_order, with the rows of a body that came (docs/spec/collect.md#nip77, "Wanted rows and the
 // body fetch", "Unserved ids"). Property: a body that its announcer does not serve comes from the holder with the
 // fewest bytes served in the last 24 h; when it comes, the relay that served it has a `req` sighting and every other
-// relay that announced it a `neg` sighting, and its wanted rows go; an id that its sole announcer never serves is
-// asked of it 3 times, then counts in `missing` and `unserved`, and no body counts in `found`.
+// relay that announced it a `neg` sighting, and its wanted rows go, on a relay whose NEG session waits for its end
+// only when that end passes its samples (docs/spec/collect.md#nip77, "Announced is not served"); an id that its sole
+// announcer never serves is asked of it 3 times, then counts in `missing` and `unserved`, and no body counts in
+// `found`.
 // Four NIP-77 replay relays hold the 10 events of 2023-11 in their sets, none of them stored: A1 and A2 serve them, B
 // (`Hostile::AdvertisePopular`) serves none, C serves them and also announces one made-up id that no `REQ` gets
 // (`Hostile::Advertise`). A1 and C served 1 GiB in the last 24 h of the plan's clock (a session row of the test),
 // A2 none, so the order by relay id alone would pick A1. The tap holds the end of each NEG session until every
-// relay has its 10 `wanted` rows (C 11), then gives B's first: B's fetch asks B, then A2. Hostile: B announces what it
-// never serves. Race: four sessions hold the same ids, and one fetch serves all of them. Oracles: the request log of
+// relay has its 10 `wanted` rows (C 11), then gives B's first: B's fetch asks B, then A2, while A1 and C keep their
+// sightings and rows until their ends. Hostile: B announces what it never serves. Race: four sessions hold the same
+// ids, and one fetch serves all of them. Oracles: the request log of
 // each replay relay, `sightings`, the `wanted` rows and `sessions FINAL`, read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn body_fetch_order() {
@@ -1636,25 +1679,16 @@ async fn body_fetch_order() {
     role.release(b);
     role.until("B's session ends ok, each body came", || async {
         november_neg(&db, b).await.is_some_and(|(s, ..)| s == "ok")
-            && pg_count(
-                &db,
-                "SELECT count(*) FROM wanted WHERE relay >= $1",
-                RelayId(0),
-            )
-            .await
-                == 1
+            && wanted(a2).await == 0
+            && wanted(b).await == 0
     })
     .await;
-    // Each announcer of each body has its sighting: A2 served it, A1, B and C announced it.
+    // A2 served each body and B announced it; A1 and C wait for their ends, with their rows.
     for id in &corpus {
-        let want = BTreeSet::from([
-            (a1.0, "neg".to_owned()),
-            (a2.0, "req".to_owned()),
-            (b.0, "neg".to_owned()),
-            (c.0, "neg".to_owned()),
-        ]);
+        let want = BTreeSet::from([(a2.0, "req".to_owned()), (b.0, "neg".to_owned())]);
         assert_eq!(sightings_of(&db, id).await, want, "{}", hex::encode(id.0));
     }
+    assert_eq!((wanted(a1).await, wanted(c).await), (10, 11));
     let (_, found, missing, _) = november_neg(&db, b).await.unwrap();
     assert_eq!((found, missing), (10, 0));
     // B was asked first, then A2: never A1, with more bytes served and the lower id, nor C.
@@ -1708,6 +1742,16 @@ async fn body_fetch_order() {
         .await,
         0
     );
+    // Each announcer of each body has its sighting: A2 served it, A1, B and C announced it.
+    for id in &corpus {
+        let want = BTreeSet::from([
+            (a1.0, "neg".to_owned()),
+            (a2.0, "req".to_owned()),
+            (b.0, "neg".to_owned()),
+            (c.0, "neg".to_owned()),
+        ]);
+        assert_eq!(sightings_of(&db, id).await, want, "{}", hex::encode(id.0));
+    }
 }
 
 // neg::no_wanted_left, the race of docs/spec/collect.md#nip77, "Wanted rows and the body fetch": when a body arrives,
@@ -2260,4 +2304,5 @@ async fn rate_limited_fetch_ends() {
 
 mod asks;
 mod neg;
+mod spot;
 mod stages;

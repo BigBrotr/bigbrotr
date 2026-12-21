@@ -27,6 +27,8 @@ mod live {
         /// A live message above the message limit: the socket stays, and the live session ends at it.
         Huge,
         Stop(Stop),
+        /// The handle drops with no stop, as when collect ends with no clean stop.
+        Dropped,
     }
 
     /// The live session of a replay relay, ended by `ending`; its end row and the actor's lines at `warn` and
@@ -65,6 +67,13 @@ mod live {
                 };
                 end.clone()
             }
+            Ending::Dropped => {
+                drop(run.actor);
+                match run.reports.recv().await {
+                    Some(Report::SessionEnd(end)) => end,
+                    other => panic!("{ending:?}: want a session end: {other:?}"),
+                }
+            }
         };
         assert_eq!(end.session, open.session, "{ending:?}");
         let got = lines.take();
@@ -99,7 +108,9 @@ mod live {
     }
 
     /// Each socket end that interrupts the live session gives one line with the relay id, the session and the cause;
-    /// a `CLOSED` with a refusal prefix and a clean stop give none.
+    /// a `CLOSED` with a refusal prefix and a clean stop give none. A handle that drops with no stop gives none either:
+    /// collect ends then with no clean stop (the exit 1 of a lost schema lock) and writes no row of the end, so a line
+    /// would make the session look closed (the finding of #658).
     #[tokio::test(start_paused = true)]
     async fn interrupted_live_session_logs_cause() {
         let lines = Lines::start();
@@ -136,5 +147,8 @@ mod live {
             };
             assert_eq!(got, [want], "{ending:?}");
         }
+        let (end, got) = end(Ending::Dropped, &lines).await;
+        assert_eq!(end.status, Status::Interrupted);
+        assert!(got.is_empty(), "{got:?}");
     }
 }
