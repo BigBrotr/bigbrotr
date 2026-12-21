@@ -45,17 +45,17 @@ Every number carries its status: `(measured)` with where it was measured (the te
 
 Words that assert intent or value ("censorship", "mirror", "quality", "cannot be replaced", "dead", "on purpose", "loses data") are not used for a measurement.
 
-The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages: each closes on fast exit checks only, and none keeps data for the next. v1.0 holds every long proof and is the first release for real use:
+The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages, the groups of features: a feature starts when its dependencies are closed, whatever its stage, and no stage has a close, an exit exam or a tag of its own. None keeps data for the next. At the tag `0.10.0`, when the last feature has merged, the logical model, the physical layout and the formats are settled. v1.0 is the harden phase: it judges every exit table, holds every long proof, and is the first release for real use (the tag `1.0.0`):
 
 | Release | Name | The need it serves |
 |---|---|---|
 | v0.1 | tracer | a verified record that an independent oracle confirms (developers) |
-| v0.2 | engine | history and flow control on 200 relays; the logical model is settled (developers) |
-| v0.3 | keep | the first stage that installs from the documentation: install, collect every relay of the registry (the seed list and the relays the user adds), back up and restore; the physical layout is settled |
+| v0.2 | engine | history and flow control on 200 relays; the logical model (developers) |
+| v0.3 | keep | the first stage that installs from the documentation: install, collect every relay of the registry (the seed list and the relays the user adds), back up and restore; the physical layout |
 | v0.4 | read | the query core, statistics with coverage, export and import, `keep` |
 | v0.5 | observatory | the full census, NIP-66, Tor, AUTH, the audit and `refetch` |
 | v0.6 | surfaces | the HTTP API, the web pages, public mode, arm64 |
-| v0.7 | stable | settled formats, attested releases |
+| v0.7 | stable | `--json`, API and configuration formats to rely on, attested releases |
 | v0.8 | analytics | arrival spread, answers to id checks, deletion compliance, events no audited holder still has, author-selective absence |
 | v0.9 | protocols | the archive relay and NIP-50 |
 | v0.10 | graph | follow history, counts per key, relay reach, zap receipt amounts (unverified), ranking, NIP-85 |
@@ -83,14 +83,14 @@ Every version mark is 1 until v1.0. Before v1.0 a change edits the definition of
 | NIP-66 extended format | the label `bigbrotr-1` ([nip66.md#extended](nip66.md#extended)) | `bigbrotr-(\d+)` |
 | rank algorithm | `rank_runs.algorithm` and the NIP-85 service key ([nip85.md#service-key](nip85.md#service-key)) | `algorithm (\d+)`, `ALGORITHM: u8 = (\d+)` |
 
-Migrations follow the same rule at the v0.10 close: the fold ([data.md#fold](data.md#fold)).
+Migrations follow the same rule at the end of the build phase: the fold, the last build issue before the tag `0.10.0` ([data.md#fold](data.md#fold)).
 
-**The check.** The gate test `schema::no_trail` (from the v0.10 close, [code.md#migrations](code.md#migrations)) reads this section and checks the files under `crates/`, `migrations/`, `config/`, `deploy/`, `tests/`, `gates/`, `tools/` and `docs/`, and `compose.yaml`:
+**The check.** The gate test `schema::no_trail` (from the fold, [code.md#migrations](code.md#migrations)) reads this section and checks the files under `crates/`, `migrations/`, `config/`, `deploy/`, `tests/`, `gates/`, `tools/` and `docs/`, and `compose.yaml`:
 
-1. Each engine has the migration file `0001_record.sql`, and every other migration file is in the test's list of files added after the v0.10 tag. The list is empty at the v0.10 close; the pull request that adds such a file adds it to the list. A schema change between the fold and the v0.10 tag edits `0001_record.sql` ([data.md#fold](data.md#fold)).
+1. Each engine has the migration file `0001_record.sql`, and every other migration file is in the test's list of files added after the v0.10 tag. The list is empty at the fold; the pull request that adds such a file adds it to the list. A schema change between the fold and the v0.10 tag edits `0001_record.sql` ([data.md#fold](data.md#fold)).
 2. No pattern of the table captures a number above 1. The test reads each pattern as its cell writes it, with `\|` read as `|`, in the syntax of the `regex` crate ([code.md#dependencies](code.md#dependencies): no look-around), one line at a time. A row whose patterns match nothing fails too, so a mark that goes also leaves the table.
 3. No word of the `Words:` line below, case ignored. A word that ends in `-` matches at the start of a word, a word that starts with `_` at the end of an identifier, any other word at the start of an identifier. That line is the only line it skips.
-4. No `allow(dead_code)` and no `expect(dead_code)` under `crates/*/src/`, so the lint of the gate (`clippy -D warnings`, [code.md#ci](code.md#ci)) fails on a field of the configuration or the flag types that no code reads, as long as no derived trait reads the field. Every table of the folded files is read: a `FROM` or a `JOIN` names it in SQL text under `crates/*/src/` or `crates/jobs/sql/`, or in a view or a dictionary source of the folded files. A `bb` view is an interface for SQL users and counts as read. No check covers a column that no code reads; the review and the simplify sweep of each close look for one.
+4. No `allow(dead_code)` and no `expect(dead_code)` under `crates/*/src/`, so the lint of the gate (`clippy -D warnings`, [code.md#ci](code.md#ci)) fails on a field of the configuration or the flag types that no code reads, as long as no derived trait reads the field. Every table of the folded files is read: a `FROM` or a `JOIN` names it in SQL text under `crates/*/src/` or `crates/jobs/sql/`, or in a view or a dictionary source of the folded files. A `bb` view is an interface for SQL users and counts as read. No check covers a column that no code reads; the review and the simplify sweep of the close look for one.
 
 Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 

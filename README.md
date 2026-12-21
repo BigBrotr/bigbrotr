@@ -14,10 +14,14 @@ You choose what to collect and store, and how many resources to use.
 **Design done, code starts.** The specification is complete, and the issues of v0.1 are open. The stages:
 
 - **v0.1 tracer**: live collection from 20 relays into a verified record that an independent oracle confirms.
-- **v0.2 engine**: live and history (paged REQ, NIP-77) from 200 relays under flow control; the logical data model is settled.
-- **v0.3 keep**: the first stage that installs: Docker Compose on one host, collection from every relay of the registry, backup and restore, the minimal census; the physical layout is settled.
+- **v0.2 engine**: live and history (paged REQ, NIP-77) from 200 relays under flow control; the logical data model.
+- **v0.3 keep**: the first stage that installs: Docker Compose on one host, collection from every relay of the registry, backup and restore, the minimal census; the physical layout.
 - **v0.4 to v0.10**: reads, the observatory, the web surfaces, stable, analytics, protocols, the graph.
 - **v1.0 validate**: every long proof at size; the data model and the layout freeze; the first release that keeps data and supports upgrades.
+
+The stages are groups of features, built in two phases. Build: every feature of v0.2 to v0.10, in the order of its
+dependencies, up to the tag `0.10.0`, where the data model and the layout are settled. Harden: v1.0, which judges
+the exit table of every stage and ends with the tag `1.0.0`.
 
 Nothing here is installable before v0.3, and no stage before v1.0 keeps data. Each stage has its exit table in
 [`docs/EXIT.md`](docs/EXIT.md); the train is in [`ROADMAP.md`](ROADMAP.md).
