@@ -124,7 +124,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
         // set of those kinds only, so a local id of another kind is no `have` id.
         let kinds = self.ctx.history_kinds.asked();
+        let no_kind = kinds.as_ref().is_some_and(|k| k.is_empty());
         let mut s = self.open_window(w, session, Method::Neg, kinds).await;
+        if no_kind {
+            // No history kind is kept (each kept kind is ephemeral, or none is): no `COUNT` and no `NEG-OPEN`, as a walk
+            // of no kind asks no page (`Walk::new`), since some relays read `"kinds":[]` as every kind. The window holds
+            // nothing to ask, so the session covers it, with the note of its kinds, and asks no sample.
+            if w.t_from < w.t_to {
+                s.window = w;
+            }
+            let ended = self.ctx.shared.clock.unix_ms();
+            self.ctx.end(s, Status::Ok, ended).await;
+            return;
+        }
         // Sorted, so the slice of a piece is found by its bounds; no id twice, which the negentropy set refuses.
         let mut local = local.0;
         local.sort_unstable();

@@ -1483,7 +1483,8 @@ mod actor {
 
     /// Steps 7 and 8 of docs/spec/collect.md#verification with the policy and the lookup that collect gives in
     /// `Shared`: a kind at `skip` is counted before any check, so its copy with a false signature is `skipped` and
-    /// not `bad_sig`; a copy of an id whose fingerprint the lookup knows is `Check::Fingerprint`; a copy of that id
+    /// not `bad_sig`, and goes to collect as the relay sent it (`Report::Skipped`: collect checks its id only,
+    /// docs/spec/collect.md#dedupe-map, fill rule 4); a copy of an id whose fingerprint the lookup knows is `Check::Fingerprint`; a copy of that id
     /// with another, false signature gets the full check and is `bad_sig`; and the id is computed again also for a
     /// known id, so its true signature over changed content is `bad_id`. The lookup is filled while the actor runs,
     /// after the first copy passed the full check, as the dedupe map is (docs/spec/collect.md#dedupe-map): the actor
@@ -1508,8 +1509,12 @@ mod actor {
 
         let mut skipped = events[0].clone();
         skipped.sig[0] ^= 1;
-        net.publish(0, skipped);
+        net.publish(0, skipped.clone());
         net.publish(0, known.clone());
+        match run.next().await {
+            Report::Skipped(k) => assert_eq!((k.event, k.session), (skipped, open.session)),
+            other => panic!("want the skipped copy, got {other:?}"),
+        }
         let first = next_copy(&mut run).await;
         assert_eq!((first.event().id, first.check()), (known.id, Check::Full));
         map.lock().unwrap().insert(known.id, first.fingerprint());
@@ -1553,8 +1558,9 @@ mod actor {
     /// that it dropped. History asks for the kept kinds that relays store (docs/spec/collect.md#levels,
     /// docs/spec/config.md#filters): a REQ walk lists them when they are few (`default = "skip"`), else asks every
     /// kind; an ephemeral kind kept at `full` is kept from live only, so the note of a history row names it skipped;
-    /// and with only ephemeral kinds kept, the walk asks for nothing and its note keeps no kind. A `neg` session still
-    /// asks every kind (finding on #611) and notes the same kinds as the walk. Kind 30024 (long-form content) is not
+    /// and with only ephemeral kinds kept, the walk asks for nothing and its note keeps no kind. A `neg` session asks
+    /// and notes the same kinds as the walk (#2150: collect gives it a local set of those kinds only), and with no kind
+    /// it covers its window with no request, as the walk (`no_kind_no_live_socket`). Kind 30024 (long-form content) is not
     /// ephemeral. Source of truth: the runs of each policy resolved here by hand from the two sections, the `REQ`
     /// filters that the replay relay received, and the events signed by the replay fixtures.
     #[tokio::test(start_paused = true)]
@@ -1667,10 +1673,9 @@ mod actor {
 
             run.actor.history(w, Class::Nip77, SessionId(102), None);
             let (_, end) = to_end(&mut run, SessionId(102), &[]).await;
-            let want = format!("{{{window},{runs}}}");
             assert_eq!(
-                (end.method, end.status, &*end.filter),
-                (Method::Neg, Status::Ok, want.as_str())
+                (end.method, end.status, end.window, &*end.filter),
+                (Method::Neg, Status::Ok, w, want.as_str())
             );
             run.stop(Stop::Clean).await;
         }
@@ -1869,9 +1874,11 @@ mod actor {
     /// every kind, so live asks nothing, as a walk of no kind sends no page (`walk::no_kind_asks_nothing`). Hostile:
     /// the tap plays such a relay, it takes an empty `kinds` out of each request, and the relay holds a stored event
     /// and pushes one live. The actor opens no live socket and sends no live `REQ`, so no live row comes. Its history
-    /// part runs on its own socket: a NIP-77 session over the window ends `ok` and notes every kind skipped
-    /// (`"kept":[]`). Race: the stop comes after a live event was pushed, and ends the actor with no live row. Source of
-    /// truth: the upgrades and the requests that the replay relay counts, and the policy resolved here by hand.
+    /// part asks nothing either: a NIP-77 session over the window sends no `COUNT` and no `NEG-OPEN`, as their
+    /// `"kinds":[]` would ask every kind too (#2150), so it opens no socket, and it ends `ok`, covers its window and
+    /// notes every kind skipped (`"kept":[]`). Race: the stop comes after a live event was pushed, and ends the actor with no live row. Source of
+    /// truth: the upgrades and the requests that the replay relay counts, the frames that the tap reads on the wire,
+    /// and the policy resolved here by hand.
     #[tokio::test(start_paused = true)]
     async fn no_kind_no_live_socket() {
         let key = &fixtures::keys()[0];
@@ -1892,13 +1899,23 @@ mod actor {
         run.actor.history(w, Class::Nip77, SessionId(102), None);
         let (before, end) = to_end(&mut run, SessionId(102), &[]).await;
         let want = format!(
-            r#"{{"since":{},"until":{},"kept":[]}}"#,
+            r#"{{"kinds":[],"since":{},"until":{},"kept":[]}}"#,
             w.t_from,
             w.t_to - 1
         );
         assert_eq!(
-            (end.method, end.status, &*end.filter),
-            (Method::Neg, Status::Ok, want.as_str())
+            (end.method, end.status, end.window, &*end.filter),
+            (Method::Neg, Status::Ok, w, want.as_str())
+        );
+        let sent: Vec<String> = tap
+            .history()
+            .into_iter()
+            .filter(|f| f.out)
+            .map(|f| f.head().0.to_owned())
+            .collect();
+        assert!(
+            !sent.iter().any(|h| h == "COUNT" || h == "NEG-OPEN"),
+            "{sent:?}"
         );
         net.publish(0, pushed);
         let rest = run.stop(Stop::Clean).await;
@@ -1914,7 +1931,7 @@ mod actor {
             .collect();
         assert!(live.is_empty(), "{live:?}");
         let c = net.counters(0);
-        assert_eq!(c.upgrades.len(), 1, "only the history socket");
+        assert!(c.upgrades.is_empty(), "no socket: {:?}", c.upgrades);
         let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
         assert!(!subs.contains(&"live"), "{subs:?}");
     }
