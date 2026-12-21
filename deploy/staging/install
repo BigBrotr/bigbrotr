@@ -17,8 +17,9 @@
 # only a relay with a new event counts (#1385).
 # A run holds the stack (docs/EXIT.md, "Runs": the run's build replaces the soak for the time of the run): install
 # refuses while the RUN_START of a run folder ($STAGING/run*: run65m of v0.1-collect.sh, run-v0.2 of v0.2-run.sh) is
-# under 65 minutes old or unreadable, and a new build removes every RUN_START, so the check of a run never counts the
-# rows of two builds. One install at a time ($STAGING/.install.lock).
+# under 65 minutes old or unreadable. A new build removes every RUN_START, and so does each drop of the volumes,
+# before it, so the check of a run never counts the rows of two builds or of none. One install at a time
+# ($STAGING/.install.lock).
 #   STAGING  the staging folder (default /work/staging)
 set -eu
 STAGING=${STAGING:-/work/staging}
@@ -105,6 +106,13 @@ if [ -n "$missing" ]; then
     || fail "docker buildx create $project failed"
 fi
 
+# unmark WHY: the rows since each RUN_START are no longer of one build, or are gone, so the check of that run must
+# fail, not pass on a mix or on nothing. Called before volumes go, so a failure after the drop leaves no RUN_START.
+unmark() {
+  for mark in "$STAGING"/run*/RUN_START; do
+    if rm "$mark" 2> /dev/null; then echo "deploy/staging/install: $1; removed $mark"; fi
+  done
+}
 old=$(readlink "$STAGING/current" 2> /dev/null || true)
 again=""
 if [ -n "$old" ] && [ "$old" != "$sha" ] && [ -d "$STAGING/$old" ]; then
@@ -113,6 +121,7 @@ if [ -n "$old" ] && [ "$old" != "$sha" ] && [ -d "$STAGING/$old" ]; then
     again=$old
   else
     drop="-v"
+    unmark "other migrations: empty engines"
   fi
   (cd "$STAGING/$old" && docker compose down $drop --remove-orphans) || fail "docker compose down $drop in $STAGING/$old failed"
 fi
@@ -133,18 +142,17 @@ if [ -n "$missing" ]; then
   # Stopped, its limit is no longer beside the stack's.
   docker buildx stop "$project" || restore "docker buildx stop $project failed"
 fi
-# --fresh: the volumes of the project go after the build, so a failed build leaves the old stack on its data.
+# --fresh: the volumes of the project go after the build, so a failed build leaves the old stack on its data. After
+# the drop the old build has no data to start again on.
 if [ -n "$fresh" ]; then
+  unmark "--fresh: empty engines"
   (cd "$dir" && docker compose down -v --remove-orphans) || restore "docker compose down -v in $dir failed"
+  again=""
 fi
 (cd "$dir" && docker compose up -d --wait --no-build) || restore "docker compose up -d --wait in $dir failed"
 ln -sfn "$sha" "$STAGING/current"
-if [ -n "$fresh" ] || { [ -n "$old" ] && [ "$old" != "$sha" ]; }; then
-  # The rows since RUN_START are no longer of one build, or are gone: the check of that run must fail, not pass on a
-  # mix or on nothing.
-  for mark in "$STAGING"/run*/RUN_START; do
-    if rm "$mark" 2> /dev/null; then echo "deploy/staging/install: a new build or empty engines; removed $mark"; fi
-  done
+if [ -n "$old" ] && [ "$old" != "$sha" ]; then
+  unmark "a new build"
+  rm -rf "${STAGING:?}/$old"
 fi
-if [ -n "$old" ] && [ "$old" != "$sha" ]; then rm -rf "${STAGING:?}/$old"; fi
 echo "deploy/staging/install: $sha runs in $dir ($STAGING/current)"

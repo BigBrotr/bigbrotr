@@ -682,9 +682,10 @@ type NewBuild<'a> = &'a dyn Fn(&Path);
 // the running stack (a compose file that does not parse, services with two cpusets) comes before the old stack stops.
 // A failure after the stop (a build step that fails, a published port that another process holds) starts the old
 // build again when its migrations are those of the new one, so its volumes are still there; the builder is stopped.
-// With other migrations the volumes are gone (`down -v`) and the old build does not start again. Old and new are one
-// Compose project, as on staging. Source of truth: docs/spec/deploy.md#staging (the stack runs the build of
-// `current`) and the finding lines of #941 (a failed install left staging with no stack).
+// With other migrations the volumes are gone (`down -v`), the old build does not start again, and the RUN_START of a
+// run that is over is gone too. Old and new are one Compose project, as on staging. Source of truth:
+// docs/spec/deploy.md#staging (the stack runs the build of `current`), the finding lines of #941 (a failed install
+// left staging with no stack) and docs/EXIT.md "Runs" (the check counts only the rows since RUN_START).
 #[test]
 fn install_failure_keeps_the_old_stack() {
     let (dir, project) = staging("keep");
@@ -777,7 +778,11 @@ fn install_failure_keeps_the_old_stack() {
         std::fs::remove_dir_all(&new_dir).unwrap();
     }
 
-    // Other migrations: the old folder is no commit, so its volumes are dropped and it does not start again.
+    // Other migrations: the old folder is no commit, so its volumes are dropped and it does not start again; the
+    // RUN_START of a run that is over goes before the drop, also when the start fails after it.
+    let run = dir.join("run-v0.2");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("RUN_START"), (now_ms() - 4_000_000).to_string()).unwrap();
     let other = dir.join("old");
     let _cleanup_other = Cleanup {
         dir: other.clone(),
@@ -793,6 +798,10 @@ fn install_failure_keeps_the_old_stack() {
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(!stderr(&out).contains("again"), "{}", stderr(&out));
     assert_eq!(running(&dir, &project), "", "other migrations");
+    assert!(
+        !run.join("RUN_START").exists(),
+        "other migrations: RUN_START"
+    );
     drop(port);
 }
 
@@ -809,9 +818,11 @@ fn marked(dir: &Path) -> bool {
 // Property: install --fresh starts the stack on empty volumes: after it the file that the old stack wrote into its
 // named volume is gone, for another build with the same migrations (which install alone starts on the kept volumes),
 // for the same SHA (which install alone leaves as it is) and with no `current`, and every RUN_START goes, because the
-// rows of that run are gone. A build that fails drops nothing: the old build runs again on its volume. Hostile words
-// (an unknown option, the option after the SHA, the option twice, two SHAs) exit 1 with one line that gives the usage
-// and touch nothing; a run that holds the stack refuses --fresh before anything is dropped. Source of truth: docker
+// rows of that run are gone. A build that fails drops nothing: the old build runs again on its volume. A start that
+// fails after the drop (a published port that another process holds) starts no old build on the empty volume, and
+// RUN_START is gone. Hostile words (an unknown option, the option after the SHA, the option twice, two SHAs) exit 1
+// with one line that gives the usage and touch nothing; a run that holds the stack refuses --fresh before anything is
+// dropped. Source of truth: docker
 // compose exec in the running container (the file in the volume), docs/spec/deploy.md#staging (the data stays when the
 // schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the rows since RUN_START).
 #[test]
@@ -898,6 +909,32 @@ fn install_fresh_starts_on_empty_engines() {
         run.join("RUN_START").exists(),
         "--fresh, a failed build: RUN_START"
     );
+
+    // --fresh with another build whose start fails after the drop: the old build has no data left, so it does not
+    // start again, and RUN_START is gone with the rows of its run.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = format!(
+        "    ports: [\"127.0.0.1:{}:80\"]\n",
+        port.local_addr().unwrap().port()
+    );
+    build_folder(&new, &project, "true", "0", &taken);
+    let out = install_command(&root(), &dir, &["--fresh", &sha])
+        .output()
+        .unwrap();
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("docker compose up") && !err.contains("again"),
+        "{err}"
+    );
+    assert!(
+        !run.join("RUN_START").exists(),
+        "--fresh, a failed start: RUN_START"
+    );
+    assert_eq!(running(&dir, &project), "", "--fresh, a failed start");
+    drop(port);
+    std::fs::remove_file(dir.join("current")).unwrap();
+    start_old();
     build(&new, &project, keep);
 
     // Without --fresh, another build with the same migrations keeps the volume.

@@ -10,9 +10,11 @@
 # On 2026-12-21 (#1385), 31 relays of this list had given collect no sighting in 10 h of the soak (build 4cada7dd).
 # 17 had no session. 6 of them answered from the host but not from a container: their TLS handshake stalled on the
 # Docker network of MTU 1500 behind the tunnel of the host (MTU 1280), so compose.override.yaml sets MTU 1280; 5 stay
-# and relay.monomi.org, which holds no event, went out. The other 11 had no DNS name, timed out, answered with an HTTP
-# status or had IPv6 only. 14 had sessions with no event: 9 hold none, 5 only events older than the windows that
-# history reached in 10 h. Each of the 26 went out for a relay of families.tsv whose host resolves only to public
+# and relay.monomi.org, which holds no event, went out. Of the other 11, 10 had no DNS name, timed out or answered
+# with an HTTP status, from the host too; nostr.ichigo.everydayimshuflin.com has only an IPv6 address and answers over
+# IPv6 from the host, but the Compose network has no IPv6, so no collect of the release reaches it (a finding on
+# #612). 14 had sessions with no event: 9 hold none, 5 only events older than the windows that history reached in
+# 10 h. Each of the 26 went out for a relay of families.tsv whose host resolves only to public
 # addresses and that, in three passes, sent an event to REQ {"limit":1} and to REQ {"since": now - 3600, "limit":1}
 # (10 s each): of the same family where such a relay existed (strfry 3, nostr-rs-relay 14, pyramid 2, nostream 2,
 # khatru 1), else of a family new to the list (4, for 2 of haven and 2 of nfdb). The 5 families keep their counts.
