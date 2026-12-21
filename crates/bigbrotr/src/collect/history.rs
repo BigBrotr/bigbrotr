@@ -17,6 +17,11 @@
 //! before. The plan reads the cursor that the runner moved in RAM from the moment the row goes out, so no window is
 //! asked twice while its epoch waits for its acknowledgement.
 //!
+//! A NEG session that failed a check has its `wanted` rows deleted before its final row goes, by `Store::unwant` on a
+//! task of its own (docs/spec/collect.md#spot-checks, "What a failed check does"). Its relay gets no session
+//! meanwhile, so the delete takes no row of a later session, and the stage gives the relay no `neg` sighting for a
+//! body of one of those rows (`admit::Hub::void`).
+//!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
 //!
@@ -56,6 +61,7 @@ use bigbrotr_store::pg::{self, Probe};
 use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use super::admit::{Body, Hub, SharedMap, Toward};
@@ -163,6 +169,9 @@ struct Run {
     /// The top of the highest stretch of a walk whose known ids were not read for its spot check: the walk proves
     /// nothing from there down.
     unproved: Option<u64>,
+    /// The delete of the void rows of a NEG session that failed a check: `ended` holds its end until the delete is
+    /// done.
+    delete: Option<JoinHandle<()>>,
 }
 
 pub(super) struct Runner {
@@ -180,6 +189,9 @@ pub(super) struct Runner {
     probe_reads: Arc<Semaphore>,
     probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
     probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
+    /// Each session whose void rows are deleted (`Run::delete`).
+    deleted_tx: mpsc::UnboundedSender<SessionId>,
+    deleted_rx: mpsc::UnboundedReceiver<SessionId>,
     /// The history cursor of each relay as the runner moved it, before the store reads it back. A written window
     /// always starts at the cursor that its session moved, and the plan asks only below the cursor, so this is how
     /// the plan reads a written window whose epoch waits for its acknowledgement.
@@ -204,6 +216,7 @@ pub(super) struct Runner {
 impl Runner {
     pub(super) fn new(parts: Parts, setup: Setup) -> Runner {
         let (probed_tx, probed_rx) = mpsc::unbounded_channel();
+        let (deleted_tx, deleted_rx) = mpsc::unbounded_channel();
         Runner {
             parts,
             setup,
@@ -217,6 +230,8 @@ impl Runner {
             probe_reads: Arc::new(Semaphore::new(PROBE_READS)),
             probed_tx,
             probed_rx,
+            deleted_tx,
+            deleted_rx,
             pos: HashMap::new(),
             refused: HashMap::new(),
             refused_low: HashMap::new(),
@@ -229,9 +244,9 @@ impl Runner {
         }
     }
 
-    /// Runs until `stop` fires: then each session that waits on its wanted ids ends `interrupted` at that instant,
-    /// and the stage writes the end of every other session as its actor reports it (`Hub::close`). The role stops
-    /// the actors after.
+    /// Runs until `stop` fires: then each session that waits on its wanted ids or on the delete of its void rows ends
+    /// `interrupted` at that instant, and the stage writes the end of every other session as its actor reports it
+    /// (`Hub::close`). The role stops the actors after.
     pub(super) async fn run(mut self, mut stop: oneshot::Receiver<()>) {
         let mut tick = tokio::time::interval(self.setup.every);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -241,6 +256,7 @@ impl Runner {
                 _ = tick.tick() => self.step().await,
                 Some(t) = self.parts.toward.recv() => self.toward(t).await,
                 Some((relay, probed)) = self.probed_rx.recv() => self.probed(relay, probed).await,
+                Some(session) = self.deleted_rx.recv() => self.deleted(session).await,
             }
         }
         let at = now_ms();
@@ -479,24 +495,6 @@ impl Runner {
         }
     }
 
-    /// The void `wanted` rows that the store no longer holds leave the hub: their delete committed
-    /// (`admit::Hub::void`). One read of the void ids of each relay that has some.
-    async fn void_gone(&self) -> Result<(), bigbrotr_store::Error> {
-        for (relay, ids) in self.parts.hub.voided_rows() {
-            let held: HashSet<EventId> = self
-                .parts
-                .store
-                .wanted(relay, &ids)
-                .await?
-                .into_iter()
-                .map(|w| EventId(w.key.id))
-                .collect();
-            let gone: Vec<EventId> = ids.into_iter().filter(|id| !held.contains(id)).collect();
-            self.parts.hub.unvoid(relay, &gone);
-        }
-        Ok(())
-    }
-
     /// One step of `plan::next` on the inputs of now, applied in order.
     async fn plan(
         &mut self,
@@ -506,10 +504,6 @@ impl Runner {
     ) -> Result<(), bigbrotr_store::Error> {
         let clock = unix_s(now);
         let now_ms = unix_ms(now);
-        if let Err(e) = self.void_gone().await {
-            // The void rows stay in the hub until a later read: no sighting of them goes meanwhile, the safe side.
-            tracing::warn!(error = %e, "void wanted rows not read");
-        }
         self.served = self.parts.store.served(now).await?;
         let holds = |s: &Window, w: &Window| s.t_from <= w.t_from && w.t_to <= s.t_to;
         let mut covered = self.parts.store.covered().await?;
@@ -756,6 +750,7 @@ impl Runner {
                 own_close: false,
                 stopped: false,
                 unproved: None,
+                delete: None,
             },
         );
         Ok(())
@@ -837,8 +832,8 @@ impl Runner {
         ))
     }
 
-    /// The actor ended a session. A NEG session that reconciled `ok` with wanted ids waits on them; every other
-    /// session writes its final row now.
+    /// The actor ended a session. A NEG session that reconciled `ok` with wanted ids waits on them, and one that
+    /// failed a check on the delete of its void rows; every other session writes its final row now.
     async fn ended(&mut self, e: SessionEnd) {
         let Some(run) = self.runs.get_mut(&e.session) else {
             return;
@@ -847,24 +842,44 @@ impl Runner {
             run.own_close = true;
         }
         let session = e.session;
-        if run.class != Class::Nip77 || e.status != Status::Ok || run.wanted.is_empty() {
+        let void = self.parts.hub.void_rows(session);
+        if void.is_none()
+            && (run.class != Class::Nip77 || e.status != Status::Ok || run.wanted.is_empty())
+        {
             self.finish(session, e).await;
             return;
         }
         if run.stopped {
-            // Its wanted ids are asked of no relay now: it covers nothing, and their rows stay.
+            // Its wanted ids are asked of no relay now, and no delete starts for a relay that the registry can give
+            // an actor again: it covers nothing, and its rows stay.
             let mut e = e;
             e.status = Status::Interrupted;
             self.finish(session, e).await;
             return;
         }
+        if let Some(rows) = void {
+            // The delete has no session in its key: one that ran after a later session of the relay kept a row would
+            // take that row. So the final row waits for it, and the relay, which the row frees, gets no session
+            // before (`Store::unwant`, "The order of the caller"). On a task of its own: 1,000,000 rows take about
+            // 1,000 s on the share of staging (docs/spec/flow.md#wanted-delete).
+            let (store, relay, done) = (
+                Arc::clone(&self.parts.store),
+                run.relay,
+                self.deleted_tx.clone(),
+            );
+            run.delete = Some(tokio::spawn(async move {
+                let failed = "void wanted rows not deleted; deleted again after the wait";
+                super::admit::retry(rows.len(), failed, || store.unwant(relay, &rows)).await;
+                // A runner that has ended reads nothing.
+                let _ = done.send(session);
+            }));
+            run.ended = Some(e);
+            return;
+        }
         let (relay, ids) = (run.relay, run.wanted.clone());
         run.ended = Some(e);
         run.waits_ms = now_ms();
-        let hub = &self.parts.hub;
-        let open = |id: &EventId| hub.open_in(session, id);
-        let read = session_wanted(&self.parts.store, &self.parts.map, relay, &ids, open).await;
-        let (wanted, lost) = match read {
+        let wanted = match session_wanted(&self.parts.store, &self.parts.map, relay, &ids).await {
             Ok(w) => w,
             Err(err) => {
                 tracing::warn!(error = %err, relay = relay.0, "wanted rows not read; the session ends interrupted");
@@ -872,13 +887,6 @@ impl Runner {
                 return;
             }
         };
-        // Written as the stage writes a need id's row, at the time of the write (`admit::want_of`).
-        if !lost.is_empty()
-            && let Err(err) = self.parts.store.want(relay, SystemTime::now(), &lost).await
-        {
-            // The fetch asks them all the same; a stop before it leaves them to the next session of the relay.
-            tracing::warn!(error = %err, relay = relay.0, ids = lost.len(), "lost wanted rows not written again");
-        }
         self.fetch.add(session, relay, &wanted);
         self.pump();
         self.drain().await;
@@ -924,17 +932,35 @@ impl Runner {
         let waits = self
             .runs
             .values()
-            .filter(|r| r.ended.is_some())
+            .filter(|r| r.ended.is_some() && r.delete.is_none())
             .map(|r| r.waits_ms)
             .min();
         self.parts.tally.wanted_since(waits);
     }
 
-    /// Ends a session that waits on its wanted ids `interrupted` at `at_ms`: its open ids keep their rows.
+    /// The void rows of `session` are deleted: its final row goes, with the status of its failed check.
+    async fn deleted(&mut self, session: SessionId) {
+        if let Some(e) = self.runs.get_mut(&session).and_then(|r| r.ended.take()) {
+            self.finish(session, e).await;
+        }
+    }
+
+    /// Ends a session that waits on its wanted ids `interrupted` at `at_ms`: its open ids keep their rows. So does a
+    /// session that waits on the delete of its void rows: the delete stops first, as no statement of it may run
+    /// after the final row, and the rows that it left stay, as those of any session that ends `interrupted`. A
+    /// statement that the store had sent still ends on its connection, before any later write of the store.
     async fn interrupt(&mut self, session: SessionId, at_ms: i64) {
-        let Some(mut e) = self.runs.get_mut(&session).and_then(|r| r.ended.take()) else {
+        let Some(run) = self.runs.get_mut(&session) else {
             return;
         };
+        let Some(mut e) = run.ended.take() else {
+            return;
+        };
+        if let Some(delete) = run.delete.take() {
+            delete.abort();
+            // Until the task is gone: it sends no statement after this.
+            let _ = delete.await;
+        }
         e.status = Status::Interrupted;
         e.ended_ms = e.ended_ms.max(at_ms.min(now_ms()));
         self.finish(session, e).await;
@@ -946,26 +972,9 @@ impl Runner {
         let Some(run) = self.runs.remove(&session) else {
             return;
         };
-        let own = self.parts.hub.own(session);
         // Out of the hub first: no failure and no sighting reaches the Tally after its count.
         let tally = self.parts.hub.tally(session).unwrap_or_default();
         let mut moves = Vec::new();
-        // A failed check of the actor: the session covers nothing and its wanted rows go, unfetched, but for those
-        // that another session of the relay wanted too; its held `neg` sightings went with its end in the stage
-        // (docs/spec/collect.md#spot-checks, "What a failed check does"). A later session that wants one of them
-        // before the delete commits finds it gone at its end and writes it again (`session_wanted`).
-        if e.method == Method::Neg
-            && matches!(e.status, Status::Violation | Status::Inconsistent)
-            && !own.is_empty()
-        {
-            moves.push(CursorMove {
-                relay: run.relay,
-                stream: Stream::History,
-                pos: Change::Keep,
-                pinned: Change::Keep,
-                wanted: own,
-            });
-        }
         if e.method == Method::Neg {
             let end = tally.end(e.status, e.window, &self.parts.unserved);
             e.status = end.status;
@@ -1203,26 +1212,21 @@ async fn session_rows(
 }
 
 /// The wanted ids `ids` of a NEG session of `relay` at its end, with the attempts of their rows (`session_rows`) and
-/// the relays that want each. Also the ids whose row went before their body came while `open` says the session holds
-/// them open: no third failure deleted that row, as it would have failed the id in the session's Tally, but the delete
-/// of a session of the relay that failed its checks, which went out after this session kept the row (#1886). Each is
-/// asked again, its row written anew.
+/// the relays that want each.
 async fn session_wanted(
     store: &Store,
     map: &SharedMap,
     relay: RelayId,
     ids: &[EventId],
-    open: impl Fn(&EventId) -> bool,
-) -> Result<(Vec<Wanted>, Vec<EventId>), bigbrotr_store::Error> {
+) -> Result<Vec<Wanted>, bigbrotr_store::Error> {
     let attempts = session_rows(store, relay, ids).await?;
     let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
     for (id, r) in store.announcers(ids).await? {
         holders.entry(id).or_default().push(r);
     }
     let mut seen = HashSet::new();
-    let mut lost = Vec::new();
     let map = super::admit::read_map(map);
-    let wanted = ids
+    Ok(ids
         .iter()
         .filter(|id| seen.insert(**id))
         .filter_map(|id| {
@@ -1233,10 +1237,6 @@ async fn session_wanted(
             }
             let attempts = match attempts.get(id) {
                 Some(&a) => u8::try_from(a).unwrap_or(fetch::ATTEMPTS),
-                None if open(id) => {
-                    lost.push(*id);
-                    0
-                }
                 // Its third failure in another session deleted its rows: it failed here too.
                 None => fetch::ATTEMPTS,
             };
@@ -1246,8 +1246,7 @@ async fn session_wanted(
                 attempts,
             })
         })
-        .collect();
-    Ok((wanted, lost))
+        .collect())
 }
 
 /// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;

@@ -163,19 +163,21 @@ async fn unserved_race_end_to_end() {
     assert_eq!(times_asked(&net, 0, &e.id), 3);
 }
 
-// neg::failed_delete_races. Property: the delete of the `wanted` rows of a NEG session that failed a check, which
-// commits after the next session of the same relay wanted the same ids, takes no id from that session: its end writes
-// the rows again and fetches each body, and it ends `ok` with `missing` 0, no id counted unserved. And a body of one of
-// the ids that comes on another relay before the delete commits gives the failed relay no `neg` sighting. R and V hold
-// 3 events of 2023-11, none in the record; Q holds them out of its NIP-77 set and serves on its live socket what the
-// test publishes. The tap gives the stage the first NEG end of R as `inconsistent` and of V as `violation`, whose wait
-// of 15 min, at 1 s of plan time a step, outlasts the test; the chain is held from the start, so the final rows and
-// the deletes wait. R's second session wants the same 3 ids, and the tap holds its end; then the test publishes the
-// first event on Q, lets the epochs commit, waits until the deletes took the rows, and gives the stage the held end.
-// Race: the deletes commit after the next session of R wrote its rows, and after the body came (#1886). Hostile: the
-// failed checks of R and V. Oracles: `wanted`, `sightings` and `sessions FINAL`, read with SQL of this test; the
-// request log of R; docs/spec/collect.md#nip77 ("Unserved ids": an id counts in `missing` only after it failed 3
-// times; "When a body arrives") and #spot-checks ("What a failed check does").
+// neg::failed_delete_races. Property: the delete of the `wanted` rows of a NEG session that failed a check takes no
+// row and no sighting of the next session of the same relay: that session wants the same ids, keeps its rows, gets its
+// `neg` sighting of the id whose body comes on another relay only at its end, fetches each other body from its relay,
+// and ends `ok` with `missing` 0. The failed sessions get no `neg` sighting. R and V hold 3 events of 2023-11, none in
+// the record; Q holds them out of its NIP-77 set and serves on its live socket what the test publishes. The tap gives
+// the stage the first NEG end of R as `inconsistent` and of V as `violation`, whose wait of 15 min, at 1 s of plan time
+// a step, outlasts the test. Race, each step set by a fact (#1886; the order of the review of #1897, round 2): the
+// chain is held from the start; R's second session wants the same 3 ids and the tap holds its end, which the actor
+// sends after the stage wrote its rows and answered its samples; the chain goes on, and the final rows of the failed
+// sessions are in the record; then the first event is published on Q, and Q's sighting of it is in the record, which
+// an epoch after the one of those final rows holds, so every item of the failed sessions has committed; then the tap
+// gives the stage the held end, after the copy of Q, as the stage takes its reports one at a time. Hostile: the failed
+// checks of R and V. Oracles: `wanted`, `sightings` and `sessions FINAL`, read with SQL of this test; the request log
+// of R; docs/spec/collect.md#nip77 ("Unserved ids": an id counts in `missing` only after it failed 3 times; "When a
+// body arrives"; "Announced is not served") and #spot-checks ("What a failed check does").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_delete_races() {
     let db = TempDb::new().await;
@@ -210,22 +212,32 @@ async fn failed_delete_races() {
     for need in tapped.lock().unwrap().need.values() {
         assert_eq!(need.iter().copied().collect::<BTreeSet<_>>(), ids);
     }
-    assert_eq!(
-        wanted_rows(&db, r).await,
-        3,
-        "the delete waits in the stage"
-    );
-    assert_eq!(wanted_rows(&db, v).await, 3);
-    net.publish(2, events[0].clone());
+    assert_eq!(wanted_rows(&db, r).await, 3);
     role.hold_chain.send_replace(false);
-    role.until("Q's copy written, the deletes took the rows", || async {
+    role.until("the final rows of the failed sessions", || async {
+        let failed = |rows: Vec<(String, u64, u64)>, status| rows.iter().any(|(s, ..)| s == status);
+        failed(neg_rows(&db, r).await, "inconsistent")
+            && failed(neg_rows(&db, v).await, "violation")
+    })
+    .await;
+    net.publish(2, events[0].clone());
+    role.until("Q's copy written", || async {
         sightings_of(&db, &events[0].id)
             .await
             .contains(&(q.0, "live".to_owned()))
-            && wanted_rows(&db, r).await == 0
-            && wanted_rows(&db, v).await == 0
     })
     .await;
+    assert_eq!(
+        wanted_rows(&db, r).await,
+        3,
+        "the delete of R's failed session took no row of its next session"
+    );
+    assert_eq!(wanted_rows(&db, v).await, 0);
+    assert_eq!(
+        sightings_of(&db, &events[0].id).await,
+        BTreeSet::from([(q.0, "live".to_owned())]),
+        "R's sighting waits for the end of its second session"
+    );
     role.release(r);
     role.until("R's final row of 2023-11", || async {
         november_neg(&db, r).await.is_some()
@@ -262,6 +274,142 @@ async fn failed_delete_races() {
     }
     assert_eq!(wanted_rows(&db, r).await, 0, "no row left");
     assert_eq!(wanted_rows(&db, v).await, 0);
+}
+
+// neg::failed_delete_stopped. Property: the final row of a NEG session that failed a check goes only after the delete
+// of its `wanted` rows returned, and its relay gets no session before; a body of one of those rows that comes on
+// another relay meanwhile gives the relay no `neg` sighting; a stop before the delete returned ends the session
+// `interrupted`, never with the status of the failed check, and the rows that the delete left stay and are fetched by
+// the next run. R holds 3 events of 2023-11, none in the record; Q holds them out of its NIP-77 set and serves on its
+// live socket what the test publishes. The tap gives the stage R's first NEG end as `inconsistent`. Restricted:
+// PostgreSQL refuses the delete of the row of the second event, by a row trigger of the test that counts each refusal
+// (PostgreSQL has one role, so no right can be revoked), so the one statement of R's 3 rows fails each time it is
+// sent. Race: the stop while the delete has not returned; the body on Q while R's rows are void. Hostile: the failed
+// check of R. The steps are set by facts: two refusals (the delete was sent again after a failure), then 3 plan steps,
+// then Q's sighting in the record, then the stop, which writes the last epoch. Oracles: the trigger's count, `wanted`,
+// `sightings` and `sessions FINAL`, read with SQL of this test; the sessions that the actors opened and the final
+// rows that the runner sent, as the tap saw them; the request log of R; `Store::unwant` ("The order of the caller"),
+// docs/spec/collect.md#spot-checks ("What a failed check does") and #nip77 ("When a body arrives": the row of a body
+// is deleted in the epoch transaction; an `interrupted` end keeps its rows).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_delete_stopped() {
+    let db = TempDb::new().await;
+    let events = hidden(&[1, 1, 1]);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![Hostile::HideFromSet { broad_req: false }],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let (r, q) = (relays[0].0, relays[1].0);
+    db.postgres()
+        .batch_execute(&format!(
+            "CREATE SEQUENCE refused_deletes; \
+             CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql AS \
+             $$BEGIN IF OLD.id = '\\x{}'::bytea THEN PERFORM nextval('refused_deletes'); \
+             RAISE EXCEPTION 'delete refused by the test'; END IF; RETURN OLD; END$$; \
+             CREATE TRIGGER refuse_delete BEFORE DELETE ON wanted FOR EACH ROW EXECUTE FUNCTION refuse_delete()",
+            hex::encode(events[1].id.0)
+        ))
+        .await
+        .unwrap();
+    let wiring = Wiring {
+        step_s: 1,
+        fail_first: vec![(r, Status::Inconsistent)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("the delete of R's rows refused twice", || async {
+        let refused: i64 = db
+            .postgres()
+            .query_one(
+                "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM refused_deletes",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        refused >= 2
+    })
+    .await;
+    // R's sessions of the other months ended `ok`; the one of 2023-11 has its failed end and no final row.
+    let of_r = |t: &Tapped| {
+        let opened = t.opened.iter().filter(|(of, _)| *of == r).count();
+        let ended: Vec<Status> = t.ended.iter().filter(|e| e.0 == r).map(|e| e.1).collect();
+        (opened, ended)
+    };
+    let before = of_r(&tapped.lock().unwrap());
+    assert!(tapped.lock().unwrap().fail_first.is_empty());
+    assert!(before.1.iter().all(|s| *s == Status::Ok), "{before:?}");
+    asks::steps_on(&mut role, 3).await;
+    net.publish(1, events[0].clone());
+    role.until("Q's copy written", || async {
+        sightings_of(&db, &events[0].id)
+            .await
+            .contains(&(q.0, "live".to_owned()))
+    })
+    .await;
+    assert_eq!(
+        of_r(&tapped.lock().unwrap()),
+        before,
+        "no final row and no session of R before its rows are deleted"
+    );
+    role.stop().await;
+    let ended = of_r(&tapped.lock().unwrap()).1;
+    assert_eq!(ended[before.1.len()..], [Status::Interrupted]);
+    let rows = neg_rows(&db, r).await;
+    let failed: Vec<&str> = rows
+        .iter()
+        .map(|(s, ..)| s.as_str())
+        .filter(|s| *s != "ok")
+        .collect();
+    assert_eq!(failed, ["interrupted"]);
+    // The row of the body that came went with its epoch, with no sighting of R; the two others stay.
+    assert_eq!(
+        sightings_of(&db, &events[0].id).await,
+        BTreeSet::from([(q.0, "live".to_owned())]),
+        "no sighting of the failed session"
+    );
+    assert_eq!(wanted_rows(&db, r).await, 2);
+    for e in &events {
+        assert_eq!(times_asked(&net, 0, &e.id), 0);
+    }
+
+    db.postgres()
+        .batch_execute("DROP TRIGGER refuse_delete ON wanted")
+        .await
+        .unwrap();
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.until("R's final row of 2023-11 in the second run", || async {
+        november_neg(&db, r).await.is_some()
+    })
+    .await;
+    role.stop().await;
+    let (status, _, missing, unserved) = november_neg(&db, r).await.unwrap();
+    assert_eq!((status.as_str(), missing, unserved.as_str()), ("ok", 0, ""));
+    // The body of the first id is known now: R announces it, and its need sample asks R for it.
+    assert_eq!(
+        sightings_of(&db, &events[0].id).await,
+        BTreeSet::from([
+            (q.0, "live".to_owned()),
+            (r.0, "neg".to_owned()),
+            (r.0, "req".to_owned())
+        ])
+    );
+    for e in &events[1..] {
+        assert_eq!(
+            sightings_of(&db, &e.id).await,
+            BTreeSet::from([(r.0, "req".to_owned())])
+        );
+        assert_eq!(times_asked(&net, 0, &e.id), 1, "fetched once");
+    }
+    assert_eq!(wanted_rows(&db, r).await, 0, "no row left");
 }
 
 // neg::unserved_reverse_order. Property: a body that comes on another relay while its id waits on its third body
