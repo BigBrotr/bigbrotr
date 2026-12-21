@@ -471,9 +471,12 @@ pub async fn run(args: Args) -> io::Result<u32> {
     } else {
         run_in(&args, started_ms, &folder, &work).await
     };
-    // The served log and the corpus export are large and rebuilt by each run, a failed one too.
+    // The images that the run built, and the served log and the corpus export, which are large: each run builds or
+    // writes them again, a failed one too.
+    let images = stack::remove_images(&stack::run_project());
     let removed = std::fs::remove_dir_all(&work);
     let passed = result?;
+    images?;
     removed?;
     Ok(passed)
 }

@@ -1,9 +1,10 @@
-//! Everything that talks to a relay: the dial guard, the per-address table, one actor per relay with its live session, the verify pool that checks its copies, the message codec, the REQ walk, the NIP-77 client, the class probe, the validation of a candidate.
+//! Everything that talks to a relay: the dial guard and the NIP-11 GET through it, the per-address table, one actor per relay with its live session, the verify pool that checks its copies, the message codec, the REQ walk, the NIP-77 client, the class probe, the validation of a candidate.
 
 pub mod actor;
 pub mod addr;
 pub mod bandwidth;
 pub mod dial;
+pub mod fetch;
 pub mod limit;
 pub mod live;
 pub mod metrics;
@@ -15,11 +16,43 @@ pub mod validate;
 pub mod verify;
 pub mod walk;
 
+use std::fmt;
+
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+
 /// The `User-Agent` of every upgrade and every HTTP request of the installation (docs/spec/collect.md#user-agent):
-/// the software, its version and the operators page, the one place of that URL. It names no person; the contact of
-/// `[identity]` comes with v0.5.
+/// the software, its version and the operators page, the one place of that URL. It names no person: an operator
+/// contact comes only from `[identity] contact` (`user_agent`).
 pub const USER_AGENT: &str = concat!(
     "bigbrotr/",
     env!("CARGO_PKG_VERSION"),
     " (+https://bigbrotr.com/operators)"
 );
+
+/// The `User-Agent` with `; <contact>` after the operators page when `[identity] contact` is set, else `USER_AGENT`
+/// (docs/spec/config.md#identity). The contact goes inside the comment of the header (RFC 9110, 5.6.5), so it must
+/// not end the comment or the header: only visible ASCII other than `(`, `)` and `\`; a URI has no space.
+// Not a parser: the contact is the operator's own setting, checked byte by byte against one set.
+pub fn user_agent(contact: Option<&str>) -> Result<HeaderValue, BadContact> {
+    let Some(contact) = contact else {
+        return Ok(HeaderValue::from_static(USER_AGENT));
+    };
+    let fits = |b: u8| b.is_ascii_graphic() && !matches!(b, b'(' | b')' | b'\\');
+    if contact.is_empty() || !contact.bytes().all(fits) {
+        return Err(BadContact);
+    }
+    let head = USER_AGENT.trim_end_matches(')');
+    HeaderValue::from_str(&format!("{head}; {contact})")).map_err(|_| BadContact)
+}
+
+/// A contact that the `User-Agent` cannot carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadContact;
+
+impl fmt::Display for BadContact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the contact must be visible ASCII with no space, `(`, `)` or `\\`")
+    }
+}
+
+impl core::error::Error for BadContact {}
