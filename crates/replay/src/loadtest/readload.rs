@@ -22,7 +22,8 @@ use super::ch::Ch;
 use super::report::{Measure, thousands};
 use super::{
     Args, CORPUS_R, HARNESS, LIVE_BUDGET, PG_FROM_CH, RELAYS, Relays, Run, Source, Stack, Step,
-    export, float, now_ms, on_stack, pass, report_doc, round, row0, step_at, write_report,
+    export, feed_step, float, judge_step, now_ms, on_stack, pass, report_doc, round, row0,
+    write_report,
 };
 use crate::fixtures::splitmix64;
 
@@ -176,9 +177,7 @@ impl Clients {
                         .get(pick(&mut seed, relays.len()))
                         .copied()
                         .unwrap_or(0);
-                    if let Some(s) = ask(&ch, read, id, relay, &stop) {
-                        out.push(s);
-                    }
+                    out.push(ask(&ch, read, id, relay));
                 }
                 out
             }));
@@ -186,7 +185,9 @@ impl Clients {
         Clients { stop, threads }
     }
 
-    /// Stops every client after its read in flight and returns the samples of all of them.
+    /// Stops every client after its read in flight and returns the samples of all of them. A read that `reader`
+    /// refuses is in flight until it runs: its wait is in its latency, and the longest waits are the ones still
+    /// refused at the stop.
     pub fn stop(self) -> Vec<Sample> {
         self.stop.store(true, Ordering::Relaxed);
         self.threads
@@ -196,23 +197,20 @@ impl Clients {
     }
 }
 
-/// One read, asked again while `reader` refuses it; `None` when the clients stop before it ran.
-fn ask(ch: &Ch, read: Read, id: &str, relay: u32, stop: &AtomicBool) -> Option<Sample> {
+/// One read, asked again while `reader` refuses it, until it runs.
+fn ask(ch: &Ch, read: Read, id: &str, relay: u32) -> Sample {
     let at_ms = now_ms();
     let started = Instant::now();
     let mut refused = 0;
     loop {
         match ch.query(&read.sql(id, relay, now_ms())) {
             Err(e) if e.to_string().contains(REFUSED) => {
-                if stop.load(Ordering::Relaxed) {
-                    return None;
-                }
                 refused += 1;
                 std::thread::sleep(RETRY);
             }
             answer => {
                 let failed = answer.is_err();
-                return Some(Sample {
+                return Sample {
                     at_ms,
                     read,
                     ms: if failed {
@@ -222,7 +220,7 @@ fn ask(ch: &Ch, read: Read, id: &str, relay: u32, stop: &AtomicBool) -> Option<S
                     },
                     refused,
                     failed,
-                });
+                };
             }
         }
     }
@@ -496,6 +494,23 @@ pub fn chain_of(tsv: &str) -> io::Result<(u64, Option<f64>)> {
     Ok((count, Some(p50)))
 }
 
+/// The `n` ids of the served log in `harness` with the least `cityHash64`, as lower-case hex. A GROUP BY of the whole
+/// log holds each of its ids in memory, 5.71 GiB at the 360 M lines of one phase (#2023), and the log grows by a
+/// phase each phase. So it groups only the lines whose hash is in the least part of the range that holds about
+/// 4 × `n` × `COPIES` lines: an id has at most `COPIES` lines in the read load, so that part holds at least about
+/// 4 × `n` ids, the `n` least among them. At 360 M lines it gave the same 100,000 ids in 0.56 GiB.
+pub fn lookup_ids(ch: &Ch, harness: &str, n: u64) -> io::Result<Vec<String>> {
+    let lines = n
+        .saturating_mul(4)
+        .saturating_mul(u64::try_from(COPIES).unwrap_or(u64::MAX));
+    let ids = ch.query(&format!(
+        "SELECT lower(hex(id)) FROM {harness}.served \
+         WHERE cityHash64(id) / pow(2, 64) <= {lines} / (SELECT greatest(count(), 1) FROM {harness}.served) \
+         GROUP BY id ORDER BY cityHash64(id) LIMIT {n}"
+    ))?;
+    Ok(ids.lines().map(str::to_owned).collect())
+}
+
 /// The three phases on the running stack; then the samples of the run as `metrics.parquet`.
 async fn measure(
     stack: &Stack,
@@ -511,10 +526,7 @@ async fn measure(
         .enumerate()
     {
         // The ids and relays that the phases before served; the first phase has no reads.
-        let ids = run.ch.query(&format!(
-            "SELECT lower(hex(id)) FROM {HARNESS}.served GROUP BY id ORDER BY cityHash64(id) LIMIT {IDS}"
-        ))?;
-        let ids: Vec<String> = ids.lines().map(str::to_owned).collect();
+        let ids = lookup_ids(&run.ch, HARNESS, IDS)?;
         let relays = run
             .ch
             .query(&format!("SELECT relay FROM {HARNESS}.relay_map"))?;
@@ -528,12 +540,15 @@ async fn measure(
         let clients = Clients::start(&reader, points, scans, Arc::new(ids), Arc::new(relays));
         let from = now_ms();
         let key = 2_000_000 + u32::try_from(n).unwrap_or(0);
-        let step = step_at(&mut run, source, key, FED_EVENTS_PER_S, phase_s).await;
+        let fed = feed_step(&run, source, FED_EVENTS_PER_S, phase_s).await;
+        // The phase is its feed: its measures read the samples asked in it, each with its wait (`Clients::stop`).
+        // The clients stop before row 0, which reads every pair of the run and must not share the memory of
+        // ClickHouse with 16 reads of up to 4 GB each (#2023).
         let samples = clients.stop();
-        let step = step?;
+        let step = judge_step(&mut run, key, fed).await?;
         let to = from + super::whole(step.seconds * 1000.0);
         // The epochs of the phase by their seal (commit less chain time), so an epoch sealed in the phase and
-        // acknowledged after it counts for it: `step_at` waited for an epoch past its last copy.
+        // acknowledged after it counts for it: `judge_step` waited for an epoch past its last copy.
         let epochs = run.ch.query(&format!(
             "SELECT count(), quantileOrNull(0.5)(chain_ms) / 1000 FROM (SELECT chain_ms, \
              toUnixTimestamp64Milli(toDateTime64(acked, 3)) - chain_ms AS seal FROM {PG_FROM_CH} \

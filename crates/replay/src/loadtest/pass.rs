@@ -1,4 +1,4 @@
-//! The pass values of load test rows 0 to 5: one table, in the order and the units of the row cells of
+//! The pass values of load test rows 0 to 7: one table, in the order and the units of the row cells of
 //! docs/EXIT.md#load-test. Each number of a cell is one item, so `loadtest::pass_values_match_exit_md` reads the cells
 //! with its own parser and compares number for number; a pass value that a cell writes in words ("no `ok` session")
 //! is a `Check`, which has no number there.
@@ -116,9 +116,9 @@ pub const ROW5_PARTS: [(&str, &[&str]); 11] = [
     ),
 ];
 
-/// Rows 0 to 5 of docs/EXIT.md#load-test. Row 0 holds once per step and once during each of rows 4 and 5: its
+/// Rows 0 to 7 of docs/EXIT.md#load-test. Row 0 holds once per step and once during each of rows 3 to 7: its
 /// measures carry each, so its items have no step and match every one.
-pub const ROWS: [Row; 6] = [
+pub const ROWS: [Row; 8] = [
     Row {
         row: 0,
         stage: "v0.2",
@@ -245,6 +245,49 @@ pub const ROWS: [Row; 6] = [
                 Op::Equal,
                 1.0,
             ),
+        ],
+        named: &[],
+    },
+    Row {
+        row: 6,
+        stage: "v0.3",
+        test: "id_index rebuild at 10 x live",
+        items: &[
+            // "at 10 × live": the setup, the writer rate over live while the rebuild runs.
+            pass(&["live_x"], None, Op::AtLeast, 10.0),
+            pass(&["live_p95_s"], None, Op::AtMost, 5.0),
+            // The p95 is of the rebuild: it ran through the whole window of `live_p95_s`.
+            check(&["rebuild_covered"], Op::Equal, 1.0),
+        ],
+        named: &[],
+    },
+    Row {
+        row: 7,
+        stage: "v0.3",
+        test: "8 GiB volume, guards, prune",
+        items: &[
+            Item::Pass {
+                measures: &["volume_bytes"],
+                step: None,
+                op: Op::Equal,
+                exit: 8.0,
+                scale: 1_073_741_824.0,
+            },
+            // The setup in words: free disk fell past the history guard, then past the collection guard.
+            check(
+                &["history_guard_reached", "collection_guard_reached"],
+                Op::Equal,
+                1.0,
+            ),
+            // "credit 0": a name, judged by the measure after it.
+            Item::Setup(0.0),
+            pass(&["credit_zero_ticks"], None, Op::AtMost, 2.0),
+            check(&["live_held_at_guard"], Op::Equal, 0.0),
+            pass(&["inserts_rejected"], None, Op::Equal, 0.0),
+            // "frees space": at least one byte.
+            check(&["prune_freed_bytes"], Op::AtLeast, 1.0),
+            pass(&["resume_s"], None, Op::Below, 60.0),
+            check(&["gaps_not_req"], Op::Equal, 0.0),
         ],
         named: &[],
     },

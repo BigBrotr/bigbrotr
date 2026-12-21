@@ -251,3 +251,65 @@ fn check_and_collect_agree() {
         );
     }
 }
+
+// key_file_rules (#622): the start of maintain. Property: an alert target file that its variable names and that is
+// group-readable, a FIFO, larger than 4 KiB, or holds no single http:// or https:// URL stops `bigbrotr maintain` with
+// exit 2, before it reads `bigbrotr.toml` or asks an engine (none is set here), with a reason that names the variable
+// and the file and holds no byte of the file. Source of truth: docs/spec/security.md#secrets ("File rules ... Anything
+// else stops the role with exit 2 and the reason"; one `http://` or `https://` URL), the files written here.
+#[test]
+fn maintain_stops_on_a_broken_alert_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("maintain-alert-files");
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |name: &str, text: &str, mode: u32| {
+        let path = folder.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+        path
+    };
+    let fifo = folder.join("fifo");
+    if !fifo.exists() {
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::set_permissions(&fifo, PermissionsExt::from_mode(0o600)).unwrap();
+    let url = "https://hooks.example.com/alert-marker\n";
+    let cases = [
+        write("group", url, 0o640),
+        fifo,
+        write("large", &"x".repeat(4097), 0o600),
+        write("scheme", "ftp://hooks.example.com/alert-marker\n", 0o600),
+    ];
+    for variable in ["BIGBROTR_NOTIFY_URL_FILE", "BIGBROTR_HEARTBEAT_URL_FILE"] {
+        for path in &cases {
+            let out = bin()
+                .arg("maintain")
+                .env(variable, path)
+                .env_remove("BIGBROTR_CLICKHOUSE_URL")
+                .env_remove("BIGBROTR_POSTGRES_URL")
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "{variable} {}: {text}",
+                path.display()
+            );
+            for part in [variable, path.to_str().unwrap()] {
+                assert!(text.contains(part), "{text} lacks {part}");
+            }
+            assert!(!text.contains("alert-marker"), "{text}");
+        }
+    }
+}

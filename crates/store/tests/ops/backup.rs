@@ -6,7 +6,7 @@
 //! drops it at its end (`OwnCollection`). The truths: row counts written here, and partitions restored from the pieces
 //! with ClickHouse's own `RESTORE`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::time::{Duration, SystemTime};
 
@@ -22,6 +22,7 @@ use http_body_util::Full;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
+use serde_json::Value;
 use tokio::sync::OnceCell;
 
 const BUCKET: &str = "bigbrotr-test";
@@ -285,7 +286,12 @@ pub(crate) fn plan(at: i64) -> Run {
 }
 
 pub(crate) async fn insert(db: &TempDb, month: u64, n: u64, from: u64) {
-    for table in ["events", "sightings"] {
+    insert_into(db, &["events", "sightings"], month, n, from).await;
+}
+
+/// `n` rows into each of `tables`, at the seconds `month + from` onward.
+async fn insert_into(db: &TempDb, tables: &[&str], month: u64, n: u64, from: u64) {
+    for table in tables {
         db.clickhouse()
             .query(&format!(
                 "INSERT INTO {table} (created_at) SELECT {month} + {from} + number FROM numbers({n})"
@@ -323,17 +329,27 @@ async fn restored(db: &TempDb, piece: &str, name: &str) -> u64 {
 
 /// The rows of `piece` (one partition of `table`), restored with its chain by ClickHouse into the table `name`. The
 /// table is made first and its merges are stopped, so no merge of repeat rows runs between the restore and the count.
+/// It writes its parts and its metadata file with no fsync, as the piece reads of `backup run` write their parts
+/// (docs/spec/deploy.md#backup): the copy is read once and dropped, and with the settings of the record table the
+/// restore waited for the disk at each part (#1957).
 async fn restored_of(db: &TempDb, table: &str, piece: &str, name: &str) -> u64 {
     let ch = db.clickhouse();
     for query in [
-        format!("CREATE TABLE {name} AS {table}"),
-        format!("SYSTEM STOP MERGES {name}"),
         format!(
-            "RESTORE TABLE {table} AS {name} FROM S3(bb_backup, '{}/{piece}')",
+            "CREATE TABLE {name} AS {table} SETTINGS fsync_after_insert = 0, fsync_part_directory = 0"
+        ),
+        format!("SYSTEM STOP MERGES {name}"),
+        // The table differs from the one in the piece by the two settings only.
+        format!(
+            "RESTORE TABLE {table} AS {name} FROM S3(bb_backup, '{}/{piece}') SETTINGS allow_different_table_def = 1",
             db.name()
         ),
     ] {
-        ch.query(&query).execute().await.unwrap();
+        ch.query(&query)
+            .with_setting("fsync_metadata", "0")
+            .execute()
+            .await
+            .unwrap();
     }
     ch.query(&format!("SELECT count() FROM {name}"))
         .fetch_one()
@@ -785,7 +801,9 @@ async fn backup_has_no_keys() {
 
 // Property (`s3_credentials_not_in_query_log`, docs/spec/security.md#secrets): after a backup to S3, no query in
 // `system.query_log` and no line of the server log (`system.text_log`, every level) since the test started holds the
-// secret, and `system.named_collections` shows it hidden. Source of truth: the logs of the ClickHouse server, read as
+// secret, and `system.named_collections` shows it hidden. The checks read the logs once they hold the two statements
+// that carry the secret, the `CREATE` and the `ALTER` of `bb_backup`: ClickHouse adds the row of a statement after its
+// answer, so a missing row would pass unseen (#1935). Source of truth: the logs of the ClickHouse server, read as
 // admin. Each check compares hex with hex: a literal secret in a check would be folded into a log line of the server
 // ("Query condition cache ... position(query, _CAST('<secret>' ...))", measured), so the check would make the leak.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -800,7 +818,15 @@ async fn s3_credentials_not_in_query_log() {
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
     run(db.store(), &target, plan(start())).await.unwrap();
-    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let writes: Vec<String> = db
+        .query_log(
+            "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND (startsWith(query, 'CREATE NAMED COLLECTION IF NOT EXISTS bb_backup ') \
+               OR startsWith(query, 'ALTER NAMED COLLECTION bb_backup SET '))",
+            2,
+        )
+        .await;
+    assert_eq!(writes.len(), 2, "the writes of the collection");
     let hex = hex::encode_upper(SECRET);
     for (log, column) in [
         ("query_log", "query"),
@@ -1667,9 +1693,11 @@ async fn piece_database_tables(db: &TempDb) -> Option<Vec<String>> {
     )
 }
 
-/// Each role user reads the scratch table `events` of `db`, and ClickHouse refuses.
+/// Each role user reads the scratch table `events` of `db`, and ClickHouse refuses. `reader` is the reader of the test
+/// (`TempDb::reader`: the grants of `reader`, and query slots of its own).
 async fn role_users_are_refused(db: &TempDb) {
-    for user in ["collect", "census", "reader"] {
+    let reader = db.reader().await;
+    for user in ["collect", "census", reader.as_str()] {
         let refused = db
             .clickhouse_as(user)
             .query(&format!(
@@ -2574,32 +2602,51 @@ async fn all_manifests(target: &Target) -> Vec<Manifest> {
     out
 }
 
+/// The restores of `every_kept_backup_restores` that run at once. Each is a piece of its own into a table of its own,
+/// and waits mostly for the target and the disk.
+const RESTORES_AT_ONCE: usize = 8;
+
 /// Every partition of every manifest at the target restores to the rows its manifest names. A piece restored with
 /// its chain is the same rows for each manifest that names it, so each distinct piece is restored once per call and
 /// checked against every entry that names it. Each call restores from the target again: a count kept from an earlier
-/// call would pass for a piece that a later expiry deleted while a kept manifest still names it.
+/// call would pass for a piece that a later expiry deleted while a kept manifest still names it. `n` counts the
+/// restores of the test, so each restore has a table name of its own.
 async fn every_kept_backup_restores(db: &TempDb, target: &Target, n: &mut u32) -> usize {
+    use futures_util::StreamExt;
+
     let all = all_manifests(target).await;
-    let mut rows: std::collections::BTreeMap<(String, String), u64> =
-        std::collections::BTreeMap::new();
-    for m in &all {
-        for e in &m.tables {
-            let key = (e.table.clone(), e.piece.clone());
-            if !rows.contains_key(&key) {
-                *n += 1;
-                let name = format!("r_expiry_{n}");
-                let count = restored_of(db, &e.table, &e.piece, &name).await;
+    let pieces: BTreeSet<(String, String)> = all
+        .iter()
+        .flat_map(|m| &m.tables)
+        .map(|e| (e.table.clone(), e.piece.clone()))
+        .collect();
+    let first = *n + 1;
+    *n += u32::try_from(pieces.len()).unwrap();
+    let rows: BTreeMap<(String, String), u64> =
+        futures_util::stream::iter(pieces.into_iter().zip(first..))
+            .map(|((table, piece), i)| async move {
+                let name = format!("r_expiry_{i}");
+                let count = restored_of(db, &table, &piece, &name).await;
                 db.clickhouse()
                     .query(&format!("DROP TABLE {name} SYNC"))
                     .execute()
                     .await
                     .unwrap();
-                rows.insert(key.clone(), count);
-            }
+                ((table, piece), count)
+            })
+            .buffer_unordered(RESTORES_AT_ONCE)
+            .collect()
+            .await;
+    for m in &all {
+        for e in &m.tables {
             assert_eq!(
-                rows[&key], e.rows,
+                rows[&(e.table.clone(), e.piece.clone())],
+                e.rows,
                 "backup {}: {}/{} on {}",
-                m.id, e.table, e.partition, e.piece
+                m.id,
+                e.table,
+                e.partition,
+                e.piece
             );
         }
     }
@@ -2616,8 +2663,10 @@ async fn every_kept_backup_restores(db: &TempDb, target: &Target, n: &mut u32) -
 // of the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_expiry_keeps_bases() {
-    use super::prune::{M, month, prune_m, setup};
-    let (db, _, _) = setup().await;
+    use super::prune::{M, month, prune_m, setup_in};
+    // The record writes its parts with no fsync: the property is what the pieces hold, not how durably the record is
+    // written, and with fsync the inserts of each day waited for the disk (#1957).
+    let (db, _, _) = setup_in(TempDb::without_fsync().await).await;
     let target = target(&db).await;
     let t0 = start();
     let m_start = month(M).start_s();
@@ -2627,7 +2676,9 @@ async fn backup_expiry_keeps_bases() {
         if day == 20 {
             prune_m(db.store()).await.unwrap();
         }
-        insert(&db, m_start, 2, 100_000 + day * 10).await;
+        // Into `events` alone: one new piece a day, and each piece costs the run a `BACKUP` and a restore read of
+        // its rows (#1957). Each record table takes the same path in the run; `sightings` keeps its rows of the setup.
+        insert_into(&db, &["events"], m_start, 2, 100_000 + day * 10).await;
         let at = t0 + i64::try_from(day * 86_400).unwrap();
         let done = run(db.store(), &target, plan(at)).await.unwrap();
         let m = manifest(&target, &done.id).await;
@@ -2669,4 +2720,200 @@ async fn backup_expiry_keeps_bases() {
     assert_eq!(pruned_pieces(&target).await, Vec::<String>::new());
     every_kept_backup_restores(&db, &target, &mut restores).await;
     clean(&target).await;
+}
+
+/// The committed schema `crates/store/schemas/<file>`.
+fn committed(file: &str) -> Value {
+    let path = format!("{}/schemas/{file}", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+// Property (#1985, docs/spec/api.md#documents, "Committed schemas"): the documents that `backup run --json`, `backup
+// list --json` and `restore --json` print for one backup and its restore into new engines, and the `BACKUP.json` of
+// that backup, each validate against its committed schema with no key beyond it, and each command document starts
+// with "format" then "ok". Hostile: a key that the schema does not name, at the top or in an item, is an error that names
+// it. Source of truth: the committed files crates/store/schemas/{backup.run,backup.list,restore,backup}-1.json, read
+// as JSON Schema by `schema_errors`, and docs/spec/cli.md#json-contract.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn json_matches_schema() {
+    use bigbrotr_store::ops::OpsReport;
+    use bigbrotr_store::ops::backup::list;
+
+    let a = TempDb::new().await;
+    super::record(&a, &bigbrotr_replay::fixtures::synthetic(3)).await;
+    let target = target(&a).await;
+    let done = run(a.store(), &target, plan(start())).await.unwrap();
+    let id = done.id.clone();
+    let listed = list::run(a.store(), &target).await.unwrap();
+    assert_eq!(listed.items.len(), 1);
+    let manifest = target
+        .get(&format!("backups/{id}/BACKUP.json"))
+        .await
+        .unwrap()
+        .unwrap();
+    let restored = super::restore::on_a_new_host(&target, &id).await;
+    assert!(restored.ok, "{restored:?}");
+    let documents = [
+        (
+            "backup.run-1.json",
+            super::json(&OpsReport::Backup(Report::Run(done))),
+        ),
+        (
+            "backup.list-1.json",
+            super::json(&OpsReport::Backup(Report::List(listed))),
+        ),
+        (
+            "restore-1.json",
+            super::json(&OpsReport::Restore(Box::new(restored))),
+        ),
+        ("backup-1.json", String::from_utf8(manifest).unwrap()),
+    ];
+    for (file, text) in &documents {
+        let schema = committed(file);
+        let value: Value = serde_json::from_str(text).unwrap();
+        // `BACKUP.json` is a file with lines, not a command document.
+        if *file != "backup-1.json" {
+            let format = value["format"].as_str().unwrap();
+            assert!(
+                text.starts_with(&format!("{{\"format\":\"{format}\",\"ok\":")),
+                "{file}: {text}"
+            );
+        }
+        assert_eq!(
+            super::schema_errors(&schema, &schema, &value, file),
+            Vec::<String>::new(),
+            "{text}"
+        );
+    }
+
+    let schema = committed("backup-1.json");
+    let mut planted: Value = serde_json::from_str(&documents[3].1).unwrap();
+    planted["planted"] = Value::from(1);
+    planted["tables"][0]["planted"] = Value::from(1);
+    let mut errors = super::schema_errors(&schema, &schema, &planted, "backup-1.json");
+    errors.sort();
+    assert_eq!(
+        errors,
+        [
+            "backup-1.json.planted: not in the schema",
+            "backup-1.json.tables[0].planted: not in the schema"
+        ]
+    );
+    clean(&target).await;
+}
+
+/// The keys of the settled backup documents that tests/acceptance/v0.3-restore.sh reads, with the JSON type it reads
+/// each as: (file, key, type). A key of an item of an array has `[]` after the array (`tables[].rows`). Listed by hand
+/// from the jq lines of the script.
+const READ_KEYS: [(&str, &str, &str); 17] = [
+    ("backup.run-1.json", "format", "string"),
+    ("backup.run-1.json", "ok", "boolean"),
+    ("backup.run-1.json", "id", "string"),
+    ("backup.list-1.json", "items", "array"),
+    ("backup.list-1.json", "items[].id", "string"),
+    ("restore-1.json", "format", "string"),
+    ("restore-1.json", "orphans_removed", "integer"),
+    ("backup-1.json", "format", "string"),
+    ("backup-1.json", "tables", "array"),
+    ("backup-1.json", "tables[].table", "string"),
+    ("backup-1.json", "tables[].partition", "string"),
+    ("backup-1.json", "tables[].rows", "integer"),
+    ("backup-1.json", "postgres", "array"),
+    ("backup-1.json", "postgres[].table", "string"),
+    ("backup-1.json", "postgres[].rows", "integer"),
+    ("backup-1.json", "epoch", "object"),
+    ("backup-1.json", "epoch.ins", "integer"),
+];
+
+/// The `format` value that the script compares, per file.
+const READ_FORMATS: [(&str, &str); 3] = [
+    ("backup.run-1.json", "bigbrotr.backup.run/1"),
+    ("restore-1.json", "bigbrotr.restore/1"),
+    ("backup-1.json", "bigbrotr.backup/1"),
+];
+
+/// `schema` with each `$ref` followed into `root`.
+fn follow<'a>(root: &'a Value, mut schema: &'a Value) -> Option<&'a Value> {
+    while let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+        schema = root.pointer(r.trim_start_matches('#'))?;
+    }
+    Some(schema)
+}
+
+/// The schema of the key `path` (`READ_KEYS`) in the document schema `root`; `None` when it names no such key.
+fn key_schema<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut at = follow(root, root)?;
+    for word in path.split('.') {
+        let (key, item) = word.strip_suffix("[]").map_or((word, false), |k| (k, true));
+        at = follow(root, at.get("properties")?.get(key)?)?;
+        if item {
+            at = follow(root, at.get("items")?)?;
+        }
+    }
+    Some(at)
+}
+
+/// The keys of `READ_KEYS` and the values of `READ_FORMATS` that the schemas of `files` lack, in the order of the lists.
+fn unread(files: &BTreeMap<&str, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (file, key, want) in READ_KEYS {
+        let types: Vec<&str> = match key_schema(&files[file], key).map(|s| s.get("type")) {
+            None => {
+                out.push(format!("{file}: {key}: missing"));
+                continue;
+            }
+            Some(Some(Value::String(t))) => vec![t.as_str()],
+            Some(Some(Value::Array(a))) => a.iter().filter_map(Value::as_str).collect(),
+            Some(_) => Vec::new(),
+        };
+        if !types.contains(&want) {
+            out.push(format!("{file}: {key}: {types:?}, not {want}"));
+        }
+    }
+    for (file, format) in READ_FORMATS {
+        let values = key_schema(&files[file], "format").and_then(|s| s.get("enum"));
+        if !values
+            .and_then(Value::as_array)
+            .is_some_and(|v| v.iter().any(|v| v == format))
+        {
+            out.push(format!("{file}: format: no value {format}"));
+        }
+    }
+    out
+}
+
+// Property (#1985): each committed schema of a backup document has each key that the held-out script of
+// docs/EXIT.md#v0.3 row 5 reads, with the type it reads, and the `format` value it compares; a schema without one of
+// them, or with another type or value, fails the check, which names it. Source of truth: the keys of
+// tests/acceptance/v0.3-restore.sh, listed by hand in `READ_KEYS` and `READ_FORMATS`; the committed files.
+#[test]
+fn schemas_hold_the_read_keys() {
+    let files: BTreeMap<&str, Value> = [
+        "backup.run-1.json",
+        "backup.list-1.json",
+        "restore-1.json",
+        "backup-1.json",
+    ]
+    .into_iter()
+    .map(|f| (f, committed(f)))
+    .collect();
+    assert_eq!(unread(&files), Vec::<String>::new());
+
+    let mut planted = files.clone();
+    let list = planted.get_mut("backup.list-1.json").unwrap();
+    list["$defs"]["Item"]["properties"]["id"]["type"] = Value::from("integer");
+    let manifest = planted.get_mut("backup-1.json").unwrap();
+    manifest["$defs"]["TableEntry"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rows");
+    manifest["$defs"]["ManifestFormat"]["enum"] = serde_json::json!(["bigbrotr.backup/2"]);
+    assert_eq!(
+        unread(&planted),
+        [
+            "backup.list-1.json: items[].id: [\"integer\"], not string",
+            "backup-1.json: tables[].rows: missing",
+            "backup-1.json: format: no value bigbrotr.backup/1",
+        ]
+    );
 }

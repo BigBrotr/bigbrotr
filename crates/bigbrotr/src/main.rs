@@ -8,10 +8,6 @@ macro_rules! site {
     };
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "maintain evaluates the rules with #558")
-)]
 mod alerts;
 mod census;
 mod cli;
@@ -20,12 +16,18 @@ mod config;
 mod date;
 mod deploy;
 mod doc;
+mod event;
 mod key;
 mod logs;
 mod maintain;
 mod metrics;
 mod probe;
 mod prune;
+// The SQL rows of the read tests, shared with the process tests of `tests/read.rs`.
+#[cfg(test)]
+#[path = "../tests/common/record.rs"]
+mod record;
+mod relay;
 mod render;
 mod status;
 
@@ -108,7 +110,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
-        Command::Census(cmd) => census::command(&cmd, out),
+        Command::Census(cmd) => census::command(&cmd, global, out),
         Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
         Command::Status(args) => status::command(&args, global, out),
@@ -118,40 +120,19 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // run them yet; the work of each is the issue named on its line.
         // `relay sync` goes to the collect scheduler (#1439).
         Command::Relay(RelayCmd::Sync { .. }) => ended(unbuilt("relay sync"), out),
-        // #636: event and the relay commands.
-        Command::Event(args) => ended(
-            event_reference(&args.reference).and_then(|_| unbuilt("event")),
-            out,
-        ),
-        Command::Relay(RelayCmd::List(_)) => ended(unbuilt("relay list"), out),
-        Command::Relay(RelayCmd::Show(args)) => ended(
-            cli::relay_url(&args.url).and_then(|_| unbuilt("relay show")),
-            out,
-        ),
-        Command::Relay(RelayCmd::Add(_)) => ended(unbuilt("relay add"), out),
-        Command::Relay(RelayCmd::Block { url, confirm }) => ended(
-            cli::relay_url(&url)
-                .and_then(|url| {
-                    cli::confirm(
-                        "relay block",
-                        "changes what is collected",
-                        url.host(),
-                        confirm.as_deref(),
-                    )
-                })
-                .and_then(|()| unbuilt("relay block")),
-            out,
-        ),
-        Command::Relay(RelayCmd::Unblock { url }) => ended(
-            cli::relay_url(&url).and_then(|_| unbuilt("relay unblock")),
-            out,
-        ),
-        Command::Relay(RelayCmd::Normalize { .. }) => ended(unbuilt("relay normalize"), out),
+        Command::Event(args) => event::command(&args, out),
+        Command::Relay(RelayCmd::List(args)) => relay::list(&args, global, out),
+        Command::Relay(RelayCmd::Show(args)) => relay::show(&args, global, out),
+        Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
+        Command::Relay(RelayCmd::Block { url, confirm }) => {
+            relay::block(&url, confirm.as_deref(), out)
+        }
+        Command::Relay(RelayCmd::Unblock { url }) => relay::unblock(&url, out),
+        Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, out),
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
-        // #625: the jobs of the maintain role.
-        Command::Maintain { cmd: None } => maintain::role(out),
+        Command::Maintain { cmd: None } => maintain::role(global, out),
         Command::Maintain {
             cmd: Some(MaintainCmd::Rebuild { table, .. }),
         } => maintain::rebuild(&table, out),
@@ -334,13 +315,20 @@ fn schema_docs(out: &Out) -> u8 {
 /// What the file of `-c` gives, checked as `config check` checks it. `Err` is the exit code after the problem, whose
 /// title ends with `without`: what the command cannot do without the file.
 fn derived(global: &Global, out: &Out, without: &str) -> Result<config::Derived, u8> {
-    let checked = config::check(
-        &global.config,
-        date::Date::today(),
-        config::seeds::Seeds::load(),
-    );
+    checked_file(global, config::seeds::Seeds::load(), out, without).map(|(_, derived)| derived)
+}
+
+/// `derived` with the seed list `seeds` (`Seeds::load`), and the file itself: a role that also reads the list reads
+/// it once, so the list it enters is the list that was checked.
+fn checked_file(
+    global: &Global,
+    seeds: Option<Result<config::seeds::Seeds, String>>,
+    out: &Out,
+    without: &str,
+) -> Result<(config::Config, config::Derived), u8> {
+    let checked = config::check(&global.config, date::Date::today(), seeds);
     match checked.valid.or(checked.unbuilt) {
-        Some((_, derived)) => Ok(derived),
+        Some(file) => Ok(file),
         None => Err(Failure::config(
             format!("{} has an error, so {without}", global.config.display()),
             checked

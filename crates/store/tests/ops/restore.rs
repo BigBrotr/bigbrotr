@@ -203,6 +203,20 @@ async fn restore_into(b: &TempDb, target: &Target, r: &Restore<'_>) -> RestoreDo
     restore::run(b.store(), target, r).await.unwrap()
 }
 
+/// The document of the restore of the backup `id` at `target` into a new empty pair, whose SQL user takes its password
+/// from a secret file of the test.
+pub(crate) async fn on_a_new_host(target: &Target, id: &str) -> RestoreDoc {
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    restore_into(&b, target, &plan_of(id, &secrets, &users, &toml)).await
+}
+
 /// The rows of every table of the PostgreSQL schema of `db`, by name.
 async fn pg_rows(db: &TempDb) -> Vec<(String, i64)> {
     let pg = db.postgres();
@@ -232,8 +246,9 @@ async fn pg_rows(db: &TempDb) -> Vec<(String, i64)> {
 // table of v0.3, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
 // each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
 // every invariant 0, the user logs in with the new password only, and neither the document, its text nor the query
-// log of the server holds the password. Source of truth: the rows written into A, the manifest, count() on B, and
-// the login of the server.
+// log of the server holds the password. The log is read once it holds the two statements that set the password:
+// ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of
+// truth: the rows written into A, the manifest, count() on B, the login and the query log of the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
@@ -320,11 +335,17 @@ async fn backup_verify_restores_counts() {
     for text in [json, doc.render(Marks::PIPE)] {
         assert!(!text.contains(&user.password));
     }
-    b.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
+    let set: Vec<String> = b
+        .query_log(
+            &format!(
+                "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                 AND (startsWith(query, 'CREATE USER IF NOT EXISTS {0} ') OR startsWith(query, 'ALTER USER {0} '))",
+                user.name
+            ),
+            2,
+        )
+        .await;
+    assert_eq!(set.len(), 2, "the statements that set the password");
     let leaks: u64 = b
         .clickhouse()
         .query(&format!(

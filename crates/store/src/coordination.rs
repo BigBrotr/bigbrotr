@@ -5,9 +5,9 @@
 //! `relay block` and `relay unblock` are in `registry`.
 //!
 //! One connection, opened again after it ended (a restart of PostgreSQL, a terminated backend): a read or an
-//! idempotent write runs again once on the new connection, a count only when PostgreSQL answered that it ended the
-//! session (`pg::Again`). Calls take the connection one at a time; a connect that timed out is the answer of each call
-//! that waited for it (`pg::Timeouts`), so no call waits for more than one connect timeout of other calls.
+//! idempotent write runs again once on the new connection, a count only when it did not go out (`pg::Again::Unless`).
+//! Calls take the connection one at a time; a connect that timed out is the answer of each call that waited for it
+//! (`pg::Timeouts`), so no call waits for more than one connect timeout of other calls.
 //!
 //! A read of more than one statement runs in one REPEATABLE READ READ ONLY transaction: its rows come from one
 //! committed state, and it writes nothing. A call cancelled in flight leaves no transaction open: it drops the client,
@@ -23,7 +23,7 @@ use tokio_postgres::{Client, IsolationLevel, Transaction};
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
-use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
+use crate::pg::rows::relay_status::{self, HostStatus, Listed, Refusal, RelayStatus, Tick};
 use crate::pg::rows::role_status::{self, RoleStatus};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::{Error, pg, pg_error};
@@ -177,6 +177,34 @@ impl Coordination {
         .await
     }
 
+    /// Counts one request (`REQ`, `COUNT`, `NEG-OPEN`, a request by ids) to `relay` at `at`, in its day
+    /// (docs/spec/data.md#postgresql, the day counters). Sent again only as `count_connection` is.
+    pub async fn count_request(&self, relay: RelayId, at: SystemTime) -> Result<(), Error> {
+        let key = relay_key(relay)?;
+        self.run(Again::Unless, |c| async move {
+            let counted = relay_status::count_request(&c, key, at).await;
+            (c, counted)
+        })
+        .await
+    }
+
+    /// Counts one refusal by `relay` at `at`, by its `answer`, in its day; `after_success`: the relay had a success in
+    /// the last 24 h (docs/spec/collect.md#limits, the refusal measure). Sent again only as `count_connection` is.
+    pub async fn count_refusal(
+        &self,
+        relay: RelayId,
+        at: SystemTime,
+        answer: Refusal,
+        after_success: bool,
+    ) -> Result<(), Error> {
+        let key = relay_key(relay)?;
+        self.run(Again::Unless, |c| async move {
+            let counted = relay_status::count_refusal(&c, key, at, answer, after_success).await;
+            (c, counted)
+        })
+        .await
+    }
+
     /// The counts and the pause of `host` at `at`, the sums over the rows of its relays (`relay_status::read_host`):
     /// what a new connection to the host must obey (docs/spec/collect.md#limits). A host with no relay counts 0.
     pub async fn host(&self, host: u32, at: SystemTime) -> Result<HostStatus, Error> {
@@ -211,9 +239,11 @@ impl Coordination {
         .await
     }
 
-    /// Counts one new connection attempt to `url` at `at`, for a URL with no relay row: in the row of the lowest
-    /// relay id of its host, so the sum of the host counts it (`url_host`). `false` when the host has no relay: nothing
-    /// is written. Sent again only as `count_connection` is.
+    /// Counts one new connection attempt to `url` at `at`: in the row of its relay when the registry has it (a CLI
+    /// command), else in the row of the lowest relay id of its host (a candidate), so the sum of the host counts it
+    /// (`url_host`). `false` when the host has no relay: nothing is written. Sent again only as `count_connection`
+    /// is, but the Close of its read can wait when the count goes out (`pg::Again::Unless`): a session that ends then
+    /// gives the error of the call.
     pub async fn count_url(&self, url: &RelayUrl, at: SystemTime) -> Result<bool, Error> {
         self.run(Again::Unless, |c| async move {
             let counted = async {
@@ -300,13 +330,15 @@ async fn pause(
     relay_status::pause_host(c, host, at, until, wait_s).await
 }
 
-/// The host row of the host of `url` and the lowest id of its relays; `None` when the host has no relay.
+/// The host row of the host of `url` and the relay row that counts `url`: its own when the registry has it, else the
+/// lowest id of the host's relays; `None` when the host has no relay.
 async fn url_relays(c: &Client, url: &RelayUrl) -> Result<Option<(i32, i32)>, Error> {
     // `host.name` is unique: at most one row.
     let row = c
         .query_opt(
-            "SELECT h.id, min(r.id) FROM host h JOIN relay r ON r.host = h.id WHERE h.name = $1 GROUP BY h.id",
-            &[&url.host()],
+            "SELECT h.id, coalesce(min(r.id) FILTER (WHERE r.url = $2), min(r.id)) \
+             FROM host h JOIN relay r ON r.host = h.id WHERE h.name = $1 GROUP BY h.id",
+            &[&url.host(), &url.as_str()],
         )
         .await
         .map_err(pg_error("read the host of a URL"))?;
@@ -318,4 +350,72 @@ async fn end(tx: Transaction<'_>) -> Result<(), Error> {
     tx.commit()
         .await
         .map_err(pg_error("end a read-only transaction"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use bigbrotr_core::url::canonical;
+
+    use super::*;
+    use crate::testkit::TempDb;
+
+    // Property: a count runs again on a new connection, and counts once, when its session ends while a request of an
+    // earlier call still waits for its answer, as the Close that `tokio-postgres` sends with no wait when a prepared
+    // statement drops (#2014). Source of truth: a request that no call reads, left on the connection of the
+    // `Coordination` and held unanswered by a lock of the test (`pg_locks`); the end of its backend by
+    // `pg_terminate_backend`, seen gone in `pg_stat_activity` before the lock is released, so the backend answers no
+    // request after it; `conns_day` by SQL.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn count_runs_again_after_an_unanswered_request() {
+        let db = TempDb::new().await;
+        let pg = db.postgres();
+        let url = canonical("wss://unanswered.example.com").unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+        pg.batch_execute("BEGIN; LOCK TABLE relay_status IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let pid = {
+            let (mut slot, _) = c.pg.lock().await;
+            let client = slot.client().await.unwrap();
+            let pid: i32 = client
+                .query_one("SELECT pg_backend_pid()", &[])
+                .await
+                .unwrap()
+                .get(0);
+            let waits = format!("SELECT count(*) FROM pg_locks WHERE pid = {pid} AND NOT granted");
+            let mut parse = std::pin::pin!(client.prepare("SELECT count(*) FROM relay_status"));
+            loop {
+                tokio::select! {
+                    p = parse.as_mut() => panic!("the parse ended before it waited: {p:?}"),
+                    n = pg.query_one(&waits, &[]) => if n.unwrap().get::<_, i64>(0) > 0 { break },
+                }
+            }
+            pid
+        };
+        let end = async {
+            pg.execute("SELECT pg_terminate_backend($1)", &[&pid])
+                .await
+                .unwrap();
+            let alive = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1";
+            while pg.query_one(alive, &[&pid]).await.unwrap().get::<_, i64>(0) > 0 {}
+            pg.batch_execute("ROLLBACK").await.unwrap();
+        };
+        let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let (counted, ()) = tokio::join!(c.count_connection(relay, at), end);
+        counted.unwrap();
+        let day: i32 = pg
+            .query_one(
+                "SELECT conns_day FROM relay_status WHERE relay = $1",
+                &[&relay_key(relay).unwrap()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(day, 1);
+    }
 }

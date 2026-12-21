@@ -111,6 +111,25 @@ impl CensusLock {
         Ok(call.sent)
     }
 
+    /// The `relays` and `hosts` copies of each relay of `relays` that has a registry row with a host, in id order, each
+    /// once, for a census epoch that takes the checks of these relays (`CensusEpoch::push_check` takes a row only
+    /// after the copies of its relay and host). An id with no row and an import pseudo relay (no host) give none. Read
+    /// on the session of the lock, as `copy_missing` reads them.
+    pub async fn copies(&self, relays: &[RelayId]) -> Result<Vec<(RelayCopy, HostCopy)>, Error> {
+        // An id above the key range names no row.
+        let mut ids: Vec<i32> = relays
+            .iter()
+            .filter_map(|r| i32::try_from(r.0).ok())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let (relays, hosts) = registry_rows(&*self.pg.lock().await, &ids).await?;
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| copies(id, &relays, &hosts))
+            .collect())
+    }
+
     /// The values of the rows in epochs not acknowledged yet; the flights that ended are dropped.
     fn in_flight(&self) -> HashSet<StateLogRecord> {
         let mut flights = self
@@ -171,19 +190,7 @@ impl Call {
 
         let mut ids: Vec<i32> = read.iter().map(|r| r.row.relay).collect();
         ids.dedup();
-        let relays: HashMap<i32, RelayRow> = rows::relay_rows(pg, &ids)
-            .await?
-            .into_iter()
-            .map(|r| (r.id, r))
-            .collect();
-        let mut host_ids: Vec<i32> = relays.values().filter_map(|r| r.host).collect();
-        host_ids.sort_unstable();
-        host_ids.dedup();
-        let hosts: HashMap<i32, HostRow> = rows::host_rows(pg, &host_ids)
-            .await?
-            .into_iter()
-            .map(|h| (h.id, h))
-            .collect();
+        let (relays, hosts) = registry_rows(pg, &ids).await?;
 
         for r in read {
             // ClickHouse rows of the value that no marked row and no row taken before accounts for: rows that read
@@ -269,7 +276,28 @@ fn state_log_row(row: &Logged) -> StateLogRow {
     }
 }
 
-/// The copies of `relay` and of its host; `None` for a relay with no host (an import pseudo relay).
+/// The registry rows of the relays `ids` and of their hosts, by id.
+async fn registry_rows(
+    pg: &impl GenericClient,
+    ids: &[i32],
+) -> Result<(HashMap<i32, RelayRow>, HashMap<i32, HostRow>), Error> {
+    let relays: HashMap<i32, RelayRow> = rows::relay_rows(pg, ids)
+        .await?
+        .into_iter()
+        .map(|r| (r.id, r))
+        .collect();
+    let mut host_ids: Vec<i32> = relays.values().filter_map(|r| r.host).collect();
+    host_ids.sort_unstable();
+    host_ids.dedup();
+    let hosts = rows::host_rows(pg, &host_ids)
+        .await?
+        .into_iter()
+        .map(|h| (h.id, h))
+        .collect();
+    Ok((relays, hosts))
+}
+
+/// The copies of `relay` and of its host; `None` for a relay with no row or no host (an import pseudo relay).
 fn copies(
     relay: i32,
     relays: &HashMap<i32, RelayRow>,

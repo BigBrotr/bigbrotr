@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ListDoc",
+  "description": "`bigbrotr.backup.list/1`: a page of the list form (docs/spec/cli.md#json-contract), with every backup on one page.",
+  "type": "object",
+  "properties": {
+    "format": {
+      "$ref": "#/$defs/ListFormat"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Item"
+      }
+    },
+    "next": {
+      "description": "No next page: the list is whole.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "target": {
+      "description": "The target without credentials or query.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "ok",
+    "target",
+    "items"
+  ],
+  "$defs": {
+    "Item": {
+      "description": "One complete backup.",
+      "type": "object",
+      "properties": {
+        "bytes_written": {
+          "description": "`bytes_written` of its manifest: its own pieces, PostgreSQL files and config files.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "partitions": {
+          "description": "The partitions that its manifest names.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pieces": {
+          "description": "The pieces that its manifest names, and how many of them earlier backups wrote.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pieces_shared": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_partitions": {
+          "description": "The partitions whose last proof in `backup_proof` passed on the piece that this manifest names.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "bytes_written",
+        "pieces",
+        "pieces_shared",
+        "verified_partitions",
+        "partitions"
+      ]
+    },
+    "ListFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.backup.list/1"
+      ]
+    }
+  }
+}

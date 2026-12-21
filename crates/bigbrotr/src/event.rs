@@ -1,0 +1,248 @@
+//! `bigbrotr event <ref> [--at T] [--raw] [--absence] [--scan --since D]` (docs/spec/cli.md#event): one event with
+//! its provenance and presence, read through `store::lookup` (docs/spec/api.md#res-event, #res-sightings). The text is
+//! `render::event` of `bigbrotr.event/1` and the first page of its `bigbrotr.sightings/1`; `--json` prints the event
+//! document, `--absence` the page of the absent relays, `--raw` the signed event as one line.
+
+use bigbrotr_core::EventId;
+use bigbrotr_core::doc::{EventDoc, SightingsDoc, Stored};
+use bigbrotr_core::nip19::Input;
+use bigbrotr_store::Store;
+use bigbrotr_store::lookup::{self, LookupError, Word};
+use serde::Serialize;
+
+use crate::cli::{EventArgs, Failure, Out, Time};
+use crate::render;
+use crate::render::inert::inert_json;
+
+/// The relays of the first page of the text, and of `--json` of `--absence`: the default page of the API
+/// (docs/spec/api.md#conventions).
+const PAGE: usize = 100;
+
+/// What one run of `event` read.
+#[derive(Debug)]
+pub(crate) enum Read {
+    /// The event document and the first page of the relays that served or announced it.
+    Event(Box<EventDoc>, Box<SightingsDoc>),
+    /// `--absence`: the page of the absent relays.
+    Absence(Box<SightingsDoc>),
+    /// `--raw`: the signed event of a `full` row.
+    Raw(Box<EventDoc>),
+}
+
+/// The command: exit 0 with the event; 4 when the record holds no such event and the id index is complete; 1 while
+/// an insert day of the id index waits for its rebuild, never 4 then; 2 for a reference that names no event and for
+/// `--raw` on a `lean` or `meta` row (docs/spec/cli.md#exit-codes).
+pub(crate) fn command(args: &EventArgs, out: &Out) -> u8 {
+    // The reference first: a reference that names no event fails the same with or without the engines.
+    let input = match crate::event_reference(&args.reference) {
+        Ok(input) => input,
+        Err(failure) => return failure.print(out),
+    };
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    let read = runtime.block_on(async {
+        let store = Store::connect(&ch, &pg)
+            .await
+            .map_err(|e| Failure::store(&e))?;
+        read(&store, &input, args, crate::date::now_ms()).await
+    });
+    crate::ended(read.map(|r| print(&r, out)), out)
+}
+
+/// The documents of `args` for the reference `input`, as of `now_ms` (the instant of a `--since` duration).
+pub(crate) async fn read(
+    store: &Store,
+    input: &Input,
+    args: &EventArgs,
+    now_ms: i64,
+) -> Result<Read, Failure> {
+    let at_ms = args.at.map(instant);
+    let found = match (args.scan, input) {
+        (true, Input::Event(id) | Input::Hex(id)) => {
+            let since = args.since.map_or(0, |t| since_s(t, now_ms));
+            lookup::event_scan(store, id, since, at_ms).await
+        }
+        (true, _) => {
+            return Err(Failure::usage(
+                "--scan reads an event by its id".into(),
+                "an address names the current version of a coordinate, which the scan cannot choose".into(),
+                vec!["write the event as hex, note1… or nevent1…".into()],
+            ));
+        }
+        (false, input) => lookup::event(store, input, at_ms).await,
+    }
+    .map_err(|e| refused(&e, input))?;
+    let doc = found.doc;
+    if args.raw {
+        if doc.level != Stored::Full {
+            return Err(Failure::usage(
+                format!("--raw needs a full event; this one is stored at level {}", render::form::word(&doc.level)),
+                "a lean or meta row no longer matches its id and signature, so it is no signed event".into(),
+                vec!["bigbrotr event <ref> --json prints the stored row".into()],
+            ));
+        }
+        return Ok(Read::Raw(Box::new(doc)));
+    }
+    let id = EventId(decode_id(&doc.event.id).map_err(|e| refused(&e, input))?);
+    // The page reads the instant of the document, so both documents say one instant.
+    let at = doc.presence.as_ref().map(|p| p.at_ms).or(at_ms);
+    if args.absence {
+        let page = lookup::sightings(store, &id, at, Word::Absent, PAGE, None)
+            .await
+            .map_err(|e| refused(&e, input))?;
+        return Ok(Read::Absence(Box::new(page)));
+    }
+    let page = if args.scan {
+        // The scan reads no locator, and the sightings read through the id index (`lookup::event_scan`).
+        empty_page(&doc)
+    } else {
+        lookup::sightings(store, &id, at, Word::Seen, PAGE, None)
+            .await
+            .map_err(|e| refused(&e, input))?
+    };
+    Ok(Read::Event(Box::new(doc), Box::new(page)))
+}
+
+/// Prints `read` as `--json` or text.
+pub(crate) fn print(read: &Read, out: &Out) -> u8 {
+    match read {
+        Read::Event(doc, page) => {
+            out.document(doc.as_ref(), |style| render::event::event(doc, page, style))
+        }
+        Read::Absence(page) => {
+            out.document(page.as_ref(), |style| render::event::absence(page, style))
+        }
+        Read::Raw(doc) => match serde_json::to_string(&Signed::of(doc)) {
+            // A verifier reads the escaped form as the same string; a terminal shows it as text.
+            Ok(line) => out.raw(&format!("{}\n", inert_json(&line))),
+            Err(e) => {
+                Failure::internal("the event cannot be written as JSON".into(), e.to_string())
+                    .print(out)
+            }
+        },
+    }
+}
+
+/// The signed event of NIP-01: its seven fields, in the order of the NIP.
+#[derive(Serialize)]
+struct Signed<'d> {
+    id: &'d str,
+    pubkey: &'d str,
+    created_at: u64,
+    kind: u16,
+    tags: &'d [Vec<String>],
+    content: &'d str,
+    sig: &'d str,
+}
+
+impl<'d> Signed<'d> {
+    /// A `full` row has every field.
+    fn of(doc: &'d EventDoc) -> Signed<'d> {
+        let e = &doc.event;
+        Signed {
+            id: &e.id,
+            pubkey: &e.pubkey,
+            created_at: e.created_at,
+            kind: e.kind,
+            tags: e.tags.as_deref().unwrap_or_default(),
+            content: e.content.as_deref().unwrap_or_default(),
+            sig: e.sig.as_deref().unwrap_or_default(),
+        }
+    }
+}
+
+/// The page of a document with no sightings read: the `--scan` path.
+fn empty_page(doc: &EventDoc) -> SightingsDoc {
+    use bigbrotr_core::doc::{Missing, SightingsFormat};
+    SightingsDoc {
+        format: SightingsFormat::V1,
+        at_ms: doc.presence.as_ref().map_or(0, |p| p.at_ms),
+        items: Vec::new(),
+        provenance: doc.provenance,
+        presence: doc.presence.as_ref().map(|p| p.counts.clone()),
+        missing: Missing::default(),
+        next: None,
+        plan: "scan".into(),
+        as_of_ms: doc.presence.as_ref().map_or(0, |p| p.at_ms),
+    }
+}
+
+/// An instant of `--at` in ms: a day or a month from its first millisecond.
+fn instant(t: Time) -> i64 {
+    match t {
+        Time::Day(d) | Time::Month(d) => d.days() * 86_400_000,
+        Time::Instant { ms } => ms,
+        Time::Back { hours } => crate::date::now_ms() - i64::from(hours) * 3_600_000,
+    }
+}
+
+/// The oldest `created_at` of `--since`, in seconds: a day or a month from its first second, a duration back from
+/// `now_ms`; never before 1970.
+fn since_s(t: Time, now_ms: i64) -> u64 {
+    let ms = match t {
+        Time::Day(d) | Time::Month(d) => d.days() * 86_400_000,
+        Time::Instant { ms } => ms,
+        Time::Back { hours } => now_ms - i64::from(hours) * 3_600_000,
+    };
+    u64::try_from(ms.div_euclid(1000)).unwrap_or(0)
+}
+
+/// The 32 bytes of a lower-case hex id of a document.
+fn decode_id(hex: &str) -> Result<[u8; 32], LookupError> {
+    let row = || LookupError::Row {
+        view: "bb.event_by_id",
+        detail: "an id that is not 64 hex characters".into(),
+    };
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return Err(row());
+    }
+    let mut id = [0u8; 32];
+    for (i, pair) in bytes.chunks(2).enumerate() {
+        let text = std::str::from_utf8(pair).map_err(|_| row())?;
+        id[i] = u8::from_str_radix(text, 16).map_err(|_| row())?;
+    }
+    Ok(id)
+}
+
+/// The hex of an id, for a command to copy.
+fn hex(id: &EventId) -> String {
+    id.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The failure of a lookup of `input`. The texts never repeat the reference as typed: it can be a secret key
+/// (docs/spec/security.md#output); an id is printed from its decoded bytes.
+fn refused(e: &LookupError, input: &Input) -> Failure {
+    match e {
+        LookupError::NotFound => Failure::not_found(
+            "not found: no event with this id in the record".into(),
+            "an event of a skipped kind, or of a removed period, is never found".into(),
+            Vec::new(),
+        ),
+        LookupError::IndexIncomplete => {
+            let scan = match input {
+                Input::Event(id) | Input::Hex(id) => {
+                    format!("bigbrotr event {} --scan --since 30d", hex(id))
+                }
+                _ => "bigbrotr event <id> --scan --since 30d".to_owned(),
+            };
+            Failure::index_incomplete(
+                "the record may hold this event; retry later, or search the record directly (slow)"
+                    .into(),
+                vec![scan],
+            )
+        }
+        LookupError::NotAnEvent | LookupError::Cursor | LookupError::NoRelay => Failure::usage(
+            "the event reference is not valid".into(),
+            e.to_string(),
+            vec!["write the event as hex, note1…, nevent1…, naddr1… or kind:pubkey:d".into()],
+        ),
+        LookupError::Row { .. } => Failure::internal(
+            "a lookup view gave a row outside its words".into(),
+            e.to_string(),
+        ),
+        LookupError::Store(e) => Failure::store(e),
+    }
+}

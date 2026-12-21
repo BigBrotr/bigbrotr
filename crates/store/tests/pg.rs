@@ -16,7 +16,7 @@ use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as gov, Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::pg::Probe;
-use bigbrotr_store::pg::rows::relay_status::Tick;
+use bigbrotr_store::pg::rows::relay_status::{Refusal, Tick};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State as RoleState};
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::TempDb;
@@ -2447,34 +2447,84 @@ async fn pipe(client: TcpStream, target: (String, u16), fault: Arc<Mutex<Fault>>
     }
 }
 
-/// A part of the text of the statement of `relay_status::count_connection` and no other statement of these tests.
+/// A part of the text of the one statement of the counts of `relay_status` (a connection, a request, a refusal) and
+/// of no other statement of these tests.
 const COUNT_STATEMENT: &[u8] = b"attempts, hour_start, conns_hour";
 
+/// `requests_day` and the `429` refusals of `refusals_day` of the row of `relay`, by SQL.
+async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
+    let r = db
+        .postgres()
+        .query_one(
+            "SELECT requests_day, coalesce((refusals_day ->> '429')::integer, 0) FROM relay_status WHERE relay = $1",
+            &[&key(relay)],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1))
+}
+
 // Property: a count whose answer is lost after PostgreSQL committed it is not sent again: the call returns its error,
-// the row counted it once, and the next call counts on a new connection. Source of truth: a TCP proxy between the
-// `Coordination` and PostgreSQL that passes the count and closes both sockets once PostgreSQL has answered it whole
-// (`ReadyForQuery`: committed), and `conns_hour`, `conns_day` by SQL.
+// the row counted it once, and the next call counts on a new connection; so for each door that counts, a connection,
+// a request and a refusal. Source of truth: a TCP proxy between the `Coordination` and PostgreSQL that passes the
+// count and closes both sockets once PostgreSQL has answered it whole (`ReadyForQuery`: committed), and the counts by
+// SQL.
 #[tokio::test]
 async fn no_second_count() {
     let db = TempDb::new().await;
     let a = relays(&db, 1).await[0];
     let proxy = Proxy::start().await;
     let c = Coordination::connect(&proxy.url(&db, "")).await.unwrap();
+    let lost = |e: Error| {
+        assert!(matches!(e, Error::Postgres { .. }), "{e}");
+        assert_eq!(
+            proxy.fault(),
+            Fault::Pass,
+            "the count went through the proxy"
+        );
+    };
     c.count_connection(a, t(DAY_START)).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1));
-
     proxy.set(Fault::DropAnswer(COUNT_STATEMENT));
-    let e = c.count_connection(a, t(DAY_START + 1)).await.unwrap_err();
-    assert!(matches!(e, Error::Postgres { .. }), "{e}");
-    assert_eq!(
-        proxy.fault(),
-        Fault::Pass,
-        "the count went through the proxy"
-    );
+    lost(c.count_connection(a, t(DAY_START + 1)).await.unwrap_err());
     assert_eq!(conns(&db, a).await, (2, 2), "the lost answer counted once");
-
     c.count_connection(a, t(DAY_START + 2)).await.unwrap();
     assert_eq!(conns(&db, a).await, (3, 3));
+
+    c.count_request(a, t(DAY_START + 3)).await.unwrap();
+    proxy.set(Fault::DropAnswer(COUNT_STATEMENT));
+    lost(c.count_request(a, t(DAY_START + 4)).await.unwrap_err());
+    assert_eq!(
+        requests_refusals(&db, a).await,
+        (2, 0),
+        "a lost request counted once"
+    );
+    c.count_request(a, t(DAY_START + 5)).await.unwrap();
+    assert_eq!(requests_refusals(&db, a).await, (3, 0));
+
+    c.count_refusal(a, t(DAY_START + 6), Refusal::Http429, false)
+        .await
+        .unwrap();
+    proxy.set(Fault::DropAnswer(COUNT_STATEMENT));
+    lost(
+        c.count_refusal(a, t(DAY_START + 7), Refusal::Http429, false)
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(
+        requests_refusals(&db, a).await,
+        (3, 2),
+        "a lost refusal counted once"
+    );
+    c.count_refusal(a, t(DAY_START + 8), Refusal::Http429, false)
+        .await
+        .unwrap();
+    assert_eq!(requests_refusals(&db, a).await, (3, 3));
+    assert_eq!(
+        conns(&db, a).await,
+        (3, 3),
+        "a request and a refusal are no connection"
+    );
 }
 
 // Property: a store that opens its connection again never takes the collect lock again: the lock connection whose

@@ -35,7 +35,7 @@ as one more term of the memory budget (the workers that fit beside the job, then
 with no result line is due, and its result line comes only at its end). The runner takes the oldest queued job, a
 mutants entry only when no job of another name is queued, runs it in a clean checkout of origin/dev (an entry: of its
 commit) under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
-children of dockerd: their compose files set the same cpuset), with TIMEOUT and a memory bound of
+children of dockerd: their compose files set the same cpuset), a job of IDLE also under "ionice -c 3" (below, Disk), with TIMEOUT and a memory bound of
 MEM_KB: systemd-run --user --scope -p MemoryMax when it exists, else "ulimit -v" on Linux, else none (macOS has no
 "ulimit -v"); the result line says which. The bound of systemd holds the job's processes together, with no swap past
 it, and the kernel kills the process that passes it while the job goes on (OOMPolicy=continue): a mutant whose test
@@ -80,8 +80,18 @@ issue calls, so an "add" in those seconds does not queue the job again. Both REA
 the hold file and the TERM handler: a "start" while READY is asked after a failed run does not queue the job again,
 and a TERM to the runner while READY is asked leaves no lock. Where /proc/locks does not exist (macOS) nothing is
 paused.
+A job of IDLE runs its own processes in the idle IO class ("nice -n 19 ionice -c 3"), so that they read and write only
+while no other process waits for the disk. A job is in IDLE when its result holds no time, rate or memory value and no
+step of it has a time limit against a live relay: mutants (an entry builds its crate again for each mutant: on
+2026-12-21 one entry of crates/store read about 73 MB/s and held /work at 100% use, IO full pressure about 55%, beside
+15 workers) and session-bytes. The jobs of PAUSE measure a speed or memory and the probes of live relays hold sessions
+with time limits: they keep the default class, because the idle class would change their numbers. The class counts
+only where the scheduler of the disk honours it (bfq, mq-deadline). With the scheduler "none" it changes nothing:
+measured on /work on 2026-12-21 (scheduler "none"), a direct read in the idle class got 1.8 GB/s beside a direct read
+in the default class at 176 MB/s and the workers. The class does not reach the containers of a job. Where ionice does
+not exist or cannot set the class (macOS) the job runs without it.
 Tested: --self-test, with fake jobs, a fake gh, a fake docker, a slot lock it holds, a fake gates/write-path/run
-with the traps of the real one, the flags of the reports that the held-out scripts read (HELD_OUT), and the entries of the job mutants (add, run, states, halves, comments, order) on a
+with the traps of the real one, the IO class that a job of IDLE and a job outside it read of themselves, the flags of the reports that the held-out scripts read (HELD_OUT), and the entries of the job mutants (add, run, states, halves, comments, order) on a
 fake docker, a fake cargo and a fake gh; "add mutants" once on the real cargo mutants --list (501 mutants of writer and
 chain at 96250add: 10 entries, as docs/spec/code.md#mutants says); where systemd-run works, the real bound: a process
 of a job that allocates without bound is killed alone, and the job goes on to its next step. Not tested: a real long
@@ -230,14 +240,24 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
     "mutants": (None, None, None),
     "crash": ("tests/load/crash-drill --cycles 20", r"acked_epochs_checked (\d+)", 24),       # v0.2
     "loadtest": ("tests/load/run", r"rows_passed (\d+)", 168),                                # v0.2, then each stage that touches writes
+    # Rows 6 and 7 (EXIT v0.3 row 12) are a job of their own: v0.2-loadtest.sh and v0.2-idle-pools.sh read the report
+    # of rows 0 to 5, and v0.3-loadtest.sh reads the report of these flags (HELD_OUT; the self-test compares them).
+    # The harness takes "--rows 6,7" before it has the two rows, so the job is due only once row 7 is in origin/dev
+    # (REQUIRES, #665); "add" queues it at any time.
+    "loadtest-v03": ("tests/load/run --rows 6,7", r"rows_passed (\d+)", 168),
     # The flags of scale and readload are those whose report the held-out scripts read (EXIT v0.3 rows 2 and 17:
     # v0.3-scale.sh, v0.3-readload.sh); the self-test compares them.
     "scale": ("tests/load/run --scale --minutes 20", r"rows_passed (\d+)", 168),              # 5,000 relays, 2,500 live sockets (EXIT v0.3, v1.0)
     "readload": ("tests/load/run --read-load", r"rows_passed (\d+)", 168),                    # the writer under 128 lookup and 32 scan clients
-    # Gates nothing (#1805): rows 1 and 3 on the small simulated machine with a small-SSD and an HDD disk
-    # (tests/load/machine.yaml), beside the reports of the development host; a row that fails there is a finding for the plan.
-    "machine-ssd": ("tests/load/run --machine ssd --rows 0,1,3 --steps 1,10", r"rows_passed (\d+)", 24 * 365),
-    "machine-hdd": ("tests/load/run --machine hdd --rows 0,1,3 --steps 1,10", r"rows_passed (\d+)", 24 * 365),
+    # Gates nothing (#1805): the small simulated machine of tests/load/machine.yaml (DECISIONS.md, "The smallest
+    # supported machine stays", the owner, 2026-12-21; docs/spec/flow.md#load-test, "Small machine"). On the small-SSD
+    # disk rows 0, 1 and 3, the promise: the run is ok only with all 3 passed, since the harness exits 0 with a failed
+    # row and counts only the passed ones; a row that fails there is a product defect, never a raised limit. An HDD is
+    # not supported: on its disk only row 0 at 1 x live, so nothing is lost. That doctor and init name the HDD is
+    # planned, a check of the harness under --machine hdd (plan/wave/v03-measure-machine-hdd-named.md of plan PR
+    # #2034), not of this line.
+    "machine-ssd": ("tests/load/run --machine ssd --rows 0,1,3 --steps 1,10", r"rows_passed (3)\b", 24 * 365),
+    "machine-hdd": ("tests/load/run --machine hdd --rows 0 --steps 1", r"rows_passed (\d+)", 24 * 365),
     "multimonth": ("gates/multimonth/run", r"months (\d+)", 24 * 365),                        # study, then EXIT v1.0: 6 full months
     "alias": ("gates/alias/run", r"pairs_measured (\d+)", 24 * 365),                          # study: the alias test on live hosts, two runs 1 h apart
     # study (gates nothing): NIP-11 documents and step 1 below a parent path, on the 127 endpoints that the records of
@@ -284,6 +304,7 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
 }
 REQUIRES = {"density": "gates/density/run", "crash": "tests/load/crash-drill",
             "loadtest": "tests/load/run", "scale": "tests/load/run", "readload": "tests/load/run",
+            "loadtest-v03": "crates/replay/src/loadtest/row7.rs",
             "machine-ssd": "tests/load/machine.yaml", "machine-hdd": "tests/load/machine.yaml", "multimonth": "gates/multimonth/run",
             "alias": "gates/alias/run", "alias-no-event": "gates/alias/run", "nip77-share": "gates/nip77-share/run",
             "nip66-feed": "gates/nip66-readers/run", "nip66-keep": "gates/nip66-readers/run",
@@ -292,13 +313,13 @@ REQUIRES = {"density": "gates/density/run", "crash": "tests/load/crash-drill",
 READY = {"session-bytes": ("gates/session-bytes/run", "--ready")}  # and only when this file of origin/dev, run with these arguments, exits 0
 PATHS = {"crash": ["crates", "migrations"],
          "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"],
-         "readload": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
+         "readload": ["crates", "migrations", "compose.yaml"], "loadtest-v03": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
-STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "readload": 24000000, "multimonth": 24000000,
+STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "loadtest-v03": 24000000, "readload": 24000000, "multimonth": 24000000,
             "scale": 11000000, "machine-ssd": 8000000, "machine-hdd": 8000000, "write-path": 15500000, "mutants": 13631488}
                        # the compose limits of the containers a job starts: memory = "24GB" of the load test
-                       # (docs/spec/flow.md), the same bound for readload, density, crash and multimonth; the machine
+                       # (docs/spec/flow.md), the same bound for loadtest-v03, readload, density, crash and multimonth; the machine
                        # jobs: memory = "8GB" of the small machine (MEMORY of the harness, loadtest/machine.rs); scale runs at the
                        # computed memory of the whole network, "11GB" (docs/spec/config.md); write-path: the ClickHouse share
                        # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml);
@@ -321,7 +342,8 @@ OK_EXIT = {"mutants": (0, 2, 3)}     # cargo mutants (its docs): 2, a mutant sur
                                      # failed) and the rest are failures
 STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112, "write-path": 526,
          "probe-keep": 1190, "session-bytes": 955}  # the study issue that waits, with the label needs-time, for the job's result
-PAUSE = {"density", "crash", "loadtest", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
+PAUSE = {"density", "crash", "loadtest", "loadtest-v03", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
+IDLE = {"mutants", "session-bytes"}  # the jobs that measure no speed: their own processes run in the idle IO class (docstring, Disk)
 DEV = "origin/dev"     # the branch whose commits run
 CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
 DOCKER = "docker"
@@ -332,10 +354,12 @@ GRACE = 120            # seconds from the TERM to the job's group to the KILL: "
 DEFAULT_TIMEOUT = 12 * 3600          # (estimate); every other job: a full-density month, 10 G sightings at 300,000
                                       # rows/s, is about 9.3 h (estimate)
 
-# The jobs whose report a held-out script reads, and that script. The harness keeps the arguments of a run with no
-# --rows as the flags of its report (flags in crates/replay/src/loadtest/mod.rs), and the script finds the report by
-# them (report in tests/acceptance/lib.sh): the arguments of the job are the flags that the script names.
-HELD_OUT = {"scale": "tests/acceptance/v0.3-scale.sh", "readload": "tests/acceptance/v0.3-readload.sh"}
+# The jobs whose report a held-out script reads, and that script. The harness keeps the arguments of a run as the
+# flags of its report, "--rows" with its value as given first (flags in crates/replay/src/loadtest/mod.rs), and the
+# script finds the report by them (report in tests/acceptance/lib.sh): the arguments of the job are the flags that
+# the script names. The job loadtest has no entry: it runs with no "--rows", its report says "--rows 0-5", the default.
+HELD_OUT = {"scale": "tests/acceptance/v0.3-scale.sh", "readload": "tests/acceptance/v0.3-readload.sh",
+            "loadtest-v03": "tests/acceptance/v0.3-loadtest.sh"}
 
 def held_out(root, jobs, scripts):
     """A line for each job of scripts whose arguments are not the flags of the one report that its script reads."""
@@ -470,6 +494,18 @@ def bound():
     if platform.system() == "Linux":
         return "ulimit -v %d; " % MEM_KB, "ulimit"
     return "", "none"
+
+def idle_class():
+    """"ionice -c 3 " where this host can set the idle IO class, else "" (macOS has no ionice)."""
+    ok = shutil.which("ionice") and subprocess.run(["ionice", "-c", "3", "true"], capture_output=True).returncode == 0
+    return "ionice -c 3 " if ok else ""
+
+def shell_line(job, command):
+    """(the shell line that runs the command of a job, the name of its memory bound): the bound, the cores, nice 19,
+    and for a job of IDLE the idle IO class, all inside the scope of the bound."""
+    prefix, kind = bound()
+    cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
+    return "%s%snice -n 19 %ssh -c %s" % (prefix, cpus, idle_class() if job in IDLE else "", shlex.quote(command)), kind
 
 def available():
     """KB of memory the host has available now, or None where /proc/meminfo does not exist (no check)."""
@@ -610,6 +646,11 @@ def job_text(path):
     in the runner (#1798)."""
     return open(path, errors="replace").read().replace("\0", "\ufffd")
 
+def counted(pattern, out):
+    """What the job's pattern counts in its output: the number of its first group, 1 for a match with no number, else 0."""
+    m = re.search(pattern, out)
+    return (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
+
 def run_one(job, jobs, gh="gh", line=None):
     """Run one job and write its result line; "waiting" (no line, still queued) when its memory is not free;
     "not ready" (no line, no issue, no comment, out of the queue) when its READY command fails now, before the run or
@@ -637,9 +678,7 @@ def run_one(job, jobs, gh="gh", line=None):
         if not met(job, head):  # asked at queue time; the job can wait hours in the queue
             print("%s not ready: out of the queue, no result" % job)
             return "not ready"
-        command = mutants_command(entry) if entry else command
-        prefix, kind = bound()
-        cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
+        cmd, kind = shell_line(job, mutants_command(entry) if entry else command)
         env = dict(os.environ)
         if job in PAUSE:
             env["COMPOSE_PROJECT_NAME"] = "bigbrotr-" + job  # the project whose containers a full gate pauses
@@ -650,7 +689,6 @@ def run_one(job, jobs, gh="gh", line=None):
             git("worktree", "add", "--quiet", "--detach", wt, head)
             start = time.time()
             try:
-                cmd = "%s%snice -n 19 sh -c %s" % (prefix, cpus, shlex.quote(command))
                 with open(log, "w") as f:  # a file, not a pipe: the runner reads the slots while the job writes
                     p = subprocess.Popen(cmd, shell=True, cwd=wt, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
                 code = watch(job, p, limit)
@@ -687,8 +725,7 @@ def run_one(job, jobs, gh="gh", line=None):
                 halves = [entry_line(dict(entry, shard=[k + i * n, 2 * n])) for i in (0, 1)]
                 queue_edit(lambda rows: [x for l in rows for x in ([l] + halves if l == line else [l])])
         else:
-            m = re.search(pattern, out)
-            count = (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
+            count = counted(pattern, out)
             state = "failed" if code not in OK_EXIT.get(job, (0,)) else "ok" if count > 0 else "empty"
         if state != "ok" and not met(job, head):
             print("%s not ready after a run that ended %s: no result" % (job, state))
@@ -745,12 +782,14 @@ def runner(jobs, gh="gh"):
         os.rmdir(lock)
 
 def self_test():
-    global ROOT, NEXT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, GRACE, available, clock
+    global ROOT, NEXT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, IDLE, CACHE, DOCKER, POLL, GRACE, available, clock
     real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
+    real_idle = (sorted(IDLE - set(JOBS)), sorted(IDLE & PAUSE), {j: shell_line(j, "true")[0] for j in JOBS})
     real_held_out = held_out(ROOT, JOBS, HELD_OUT)
     with open(os.path.join(ROOT, "crates/replay/src/loadtest/machine.rs")) as f:  # the memory of the small machine
         small = re.search(r'pub const MEMORY: &str = "(\d+)GB";', f.read())
     real_small = {j: STACK_KB.get(j) for j in ("machine-ssd", "machine-hdd")}
+    real_machine = {j: JOBS[j][1] for j in ("machine-ssd", "machine-hdd")}
     window = TIMEOUT.get("write-path")
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
@@ -877,6 +916,11 @@ def self_test():
             and not r.stdout, (r.returncode, r.stdout, r.stderr)
         print("--- the load test jobs: the flags of the reports that the held-out scripts read, the stack of the small machine")
         assert real_held_out == [], real_held_out
+        # The harness exits 0 with a failed row and prints the rows that passed: the promise of machine-ssd (rows 0, 1
+        # and 3) counts only with all 3; machine-hdd judges row 0 alone (DECISIONS.md, the owner, 2026-12-21).
+        got = {j: [counted(real_machine[j], "rows_passed %d\n" % n) for n in range(rows + 1)]
+               for j, rows in (("machine-ssd", 3), ("machine-hdd", 1))}
+        assert got == {"machine-ssd": [0, 0, 0, 3], "machine-hdd": [0, 1]}, got
         assert small and real_small == {j: int(small.group(1)) * 1000000 for j in real_small}, (small, real_small)
         with open(os.path.join(ROOT, "one.sh"), "w") as f:
             f.write('f=$(report loadtest "--scale --minutes 20")\n')
@@ -1026,6 +1070,26 @@ def self_test():
                                  + "echo rows 1", r"rows (\d+)", 24)}
         assert run_one("heavy", paused_long, fake) == "ok", "paused 1.5 s with a limit of 1 s: not killed"
         TIMEOUT = {}
+        print("--- IDLE: the command of mutants carries the idle IO class and that of a job that measures a speed does not; "
+              "a job reads its class")
+        no_job, measured, real_lines = real_idle
+        assert no_job == [] and measured == [], "a job of IDLE is a job, and never a job of PAUSE: %s %s" % (no_job, measured)
+        wrapped = "nice -n 19 %ssh -c true" % idle_class()
+        assert real_lines["mutants"].endswith(wrapped) and real_lines["session-bytes"].endswith(wrapped), real_lines["mutants"]
+        for j in ("loadtest", "loadtest-v03", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "crash",
+                  "write-path", "density", "alias", "nip77-share"):
+            assert real_lines[j].endswith("nice -n 19 sh -c true") and "ionice" not in real_lines[j], real_lines[j]
+        if not idle_class() or os.environ.get("GITHUB_ACTIONS"):
+            print("not run: no ionice here, or a hosted runner (its jobs cannot read their own class)")
+        else:
+            assert wrapped == "nice -n 19 ionice -c 3 sh -c true", wrapped
+            kept, IDLE = IDLE, {"sweep"}
+            read = {j: ("ionice -p $$ > %s; echo rows 1" % os.path.join(ROOT, "io." + j), r"rows (\d+)", 24) for j in ("sweep", "timed")}
+            for j in read:
+                assert run_one(j, read, fake) == "ok", lines("results")[-1]
+            got = {j: open(os.path.join(ROOT, "io." + j)).read().split(":")[0].strip() for j in read}
+            assert got["sweep"] == "idle" and got["timed"] in ("none", "best-effort"), got
+            IDLE = kept
         print("--- the bound of systemd: a process that allocates without bound is killed alone, and the job goes on")
         # The job (where systemd-run works, as run_one runs it) checks that its scope holds the bound and no swap, starts
         # a sibling, and runs a Python loop that allocates without bound, as the test of a mutant can. Not tail of
@@ -1629,7 +1693,7 @@ def self_test():
         assert open(asked).read().split() == ["held"] * 3, "a run that ended ok asks READY once, before the start"
         STUDY, READY = {"dens": 523}, {}
     print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, memory wait, one runner, "
-          "the bound of systemd, memory declarations, the flags and stacks of the load test jobs, REQUIRES, PATHS, READY, leave at start, study, mutants entries (add, run, states, halves, comments, order, the queue lock, a line with no entry), "
+          "the bound of systemd, the idle IO class of the jobs of IDLE, memory declarations, the flags and stacks of the load test jobs, the counts of the machine jobs, REQUIRES, PATHS, READY, leave at start, study, mutants entries (add, run, states, halves, comments, order, the queue lock, a line with no entry), "
           "pause while a full gate runs, the project of write-path, the write-path window, TERM then KILL after the grace, "
           "READY at the start and after a failure, under the hold and the TERM handler")
 

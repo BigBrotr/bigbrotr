@@ -67,7 +67,7 @@ fn uncommented(views: &[View]) -> Vec<String> {
 #[tokio::test]
 async fn schema_md_is_fresh() {
     let db = TempDb::new().await;
-    let reader = db.store_as("reader").await;
+    let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(uncommented(&read), Vec::<String>::new());
     let text = docs(&reader).await.unwrap();
@@ -97,7 +97,7 @@ async fn schema_md_is_fresh() {
 #[tokio::test]
 async fn reader_reads_what_admin_reads() {
     let db = TempDb::new().await;
-    let reader = db.store_as("reader").await;
+    let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(read, views(db.store()).await.unwrap());
     assert_eq!(read.len(), 15);
@@ -194,7 +194,7 @@ async fn hostile_comments_stay_in_their_cell() {
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
-    let reader = db.store_as("reader").await;
+    let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(
         uncommented(&read),
@@ -276,7 +276,7 @@ async fn a_running_migration_is_read_whole() {
     pg.execute("SELECT pg_advisory_lock($1)", &[&SCHEMA_LOCK])
         .await
         .unwrap();
-    let reader = db.store_as("reader").await;
+    let reader = db.store_as(&db.reader().await).await;
     let read = tokio::spawn(async move { docs(&reader).await });
     timeout(HANG, async {
         loop {
@@ -335,7 +335,9 @@ async fn half_done_migration_is_refused() {
         .execute()
         .await
         .unwrap();
-    let e = docs(&db.store_as("reader").await).await.unwrap_err();
+    let e = docs(&db.store_as(&db.reader().await).await)
+        .await
+        .unwrap_err();
     let at = format!("the clickhouse schema is at {:04}", before.version);
     assert!(
         matches!(&e, Error::Behind { details } if details.len() == 1 && details[0].starts_with(&at)),

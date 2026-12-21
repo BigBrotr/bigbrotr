@@ -167,6 +167,7 @@ async fn cold_total_holds_history() {
         cold_quota: QUOTA,
         clock: Arc::new(clock.clone()),
         checks: true,
+        table: None,
     };
     let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
     let (seen, watcher) = watch_cold(&role);
@@ -174,11 +175,20 @@ async fn cold_total_holds_history() {
         role.spawn(*relay, url);
     }
     all_live(&mut role, &relays).await;
-    // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 reach it.
+    // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 calm ticks reach
+    // it. A tick beside another test can keep the credit or halve it, as the server and the host are shared (#1927):
+    // the ticks go on until the credit is at the cap.
     let base = wall_s();
-    for k in 0..21 {
+    let first = tokio::time::Instant::now();
+    let mut k = 0;
+    while role.pool.credit().get() < max {
+        assert!(
+            first.elapsed() < DEADLINE,
+            "the credit is not at the cap after {k} ticks"
+        );
         role.tick(UNIX_EPOCH + Duration::from_secs(base + 10 * k))
             .await;
+        k += 1;
     }
     assert_eq!(role.pool.credit().get(), max);
 
@@ -335,6 +345,7 @@ async fn cold_relay_quota_ends_only_its_live() {
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(clock.clone()),
         checks: false,
+        table: None,
     };
     let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
     let (seen, watcher) = watch_cold(&role);

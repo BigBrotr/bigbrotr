@@ -49,6 +49,9 @@ const DAY_MS: i64 = 86_400_000;
 #[derive(Clone, Default)]
 pub(super) struct Board {
     pub(super) urls: Urls,
+    /// The registry host id of each relay: the `host` of its `checks` rows (`evidence`). A relay row with no host has
+    /// none here, and its connections give no row (`Epoch::push_check` refuses host 0).
+    hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
     /// The `wanted` rows of each relay as the runner counted them at its last plan step.
     wanted: Arc<Mutex<HashMap<RelayId, u64>>>,
     /// The last snapshot of each actor that the runner stopped, for the next tick.
@@ -112,11 +115,27 @@ impl Board {
             .cloned()
     }
 
-    pub(super) fn add(&self, relay: RelayId, url: RelayUrl) {
+    /// The registry host id of `relay`, when its row has one.
+    pub(super) fn host(&self, relay: RelayId) -> Option<u32> {
+        self.hosts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&relay)
+            .copied()
+    }
+
+    /// `relay` runs with `url`, on the registry host `host` (0: its row has none).
+    pub(super) fn add(&self, relay: RelayId, url: RelayUrl, host: u32) {
         self.urls
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(relay, url);
+        let mut hosts = self.hosts.write().unwrap_or_else(PoisonError::into_inner);
+        if host == 0 {
+            hosts.remove(&relay);
+        } else {
+            hosts.insert(relay, host);
+        }
     }
 
     pub(super) fn wanted(&self, relay: RelayId, rows: u64) {

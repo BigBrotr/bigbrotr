@@ -11,7 +11,7 @@ use crate::fixture;
 
 /// The error of `sql` as `reader` in `db`, or `None` when it runs.
 async fn as_reader(db: &TempDb, sql: &str) -> Option<String> {
-    db.clickhouse_as("reader")
+    db.clickhouse_as(&db.reader().await)
         .query_raw(&fixture::views(db, sql))
         .execute()
         .await
@@ -106,7 +106,7 @@ async fn reader_cannot_write() {
 #[tokio::test]
 async fn reader_cannot_raise_limits() {
     let db = TempDb::new().await;
-    let reader = db.clickhouse_as("reader");
+    let reader = db.clickhouse_as(&db.reader().await);
     let settings: (u64, u64, u64, u64, u64, String, bool) = reader
         .query(
             "SELECT toUInt64(getSetting('readonly')), toUInt64(getSetting('max_memory_usage')), \

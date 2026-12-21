@@ -1,0 +1,371 @@
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use bigbrotr_core::doc::VerdictState;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus};
+use bigbrotr_store::testkit::TempDb;
+
+use super::*;
+use crate::alerts::tests::calm;
+use crate::alerts::{Backup, Beside, inputs, role_rows};
+use crate::date::unix_ms;
+use crate::status::read;
+use crate::status::tests::{NOW, at, derived, governor, part};
+
+const MIN: i64 = 60_000;
+
+/// The names of the firing rules of `prev`, in the order of `RULES`.
+fn firing(prev: &Previous) -> Vec<&str> {
+    prev.rows()
+        .into_iter()
+        .filter(|r| r.state == State::Firing)
+        .map(|r| r.alert.as_str())
+        .collect()
+}
+
+/// The row of `name` in `prev`.
+fn row<'a>(prev: &'a Previous, name: &str) -> &'a Alert {
+    prev.rows().into_iter().find(|r| r.alert == name).unwrap()
+}
+
+/// One tick of the evaluation over the rows in PostgreSQL at `now_ms`, with `beside`.
+async fn tick(c: &mut Coordination, beside: &Beside, prev: &Previous, now_ms: i64) -> Evaluation {
+    let rows = read(c).await.unwrap();
+    let relays = c.relay_statuses().await.unwrap();
+    evaluate(
+        &inputs(&rows, &relays, &derived(), beside, now_ms).unwrap(),
+        prev,
+        now_ms,
+    )
+}
+
+/// The `governor` row of a collect that ticks at `ms`, with `credit` and the limit of the epoch transaction; the same
+/// collect runs since an hour before `NOW`, so no tick is a restart.
+fn ticking(ms: i64, credit: i64, limit_ms: u64) -> row::Governor {
+    let mut p = part(ms);
+    p["since_ms"] = (NOW - 3_600_000).into();
+    let mut g = governor(ms, Some(p));
+    g.credit = credit;
+    g.stages["store"]["commit_limit_ms"] = limit_ms.into();
+    g
+}
+
+// alerts::state_rows_follow_rules. Property: over 45 min of injected time at 10 s ticks, from the rows in PostgreSQL:
+// credit 0 for 29 min 50 s fires nothing, and at 30 min fires `HistoryCreditZero` with the verdict `warn`; an epoch
+// transaction limit of 15 s fires `CommitSlow` after 10 min and not before; `since` of a firing rule never moves; each
+// cleared condition makes its row `resolved` with `resolved_at` at the first tick it fails, and the verdict `ok` again;
+// a collect status row 31 s old (a job's tick renews the `governor` row, not the part) fires `RoleDown` and the verdict
+// `fail`, whose reason is `RoleDown` while a `warn` rule fires too; a backup target with the last backup 27 h old fires
+// `BackupLate`; without a target the rule has no row. The rules fed by the `governor` row hold nothing on a row older
+// than 3 ticks: the race of a collect that stopped with the limit high. Source of truth: docs/spec/flow.md#alerts (the
+// conditions with their hold times, the alert state, severity and verdict) and #status (`at_ms` older than 30 s is
+// stale), the rows written here.
+#[tokio::test]
+async fn state_rows_follow_rules() {
+    let db = TempDb::new().await;
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let t0 = NOW;
+    let none = Beside::default();
+    let mut prev = Previous::default();
+    let mut ms = t0;
+    let mut since = None;
+    while ms <= t0 + 30 * MIN {
+        row::upsert(db.postgres(), &ticking(ms, 0, 15_000))
+            .await
+            .unwrap();
+        let e = tick(&mut c, &none, &prev, ms).await;
+        prev = e.next;
+        let elapsed = ms - t0;
+        let mut want = Vec::new();
+        if elapsed >= 10 * MIN {
+            want.push("CommitSlow");
+        }
+        if elapsed >= 30 * MIN {
+            want.insert(0, "HistoryCreditZero");
+        }
+        assert_eq!(firing(&prev), want, "at +{} s", elapsed / 1000);
+        let state = if want.is_empty() {
+            VerdictState::Ok
+        } else {
+            VerdictState::Warn
+        };
+        assert_eq!(e.verdict.state, state, "at +{} s", elapsed / 1000);
+        if elapsed >= 10 * MIN {
+            let s = row(&prev, "CommitSlow").since;
+            assert_eq!(
+                *since.get_or_insert(s),
+                s,
+                "since moved at +{} s",
+                elapsed / 1000
+            );
+        }
+        ms += 10_000;
+    }
+    assert_eq!(since, Some(Some(at(t0 + 10 * MIN))));
+    assert_eq!(
+        row(&prev, "HistoryCreditZero").since,
+        Some(at(t0 + 30 * MIN))
+    );
+    assert_eq!(
+        row(&prev, "CommitSlow").value.as_deref(),
+        Some("epoch transaction limit 15000 ms")
+    );
+
+    // Credit back and the limit at its floor: both resolve at the first tick, the verdict is ok.
+    row::upsert(db.postgres(), &ticking(ms, 1, 5_000))
+        .await
+        .unwrap();
+    let e = tick(&mut c, &none, &prev, ms).await;
+    prev = e.next;
+    assert_eq!(firing(&prev), Vec::<&str>::new());
+    assert_eq!(e.verdict.state, VerdictState::Ok);
+    let names: Vec<&str> = e.changes.iter().map(|c| c.rule.name).collect();
+    assert_eq!(names, ["HistoryCreditZero", "CommitSlow"]);
+    for name in names {
+        let r = row(&prev, name);
+        assert_eq!(
+            (r.state, r.resolved_at),
+            (State::Resolved, Some(at(ms))),
+            "{name}"
+        );
+    }
+
+    // collect stops with the limit high; a job's tick renews the row and keeps the part.
+    let stopped = ms + 10_000;
+    row::upsert(db.postgres(), &ticking(stopped, 0, 15_000))
+        .await
+        .unwrap();
+    for (now, down) in [(stopped + 30_000, false), (stopped + 31_000, true)] {
+        let mut job = governor(now, None);
+        job.credit = 0;
+        row::upsert(db.postgres(), &job).await.unwrap();
+        let e = tick(&mut c, &none, &prev, now).await;
+        prev = e.next;
+        assert_eq!(
+            firing(&prev),
+            if down { vec!["RoleDown"] } else { vec![] },
+            "at +{} ms",
+            now - stopped
+        );
+        if down {
+            assert_eq!(
+                (e.verdict.state, e.verdict.reason.as_deref()),
+                (VerdictState::Fail, Some("RoleDown"))
+            );
+            assert_eq!(
+                e.verdict.fix,
+                ["docker compose ps", "docker compose logs <role>"]
+            );
+        }
+    }
+    // collect's last row, itself 31 s old, with credit 0 and the limit high: no rule of the row holds on it.
+    let late = stopped + 100_000;
+    row::upsert(db.postgres(), &ticking(late - 31_000, 0, 15_000))
+        .await
+        .unwrap();
+    let i = inputs(&read(&mut c).await.unwrap(), &[], &derived(), &none, late).unwrap();
+    assert_eq!(
+        (i.credit, i.commit_limit_ms, i.disk_free, i.parts),
+        (None, None, None, None)
+    );
+    assert_eq!(firing(&evaluate(&i, &prev, late).next), ["RoleDown"]);
+
+    // A backup target: no row before, `BackupLate` at 27 h, resolved at 1 h.
+    row::upsert(db.postgres(), &ticking(late, 1, 0))
+        .await
+        .unwrap();
+    let mut prev = Previous::default();
+    let e = tick(&mut c, &none, &prev, late).await;
+    assert!(
+        e.next.rows().iter().all(|r| r.alert != "BackupLate"),
+        "a rule with no target has a row"
+    );
+    for (age_h, fires) in [(27, true), (1, false)] {
+        let target = Beside {
+            backup: Some(Backup {
+                age_ms: Some(age_h * 3_600_000),
+                chain_bad: None,
+            }),
+            ..Beside::default()
+        };
+        let e = tick(&mut c, &target, &prev, late).await;
+        prev = e.next;
+        assert_eq!(firing(&prev).contains(&"BackupLate"), fires, "{age_h} h");
+        assert_eq!(
+            e.verdict.state,
+            if fires {
+                VerdictState::Warn
+            } else {
+                VerdictState::Ok
+            }
+        );
+    }
+    assert_eq!(row(&prev, "BackupLate").state, State::Resolved);
+}
+
+// alerts::time_left_disk_low. Property: with free space above the alert floor, a 7-day growth that reaches the history
+// guard in 13 days fires `DiskLow` at once, in 15 days it does not, and a growth that is not known fires nothing; free
+// space below 2 × `disk_free_min` fires it after 10 min and not at 9 min 50 s. Source of truth: docs/spec/flow.md#alerts
+// (`DiskLow`: "the 7-day growth reaches the history guard in less than 14 days, or free below 2 × `disk_free_min` for
+// 10 min") and #disk (the history guard at 5/3 × `disk_free_min`), the numbers by hand.
+#[test]
+fn time_left_disk_low() {
+    let base = calm();
+    let guard = base.history_guard;
+    assert_eq!(base.disk_alert, 20_000_000_000);
+    assert!(guard < base.disk_alert);
+    let free = 100_000_000_000_u64;
+    let growth = |days: u64| (free - guard) / days;
+    for (days, fires) in [(13, true), (15, false)] {
+        let i = Inputs {
+            disk_free: Some(free),
+            growth_per_day: Some(growth(days)),
+            ..base.clone()
+        };
+        let e = evaluate(&i, &Previous::default(), NOW);
+        assert_eq!(
+            firing(&e.next),
+            if fires { vec!["DiskLow"] } else { vec![] },
+            "{days} days"
+        );
+    }
+    let unknown = Inputs {
+        disk_free: Some(free),
+        growth_per_day: None,
+        ..base.clone()
+    };
+    assert_eq!(
+        firing(&evaluate(&unknown, &Previous::default(), NOW).next),
+        Vec::<&str>::new()
+    );
+
+    let low = Inputs {
+        disk_free: Some(base.disk_alert - 1),
+        ..base
+    };
+    let mut prev = Previous::default();
+    for k in 0..=60 {
+        let e = evaluate(&low, &prev, NOW + k * 10_000);
+        prev = e.next;
+        assert_eq!(
+            firing(&prev).contains(&"DiskLow"),
+            k >= 60,
+            "at +{} s",
+            k * 10
+        );
+    }
+}
+
+/// The `role_status` row of census at `at_ms`, running since `since_ms`, or stopped.
+fn census(at_ms: i64, since_ms: i64, stopped: bool) -> RoleStatus {
+    RoleStatus {
+        role: Role::Census,
+        at: at(at_ms),
+        state: if stopped {
+            role_status::State::Stopped
+        } else {
+            role_status::State::Running
+        },
+        since: at(since_ms),
+        fields: serde_json::Map::new(),
+    }
+}
+
+// alerts::role_down_stopped_and_restarts. Property: a `role_status` row 31 s old fires `RoleDown` and the verdict
+// `fail`; a row that says `stopped` (a clean stop) does not, however old, so a role stopped on purpose is no alert; a
+// role whose `since` changes 4 times in 10 min fires it although each row is fresh, and 3 times does not; a start more
+// than 10 min ago no longer counts. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: older than 3 ticks and not
+// `stopped`, or more than 3 restarts in 10 min) and docs/spec/data.md#postgresql (`stopped` at a clean stop); the
+// finding on #558.
+#[test]
+fn role_down_stopped_and_restarts() {
+    let with = |rows: &[RoleStatus], now_ms: i64| Inputs {
+        roles: role_rows(rows, now_ms),
+        ..calm()
+    };
+    let e = evaluate(
+        &with(&[census(NOW - 31_000, NOW - MIN, false)], NOW),
+        &Previous::default(),
+        NOW,
+    );
+    assert_eq!(
+        (firing(&e.next), e.verdict.state),
+        (vec!["RoleDown"], VerdictState::Fail)
+    );
+    assert_eq!(
+        row(&e.next, "RoleDown").value.as_deref(),
+        Some("census status row 31 s old")
+    );
+    let e = evaluate(
+        &with(&[census(NOW - 3_600_000, NOW - 7_200_000, true)], NOW),
+        &Previous::default(),
+        NOW,
+    );
+    assert_eq!(
+        (firing(&e.next), e.verdict.state),
+        (vec![], VerdictState::Ok)
+    );
+
+    // A start each 2 min: the 4th start inside 10 min fires.
+    let mut prev = Previous::default();
+    let first = NOW;
+    for k in 0..=4 {
+        let now = first + k * 2 * MIN;
+        let e = evaluate(&with(&[census(now, now, false)], now), &prev, now);
+        prev = e.next;
+        assert_eq!(firing(&prev).contains(&"RoleDown"), k == 4, "start {k}");
+    }
+    assert_eq!(
+        row(&prev, "RoleDown").value.as_deref(),
+        Some("census restarted 4 times in 10 min")
+    );
+    // No start for 10 min after the last: the starts leave the window and the rule ends.
+    let last = first + 8 * MIN;
+    let now = last + 10 * MIN + 1;
+    let e = evaluate(&with(&[census(now, last, false)], now), &prev, now);
+    assert_eq!(firing(&e.next), Vec::<&str>::new());
+}
+
+// Property: the verdict names the first firing `critical` rule even when a `warn` rule comes first in the list, with
+// the commands of its `fix`; a rule whose input stops existing (the backup target removed) ends with its row
+// `resolved` at that tick. Source of truth: docs/spec/flow.md#alerts ("Severity and verdict"; the backup rules exist
+// only with a target).
+#[test]
+fn verdict_and_a_rule_that_goes() {
+    let mut i = calm();
+    i.live_lag_p95_s = Some(9.0);
+    i.record_parts_broken = Some(2);
+    i.backup = Some(Backup {
+        age_ms: Some(30 * 3_600_000),
+        chain_bad: None,
+    });
+    let mut prev = Previous::default();
+    for k in 0..=30 {
+        prev = evaluate(&i, &prev, NOW + k * 10_000).next;
+    }
+    let e = evaluate(&i, &prev, NOW + 31 * 10_000);
+    assert_eq!(
+        firing(&e.next),
+        ["LiveLagHigh", "BackupLate", "RecordPartBroken"]
+    );
+    assert_eq!(
+        (
+            e.verdict.state,
+            e.verdict.reason.as_deref(),
+            e.verdict.fix.clone()
+        ),
+        (
+            VerdictState::Fail,
+            Some("RecordPartBroken"),
+            vec!["bigbrotr doctor --json".to_owned()]
+        )
+    );
+    i.backup = None;
+    let gone = NOW + 32 * 10_000;
+    let e = evaluate(&i, &e.next, gone);
+    let r = row(&e.next, "BackupLate");
+    assert_eq!((r.state, r.resolved_at), (State::Resolved, Some(at(gone))));
+    assert!(e.changes.iter().any(|c| c.rule.name == "BackupLate"));
+    assert_eq!(unix_ms(r.since.unwrap()), NOW);
+}

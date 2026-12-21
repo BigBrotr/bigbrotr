@@ -649,7 +649,7 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
             RELAYS,
         ),
     };
-    if let Err(e) = stack.up(&shape) {
+    if let Err(e) = stack.up(&shape).and_then(|()| checkpoint(&stack)) {
         let _ = stack.down();
         return Err(e);
     }
@@ -678,6 +678,32 @@ async fn run_in(args: &Args, started_ms: u64, folder: &Path, work: &Path) -> io:
     writeln!(out, "acked_epochs_checked {}", checked(&cycles))?;
     Ok(all_pass(args.cycles, &cycles))
 }
+
+/// Writes the setup of `Stack::up` to disk before the first cycle, as on a host whose kernel wrote it back long before
+/// the crash: ClickHouse writes the files of the SQL users of `migrate` with no fsync, so the first drop would lose
+/// them and collect could not log in again (#1962, docs/spec/code.md#crash-drill). First the wait until ClickHouse has
+/// written the lists of its access folder, which it does 60 s after the last change and then removes the mark of that
+/// change: a list written after the checkpoint is lost at the drop with the mark already gone, so no start rebuilds
+/// it (measured on ClickHouse 26.8). Then every byte that LazyFS holds goes to the folder below it, with no fsync.
+fn checkpoint(stack: &Stack) -> io::Result<()> {
+    stack.run(&["exec", "-T", "clickhouse", "sh", "-c", LISTS_WRITTEN])?;
+    stack
+        .run(&[
+            "exec",
+            "-T",
+            "clickhouse",
+            "drill-lazyfs",
+            "lazyfs::cache-checkpoint",
+            "checkpoint is done",
+        ])
+        .map(drop)
+}
+
+/// Waits until the access folder of ClickHouse holds no `need_rebuild_lists.mark`; fails after 300 s, five times the
+/// delay of the lists.
+const LISTS_WRITTEN: &str = "i=0; while [ -e /var/lib/clickhouse/access/need_rebuild_lists.mark ]; do \
+    i=$((i + 1)); [ $i -lt 300 ] || { echo 'ClickHouse did not write its access lists in 300 s' >&2; exit 1; }; \
+    sleep 1; done";
 
 /// Every cycle asked ran and passed, and a relay had a `pinned` time at a kill.
 fn all_pass(cycles_asked: u32, cycles: &[Cycle]) -> bool {

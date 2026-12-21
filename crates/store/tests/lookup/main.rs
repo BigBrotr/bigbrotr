@@ -1,11 +1,13 @@
 //! `store::lookup` as the user `reader`: one event, its sightings and its presence words (docs/spec/api.md#res-event,
-//! docs/spec/api.md#res-sightings, docs/spec/data.md#presence, docs/spec/data.md#current-state), and the addresses of
-//! the relay counts (docs/spec/api.md#res-relays).
+//! docs/spec/api.md#res-sightings, docs/spec/data.md#presence, docs/spec/data.md#current-state), the addresses of
+//! the relay counts (docs/spec/api.md#res-relays), and the relay documents (docs/spec/api.md#res-relay).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod addresses;
 mod fixture;
 mod presence;
+mod relays;
+mod world;
 
 use bigbrotr_core::doc::{MissingWord, Provenance, SeenWord, Sighting, Stored, WriteRelayCounts};
 use bigbrotr_core::nip19::{Coordinate, Input};

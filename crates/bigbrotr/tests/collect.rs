@@ -21,10 +21,14 @@ mod admit;
 #[path = "collect/chain.rs"]
 mod chain;
 mod common;
+#[path = "collect/evidence.rs"]
+mod evidence;
 #[path = "collect/flow.rs"]
 mod flow;
 #[path = "collect/history.rs"]
 mod history;
+#[path = "collect/pause.rs"]
+mod pause;
 #[path = "collect/served.rs"]
 mod served;
 #[path = "collect/start.rs"]

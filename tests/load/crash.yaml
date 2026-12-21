@@ -9,7 +9,7 @@
 services:
   clickhouse:
     build: {context: lazyfs}
-    image: bigbrotr-loadtest/clickhouse:lazyfs
+    image: bigbrotr-loadtest/clickhouse:lazyfs-${BB_LOAD_TAG:?}   # of the project, as the collect image
     # FUSE in the container: the device, and the capability of mount. Nothing of the host is mounted.
     devices: ["/dev/fuse"]
     cap_add: [SYS_ADMIN]

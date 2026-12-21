@@ -9,6 +9,7 @@ use tokio_postgres::Client;
 
 use super::LOCK;
 use crate::chain::Clock;
+use crate::pg::Ended;
 use crate::pg::rows::migration_announce::{self, Announce};
 use crate::{Error, Store, pg_error, postgres_client};
 
@@ -23,9 +24,10 @@ pub const SCHEMA_WAIT: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_secs(1);
 
 /// The schema lock in shared mode, held by a role on a PostgreSQL connection of its own while it runs. The lock ends
-/// with the connection: `release`, a drop, or a lost connection.
+/// with the connection: `release`, a drop, or a lost connection, which `lost` sees.
 pub struct SchemaLock {
     client: Client,
+    ended: Ended,
 }
 
 impl SchemaLock {
@@ -47,12 +49,20 @@ impl SchemaLock {
     pub async fn read(store: &Store, command: &str) -> Result<SchemaLock, Error> {
         let mut config = store.pg_config.clone();
         config.application_name(format!("bigbrotr {command}"));
-        let (client, _) = postgres_client(&config).await?;
+        let (client, ended) = postgres_client(&config).await?;
         client
             .execute("SELECT pg_advisory_lock_shared($1)", &[&SCHEMA])
             .await
             .map_err(pg_error("take the schema lock in shared mode"))?;
-        Ok(SchemaLock { client })
+        Ok(SchemaLock { client, ended })
+    }
+
+    /// Settles when the connection of the lock has ended, for any cause (`pg_terminate_backend`, a restart of
+    /// PostgreSQL, a cut socket): PostgreSQL released the lock with the session, so a `migrate` may take it in exclusive
+    /// mode from then on. A role waits on it beside its tick, so it sees the end of the socket at once, not at the next
+    /// read (#1898). A connection that ended already settles at once.
+    pub async fn lost(&self) {
+        self.ended.wait().await;
     }
 
     /// The announcement of a `migrate` that waits for the lock, read on the connection that holds it, so an error also

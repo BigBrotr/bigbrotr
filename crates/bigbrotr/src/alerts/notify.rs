@@ -1,0 +1,418 @@
+//! Where alerts go (docs/spec/flow.md#alerts, docs/spec/deploy.md#monitoring): one `bigbrotr.notify/1` POST to
+//! `notify_url` per rule that starts or ends, retried 3 times; one GET to `heartbeat_url` every 5 min while the verdict
+//! is not `fail`, never retried. Every request runs in a task of its own, so a tick never waits for a target: the
+//! answers come back on a channel that the next tick reads. The targets are the operator's own, often on the local
+//! network, so the dial guard does not apply (docs/spec/security.md#outbound). No URL is ever printed or logged: a
+//! failed request names its target file and the HTTP status only (docs/spec/security.md#secrets).
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bigbrotr_core::doc::{Verdict, VerdictState};
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::{Method, Request, Uri};
+use hyper_rustls::HttpsConnector;
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+
+use super::anchor;
+use super::eval::Change;
+use crate::date::unix_ms;
+use crate::key::{Refused, read_secret};
+
+/// The variables that name the two secret files.
+pub(crate) const NOTIFY_FILE: &str = "BIGBROTR_NOTIFY_URL_FILE";
+pub(crate) const HEARTBEAT_FILE: &str = "BIGBROTR_HEARTBEAT_URL_FILE";
+/// The retries of a failed post, as offsets from its first attempt (start values).
+const RETRIES_MS: [i64; 3] = [60_000, 300_000, 900_000];
+/// One heartbeat request every this long (start value).
+const HEARTBEAT_MS: i64 = 300_000;
+/// A request with no answer in this time failed: a target that hangs never holds a task for long.
+pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+/// One target: the name of its secret file and its URL, which no `Debug` and no log shows.
+pub(crate) struct Target {
+    name: &'static str,
+    url: Uri,
+}
+
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+/// Both targets; `None` is a target that is off.
+#[derive(Debug, Default)]
+pub(crate) struct Targets {
+    pub(crate) notify: Option<Target>,
+    pub(crate) heartbeat: Option<Target>,
+}
+
+/// The URL in the secret file at `path`: `None` for a missing file or a file with no line. `Err` names the broken
+/// file rule of docs/spec/security.md#secrets or says that the line is no `http://` or `https://` URL, never with a
+/// byte of the file.
+pub(crate) fn read_url(path: &Path) -> Result<Option<Uri>, String> {
+    let secret = match read_secret(path) {
+        Ok(s) => s,
+        Err(Refused::Missing) => return Ok(None),
+        Err(why) => return Err(why.to_string()),
+    };
+    let line = secret.bytes().trim_ascii();
+    if line.is_empty() {
+        return Ok(None);
+    }
+    let not_url = || "the file holds no single http:// or https:// URL".to_owned();
+    if line.iter().any(|b| !b.is_ascii_graphic()) {
+        return Err(not_url());
+    }
+    let url: Uri = std::str::from_utf8(line)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(not_url)?;
+    match (url.scheme_str(), url.host()) {
+        (Some("http" | "https"), Some(host)) if !host.is_empty() => Ok(Some(url)),
+        _ => Err(not_url()),
+    }
+}
+
+impl Targets {
+    /// Both files, read once at the start under the file rules; `env` reads a variable. A variable that is not set or
+    /// names a missing file is a target that is off. `Err` stops maintain with exit 2: it names the variable and the
+    /// file, never a byte of it.
+    pub(crate) fn load(env: impl Fn(&str) -> Option<String>) -> Result<Targets, String> {
+        let read = |variable: &str, name: &'static str| {
+            let Some(path) = env(variable).filter(|p| !p.trim().is_empty()) else {
+                return Ok(None);
+            };
+            read_url(Path::new(&path))
+                .map(|url| url.map(|url| Target { name, url }))
+                .map_err(|why| format!("the secret file {path} of {variable}: {why}"))
+        };
+        Ok(Targets {
+            notify: read(NOTIFY_FILE, "notify_url")?,
+            heartbeat: read(HEARTBEAT_FILE, "heartbeat_url")?,
+        })
+    }
+}
+
+/// `bigbrotr.notify/1`: one rule that started or ended (docs/spec/deploy.md#monitoring). A relay appears by id and
+/// host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct NotifyDoc {
+    pub(crate) format: NotifyFormat,
+    #[serde(rename = "type")]
+    pub(crate) kind: Kind,
+    /// The rule name, e.g. `BackupLate`.
+    pub(crate) alert: String,
+    /// `critical` or `warn`.
+    pub(crate) severity: String,
+    /// The verdict of the tick that found the change.
+    pub(crate) verdict: VerdictState,
+    /// `BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host name of the container.
+    pub(crate) instance: String,
+    /// The version of the binary.
+    pub(crate) bigbrotr: String,
+    /// When the rule started firing, RFC 3339 in UTC.
+    pub(crate) since: String,
+    /// When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`. A receiver orders the
+    /// posts of one alert by it.
+    pub(crate) at: String,
+    /// The value that fired it.
+    pub(crate) value: String,
+    /// What it says.
+    pub(crate) says: String,
+    /// The commands of its `fix`.
+    pub(crate) fix: Vec<String>,
+    /// `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.
+    pub(crate) doc: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) enum NotifyFormat {
+    #[serde(rename = "bigbrotr.notify/1")]
+    V1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
+    Firing,
+    Resolved,
+}
+
+impl NotifyDoc {
+    /// The body of `change` under `verdict`.
+    pub(crate) fn of(change: &Change, verdict: &Verdict, instance: &str) -> NotifyDoc {
+        let row = &change.row;
+        NotifyDoc {
+            format: NotifyFormat::V1,
+            kind: if row.resolved_at.is_some() {
+                Kind::Resolved
+            } else {
+                Kind::Firing
+            },
+            alert: change.rule.name.to_owned(),
+            severity: change.rule.severity.word().to_owned(),
+            verdict: verdict.state,
+            instance: instance.to_owned(),
+            bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
+            since: rfc3339(row.since.map_or(0, unix_ms)),
+            at: rfc3339(change.at_ms()),
+            value: row.value.clone().unwrap_or_default(),
+            says: change.rule.says.to_owned(),
+            fix: change.rule.commands(),
+            doc: anchor(change.rule.name),
+        }
+    }
+}
+
+/// `ms` as RFC 3339 in UTC, whole seconds.
+fn rfc3339(ms: i64) -> String {
+    format!("{}Z", crate::render::form::second(ms).replace(' ', "T"))
+}
+
+/// What a request was for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Sent {
+    /// A post of `doc` about the change at `change_ms`, attempt `tries` (0 the first), first sent at `first_ms`.
+    Notify {
+        doc: Box<NotifyDoc>,
+        change_ms: i64,
+        first_ms: i64,
+        tries: usize,
+    },
+    Heartbeat,
+}
+
+impl Sent {
+    /// The alert of a post.
+    fn alert(&self) -> Option<&str> {
+        match self {
+            Sent::Notify { doc, .. } => Some(&doc.alert),
+            Sent::Heartbeat => None,
+        }
+    }
+}
+
+/// The answer of one request, as the tick that reads it reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Answer {
+    pub(crate) sent: Sent,
+    /// When the request went out, Unix ms.
+    pub(crate) at_ms: i64,
+    /// `None`: a 2xx answer; else `HTTP <code>`, `no answer` or `no answer in <n> s`.
+    pub(crate) error: Option<String>,
+}
+
+/// The courier of maintain: the targets, the posts that wait and the requests in flight. The posts of one alert go
+/// out one at a time and in the order of their changes: a change waits while a post of its alert is in flight, and a
+/// newer change of an alert replaces its post that waits, so a late retry never follows a newer post.
+pub(crate) struct Courier {
+    targets: Arc<Targets>,
+    instance: String,
+    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    /// A request with no answer in this time failed (`ANSWER_WITHIN`).
+    answer_within: Duration,
+    /// The posts that wait: (due, what); at most one per alert.
+    queue: Vec<(i64, Sent)>,
+    /// The alerts with a post in flight.
+    in_flight: BTreeSet<String>,
+    answers: (
+        mpsc::UnboundedSender<Answer>,
+        mpsc::UnboundedReceiver<Answer>,
+    ),
+    last_heartbeat_ms: Option<i64>,
+    /// The posts that failed, each attempt counted once.
+    pub(crate) failed: u64,
+}
+
+impl Courier {
+    /// `instance` names the installation in each body.
+    pub(crate) fn new(
+        targets: Targets,
+        instance: String,
+        answer_within: Duration,
+    ) -> Result<Courier, String> {
+        // ring, never aws-lc-rs (docs/spec/code.md#admission), as the backup target of the store.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let https = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_provider_and_webpki_roots(provider)
+            .map_err(|e| format!("TLS of the alert targets: {e}"))?
+            .https_or_http()
+            .enable_http1()
+            .build();
+        Ok(Courier {
+            targets: Arc::new(targets),
+            instance,
+            client: Client::builder(hyper_util::rt::TokioExecutor::new()).build(https),
+            answer_within,
+            queue: Vec::new(),
+            in_flight: BTreeSet::new(),
+            answers: mpsc::unbounded_channel(),
+            last_heartbeat_ms: None,
+            failed: 0,
+        })
+    }
+
+    /// The work of the tick at `now_ms`, which never waits for a target: it takes the answers that came back since
+    /// the last tick (a failed post goes back into the queue for its next retry), queues a post for each change of
+    /// `evaluated`, sends each post that is due and has no post of its alert in flight, and one heartbeat when 5 min
+    /// passed since the last one and the verdict is not `fail`. `None`: the tick could not evaluate the rules, so no
+    /// verdict says that the installation is not `fail`, and no heartbeat goes. Returns the answers that it took.
+    pub(crate) fn tick(
+        &mut self,
+        evaluated: Option<(&[Change], &Verdict)>,
+        now_ms: i64,
+    ) -> Vec<Answer> {
+        let mut taken = Vec::new();
+        while let Ok(a) = self.answers.1.try_recv() {
+            self.answered(&a);
+            taken.push(a);
+        }
+        if let (Some((changes, verdict)), Some(_)) = (evaluated, &self.targets.notify) {
+            for change in changes {
+                let doc = Box::new(NotifyDoc::of(change, verdict, &self.instance));
+                // The newer change says all that a waiting post of its alert said: that post goes.
+                self.queue
+                    .retain(|(_, s)| s.alert() != Some(doc.alert.as_str()));
+                self.queue.push((
+                    now_ms,
+                    Sent::Notify {
+                        doc,
+                        change_ms: change.at_ms(),
+                        first_ms: now_ms,
+                        tries: 0,
+                    },
+                ));
+            }
+        }
+        for (at, sent) in std::mem::take(&mut self.queue) {
+            let held = sent.alert().is_some_and(|a| self.in_flight.contains(a));
+            if at <= now_ms && !held {
+                self.send(sent, now_ms);
+            } else {
+                self.queue.push((at, sent));
+            }
+        }
+        let beat_due = self
+            .last_heartbeat_ms
+            .is_none_or(|last| now_ms - last >= HEARTBEAT_MS);
+        let healthy = evaluated.is_some_and(|(_, v)| v.state != VerdictState::Fail);
+        if self.targets.heartbeat.is_some() && healthy && beat_due {
+            self.last_heartbeat_ms = Some(now_ms);
+            self.send(Sent::Heartbeat, now_ms);
+        }
+        taken
+    }
+
+    /// A failed post counts and waits for its next retry, until the third, unless a newer change of its alert waits:
+    /// that post goes next, and the old one is not sent again. A heartbeat is never retried.
+    fn answered(&mut self, a: &Answer) {
+        if let Some(alert) = a.sent.alert() {
+            self.in_flight.remove(alert);
+        }
+        let Some(error) = &a.error else { return };
+        tracing::warn!(target_file = target_name(&a.sent), answer = %error, "an alert request failed");
+        if let Sent::Notify {
+            doc,
+            change_ms,
+            first_ms,
+            tries,
+        } = &a.sent
+        {
+            self.failed += 1;
+            let newer = self
+                .queue
+                .iter()
+                .any(|(_, s)| s.alert() == Some(doc.alert.as_str()));
+            if let Some(offset) = RETRIES_MS.get(*tries).filter(|_| !newer) {
+                self.queue.push((
+                    first_ms + offset,
+                    Sent::Notify {
+                        doc: doc.clone(),
+                        change_ms: *change_ms,
+                        first_ms: *first_ms,
+                        tries: tries + 1,
+                    },
+                ));
+            }
+        }
+    }
+
+    /// One request in a task of its own; its answer comes back on the channel.
+    fn send(&mut self, sent: Sent, now_ms: i64) {
+        if let Some(alert) = sent.alert() {
+            self.in_flight.insert(alert.to_owned());
+        }
+        let answer_within = self.answer_within;
+        let targets = Arc::clone(&self.targets);
+        let client = self.client.clone();
+        let tx = self.answers.0.clone();
+        let user_agent = crate::config::relays_see();
+        tokio::spawn(async move {
+            let request = match &sent {
+                Sent::Notify { doc, .. } => targets.notify.as_ref().map(|t| {
+                    let body = serde_json::to_vec(doc).unwrap_or_default();
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(t.url.clone())
+                        .header(hyper::header::CONTENT_TYPE, "application/json")
+                        .header(hyper::header::USER_AGENT, &user_agent)
+                        .body(Full::new(Bytes::from(body)))
+                }),
+                Sent::Heartbeat => targets.heartbeat.as_ref().map(|t| {
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(t.url.clone())
+                        .header(hyper::header::USER_AGENT, &user_agent)
+                        .body(Full::new(Bytes::new()))
+                }),
+            };
+            // The error of the client is never shown: its text can hold the host of a target.
+            // A target that is off: no post of it is queued, and no heartbeat is sent.
+            let error = match request {
+                None => Some("no target".to_owned()),
+                Some(Err(_)) => Some("no request".to_owned()),
+                Some(Ok(r)) => match tokio::time::timeout(answer_within, client.request(r)).await {
+                    Ok(Ok(answer)) if answer.status().is_success() => None,
+                    Ok(Ok(answer)) => Some(format!("HTTP {}", answer.status().as_u16())),
+                    Ok(Err(_)) => Some("no answer".to_owned()),
+                    Err(_) => Some(format!("no answer in {} s", answer_within.as_secs())),
+                },
+            };
+            let _ = tx.send(Answer {
+                sent,
+                at_ms: now_ms,
+                error,
+            });
+        });
+    }
+
+    /// The next answer, as it comes back: a test waits on it in place of a sleep. The courier holds a sender, so
+    /// the channel never ends.
+    #[cfg(test)]
+    pub(crate) async fn answer(&mut self) -> Answer {
+        let a = self.answers.1.recv().await.unwrap();
+        self.answered(&a);
+        a
+    }
+}
+
+/// The secret file of the target of `sent`.
+fn target_name(sent: &Sent) -> &'static str {
+    match sent {
+        Sent::Notify { .. } => "notify_url",
+        Sent::Heartbeat => "heartbeat_url",
+    }
+}
+
+#[cfg(test)]
+mod tests;

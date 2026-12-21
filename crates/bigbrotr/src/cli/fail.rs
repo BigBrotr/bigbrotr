@@ -7,13 +7,6 @@ use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_core::url::{RelayUrl, canonical};
 
 /// The class of a failure. `main::exit_code` is the one mapping to a code.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Check: relay add (#636) and upgrade (#638) build it"
-    )
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Class {
     /// A retry later can succeed: an engine that does not answer, an id index being rebuilt.
@@ -93,6 +86,20 @@ impl Failure {
         )
     }
 
+    /// An error of the store: its problem and the class of its exit code (`main::store_exit`).
+    pub(crate) fn store(e: &bigbrotr_store::Error) -> Failure {
+        let class = match crate::store_exit(e) {
+            2 => Class::Usage,
+            3 => Class::Check,
+            4 => Class::NotFound,
+            _ => Class::Runtime,
+        };
+        Failure {
+            class,
+            problem: Box::new(crate::store_problem(e)),
+        }
+    }
+
     /// The object is not there and the index is complete (docs/spec/api.md#errors, `not-found`).
     pub(crate) fn not_found(title: String, detail: String, fix: Vec<String>) -> Failure {
         Failure::new(Class::NotFound, "not-found", title, 404, detail, fix)
@@ -100,7 +107,6 @@ impl Failure {
 
     /// A lookup table is being rebuilt, so "not found" cannot be said: a retry later can answer
     /// (docs/spec/api.md#errors, `index-incomplete`; docs/spec/cli.md#exit-codes).
-    #[cfg_attr(not(test), expect(dead_code, reason = "event (#636) calls it"))]
     pub(crate) fn index_incomplete(detail: String, fix: Vec<String>) -> Failure {
         Failure::new(
             Class::Runtime,
@@ -127,27 +133,106 @@ pub(crate) fn relay_url(input: &str) -> Result<RelayUrl, Failure> {
     })
 }
 
+/// What the confirmation of an action allows (docs/spec/cli.md#rules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Confirm {
+    /// `--confirm=<name>` named the object: go on.
+    Given,
+    /// No flag, on a terminal: the caller asks for the name, and checks the answer with `confirm` again.
+    Ask,
+}
+
 /// The confirmation of an action that deletes data, changes what is collected or changes the identity
 /// (docs/spec/cli.md#rules): `--confirm=<name>` must name the object. Without it, outside a terminal, the command
-/// stops and names the flag; on a terminal `Ok` lets the caller ask for the name.
+/// stops and names the flag; on a terminal it is `Ask`, never a consent.
 pub(crate) fn confirm(
     command: &str,
     effect: &str,
     name: &str,
     given: Option<&str>,
-) -> Result<(), Failure> {
+) -> Result<Confirm, Failure> {
+    confirm_on(command, effect, name, given, std::io::stdin().is_terminal())
+}
+
+/// `confirm` with stdin a terminal or not.
+fn confirm_on(
+    command: &str,
+    effect: &str,
+    name: &str,
+    given: Option<&str>,
+    terminal: bool,
+) -> Result<Confirm, Failure> {
     match given {
-        Some(given) if given == name => Ok(()),
+        Some(given) if given == name => Ok(Confirm::Given),
         Some(_) => Err(Failure::usage(
             format!("the confirmation of {command} does not name the object"),
             format!("{command} {effect}; nothing was changed"),
             vec![format!("--confirm={name}")],
         )),
-        None if std::io::stdin().is_terminal() => Ok(()),
+        None if terminal => Ok(Confirm::Ask),
         None => Err(Failure::usage(
             format!("{command} {effect} and needs a confirmation"),
             format!("not on a terminal, so add: --confirm={name}"),
             vec![format!("--confirm={name}")],
         )),
+    }
+}
+
+/// The confirmation of `command` on `name`: `Given` goes on; `Ask` prints `question` on stderr and reads the name
+/// typed after `prompt`. An answer that is not the name, or the end of the input, refuses: nothing is changed.
+pub(crate) fn confirmed(
+    out: &crate::cli::Out,
+    (command, effect): (&str, &str),
+    name: &str,
+    given: Option<&str>,
+    question: impl FnOnce(&crate::cli::Style) -> String,
+    prompt: &str,
+) -> Result<(), Failure> {
+    if confirm(command, effect, name, given)? == Confirm::Given {
+        return Ok(());
+    }
+    match out.ask(question, prompt) {
+        Some(answer) => confirm_on(command, effect, name, Some(&answer), true).map(|_| ()),
+        None => Err(Failure::usage(
+            format!("{command} needs the name to go on"),
+            "the input ended before an answer; nothing was changed".into(),
+            vec![format!("--confirm={name}")],
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a name given and equal goes on; a name given and different refuses on a terminal too; no name asks on
+    // a terminal and refuses elsewhere, naming the flag: no path gives consent without the name. Source of truth:
+    // docs/spec/cli.md#rules ("asks for the object name on a terminal and `--confirm=<name>` in a script") and the
+    // finding on #656 (an `Ok` for both "given" and "not asked yet" lets a handler act without asking).
+    #[test]
+    fn confirm_never_consents_without_the_name() {
+        let c = |given, terminal| {
+            confirm_on(
+                "relay block",
+                "changes what is collected",
+                "h.example",
+                given,
+                terminal,
+            )
+        };
+        for terminal in [false, true] {
+            assert_eq!(c(Some("h.example"), terminal).ok(), Some(Confirm::Given));
+            let wrong = c(Some("other.example"), terminal).unwrap_err();
+            assert_eq!(wrong.class, Class::Usage);
+            assert_eq!(wrong.problem.fix, ["--confirm=h.example"]);
+        }
+        assert_eq!(c(None, true).ok(), Some(Confirm::Ask));
+        let script = c(None, false).unwrap_err();
+        assert_eq!(script.class, Class::Usage);
+        assert!(
+            script.problem.detail.contains("--confirm=h.example"),
+            "{:?}",
+            script.problem
+        );
     }
 }

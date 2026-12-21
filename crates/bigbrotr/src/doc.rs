@@ -22,6 +22,26 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::probe::ProbeDoc),
         },
         Document {
+            name: "relay.add",
+            major: 1,
+            schema: || schemars::schema_for!(crate::relay::AddDoc),
+        },
+        Document {
+            name: "relay.block",
+            major: 1,
+            schema: || schemars::schema_for!(crate::relay::BlockDoc),
+        },
+        Document {
+            name: "relay.unblock",
+            major: 1,
+            schema: || schemars::schema_for!(crate::relay::UnblockDoc),
+        },
+        Document {
+            name: "relay.normalize",
+            major: 1,
+            schema: || schemars::schema_for!(crate::relay::NormalizeDoc),
+        },
+        Document {
             name: "key.show",
             major: 1,
             schema: || schemars::schema_for!(crate::key::ShowDoc),
@@ -40,6 +60,11 @@ pub(crate) fn documents() -> Vec<Document> {
             name: "maintain.rebuild",
             major: 1,
             schema: || schemars::schema_for!(crate::maintain::RebuildDoc),
+        },
+        Document {
+            name: "notify",
+            major: 1,
+            schema: || schemars::schema_for!(crate::alerts::notify::NotifyDoc),
         },
         Document {
             name: "status.relay",

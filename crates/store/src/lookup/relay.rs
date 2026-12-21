@@ -1,0 +1,449 @@
+//! One relay (docs/spec/api.md#res-relay): the registry row and the status row of collect from PostgreSQL, the
+//! aliases from the relay map (`bb.relay`), the sessions from `bb.session`, and the census evidence of `evidence`.
+//! An alias address has no measurements: it is never contacted.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::doc::{
+    Announced, Copies, Discovered, Health, Latency, Latest, Limited, LimitedRounds, Live, Missing,
+    MissingWord, OpenSuccess, Pace, PaceFields, Refused, RelayAlert, RelayDoc, RelayFormat,
+    RelayLinks, RelayState, RuleError, Sockets, Vantage,
+};
+use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
+use bigbrotr_core::retry;
+use bigbrotr_core::url::RelayUrl;
+use serde::Deserialize;
+
+use super::evidence::{self, DAY_MS, Facts, Judged, WEEK_MS};
+use super::registry::{self, Collect, Registered, Relays};
+use super::{LookupError, Reads};
+use crate::census::StoredRound;
+use crate::pg::rows::relay_status::Socket;
+use crate::writer::Families;
+use crate::{Error, Store, ch_error};
+
+/// The interval of the `open` + `read` check of an `active` relay that answers, in seconds (start value,
+/// docs/spec/census.md#cadence; the census holds the same value).
+const OPEN_READ_S: u32 = 1_800;
+/// The interval of a `dormant` relay and of an `active` one that refuses with HTTP 403 for 7 days: once a day.
+const DAILY_S: u32 = 86_400;
+/// New connections per host in an hour from all roles together (start value, docs/spec/collect.md#limits).
+const HOST_CEILING_PER_H: u32 = 60;
+/// `SoleSourceHigh` fires above this share (start value, docs/spec/flow.md#alerts).
+const SOLE_SOURCE_HIGH: f32 = 0.25;
+/// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
+const LISTED_DOWN_HOLD_MS: i64 = 300_000;
+
+/// The document of the relay of `url` at `now_ms`, for an installation whose collect is `collect`.
+pub(super) async fn relay(
+    store: &Store,
+    url: &RelayUrl,
+    collect: &Collect,
+    now_ms: i64,
+) -> Result<RelayDoc, LookupError> {
+    let reads = Reads::of(store).await?;
+    let r = registry::one(store, url.as_str())
+        .await?
+        .ok_or(LookupError::NoRelay)?;
+    let as_of_ms = reads.as_of().await?;
+    let collected = collect.collects(&r);
+    let sessions = Sessions::read(&reads, r.id, now_ms).await?;
+    let vantage = vantage(store.newest_round().await?);
+    let mut missing = Vec::new();
+    if !collected {
+        missing.push(("live".to_owned(), MissingWord::NotCollected));
+        missing.push(("collection".to_owned(), MissingWord::NotCollected));
+    }
+    let measured = if r.state == RelayState::Alias {
+        Measured::none(vantage)?
+    } else {
+        Measured::read(store, &reads, &r, collect, vantage, now_ms).await?
+    };
+    Ok(RelayDoc {
+        format: RelayFormat::V1,
+        url: r.url.clone(),
+        network: r.network,
+        state: r.state,
+        state_reason: r.state_reason.clone(),
+        health: r.health,
+        collected,
+        class: r.class,
+        aliases: aliases(&reads, &r.url).await?,
+        twin: twin(store, &r.url).await?,
+        alias_of: r.alias_of.clone(),
+        discovered: Discovered {
+            at_ms: r.discovered_ms,
+            source: r.discovered_source.clone(),
+        },
+        refused: measured.refused,
+        limited: measured.limited,
+        pace: measured.pace,
+        live: collected.then(|| sessions.live(&r)),
+        copies: sessions.copies(),
+        alerts: alerts(store, &r, collect, now_ms).await?,
+        latest: measured.latest,
+        tested_nips: measured.tested_nips,
+        latency: measured.latency,
+        health_days: None,
+        open_success: measured.open_success,
+        collection: None,
+        missing: Missing(missing),
+        links: RelayLinks {
+            checks: format!("{}/-/checks", relay_path(&r.url)),
+            docs: format!("{}/-/docs", relay_path(&r.url)),
+            sessions: format!("{}/-/sessions", relay_path(&r.url)),
+        },
+        as_of_ms,
+    })
+}
+
+/// The path of the relay of the canonical URL `url` under `/v1/relays` (docs/spec/api.md#relay-path): the URL after
+/// `scheme://`, with every `%` written `%25`, then `[` and `]` of an IPv6 host written `%5B` and `%5D`, then a path
+/// segment that is exactly `-` written `%2D`.
+pub(super) fn relay_path(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let rest = rest.replace('%', "%25");
+    let mut segments = rest.split('/');
+    let host = segments.next().unwrap_or_default();
+    let host = if host.starts_with('[') {
+        host.replace('[', "%5B").replace(']', "%5D")
+    } else {
+        host.to_owned()
+    };
+    let mut out = format!("/v1/relays/{scheme}/{host}");
+    for s in segments {
+        out.push('/');
+        out.push_str(if s == "-" { "%2D" } else { s });
+    }
+    out
+}
+
+/// The fields of the census evidence of the relay.
+struct Measured {
+    refused: Refused,
+    limited: Limited,
+    pace: Option<Pace>,
+    latest: Latest,
+    tested_nips: Vec<u16>,
+    latency: Latency,
+    open_success: OpenSuccess,
+}
+
+impl Measured {
+    /// An address with no measurements: an alias.
+    fn none(vantage: Vantage) -> Result<Measured, LookupError> {
+        Ok(Measured {
+            refused: Refused {
+                window: "7d".to_owned(),
+                count: 0,
+                last_ms: None,
+                paused_until_ms: None,
+                since_ms: None,
+                words: None,
+                answer: None,
+            },
+            limited: Limited::try_from(LimitedRounds {
+                window: "24h".to_owned(),
+                count: 0,
+                answer: None,
+            })
+            .map_err(rule)?,
+            pace: None,
+            latest: latest(None, None),
+            tested_nips: Vec::new(),
+            latency: latency(None, vantage),
+            open_success: OpenSuccess {
+                window: "7d".to_owned(),
+                attempted: 0,
+                ok: 0,
+                limited: 0,
+                refused: 0,
+                unknown: 0,
+            },
+        })
+    }
+
+    async fn read(
+        store: &Store,
+        reads: &Reads<'_>,
+        r: &Registered,
+        collect: &Collect,
+        vantage: Vantage,
+        now_ms: i64,
+    ) -> Result<Measured, LookupError> {
+        let key = (r.id, r.host.0);
+        let facts = evidence::facts(reads, Some(key), now_ms).await?.pop();
+        let (open, read) = evidence::latest(reads, key).await?;
+        // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
+        let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));
+        let lines = evidence::lines(reads, key, from, now_ms).await?;
+        let rounds = store.rounds(system_time(from), system_time(now_ms)).await?;
+        let judged = evidence::judge(&rounds, &lines, now_ms)?;
+        let words = r.words(
+            judged.relay.refused_403_only,
+            judged.relay.cf_mitigated,
+            now_ms,
+        );
+        let (count, last_ms, answer) = evidence::refused(&lines, now_ms);
+        let host_active = registry::active_on(store, r.host.0).await?;
+        let pace = pace(r, collect, &judged, words, &lines, host_active)?;
+        Ok(Measured {
+            refused: Refused {
+                window: "7d".to_owned(),
+                count,
+                last_ms,
+                paused_until_ms: r.refused_until_ms.filter(|u| *u > now_ms),
+                since_ms: r.refused_since_ms,
+                words,
+                answer,
+            },
+            limited: Limited::try_from(judged.limited).map_err(rule)?,
+            pace,
+            latest: latest(
+                open.map(|l| l.open_check()).transpose()?,
+                read.map(|l| l.read_check()).transpose()?,
+            ),
+            tested_nips: evidence::tested_nips(facts.as_ref(), r.class),
+            latency: latency(facts.as_ref(), vantage),
+            open_success: judged.open_success,
+        })
+    }
+}
+
+fn rule(e: RuleError) -> LookupError {
+    LookupError::Row {
+        view: "checks",
+        detail: e.to_string(),
+    }
+}
+
+fn latest(
+    open: Option<bigbrotr_core::doc::OpenCheck>,
+    read: Option<bigbrotr_core::doc::ReadCheck>,
+) -> Latest {
+    Latest {
+        open,
+        read,
+        write: None,
+        nip11: None,
+        ssl: None,
+        dns: None,
+        http: None,
+        net: None,
+        geo: None,
+    }
+}
+
+fn latency(facts: Option<&Facts>, vantage: Vantage) -> Latency {
+    Latency {
+        window: "24h".to_owned(),
+        checks: facts.map_or(0, |f| f.opens),
+        open_ms_p50: facts.and_then(Facts::open_ms_p50),
+        read_ms_p50: facts.and_then(Facts::read_ms_p50),
+        vantage,
+    }
+}
+
+/// Where the measurements come from, by the latest `rounds` row: the families whose canary passed, the geohash and
+/// the AS of the egress (`null` when the round has none).
+fn vantage(newest: Option<StoredRound>) -> Vantage {
+    let row = newest.map(|r| r.row);
+    let families = match row.as_ref().and_then(|r| r.families) {
+        Some(Families::V4) => vec!["v4"],
+        Some(Families::V6) => vec!["v6"],
+        Some(Families::V4V6) => vec!["v4", "v6"],
+        None => Vec::new(),
+    };
+    Vantage {
+        families: families.into_iter().map(str::to_owned).collect(),
+        geohash: row
+            .as_ref()
+            .map(|r| r.vantage.clone())
+            .filter(|v| !v.is_empty()),
+        asn: row.and_then(|r| r.vantage_asn),
+    }
+}
+
+/// The pace of the `open` + `read` check (docs/spec/api.md#res-relay, `pace`; docs/spec/census.md#pace, step 2).
+fn pace(
+    r: &Registered,
+    collect: &Collect,
+    judged: &Judged,
+    words: Option<Words>,
+    lines: &[evidence::Line],
+    host_active: u64,
+) -> Result<Option<Pace>, LookupError> {
+    if matches!(r.state, RelayState::Alias | RelayState::Blocked) || !collect.holds(&r.url) {
+        return Ok(None);
+    }
+    let refuses_403 = judged.relay.refused_403_only
+        && matches!(words, Some(Words::Refuses | Words::BotProtection));
+    let base = match (r.state, r.health) {
+        (RelayState::Dormant, _) => DAILY_S,
+        (_, Health::Down) => {
+            let wait = evidence::failed_run(lines)?
+                .map_or(Duration::ZERO, |(n, span)| retry::failure(n, span, 0));
+            u32::try_from(wait.as_secs().max(retry::FIRST_HOUR_MAX_S)).unwrap_or(u32::MAX)
+        }
+        _ if refuses_403 => DAILY_S,
+        _ => OPEN_READ_S,
+    };
+    // the host ceiling lengthens only the interval of an answering relay: the smallest multiple of 30 min that keeps
+    // the census connections of the host (2 an hour per relay) under it
+    let interval = if base == OPEN_READ_S {
+        let per_hour = u64::from(3_600 / OPEN_READ_S);
+        let k = host_active
+            .saturating_mul(per_hour)
+            .div_ceil(u64::from(HOST_CEILING_PER_H))
+            .max(1);
+        u32::try_from(u64::from(OPEN_READ_S).saturating_mul(k)).unwrap_or(u32::MAX)
+    } else {
+        base
+    };
+    Pace::try_from(PaceFields {
+        interval_s: interval,
+        base_interval_s: base,
+        stretched: interval > base,
+        host: r.host.1.clone(),
+        host_active_relays: host_active,
+        host_ceiling_per_h: HOST_CEILING_PER_H,
+    })
+    .map(Some)
+    .map_err(rule)
+}
+
+/// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), in the order of the rules of
+/// docs/spec/flow.md#alerts.
+async fn alerts(
+    store: &Store,
+    r: &Registered,
+    collect: &Collect,
+    now_ms: i64,
+) -> Result<Vec<RelayAlert>, Error> {
+    let mut out = Vec::new();
+    if let Some(share) = r.sole_source.filter(|s| *s > SOLE_SOURCE_HIGH) {
+        // the status row holds the share since its last write
+        out.push(RelayAlert {
+            name: "SoleSourceHigh".to_owned(),
+            since_ms: r.status_at_ms.unwrap_or_default(),
+            value: format!("sole source {:.1}%", share * 100.0),
+        });
+    }
+    let listed = matches!(collect.relays, Relays::List(_)) && collect.holds(&r.url);
+    let unwell = matches!(r.health, Health::Flaky | Health::Down);
+    let since = if listed && r.state == RelayState::Active && unwell {
+        registry::unwell_since(store, r.id).await?
+    } else {
+        None
+    };
+    let firing = since.map(|s| s.saturating_add(LISTED_DOWN_HOLD_MS));
+    if let Some(firing) = firing.filter(|f| *f <= now_ms) {
+        out.push(RelayAlert {
+            name: "ListedRelayDown".to_owned(),
+            since_ms: firing,
+            value: if r.health == Health::Down {
+                "down"
+            } else {
+                "flaky"
+            }
+            .to_owned(),
+        });
+    }
+    Ok(out)
+}
+
+/// The addresses that the relay map counts under `url`, in URL order.
+async fn aliases(reads: &Reads<'_>, url: &str) -> Result<Vec<String>, Error> {
+    reads
+        .query("SELECT url FROM bb.relay WHERE canonical_url = ? AND url != canonical_url ORDER BY url")
+        .bind(url)
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the aliases of a relay"))
+}
+
+/// The URL that differs from `url` only in the scheme, when the registry holds it in a state other than `alias`.
+async fn twin(store: &Store, url: &str) -> Result<Option<String>, Error> {
+    let other = if let Some(rest) = url.strip_prefix("wss://") {
+        format!("ws://{rest}")
+    } else if let Some(rest) = url.strip_prefix("ws://") {
+        format!("wss://{rest}")
+    } else {
+        return Ok(None);
+    };
+    Ok(registry::one(store, &other)
+        .await?
+        .filter(|t| t.state != RelayState::Alias)
+        .map(|t| t.url))
+}
+
+/// The sessions of one address, summed: the open ones for `live`, the closed ones for `copies`.
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct Sessions {
+    live: u64,
+    history: u64,
+    session: u64,
+    since_ms: i64,
+    d1: u64,
+    total: u64,
+    rejected: u64,
+    announced_d1: u64,
+    announced_total: u64,
+}
+
+impl Sessions {
+    async fn read(reads: &Reads<'_>, relay: u32, now_ms: i64) -> Result<Sessions, Error> {
+        let open = "status = 'open'";
+        let day = format!(
+            "status != 'open' AND ended >= fromUnixTimestamp64Milli({})",
+            now_ms - DAY_MS
+        );
+        reads
+            .query(&format!(
+                "SELECT countIf({open} AND method = 'live') AS live, countIf({open} AND method != 'live') AS history, \
+                   argMaxIf(id, started, {open} AND method = 'live') AS session, \
+                   toUnixTimestamp64Milli(maxIf(started, {open} AND method = 'live')) AS since_ms, \
+                   sumIf(found, {day} AND method != 'neg') AS d1, \
+                   sumIf(found, status != 'open' AND method != 'neg') AS total, \
+                   sumIf(arraySum(mapValues(rejected)), status != 'open') AS rejected, \
+                   sumIf(found, {day} AND method = 'neg') AS announced_d1, \
+                   sumIf(found, status != 'open' AND method = 'neg') AS announced_total \
+                 FROM bb.session WHERE relay = ?"
+            ))
+            .bind(relay)
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the sessions of a relay"))
+    }
+
+    /// The collect side of a collected relay: its socket state (`probe` before collect wrote its status row), and
+    /// its open sessions.
+    fn live(&self, r: &Registered) -> Live {
+        let open = self.live > 0;
+        Live {
+            socket: r.socket.unwrap_or(Socket::Probe).as_str().to_owned(),
+            sockets: Sockets {
+                live: u8::try_from(self.live).unwrap_or(u8::MAX),
+                history: u8::try_from(self.history).unwrap_or(u8::MAX),
+            },
+            session: open.then_some(self.session),
+            since_ms: open.then_some(self.since_ms),
+        }
+    }
+
+    fn copies(&self) -> Copies {
+        Copies {
+            d1: self.d1,
+            total: self.total,
+            rejected: self.rejected,
+            announced: Announced {
+                d1: self.announced_d1,
+                total: self.announced_total,
+            },
+        }
+    }
+}
+
+fn system_time(ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}

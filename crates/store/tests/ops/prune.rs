@@ -49,7 +49,11 @@ pub(crate) fn events() -> Vec<Event> {
 
 /// A record of `events()` as collect writes it, and two `samples` rows asked in each month of 2024-11 to 2025-02.
 pub(crate) async fn setup() -> (TempDb, Vec<Event>, Vec<RelayId>) {
-    let db = TempDb::new().await;
+    setup_in(TempDb::new().await).await
+}
+
+/// The record of `setup` in the migrated pair `db`.
+pub(crate) async fn setup_in(db: TempDb) -> (TempDb, Vec<Event>, Vec<RelayId>) {
     let events = events();
     let (relays, _) = record(&db, &events).await;
     for (i, m) in ["2024-11", "2024-12", "2025-01", "2025-02"]
@@ -376,13 +380,14 @@ async fn canon_loader(db: &TempDb) {
     }
 }
 
-/// The URL and the answer of every relay that collect read up to `at` ms, from `bb.presence_of`, as `reader`.
+/// The URL and the answer of every relay that collect read up to `at` ms, from `bb.presence_of`, as the reader of the
+/// test (`TempDb::reader`: the grants of `reader`, and query slots of its own).
 async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
     let target = Target {
         database: db.name().to_owned(),
         reads_threads: 1,
     };
-    db.clickhouse_as("reader")
+    db.clickhouse_as(&db.reader().await)
         .query(&target.statement(&format!(
             "SELECT relay_url, presence, reason FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay_url",
             hex::encode(e.id.0)
@@ -1451,28 +1456,30 @@ async fn waits_for_a_killed_insert() {
         .unwrap();
     assert_eq!(doc.id, Some(1));
     assert_eq!(sightings_of(&db, RelayId(99)).await, 0);
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS query_log")
-        .execute()
-        .await
-        .unwrap();
-    let (ended, dropped): (i64, i64) = db
-        .clickhouse()
-        .query(
-            "SELECT assumeNotNull((SELECT max(toUnixTimestamp64Micro(event_time_microseconds)) FROM system.query_log \
-               WHERE query_id = ? AND type != 'QueryStart')), \
-             assumeNotNull((SELECT min(toUnixTimestamp64Micro(query_start_time_microseconds)) FROM system.query_log \
-               WHERE current_database = ? AND type = 'QueryStart' \
-               AND startsWith(query, 'ALTER TABLE `sightings` DROP PARTITION')))",
+    // The end row of the killed insert comes to the log after the engine ended it (#1935): read until it is there.
+    // The inserts of the chain have the same id, so the row is that of the statement sent here.
+    let ended: Vec<i64> = db
+        .query_log(
+            &format!(
+                "SELECT toUnixTimestamp64Micro(event_time_microseconds) FROM system.query_log \
+                 WHERE current_database = ? AND query_id = '{id}' AND type != 'QueryStart' \
+                 AND startsWith(query, 'INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                   SELECT ')"
+            ),
+            1,
         )
-        .bind(&id)
-        .bind(db.name())
-        .fetch_one()
-        .await
-        .unwrap();
+        .await;
+    let dropped: Vec<i64> = db
+        .query_log(
+            "SELECT toUnixTimestamp64Micro(query_start_time_microseconds) FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryStart' \
+             AND startsWith(query, 'ALTER TABLE `sightings` DROP PARTITION') ORDER BY query_start_time_microseconds",
+            1,
+        )
+        .await;
     assert!(
-        ended > 0 && dropped > ended,
-        "insert ended {ended}, drop started {dropped}"
+        ended.len() == 1 && dropped.first() > ended.first(),
+        "insert ended {ended:?}, drops started {dropped:?}"
     );
 }
 

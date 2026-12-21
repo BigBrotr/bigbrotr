@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "common/record.rs"]
+mod record;
 
 use std::net::SocketAddr;
 use std::process::{Command, Output, Stdio};
@@ -22,13 +24,48 @@ use common::role::{Collect as Role, DEADLINE, clickhouse_admin_url, clickhouse_u
 const KEY: i64 = 0x626263656e737573;
 
 /// The environment of the census service: ClickHouse as the user `census`, the metrics endpoints on a free port of
-/// 127.0.0.1, which the log line "metrics endpoints listen" names.
+/// 127.0.0.1, which the log line "metrics endpoints listen" names; a file with a list of relays, so the census
+/// validates no candidate (docs/spec/census.md#scope), and a seed list of one URL.
 fn env(db: &TempDb) -> Vec<(&'static str, String)> {
+    let config = file(
+        &format!("{}.toml", db.name()),
+        "[collect]\nrelays = [\"wss://listed.example.net\"]\n[resources]\nmemory = \"8GB\"\n",
+    );
+    let seeds = seed_list(
+        &format!("{}-seeds.txt", db.name()),
+        &["wss://seed1.example.net".to_owned()],
+    );
     vec![
         ("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0".into()),
+        ("BIGBROTR_CONFIG", config.display().to_string()),
+        ("BIGBROTR_SEEDS", seeds.display().to_string()),
         ("BIGBROTR_CLICKHOUSE_URL", clickhouse_url(db, "census")),
         ("BIGBROTR_POSTGRES_URL", postgres_url(db)),
     ]
+}
+
+/// The file `name` with `text`, in the target folder of the tests.
+fn file(name: &str, text: &str) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("census");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// A seed list of `urls` with the header of docs/spec/census.md#seeds, at a network rate of 100,000 events a day.
+fn seed_list(name: &str, urls: &[String]) -> std::path::PathBuf {
+    let mut text = "# date: 2027-01-20\n# network_rate: 100000\n# relays_per_event: 2\n".to_owned();
+    for (n, url) in urls.iter().enumerate() {
+        // The cumulative share of the first n + 1 lines, in thousandths, rounded down.
+        let share = (n + 1) * 1_000 / urls.len();
+        text.push_str(&format!(
+            "{url}  # {}.{:03} 1\n",
+            share / 1_000,
+            share % 1_000
+        ));
+    }
+    file(name, &text)
 }
 
 fn census(db: &TempDb) -> Role {
@@ -109,6 +146,40 @@ async fn seed(db: &TempDb) -> Vec<(String, String, u64)> {
         .collect();
     counts.sort();
     counts
+}
+
+/// The resolver of the tests that run the census in this process: each host name to its loopback addresses.
+#[derive(Default)]
+struct Fixed(std::collections::HashMap<String, Vec<std::net::IpAddr>>);
+
+impl bigbrotr_net::dial::Resolve for Fixed {
+    async fn lookup(&self, host: &str) -> Result<Vec<std::net::IpAddr>, bigbrotr_net::dial::Dns> {
+        self.0
+            .get(host)
+            .cloned()
+            .ok_or(bigbrotr_net::dial::Dns::NoName)
+    }
+}
+
+/// The dialer of a census run in this process that names no relay, paced at the census gap of the default key (200
+/// ms, docs/spec/census.md#pace, rule 6).
+async fn idle_net(db: &TempDb) -> bigbrotr_census::checks::Net<Fixed> {
+    use std::sync::Arc;
+    let clock: Arc<dyn bigbrotr_net::addr::Clock> =
+        Arc::new(bigbrotr_net::addr::TokioClock::default());
+    bigbrotr_census::checks::Net::new(
+        bigbrotr_net::dial::Guard::default(),
+        Fixed::default(),
+        bigbrotr_net::addr::Table::new(
+            Arc::clone(&clock),
+            &bigbrotr_net::metrics::NetMetrics::default(),
+        ),
+        clock,
+        bigbrotr_store::coordination::Coordination::connect(&db.postgres_url())
+            .await
+            .unwrap(),
+        Duration::from_millis(200),
+    )
 }
 
 /// The address of the endpoints of `role`, from its log line.
@@ -388,11 +459,12 @@ mod health {
         .unwrap();
         let clock = Manual::new(now);
         let (stop, stopped) = oneshot::channel::<()>();
+        let net = idle_net(&db).await;
         let run = {
             let clock = clock.clone();
             tokio::spawn(async move {
                 let metrics = CensusMetrics::default();
-                cycle::run(&store, held, &clock, &metrics, async {
+                cycle::run(&store, held, &net, true, &clock, &metrics, async {
                     let _ = stopped.await;
                 })
                 .await
@@ -438,4 +510,582 @@ mod health {
             )
         );
     }
+}
+
+/// `census status` of the rows that `cycle::address_counts` of crates/census/tests/checks.rs stores, written here as
+/// SQL rows: 9 `active` relays, 3 on each of 127.0.0.1, 127.0.0.2 and 127.0.0.3, the last address in a CDN range.
+mod census_status {
+    use super::record::{self, Chk, R};
+    use super::*;
+
+    // Property: `census status` counts the 9 `active` relays on 2 addresses and 1 CDN address, from the newest census
+    // `open` of each relay, in text ("9 relays on 2 addresses and 1 CDN address", a noun in the singular for 1) and
+    // in `--json`; the `dormant` set has none. Source of truth: docs/spec/census.md#reading (addresses beside a relay
+    // count, CDN addresses apart; the line of the example) and the addresses typed here.
+    #[tokio::test]
+    async fn addresses() {
+        let db = record::database().await;
+        let now = record::now_ms();
+        let relays: Vec<R> = (1..=9)
+            .map(|id| R::active(id, &format!("wss://a{id}.example"), id, "up"))
+            .collect();
+        record::registry(&db, &relays, now).await;
+        let ips = ["127.0.0.1", "127.0.0.2", "127.0.0.3"];
+        let rows: Vec<Chk> = relays
+            .iter()
+            .map(|r| {
+                let at = usize::try_from(r.id - 1).unwrap() / 3;
+                Chk {
+                    ip: Some(ips[at]),
+                    cdn: if at == 2 { "testcdn" } else { "" },
+                    ..Chk::census("open", r.id, r.host, now - 10 * record::MIN, "ok").ms(90)
+                }
+            })
+            .collect();
+        record::checks(&db, &rows).await;
+        let env = vec![
+            ("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)),
+            ("BIGBROTR_POSTGRES_URL", postgres_url(&db)),
+        ];
+        let out = bigbrotr(&["census", "status", "--json"], &env);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (&doc["active"]["addresses"], &doc["active"]["addresses_cdn"]),
+            (&serde_json::json!(2), &serde_json::json!(1)),
+            "{doc}"
+        );
+        assert_eq!(
+            (
+                &doc["dormant"]["addresses"],
+                &doc["dormant"]["addresses_cdn"]
+            ),
+            (&serde_json::json!(0), &serde_json::json!(0)),
+            "{doc}"
+        );
+        let out = bigbrotr(&["census", "status"], &env);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.lines().any(|l| l.starts_with("active")
+                && l.ends_with("9 relays on 2 addresses and 1 CDN address")),
+            "{text}"
+        );
+    }
+}
+
+/// The pace of the census opens (docs/spec/census.md#pace, rule 6) on replay relays: the checks of one round through
+/// `Checks::round`, with the time of the census and of its table on tokio's paused clock, which this file moves only
+/// while every check in flight waits for its turn (`Turns`). Each relay has a host and an address of its own, so only
+/// the pace spaces the opens.
+mod pace {
+    use std::collections::BTreeMap;
+    use std::future::Future;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
+
+    use bigbrotr_census::checks::{Checked, Checks, Net, PARALLEL};
+    use bigbrotr_core::doc::CheckStatus;
+    use bigbrotr_net::addr::{CdnRanges, Clock, Table};
+    use bigbrotr_net::dial::Guard;
+    use bigbrotr_net::metrics::NetMetrics;
+    use bigbrotr_replay::{Config, Handle, Rate, Server};
+    use bigbrotr_store::chain;
+    use bigbrotr_store::coordination::Coordination;
+    use bigbrotr_store::writer::CheckKind;
+    use tokio::time::Instant as Tick;
+
+    use super::*;
+
+    /// 2026-12-09 22:00:00 UTC: an hour boundary.
+    pub(super) const HOUR: i64 = 1_796_853_600_000;
+    const PERIOD: i64 = 1_800_000;
+
+    /// The time of the census and of its table: tokio's paused clock from `start`, at `base_ms` of the wall clock. Each
+    /// sleep of the table keeps its deadline in `waits` until it ends or drops, so the driver knows the next turn.
+    struct Turns {
+        start: Tick,
+        base_ms: i64,
+        waits: Arc<Mutex<BTreeMap<Tick, usize>>>,
+    }
+
+    impl Turns {
+        fn ms(&self) -> i64 {
+            self.base_ms + i64::try_from(self.start.elapsed().as_millis()).unwrap()
+        }
+
+        /// The wall time of a tokio instant of the run, in Unix ms.
+        fn unix_ms(&self, at: Tick) -> i64 {
+            self.base_ms + i64::try_from((at - self.start).as_millis()).unwrap()
+        }
+
+        /// The sleeps that run now and the earliest deadline among them.
+        fn waiting(&self) -> (usize, Option<Tick>) {
+            let waits = self.waits.lock().unwrap();
+            (waits.values().sum(), waits.keys().next().copied())
+        }
+    }
+
+    /// A sleep of the table, counted in `waits` while it runs.
+    struct Wait {
+        sleep: Pin<Box<tokio::time::Sleep>>,
+        deadline: Tick,
+        waits: Arc<Mutex<BTreeMap<Tick, usize>>>,
+    }
+
+    impl Future for Wait {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            self.sleep.as_mut().poll(cx)
+        }
+    }
+
+    impl Drop for Wait {
+        fn drop(&mut self) {
+            let mut waits = self.waits.lock().unwrap();
+            if let Some(n) = waits.get_mut(&self.deadline) {
+                *n -= 1;
+                if *n == 0 {
+                    waits.remove(&self.deadline);
+                }
+            }
+        }
+    }
+
+    impl Clock for Turns {
+        fn now(&self) -> Duration {
+            self.start.elapsed()
+        }
+
+        fn unix_ms(&self) -> i64 {
+            self.ms()
+        }
+
+        fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            let deadline = Tick::now() + wait;
+            *self.waits.lock().unwrap().entry(deadline).or_default() += 1;
+            Box::pin(Wait {
+                sleep: Box::pin(tokio::time::sleep_until(deadline)),
+                deadline,
+                waits: Arc::clone(&self.waits),
+            })
+        }
+    }
+
+    impl chain::Clock for Turns {
+        fn now_ms(&self) -> i64 {
+            self.ms()
+        }
+
+        fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            let after = Duration::from_millis(u64::try_from(at_ms - self.base_ms).unwrap_or(0));
+            Box::pin(tokio::time::sleep_until(self.start + after))
+        }
+    }
+
+    /// What a paced round gave: its rows, and the wall time of each upgrade that the replay relays counted, sorted.
+    pub(super) struct Paced {
+        pub(super) checked: Checked,
+        pub(super) upgrades_ms: Vec<i64>,
+        pub(super) ids: Vec<i32>,
+    }
+
+    /// `relays` replay relays that answer `EOSE`, each on a host and an address of its own, registered `active` · `up`
+    /// in `db`; the checks of the round `[started, finished)` with the table paced at `gap`, from the wall time
+    /// `base_ms`. The paused clock moves to the next turn only while each check in flight waits for one: every relay
+    /// that upgraded has sent its `EOSE`, and the checks that sleep or upgraded fill the places of the round
+    /// (`PARALLEL`, each place taken again when its check ends). So no open, read or close timeout of a check runs
+    /// while the clock moves, and each open is at a turn of the pace.
+    pub(super) async fn round(
+        db: &TempDb,
+        relays: usize,
+        gap: Duration,
+        base_ms: i64,
+        (started, finished): (i64, i64),
+    ) -> Paced {
+        let mut hosts = Fixed::default();
+        let mut nets: Vec<Handle> = Vec::new();
+        let mut ids = Vec::new();
+        for i in 0..relays {
+            let ip = Ipv4Addr::new(
+                127,
+                1,
+                u8::try_from(i / 250).unwrap(),
+                u8::try_from(i % 250 + 1).unwrap(),
+            );
+            let net = Server::spawn_on(
+                ip,
+                Config {
+                    corpus: Vec::new(),
+                    relays: 1,
+                    rate: Rate::off(),
+                    hostile: Vec::new(),
+                    classes: Vec::new(),
+                    served_log: None,
+                },
+            )
+            .await
+            .unwrap();
+            let name = format!("r{i}.paced.test");
+            hosts.0.insert(name.clone(), vec![IpAddr::V4(ip)]);
+            ids.push(registered(db, &format!("ws://{name}:{}", net.addr(0).port())).await);
+            nets.push(net);
+        }
+        let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let store = db.store_as("census").await;
+        // From here the clock is tokio's, paused, and moves only by `advance`: a blocking task that runs keeps the
+        // runtime from moving it by itself (tokio::time::pause, "Preventing auto-advance").
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = held.recv();
+        });
+        tokio::time::pause();
+        let turns = Arc::new(Turns {
+            start: Tick::now(),
+            base_ms,
+            waits: Arc::default(),
+        });
+        let clock: Arc<dyn Clock> = turns.clone();
+        let net = Net::new(
+            Guard::default(),
+            hosts,
+            Table::with_cdn(
+                Arc::clone(&clock),
+                &NetMetrics::default(),
+                CdnRanges::default(),
+            ),
+            clock,
+            coordination,
+            gap,
+        );
+        let mut checks = Checks::new(&net);
+        let first = Instant::now();
+        let drive = async {
+            loop {
+                tokio::task::yield_now().await;
+                assert!(first.elapsed() < DEADLINE, "the paced round did not end");
+                let (sleeping, next) = turns.waiting();
+                let Some(next) = next else { continue };
+                let (upgraded, eoses) = nets.iter().fold((0, 0), |(u, e), n| {
+                    let c = n.counters(0);
+                    (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
+                });
+                if upgraded == eoses && sleeping + upgraded >= (PARALLEL + eoses).min(relays) {
+                    // tokio fires a timer at the end of the ms of its deadline: a deadline reached that has not
+                    // fired yet takes one ms more.
+                    let wait = next.saturating_duration_since(Tick::now());
+                    tokio::time::advance(wait.max(Duration::from_millis(1))).await;
+                }
+            }
+        };
+        let checked = tokio::select! {
+            checked = checks.round(&store, turns.as_ref(), started, finished) => checked.unwrap(),
+            () = drive => unreachable!(),
+        };
+        let mut upgrades_ms: Vec<i64> = nets
+            .iter()
+            .flat_map(|n| n.counters(0).upgrades)
+            .map(|at| turns.unix_ms(at))
+            .collect();
+        upgrades_ms.sort_unstable();
+        tokio::time::resume();
+        drop(hold);
+        blocker.await.unwrap();
+        Paced {
+            checked,
+            upgrades_ms,
+            ids,
+        }
+    }
+
+    /// Registers `url` as an `active` · `up` relay of its own host; returns its id.
+    async fn registered(db: &TempDb, url: &str) -> i32 {
+        let host = bigbrotr_core::url::canonical(url)
+            .unwrap()
+            .host()
+            .to_owned();
+        db.postgres()
+            .query_one(
+                "WITH h AS (INSERT INTO host (name, network) VALUES ($2, 'clearnet') RETURNING id) \
+                 INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                   discovered_source) \
+                 SELECT $1, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM h RETURNING id",
+                &[&url, &host],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    /// Every check of the round has its `open` and `read` rows, both `ok`.
+    pub(super) fn all_ok(checked: &Checked, relays: usize) {
+        assert_eq!(checked.rows.len(), 2 * relays);
+        for kind in [CheckKind::Open, CheckKind::Read] {
+            let ok = checked
+                .rows
+                .iter()
+                .filter(|r| r.kind == kind && r.status == CheckStatus::Ok)
+                .count();
+            assert_eq!(ok, relays, "{kind:?}: {:?}", checked.rows);
+        }
+    }
+
+    pub(super) fn period() -> (i64, i64) {
+        (HOUR, HOUR + PERIOD)
+    }
+
+    pub(super) fn before_hour() -> (i64, i64) {
+        (HOUR - PERIOD, HOUR)
+    }
+}
+
+// Property: at the key 20 (the census gap of 200 ms), a round with 302 due replay relays, each on an address of its own,
+// opens them at least 200 ms apart and all within 61 s (301 gaps of 200 ms are 60.2 s), and every check has its `ok`
+// `open` and `read` rows: the 200 parallel checks of the round never start in one second. Source of truth:
+// docs/spec/census.md#pace, rule 6 (one open every ⌈4,000 / value⌉ ms, 200 ms at 20) and rule 5 (200 parallel
+// checks), and the instants of the upgrades that the replay relays counted, on the test clock.
+#[tokio::test]
+async fn round_paced() {
+    let db = TempDb::new().await;
+    let gap = Duration::from_millis(200);
+    let paced = pace::round(&db, 302, gap, pace::HOUR, pace::period()).await;
+    pace::all_ok(&paced.checked, 302);
+    let ups = &paced.upgrades_ms;
+    assert_eq!(ups.len(), 302);
+    for pair in ups.windows(2) {
+        assert!(pair[1] - pair[0] >= 200, "{pair:?}");
+    }
+    assert!(ups[301] - ups[0] <= 61_000, "{} ms", ups[301] - ups[0]);
+}
+
+// Property: at the key 1 (the census gap of 4 s), 20 relays counted in the last 10 s of a UTC clock hour open over the
+// next 76 s, past the end of that hour: no `fail` or `skip` row, and each `open` row has its `at` in the hour of its
+// count, the hour in which PostgreSQL counted the relay's connection. Source of truth: docs/spec/census.md#pace, rule
+// 6 ("a check that waits is late, never failed. Its row keeps the `at` of its start, the instant of its count");
+// `hour_start` and `conns_hour` of `relay_status`, read here with SQL, and the upgrade instants of the replay relays.
+#[tokio::test]
+async fn late_not_failed() {
+    let db = TempDb::new().await;
+    let gap = Duration::from_secs(4);
+    let paced = pace::round(&db, 20, gap, pace::HOUR - 10_000, pace::before_hour()).await;
+    pace::all_ok(&paced.checked, 20);
+    let ups = &paced.upgrades_ms;
+    assert_eq!(ups.len(), 20);
+    for pair in ups.windows(2) {
+        assert!(pair[1] - pair[0] >= 4_000, "{pair:?}");
+    }
+    assert!(
+        ups[19] >= pace::HOUR + 60_000,
+        "the last open is not past the hour: {ups:?}"
+    );
+    let counted: Vec<(i32, i64, i64)> = db
+        .postgres()
+        .query(
+            "SELECT relay, (extract(epoch FROM hour_start) * 1000)::bigint, conns_hour::bigint FROM relay_status \
+             WHERE relay = ANY($1) ORDER BY relay",
+            &[&paced.ids],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    assert_eq!(counted.len(), 20);
+    for (relay, hour, n) in &counted {
+        assert_eq!((*hour, *n), (pace::HOUR - 3_600_000, 1), "relay {relay}");
+        let open = paced
+            .checked
+            .rows
+            .iter()
+            .find(|r| {
+                r.kind == bigbrotr_store::writer::CheckKind::Open
+                    && i64::from(r.relay) == i64::from(*relay)
+            })
+            .unwrap();
+        assert!(
+            open.at_ms >= *hour && open.at_ms < hour + 3_600_000,
+            "relay {relay}: at {} not in the hour of its count {hour}",
+            open.at_ms
+        );
+    }
+}
+
+// Property: `bigbrotr census` reads its file and its seed list as `config check` does. A seed list with a URL that the
+// URL rules refuse, or `new_connections_per_second = 0`, makes it exit 2 with the rule of `config check` on stderr,
+// and it reaches nothing: no metrics port, no census lock, no seed row, no connection to a relay of its seed list.
+// With 5 its start line logs the census gap of 800 ms; with `relays = "discovered"` the seed list of its release
+// enters as candidates and the census validates them: the two replay relays that answer `EOSE` become `active` relays
+// with a `validated` log row, and the one that answers HTTP 502 stays a candidate with one attempt and its reason.
+// Source of truth: docs/spec/census.md#pace, rule 6 (⌈4,000 / 5⌉ = 800 ms), docs/spec/config.md#resources (the key
+// from 1 to 1,000), docs/spec/census.md#url-rules (no userinfo), #sources and #validation, and docs/EXIT.md#v0.3 row 1
+// (the registry of the run built through validation); the rows and the replay counters read here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn role_paced_and_seeded() {
+    use bigbrotr_replay::{Config, Hostile, Rate, Refusal, Server};
+    use common::role::{RELAYS_AT, hosts, urls};
+
+    let db = TempDb::new().await;
+    let net = Server::spawn_on(
+        RELAYS_AT,
+        Config {
+            corpus: Vec::new(),
+            relays: 2,
+            rate: Rate::off(),
+            hostile: vec![Hostile::Refuse(Refusal::Upgrade {
+                status: 502,
+                retry_after_s: None,
+                headers: Vec::new(),
+            })],
+            classes: Vec::new(),
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap();
+    let seeds = urls(&net);
+    let list = seed_list(&format!("{}-replay-seeds.txt", db.name()), &seeds);
+    let with_key = |value: u32| {
+        let config = file(
+            &format!("{}-discovered-{value}.toml", db.name()),
+            &format!(
+                "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"8GB\"\nnew_connections_per_second = {value}\n"
+            ),
+        );
+        let mut env = env(&db);
+        for (key, v) in &mut env {
+            match *key {
+                "BIGBROTR_CONFIG" => *v = config.display().to_string(),
+                "BIGBROTR_SEEDS" => *v = list.display().to_string(),
+                _ => {}
+            }
+        }
+        env.push(("BB_TEST_HOSTS", hosts(&seeds)));
+        env
+    };
+    let upgrades = || {
+        (0..3)
+            .map(|i| net.counters(i).upgrades.len())
+            .sum::<usize>()
+    };
+    let candidates = || async {
+        db.postgres()
+            .query_one("SELECT count(*) FROM candidate", &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+
+    // A seed list with a line that the URL rules refuse: `config check` refuses the list, so nothing enters.
+    let bad = seed_list(
+        &format!("{}-bad-seeds.txt", db.name()),
+        &["wss://user@bad.example.net".to_owned()],
+    );
+    let mut bad_env = with_key(5);
+    for (key, v) in &mut bad_env {
+        if *key == "BIGBROTR_SEEDS" {
+            *v = bad.display().to_string();
+        }
+    }
+    let refused = bigbrotr(&["census"], &bad_env);
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("URL rules"), "{stderr}");
+    assert_eq!(holder(&db).await, None);
+    assert_eq!((candidates().await, upgrades()), (0, 0));
+
+    let refused = bigbrotr(&["census"], &with_key(0));
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("new_connections_per_second"), "{stderr}");
+    assert!(!stderr.contains("metrics endpoints listen"), "{stderr}");
+    assert_eq!(holder(&db).await, None);
+    assert_eq!((candidates().await, upgrades()), (0, 0));
+
+    let role = Role::role("census", &with_key(5), &[], Stdio::null());
+    until("the census starts", || async {
+        assert!(!role.ended(), "the census ended:\n{}", role.log());
+        role.count("census starts") > 0
+    })
+    .await;
+    let log = role.log();
+    let start: serde_json::Value =
+        serde_json::from_str(log.lines().find(|l| l.contains("census starts")).unwrap()).unwrap();
+    assert_eq!(start["gap_ms"], 800, "{start}");
+    let state = || async {
+        db.postgres()
+            .query(
+                "SELECT r.url, r.state || ' ' || r.health || ' ' || r.discovered_source, \
+                   (SELECT count(*) FROM relay_state_log l WHERE l.relay = r.id AND l.reason = 'validated') \
+                 FROM relay r ORDER BY r.url",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, i64>(2)))
+            .collect::<Vec<_>>()
+    };
+    until("the seeds are validated", || async {
+        assert!(!role.ended(), "the census ended:\n{}", role.log());
+        let tried: i64 = db
+            .postgres()
+            .query_one("SELECT count(*) FROM candidate WHERE attempts > 0", &[])
+            .await
+            .unwrap()
+            .get(0);
+        state().await.len() == 2 && tried == 1
+    })
+    .await;
+    assert_eq!(upgrades(), 3, "one dial of each seed");
+    let canonical = |i: usize| {
+        bigbrotr_core::url::canonical(&seeds[i])
+            .unwrap()
+            .as_str()
+            .to_owned()
+    };
+    assert_eq!(
+        state().await,
+        [
+            (canonical(0), "active unknown seed".to_owned(), 1),
+            (canonical(1), "active unknown seed".to_owned(), 1),
+        ]
+    );
+    let left = db
+        .postgres()
+        .query_one(
+            "SELECT url, attempts, last_reason, status, discovered_source FROM candidate",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            left.get::<_, String>(0),
+            left.get::<_, i16>(1),
+            left.get::<_, Option<String>>(2),
+            left.get::<_, String>(3),
+            left.get::<_, String>(4),
+        ),
+        (
+            canonical(2),
+            1,
+            Some("http 502".to_owned()),
+            "waiting".to_owned(),
+            "seed".to_owned()
+        )
+    );
+    let (status, log) = role.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
 }

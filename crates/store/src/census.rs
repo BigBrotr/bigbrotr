@@ -1,7 +1,8 @@
 //! The doors of the census role, so `crates/census` builds on `store` alone (docs/spec/code.md#dependency-rules,
 //! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
-//! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` (`copies`), the number of its last round
-//! (docs/spec/census.md#check-result) and the rows of `census status` (docs/spec/census.md#reading).
+//! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` and of the relays it checks (`copies`), the
+//! number of its last round (docs/spec/census.md#check-result) and the rows of `census status`
+//! (docs/spec/census.md#reading).
 
 mod copies;
 
@@ -107,7 +108,8 @@ impl CensusLock {
 
     /// Writes the result `v` of a validation attempt of `url` at `at`, in one transaction under the URL lock
     /// (`registry::validated`): only a `waiting` candidate is written, so a URL that another writer took meanwhile
-    /// (a listed URL, `relay block`) gets nothing. Returns whether the URL had a `waiting` candidate.
+    /// (a listed URL, `relay block`) gets nothing, and a failure only on the count it was made from, so one that
+    /// overlapped an attempt of `relay add` gets nothing. Returns whether it wrote.
     pub async fn validated(
         &self,
         url: &RelayUrl,
@@ -299,9 +301,8 @@ impl Store {
         })
     }
 
-    /// The ClickHouse part of `census_status`.
-    async fn census_record(&self) -> Result<(Option<StoredRound>, Record), Error> {
-        let at = "read the census record";
+    /// The `rounds` row with the highest number; `None` before the first.
+    pub(crate) async fn newest_round(&self) -> Result<Option<StoredRound>, Error> {
         let newest: Option<RoundRecord> = self
             .ch
             .query(
@@ -312,7 +313,14 @@ impl Store {
             )
             .fetch_optional()
             .await
-            .map_err(ch_error(at))?;
+            .map_err(ch_error("read the newest round"))?;
+        Ok(newest.map(StoredRound::from))
+    }
+
+    /// The ClickHouse part of `census_status`.
+    async fn census_record(&self) -> Result<(Option<StoredRound>, Record), Error> {
+        let at = "read the census record";
+        let newest = self.newest_round().await?;
         let record: Record = self
             .ch
             .query(
@@ -325,7 +333,7 @@ impl Store {
             .fetch_one()
             .await
             .map_err(ch_error(at))?;
-        Ok((newest.map(StoredRound::from), record))
+        Ok((newest, record))
     }
 }
 

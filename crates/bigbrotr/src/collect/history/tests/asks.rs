@@ -720,7 +720,7 @@ async fn runner_alone(
     ));
     let board = Board::default();
     for (id, url) in &relays {
-        board.add(*id, url.clone());
+        board.add(*id, url.clone(), 0);
     }
     let mut registry = Registry::default();
     let runner = Runner::new(
@@ -739,6 +739,12 @@ async fn runner_alone(
             unserved: metrics::register(&mut registry).unserved_ids,
             hot: watch::channel(Hot::History(BTreeSet::new())).0,
             tally: crate::collect::stages::Tally::default(),
+            neg: watch::channel(bigbrotr_store::governor::Neg::MayStart).1,
+            keys: watch::channel(bigbrotr_store::writer::WantedKeys {
+                waiting: 0,
+                limit: 1_000_000,
+            })
+            .1,
         },
         Setup {
             listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
