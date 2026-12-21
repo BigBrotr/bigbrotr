@@ -1249,7 +1249,7 @@ async fn announcement_read_at_the_tick() {
         "before the tick"
     );
     role.tick(at(20)).await;
-    assert_eq!(role.asked.try_recv(), Ok(Asked::Pause));
+    assert_eq!(role.asked.try_recv(), Ok(Asked::Pause(Pause::Migration)));
     role.tick(at(30)).await;
     assert_eq!(
         shared_holders(&db).await,
@@ -1268,6 +1268,43 @@ async fn announcement_read_at_the_tick() {
         .unwrap()
         .get(0);
     assert_eq!(left, 0);
+}
+
+// Property: the tick reads `prune_pause` and asks the role to pause for a prune at the first tick that finds it held by
+// a session of this database; the schema lock stays until the role stops. Hostile: the same lock held by a session of
+// another database (another test on the shared server) pauses nothing, nor does a hold that comes and goes between two
+// ticks. Restricted: the reader is the role's store, the ClickHouse user `collect` and the one PostgreSQL role:
+// `pg_locks` needs no grant. Sources of truth: the key `hashtext('prune_pause')` of docs/spec/data.md#postgresql, taken
+// by SQL of this test; pg_locks; the ticks of the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prune_pause_read_at_the_tick() {
+    let (db, other) = (TempDb::new().await, TempDb::new().await);
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let base = wall_s();
+    let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
+    let (take, free) = (
+        "SELECT pg_advisory_lock(hashtext('prune_pause'))",
+        "SELECT pg_advisory_unlock(hashtext('prune_pause'))",
+    );
+    role.tick(at(0)).await;
+    let holders = shared_holders(&db).await;
+    other.postgres().execute(take, &[]).await.unwrap();
+    role.tick(at(10)).await;
+    assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty));
+    db.postgres().execute(take, &[]).await.unwrap();
+    db.postgres().execute(free, &[]).await.unwrap();
+    role.tick(at(20)).await;
+    assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty));
+    db.postgres().execute(take, &[]).await.unwrap();
+    role.tick(at(30)).await;
+    assert_eq!(role.asked.try_recv(), Ok(Asked::Pause(Pause::Prune)));
+    assert_eq!(
+        shared_holders(&db).await,
+        holders,
+        "the lock stays until the stop"
+    );
+    role.stop().await;
+    assert!(shared_holders(&db).await.is_empty());
 }
 
 // Property: a schema lock lost with its connection is taken again at the next tick on a new connection, with no ask.
@@ -1359,7 +1396,7 @@ async fn lost_schema_lock_taken_again() {
     }
     terminate(&db, first[0].0).await;
     role.tick(at(10)).await;
-    assert_eq!(role.asked.try_recv(), Ok(Asked::Pause));
+    assert_eq!(role.asked.try_recv(), Ok(Asked::Pause(Pause::Migration)));
     let names: Vec<String> = shared_holders(&db)
         .await
         .into_iter()
@@ -1774,18 +1811,28 @@ async fn status_rows_pinned_and_invalid() {
         clock: Arc::new(store_chain::Wall),
         checks: true,
     };
-    // Each tick is the `k`-th 10 s of the UTC day of `ms`: the ticks after the session end are of its day, and a day
-    // that changed in the run only moves them later.
+    // Each tick is the `k`-th 10 s of the UTC day of `ms`: the ticks after the session end are of its day and come
+    // after those of the climb, and a day that changed in the run only moves them later.
     let tick_at = |ms: i64, k: i64| at_ms(ms.div_euclid(DAY_MS) * DAY_MS + k * 10_000);
     let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring()).await;
     for (relay, url) in &relays {
         role.spawn(*relay, url);
         role.live(*relay, Status::Open).await;
     }
-    // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 reach it.
+    // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 calm ticks reach
+    // it. The parts, the merge pool and the delayed inserts are read on the whole server, and the chain time follows the
+    // load of the host, so a tick beside another test can keep the credit (the dead band) or halve it
+    // (docs/spec/flow.md#governor; 20 raises give 1048560, #1927): the ticks go on until the credit is at the cap.
     let start_ms = now_ms();
-    for k in 1..=21 {
-        role.tick(tick_at(start_ms, k)).await;
+    let first = tokio::time::Instant::now();
+    let mut climb = 0;
+    while role.pool.credit().get() < calm().max {
+        assert!(
+            first.elapsed() < DEADLINE,
+            "the credit is not at the cap after {climb} ticks"
+        );
+        climb += 1;
+        role.tick(tick_at(start_ms, climb)).await;
     }
     assert_eq!(role.pool.credit().get(), calm().max);
     // From now on relay 1 answers each `REQ` with the bad messages first: its live `REQ` went out before.
@@ -1838,16 +1885,16 @@ async fn status_rows_pinned_and_invalid() {
     assert!(want.keys().any(|k| kinds.contains(k)), "{want:?}");
     let want = Some(serde_json::Value::Object(want));
     let ended_ms = ended.ended_ms.unwrap();
-    let day = |k: i64| tick_at(ended_ms, k);
+    let day = |k: i64| tick_at(ended_ms, climb + k);
     reached("the cold rows of the hostile relay pinned", || async {
         role.cold.borrow().pinned.contains_key(&bad)
     })
     .await;
     reached("the stage counted the rejects", || async {
-        role.board.invalid_on(day(22)).contains_key(&bad)
+        role.board.invalid_on(day(1)).contains_key(&bad)
     })
     .await;
-    role.tick(day(22)).await;
+    role.tick(day(1)).await;
     let rows = status_rows(&db).await;
     let row = row_of(&rows, bad);
     assert!(live_pinned(&db, bad).await.is_some());
@@ -1860,7 +1907,7 @@ async fn status_rows_pinned_and_invalid() {
     assert_eq!(live_pinned(&db, quiet).await, None);
 
     // Started again on the same day; PostgreSQL refuses the first write of the rows after their read.
-    role.stop_at(day(23)).await;
+    role.stop_at(day(2)).await;
     let mut role = Role::start_with(&db, Counter::from(10_000), calm(), wiring()).await;
     for (relay, url) in &relays {
         role.spawn(*relay, url);
@@ -1875,15 +1922,15 @@ async fn status_rows_pinned_and_invalid() {
         )
         .await
         .unwrap();
-    role.tick(day(24)).await;
+    role.tick(day(3)).await;
     db.postgres()
         .batch_execute("DROP TRIGGER refuse ON relay_status")
         .await
         .unwrap();
-    role.tick(day(25)).await;
+    role.tick(day(4)).await;
     let rows = status_rows(&db).await;
     let row = row_of(&rows, bad);
-    assert_eq!(row.at, day(25), "the restarted collect wrote no row");
+    assert_eq!(row.at, day(4), "the restarted collect wrote no row");
     assert_eq!(
         (row.tick.pinned, &row.tick.invalid),
         (live_pinned(&db, bad).await, &want)

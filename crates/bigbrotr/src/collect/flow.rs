@@ -1,7 +1,8 @@
 //! The flow control of collect (docs/spec/flow.md#permits, docs/spec/flow.md#governor,
 //! docs/spec/flow.md#cold-quota): the byte pools that `Derived` sizes, the governor loop on a store of its own, and the
 //! steering of the actors by what it decides and by the cold bytes of the writer. The relay status rows (`rows`) are
-//! written at the tick of the governor, and the schema lock is read at that tick (`Schema`). Three rules meet here:
+//! written at the tick of the governor, and the schema lock and the lock `prune_pause` are read at that tick
+//! (`Schema`). Three rules meet here:
 //!
 //! - the history pool gives a permit only up to the governor's credit, and to none while the cold total holds; the
 //!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
@@ -24,6 +25,7 @@ use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::governor::{self, Clock, Governor, Live};
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
+use bigbrotr_store::ops::prune;
 use bigbrotr_store::writer::{Ack, ColdBytes};
 use bigbrotr_store::{Error, Store, disk};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -376,15 +378,25 @@ pub(super) const ROLE: &str = "collect";
 /// it, which holds the lock in exclusive mode and applies: the role ends with no last epoch beside it.
 const RETAKE: Duration = Duration::from_secs(2);
 
-/// What a read of the schema lock at a tick asks of the role, once.
+/// What a read at a tick asks of the role, once.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Asked {
-    /// A live announcement, read on a connection that holds the lock: the clean stop, then the release
-    /// (docs/spec/collect.md#start-stop-crash, "An upgrade").
-    Pause,
+    /// The clean stop without an exit, then the release of the schema lock; the writer closes with the run, and the
+    /// collect lock with it (docs/spec/collect.md#start-stop-crash, "An upgrade"; #prune-pause, step 2).
+    Pause(Pause),
     /// The hold was lost with its connection and cannot be proven again: the role ends at once with no clean stop
     /// (exit 1), whose last epoch would be written with no hold. The text says why.
     Lost(&'static str),
+}
+
+/// Why the role pauses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pause {
+    /// A live announcement, read on a connection that holds the schema lock.
+    Migration,
+    /// A session holds `prune_pause`: a prune that removes bodies waits until the writer of collect has stopped
+    /// (docs/spec/collect.md#prune-pause).
+    Prune,
 }
 
 /// The schema lock in shared mode while the role writes, and what a tick asks of the role
@@ -410,20 +422,34 @@ impl Schema {
         self.lock.release().await
     }
 
-    /// Reads the announcement on the connection of the lock, at a governor tick. A live one asks for the pause, and
-    /// a hold that cannot be proven asks the role to end. The epochs between the end of the connection and this tick
-    /// are #1898.
+    /// Reads the announcement on the connection of the lock, then `prune_pause` on `store`, at a governor tick. A
+    /// live announcement or a held `prune_pause` asks for the pause, and a hold that cannot be proven asks the role to
+    /// end. The epochs between the end of the connection and this tick are #1898. A read of `prune_pause` that fails
+    /// asks nothing: the next tick reads it again, and the prune waits for the writer of collect meanwhile.
     async fn read(&mut self, store: &Store) {
         let asked = match self.held(store).await {
-            Ok(false) => return,
-            Ok(true) => Asked::Pause,
+            Ok(true) => Asked::Pause(Pause::Migration),
+            Ok(false) => match prune::pause_held(store).await {
+                Ok(true) => Asked::Pause(Pause::Prune),
+                Ok(false) => return,
+                Err(e) => {
+                    tracing::warn!(error = %e, "prune_pause is not read; read again at the next tick");
+                    return;
+                }
+            },
             Err(why) => Asked::Lost(why),
         };
         if let Some(ask) = self.ask.take() {
-            if asked == Asked::Pause {
-                tracing::warn!(
-                    "collect pauses: it stops reading, writes its last epoch and releases the schema lock"
-                );
+            match asked {
+                Asked::Pause(Pause::Migration) => tracing::warn!(
+                    "collect pauses for a migration: it stops reading, writes its last epoch and releases the schema \
+                     lock"
+                ),
+                Asked::Pause(Pause::Prune) => tracing::warn!(
+                    "collect pauses for a prune: it stops reading, writes every cold row and its last epoch, and \
+                     closes its writer"
+                ),
+                Asked::Lost(_) => {}
             }
             let _ = ask.send(asked);
         }
