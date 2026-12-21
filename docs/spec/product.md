@@ -50,7 +50,7 @@ Release: —
 <a id="principles"></a>
 ## Principles
 
-Twelve rules. When two proposals conflict, the principle decides.
+Thirteen rules. When two proposals conflict, the principle decides.
 
 | # | Principle | Why | In practice |
 |---|---|---|---|
@@ -66,6 +66,7 @@ Twelve rules. When two proposals conflict, the principle decides.
 | P10 | Numbers only if measured, with their status | The README, blog and tools of the crawler of the test corpus gave three different relay counts. | Documentation and output write "estimate" next to an estimate (`config check`, `init`); `init` reads the network rate from the header of the seed list, never from a constant. |
 | P11 | Command line first | A command can be tested, put in a script and read in a log; a page shows only what a command already does. | Every operator flow exists as a command with `--json` before a web page shows it. The HTTP API and the web pages arrive at v0.6, on the same query core as the CLI reads of v0.4 ([web.md](web.md)). |
 | P12 | No writes to Nostr without a key and consent | A test installation must not dilute the network's NIP-66 data. | BigBrotr reads. It signs NIP-66 only with the identity key (or the user's `key_file`) and an explicit setting ([nip66.md#enable](nip66.md#enable)), and NIP-85 (v0.10) only with a service key derived from a secret made on request, and an explicit setting ([nip85.md#enable](nip85.md#enable)). Signed events are pushed only to relays the operator lists, and served only by the installation's own relay interface ([What leaves and what is served](#outbound)). The write probe uses its own key, made only when the probe is turned on, and an event that expires ([census.md#write-probe](census.md#write-probe)). |
+| P13 | Correct and cheap to read, not fresh | The owner, 2026-12-21: "what matters is the correctness and the efficiency of the data and of the query, not the speed at which the statistics and the other queryable things are updated." | Efficient in everything: network, storage and compute, also for derived data. Work is incremental or in chunks, a refresh touches only what changed, a part can be rebuilt alone, and no computation runs over the whole database. Derived data that a job refreshes (statistics, locators, views) is refreshed slowly, inside fixed limits, and every answer from it shows its `as_of`. Readers cannot weigh the system down ([flow.md#reader-limits](flow.md#reader-limits)). Complexity is spent on correct data and cheap reads, never on freshness. |
 
 Release: v0.1
 
