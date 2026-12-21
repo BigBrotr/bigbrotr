@@ -13,6 +13,7 @@
 //! (docs/spec/collect.md#prune-pause), and the kind policy of `default` and `[collect.kinds]`.
 
 mod admit;
+mod evidence;
 mod flow;
 mod health;
 mod history;
@@ -212,7 +213,8 @@ struct Started {
     store: Store,
     writer: Writer,
     schema: SchemaLock,
-    relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
+    /// Each listed relay with its id and the id of its host (0: its row has none).
+    relays: Vec<(bigbrotr_core::RelayId, RelayUrl, u32)>,
     gaps: HashMap<bigbrotr_core::RelayId, i64>,
     map: Map,
 }
@@ -355,12 +357,13 @@ impl Inputs<'_> {
             refused: Some(refused),
             board: board.clone(),
             tally: tally.clone(),
+            evidence: Some(evidence::Evidence::new(shared.table.clone())),
         };
         let unserved = admission.metrics.unserved_ids.clone();
-        let tls: HashMap<_, _> = relays.iter().map(|(id, url)| (*id, url.tls())).collect();
+        let tls: HashMap<_, _> = relays.iter().map(|(id, url, _)| (*id, url.tls())).collect();
         tracing::info!(relays = relays.len(), "collect starts");
-        for (id, url) in &relays {
-            board.add(*id, url.clone());
+        for (id, url, host) in &relays {
+            board.add(*id, url.clone(), *host);
         }
         let actors: flow::Actors = Arc::default();
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
@@ -375,7 +378,7 @@ impl Inputs<'_> {
         .await;
         *actors.write().unwrap_or_else(PoisonError::into_inner) = relays
             .into_iter()
-            .map(|(id, url)| {
+            .map(|(id, url, _)| {
                 let a = actor::spawn(
                     id,
                     url,
@@ -629,7 +632,7 @@ pub(super) fn shared<R>(
         fingerprints,
         verify: bigbrotr_net::verify::Verify::per_core(),
         samples: false,
-        evidence: false,
+        evidence: true,
     }
 }
 
@@ -718,12 +721,13 @@ async fn start(
     let mut relays = Vec::with_capacity(urls.len());
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
-        relays.push((store.relay_id(&url, "operator").await?, url));
+        let (id, host) = store.relay_host(&url, "operator").await?;
+        relays.push((id, url, host));
     }
     // After the repair, which closes the open sessions at this W, and before the first epoch. No `batch` row of
     // collect, or a W of 0, is a first start: an epoch sealed before the admission stage sent a W has `w` 0
     // (`chain::run`), so no live row was ever confirmed, and a gap from 0 would ask every relay for its whole history.
-    let ids: Vec<_> = relays.iter().map(|(id, _)| *id).collect();
+    let ids: Vec<_> = relays.iter().map(|(id, ..)| *id).collect();
     let gaps = writer.live_gaps(&ids).await?;
     Ok(Started {
         store,

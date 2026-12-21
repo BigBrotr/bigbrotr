@@ -27,10 +27,13 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
 use bigbrotr_store::dedupe::{KnownId, Map, Seen};
-use bigbrotr_store::writer::{Ack, Change, CursorMove, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::writer::{
+    Ack, Change, CheckRow, CursorMove, SessionMethod, SessionRow, Stream,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
+use super::evidence::Evidence;
 use super::flow::Shares;
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
@@ -343,6 +346,8 @@ pub(super) struct Admission {
     pub(super) board: Board,
     /// The tally of the stage summary: each copy sent to the chain, and the copies that wait here.
     pub(super) tally: stages::Tally,
+    /// The `checks` rows of collect's own connections (`Report::Dial`, `Report::Answered`); `None`: none are written.
+    pub(super) evidence: Option<Evidence>,
 }
 
 /// `step` until it succeeds: after each error a warning with `failed` and the wait, which doubles from
@@ -570,6 +575,7 @@ struct Stage {
     refused: Option<mpsc::UnboundedSender<RelayId>>,
     board: Board,
     tally: stages::Tally,
+    evidence: Option<Evidence>,
 }
 
 impl Stage {
@@ -600,6 +606,7 @@ impl Stage {
             refused: admission.refused,
             board: admission.board,
             tally: admission.tally,
+            evidence: admission.evidence,
         }
     }
 
@@ -649,12 +656,21 @@ impl Stage {
                 self.give(session, Toward::Checkpoint { session });
                 Ok(())
             }
-            // The have list is spot-checked from v0.2 (#586) and recorded from v0.5.
-            Report::Have { .. }
-            | Report::Samples { .. }
-            | Report::Dial(_)
-            | Report::Answered { .. }
-            | Report::Delivered(_) => Ok(()),
+            Report::Dial(d) => {
+                let row = self.host(d.relay).map(|(e, host)| e.dial(&d, host));
+                self.check(row).await
+            }
+            Report::Answered {
+                relay, ms, answer, ..
+            } => {
+                let row = self
+                    .host(relay)
+                    .and_then(|(e, host)| e.answered(relay, host, ms, &answer));
+                self.check(row).await
+            }
+            // The have list is spot-checked from v0.2 (#586) and recorded from v0.5. The `live` rows are
+            // #v03-collect-live-rows.
+            Report::Have { .. } | Report::Samples { .. } | Report::Delivered(_) => Ok(()),
             // The actor paused the host in its table already; the rows share that pause.
             Report::Refused { relay, .. } => {
                 if let Some(rows) = &self.refused {
@@ -1130,6 +1146,20 @@ impl Stage {
 
     /// Sends `item`; a sighting that it holds then reaches the Tallies of its relay: the final row of a session
     /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`).
+    /// The evidence state and the registry host of `relay`, when collect writes `checks` rows and the relay has a host.
+    fn host(&mut self, relay: RelayId) -> Option<(&mut Evidence, u32)> {
+        let host = self.board.host(relay)?;
+        Some((self.evidence.as_mut()?, host))
+    }
+
+    /// Sends a `checks` row of collect's own connections into the open epoch.
+    async fn check(&self, row: Option<CheckRow>) -> Result<(), Closed> {
+        match row {
+            Some(row) => self.send(Item::Check(Box::new(row))).await,
+            None => Ok(()),
+        }
+    }
+
     async fn send(&self, item: Item) -> Result<(), Closed> {
         let sighting = match &item {
             Item::Copy(a, ..) => Some((a.relay(), a.event().id)),
@@ -1443,6 +1473,7 @@ mod tests {
                     refused: None,
                     board: Board::default(),
                     tally: tally.clone(),
+                    evidence: None,
                 },
                 stopping_rx,
             ));
@@ -1583,6 +1614,7 @@ mod tests {
                 board: Board::default(),
                 shares: Shares::default(),
                 tally: stages::Tally::default(),
+                evidence: None,
             },
             stopping_rx,
         ));
@@ -1748,6 +1780,7 @@ mod tests {
             board: Board::default(),
             shares: Shares::default(),
             tally: stages::Tally::default(),
+            evidence: None,
         }
     }
 
@@ -2821,6 +2854,7 @@ mod tests {
                 board: Board::default(),
                 shares: Shares::default(),
                 tally: stages::Tally::default(),
+                evidence: None,
             },
         );
         let skipped = as_kind(&events[2], 20_001);

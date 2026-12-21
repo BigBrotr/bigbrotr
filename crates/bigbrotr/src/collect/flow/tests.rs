@@ -15,6 +15,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, KindPolicy, Level, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, status as net_status};
+use bigbrotr_net::addr::Table;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
@@ -37,6 +38,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use super::super::StoreIds;
 use super::super::admit::{self, Admission};
+use super::super::evidence::Evidence;
 use super::super::metrics;
 use super::super::rows::Board;
 use super::*;
@@ -184,6 +186,7 @@ async fn guard_closes_subscriptions() {
         refused: None,
         board: Board::default(),
         tally: Tally::default(),
+        evidence: None,
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -707,6 +710,8 @@ struct Wiring {
     clock: Arc<dyn store_chain::Clock>,
     /// The tap answers each spot check step with no ids (`tap`).
     checks: bool,
+    /// The dial table of the actors, for its CDN ranges; `None`: the table of the role.
+    table: Option<Table>,
 }
 
 impl Role {
@@ -718,6 +723,7 @@ impl Role {
             cold_quota: store_chain::COLD_QUOTA_MAX,
             clock: Arc::new(store_chain::Wall),
             checks: false,
+            table: None,
         };
         Role::start_with(db, ids, limits, wiring).await
     }
@@ -753,6 +759,11 @@ impl Role {
         let board = Board::default();
         let mut registry = Registry::default();
         let tally = Tally::default();
+        let net = NetMetrics::default();
+        let mut shared = shared(ids, &net, &map);
+        if let Some(table) = wiring.table {
+            shared.table = table;
+        }
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
@@ -765,6 +776,7 @@ impl Role {
             refused: Some(refused),
             board: board.clone(),
             tally: tally.clone(),
+            evidence: Some(Evidence::new(shared.table.clone())),
         };
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
@@ -779,8 +791,6 @@ impl Role {
         ));
         let actors: Actors = Arc::default();
         let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
-        let net = NetMetrics::default();
-        let shared = shared(ids, &net, &map);
         let pool = Pool::new(64 << 20, limits.max, 64 << 20);
         let schema = SchemaLock::shared(db.store(), super::ROLE)
             .await
@@ -844,9 +854,14 @@ impl Role {
         }
     }
 
-    /// The actor of `relay`, as the role starts one.
+    /// The actor of `relay`, as the role starts one, with no host id: its connections give no `checks` row.
     fn spawn(&self, relay: RelayId, url: &RelayUrl) {
-        self.board.add(relay, url.clone());
+        self.spawn_on(relay, url, 0);
+    }
+
+    /// The actor of `relay` on the registry host `host`, as the role starts one.
+    fn spawn_on(&self, relay: RelayId, url: &RelayUrl, host: u32) {
+        self.board.add(relay, url.clone(), host);
         let a = actor::spawn(
             relay,
             url.clone(),
@@ -1398,6 +1413,7 @@ async fn lost_schema_lock_seen_at_once() {
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(clock.clone()),
         checks: false,
+        table: None,
     };
     let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
     let base = wall_s();
@@ -1464,12 +1480,13 @@ async fn lost_schema_lock_seen_at_once() {
 // Property: a schema lock lost with its connection is taken again at once on a new connection, with no ask. When the
 // hold cannot be proven again, the role is asked to end with no clean stop, never to pause: (1) a `migrate` applied
 // while no hold was there (the schema is newer than the binary): it took the lock in exclusive mode before the take of
-// the role, which waits behind it; (2) a session holds the lock in exclusive mode, as `migrate` does while it applies,
+// the role, which waits behind it, and wrote its ledger row; (2) a session holds the lock in exclusive mode, as `migrate` does while it applies,
 // so no hold comes within `RETAKE`. (3) A `migrate` that waits with its live announcement: the new hold is kept
 // through the announcement and the role is asked to pause, which it makes with that hold; `migrate` applies only after
 // the role released it. Hostile: the backend of the lock ended by `pg_terminate_backend`. Race: the apply, the hold
-// and the announcement in the gap between two ticks. Sources of truth: pg_locks and pg_stat_activity; the ledger after
-// the `migrate` of the store; the key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
+// and the announcement in the gap between two ticks. Sources of truth: pg_locks and pg_stat_activity; the ledger row
+// of a later migration and the `migrate` of the store; the key of the schema lock as #624 names it,
+// 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_taken_again() {
     let db = TempDb::new().await;
@@ -1486,22 +1503,18 @@ async fn lost_schema_lock_taken_again() {
     assert_ne!(again[0].0, first[0].0);
     assert_eq!(again[0].1, "bigbrotr collect");
 
-    // (1) The apply in the gap: the `migrate` of the store runs on the session of the test, which holds the lock, so
-    // it takes the lock too (an advisory lock is taken again by its session) and applies; then the test lets go.
+    // (1) The apply in the gap: the role waits to take the lock again behind the exclusive hold of the test, which
+    // writes the ledger row of a later migration as a `migrate` of a newer binary leaves it, then lets go. A whole
+    // `migrate` would hold the lock past `RETAKE` on a busy engine: the take then ends the role as in (2).
     exclusive_after_end(&db).await;
-    let (files, clock) = (ahead(), Manual::new(0));
-    let doc = tokio::time::timeout(
-        DEADLINE,
-        store_migrations::run(db.store(), &ahead_options(&files, &clock)),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(
-        doc.applied.len(),
-        1,
-        "no hold of the role, so migrate applied"
-    );
+    let later = i32::try_from(POSTGRES.last().map_or(0, |m| m.version) + 1).unwrap();
+    db.postgres()
+        .execute(
+            "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES ($1, 'later', repeat('0', 64), now())",
+            &[&later],
+        )
+        .await
+        .unwrap();
     db.postgres()
         .execute("SELECT pg_advisory_unlock($1)", &[&SCHEMA_KEY])
         .await
@@ -1970,6 +1983,7 @@ async fn status_rows_pinned_and_invalid() {
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(store_chain::Wall),
         checks: true,
+        table: None,
     };
     // Each tick is the `k`-th 10 s of the UTC day of `ms`: the ticks after the session end are of its day and come
     // after those of the climb, and a day that changed in the run only moves them later.
@@ -2325,6 +2339,7 @@ async fn governor_sees_a_stalled_chain() {
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(clock.clone()),
         checks: false,
+        table: None,
     };
     let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
     let (relay, url) = &relays[0];
@@ -2666,4 +2681,5 @@ fn bandwidth_config(bandwidth: &str) -> config::Derived {
 }
 
 mod chain;
+mod evidence;
 mod stages;

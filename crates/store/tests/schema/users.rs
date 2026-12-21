@@ -675,7 +675,8 @@ impl OwnClickHouse {
             .lines()
             .take_while(|l| l.starts_with("      "))
             .collect();
-        let name = format!("bb_users_{}", bigbrotr_store::testkit::fresh_name());
+        // `t_<unix>_` first, as a test database (docs/spec/code.md#own-engine).
+        let name = format!("{}_users", bigbrotr_store::testkit::fresh_name());
         let storage =
             PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}_storage.xml"));
         std::fs::write(&storage, policies.join("\n")).unwrap();
