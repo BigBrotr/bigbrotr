@@ -14,4 +14,5 @@ Lane: store-ops
 - [ ] `compact::waits_for_replaced_parts`: on a test table with `old_parts_lifetime` of a few seconds, two partitions to rewrite: the second `OPTIMIZE` starts after the last replaced part of the first left (`system.query_log`, `system.part_log`)
 - [ ] `compact::replaced_wait_limit`: a replaced part that a test query holds past the limit ends the run with `replaced_left` set and the second partition in `waiting`
 - [ ] `compact::pause_in_replaced_wait`: a `governor` row with `bulk = pause` written during the wait ends the run with `stopped`, the lock freed
-- [ ] `compact::killed_in_replaced_wait` (fault injection): maintain killed during the wait; the next run starts its first `OPTIMIZE` only after the replaced parts of that partition are gone
+
+Harden-phase boxes: on #672 (build first, 2026-12-21).

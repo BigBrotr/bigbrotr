@@ -15,5 +15,6 @@ Depends on: #645
 - [ ] `revisit::by_class` (pure, moving clock over 3 days): a `nip77` relay gets 72 NEG revisits of `[now − 48 h, now)`; a `paged` relay with a live socket none; a `paged` relay out of live 3 walks
 - [ ] `revisit::window_from_top`: a walk that lasts 20 h leaves no `created_at` hour unasked between it and the next: each window starts 1 h below the last top
 - [ ] `revisit::host_quarter`: two relays of one replay host that count 3,000,000 and 2,000,000: the first walks its window, the second only the newest part that fits 6,480 pages a day, and is in `recent_cut`; a `CLOSED` count walks until the quarter ends
-- [ ] `revisit::kill_mid_walk` (fault injection): collect killed during a walk walks again after its start, and after a closed walk not again before 24 h after its top
 - [ ] `scheduler::paged_live_relay_no_walk` (replay, real engines): a `paged` relay with a live socket gets no recent walk in 2 simulated days; each recovery window is still asked
+
+Harden-phase boxes: on #658 (build first, 2026-12-21).
