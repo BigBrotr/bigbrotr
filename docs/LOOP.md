@@ -29,6 +29,9 @@ open PR never holds back a start.
 7. `study`, `replan`, the `close` pass (beside later work).
 8. `plan` for a dry lane; then a due `sweep` or `soak`.
 
+In the phase `build` ([Phases](#phases)): the same order, with no `study`,
+`close`, `record` or `sweep` line and no line for a parked issue.
+
 ## A turn
 
 Read `tools/status`, no code, no plan; 2 to 20 minutes between turns, at most 5 while a start line meets a free worker.
@@ -52,7 +55,7 @@ A `model=` on a line is the model and effort to pass to that agent
 | `plan M: lanes` | Start the `planner` with the milestone and the lanes, or "all" |
 | `sweep T #N` | Start the `sweeper` with target T, issue N and the word `Sweep T:` |
 | `FLIGHT ... stale`; `FLIGHT ... assigned` on a session's first turn; an implementer ended with no PR | Dead worker: `gh issue edit N --remove-assignee @me` at once; the next implementer goes on with its pushed branch |
-| `fixes`, `OWNER`, `blocked`, `held`, `LOOSE`, `dry`, `inversion`, `later`, `lint`, `lanes` | Nothing |
+| `fixes`, `OWNER`, `blocked`, `held`, `parked`, `LOOSE`, `dry`, `inversion`, `later`, `lint`, `lanes` | Nothing |
 
 Your judgement: the reason you give a fix, and the first
 line of a review comment. A subagent that ends on its model's usage limit
@@ -63,6 +66,27 @@ instruction.
 
 An instruction the owner gives in chat is written in the same turn: a
 `DECISIONS.md` row, a rule that replaces one, or an issue.
+
+## Phases
+
+`tools/status` prints the phase on its `profile` line (`tools/project.json`;
+`DECISIONS.md`, "Build first, harden after"). In the phase `build`:
+
+- `tools/next` parks the "Hardening", "Close", `Run:` and `Study:` issues and
+  the label `harden` (the `parked` line): for one, no start, close pass,
+  record review, study or sweep. Every other issue up to the stage
+  `through` starts by its dependencies, lanes and locks.
+- Before you claim a `correctness` issue of the `start` line, read it
+  (`gh issue view N`). It shows in normal use, or it is a flaky test or a
+  red gate: it stays `correctness` and goes first. It needs a power loss, a
+  cache drop, a crash under load, or a load or size above the default:
+  `gh issue edit N --add-label harden --remove-label correctness`, and do
+  not start its item this turn. In doubt it stays `correctness`.
+- Queue no long job: `.git/longrun/stop` holds the queue of
+  `tools/longrun`. The soak goes on.
+
+In the phase `harden`, or with none, nothing of this section holds. The
+owner sets the phase.
 
 ## The session ends
 
@@ -103,10 +127,13 @@ of the release train, in its order. That session does three things.
 
 ## Between two milestones
 
-The run does the close: the close pass, then the `Close report:` with the
-commit to tag and the exact commands. The owner runs them (tag, push,
-close); the run never tags. Nothing waits for it. The run is complete when
-the last named milestone is closed.
+Build phase: a stage milestone (v0.2 to v0.10) has no close. When it has no
+open issue the owner closes it: no close pass, no exit exam, no tag. The
+owner tags `0.10.0` when the last feature has merged and the gate is green.
+Harden phase: the run does the one close, of v1.0: the close pass, then the
+`Close report:` with the commit to tag and the exact commands. The owner
+runs them (tag `1.0.0`, push, close); the run never tags. Nothing waits for
+it. The run is complete when the last named milestone is closed.
 
 ## The run stops
 

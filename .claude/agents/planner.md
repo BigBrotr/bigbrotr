@@ -46,8 +46,8 @@ gives it what it measures. One complete mechanism per issue, in one lane; every 
 of later rows with a lead time. Then the longest chain and the issue most
 others need. An issue never depends on one of a later milestone. A capability
 gets one box through the user's entry point. A change of results starts with
-an issue that records the baseline on real data. Before a settle (the v0.2 and
-v0.3 closes) and before v1.0, read every later row and reserve what it needs.
+an issue that records the baseline on real data. Before the settle (the tag
+`0.10.0`) and before v1.0, read every later row and reserve what it needs.
 Per lane with a feature issue in the milestone: one "Hardening <milestone>:
 <lane>" issue that depends on the other issues of the lane, with one box:
 "Each finding line in the comments has a fix with a test, or a place in the
@@ -55,6 +55,19 @@ plan." One "Close <milestone>" issue per planned milestone, from
 `.github/ISSUE_TEMPLATE/close.md`. At stakes high: an issue of a critical lane
 or area (`ROADMAP.md`) gets the label `critical` and the boxes of the stakes
 row.
+
+**Build phase** (`AGENTS.md`; not in the phase `harden`). A new feature
+issue has only build-phase boxes, its ordinary edge cases included. Its
+boxes of the move-out list go straight into one comment on H, the parked
+issue "Hardening v1.0: <lane>" of its first lane (none for that lane: its
+second lane; never the "Close" issue): a file outside the checkout with
+the heading `### Planned with "<its title>", build first` and the boxes,
+then `gh issue comment <H> --body-file <file>`. Only you edit the body of
+H, and only in the harden phase. No new "Hardening", "Close", `Run:` or
+`Study:` issue: an open question is `blocked` and answered now. A new
+issue for a format freeze or the proof of an edge case has
+`Labels: harden` and `Milestone: v1.0`: the milestones v0.2 to v0.10 hold
+only build work, and `tools/publish-issues` refuses it elsewhere.
 
 **A study** (a `Study:` issue, claimed for you). Measure on real data and
 audit the code first; then compare the simplest option with the best-known

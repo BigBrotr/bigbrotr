@@ -410,6 +410,107 @@ async fn round_after_its_checks() {
     assert_eq!(orphans(&db).await, []);
 }
 
+// Property: each insert of a census commit carries the census id of its table, `census:<database>:<table>:<token>`,
+// so the next census start stops exactly these inserts, and none carries a chain id of collect
+// (docs/spec/data.md#writer-stopped, "The census ids"). Restricted: while a query of another user holds the true id of
+// `rounds`, the commit fails at that step with `ChainHeld` of `rounds`, whose text holds no token, and writes nothing of
+// the step after it; once that query ended, the same epoch is acknowledged and each table holds the rows of one run.
+// Source of truth: the ids built here from the token read by SQL, `system.processes` and `system.query_log` as the
+// admin user, and the rows counted by SQL.
+#[tokio::test]
+async fn inserts_carry_the_census_id() {
+    let db = TempDb::new().await;
+    let token: String = db
+        .postgres()
+        .query_one("SELECT token::text FROM chain_token", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let id = |table: &str| format!("census:{}:{table}:{token}", db.name());
+    let listed = |id: String| {
+        let ch = db.clickhouse();
+        async move {
+            ch.query("SELECT count() FROM system.processes WHERE query_id = ? AND position(query, 'sleepEachRow') > 0")
+                .bind(id)
+                .fetch_one::<u64>()
+                .await
+                .unwrap()
+        }
+    };
+    // A read of the reader with the id that runs until it is killed: one block of 100 rows each 0.1 s.
+    let held = tokio::spawn({
+        let (ch, id) = (db.clickhouse_as(&db.reader().await), id("rounds"));
+        async move {
+            ch.query("SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100")
+                .with_setting("query_id", id)
+                .execute()
+                .await
+        }
+    });
+    while listed(id("rounds")).await != 1 {
+        assert!(!held.is_finished(), "the held read ended before it ran");
+    }
+
+    let mut w = db.census_writer().await;
+    let mut epoch = fixture();
+    let e = w.commit_census(&mut epoch).await.unwrap_err();
+    assert!(
+        matches!(
+            e,
+            bigbrotr_store::Error::ChainHeld {
+                table: "rounds",
+                form: "census"
+            }
+        ),
+        "{e}"
+    );
+    assert!(
+        !e.to_string().contains(&token) && !format!("{e:?}").contains(&token),
+        "the error holds the token"
+    );
+    assert_eq!(count(&db, "SELECT count() FROM rounds").await, 0);
+    assert_eq!(count(&db, "SELECT count() FROM relay_latest").await, 0);
+    db.clickhouse()
+        .query("KILL QUERY WHERE query_id = ? SYNC")
+        .bind(id("rounds"))
+        .execute()
+        .await
+        .unwrap();
+    assert!(held.await.unwrap().is_err());
+    w.commit_census(&mut epoch).await.unwrap();
+
+    let ids: Vec<(String, String)> = db
+        .query_log(
+            "SELECT splitByChar('.', tables[1])[2], query_id FROM system.query_log WHERE current_database = ? \
+             AND user = 'census' AND query_kind = 'Insert' AND type = 'QueryFinish' ORDER BY event_time_microseconds",
+            STEPS.len(),
+        )
+        .await;
+    let tables: Vec<&str> = ids.iter().map(|(t, _)| t.as_str()).collect();
+    let mut want: Vec<&str> = STEPS.iter().map(|(t, _)| *t).collect();
+    want.sort_unstable();
+    let mut got = tables.clone();
+    got.sort_unstable();
+    assert_eq!(got, want, "one acknowledged insert per table: {tables:?}");
+    for (table, query) in &ids {
+        assert_eq!(query, &id(table), "{table}");
+    }
+    for (table, rows) in [
+        ("hosts", 2),
+        ("relays", 3),
+        ("checks", 6),
+        ("relay_state_log", 2),
+        ("rounds", 1),
+        ("relay_latest", 6),
+    ] {
+        assert_eq!(
+            count(&db, &format!("SELECT count() FROM {table}")).await,
+            rows,
+            "{table}"
+        );
+    }
+}
+
 /// The inserts of the user `census` in `db` that finished: table, start and end in microseconds, rows written. The
 /// test knows `n`, the number of inserts it waits for (`TempDb::query_log`).
 async fn census_inserts(db: &TempDb, n: usize) -> Vec<(String, i64, i64, u64)> {

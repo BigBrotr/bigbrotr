@@ -117,8 +117,9 @@ async fn all_live(role: &mut Role, relays: &[(RelayId, RelayUrl)]) {
 // and less than the quota plus the quarter that a hold sends out, so the run holds once; each month has at most 80
 // rows, far under 8,192; the chain clock never reaches 300 s, so only the hold sends a buffer out; the partitions by
 // ClickHouse; `sessions FINAL` by SQL. Hostile: relays that spread their events over every month. Race: the live
-// rows of old months reach the chain while the first history pages of the same relays come, and the rows in flight
-// when the hold begins.
+// rows of old months reach the chain while the first history pages of the same relays come, the rows in flight when
+// the hold begins, and the rows still on their way to the writer when the last walk ends, so the hold can begin after
+// it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_total_holds_history() {
     const RELAYS: usize = 40;
@@ -223,11 +224,23 @@ async fn cold_total_holds_history() {
     }
 
     // The hold is sent out by epochs; outside it the cold rows wait. The run ends when every relay has walked its
-    // history to the end.
-    let (mut done, mut holds, mut again) = (HashSet::new(), 0, Vec::new());
-    while done.len() < RELAYS {
+    // history to the end and the hold came.
+    let (mut done, mut held, mut again) = (HashSet::new(), false, Vec::new());
+    while done.len() < RELAYS || !held {
+        let mut cold = role.cold.clone();
+        if done.len() == RELAYS {
+            // The tap sees the end of a walk when its actor reports it; the rows of the walk reach the writer only
+            // after the stage has read whether the record holds their ids, one read at a time. So the last walk can
+            // end while rows are still on their way and the total is under the quota (#2060: in one run 61 MB, with
+            // 10 MB of history permits on the way). Every row comes, 73 MB, over the quota, and no cold row goes out
+            // before the hold or 300 s of the chain clock: the hold comes.
+            tokio::time::timeout(DEADLINE, cold.wait_for(|c| c.hold))
+                .await
+                .expect("the cold total never reached its quota")
+                .unwrap();
+        }
         if role.cold.borrow().hold {
-            holds += 1;
+            held = true;
             reached("the history credit is 0 in the hold", || async {
                 role.pool.credit().get() == 0
             })
@@ -261,13 +274,11 @@ async fn cold_total_holds_history() {
                 role.pool.credit().get() == max
             })
             .await;
+            continue;
         }
-        if !role.cold.borrow().hold {
-            for relay in again.drain(..) {
-                ask(&role, relay);
-            }
+        for relay in again.drain(..) {
+            ask(&role, relay);
         }
-        let mut cold = role.cold.clone();
         tokio::select! {
             s = next(&mut role.saw) => {
                 assert!(
@@ -286,7 +297,6 @@ async fn cold_total_holds_history() {
             _ = cold.wait_for(|c| c.hold) => {}
         }
     }
-    assert!(holds > 0, "the cold total never reached its quota");
 
     role.stop().await;
     watcher.await.unwrap();
