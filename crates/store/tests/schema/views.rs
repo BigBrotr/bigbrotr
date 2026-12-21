@@ -81,7 +81,7 @@ async fn views_exact_after_replay() {
         fixture::rows(&db, grouped).await
     );
     let levels: Vec<(String, String, bool, bool, u16)> = db
-        .clickhouse_as("reader")
+        .clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             &db,
             "SELECT id, toString(level), content IS NULL, sig IS NULL, ins FROM bb.event ORDER BY id",
@@ -108,7 +108,7 @@ async fn views_exact_after_replay() {
 
     // bb.sighting: the sightings grouped by hand; address 3 is relay b
     let sightings: Vec<(String, String, String, String, u16, i64, u16)> = db
-        .clickhouse_as("reader")
+        .clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             &db,
             "SELECT id, relay_url, method, access, src, toUnixTimestamp64Milli(first_seen), ins FROM bb.sighting \
@@ -158,7 +158,7 @@ async fn views_exact_after_replay() {
         Option<String>,
     );
     let relays: Vec<Relay> = db
-        .clickhouse_as("reader")
+        .clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             &db,
             "SELECT relay_id, url, canonical_url, toString(state), state_reason, toString(health), \
@@ -435,7 +435,7 @@ async fn feed_bound(db: &TempDb) -> u64 {
 /// can come after the answer (`TempDb::query_log`), so the read waits for it.
 async fn read_cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64, u64) {
     let ids: Vec<String> = db
-        .clickhouse_as("reader")
+        .clickhouse_as(&db.reader().await)
         .query(&fixture::views(db, sql))
         .with_setting("query_id", format!("{}_{phase}", db.name()))
         .fetch_all()
@@ -673,7 +673,7 @@ async fn coverage_unions_closed_windows() {
     let coverage = |relay: &'static str, method: &'static str, access: &'static str| {
         let db = &db;
         async move {
-            db.clickhouse_as("reader")
+            db.clickhouse_as(&db.reader().await)
                 .query(&fixture::views(
                     db,
                     &format!(
@@ -834,7 +834,7 @@ async fn views_declare_their_columns() {
         let args = ARGS.iter().find(|(v, _)| v == name).map_or("", |a| a.1);
         type Describe = (String, String, String, String, String, String, String);
         let got: Vec<Describe> = db
-            .clickhouse_as("reader")
+            .clickhouse_as(&db.reader().await)
             .query(&fixture::views(
                 &db,
                 &format!("DESCRIBE (SELECT * FROM bb.{name}{args})"),

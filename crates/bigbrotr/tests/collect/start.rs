@@ -828,8 +828,10 @@ async fn replace_refused_stops_the_start() {
     let cut = journal(&db).await;
     let token = token(&db).await;
     let id = chain_id(&db, "events", &token);
+    // The reader of the test: another user, with query slots of its own (`TempDb::reader`, #1949).
+    let reader = db.reader().await;
     let held = tokio::spawn({
-        let ch = db.clickhouse_as("reader");
+        let ch = db.clickhouse_as(&reader);
         let id = id.clone();
         async move {
             ch.query(
@@ -1726,7 +1728,8 @@ const SCHEMA_HOLDERS: &str = "SELECT l.pid FROM pg_locks l JOIN pg_stat_activity
     AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())";
 
 /// Ends the backend of collect that holds the schema lock, then takes the lock in exclusive mode on the connection of
-/// the test, as a `migrate` that applies. A tick that takes the lock again between the two: that hold is ended too.
+/// the test, as a `migrate` that applies. collect takes the lock again as soon as it sees the end: a take that comes
+/// between the two is ended too.
 async fn exclusive_after_lost_hold(db: &TempDb) {
     loop {
         db.postgres()
@@ -1748,15 +1751,24 @@ async fn exclusive_after_lost_hold(db: &TempDb) {
     }
 }
 
+/// The highest epoch of the `batch` rows of collect.
+async fn last_batch(db: &TempDb) -> Option<i64> {
+    db.postgres()
+        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'collect'", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
 // Property: collect that loses its schema lock with its connection and finds another session holding it in exclusive
-// mode at the next tick, as a `migrate` that applies, ends at once with exit 1 and no clean stop
+// mode when it takes the lock again at once, as a `migrate` that applies, ends with exit 1 and no clean stop
 // (docs/spec/collect.md#start-stop-crash, "An upgrade"): no "paused" line, and its live sessions keep their `open`
-// rows, which a clean stop would close at W; so no last epoch is written beside that hold. The next start, after the
-// hold, repairs as after a crash and runs. Hostile: the backend of the hold ended by `pg_terminate_backend`. Race: the
-// exclusive hold taken before the tick that would take the lock again. Restricted: collect reads as the ClickHouse
-// user `collect`. Sources of truth: pg_locks and pg_stat_activity; the exit code and the log of the process; the
-// `sessions` rows by SQL; the key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema"). The epochs
-// between the end of the connection and that tick are #1898, so the `batch` rows are not compared.
+// rows, which a clean stop would close at W; no `batch` row comes after the exclusive hold, so no epoch is
+// acknowledged beside it (#1898). The next start, after the hold, repairs as after a crash and runs. Hostile: the
+// backend of the hold ended by `pg_terminate_backend`. Race: the exclusive hold taken before the take of collect.
+// Restricted: collect reads as the ClickHouse user `collect`. Sources of truth: pg_locks and pg_stat_activity; the
+// exit code and the log of the process; the `sessions` and `batch` rows by SQL; the key of the schema lock as #624
+// names it, 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_ends_collect() {
     let db = TempDb::new().await;
@@ -1764,8 +1776,10 @@ async fn lost_schema_lock_ends_collect() {
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
     exclusive_after_lost_hold(&db).await;
+    let held = last_batch(&db).await;
     let (status, log) = exited(c).await;
     assert_eq!(status.code(), Some(1), "log:\n{log}");
+    assert_eq!(last_batch(&db).await, held, "a batch row after the hold");
     assert!(
         log.contains("collect lost its schema lock and ended with no clean stop"),
         "{log}"
@@ -1796,13 +1810,13 @@ async fn lost_schema_lock_ends_collect() {
 }
 
 // Property: a SIGTERM never gives the clean stop to a collect whose hold of the schema lock cannot be proven: beside a
-// session that holds the lock in exclusive mode, collect exits 1 and closes no session, writes no clean-stop mark and
-// logs no "collect stopped" (docs/spec/collect.md#start-stop-crash, "An upgrade"). Race, both orders: (1) the signal
-// before the tick that would find the hold lost; (2) the signal while that tick waits to take the lock again, or
-// after it, when collect ends by itself. Hostile: the backend of the hold ended by `pg_terminate_backend`.
-// Restricted: collect reads as the ClickHouse user `collect`. Sources of truth: pg_locks, which shows the hold of the
-// test granted until after the exit; the exit code and the log of the process; the `sessions` rows and the
-// `collect_stop` row by SQL. The `batch` rows of the span before the proof are #1898, so they are not compared.
+// session that holds the lock in exclusive mode, collect exits 1 and closes no session, writes no clean-stop mark,
+// logs no "collect stopped" and writes no `batch` row after the hold (docs/spec/collect.md#start-stop-crash, "An
+// upgrade"). Race, both orders: (1) the signal at once after the hold, while collect waits to take the lock again;
+// (2) the signal after a later line of that take, or after collect ended by itself. Hostile: the backend of the hold
+// ended by `pg_terminate_backend`. Restricted: collect reads as the ClickHouse user `collect`. Sources of truth:
+// pg_locks, which shows the hold of the test granted until after the exit; the exit code and the log of the process;
+// the `sessions`, `collect_stop` and `batch` rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sigterm_after_lost_schema_lock_is_no_clean_stop() {
     for at_the_tick in [false, true] {
@@ -1811,6 +1825,7 @@ async fn sigterm_after_lost_schema_lock_is_no_clean_stop() {
         let c = live_only(&db, &urls(&net));
         live_open(&db, &c, 2).await;
         exclusive_after_lost_hold(&db).await;
+        let held = last_batch(&db).await;
         if at_the_tick {
             let taken = "it is taken again on a new connection";
             let before = c.count(taken);
@@ -1855,7 +1870,63 @@ async fn sigterm_after_lost_schema_lock_is_no_clean_stop() {
             .unwrap()
             .get(0);
         assert!(!clean, "at the tick {at_the_tick}: no clean-stop mark");
+        assert_eq!(
+            last_batch(&db).await,
+            held,
+            "at the tick {at_the_tick}: a batch row after the hold"
+        );
     }
+}
+
+// Property: a hold of the schema lock that ends during the clean stop, after the stop proved it, is seen at once: the
+// stop takes the lock again, and beside a session that holds it in exclusive mode collect exits 1 with no clean-stop
+// mark, logs no "collect stopped", and writes no `batch` row after that hold: its last epoch is refused
+// (docs/spec/collect.md#start-stop-crash, "An upgrade"; #1898). Race: the end comes while the stop waits for its last
+// epoch, which the test holds at its `batch` row with a lock of that table, and which goes on once the exclusive hold
+// is taken. Hostile: the backend of the hold ended by `pg_terminate_backend`. Restricted: collect reads as the
+// ClickHouse user `collect`. Sources of truth: the live subscriptions of the replay relays, which the stop closes only
+// after its proof of the hold; pg_locks and pg_stat_activity; the exit code and the log of the process; the
+// `collect_stop` and `batch` rows by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn schema_lock_lost_during_the_clean_stop() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 2).await;
+    let pg = db.postgres();
+    pg.batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &c.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    until("the stop closed every live subscription", || async {
+        (0..2).all(|r| net.live_subscriptions(r) == 0)
+    })
+    .await;
+    // A session-level advisory lock outlives the transaction that took it.
+    exclusive_after_lost_hold(&db).await;
+    let held = last_batch(&db).await;
+    pg.batch_execute("ROLLBACK").await.unwrap();
+    let (status, log) = exited(c).await;
+    assert_eq!(status.code(), Some(1), "log:\n{log}");
+    assert!(
+        log.contains("collect lost its schema lock and ended with no clean stop"),
+        "{log}"
+    );
+    assert!(!log.contains("collect stopped"), "{log}");
+    assert_eq!(last_batch(&db).await, held, "a batch row after the hold");
+    let clean: bool = pg
+        .query_one("SELECT clean FROM collect_stop WHERE id = 1", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!clean, "no clean-stop mark");
+    pg.execute("SELECT pg_advisory_unlock($1)", &[&SCHEMA_KEY])
+        .await
+        .unwrap();
 }
 
 // Property: a hold of the schema lock that ended with its connection does not cost the clean stop when no other

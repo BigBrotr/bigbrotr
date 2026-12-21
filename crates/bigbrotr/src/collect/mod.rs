@@ -470,20 +470,21 @@ impl Inputs<'_> {
         let _ = flow_stop.send(());
         // The flow proved the hold of the schema lock at its end: with none, also after a signal, no session is closed
         // and no last epoch is written.
-        let (rows, schema) = match flow.await {
+        let (rows, mut schema) = match flow.await {
             Ok((rows, Ok(schema))) => (Some(rows), Some(schema)),
             Ok((_, Err(why))) => return Err(schema_lost(chain, why).await),
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
             Err(_) => (None, None),
         };
-        // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
-        let _ = runner_stop.send(());
-        joined(runner).await;
-        let actors = std::mem::take(&mut *actors.write().unwrap_or_else(PoisonError::into_inner));
-        for a in actors.values() {
-            a.stop(actor::Stop::Clean);
-        }
         let stopped = async {
+            // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
+            let _ = runner_stop.send(());
+            joined(runner).await;
+            let actors =
+                std::mem::take(&mut *actors.write().unwrap_or_else(PoisonError::into_inner));
+            for a in actors.values() {
+                a.stop(actor::Stop::Clean);
+            }
             let mut last = Vec::with_capacity(actors.len());
             for (relay, a) in actors {
                 last.push((relay, a.join().await));
@@ -491,13 +492,29 @@ impl Inputs<'_> {
             joined(stage).await;
             last
         };
-        // Nothing else awaits here: the chain ends soon after the stage, and a chain that ends first reads as a lost
-        // lock.
-        let last = tokio::select! {
-            last = stopped => last,
-            ended = &mut chain => return Err(lost(ended)),
+        // The hold stays proven to the last epoch: a connection of the lock that ends meanwhile is taken again at once,
+        // and a hold that cannot be proven again ends the role with no clean stop (docs/spec/deploy.md#upgrade).
+        let (last, ended) = {
+            let kept = async {
+                match schema.as_mut() {
+                    Some(s) => s.kept(&store).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(kept);
+            // Nothing else awaits here: the chain ends soon after the stage, and a chain that ends first reads as a
+            // lost lock.
+            let last = tokio::select! {
+                last = stopped => last,
+                ended = &mut chain => return Err(lost(ended)),
+                why = &mut kept => return Err(schema_lost(chain, why).await),
+            };
+            let ended = tokio::select! {
+                ended = &mut chain => ended,
+                why = &mut kept => return Err(schema_lost(chain, why).await),
+            };
+            (last, ended)
         };
-        let ended = chain.await;
         // The row of each relay shows how its actor ended.
         if let Some(rows) = &rows {
             rows.last(std::time::SystemTime::now(), last).await;

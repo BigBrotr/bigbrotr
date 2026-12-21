@@ -1322,18 +1322,156 @@ async fn prune_pause_read_at_the_tick() {
     assert!(shared_holders(&db).await.is_empty());
 }
 
-// Property: a schema lock lost with its connection is taken again at the next tick on a new connection, with no ask.
-// When the hold cannot be proven again, the tick asks the role to end with no clean stop, never to pause: (1) a
-// `migrate` applied while no hold was there (the schema is newer than the binary); (2) a session holds the lock in
-// exclusive mode at that tick, as `migrate` does while it applies, so no hold comes within `RETAKE`. (3) A `migrate`
-// that waits with its live announcement at that tick: the new hold is kept through the announcement and the tick asks
-// the pause, which the role makes with that hold; `migrate` applies only after the role released it. Hostile: the
-// backend of the lock ended by `pg_terminate_backend`. Race: the apply, the hold and the announcement in the gap
-// between two ticks. Sources of truth: pg_locks and pg_stat_activity; the ledger after the `migrate` of the store; the
-// key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema"). The epochs inside that gap are #1898.
+/// The key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
+const SCHEMA_KEY: i64 = 0x6262_7363_6865_6d61;
+
+/// Ends the backend of the role that holds the schema lock and takes the lock in exclusive mode on the session of the
+/// test at once, as a `migrate` that applies. The role takes the lock again as soon as it sees the end: a take that
+/// came first is ended too, until the test holds the lock. Only a take that is complete is ended: its connection is
+/// idle after the read of the announcement, the last step of `Schema::retake`. A take ended in its middle would end
+/// the role for another cause ("the schema lock is lost again").
+async fn exclusive_after_end(db: &TempDb) {
+    loop {
+        db.postgres()
+            .execute(
+                "SELECT pg_terminate_backend(l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                 WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted \
+                 AND a.application_name = 'bigbrotr collect' AND a.state = 'idle' \
+                 AND a.query LIKE 'SELECT EXISTS (SELECT 1 FROM migration_announce%' \
+                 AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                &[],
+            )
+            .await
+            .unwrap();
+        let held: bool = db
+            .postgres()
+            .query_one("SELECT pg_try_advisory_lock($1)", &[&SCHEMA_KEY])
+            .await
+            .unwrap()
+            .get(0);
+        if held {
+            return;
+        }
+    }
+}
+
+/// The highest epoch of the `batch` rows of collect.
+async fn last_batch(db: &TempDb) -> Option<i64> {
+    db.postgres()
+        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'collect'", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Makes the open epoch of the chain due on `clock`, once the chain waits for its end: the chain seals it and sends
+/// it. Returns its seal time.
+async fn due(clock: &Manual) -> i64 {
+    let now = clock.now();
+    let at = *tokio::time::timeout(
+        DEADLINE,
+        clock.deadline().wait_for(|d| d.is_some_and(|d| d > now)),
+    )
+    .await
+    .expect("the chain waits for no epoch end")
+    .unwrap();
+    let at = at.unwrap();
+    clock.set(at);
+    at
+}
+
+// Property: collect sees the end of the connection of its schema lock at once, not at the next governor tick
+// (#1898). The backend of the lock ended by `pg_terminate_backend` (hostile) and a session that takes the lock in
+// exclusive mode at once, as a `migrate` that applies, so no hold comes within `RETAKE` (restricted): the role asks to
+// end with no tick sent, and no `batch` row of collect is written after the exclusive hold is taken, although the
+// chain sealed an epoch after it and sends it: the epoch transaction is refused while the hold lasts
+// (0011_batch_fence.sql), and the epoch stays in flight until the role ends the chain. Race: the connection ends during
+// a governor tick, five times: each end is taken again once, on a new connection, with no ask. Sources of truth:
+// pg_locks and pg_stat_activity; the `batch` rows by SQL on the session that holds the lock; the ticks of the test and
+// its chain clock, which seals the epoch after the hold; the key of the schema lock as #624 names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lost_schema_lock_seen_at_once() {
+    let db = TempDb::new().await;
+    let clock = Manual::new(now_ms());
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        clock: Arc::new(clock.clone()),
+        checks: false,
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
+    let base = wall_s();
+    let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
+    role.tick(at(0)).await;
+
+    // The race: each end during a tick is taken again once.
+    for n in 1..=5 {
+        let before = shared_holders(&db).await;
+        assert_eq!(before.len(), 1, "{before:?}");
+        tokio::join!(terminate(&db, before[0].0), role.tick(at(10 * n)));
+        reached("the lock taken again", || async {
+            let now = shared_holders(&db).await;
+            now.len() == 1 && now[0].0 != before[0].0 && now[0].1 == "bigbrotr collect"
+        })
+        .await;
+        assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty), "end {n}");
+    }
+
+    // One epoch acknowledged before the hold.
+    due(&clock).await;
+    let first = tokio::time::timeout(DEADLINE, role.acks.wait_for(Option::is_some))
+        .await
+        .expect("no epoch acknowledged")
+        .unwrap()
+        .unwrap()
+        .epoch;
+    exclusive_after_end(&db).await;
+    let held = last_batch(&db).await;
+    assert!(held >= Some(i64::try_from(first).unwrap()), "{held:?}");
+    let sealed = due(&clock).await;
+    reached("the epoch sealed after the hold is in flight", || async {
+        *role.running.borrow() == Some(at_ms(sealed))
+    })
+    .await;
+    let asked = tokio::select! {
+        asked = tokio::time::timeout(DEADLINE, &mut role.asked) => asked.expect("no ask in time").unwrap(),
+        _ = role.acks.wait_for(|a| a.is_some_and(|a| Some(i64::try_from(a.epoch).unwrap()) > held)) => {
+            panic!("an epoch acknowledged after the exclusive hold")
+        }
+    };
+    assert_eq!(
+        asked,
+        Asked::Lost(
+            "no hold within 2 s: another session holds the schema lock in exclusive mode (a migrate applies), or \
+             PostgreSQL does not answer"
+        )
+    );
+    assert_eq!(
+        *role.running.borrow(),
+        Some(at_ms(sealed)),
+        "the epoch waits"
+    );
+    // As the role: the chain ends with no last epoch.
+    role.chain.abort();
+    let _ = (&mut role.chain).await;
+    assert_eq!(last_batch(&db).await, held, "a batch row after the hold");
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&SCHEMA_KEY])
+        .await
+        .unwrap();
+}
+
+// Property: a schema lock lost with its connection is taken again at once on a new connection, with no ask. When the
+// hold cannot be proven again, the role is asked to end with no clean stop, never to pause: (1) a `migrate` applied
+// while no hold was there (the schema is newer than the binary): it took the lock in exclusive mode before the take of
+// the role, which waits behind it; (2) a session holds the lock in exclusive mode, as `migrate` does while it applies,
+// so no hold comes within `RETAKE`. (3) A `migrate` that waits with its live announcement: the new hold is kept
+// through the announcement and the role is asked to pause, which it makes with that hold; `migrate` applies only after
+// the role released it. Hostile: the backend of the lock ended by `pg_terminate_backend`. Race: the apply, the hold
+// and the announcement in the gap between two ticks. Sources of truth: pg_locks and pg_stat_activity; the ledger after
+// the `migrate` of the store; the key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_taken_again() {
-    let key = 0x6262_7363_6865_6d61_i64;
     let db = TempDb::new().await;
     let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     let base = wall_s();
@@ -1348,8 +1486,9 @@ async fn lost_schema_lock_taken_again() {
     assert_ne!(again[0].0, first[0].0);
     assert_eq!(again[0].1, "bigbrotr collect");
 
-    // (1) The apply in the gap.
-    terminate(&db, again[0].0).await;
+    // (1) The apply in the gap: the `migrate` of the store runs on the session of the test, which holds the lock, so
+    // it takes the lock too (an advisory lock is taken again by its session) and applies; then the test lets go.
+    exclusive_after_end(&db).await;
     let (files, clock) = (ahead(), Manual::new(0));
     let doc = tokio::time::timeout(
         DEADLINE,
@@ -1358,37 +1497,43 @@ async fn lost_schema_lock_taken_again() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(doc.applied.len(), 1, "no hold, so migrate applied at once");
-    role.tick(at(20)).await;
     assert_eq!(
-        role.asked.try_recv(),
+        doc.applied.len(),
+        1,
+        "no hold of the role, so migrate applied"
+    );
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&SCHEMA_KEY])
+        .await
+        .unwrap();
+    let asked = tokio::time::timeout(DEADLINE, &mut role.asked).await;
+    assert_eq!(
+        asked.expect("no ask in time"),
         Ok(Asked::Lost(
             "the schema changed, or cannot be read, while the lock was lost"
         ))
     );
-    assert_eq!(shared_holders(&db).await, [], "the new hold went");
+    reached("the new hold went", || async {
+        shared_holders(&db).await.is_empty()
+    })
+    .await;
     role.stop().await;
 
     // (2) The exclusive hold in the gap.
     let db = TempDb::new().await;
     let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     role.tick(at(0)).await;
-    let first = shared_holders(&db).await;
-    terminate(&db, first[0].0).await;
-    db.postgres()
-        .execute("SELECT pg_advisory_lock($1)", &[&key])
-        .await
-        .unwrap();
-    role.tick(at(10)).await;
+    exclusive_after_end(&db).await;
+    let asked = tokio::time::timeout(DEADLINE, &mut role.asked).await;
     assert_eq!(
-        role.asked.try_recv(),
+        asked.expect("no ask in time"),
         Ok(Asked::Lost(
             "no hold within 2 s: another session holds the schema lock in exclusive mode (a migrate applies), or \
              PostgreSQL does not answer"
         ))
     );
     db.postgres()
-        .execute("SELECT pg_advisory_unlock($1)", &[&key])
+        .execute("SELECT pg_advisory_unlock($1)", &[&SCHEMA_KEY])
         .await
         .unwrap();
     role.stop().await;

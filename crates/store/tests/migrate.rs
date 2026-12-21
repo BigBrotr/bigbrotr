@@ -1594,3 +1594,158 @@ async fn heavy_waits_for_confirm() {
     }
     assert_eq!(mutations(&db).await, 1);
 }
+
+/// The key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
+const BBSCHEMA: i64 = 0x6262_7363_6865_6d61;
+
+// Property: `SchemaLock::lost` settles when the connection of the lock has ended, and only then (#1898). Hostile: the
+// backend of one of two holders ended by `pg_terminate_backend`: its `lost` settles, the other stays pending, and a
+// second call on the ended one settles at once. Race: the end comes while a role waits on `lost`. Restricted: the
+// stores of the ClickHouse users `collect` and `census`; PostgreSQL has its one role. Sources of truth:
+// pg_stat_activity, which names each holder `bigbrotr <role>`; pg_locks, where the ended holder's lock is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn schema_lock_lost_with_its_connection() {
+    let db = TempDb::new().await;
+    let collect = SchemaLock::shared(&db.store_as("collect").await, "collect")
+        .await
+        .unwrap()
+        .unwrap();
+    let census = SchemaLock::shared(&db.store_as("census").await, "census")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        timeout(Duration::ZERO, collect.lost()).await.is_err(),
+        "a live connection"
+    );
+    assert_eq!(shared_locks(&db).await, 2);
+    let pid = pid_of(&db, "collect").await;
+    let mut waits = pin!(collect.lost());
+    tokio::select! {
+        biased;
+        () = &mut waits => panic!("lost before the end"),
+        () = std::future::ready(()) => {}
+    }
+    db.postgres()
+        .execute("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap();
+    timeout(HANG, waits)
+        .await
+        .expect("lost settles at the end of the connection");
+    timeout(HANG, collect.lost())
+        .await
+        .expect("an ended connection settles at once");
+    assert!(
+        timeout(Duration::ZERO, census.lost()).await.is_err(),
+        "the other holder"
+    );
+    assert!(census.announced().await.unwrap().is_none());
+    let left: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = $1",
+            &[&pid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(left, 0);
+    census.release().await.unwrap();
+}
+
+/// A `batch` row of `writer` with this epoch, written by `c`; the error text and SQLSTATE of a refusal.
+async fn batch_row(
+    c: &impl tokio_postgres::GenericClient,
+    epoch: i64,
+    writer: &str,
+) -> Result<(), (String, Option<String>)> {
+    c.execute(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, $2, now(), 0, 0, 0)",
+        &[&epoch, &writer],
+    )
+    .await
+    .map(drop)
+    .map_err(|e| {
+        let code = e.code().map(|c| c.code().to_owned());
+        let text = e
+            .as_db_error()
+            .map_or_else(|| e.to_string(), |d| d.message().to_owned());
+        (text, code)
+    })
+}
+
+async fn batch_epochs(db: &TempDb) -> Vec<i64> {
+    db.postgres()
+        .query("SELECT epoch FROM batch ORDER BY epoch", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+// Property: a `batch` row is written only while no session holds the schema lock in exclusive mode
+// (0011_batch_fence.sql, docs/spec/deploy.md#upgrade, #1898): beside a role's shared hold it is written; beside an
+// exclusive hold, as a `migrate` that applies, it is refused with SQLSTATE 55P03 and nothing of its statement stays,
+// for collect and for an import; a transaction that wrote one holds off an exclusive take until it ends. Hostile: one
+// statement of two rows, the first of them before any refusal, refused whole. Race: the exclusive take while the
+// transaction of a row is open, and after its COMMIT. Restricted: no shared mode can be had while the exclusive hold
+// lasts. Sources of truth: pg_try_advisory_lock of PostgreSQL on another session; the rows read by SQL; the key as #624
+// names it.
+#[tokio::test]
+async fn batch_row_fenced_by_the_schema_lock() {
+    let db = TempDb::new().await;
+    let role = SchemaLock::shared(db.store(), "collect")
+        .await
+        .unwrap()
+        .unwrap();
+    batch_row(db.postgres(), 1, "collect").await.unwrap();
+    role.release().await.unwrap();
+
+    let migrate = new_session(&db).await;
+    migrate
+        .execute("SELECT pg_advisory_lock($1)", &[&BBSCHEMA])
+        .await
+        .unwrap();
+    let refused = (
+        "batch row refused: another session holds the schema lock in exclusive mode (a migrate applies)".to_owned(),
+        Some("55P03".to_owned()),
+    );
+    for writer in ["collect", "import:7"] {
+        assert_eq!(
+            batch_row(db.postgres(), 2, writer).await,
+            Err(refused.clone())
+        );
+    }
+    let two = db
+        .postgres()
+        .execute(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+             VALUES (3, 'collect', now(), 0, 0, 0), (4, 'collect', now(), 0, 0, 0)",
+            &[],
+        )
+        .await;
+    assert!(two.is_err(), "{two:?}");
+    migrate
+        .execute("SELECT pg_advisory_unlock($1)", &[&BBSCHEMA])
+        .await
+        .unwrap();
+    assert_eq!(batch_epochs(&db).await, [1]);
+    batch_row(db.postgres(), 5, "collect").await.unwrap();
+
+    // The transaction of a row holds the shared mode to its end.
+    let writer = new_session(&db).await;
+    writer.batch_execute("BEGIN").await.unwrap();
+    batch_row(&writer, 6, "collect").await.unwrap();
+    let take = "SELECT pg_try_advisory_lock($1)";
+    let got: bool = migrate.query_one(take, &[&BBSCHEMA]).await.unwrap().get(0);
+    assert!(
+        !got,
+        "migrate took the lock beside an open epoch transaction"
+    );
+    writer.batch_execute("COMMIT").await.unwrap();
+    let got: bool = migrate.query_one(take, &[&BBSCHEMA]).await.unwrap().get(0);
+    assert!(got, "the lock after the COMMIT");
+    assert_eq!(batch_epochs(&db).await, [1, 5, 6]);
+}

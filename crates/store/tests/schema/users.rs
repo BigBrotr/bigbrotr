@@ -174,13 +174,14 @@ async fn coordination_tables_only_bigbrotr() {
         "postgresql('postgres:5432', '{}', 'candidate', 'bigbrotr', 'unused')",
         db.name()
     );
-    for user in ["collect", "census", "reader"] {
+    // The reader of the test has the grants of reader and query slots of its own (`TempDb::reader`, #1928).
+    for user in ["collect".to_owned(), "census".to_owned(), db.reader().await] {
         for sql in [
             format!("SELECT count() FROM {source}"),
             format!("INSERT INTO FUNCTION {source} (url) VALUES ('wss://relay.example')"),
         ] {
             let error = db
-                .clickhouse_as(user)
+                .clickhouse_as(&user)
                 .query(&sql)
                 .execute()
                 .await
@@ -531,9 +532,9 @@ async fn collect_reads_detached_parts() {
         .unwrap();
     assert_eq!(collect, admin);
 
-    for user in ["census", "reader"] {
+    for user in ["census".to_owned(), db.reader().await] {
         let e = db
-            .clickhouse_as(user)
+            .clickhouse_as(&user)
             .query(COUNT)
             .fetch_one::<u64>()
             .await
@@ -544,4 +545,380 @@ async fn collect_reads_detached_parts() {
             "{user}: {e}"
         );
     }
+}
+
+/// The count of the insert refusals for free disk that the engine kept, as the governor reads it.
+const NOT_ENOUGH_SPACE: &str =
+    "SELECT sumIf(value, name = 'NOT_ENOUGH_SPACE' AND remote = 0) FROM system.errors";
+
+// Property: collect reads the count of each error code in system.errors, and of that table only the columns name, value
+// and remote; no other user reads it (#1946, #1936). Hostile: `SELECT *`, `last_error_message` and `query_id` as
+// collect, which can hold the text or the id of a query of another user. Race: the GRANT of the file runs again on the
+// shared engine while collect reads, as the migrate of every other test database does. Restricted: census and the
+// reader of the test (the grants of reader) get code 497. Sources of truth: an insert that the engine refuses with
+// code 243 (NOT_ENOUGH_SPACE) under `min_free_disk_bytes_to_perform_insert` above the free disk, which the count of
+// collect follows; the count of the admin user after it; system.grants as the admin user.
+#[tokio::test]
+async fn collect_reads_error_counts() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    let collect = db.clickhouse_as("collect");
+    let before: u64 = collect.query(NOT_ENOUGH_SPACE).fetch_one().await.unwrap();
+    ch.query(
+        "CREATE TABLE full_disk (x UInt8) ENGINE = MergeTree ORDER BY x \
+         SETTINGS min_free_disk_bytes_to_perform_insert = 1000000000000000000",
+    )
+    .execute()
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        let e = ch
+            .query("INSERT INTO full_disk VALUES (1)")
+            .execute()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("NOT_ENOUGH_SPACE"), "{e}");
+    }
+    let after: u64 = collect.query(NOT_ENOUGH_SPACE).fetch_one().await.unwrap();
+    assert!(after >= before + 3, "{before} then {after}");
+    let admin: u64 = ch.query(NOT_ENOUGH_SPACE).fetch_one().await.unwrap();
+    assert!(admin >= after, "admin {admin}, collect {after}");
+
+    let file = bigbrotr_store::migrations::CLICKHOUSE
+        .iter()
+        .find(|m| m.name == "errors_reads")
+        .unwrap();
+    let again = async {
+        for _ in 0..20 {
+            ch.query_raw(file.sql).execute().await.unwrap();
+        }
+    };
+    let reads = async {
+        for _ in 0..20 {
+            let n: u64 = collect.query(NOT_ENOUGH_SPACE).fetch_one().await.unwrap();
+            assert!(n >= after);
+        }
+    };
+    tokio::join!(again, reads);
+
+    let refused = |user: String, sql: &'static str| {
+        let db = &db;
+        async move {
+            let e = db
+                .clickhouse_as(&user)
+                .query(sql)
+                .execute()
+                .await
+                .err()
+                .map(|e| e.to_string());
+            assert!(
+                e.as_deref()
+                    .is_some_and(|e| e.contains("Code: 497") && e.contains("system.errors")),
+                "{user}: {sql}: {e:?}"
+            );
+        }
+    };
+    for sql in [
+        "SELECT * FROM system.errors",
+        "SELECT last_error_message FROM system.errors",
+        "SELECT query_id FROM system.errors",
+        "SELECT last_error_trace FROM system.errors",
+        "SELECT last_error_format_string FROM system.errors",
+    ] {
+        refused("collect".to_owned(), sql).await;
+    }
+    for user in ["census".to_owned(), db.reader().await] {
+        refused(user, "SELECT name, value FROM system.errors").await;
+    }
+    let granted: Vec<(String, String)> = ch
+        .query(
+            "SELECT ifNull(user_name, ''), ifNull(column, '') FROM system.grants \
+             WHERE database = 'system' AND table = 'errors' ORDER BY user_name, column",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let want: Vec<(String, String)> = ["name", "remote", "value"]
+        .map(|c| ("collect".to_owned(), c.to_owned()))
+        .to_vec();
+    assert_eq!(granted, want);
+}
+
+/// A ClickHouse server of its own: a container of the image of compose.yaml, with the storage policies of its
+/// `clickhouse-storage` config, on a free port of 127.0.0.1. SQL users are global to a server, so a test that breaks
+/// them needs a server of its own (docs/spec/code.md#isolation). The container and its data volume go when the test
+/// ends.
+struct OwnClickHouse {
+    name: String,
+    image: String,
+    storage: PathBuf,
+}
+
+impl OwnClickHouse {
+    async fn start() -> OwnClickHouse {
+        let compose = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compose.yaml"),
+        )
+        .unwrap();
+        let service = compose.split("\n  clickhouse:\n").nth(1).unwrap();
+        let image = service
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("image:"))
+            .unwrap()
+            .trim()
+            .to_owned();
+        let policies: Vec<&str> = compose
+            .split("\n  clickhouse-storage:\n    content: |\n")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .take_while(|l| l.starts_with("      "))
+            .collect();
+        let name = format!("bb_users_{}", bigbrotr_store::testkit::fresh_name());
+        let storage =
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}_storage.xml"));
+        std::fs::write(&storage, policies.join("\n")).unwrap();
+        let own = OwnClickHouse {
+            name,
+            image,
+            storage,
+        };
+        let mount = format!(
+            "{}:/etc/clickhouse-server/config.d/storage.xml:ro",
+            own.storage.display()
+        );
+        let env = |kv: &str| ["-e".to_owned(), kv.to_owned()];
+        let mut args: Vec<String> = [
+            "run",
+            "-d",
+            "--name",
+            &own.name,
+            "-p",
+            "127.0.0.1::8123",
+            "--memory",
+            "2g",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for kv in [
+            "CLICKHOUSE_USER=bigbrotr",
+            "CLICKHOUSE_PASSWORD=bigbrotr",
+            "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1",
+            "CLICKHOUSE_DB=bigbrotr",
+        ] {
+            args.extend(env(kv));
+        }
+        args.extend(["-v".to_owned(), mount, own.image.clone()]);
+        own.docker(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        own.ready().await;
+        own
+    }
+
+    fn docker(&self, args: &[&str]) -> String {
+        let out = Command::new("docker").args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "docker {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// The address of the server, `http://127.0.0.1:<port>`: the published port changes when the container starts
+    /// again.
+    fn url(&self) -> String {
+        format!("http://{}", self.docker(&["port", &self.name, "8123/tcp"]))
+    }
+
+    /// Waits until the server answers on the published port. On a new volume the entrypoint first runs a server on
+    /// the loopback of the container only, which the port does not reach. Each try is one request; the deadline only
+    /// ends a hang.
+    async fn ready(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(300);
+        let ch = admin(&self.url());
+        while ch.query("SELECT 1").execute().await.is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} not ready",
+                self.name
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Runs `script` in a shell on the data volume of the stopped server, as root.
+    fn on_data(&self, script: &str) {
+        self.docker(&[
+            "run",
+            "--rm",
+            "--volumes-from",
+            &self.name,
+            "--entrypoint",
+            "sh",
+            &self.image,
+            "-c",
+            script,
+        ]);
+    }
+
+    async fn restart(&self, damage: &str) {
+        self.docker(&["stop", "-t", "60", &self.name]);
+        self.on_data(damage);
+        self.docker(&["start", &self.name]);
+        self.ready().await;
+    }
+}
+
+impl Drop for OwnClickHouse {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", "-v", &self.name])
+            .output();
+        let _ = std::fs::remove_file(&self.storage);
+    }
+}
+
+/// What the migrations and the user step give each SQL user of `USERS`, as the admin user reads it: the user with its
+/// profiles, its grants, the two settings profiles, the CPU resource and the workloads.
+async fn access_state(ch: &clickhouse::Client) -> Vec<String> {
+    let mut out = Vec::new();
+    for user in USERS {
+        for sql in [
+            format!("SHOW CREATE USER {user}"),
+            format!("SHOW GRANTS FOR {user}"),
+        ] {
+            let rows: Vec<String> = ch
+                .query(&sql)
+                .fetch_all()
+                .await
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+            out.extend(rows);
+        }
+    }
+    for profile in ["bb_reader", "bb_reader_modes"] {
+        let sql = format!("SHOW CREATE SETTINGS PROFILE {profile}");
+        let rows: Vec<String> = ch
+            .query(&sql)
+            .fetch_all()
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        out.extend(rows);
+    }
+    for table in ["resources", "workloads"] {
+        let rows: Vec<String> = ch
+            .query(&format!(
+                "SELECT create_query FROM system.{table} ORDER BY name"
+            ))
+            .fetch_all()
+            .await
+            .unwrap();
+        out.extend(rows);
+    }
+    out
+}
+
+/// The admin user of the server at `url`, as the entrypoint of the image makes it.
+fn admin(url: &str) -> clickhouse::Client {
+    clickhouse::Client::default()
+        .with_url(url)
+        .with_user("bigbrotr")
+        .with_password("bigbrotr")
+}
+
+/// The error of `SELECT 1` as `user` with `password` on the server at `url`, or `None` when it logs in.
+async fn login_at(url: &str, user: &str, password: &str) -> Option<String> {
+    clickhouse::Client::default()
+        .with_url(url)
+        .with_user(user)
+        .with_password(password)
+        .query("SELECT 1")
+        .execute()
+        .await
+        .err()
+        .map(|e| e.to_string())
+}
+
+/// `migrate` and its user step, as `bigbrotr migrate` runs them at a start: the store of the admin user of the server
+/// at `url`, its database `bigbrotr`.
+async fn migrate_and_users(url: &str, db: &TempDb, dir: &Path) {
+    let ch = url.replace("http://", "http://bigbrotr:bigbrotr@") + "/bigbrotr";
+    let store = Store::connect(&ch, &db.postgres_url()).await.unwrap();
+    bigbrotr_store::migrations::run(&store, &bigbrotr_store::migrations::Options::new())
+        .await
+        .unwrap();
+    set_users(&store, dir, &USERS).await.unwrap();
+}
+
+// Property: after a power loss at any point of `migrate`, the next start leaves collect, census and reader with their
+// passwords, grants and profiles, with nothing to type, and a start with nothing to repair changes none of them
+// (docs/spec/deploy.md#power-loss, #1969). Hostile, on the stopped server: the file of reader emptied (0 bytes), as
+// ClickHouse 26.8 leaves a user that it rewrote with no fsync: every statement on reader then fails with code 515;
+// census, collect's grants and the profile bb_reader_modes gone (by SQL before the stop, as a list or a file taken
+// back to its state before them); the file of the workload reads_operator gone. Restricted: a new password of census
+// in its file at the same start; its old password is refused after it. Sources of truth: the users, grants, profiles,
+// resource and workloads as the admin user read them after the first start, and the logins that the engine accepts or
+// refuses. On a server of its own: the shared one has every test on these users.
+#[tokio::test]
+async fn user_step_repairs_after_a_power_loss() {
+    let own = OwnClickHouse::start().await;
+    let db = TempDb::unmigrated().await;
+    let dir = secrets(&db);
+    for user in USERS {
+        secret_file(
+            &dir,
+            &format!("ch_{user}"),
+            format!("{user}-1\n").as_bytes(),
+            0o600,
+        );
+    }
+    let url = own.url();
+    migrate_and_users(&url, &db, &dir).await;
+    let before = access_state(&admin(&url)).await;
+    for user in USERS {
+        assert_eq!(
+            login_at(&url, user, &format!("{user}-1")).await,
+            None,
+            "{user}"
+        );
+    }
+    migrate_and_users(&url, &db, &dir).await;
+    assert_eq!(
+        access_state(&admin(&url)).await,
+        before,
+        "a start with nothing to repair"
+    );
+
+    for sql in [
+        "DROP USER census",
+        "REVOKE ALL ON *.* FROM collect",
+        "DROP SETTINGS PROFILE bb_reader_modes",
+    ] {
+        admin(&url).query(sql).execute().await.unwrap();
+    }
+    own.restart(
+        "cd /var/lib/clickhouse && : > \"$(grep -l '^ATTACH USER reader ' access/*.sql)\" \
+         && rm workload/workload_reads_operator.sql",
+    )
+    .await;
+    secret_file(&dir, "ch_census", b"census-2\n", 0o600);
+    let url = own.url();
+    let damaged = login_at(&url, "reader", "reader-1").await;
+    assert!(
+        damaged.as_ref().is_some_and(|e| e.contains("Code: 515.")),
+        "the damage of reader: {damaged:?}"
+    );
+    migrate_and_users(&url, &db, &dir).await;
+    assert_eq!(access_state(&admin(&url)).await, before);
+    for (user, password) in [
+        ("collect", "collect-1"),
+        ("census", "census-2"),
+        ("reader", "reader-1"),
+    ] {
+        assert_eq!(login_at(&url, user, password).await, None, "{user}");
+    }
+    assert!(
+        login_at(&url, "census", "census-1").await.is_some(),
+        "the old password of census"
+    );
 }
