@@ -2342,6 +2342,37 @@ mod tests {
         assert_eq!(seen(&mut chain, Vec::new(), &events), ["move 4 [2]"]);
     }
 
+    // Property: with provenance `off` the end of a NEG session sends no `neg` item for the body that it held, as the
+    // chain of that provenance ends the run at one. The delete of the row goes all the same, and the Tally of the
+    // session gets the sighting, so the id cannot count as unserved. The actor asks no sample then, so the `ok` end
+    // proves nothing and the held body is a claim of the relay, as in `arrival_row_goes_on_every_end`. Race: the body
+    // comes on another relay while the session waits for its end.
+    // Source of truth: docs/spec/config.md#provenance ("no sighting at all, and no relay link of any kind"),
+    // docs/spec/collect.md#nip77 ("When a body arrives": its wanted rows are deleted; "Unserved ids"); the items this
+    // test reads off the chain's channel.
+    #[tokio::test]
+    async fn held_arrival_with_provenance_off() {
+        let events = synthetic(1);
+        let (t, server) = (RelayId(4), RelayId(9));
+        let map: SharedMap = Arc::default();
+        let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![t, server]);
+        s.provenance = false;
+        hub.run(SessionId(50), t, true);
+        assert!(
+            s.report(open(50, t, Method::Neg, "{}", now_ms()))
+                .await
+                .is_ok()
+        );
+        need_of(&mut s, 50, &[events[0].id]).await;
+        known(&map, &events);
+        let held = s.bodies(vec![body_of(&events[0], server)]).await;
+        assert_eq!(seen(&mut chain, held, &events), ["move 9 [0]"]);
+        assert!(hub.open_in(SessionId(50), &events[0].id));
+        assert!(s.report(neg_end(50, t, Status::Ok)).await.is_ok());
+        assert_eq!(seen(&mut chain, Vec::new(), &events), ["move 4 [0]"]);
+        assert!(!hub.open_in(SessionId(50), &events[0].id));
+    }
+
     // Property: a final row goes to the chain only after a W at or past its end, so no acknowledged epoch holds a
     // session that ends after its W; after the last actor ends, W is the end of the last session.
     // Source of truth: the invariant `sessions_beyond_data` of docs/spec/cli.md#doctor (no closed session ends after
