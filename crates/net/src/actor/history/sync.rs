@@ -697,6 +697,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         text: String,
         reserve: &mut Option<Permit>,
     ) -> Result<Socket, Status> {
+        // The permits of the request and of the local set are held from here on, also while it waits for the budget
+        // and its slot on an open socket.
+        self.credit(reserve);
         let mut socket = self.open(reserve).await.map_err(|answer| unsent(&answer))?;
         let reserved = reserve.as_ref().map_or(0, Permit::bytes);
         let most = self.ctx.shared.limits.neg_message_max;
