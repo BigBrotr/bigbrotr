@@ -159,14 +159,46 @@ async fn partitions(store: &Store, filter: &str) -> Result<Vec<u32>, Error> {
         .map_err(ch_error("read the partitions to rewrite"))
 }
 
-/// Whether `events` holds a row that `filter` finds: a partition with nothing left to do needs no room.
+/// Whether `events` holds a row that `filter` finds; it stops at the first.
 async fn any(store: &Store, filter: &str) -> Result<bool, Error> {
     store
         .clickhouse()
-        .query(&format!("SELECT count() > 0 FROM events WHERE {filter}"))
+        .query(&format!(
+            "SELECT count() > 0 FROM (SELECT 1 FROM events WHERE {filter} LIMIT 1)"
+        ))
         .fetch_one()
         .await
         .map_err(ch_error("read the rows to rewrite"))
+}
+
+/// The partitions of the richer rows where `rows` (`Rewrite::uncopied` or `Rewrite::copied` of a window) finds a row,
+/// smallest first: what a step has left. A partition with nothing left needs no room.
+async fn left(
+    store: &Store,
+    rewrite: Rewrite,
+    rows: fn(Rewrite, &str) -> String,
+) -> Result<Vec<u32>, Error> {
+    let richer = partitions(store, &rewrite.rows(rewrite.richer())).await?;
+    let mut left = Vec::new();
+    for p in room::smallest_first(store, "events", richer).await? {
+        if any(store, &rows(rewrite, &window(p))).await? {
+            left.push(p);
+        }
+    }
+    Ok(left)
+}
+
+/// The next partition that the steps after `step` rewrite: of the copies (step 2), then of the deletes (step 3).
+pub(super) async fn next(store: &Store, rewrite: Rewrite, step: u8) -> Result<Option<u32>, Error> {
+    if step < 2
+        && let Some(&p) = left(store, rewrite, Rewrite::uncopied).await?.first()
+    {
+        return Ok(Some(p));
+    }
+    Ok(left(store, rewrite, Rewrite::copied)
+        .await?
+        .first()
+        .copied())
 }
 
 impl Rewrite {
@@ -195,11 +227,7 @@ impl Rewrite {
 /// so a run that stopped for room takes no room twice.
 pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<(), Stop> {
     let ch = store.clickhouse();
-    let richer = partitions(store, &rewrite.rows(rewrite.richer())).await?;
-    for p in room::smallest_first(store, "events", richer).await? {
-        if !any(store, &rewrite.uncopied(&window(p))).await? {
-            continue;
-        }
+    for p in left(store, rewrite, Rewrite::uncopied).await? {
         room::check(store, "events", p).await?;
         lock.prove().await?;
         ch.query(&format!(
@@ -226,11 +254,7 @@ pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Resu
 /// deleted, each id once.
 pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
     let mut deleted = 0;
-    let richer = partitions(store, &rewrite.rows(rewrite.richer())).await?;
-    for p in room::smallest_first(store, "events", richer).await? {
-        if !any(store, &rewrite.copied(&window(p))).await? {
-            continue;
-        }
+    for p in left(store, rewrite, Rewrite::copied).await? {
         room::check(store, "events", p).await?;
         deleted += delete_marked(store, lock, "events", &rewrite.copied(&window(p)), "id").await?;
     }

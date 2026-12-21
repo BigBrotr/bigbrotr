@@ -128,7 +128,7 @@ pub(crate) async fn with_go_ahead<T>(db: &TempDb, work: impl Future<Output = T>)
 // Property: with the `governor` row at the history guard (credit 0, bulk work paused) and then at the collection
 // guard (every live subscription closed, bulk work stopped), `prune --before` waits for no go-ahead: the drop runs,
 // and no part of a dropped partition holds a row afterwards, active or waiting for removal, so the space is free at
-// once. The rewrites of v0.5 (`--kind 4 --to lean`, `--author`) are refused (exit 2) at the collection guard with no
+// once. The rewrites of v0.5 (`--kind 4 --to lean`, `--author`) are refused (exit 1) at the collection guard with no
 // `prune_log` row, and run to `done` at the history guard (smallest partition first: `room::tests::smallest_first`).
 // Source of truth: docs/spec/flow.md#disk ("Dropping whole partitions ... runs under every guard, also the collection
 // guard"; a rewrite "runs under the history guard, never under the collection guard"), the governor rows written here,
@@ -192,7 +192,8 @@ async fn prune_under_history_guard() {
                 let e = prune::apply(db.store(), action, Some(&name), false)
                     .await
                     .unwrap_err();
-                assert!(matches!(e, Error::PruneRefused { .. }), "{action:?}: {e}");
+                assert!(matches!(e, Error::PruneNoRoom { .. }), "{action:?}: {e}");
+                assert_eq!(e.exit_code(), 1);
                 assert!(e.to_string().contains("collection guard"), "{e}");
             }
         })

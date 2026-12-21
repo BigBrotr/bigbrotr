@@ -2676,15 +2676,17 @@ async fn engine_refusal(db: &TempDb, bytes: u64) {
         .unwrap();
 }
 
-// Property (restricted: a full disk; the review of #2192): with the engine refusal of `events` above the free space,
-// so free space is under the collection guard, `--kind 4 --to lean` and `--author` are refused (exit 2), as a dry run
-// too, and write no row. A `--to lean` stopped after step 0 then waits for room: `prune --before 2024-12` drops its
-// month beside it, the start of maintain (`finish_running`) finishes nothing and returns, and `doctor` exits 0 with
-// the warning; once the engine has room the next start finishes it, and each row of kind 4 left is `lean`. A form by
-// key stopped after step 2 waits the same way, without a pause of collect. Before the fix, the drop and the start ran
-// the insert of the waiting row first and failed with it. Source of truth: docs/spec/flow.md#disk ("The guards must
-// not block the way out"; a rewrite "never under the collection guard"; a drop "under every guard"),
-// docs/spec/data.md#prune-restart, and the rows read here.
+// Property (restricted: a full disk; the reviews of #2192): with the engine refusal of `events` above the free space,
+// so free space is under the collection guard, `--kind 4 --to lean` and `--author` are refused with exit 1 (not
+// enough disk), as a dry run too, and write no row. A `--to lean` stopped after step 0 then waits for room: `prune
+// --before 2024-12` drops its month beside it, the start of maintain (`finish_running`) finishes nothing and returns,
+// and `doctor` exits 0 with the warning. A third prune while the drop runs exits 1 and names both rows: the drop
+// runs in another process, the rewrite waits for room. Once the engine has room the next start finishes the rewrite,
+// and each row of kind 4 left is `lean`. A form by key stopped after step 2 waits the same way, without a pause of
+// collect. Before the fix, the drop and the start ran the insert of the waiting row first and failed with it. Source
+// of truth: docs/spec/flow.md#disk ("The guards must not block the way out"; a rewrite "never under the collection
+// guard"; a drop "under every guard"), docs/spec/cli.md#exit-codes (1: not enough disk), docs/spec/data.md#prune-restart
+// ("prune exits 1 and names it"), and the rows read here.
 #[tokio::test]
 async fn level_on_a_full_disk() {
     let (db, events) = form_setup().await;
@@ -2703,8 +2705,10 @@ async fn level_on_a_full_disk() {
             let e = prune::apply(db.store(), action, Some(&name), dry_run)
                 .await
                 .unwrap_err();
-            assert!(matches!(e, Error::PruneRefused { .. }), "{action:?}: {e}");
+            assert!(matches!(e, Error::PruneNoRoom { .. }), "{action:?}: {e}");
+            assert_eq!(e.exit_code(), 1);
             assert!(e.to_string().contains("collection guard"), "{e}");
+            assert!(e.to_string().ends_with("nothing was changed"), "{e}");
         }
     }
     assert!(forms_logged(&db).await.is_empty());
@@ -2715,12 +2719,23 @@ async fn level_on_a_full_disk() {
         .await
         .unwrap();
     engine_refusal(&db, u64::MAX / 2).await;
-    let doc = prune::before(
+    let third = async {
+        let e = prune::apply(db.store(), author, Some(&author.name()), false)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::PruneRunning { .. }), "{e}");
+        assert_eq!(e.exit_code(), 1);
+        assert_eq!(
+            e.to_string(),
+            "prune in progress: level kind 4 → lean, step 0 of 3, waits for room; prune in progress: months \
+             2024-11, step 2 of 3, in another process; this prune changed nothing"
+        );
+    };
+    let doc = prune::before_with(
         db.store(),
         month("2024-12"),
         History::LiveOnly,
-        Some("2024-12"),
-        false,
+        Hooks::awaiting(2, third),
     )
     .await
     .unwrap();
@@ -2773,6 +2788,171 @@ async fn level_on_a_full_disk() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+    doctor_clean(&db).await;
+}
+
+/// The rows of `events` of `pubkey` and of `sightings` of its events, each stored copy (no `FINAL`).
+async fn rows_of_author(db: &TempDb, pubkey: bigbrotr_core::PubKey) -> (u64, u64) {
+    let hex = hex::encode(pubkey.0);
+    let events: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events WHERE pubkey = unhex(?)")
+        .bind(&hex)
+        .fetch_one()
+        .await
+        .unwrap();
+    let sightings: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT count() FROM sightings WHERE (created_at, id) IN \
+             (SELECT created_at, id FROM events WHERE pubkey = unhex(?))",
+        )
+        .bind(&hex)
+        .fetch_one()
+        .await
+        .unwrap();
+    (events, sightings)
+}
+
+// Property (restricted: the disk fills during a run; the review of #2192): a form by key that loses its room before a
+// partition of a step stops there with exit 1 (not enough disk), names its row, frees the pause of collect and leaves
+// its row `running` at its last step: here `--author` with the engine refusal raised after step 2, so the author's
+// sightings are gone and its 8 events are still there, and `doctor` exits 0 with the warning. A start with no room
+// leaves the row as it is and takes no pause for it (the token of the collect fence stays); with room it finishes it,
+// the events go and `doctor` is clean. Source of truth:
+// docs/spec/data.md#prune ("Rewrites under a full disk"), docs/spec/cli.md#exit-codes, docs/spec/collect.md#prune-pause
+// (the pause is freed when no step runs), and the fixture: 4 months × 2 kinds per author, two sightings each.
+#[tokio::test]
+async fn stop_for_room_keeps_the_row() {
+    let (db, events) = form_setup().await;
+    let author = events[2].pubkey;
+    assert_eq!(rows_of_author(&db, author).await, (8, 16));
+    let e = prune::apply_with(
+        db.store(),
+        Action::Author(author),
+        Hooks::awaiting(2, engine_refusal(&db, u64::MAX / 2)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(e, Error::PruneNoRoom { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    let text = e.to_string();
+    assert!(text.contains("stopped for room"), "{text}");
+    assert!(
+        text.ends_with("its prune_log row 1 stays running at step 2 of 3"),
+        "{text}"
+    );
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+    assert_eq!(rows_of_author(&db, author).await, (8, 0));
+    assert_eq!(
+        forms_logged(&db)
+            .await
+            .iter()
+            .map(|r| (r.0.as_str(), r.3.as_str(), r.4))
+            .collect::<Vec<_>>(),
+        [("author", "running", 2)]
+    );
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert_eq!(
+        doc.prune.map(|p| (p.what, p.step)),
+        Some(("author".to_owned(), 2))
+    );
+    let token = fence_token(&db).await;
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    assert_eq!(fence_token(&db).await, token);
+
+    engine_refusal(&db, 0).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_ne!(fence_token(&db).await, token);
+    assert_eq!(rows_of_author(&db, author).await, (0, 0));
+    assert_eq!(forms_logged(&db).await[0].3, "done");
+    doctor_clean(&db).await;
+}
+
+/// The rows of kind 4 at `level`, each stored copy (no `FINAL`).
+async fn fours_at(db: &TempDb, level: &str) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM events WHERE kind = 4 AND level = ?")
+        .bind(level)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// Starts or stops the background merges of `events`, so a count of stored copies sees each copy written.
+async fn merges(db: &TempDb, verb: &str) {
+    db.clickhouse()
+        .query(&format!("SYSTEM {verb} MERGES events"))
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property (the review of #2192): `--to lean` writes only the copies still missing. The lean copies of 2024-12, and of
+// one row of 2025-01, are there before it, as a run that stopped after that partition and in the middle of the next
+// leaves them; the run then loses its room before its first partition and exits 1 with nothing written, and the
+// start with room writes the 8 copies left: before its deletes each of the 12 rows of kind 4 has one lean copy, no
+// more, and after it the 12 lean rows are all that is left of kind 4. Merges are stopped until the copies are
+// counted, so a doubled copy cannot merge away. Source of truth: docs/spec/data.md#prune ("Order of `--to`"; a step
+// that runs again writes only what is missing), the fixture (3 rows of kind 4 per month), and the copies written here
+// with SQL.
+#[tokio::test]
+async fn level_writes_only_missing_copies() {
+    let (db, events) = form_setup().await;
+    // Author 0, kind 4, 2025-01 (`form_events`).
+    let one = &events[13];
+    assert_eq!(one.kind.0, 4);
+    merges(&db, "STOP").await;
+    db.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT kind, pubkey, created_at, id, sig, tags, '', content_len, 'lean', ins FROM events FINAL \
+             WHERE kind = 4 AND (created_at >= ? AND created_at < ? OR id = unhex(?))",
+        )
+        .bind(month("2024-12").start_s())
+        .bind(month("2025-01").start_s())
+        .bind(hex::encode(one.id.0))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(
+        (fours_at(&db, "lean").await, fours_at(&db, "full").await),
+        (4, 12)
+    );
+    let lean = Action::Kind {
+        kind: 4,
+        to: Some(Poorer::Lean),
+        before: None,
+        stores: bigbrotr_core::Level::Lean,
+    };
+    let e = prune::apply_with(
+        db.store(),
+        lean,
+        Hooks::awaiting(0, engine_refusal(&db, u64::MAX / 2)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(e, Error::PruneNoRoom { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(e.to_string().contains("step 0 of 3"), "{e}");
+    assert_eq!(fours_at(&db, "lean").await, 4);
+
+    engine_refusal(&db, 0).await;
+    let copies = async {
+        assert_eq!(fours_at(&db, "lean").await, 12);
+        merges(&db, "START").await;
+    };
+    assert_eq!(
+        prune::finish_running_with(db.store(), Hooks::awaiting(2, copies))
+            .await
+            .unwrap(),
+        vec![1]
+    );
+    assert_eq!(
+        (fours_at(&db, "lean").await, fours_at(&db, "full").await),
+        (12, 0)
+    );
     doctor_clean(&db).await;
 }
 

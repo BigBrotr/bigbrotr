@@ -7,8 +7,12 @@
 //! The refusal is the one that maintain writes into the record tables (`disk::apply_engine_setting`), so this reads
 //! the engine and needs no file: the collection guard is 4/3 of it (`disk::thresholds`). A fresh `governor` row with
 //! the go-ahead `stop` is the collection guard too: collect computes it from `disk_free_min` of the file.
+//!
+//! One rule before step 0, before a start finishes a row, and before each partition: the room of the next partition
+//! that the steps rewrite. With none, the prune exits 1 (not enough disk: a retry with room goes on,
+//! docs/spec/cli.md#exit-codes), and a start leaves the row `running` and takes no pause for it.
 
-use super::{Form, Stop, partition_name};
+use super::{Form, Run, Stop, keys, level, partition_name};
 use crate::governor::{self, Bulk};
 use crate::ops::gigabytes;
 use crate::{Error, Store, ch_error, disk};
@@ -104,58 +108,88 @@ pub(super) async fn smallest_first(
     Ok(order(partitions, &sizes(store, table).await?))
 }
 
-/// Before the rewrite of partition `p` of `table`: `Err(NoRoom)` unless it may start now.
-pub(super) async fn check(store: &Store, table: &str, p: u32) -> Result<(), Stop> {
+/// Why the rewrite of partition `p` of `table` may not start now; `None` when it may.
+async fn refusal(store: &Store, table: &str, p: u32) -> Result<Option<String>, Error> {
     let bytes = sizes(store, table)
         .await?
         .iter()
         .find(|s| s.0 == p)
         .map_or(0, |s| s.1);
-    match Room::read(store, table).await?.refuses(bytes) {
-        None => Ok(()),
-        Some(why) => Err(Stop::NoRoom(format!(
-            "{why}: partition {} of {table}",
-            partition_name(p)
-        ))),
-    }
-}
-
-/// Before step 0 of a new rewrite: a refusal (exit 2) that writes no row unless its smallest partition of `events`
-/// may start now. The forms that drop pass.
-pub(super) async fn admit(store: &Store, form: &Form, partitions: &[u32]) -> Result<(), Error> {
-    if !form.rewrites() {
-        return Ok(());
-    }
-    let Some(&first) = smallest_first(store, "events", partitions.to_vec())
+    Ok(Room::read(store, table)
         .await?
-        .first()
-    else {
-        return Ok(());
+        .refuses(bytes)
+        .map(|why| format!("{why}: partition {} of {table}", partition_name(p))))
+}
+
+/// Before the rewrite of partition `p` of `table`: `Err(NoRoom)` unless it may start now.
+pub(super) async fn check(store: &Store, table: &str, p: u32) -> Result<(), Stop> {
+    match refusal(store, table, p).await? {
+        None => Ok(()),
+        Some(why) => Err(Stop::NoRoom(why)),
+    }
+}
+
+/// Why a rewrite at `step` may not go on now: the room of the next partition that its steps rewrite, with the keys of
+/// the run `id`. `None` for a drop and for a run with no partition left.
+async fn next_refusal(
+    store: &Store,
+    form: &Form,
+    id: u64,
+    step: u8,
+) -> Result<Option<String>, Error> {
+    let next = match form {
+        Form::Keys(select) => keys::next(store, id, *select, step).await?,
+        Form::Level(rewrite) => level::next(store, *rewrite, step)
+            .await?
+            .map(|p| ("events", p)),
+        Form::Months(_) | Form::Provenance(_) => None,
     };
-    match check(store, "events", first).await {
-        Ok(()) => Ok(()),
-        Err(Stop::Failed(e)) => Err(e),
-        Err(Stop::NoRoom(reason)) => Err(refused(reason)),
+    match next {
+        Some((table, p)) => refusal(store, table, p).await,
+        None => Ok(None),
     }
 }
 
-/// Before a start finishes a rewrite that stopped: why it waits, when the disk is under the collection guard now.
-/// Each partition checks its own room again.
-pub(super) async fn waits(store: &Store, form: &Form) -> Result<Option<String>, Error> {
-    if !form.rewrites() {
-        return Ok(None);
+/// Before step 0 of a new rewrite: `Err(PruneNoRoom)`, with no row written, unless its first partition may start now.
+pub(super) async fn admit(store: &Store, form: &Form) -> Result<(), Error> {
+    // Step 0 reads no key: a new run has none.
+    match next_refusal(store, form, 0, 0).await? {
+        None => Ok(()),
+        Some(why) => Err(Error::PruneNoRoom {
+            detail: format!(
+                "{why}; a prune by kind, author or id, or --to, needs room for one partition until maintain \
+                 compacts it; nothing was changed"
+            ),
+            fix: FIX.to_owned(),
+        }),
     }
-    Ok(Room::read(store, "events").await?.refuses(0))
 }
 
-fn refused(reason: String) -> Error {
-    Error::PruneRefused {
-        reason: format!("{reason}; a prune by kind, author or id needs room for one partition until maintain compacts it"),
-        fix: "free space first: bigbrotr prune --before YYYY-MM drops whole months under every guard (bigbrotr status \
-              --why disk lists them), then run this prune again"
-            .to_owned(),
+/// Before a start finishes a row that stopped: why it waits, by the room of its next partition. The start then leaves
+/// the row `running` and takes no pause for it.
+pub(super) async fn waits(store: &Store, run: &Run) -> Result<Option<String>, Error> {
+    next_refusal(store, &run.form, run.id, run.step).await
+}
+
+/// A run that stopped between two partitions for `why`: its row stays `running` at its last step.
+pub(super) fn stopped(run: &Run, why: &str) -> Error {
+    Error::PruneNoRoom {
+        detail: format!(
+            "prune {} stopped for room: {why}; the partitions before it are done, and its prune_log row {} stays \
+             running at step {} of 3",
+            run.form.describe(),
+            run.id,
+            run.step
+        ),
+        fix: format!(
+            "{FIX}: it goes on from step {}, as does the next start of maintain",
+            run.step
+        ),
     }
 }
+
+const FIX: &str = "free space first: bigbrotr prune --before YYYY-MM drops whole months under every guard (bigbrotr \
+                   status --why disk lists them), then run this prune again";
 
 #[cfg(test)]
 mod tests {
@@ -193,6 +227,15 @@ mod tests {
         // No refusal in the engine: any partition that fits the disk.
         assert!(room(10, 0, false).refuses(9).is_none());
         assert!(room(10, 0, false).refuses(10).is_some());
+        // A row whose next partition is 150 waits with free space at the collection guard: the room of the partition
+        // decides, not the guard alone (the review of #2192).
+        assert!(room(400, 300, false).refuses(0).is_none());
+        assert!(
+            room(400, 300, false)
+                .refuses(150)
+                .unwrap()
+                .contains("not above the engine refusal")
+        );
         // A refusal near the top of u64: 4/3 of it saturates at u64::MAX, above any free space.
         assert!(
             room(u64::MAX - 1, u64::MAX - 10, false)

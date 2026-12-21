@@ -1271,6 +1271,8 @@ Type the import number to confirm: 2
 ✓ removed import 2 · space returns as maintain compacts 14 partitions · statistics rebuild started: bigbrotr status
 ```
 
+A rewrite (`--kind`, `--author`, `--id`, `--to`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Before its first partition it has changed nothing. Between two partitions the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
+
 Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 
 <a id="refetch"></a>

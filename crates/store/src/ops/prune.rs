@@ -329,8 +329,6 @@ pub(super) async fn run(store: &Store, args: Args) -> Result<PruneDoc, Error> {
 pub struct PruneDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: PruneFormat,
-    /// `false` when a prune by kind, author or id stopped for room before its last partition: its `prune_log` row
-    /// stays `running` and the next prune or start of maintain with room goes on (docs/spec/flow.md#disk).
     pub ok: bool,
     /// The form, as `what` of its `prune_log` row: `months` (`--before`), `provenance`, `kind`, `level`
     /// (`--kind --to`), `author` or `id`.
@@ -454,7 +452,7 @@ async fn act(
     if dry_run {
         let plan = Plan::read(store, &action).await?;
         if let Some(form) = &plan.form {
-            room::admit(store, form, &plan.months).await?;
+            room::admit(store, form).await?;
         }
         return Ok(plan.doc(&action, true, None, Vec::new(), Vec::new(), None));
     }
@@ -482,30 +480,29 @@ async fn act(
     };
     // Before the row of step 0: a rewrite with no room and a prune that gives up in the wait have written nothing
     // (docs/spec/flow.md#disk, docs/spec/collect.md#prune-pause).
-    room::admit(store, &form, &plan.months).await?;
+    room::admit(store, &form).await?;
     let pause = if form.removes_events() {
         Some(Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?)
     } else {
         None
     };
     let mut run = Run::start(store, &lock, form).await?;
-    let (ok, rebuilds) = match steps(store, &lock, pause, &mut run, &mut hooks).await {
-        Ok(rebuilds) => (true, rebuilds),
+    let rebuilds = match steps(store, &lock, pause, &mut run, &mut hooks).await {
+        Ok(rebuilds) => rebuilds,
+        // Not enough disk: exit 1, as a retry with room goes on (docs/spec/cli.md#exit-codes).
         Err(Stop::NoRoom(reason)) => {
-            tracing::warn!(id = run.id, %reason, "the prune stopped for room: its row stays running");
-            (false, Vec::new())
+            lock.release().await?;
+            return Err(room::stopped(&run, &reason));
         }
         Err(Stop::Failed(e)) => return Err(e),
     };
     lock.release().await?;
     let free = crate::disk::volume(store).await?.free;
-    let mut doc = Plan {
+    Ok(Plan {
         rows: run.rows,
         ..plan
     }
-    .doc(&action, false, Some(run.id), finished, rebuilds, Some(free));
-    doc.ok = ok;
-    Ok(doc)
+    .doc(&action, false, Some(run.id), finished, rebuilds, Some(free)))
 }
 
 /// Why the steps of a run ended before `done`.
@@ -868,16 +865,28 @@ async fn freed(
 struct Lock(JobLock);
 
 impl Lock {
-    /// `Err(PruneRunning)` while another process holds it.
+    /// `Err(PruneRunning)` while another process holds it, which names each `running` row: a rewrite with no room
+    /// waits, and no process runs it (docs/spec/data.md#prune-restart).
     async fn take(store: &Store) -> Result<Lock, Error> {
         if let Some(lock) = JobLock::try_take(store, Key::PRUNE).await? {
             return Ok(Lock(lock));
         }
-        let detail = match Run::running(store).await?.first() {
-            Some(r) => format!("{}, in another process", r.progress()),
-            None => "another process holds the prune lock".to_owned(),
-        };
-        Err(Error::PruneRunning { detail })
+        let mut named = Vec::new();
+        let mut runs = false;
+        for r in Run::running(store).await? {
+            if room::waits(store, &r).await?.is_some() {
+                named.push(format!("{}, waits for room", r.progress()));
+            } else {
+                runs = true;
+                named.push(format!("{}, in another process", r.progress()));
+            }
+        }
+        if !runs {
+            named.insert(0, "another process holds the prune lock".to_owned());
+        }
+        Err(Error::PruneRunning {
+            detail: named.join("; "),
+        })
     }
 
     /// Proves that the lock is still held (docs/spec/data.md#prune-restart). The client never connects again and
@@ -933,7 +942,7 @@ async fn finish_locked(
     for mut run in Run::running(store).await? {
         // A rewrite with no room waits, and its row stays `running`: a drop under the same full disk, and the start
         // of maintain, must not wait for it (docs/spec/flow.md#disk: "the guards must not block the way out").
-        if let Some(reason) = room::waits(store, &run.form).await? {
+        if let Some(reason) = room::waits(store, &run).await? {
             tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
             continue;
         }
@@ -1118,12 +1127,6 @@ impl Form {
     /// `--to` keep every body.
     fn removes_events(&self) -> bool {
         matches!(self, Form::Months(_) | Form::Keys(_))
-    }
-
-    /// A form that deletes rows or writes poorer copies in place of dropping partitions needs room for one partition
-    /// until maintain compacts it (docs/spec/flow.md#disk); a drop runs under every guard.
-    fn rewrites(&self) -> bool {
-        matches!(self, Form::Keys(_) | Form::Level(_))
     }
 
     /// The months of a drop, the `removed` marker; empty for the other forms.
@@ -1510,7 +1513,6 @@ async fn queue_rebuilds(
     Ok(names)
 }
 
-/// The name of a partition value: `before 2020`, `from 2040` or `YYYY-MM`.
 /// The `created_at` of the partition `p` of `events` and `sightings`: before 2020, from 2040, or one month
 /// (docs/spec/data.md#partitions).
 fn window(p: u32) -> String {
@@ -1528,6 +1530,7 @@ fn window(p: u32) -> String {
     }
 }
 
+/// The name of a partition value: `before 2020`, `from 2040` or `YYYY-MM`.
 fn partition_name(v: u32) -> String {
     match v {
         BEFORE_2020 => "before 2020".to_owned(),
@@ -1730,14 +1733,6 @@ impl PruneDoc {
         }
         let _ = match self.free_bytes {
             None => writeln!(s, "dry run: nothing was changed"),
-            Some(free) if !self.ok => writeln!(
-                s,
-                "{} stopped for room: the next partition would leave free space ({} now) under the collection guard or \
-                 the engine refusal; the partitions before it are done. Free space (bigbrotr prune --before \
-                 YYYY-MM), then run this prune again: it goes on from there, as does the next start of maintain",
-                marks.error,
-                gigabytes(free)
-            ),
             Some(_) if self.what == "level" => writeln!(
                 s,
                 "{} rewrote {} rows to {to} · queued {n} partition{} · progress: bigbrotr status",
