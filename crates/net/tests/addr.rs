@@ -129,7 +129,10 @@ mod addr {
             (collect.other_sockets, collect.requests_per_minute),
             (OTHER_SOCKETS, REQUESTS_PER_MINUTE)
         );
-        let rows: [(&str, usize, usize); 10] = [
+        let refusal_row = "| after a refusal | collect's request rate halves (down to 1 a minute), then rises by 1 \
+                                   every 10 min without a refusal | — | the host pause ([#backoff](#backoff)) | nothing \
+                                   new goes out |";
+        let rows: [(&str, usize, usize); 13] = [
             (
                 "| connection opens | 4 a second, shared |",
                 4,
@@ -167,15 +170,19 @@ mod addr {
                 n(Part::CENSUS.requests_per_minute),
             ),
             (
-                "collect's request rate halves (down to 1 a minute)",
-                1,
-                n(REQUESTS_FLOOR),
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute | 2 a minute | 20 a minute |",
+                20,
+                n(REQUESTS_PER_MINUTE + Part::CENSUS.requests_per_minute),
             ),
+            (refusal_row, 1, n(REQUESTS_FLOOR)),
             (
-                "then rises by 1 every 10 min without a refusal",
+                refusal_row,
                 600,
                 usize::try_from(RISE_EVERY.as_secs()).unwrap(),
             ),
+            // The collect cell halves; the census cell is "—": a refusal gives the census only the host pause.
+            (refusal_row, 1, usize::from(collect.halves)),
+            (refusal_row, 0, usize::from(Part::CENSUS.halves)),
         ];
         let section = limits_section();
         for (row, written, code) in rows {
@@ -1473,11 +1480,12 @@ mod addr {
 
     /// Property: a table with the part of the census gives 4 `Kind::Other` places on an address outside the CDN ranges
     /// (a dial beyond waits for a returned place), no cap on a CDN address, and still 32 live places; and 2
-    /// requests to a host in any minute, the third one minute after the first, each host its own 2. A refusal halves
-    /// the 2 to 1, and the rate rises back to 2, never above. Restricted: a lower part while 6 places are held gives
-    /// no place until 3 are held. Race: a dial that waits for a place gets one when the part is raised, with no place
-    /// returned. Source of truth: the census column of docs/spec/collect.md#limits (other sockets 4, requests 2 a
-    /// minute, CDN addresses exempt), docs/spec/census.md#pace rule 3; the counts worked out by hand.
+    /// requests to a host in any minute, the third one minute after the first, each host its own 2. A refusal pauses
+    /// the host and halves nothing: after the pause, 2 requests at once. Restricted: a lower part while 6 places are
+    /// held gives no place until 3 are held. Race: a dial that waits for a place gets one when the part is raised,
+    /// with no place returned. Source of truth: the census column of docs/spec/collect.md#limits (other sockets 4,
+    /// requests 2 a minute, "—" after a refusal, CDN addresses exempt), docs/spec/census.md#pace rules 3 and 4 (a
+    /// refusal pauses the host); the counts worked out by hand.
     #[tokio::test]
     async fn census_part() {
         let clock = FakeClock::new();
@@ -1516,12 +1524,21 @@ mod addr {
         clock.advance(MINUTE - 2 * SECOND);
         let _third = table.try_request(&r).unwrap();
         assert!(table.try_request(&r).is_err());
-        table.on_refused(&r);
-        assert_eq!(table.ceiling(&r), 1);
-        clock.advance(RISE_EVERY);
-        assert_eq!(table.ceiling(&r), 2);
-        clock.advance(RISE_EVERY * 10);
-        assert_eq!(table.ceiling(&r), 2);
+
+        // A refusal gives the census only the pause of its host: the ceiling stays 2, and when the pause has ended
+        // both requests of the minute go out at once.
+        let refuser = relay(0, 3);
+        let pause = table.refused(&refuser, Refusal::Http(429), None, 0);
+        table.on_refused(&refuser);
+        assert_eq!(table.ceiling(&refuser), 2);
+        let left = u64::try_from(pause.until_ms - clock.unix_ms()).unwrap();
+        clock.advance(Duration::from_millis(left) + SECOND);
+        assert_eq!(table.paused(&refuser), None);
+        for _ in 0..2 {
+            let _slot = table.try_request(&refuser).unwrap();
+        }
+        assert_eq!(table.try_request(&refuser).unwrap_err(), MINUTE);
+        assert_eq!(table.ceiling(&refuser), 2);
 
         // A collect table lowered to the part of the census while it holds 6 places of an address.
         let lowered = Table::new(clock.clone(), &NetMetrics::default());

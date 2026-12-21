@@ -43,7 +43,7 @@ pub const LIVE_SOCKETS: usize = 32;
 pub const OTHER_SOCKETS: usize = 12;
 /// Requests of collect per host in any minute while no refusal came.
 pub const REQUESTS_PER_MINUTE: u32 = 18;
-/// Each refusal halves the request rate of the host, down to this.
+/// Each refusal halves the request rate of the host, down to this, under a part that halves (`Part::halves`).
 pub const REQUESTS_FLOOR: u32 = 1;
 /// After a refusal the rate rises by 1 a minute each time this passes without a refusal.
 pub const RISE_EVERY: Duration = Duration::from_secs(600);
@@ -112,30 +112,35 @@ pub enum Kind {
 }
 
 /// The part of one role in the limits that collect and the census share (docs/spec/collect.md#limits, the census
-/// column; docs/spec/census.md#pace, rules 2 and 3): the `Kind::Other` sockets of an address and the requests of a
-/// host in any minute. A table holds the part of collect until `Table::part` sets another.
+/// column; docs/spec/census.md#pace, rules 2 to 4): the `Kind::Other` sockets of an address, the requests of a host in
+/// any minute, and what a refusal does to them. A table holds the part of collect until `Table::part` sets another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part {
     /// The cap of `Kind::Other` sockets on an address outside the CDN ranges.
     pub other_sockets: usize,
-    /// The request ceiling of a host while no refusal came: a refusal halves it, down to `REQUESTS_FLOOR`.
+    /// The request ceiling of a host while no refusal came.
     pub requests_per_minute: u32,
+    /// A refusal halves the request ceiling of the host, down to `REQUESTS_FLOOR`, and it rises by 1 each
+    /// `RISE_EVERY` (collect). Else a refusal gives the host only its pause (the census).
+    pub halves: bool,
 }
 
 impl Part {
-    /// The part of the census: 4 check sockets on an address, 2 requests to a host in any minute.
+    /// The part of the census: 4 check sockets on an address, 2 requests to a host in any minute, and no halving.
     pub const CENSUS: Part = Part {
         other_sockets: 4,
         requests_per_minute: 2,
+        halves: false,
     };
 }
 
 impl Default for Part {
-    /// The part of collect: `OTHER_SOCKETS`, `REQUESTS_PER_MINUTE`.
+    /// The part of collect: `OTHER_SOCKETS`, `REQUESTS_PER_MINUTE`, halved by a refusal.
     fn default() -> Self {
         Self {
             other_sockets: OTHER_SOCKETS,
             requests_per_minute: REQUESTS_PER_MINUTE,
+            halves: true,
         }
     }
 }
@@ -362,12 +367,15 @@ impl Default for Host {
 }
 
 impl Host {
-    /// The request rate, at most `max`, halves, down to `REQUESTS_FLOOR`.
-    fn halve(&mut self, now: Duration, max: u32) {
-        self.ceiling = Ceiling {
-            rate: (self.ceiling.at(now, max) / 2).max(REQUESTS_FLOOR),
-            since: now,
-        };
+    /// A refusal: under a `part` that halves, the request rate, at most the ceiling of the part, halves, down to
+    /// `REQUESTS_FLOOR`; under one that does not, it stays.
+    fn halve(&mut self, now: Duration, part: Part) {
+        if part.halves {
+            self.ceiling = Ceiling {
+                rate: (self.ceiling.at(now, part.requests_per_minute) / 2).max(REQUESTS_FLOOR),
+                since: now,
+            };
+        }
     }
 
     /// The rest of the refusal pause at `unix_ms`, if any.
@@ -857,23 +865,24 @@ impl Table {
             .map_or(max, |h| h.ceiling.at(now, max))
     }
 
-    /// `relay` refused a request or a connection: the request rate of its host halves, down to `REQUESTS_FLOOR`.
+    /// `relay` refused a request or a connection: the request rate of its host halves, down to `REQUESTS_FLOOR`,
+    /// under a part that halves (`Part::halves`).
     pub fn on_refused(&self, relay: &RelayUrl) {
         let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
-        let max = state.part.requests_per_minute;
+        let part = state.part;
         state
             .host(relay, unix_ms, &self.inner.metrics)
-            .halve(now, max);
+            .halve(now, part);
     }
 
     /// `relay` answered `refusal` now, with its own wait `own_s` (docs/spec/collect.md#backoff): the pause of its
     /// host starts, or doubles in a run of refusals (`Pause::next`, `spread` as there), and the request rate of the
-    /// host halves (`on_refused`). A refusal that comes while the pause of its host runs answers a request sent
-    /// before the pause: it lengthens the pause to its own value at most, and neither doubles the pause nor halves
-    /// the rate again, so the sessions of a host refused in one instant make one refusal. Every refusal counts in
-    /// `bb_net_refused_total`. Returns the pause in force.
+    /// host halves under a part that halves (`on_refused`). A refusal that comes while the pause of its host runs
+    /// answers a request sent before the pause: it lengthens the pause to its own value at most, and neither doubles
+    /// the pause nor halves the rate again, so the sessions of a host refused in one instant make one refusal. Every
+    /// refusal counts in `bb_net_refused_total`. Returns the pause in force.
     pub fn refused(
         &self,
         relay: &RelayUrl,
@@ -889,7 +898,7 @@ impl Table {
             .get_or_create(&AnswerLabel::of(refusal))
             .inc();
         let mut state = self.inner.state();
-        let max = state.part.requests_per_minute;
+        let part = state.part;
         let host = state.host(relay, unix_ms, metrics);
         let pause = match (host.paused_for(unix_ms), host.pause) {
             (Some(_), Some(running)) => {
@@ -901,7 +910,7 @@ impl Table {
             }
             _ => {
                 let prev = host.pause.map_or(0, |p| p.wait_s);
-                host.halve(now, max);
+                host.halve(now, part);
                 Pause::next(refusal, own_s, prev, unix_ms, spread)
             }
         };
