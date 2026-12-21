@@ -1744,23 +1744,30 @@ mod host {
         t.duration_since(UNIX_EPOCH).unwrap().as_secs() / 3_600
     }
 
-    // Property: `relay probe` against a replay relay counts its new connection in the `conns_hour` of the relay; with
-    // the host's 60 connections of the hour already counted, or the host paused, it exits 1 with the wait named and
-    // opens no socket; with PostgreSQL unreachable it opens none either: no dial without its count. It writes no
-    // `checks` row. Source of truth: the upgrades that the replay server counted, `relay_status` read by SQL, the
-    // limits of docs/spec/collect.md#limits (60 a host per UTC clock hour; the pause wins), and
-    // docs/spec/cli.md#exit-codes (1: a retry later can pass).
+    // Property: `relay probe` against a replay relay counts its new connection in the `conns_hour` of the relay, not
+    // of another relay of its host with a lower id; with the host's 60 connections of the hour already counted, or
+    // the host paused, it exits 1 with the wait named and opens no socket; with PostgreSQL unreachable it opens none
+    // either: no dial without its count. It writes no `checks` row. Source of truth: the upgrades that the replay
+    // server counted, `relay_status` read by SQL, the limits of docs/spec/collect.md#limits (12 a relay and 60 a host
+    // per UTC clock hour; the pause wins), and docs/spec/cli.md#exit-codes (1: a retry later can pass).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cli_in_budget() {
         let db = TempDb::new().await;
         let pg = urls(&db).1;
         let net = relay().await;
         let url = format!("ws://relay.test:{}", net.addr(0).port());
+        // Another relay of the host, with the lower id: the probe counts in the row of the relay it dials.
+        let other = db
+            .store()
+            .relay_id(&canonical(&format!("{url}/other")).unwrap(), "operator")
+            .await
+            .unwrap();
         let relay = db
             .store()
             .relay_id(&canonical(&url).unwrap(), "operator")
             .await
             .unwrap();
+        assert!(other.0 < relay.0);
         let key = i32::try_from(relay.0).unwrap();
         let upgrades = || net.counters(0).upgrades.len();
         let conns = async || -> i16 {
@@ -1795,13 +1802,8 @@ mod host {
         );
         assert_eq!(upgrades(), 1);
 
-        // The host at its 60 of this hour, all of another relay of the host. A case in which the UTC hour turned runs
-        // again: its 60 were of the hour before.
-        let other = db
-            .store()
-            .relay_id(&canonical(&format!("{url}/other")).unwrap(), "operator")
-            .await
-            .unwrap();
+        // The host at its 60 of this hour, all of the other relay. A case in which the UTC hour turned runs again: its
+        // 60 were of the hour before.
         let c = Coordination::connect(&pg).await.unwrap();
         let (code, doc, before, at) = loop {
             let at = SystemTime::now();
