@@ -166,6 +166,7 @@ async fn guard_closes_subscriptions() {
     });
     let (items, items_rx) = mpsc::channel(512);
     let (acks_tx, mut acks) = watch::channel(None);
+    let cold = writer.cold();
     let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
     let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
@@ -189,6 +190,7 @@ async fn guard_closes_subscriptions() {
         evidence: None,
         provenance: true,
         clock: Arc::new(store_chain::Wall),
+        cold,
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -786,6 +788,7 @@ impl Role {
             evidence: Some(Evidence::new(shared.table.clone())),
             provenance: true,
             clock: wiring.stage,
+            cold: cold.clone(),
         };
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();

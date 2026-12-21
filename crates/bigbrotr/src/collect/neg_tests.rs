@@ -154,6 +154,7 @@ impl<'a> Harness<'a> {
         });
         let (items, items_rx) = mpsc::channel(512);
         let (acks_tx, acks) = watch::channel(None);
+        let cold = writer.cold();
         let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let store = Arc::new(db.store_as("collect").await);
@@ -173,6 +174,7 @@ impl<'a> Harness<'a> {
             evidence: None,
             provenance: true,
             clock: Arc::new(chain::Wall),
+            cold,
         };
         let unserved_ids = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);

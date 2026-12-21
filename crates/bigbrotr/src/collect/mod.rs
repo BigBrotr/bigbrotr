@@ -372,6 +372,7 @@ impl Inputs<'_> {
             evidence: Some(evidence::Evidence::new(shared.table.clone())),
             provenance,
             clock: Arc::new(chain::Wall),
+            cold: chain_out.cold.clone(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let tls: HashMap<_, _> = relays.iter().map(|(id, url, _)| (*id, url.tls())).collect();
