@@ -1,15 +1,29 @@
-# bigbrotr.toml: the first file, with every key of v0.1. Every key: docs/spec/config.md
+# bigbrotr.toml: the first file, with every key that this build reads. A line that starts with "#" shows the default
+# and why. Every key: docs/spec/config.md
 # Check a change before a restart: bigbrotr config check
 # The file holds no secrets and no engine addresses: those are BIGBROTR_* variables and secret files.
 
 [collect]
-# Required in v0.1: the relays to collect. Each URL is read in its canonical form; a duplicate is a warning.
+# Required in this build: the relays to collect. Each URL is read in its canonical form; a duplicate is a warning.
 relays = ["wss://relay.damus.io", "wss://nos.lol"]
-# networks = ["clearnet"]            # the only network of v0.1; "tor" comes at v0.5
+# networks = ["clearnet"]            # "tor" comes at v0.5: one more service and a legal choice, never on silently
+# since = "all"                      # the oldest created_at that history asks for: the whole history, fetched once
+# provenance = "all"                 # write the sightings: about 52 B an event; history keeps its per-relay sets
+# default = "full"                   # the level of a kind that no rule covers: every byte an analysis can read stays
 # max_event_size = "512KiB"          # "1KiB" to "512KiB"; a larger event is rejected and counted
+
+# [collect.kinds]
+# encrypted = "lean"                 # ciphertext has no use for analysis; sender, recipient tag, time and size stay
+
+# [census]
+# canary = []                        # not applied in this build (#1759): its census runs no canary probe
 
 [resources]
 # Required: the memory of the whole stack, engines included, with a unit ("GB" = 10^9 B, "GiB" = 2^30 B).
 # At least "6GB". Every memory limit comes from it: config check prints the split.
 memory = "6GB"
-# connections = "auto"               # one socket per listed relay, as many as the collect share holds
+# disk_free_min = "auto"             # max(10 GB, 1.2 x the largest record partition): a merge needs one partition free
+# bandwidth = "5MB/s"                # the ceiling of history and audit downloads; live has none
+# transfer_per_month = "0"           # no limit; config check prints the expected live traffic of a month
+# new_connections_per_second = 20    # not applied in this build (#1918): collect paces new connections per address
+# connections = "auto"               # not applied in this build (#645): a live socket per listed relay, no cap

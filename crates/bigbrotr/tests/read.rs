@@ -283,28 +283,63 @@ async fn refusal_lines() {
     }
 }
 
+/// The characters that no output prints raw, beyond the C0 controls that every JSON writer escapes: DEL, C1 controls
+/// (U+0085, the CSI U+009B), each bidirectional and invisible character of docs/spec/security.md#output, and the
+/// others of their kind that `render::inert` escapes (the Arabic letter mark, the line and paragraph separators, the
+/// word joiner, the byte order mark).
+const HIDDEN: &str = "\u{7f}\u{80}\u{85}\u{9b}\u{9f}\u{61c}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\u{2028}\u{2029}\
+                      \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2060}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}";
+
+/// The JSON line of `out`: one document, with no control byte but its last line feed and no character of `HIDDEN`.
+fn inert_json(out: &Output) -> Value {
+    let line = text(&out.stdout);
+    let body = line
+        .strip_suffix('\n')
+        .unwrap_or_else(|| panic!("no line feed at the end: {line:?}"));
+    assert!(
+        !body.chars().any(|c| c.is_control() || HIDDEN.contains(c)),
+        "{body:?}"
+    );
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {body}"))
+}
+
 // Property: `bigbrotr event` of an event whose content, tags and author fields hold markup, a terminal escape
-// sequence, C0 and C1 controls and U+202E prints no control byte but the line ends, and U+202E as the visible escape
-// `\u{202e}`; `--raw` prints it as JSON with no control byte and no U+202E, that reads back as the same content.
-// Source of truth: docs/spec/security.md#output (the fixture of `hostile_content_is_inert` and the test
-// `terminal_output_is_inert`), RFC 8259 section 7 (a `\u` escape is the same character).
+// sequence, C0 and C1 controls, DEL and each bidirectional and invisible character prints no control byte but the line
+// ends, and U+202E as the visible escape `\u{202e}`; `--raw` and `--json` print JSON with no control byte but the last
+// line feed and none of those characters, that reads back as the same content and tags. So do `relay show --json` of
+// a relay whose refused answer names that string as its `server` header, and the problem of `--json` of a usage error
+// whose argument holds it. Source of truth: docs/spec/security.md#output (the fixture of `hostile_content_is_inert`
+// and the test `terminal_output_is_inert`), RFC 8259 section 7 (a `\u` escape is the same character), the C0 and C1
+// ranges of ECMA-48.
 #[tokio::test]
 async fn terminal_output_is_inert() {
     let db = record::database().await;
-    let hostile = "<script>alert(1)</script> \"><img src=x onerror=alert(1)> javascript:alert(1) \
-                   https://evil.example/i.png \u{1b}[31mred\u{202e}txt\u{7}bell\u{85}next\u{7f}del\ttab\r\n2nd line";
+    let hostile = format!(
+        "<script>alert(1)</script> \"><img src=x onerror=alert(1)> javascript:alert(1) \
+         https://evil.example/i.png \u{1b}[31mred\u{202e}txt\u{7}bell\u{85}next\u{7f}del\ttab\r\n2nd line {HIDDEN}"
+    );
     let e = Ev {
         id: record::hex_of(1, 1),
         pubkey: record::hex_of(2, 1),
         kind: 1,
         created_at: u64::try_from(record::now_ms() / 1000).unwrap() - 600,
         tags: vec![
-            vec!["t".into(), "a\u{202e}b\u{1b}[2J".into()],
+            vec!["t".into(), format!("a\u{202e}b\u{1b}[2J{HIDDEN}")],
             vec!["client".into(), "<b>x</b>".into()],
         ],
-        content: hostile.to_owned(),
+        content: hostile.clone(),
     };
     record::event(&db, &e).await;
+    let now = record::now_ms();
+    let url = "wss://inert.example";
+    record::registry(&db, &[R::active(1, url, 1, "up")], now).await;
+    record::rounds(&db, now - 3 * HOUR, now).await;
+    let mut rows = record::answered(1, 1, now - 2 * HOUR).to_vec();
+    let mut refused = record::refused_round(1, 1, now - HOUR, 429);
+    refused[0].retry_after = Some("600");
+    refused[0].server = Some(HIDDEN);
+    rows.extend(refused);
+    record::checks(&db, &rows).await;
     let file = config(&db, "inert", &["wss://listed.example.net"], None);
     let env = env(&db, &file).await;
     let out = bigbrotr(&["event", &e.id], &env, "");
@@ -318,21 +353,40 @@ async fn terminal_output_is_inert() {
         "{shown:?}"
     );
     assert!(shown.contains("del\\u{0009}tab"), "{shown}");
-    assert!(!shown.contains('\u{202e}'), "{shown:?}");
+    assert!(!shown.chars().any(|c| HIDDEN.contains(c)), "{shown:?}");
     assert!(shown.contains("red\\u{202e}txt"), "{shown}");
     assert!(shown.contains("\\u{001b}[31m"), "{shown}");
 
     let out = bigbrotr(&["event", &e.id, "--raw"], &env, "");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let raw = text(&out.stdout);
-    assert!(
-        !raw.trim_end_matches('\n').chars().any(char::is_control),
-        "{raw:?}"
-    );
-    assert!(!raw.contains('\u{202e}'), "{raw:?}");
-    let signed: Value = serde_json::from_str(&raw).unwrap();
+    let signed = inert_json(&out);
     assert_eq!(signed["content"], hostile);
-    assert_eq!(signed["tags"][0][1], "a\u{202e}b\u{1b}[2J");
+    assert_eq!(signed["tags"][0][1], e.tags[0][1]);
+
+    let out = bigbrotr(&["event", &e.id, "--json"], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let doc = inert_json(&out);
+    assert_eq!(doc["event"]["content"], hostile);
+    assert_eq!(doc["event"]["tags"][0][1], e.tags[0][1]);
+
+    let out = bigbrotr(&["relay", "show", url, "--json"], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let doc = inert_json(&out);
+    assert_eq!(doc["refused"]["answer"]["server"], HIDDEN, "{doc}");
+
+    let wrong = format!("--x{HIDDEN}");
+    let out = bigbrotr(&["--json", "event", &e.id, &wrong], &env, "");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let doc = inert_json(&out);
+    assert_eq!(doc["type"], "/docs/problems#usage", "{doc}");
+    // clap drops the controls of an argument from its error; the bidirectional and invisible characters stay.
+    assert!(
+        doc["detail"]
+            .as_str()
+            .unwrap()
+            .contains("\u{202e}\u{2060}\u{2066}"),
+        "{doc}"
+    );
 }
 
 // Property: `relay add <url>` validates a replay relay in the CLI process: it becomes an `active` relay with a

@@ -6,10 +6,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::read;
+use bigbrotr_core::url::canonical;
+use bigbrotr_store::testkit::fresh_name;
+
 use super::release::{BINARY, IMAGE, var};
+use super::{read, root, shares};
 
 fn run(cmd: &mut Command) -> Output {
     let out = cmd.output().unwrap();
@@ -23,17 +25,6 @@ fn run(cmd: &mut Command) -> Output {
 
 fn docker(args: &[&str]) -> Output {
     run(Command::new("docker").args(args))
-}
-
-/// A name of this test run: seconds, process id and nanoseconds.
-fn unique() -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    format!(
-        "t_{}_{}{}",
-        now.as_secs(),
-        std::process::id(),
-        now.subsec_nanos()
-    )
 }
 
 /// A created (never started) container of `image`, removed when it goes.
@@ -144,7 +135,7 @@ fn image_runs_as_non_root() {
 fn image_holds_only_the_binary() {
     let image = var(IMAGE);
     // An empty image from an empty file system, imported, not built.
-    let empty_tag = format!("bigbrotr-test:{}-empty", unique());
+    let empty_tag = format!("bigbrotr-test:{}-empty", fresh_name());
     let mut import = Command::new("docker")
         .args(["import", "-c", r#"CMD ["none"]"#, "-", &empty_tag])
         .stdin(Stdio::piped())
@@ -241,7 +232,7 @@ fn static_binary() {
     assert_eq!(interpreters(&std::fs::read(&sh).unwrap()), 1);
 
     let created = Created::new(&image);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("image-{}", unique()));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("image-{}", fresh_name()));
     std::fs::create_dir_all(&dir).unwrap();
     let copy = dir.join("from-image");
     docker(&[
@@ -261,6 +252,50 @@ fn static_binary() {
         String::from_utf8(out.stdout).unwrap(),
         format!("bigbrotr {}\n", workspace_version())
     );
+}
+
+// Property: the static binary is the CLI outside Compose, with no engine and an empty environment but for the seed
+// list that config check reads (this build ships none): `relay normalize` prints the canonical form of a URL,
+// `schema json doctor` prints the committed schema, and `config check` passes the first file with the collect share
+// of its memory. Sources of truth: the URL rules as bigbrotr_core::url::canonical applies them
+// (docs/spec/census.md#url-rules), the committed crates/store/schemas/doctor-1.json, and the formula of
+// docs/spec/config.md#shares computed here (shares).
+#[test]
+#[ignore = "release build: ci.yml release-build"]
+fn static_binary_is_the_cli() {
+    let path = PathBuf::from(var(BINARY));
+    let cli = |args: &[&str], env: &[(&str, &Path)]| {
+        let out = run(Command::new(&path)
+            .args(args)
+            .env_clear()
+            .envs(env.iter().copied())
+            .current_dir(root()));
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let url = "WSS://Relay.Example.COM/";
+    let line = cli(&["relay", "normalize", url], &[]);
+    assert_eq!(
+        line.split('\t').next(),
+        Some(canonical(url).unwrap().as_str()),
+        "{line}"
+    );
+
+    assert_eq!(
+        cli(&["schema", "json", "doctor"], &[]),
+        read("crates/store/schemas/doctor-1.json")
+    );
+
+    let seeds = root().join("config/tracer-seeds.txt");
+    let doc = cli(
+        &["config", "check", "--json", "config/example.toml"],
+        &[("BIGBROTR_SEEDS", seeds.as_path())],
+    );
+    let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
+    assert_eq!(doc["ok"], true, "{doc}");
+    let example: toml::Table = read("config/example.toml").parse().unwrap();
+    let (_, collect, _) = shares(example["resources"]["memory"].as_str().unwrap());
+    assert_eq!(doc["memory"]["collect_bytes"], collect, "{doc}");
 }
 
 /// An image reference that this repository pins: an earlier stage (by name or index), or a digest of 64 hex digits.
