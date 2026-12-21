@@ -8,23 +8,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{root, staging_kb};
+use bigbrotr_store::testkit::fresh_name;
 
-/// A new, empty staging folder; its name is also a Compose project name of its own (t_UNIXSECONDS_RANDOM).
-fn staging(test: &str) -> (PathBuf, String) {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let name = format!(
-        "t_{}_{}{}",
-        now.as_secs(),
-        std::process::id(),
-        now.subsec_nanos()
-    );
+use super::{Removed, root, staging_kb, until};
+
+/// A new, empty staging folder, removed when the first value goes; its name is also a Compose project name of its own
+/// (t_UNIXSECONDS_RANDOM). Bind the first value before the guards of the stacks in the folder, so it goes after them.
+fn staging(test: &str) -> (Removed, PathBuf, String) {
+    let name = fresh_name();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("staging")
         .join(test)
         .join(&name);
     std::fs::create_dir_all(&dir).unwrap();
-    (dir, name)
+    (Removed(dir.clone()), dir, name)
 }
 
 fn now_ms() -> u64 {
@@ -112,7 +109,7 @@ fn install_refuses_during_a_run() {
     // The run folders of v0.1-collect.sh and v0.2-run.sh: a run of either holds the stack.
     for folder in ["run65m", "run-v0.2"] {
         for (value, want) in &young {
-            let (dir, _) = staging("refuse");
+            let (_folder, dir, _) = staging("refuse");
             let run = dir.join(folder);
             std::fs::create_dir_all(run.join("oracle")).unwrap();
             std::fs::write(run.join("RUN_START"), value).unwrap();
@@ -149,7 +146,7 @@ fn install_refuses_during_a_run() {
 // touches neither. Source of truth: docs/EXIT.md "Runs" (the run's build holds the stack for the time of the run).
 #[test]
 fn install_refuses_while_a_second_run_holds() {
-    let (dir, _) = staging("second");
+    let (_folder, dir, _) = staging("second");
     let sha = head(&root());
     let now = now_ms();
     for (folder, start) in [("run65m", now - 4_000_000), ("run-v0.2", now - 60_000)] {
@@ -171,7 +168,7 @@ fn install_refuses_while_a_second_run_holds() {
 // Source of truth: the lock rule of deploy/staging/install (two installs at once would remove each other's folder).
 #[test]
 fn install_one_at_a_time() {
-    let (dir, _) = staging("lock");
+    let (_folder, dir, _) = staging("lock");
     let out = Command::new("sh")
         .args([
             "-c",
@@ -186,6 +183,44 @@ fn install_one_at_a_time() {
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("another install"), "{}", stderr(&out));
     assert_eq!(names(&dir), [".install.lock"]);
+}
+
+// Property: install run by root (uid 0) exits 1 with a line that names root and the user to run it as, and touches
+// nothing: no lock file, no build folder. As root it would write BIGBROTR_UID=0 into .env, so migrate would run as
+// root. The script runs as root in a container of its own (busybox, no network), on the staging folder of the test.
+// Source of truth: the uid of the container's user, root by the image, and the folder as the test made it.
+#[test]
+fn install_refuses_root() {
+    let (_folder, dir, _) = staging("root");
+    let script = root().join("deploy/staging/install");
+    let out = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--quiet",
+            "--network",
+            "none",
+            "--user",
+            "0:0",
+        ])
+        .arg("--volume")
+        .arg(format!(
+            "{}:/repo/deploy/staging/install:ro",
+            script.display()
+        ))
+        .arg("--volume")
+        .arg(format!("{}:/staging", dir.display()))
+        .args(["--env", "STAGING=/staging", "busybox:1.37"])
+        .args(["/repo/deploy/staging/install", &head(&root())])
+        .output()
+        .unwrap();
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert_eq!(
+        err,
+        "deploy/staging/install: runs as root: migrate would run as uid 0; run it as the user that owns the checkout\n"
+    );
+    assert_eq!(names(&dir), Vec::<String>::new());
 }
 
 /// The build folder of the commit `sha` that install makes in the staging folder `dir`, and nothing else: a compose
@@ -219,7 +254,7 @@ fn build_folder_of(dir: &Path, sha: &str) -> PathBuf {
 fn install_gives_migrate_its_secret_files() {
     use bigbrotr_store::migrations::users::USERS;
     use std::os::unix::fs::MetadataExt;
-    let (dir, _) = staging("secrets");
+    let (_folder, dir, _) = staging("secrets");
     let build = build_folder_of(&dir, &head(&root()));
 
     let me = std::fs::metadata("/proc/self").unwrap();
@@ -284,7 +319,7 @@ impl Drop for Built {
 // rev-parse), and the labels that Docker reports.
 #[test]
 fn install_labels_the_image_with_its_commit() {
-    let (dir, project) = staging("label");
+    let (_folder, dir, project) = staging("label");
     let sha = head(&root());
     let build = build_folder_of(&dir, &sha);
     std::fs::write(build.join("Dockerfile"), "FROM busybox:1.37\n").unwrap();
@@ -350,12 +385,17 @@ fn build(dir: &Path, project: &str, services: &str) {
 // (a run counts the rows of one build since RUN_START) and docs/spec/deploy.md#staging (a new build replaces the old one).
 #[test]
 fn install_switch_ends_the_run() {
-    let (dir, project) = staging("switch");
+    let (_folder, dir, project) = staging("switch");
     let sha = head(&root());
     // The new build: one container of an engine image of compose.yaml that waits, so `up -d --wait` returns.
     let service =
         "{probe: {image: 'postgres:18', entrypoint: [sleep, infinity], stop_signal: SIGKILL}}";
     build(&dir.join(&sha), &project, service);
+    // Down with every volume, also the anonymous one of the VOLUME of the image, when the test ends or fails.
+    let _cleanup = Cleanup {
+        dir: dir.join(&sha),
+        project: project.clone(),
+    };
     let (run, run2) = (dir.join("run65m"), dir.join("run-v0.2"));
     let start = (now_ms() - 4_000_000).to_string();
     let cases: [(&str, Option<&str>); 3] = [
@@ -390,15 +430,167 @@ fn install_switch_ends_the_run() {
         if run_start.is_some() {
             assert_eq!(names(&run), ["oracle"], "{case}");
         }
+        // The old build has no container: no file of its logs, not even an empty one.
+        let logs = dir.join("logs");
+        assert!(
+            !logs.exists() || names(&logs).is_empty(),
+            "{case}: {:?}",
+            names(&logs)
+        );
         std::fs::remove_file(dir.join("current")).unwrap();
     }
-    let down = Command::new("docker")
-        .args(["compose", "down", "--remove-orphans"])
-        .env_remove("COMPOSE_PROJECT_NAME")
-        .current_dir(dir.join(&sha))
-        .output()
-        .unwrap();
-    assert!(down.status.success(), "{}", stderr(&down));
+}
+
+/// The lines of each file of `$STAGING/logs` in the staging folder `dir`, by name, as gzip gives them back.
+fn kept_logs(dir: &Path) -> Vec<(String, String)> {
+    let logs = dir.join("logs");
+    names(&logs)
+        .into_iter()
+        .map(|name| {
+            let out = Command::new("gzip")
+                .arg("-dc")
+                .arg(logs.join(&name))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{name}: {}", stderr(&out));
+            (name, String::from_utf8(out.stdout).unwrap())
+        })
+        .collect()
+}
+
+// Property: before a down removes the containers of a stack, install stops it and keeps their log lines with their
+// times in $STAGING/logs/<UTC time>-<SHA of that stack>.log.gz, the lines of the stop included: at a switch the lines
+// of the old build, at --fresh of the same SHA the lines of the running build; a file older than 7 days goes, one of
+// 6 days stays. When the folder refuses the file (mode 0500), install exits 1 with no down: the old stack runs again
+// and `current` names it. (No container, no file: install_switch_ends_the_run.) Sources of truth: the line that each
+// service writes at its start (`docker compose logs` shows it before the install) and the line that it writes when
+// SIGTERM stops it, docker ps of the project, and the times of the files that the test sets.
+#[test]
+fn install_keeps_the_logs_of_the_old_stack() {
+    let (_folder, dir, project) = staging("logs");
+    let sha = head(&root());
+    let (old, new) = (dir.join("old"), dir.join(&sha));
+    let _cleanup = Cleanup {
+        dir: new.clone(),
+        project: project.clone(),
+    };
+    // A line at the start, one more at the stop (SIGTERM, which `docker compose stop` sends).
+    let talk = |line: &str| {
+        format!(
+            "{{talk: {{image: 'busybox:1.37', entrypoint: [sh, -c, 'trap \"echo {line}-stop; exit 0\" TERM; \
+             echo {line}; sleep 86400 & wait'], stop_signal: SIGTERM}}}}"
+        )
+    };
+    // A stack that runs and has written its line: the logs of Compose show it.
+    let start = |folder: &Path, line: &str| {
+        let up = docker(folder, &["compose", "up", "-d", "--wait"]);
+        assert!(up.status.success(), "{}", stderr(&up));
+        until(line, || {
+            let logs = docker(folder, &["compose", "logs", "--no-color", "talk"]);
+            String::from_utf8_lossy(&logs.stdout).contains(line)
+        });
+    };
+    build(&old, &project, &talk("bb-old-line"));
+    build(&new, &project, &talk("bb-new-line"));
+    std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
+    start(&old, "bb-old-line");
+
+    // The folder refuses the file: no down, the stopped stack starts again.
+    let logs = dir.join("logs");
+    std::fs::create_dir(&logs).unwrap();
+    let mode = |m: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o500);
+    let out = install(&root(), &dir, &sha);
+    mode(0o700);
+    // The shell names the cause in a line of its own before it.
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let last = err.lines().last().unwrap_or("");
+    assert!(
+        last.contains("were not kept") && last.ends_with("; old runs again"),
+        "{err}"
+    );
+    assert_eq!(running(&dir, &project), "talk", "the old stack runs again");
+    assert_eq!(
+        std::fs::read_link(dir.join("current")).unwrap(),
+        PathBuf::from("old")
+    );
+    assert_eq!(names(&logs), Vec::<String>::new());
+
+    // Two files of earlier installs: of 8 days and of 6 days.
+    let aged = |name: &str, days: u64| {
+        let path = logs.join(name);
+        let plain = path.with_extension("");
+        std::fs::write(&plain, "an earlier line\n").unwrap();
+        let gzip = Command::new("gzip").arg(&plain).output().unwrap();
+        assert!(gzip.status.success(), "{}", stderr(&gzip));
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        let at = SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+        file.set_modified(at).unwrap();
+    };
+    aged("20261201T000000Z-gone.log.gz", 8);
+    aged("20261203T000000Z-kept.log.gz", 6);
+
+    let out = install(&root(), &dir, &sha);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(running(&dir, &project), "talk");
+    let kept = kept_logs(&dir);
+    let files: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(files.contains(&"20261203T000000Z-kept.log.gz"), "{files:?}");
+    let (_, text) = kept
+        .iter()
+        .find(|(name, _)| name.ends_with("Z-old.log.gz"))
+        .unwrap_or_else(|| panic!("no file of the old stack: {files:?}"));
+    let line = text
+        .lines()
+        .find(|l| l.contains("bb-old-line"))
+        .unwrap_or_else(|| panic!("no line of the old stack: {text}"));
+    // `talk-1  | 2026-12-21T20:43:00.123456789Z bb-old-line`: the container and the time of the line.
+    let (container, rest) = line.split_once(" | ").unwrap();
+    assert_eq!(container.trim(), "talk-1", "{line}");
+    let time = rest.split(' ').next().unwrap();
+    assert!(time.ends_with('Z') && time.contains('T'), "{line}");
+    // The old stack stopped twice (the refused install, then this one): its last stop line is in the file too.
+    assert!(
+        text.contains("bb-old-line-stop"),
+        "no line of the stop: {text}"
+    );
+
+    // --fresh of the same SHA: the running build goes, its lines stay. First the folder refuses the file: no down,
+    // the stopped build (the one that ran) starts again.
+    start(&new, "bb-new-line");
+    let fresh = || {
+        install_command(&root(), &dir, &["--fresh", &sha])
+            .output()
+            .unwrap()
+    };
+    mode(0o500);
+    let out = fresh();
+    mode(0o700);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let last = err.lines().last().unwrap_or("");
+    assert!(
+        last.contains("were not kept") && last.ends_with(&format!("; {sha} runs again")),
+        "{err}"
+    );
+    assert_eq!(running(&dir, &project), "talk", "the build runs again");
+    assert_eq!(kept_logs(&dir).len(), 2, "{:?}", names(&logs));
+    let out = fresh();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let kept = kept_logs(&dir);
+    let ours: Vec<&(String, String)> = kept
+        .iter()
+        .filter(|(name, _)| name.ends_with(&format!("-{sha}.log.gz")))
+        .collect();
+    assert_eq!(ours.len(), 1, "{kept:?}");
+    for line in ["bb-new-line", "bb-new-line-stop"] {
+        assert!(ours[0].1.contains(line), "no {line}: {}", ours[0].1);
+    }
 }
 
 // Property: install builds the commit it is given, not the HEAD of its repository when it runs. HEAD moves to a second
@@ -410,7 +602,7 @@ fn install_switch_ends_the_run() {
 // reports (#1959: a commit between the two reads of HEAD started the real staging stack from a test folder).
 #[test]
 fn install_builds_the_given_commit_when_head_moves() {
-    let (dir, project) = staging("head");
+    let (_folder, dir, project) = staging("head");
     let (repo, stage) = (dir.join("repo"), dir.join("staging"));
     std::fs::create_dir_all(repo.join("deploy/staging")).unwrap();
     std::fs::copy(
@@ -530,7 +722,7 @@ fn build_folder(dir: &Path, project: &str, run: &str, cpuset: &str, other: &str)
 // DECISIONS.md), and the kernel's Cpus_allowed_list of a build step. The cores here are "0", which every host has.
 #[test]
 fn install_builds_on_the_staging_cores() {
-    let (dir, project) = staging("build");
+    let (_folder, dir, project) = staging("build");
     let sha = head(&root());
     let build = dir.join(&sha);
     let _cleanup = Cleanup {
@@ -688,7 +880,7 @@ type NewBuild<'a> = &'a dyn Fn(&Path);
 // left staging with no stack) and docs/EXIT.md "Runs" (the check counts only the rows since RUN_START).
 #[test]
 fn install_failure_keeps_the_old_stack() {
-    let (dir, project) = staging("keep");
+    let (_folder, dir, project) = staging("keep");
     let sha = head(&root());
     let new_dir = dir.join(&sha);
     // A name of the commit that is not the folder of the new build: the same migrations.
@@ -827,7 +1019,7 @@ fn marked(dir: &Path) -> bool {
 // schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the rows since RUN_START).
 #[test]
 fn install_fresh_starts_on_empty_engines() {
-    let (dir, project) = staging("fresh");
+    let (_folder, dir, project) = staging("fresh");
     let sha = head(&root());
     let short = &sha[..12];
     // A name of the commit that is not the folder of the new build: the same migrations.
