@@ -11,7 +11,7 @@ Depends on: owner-proof-keep
 **Design.** Each script of these rows:
 - its `start` mode calls `proof_clear` on its folder before it writes `RUN_START`; row 18 writes one too (into `/work/staging/run-import`, before the import);
 - it calls `proof_kept` first, before it reads `RUN_START`, with REC and the words of its row: REC is empty for its own run (rows 1 to 3, 11, 12 and 17); for rows 4, 9, 15 and 18, `rec=$(proof_7d) || exit 1`;
-- it writes its output to a file and calls `proof_keep` at its end with that file and the record it read: the `RUN_START` of its folder, or REC (`v1.0-import.sh`: in a subshell at the checkout).
+- it writes its output to a file and calls `proof_keep` at its end with that file and the record it read: the `RUN_START` of its folder, or REC (`v1.0-restore.sh`, `v1.0-upgrade-busy.sh` and `v1.0-import.sh` change folder: in a subshell at the checkout).
 
 Each `start` mode that loops (v1.0 rows 1, 2, 17 and 18, v0.10 row 8) loops only while `run_alive "$RUN_LOG" <the RUN_START it wrote>`, and then stops every process it started (the `psql` watch, the oracle listen, the import of row 18):
 
