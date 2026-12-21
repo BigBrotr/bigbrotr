@@ -94,14 +94,17 @@ impl<R> Net<R> {
     }
 }
 
-/// The rows of the checks of one round.
+/// The rows of the checks of one round, and each `dormant` relay that they checked, with the time of its check.
 #[derive(Debug, Default)]
 pub struct Checked {
     pub rows: Vec<CheckRow>,
+    /// Kept by `Checks::stored` once the round is stored: a round that is not stored checked none of them, so they
+    /// stay due.
+    pub dormant: Vec<(RelayId, i64)>,
 }
 
 /// The checks of a census run on the dialer of the run: the relays that waited in the last round, and the last check
-/// of each `dormant` relay in this run.
+/// of each `dormant` relay in a stored round of this run.
 pub struct Checks<'n, R> {
     net: &'n Net<R>,
     late: HashSet<RelayId>,
@@ -203,7 +206,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     Done::Rows(rows) => {
                         // A check that a pause skipped is no check of the dormant relay.
                         if r.state == RelayState::Dormant && rows[0].status != CheckStatus::Skip {
-                            self.dormant_checked.insert(r.id, rows[0].at_ms);
+                            out.dormant.push((r.id, rows[0].at_ms));
                         }
                         out.rows.extend(*rows);
                     }
@@ -211,6 +214,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             }
         }
         Ok(out)
+    }
+
+    /// Keeps the checks of `dormant` relays of a stored round (`Checked::dormant`): a relay with a `recheck_at` is due
+    /// again only once its `recheck_at` is after its last check.
+    pub fn stored(&mut self, dormant: Vec<(RelayId, i64)>) {
+        self.dormant_checked.extend(dormant);
     }
 
     /// The checks of the due relays of one host, one after the other, `HOST_GAP` apart.

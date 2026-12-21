@@ -24,7 +24,7 @@ use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain::{self, Clock};
-use bigbrotr_store::writer::{CensusEpoch, Round, RoundRow};
+use bigbrotr_store::writer::{CensusEpoch, CheckRow, Round, RoundRow};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -58,8 +58,9 @@ pub fn next_start(finished: i64, now_ms: i64) -> i64 {
 /// runs the checks of its due relays (`Checks::round`) from its start, then waits for its end, so the deadline of
 /// `clock` is set once the checks of the open round have ended. The first round starts at the time of the call. The
 /// round open at the stop is not stored, nor any of its checks, nor a closed round whose send the stop ends. A round
-/// whose registry, statuses or copies cannot be read is not stored either: its time is a gap, as at a stop, and the
-/// next round takes its number. `Err(ChainEnded)` when the chain no longer takes rows.
+/// whose registry, statuses or copies cannot be read is not stored either: its time is a gap, as at a stop, the next
+/// round takes its number, and the `dormant` relays it checked stay due (`Checks::stored`). `Err(ChainEnded)` when
+/// the chain no longer takes rows.
 pub async fn rounds<R: Resolve + Sync>(
     store: &Store,
     held: &Held,
@@ -77,7 +78,9 @@ pub async fn rounds<R: Resolve + Sync>(
         let finished = slice_end(started);
         let closed = async {
             let epoch = match checks.round(store, clock, started, finished).await {
-                Ok(checked) => held.epoch(&round, checked).await,
+                Ok(Checked { rows, dormant }) => {
+                    held.epoch(&round, rows).await.map(|e| (e, dormant))
+                }
                 Err(e) => Err(e),
             };
             clock.until(finished).await;
@@ -87,8 +90,8 @@ pub async fn rounds<R: Resolve + Sync>(
             () = &mut stop => return Ok(()),
             epoch = closed => epoch,
         };
-        let mut epoch = match closed {
-            Ok(epoch) => epoch,
+        let (mut epoch, dormant) = match closed {
+            Ok(closed) => closed,
             Err(e) => {
                 tracing::warn!(round = number, error = %e, "a round whose checks are not read is not stored");
                 started = next_start(finished, clock.now_ms());
@@ -112,6 +115,8 @@ pub async fn rounds<R: Resolve + Sync>(
             () = &mut stop => return Ok(()),
             sent = rows.send(epoch) => sent.map_err(|_| Error::ChainEnded)?,
         }
+        // The chain holds the round: it commits it, or the run ends. Only now are its dormant checks done.
+        checks.stored(dormant);
         metrics.round_closed(finished, true);
         // u32 rounds of 5 min last 40,000 years.
         number = number.saturating_add(1);
@@ -131,11 +136,11 @@ impl Held {
         self.first
     }
 
-    /// The census epoch of `checked`, the checks of `round`: the copies of each relay that they cite and of its host,
+    /// The census epoch of `rows`, the checks of `round`: the copies of each relay that they cite and of its host,
     /// read on the session of the lock (`CensusLock::copies`), then the rows. A row that the epoch refuses would be a
     /// fault of the census: it is not stored, and the log names its relay.
-    pub async fn epoch(&self, round: &Round, checked: Checked) -> Result<CensusEpoch, Error> {
-        let relays: Vec<RelayId> = checked.rows.iter().map(|r| RelayId(r.relay)).collect();
+    pub async fn epoch(&self, round: &Round, rows: Vec<CheckRow>) -> Result<CensusEpoch, Error> {
+        let relays: Vec<RelayId> = rows.iter().map(|r| RelayId(r.relay)).collect();
         let copies = self.lock.copies(&relays).await.map_err(Error::Store)?;
         let mut epoch = CensusEpoch::new();
         for (relay, host) in copies {
@@ -147,7 +152,7 @@ impl Held {
                 tracing::warn!(relay = id, error = %e, "a copy is refused: the checks of its relay are not stored");
             }
         }
-        for row in checked.rows {
+        for row in rows {
             let id = row.relay;
             if let Err(e) = epoch.push_check(round, row) {
                 tracing::warn!(relay = id, error = %e, "a check of the census is refused: it is not stored");

@@ -823,3 +823,88 @@ async fn a_round_that_cannot_read_is_a_gap() {
         (T0 + 2 * SLICE_MS) / 1_000
     );
 }
+
+// Property: a round whose copies cannot be read is not stored, and the `dormant` relay that it checked stays due: a
+// relay with `recheck_at` in the past (`relay unblock` writes now) is checked again in the next round, and that check
+// is stored with the first stored round of the run. A dropped round that kept its check as done would leave the relay
+// unchecked for the rest of the run. Source of truth: docs/spec/census.md#canary ("Gaps": a time with no rounds row
+// judges nothing), #life-cycle (`relay unblock`: "the dormant re-check runs at once"); a table lock of the test on
+// `host`, which the copies read and the check does not, the read that `pg_locks` shows waiting on it, and
+// `pg_cancel_backend` of that read (the PostgreSQL manual, "Table-level Locks", "Server Signaling Functions"); the
+// requests and upgrades that the replay relay counted, and the rows read with SQL.
+#[tokio::test]
+async fn a_dropped_round_keeps_its_dormant_relays_due() {
+    let db = TempDb::new().await;
+    // The relay answers no `REQ` by itself, so the test chooses when each check ends.
+    let relays = Server::spawn(replay(0, vec![Hostile::NoEose]))
+        .await
+        .unwrap();
+    let mut hosts = Fixed::default();
+    hosts
+        .0
+        .insert("dormant.test".into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    let url = format!("ws://dormant.test:{}", relays.addr(0).port());
+    let d = relay(&db, &url, "dormant", "unknown").await;
+    let recheck = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(T0 - MIN).unwrap());
+    db.postgres()
+        .execute("UPDATE relay SET recheck_at = $1", &[&recheck])
+        .await
+        .unwrap();
+    let clock = Manual::new(T0);
+    let mut run = Run::begin(&db, &clock, CensusMetrics::default(), hosts).await;
+    until("the REQ of the first check reaches the relay", || {
+        relays.counters(0).reqs.len() == 1
+    })
+    .await;
+    // The registry of the round is read; its copies are read after the check, and wait on the lock.
+    let pg = db.postgres();
+    pg.batch_execute("BEGIN; LOCK TABLE host IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    relays.publish(0, fixtures::synthetic(1).remove(0));
+    let waiting = "SELECT pid FROM pg_locks WHERE relation = 'host'::regclass AND NOT granted \
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    let first = Instant::now();
+    let pid: i32 = loop {
+        if let Some(row) = pg.query_opt(waiting, &[]).await.unwrap() {
+            break row.get(0);
+        }
+        if run.task.is_finished() {
+            panic!("the run ended: {:?}", (&mut run.task).await);
+        }
+        assert!(first.elapsed() < DEADLINE, "no copies read waits");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let cancelled: bool = pg
+        .query_one("SELECT pg_cancel_backend($1)", &[&pid])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(cancelled);
+    open_until(&clock, T0 + SLICE_MS).await;
+    pg.batch_execute("ROLLBACK").await.unwrap();
+
+    // The next round checks the relay again, or has no check and is open at once.
+    clock.set(T0 + SLICE_MS);
+    let asked = clock.deadline();
+    until("the next round checks the relay or opens", || {
+        relays.counters(0).reqs.len() == 2 || *asked.borrow() == Some(T0 + 2 * SLICE_MS)
+    })
+    .await;
+    assert_eq!(
+        relays.counters(0).reqs.len(),
+        2,
+        "the dormant relay is not checked again"
+    );
+    relays.publish(0, fixtures::synthetic(2).remove(1));
+    open_until(&clock, T0 + 2 * SLICE_MS).await;
+    close_at(&clock, T0 + 2 * SLICE_MS, T0 + 3 * SLICE_MS).await;
+    run.stop().await.unwrap();
+
+    // Two checks reached the relay; only the one of the stored round is stored.
+    assert_eq!(relays.counters(0).upgrades.len(), 2);
+    let ok = |kind: &str| (d.0, 1, kind.to_owned(), "ok".to_owned(), T0 + SLICE_MS);
+    assert_eq!(census_rows(&db).await, [ok("open"), ok("read")]);
+    let spans: Vec<(u32, i64, i64)> = rounds(&db).await.iter().map(|r| (r.0, r.2, r.3)).collect();
+    assert_eq!(spans, [(1, T0 + SLICE_MS, T0 + 2 * SLICE_MS)]);
+}
