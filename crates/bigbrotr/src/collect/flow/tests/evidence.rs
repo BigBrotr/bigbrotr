@@ -186,12 +186,12 @@ async fn collect_rows_are_checks() {
 
 // evidence::open_row_fields. Property: the `open` row of each dial outcome holds the fields that
 // docs/spec/census.md#check-result names for it: `ok` with the phases, the address and its family, and `cdn` for an
-// address inside a range of the CDN list; `fail` `timeout` after the open limit with the TCP phase only; `tls` when the
-// answer to the `ClientHello` is no TLS; `port-closed`; `http` 503 with no `Retry-After`; `http` 429 with `retry_after`
-// kept; `http` 403 with `cf_mitigated`, `server` and `via` kept; `host_sockets` the sockets of collect to the host when
-// the dial started. Source of truth: the case table (each listener and mode made here, the CDN range of the fixture);
-// docs/spec/collect.md#backoff; dial::OPEN_TIMEOUT (10 s). Hostile: the refusals, the silent listener, the HTTP answer
-// to TLS. Race: the second relay of host h0 dials once the first holds its live socket.
+// address inside a range of the CDN list; `fail` `timeout` when the upgrade gets no answer, with its TCP phase; `tls`
+// when the answer to the `ClientHello` is no TLS; `port-closed`; `http` 503 with no `Retry-After`; `http` 429 with
+// `retry_after` kept; `http` 403 with `cf_mitigated`, `server` and `via` kept; `host_sockets` the sockets of collect to
+// the host when the dial started. Source of truth: the case table (each listener and mode made here, the CDN range of
+// the fixture); docs/spec/collect.md#backoff. Hostile: the refusals, the silent listener, the HTTP answer to TLS. Race:
+// the second relay of host h0 dials once the first holds its live socket.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn open_row_fields() {
     let db = TempDb::new().await;
@@ -381,13 +381,11 @@ async fn open_row_fields() {
             "{r}"
         );
     }
-    // The timeout reached TCP and waited the open limit for the upgrade; TLS failed after TCP.
-    let limit = u64::try_from(bigbrotr_net::dial::OPEN_TIMEOUT.as_millis()).unwrap();
-    assert!(
-        field(5, "tcp_ms").is_u64() && field(5, "ms").as_u64() >= Some(limit),
-        "{}",
-        first[5]
-    );
+    // The timeout reached TCP, so its row has the TCP phase inside its whole time; TLS failed after TCP. The whole time
+    // is not compared with the open limit: the deadline of the dial counts from before the name lookup, so a slow
+    // lookup leaves `ms` under the limit (a clock verdict, docs/spec/code.md#tests).
+    let (tcp, whole) = (field(5, "tcp_ms").as_u64(), field(5, "ms").as_u64());
+    assert!(tcp.is_some() && whole >= tcp, "{}", first[5]);
     assert!(
         field(7, "tcp_ms").is_u64() && field(7, "tls_ms").is_u64(),
         "{}",

@@ -785,3 +785,55 @@ async fn doctor_reports_the_cycle() {
     assert!(doc.invariants.is_some());
     clean(&target).await;
 }
+
+/// The key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
+const SCHEMA_LOCK: i64 = 0x6262_7363_6865_6d61;
+
+// Property (must-fix 1 of the review of PR #2054 at a3b18946): the fence of the live `batch`
+// (migrations/postgres/0011_batch_fence.sql) does not act on the copy of `batch` that the PostgreSQL proof of
+// `backup verify` loads into its scratch schema, which the same migrations make. So a good backup passes `pg:batch`
+// while another session holds the schema lock in exclusive mode, as a `migrate` that applies. The copy never asks for
+// that lock in any mode: beside the hold a try would be refused and a wait would hang; so a verify never holds a
+// `migrate` off either. Hostile: the exclusive hold through the whole verify. Source of truth: the `batch` rows that
+// the writer wrote, counted by SQL; the manifest of the backup; the `backup_proof` row of `pg:batch`; the hold of the
+// test, still its own at the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verify_beside_an_exclusive_schema_hold() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    seed(&db).await;
+    let batch: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(batch > 0, "a copy with rows, so a row trigger fires");
+    let backup = run(db.store(), &target, plan(start())).await.unwrap();
+    let (hold, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let held: bool = hold
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&SCHEMA_LOCK])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(held);
+    let doc = done(&db, &target, Some(&backup.id), Scope::Next).await;
+    let copy = doc.postgres.iter().find(|p| p.table == "batch").unwrap();
+    assert!(copy.ok && doc.ok, "{doc:?}");
+    assert_eq!(copy.rows, u64::try_from(batch).unwrap());
+    assert_eq!(copy.loaded, Some(copy.rows));
+    assert_eq!(
+        proof(&db, "pg:batch", "").await.map(|p| p.0),
+        Some("ok".to_owned())
+    );
+    let released: bool = hold
+        .query_one("SELECT pg_advisory_unlock($1)", &[&SCHEMA_LOCK])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(released, "the hold was the test's to the end");
+    clean(&target).await;
+}
