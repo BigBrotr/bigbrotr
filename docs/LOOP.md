@@ -127,10 +127,13 @@ of the release train, in its order. That session does three things.
 
 ## Between two milestones
 
-In the harden phase the run does the close: the close pass, then the
+Build phase: a stage milestone (v0.2 to v0.10) has no close. When it has no
+open issue the owner closes it: no close pass, no exit exam, no tag. The
+owner tags `0.10.0` when the last feature has merged and the gate is green.
+Harden phase: the run does the one close, of v1.0: the close pass, then the
 `Close report:` with the commit to tag and the exact commands. The owner
-runs them (tag, push, close); the run never tags. Nothing waits for it. The
-run is complete when the last named milestone is closed.
+runs them (tag `1.0.0`, push, close); the run never tags. Nothing waits for
+it. The run is complete when the last named milestone is closed.
 
 ## The run stops
 

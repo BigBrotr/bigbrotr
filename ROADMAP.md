@@ -4,7 +4,7 @@ The whole product as an ordered train: every goal has a row or a trigger. Mechan
 
 ## Product
 
-Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. Stages are tagged `0.x.0` and `1.0.0`; no patch release, except from v1.0 for a serious security or data-loss defect (DECISIONS.md).
+Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. The next tags are `0.10.0`, when the last feature has merged and the gate is green, and `1.0.0`, after the harden phase; none between, and no patch release, except from v1.0 for a serious security or data-loss defect (DECISIONS.md).
 
 ## Release train
 
@@ -27,8 +27,8 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 ## How the work is ordered
 
 - Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Two phases (`phase` of `tools/project.json`; `DECISIONS.md`, "Build first, harden after").
-- **Build**: every feature of every stage up to v0.10 starts when it is ready and its lanes and locks are free, the earlier stage first, then `critical`. No stage waits for a close. A feature is done when it works in normal use and its main tests pass. The "Hardening", "Close", `Run:` and `Study:` issues and the label `harden` are parked: open, not started.
-- **Harden**, after the last feature: the reviews per lane, the long proofs, the edge cases, the format freezes, the exit tables, the tags. An issue starts when its place is the start stage, the earliest with work that waits for neither time nor the owner, `critical` first, or on a free worker the next stage, never later; a Hardening issue only at the end of its stage (`DECISIONS.md`, "Plan ahead"). A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
+- **Build**: every feature of every stage up to v0.10 starts when it is ready and its lanes and locks are free, the earlier stage first, then `critical`. A feature is done when it works in normal use and its main tests pass. The milestones v0.2 to v0.10 hold only build work; the owner closes one when it has no open issue: no close pass, no exit exam, no tag.
+- **Harden** (the milestone v1.0), after the last feature: the reviews per lane, the long proofs, the edge cases, the format freezes, every exit table, then the one close: the run reports, the owner tags. Every parked issue is there, open and not started in the build phase: one "Hardening v1.0: <lane>" per lane, one "Close", the `Run:` and `Study:` issues, the label `harden`. The order of starts is then the row "Plan ahead" of `DECISIONS.md`.
 - The planner writes the issues of each decided stage; the coordinator publishes them.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
 - A longer proof is a v1.0 row, run in the harden phase ([early proofs](docs/EXIT.md#early-proofs)).
@@ -54,7 +54,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## Studies
 
-Each study is a `Study:` issue of the stage it informs, with no lane, run by the planner in the harden phase, in [that order](#how-the-work-is-ordered) (a long measurement: `tools/longrun` or staging); a next-stage planner run holds its worker (`DECISIONS.md`, "A study"). Its stage closes after it; a result that changes a decision is a plan PR.
+Each study is a `Study:` issue of v1.0, with no lane, run by the planner in the harden phase, in [that order](#how-the-work-is-ordered) (a long measurement: `tools/longrun` or staging); a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|

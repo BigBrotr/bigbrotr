@@ -52,8 +52,10 @@ only after you formed your findings.
    specification; code against the project rules of `AGENTS.md`. A case of
    the move-out list that the PR does not cover is no must-fix: add it as
    one line `- [ ] <the case> (Found in the review of #<PR>)` at the end of
-   H, the parked issue "Hardening <stage>: <lane>" of the stage and lane of
-   the issue: `gh issue view <H> --json body --jq .body > <file>` (a file
+   H, the parked issue "Hardening v1.0: <lane>" of the first lane of the
+   issue (`gh issue list --search "\"Hardening v1.0: <lane>\" in:title" --state open`;
+   none for that lane: its second lane; never the "Close" issue):
+   `gh issue view <H> --json body --jq .body > <file>` (a file
    outside the checkout), append the line,
    `gh issue edit <H> --body-file <file>`, read the body again. Check each
    box of H under "Moved from #<N>" (N: an issue of the PR) against the

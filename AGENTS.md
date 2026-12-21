@@ -46,10 +46,10 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 Only in the phase `build` (`DECISIONS.md`, "Build first, harden after").
 
-- Parked for the harden phase: the "Hardening", "Close", `Run:` and `Study:` issues and the label `harden`. Start none, open none.
+- Parked in v1.0 for the harden phase: the "Hardening", "Close", `Run:` and `Study:` issues and the label `harden`. Start none, open none.
 - A feature is done when it works in normal use: one test per behaviour; its documented errors (wrong input, a relay that is down or refuses, a missing file, a plain restart after a clean stop); the security rules of `docs/spec/security.md`; a table, a view or a document equals its direct or reference answer on a fixture.
 - The move-out list, not built now: crash, kill, power loss, cache drop; a race that needs a held step or a rare interleaving; load, scale, a memory or time bound; property tests, fuzz, mutants; exactness after a replay, a retry or a rebuild, idempotence beyond the plain repeat; hostile relay behaviour beyond the rejection of bad input, unless the issue is about it and in flight; rows of `docs/EXIT.md`, of the load test, of a held-out script or of a long run; "the schema is committed and only gains keys", "pinned to its settled form".
-- A box of that list moves, word for word, into the parked "Hardening <stage>: <lane>" issue of its stage and lane, never reworded or dropped: the one edit of an issue after work starts (`.claude/agents/implementer.md`). In doubt, the box is the feature: build it.
+- A box of that list moves, word for word, into the parked issue "Hardening v1.0: <lane>" of its issue's first lane (none for that lane: the second lane; never the "Close" issue), never reworded or dropped: the one edit of an issue after work starts (`.claude/agents/implementer.md`). In doubt, the box is the feature: build it.
 - A case of that list found on the way: one unticked box in that issue, never a new issue. Never parked: a defect in normal use, a flaky test, a red gate, a security rule.
 
 ## Project rules

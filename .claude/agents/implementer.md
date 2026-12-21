@@ -20,8 +20,9 @@ one: merge it in), or a PR number and a reason. Nothing else.
    each that waits for it: no `Closes` line, `gh issue edit <N>
    --remove-assignee @me`, say why.
 2. A file of another lane, or a file whose lock the issue does not name, must
-   change: do not edit it. Write one comment line on the open "Hardening" issue
-   of that lane in your milestone; with none open, on its "Close" issue. A
+   change: do not edit it. Write one comment line on the open issue
+   "Hardening v1.0: <lane>" of that lane; with none open, on the open
+   "Close" issue. A
    RED issue (`... failed`) with no `Lane:` line: its lane is that of the
    path its fix touches.
    One exception, the compile rule (`docs/spec/code.md#compile-rule`): your new enum
@@ -59,9 +60,10 @@ one: merge it in), or a PR number and a reason. Nothing else.
 5. Build phase (`AGENTS.md`; not in the phase `harden`): build the feature
    for normal use, with its main tests. A box of your issue #N that is on
    the move-out list is not built now: move it to H, the parked issue
-   "Hardening <stage>: <lane>" of the milestone and first lane of #N
-   (`gh issue list --search "Hardening <stage> <lane> in:title" --json number,title`;
-   none open: the "Close" issue of that milestone).
+   "Hardening v1.0: <lane>" of the first lane of #N
+   (`gh issue list --search "\"Hardening v1.0: <lane>\" in:title" --state open`;
+   none for that lane: the second lane of #N; never the "Close" issue;
+   none at all: build the box).
    - `gh issue view <H> --json body --jq .body`; write it to a file outside
      the checkout, and at its end the heading
      `### Moved from #<N>, build first (<date>)` and each moved box, word
