@@ -3590,6 +3590,73 @@ fn history_export_least_bytes() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Property: each cut of the history export counts an event in the day of its `created_at`, also at the first and
+// the last second of a day: the cuts read one day, then one second, as a range on `created_at` (#2022). With events
+// at both edges of three days, the history for k × the least bytes of one event is the k newest history events, and
+// two live events across a day edge leave the third as the newest history event. Source of truth: the fixture below,
+// one relay of rank 0 (64 B per pair and the JSON once: the same least bytes for each event), counted by hand.
+#[test]
+fn history_export_cuts_at_day_edges() {
+    use bigbrotr_replay::loadtest::row3;
+    const DAY: u64 = 86_400;
+    const D: u64 = 19_676 * DAY; // the first second of a day
+    let a: &[&str] = &["wss://a/"];
+    // Newest first: the first second of day D + 1, then the edges of day D, of day D - 1 and the last second of D - 2.
+    let rows: [row3_kit::Row; 7] = [
+        (1, D + DAY, 1, a),
+        (2, D + DAY - 1, 1, a),
+        (3, D, 1, a),
+        (4, D - 1, 1, a),
+        (5, D - DAY, 1, a),
+        (6, D - DAY - 1, 1, a),
+        (7, D - 2 * DAY, 1, a),
+    ];
+    let Some(dir) = row3_kit::corpus(&[("a", &rows[..4]), ("b", &rows[4..])]) else {
+        return;
+    };
+    let least = 64 + u64::try_from(row3_kit::json(1, D, 1).len()).unwrap();
+    let line = |r: &row3_kit::Row| format!("0\t{}", row3_kit::json(r.0, r.1, 1));
+    for (live, k) in (1..=6).map(|k| (1, k)).chain([(2, 1), (2, 5)]) {
+        let work = dir.join(format!("live{live}-k{k}"));
+        std::fs::create_dir_all(&work).unwrap();
+        let got = row3::export(
+            &dir,
+            &work,
+            live,
+            k * least,
+            4,
+            524_288,
+            2,
+            row3::HISTORY_PART_BYTES,
+        )
+        .unwrap();
+        let lines: Vec<String> = got
+            .history
+            .iter()
+            .flat_map(|p| {
+                std::fs::read_to_string(p)
+                    .unwrap()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let first = usize::try_from(live).unwrap();
+        let want: Vec<String> = rows[first..first + usize::try_from(k).unwrap()]
+            .iter()
+            .rev()
+            .map(line)
+            .collect();
+        assert_eq!(lines, want, "live {live}, {k} events of history");
+        assert_eq!(
+            got.least_bytes,
+            k * least,
+            "live {live}, {k} events of history"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // Property: the layout of the fed relays of row 3 gives min(relays, 12 × addresses) × 18 / 60 × 500 × the mean JSON,
 // plus the NIP-77 id bytes over the seconds of the measure; 1,984 relays on 62 addresses carry 20 MB/s, and 20
 // relays on one address are refused at 5 MB/s with the MB/s they give. Source of truth: the formula and the two cases
