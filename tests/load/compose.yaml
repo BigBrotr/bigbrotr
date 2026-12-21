@@ -1,8 +1,9 @@
 # The stack of the load test (docs/spec/flow.md#load-test): ClickHouse 26.8 and PostgreSQL 18 of its own, and the
 # test-dial build of collect (tests/load/Dockerfile). The harness (bigbrotr-replay loadtest) brings it up with its own
 # project name, writes the files of BB_LOAD_DIR and sets the memory limits to the shares of `memory` that
-# `bigbrotr config check` computes; it removes the stack and its volumes at the end. Its ports are free ports of
-# 127.0.0.1 that the harness takes at each run (BB_LOAD_CH_PORT, BB_LOAD_PG_PORT), never fixed ones.
+# `bigbrotr config check` computes; it removes the stack and its volumes at the end. Its ports (BB_LOAD_CH_PORT,
+# BB_LOAD_PG_PORT, BIGBROTR_METRICS_LISTEN) are free ports of 127.0.0.1 below the ephemeral range of the host, which the
+# harness holds for the run (PORTS and take_ports of crates/replay/src/loadtest/stack.rs), never fixed ones.
 #
 # BB_LOAD_CPUS: the cores of every container (tests/load/run sets the cores of measurements, 16-23, on the
 # development host, as tools/longrun sets them for the harness); empty: every core.
