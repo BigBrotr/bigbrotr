@@ -269,11 +269,12 @@ impl Hub {
         s.tallies.take(session)
     }
 
-    /// The NEG session `session` of `relay` failed its checks: its `wanted` rows are void, but for those that another
-    /// session of the relay wanted too, which are that session's claim. The runner deletes the void rows before the
-    /// final row of the session (`void_rows`); until then a body of one of them gives the relay no `neg` sighting,
-    /// only the delete of that row (docs/spec/collect.md#spot-checks, "What a failed check does").
-    fn void(&self, relay: RelayId, session: SessionId) {
+    /// The NEG session `session` of `relay` failed its checks, or a body request to its relay ends it `violation`: its
+    /// `wanted` rows are void, but for those that another session of the relay wanted too, which are that session's
+    /// claim. The runner deletes the void rows before the final row of the session (`void_rows`); until then a body of
+    /// one of them gives the relay no `neg` sighting, only the delete of that row (docs/spec/collect.md#spot-checks,
+    /// "What a failed check does"; #sessions, the status `violation`).
+    pub(super) fn void(&self, relay: RelayId, session: SessionId) {
         let mut s = self.state();
         let mut ids = s.tallies.own(session);
         if !ids.is_empty() {

@@ -1849,3 +1849,62 @@ async fn forged_sweep_counted() {
         (1, 1)
     );
 }
+
+// neg::forged_fetch_voids_rows (#2046, the review of 2e1e9228). Property: a NEG session that a body request to its own
+// relay ends `violation` leaves no `wanted` row of its relay: the rows go before its final row, so nothing asks the
+// relay for those ids again (docs/spec/collect.md#sessions, the status `violation`: "its wanted rows are deleted").
+// One NIP-77 replay relay F holds only forged copies, each with an invalid signature, of 10 events of 2023-11: its
+// `neg` session of 2023-11 wants the 10 ids, and its one body request gets 10 bad signatures in 10 copies, past the 1%
+// rule. Hostile: no body of F is valid. Race: the test reads `wanted` when the final row is in the record; the
+// violation wait of 15 min, at 1 s of plan time a step, outlasts the test, so no second session of F wants the ids
+// again. Oracles: `sessions FINAL` and `wanted`, read with SQL of this test; the request log of F; the bound of the
+// rule (more than 1% and at least 10, docs/spec/collect.md#verification).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forged_fetch_voids_rows() {
+    let db = TempDb::new().await;
+    let events = synthetic(10);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    for e in &events {
+        let mut forged = e.clone();
+        forged.sig[0] ^= 1;
+        net.publish(0, forged);
+    }
+    let relays = relays(&db, &net).await;
+    let f = relays[0].0;
+    let wiring = Wiring {
+        step_s: 1,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let violations = || async {
+        let mut rows = neg_rows(&db, f).await;
+        rows.retain(|(status, ..)| status == "violation");
+        rows
+    };
+    role.until("F's violation row", || async {
+        !violations().await.is_empty()
+    })
+    .await;
+    assert_eq!(wanted_rows(&db, f).await, 0);
+    role.stop().await;
+
+    assert_eq!(violations().await, [("violation".to_owned(), DEC_1, DEC_1)]);
+    assert_eq!(
+        rejected_by_method(&db, f).await,
+        [("neg".to_owned(), "bad_sig=10".to_owned())]
+    );
+    assert_eq!(wanted_rows(&db, f).await, 0);
+    for e in &events {
+        assert_eq!(times_asked(&net, 0, &e.id), 1);
+        assert!(body_sigs(&db, &e.id).await.is_empty());
+    }
+}
