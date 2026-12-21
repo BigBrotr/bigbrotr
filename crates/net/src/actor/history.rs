@@ -148,7 +148,8 @@ enum Answer {
     /// on it.
     Budget,
     /// No permit for the request at credit 0 (`History::reserve`), also the permits that the dial of the history
-    /// socket gave back (`History::open`): nothing was sent, and the socket, when open, stays for the next request.
+    /// socket gave back (`History::open`), or no reservation when its slot came at credit 0 (`History::exchange`):
+    /// nothing was sent, and the socket, when open, stays for the next request.
     NoPermit,
 }
 
@@ -701,6 +702,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             self.keep(socket);
             return Answer::Paused;
         };
+        // At credit 0 a request with no reservation reads nothing of its answer (`read`: `NoCredit`), and its slot can
+        // come after the governor removed the credit (a probe step of `limit` 0 reserves 0 B): it stays here, and its
+        // slot is spent, as the `COUNT` of a NIP-77 session (docs/spec/flow.md#permits, item 3).
+        if reserved == 0 && self.ctx.pool.credit().get() == 0 {
+            self.keep(socket);
+            return Answer::NoPermit;
+        }
         let received = self.ctx.shared.table.metrics().received(s.method);
         socket.ws.get_mut().count(received);
         if request(&mut socket, slot, msg.encode()).await.is_err() {
