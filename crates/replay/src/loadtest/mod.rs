@@ -1621,22 +1621,42 @@ async fn measure(
 
 /// One step of `x` × live for `step_s`, with its row 0.
 async fn step(run: &mut Run<'_>, source: &mut Source, x: u32, step_s: u64) -> io::Result<Step> {
-    step_at(run, source, x, f64::from(x) * LIVE_EVENTS_PER_S, step_s).await
+    let fed = feed_step(run, source, f64::from(x) * LIVE_EVENTS_PER_S, step_s).await;
+    judge_step(run, x, fed).await
 }
 
-/// `target` events a second for `step_s`, with its row 0 under `x` in the harness table `served`: a step of rows 1
-/// and 2, or a phase of the read load at its own rate.
-async fn step_at(
-    run: &mut Run<'_>,
-    source: &mut Source,
-    x: u32,
+/// The feed of a step: `target` events a second from `t0` to `t1`, and the copies that the relays skipped before it.
+struct StepFeed {
     target: f64,
-    step_s: u64,
-) -> io::Result<Step> {
+    t0: u64,
+    t1: u64,
+    fed: feed::Fed,
+    skipped_before: u64,
+}
+
+/// `target` events a second for `step_s`: a step of rows 1 and 2, or a phase of the read load at its own rate.
+async fn feed_step(run: &Run<'_>, source: &mut Source, target: f64, step_s: u64) -> StepFeed {
     let t0 = now_ms();
     let skipped_before = run.net.skipped();
     let fed = feed::feed(run.net, source, target, Duration::from_secs(step_s)).await;
-    let t1 = now_ms();
+    StepFeed {
+        target,
+        t0,
+        t1: now_ms(),
+        fed,
+        skipped_before,
+    }
+}
+
+/// The step of `feed`, with its row 0 under `x` in the harness table `served`.
+async fn judge_step(run: &mut Run<'_>, x: u32, feed: StepFeed) -> io::Result<Step> {
+    let StepFeed {
+        target,
+        t0,
+        t1,
+        fed,
+        skipped_before,
+    } = feed;
     let (completeness, t2, quiesced) = run.settle(x, t0, "1").await?;
     let ch = &run.ch;
     let seconds = float(t1 - t0) / 1000.0;

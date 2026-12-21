@@ -13,8 +13,9 @@ pub struct Ch {
     password: String,
 }
 
-/// A query or an answer may take this long: the completeness join of a 20-minute step at 100 × live reads 10^8 rows.
-const ANSWER_WAIT: Duration = Duration::from_secs(1800);
+/// A query or an answer may take this long: a completeness join of row 0 after the third phase of the read load
+/// reads 1.44 G rows, and with its sides on disk a join of 0.72 G rows took 9.7 min (#2023).
+const ANSWER_WAIT: Duration = Duration::from_secs(3600);
 
 fn invalid(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, what)
