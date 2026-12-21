@@ -232,13 +232,20 @@ fn mean(samples: &[(u64, f64)], from: u64, to: u64) -> Option<f64> {
 pub struct Export {
     /// `relays TAB event JSON` lines of the live events.
     pub live: PathBuf,
-    /// The same lines of the history, sorted by `created_at`, then `id`.
-    pub history: PathBuf,
+    /// The same lines of the history, sorted by `created_at`, then `id`, in parts: each part holds whole hours, and
+    /// the parts follow in this order.
+    pub history: Vec<PathBuf>,
     /// The least bytes of the history lines, as the export counts them.
     pub least_bytes: u64,
     /// The corpus line of the report.
     pub line: String,
 }
+
+/// The line bytes of one part of the sorted history: a quarter of the memory of the export. DuckDB 2.0 runs out of
+/// memory on one sort of more lines than its memory, while the export of those lines unsorted streams (#1963,
+/// measured on 1 to 4 corpus files: 12 GB of lines sorted at once ran out of 4 GB on 4 threads, and 3 GB ran out of
+/// 2 GB; a part of a quarter of the memory sorted in it each time).
+pub const HISTORY_PART_BYTES: u64 = (EXPORT_MEMORY_GB << 30) / 4;
 
 /// The files that the export reads for `live` events and `target` least bytes.
 pub fn files_for(live: u64, target: u64) -> usize {
@@ -251,11 +258,16 @@ pub fn files_for(live: u64, target: u64) -> usize {
 /// skip them) with its relays among the
 /// `relays` relays with the most sightings on the events of those files, as `ranks TAB event JSON`. In the order
 /// newest first (`created_at`, then `id`, both falling), the first `live` events go to the live file, and the events
-/// after them to the history file, down to the first whose least bytes, added to those after the live ones, reach
+/// after them to the history files, down to the first whose least bytes, added to those after the live ones, reach
 /// `target`: per relay of an even rank 64 B (`store::ID_BYTES`), per relay of an odd rank (`paged`) the JSON, and
 /// the JSON once when no relay of the event is `paged`. The cuts come from counts per day, then per second of one
 /// day, then per event of one second, so no step holds a table per event. Fewer events than `live`, or fewer least
 /// bytes than `target` after them, is an error that names the bytes held and needed.
+///
+/// The history goes unsorted into `history.parquet` with the number of its part: whole hours, oldest first, a new
+/// part where the lines of the hours before reach a multiple of `part_bytes`. A second run of DuckDB then sorts one
+/// part at a time into `history-<part>.tsv`, so no sort holds more than a part and its hours.
+#[allow(clippy::too_many_arguments)]
 pub fn export(
     dir: &Path,
     work: &Path,
@@ -264,6 +276,7 @@ pub fn export(
     relays: usize,
     max_event_size: usize,
     files: usize,
+    part_bytes: u64,
 ) -> io::Result<Export> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(dir.join("events"))?
         .filter_map(Result::ok)
@@ -275,15 +288,23 @@ pub fn export(
     let take = files.clamp(1, count.max(1));
     all.truncate(take);
     let list: Vec<String> = all.iter().map(|p| format!("'{}'", p.display())).collect();
-    let (live_file, history_file) = (work.join("live.tsv"), work.join("history.tsv"));
+    let live_file = work.join("live.tsv");
+    let stage = work.join("history.parquet");
     let numbers = work.join("history.numbers");
+    let part = |k: u64| work.join(format!("history-{k}.tsv"));
     let id_bytes = store::ID_BYTES;
     let files = format!("read_parquet([{}])", list.join(", "));
-    // `ev`: per event its relays (ranks), its JSON and its least bytes. A cut: the day, then the second, then the
-    // event at which a running sum, newest first, reaches its threshold (`cut_sql`).
-    let sql = format!(
+    let settings = format!(
         "SET memory_limit = '{EXPORT_MEMORY_GB}GB'; SET threads = {threads}; SET preserve_insertion_order = false;
-SET temp_directory = '{spill}';
+SET temp_directory = '{spill}';",
+        threads = (EXPORT_MEMORY_GB / EXPORT_THREAD_MEMORY_GB).max(1),
+        spill = work.join("duckdb.tmp").display(),
+    );
+    // `ev`: per event its relays (ranks), its JSON and its least bytes. A cut: the day, then the second, then the
+    // event at which a running sum, newest first, reaches its threshold (`cut_sql`). `hours` gives the days and the
+    // parts in one pass over `ev`; `t // 3600 // 24 = t // 86400`, and both rise with `t`.
+    let sql = format!(
+        "{settings}
 CREATE TEMP VIEW src AS SELECT * FROM {files} WHERE created_at IS NOT NULL AND NOT (kind BETWEEN 20000 AND 29999);
 SET VARIABLE top = (SELECT map(list(relay), list(r)) FROM
   (SELECT relay, (row_number() OVER (ORDER BY n DESC, relay) - 1)::INTEGER AS r FROM
@@ -298,7 +319,9 @@ CREATE TEMP VIEW ev AS SELECT t, id, array_to_string(rl, ',') AS rs, event,
     to_json(struct_pack(id := lower(hex(f.id)), pubkey := lower(hex(f.pubkey)), created_at := f.created_at,
       kind := f.kind, tags := json(f.tags), content := f.content, sig := lower(hex(f.sig))))::VARCHAR AS event
   FROM src f) WHERE len(rl) > 0 AND strlen(event) <= {max_event_size};
-CREATE TEMP TABLE days AS SELECT t // 86400 AS d, count(*) AS n, sum(lb)::HUGEINT AS b FROM ev GROUP BY 1;
+CREATE TEMP TABLE hours AS SELECT t // 3600 AS h, count(*) AS n, sum(lb)::HUGEINT AS b,
+  sum(strlen(rs) + strlen(event) + 2)::HUGEINT AS s FROM ev GROUP BY 1;
+CREATE TEMP TABLE days AS SELECT h // 24 AS d, sum(n)::BIGINT AS n, sum(b)::HUGEINT AS b FROM hours GROUP BY 1;
 SET VARIABLE totals = (SELECT {{'n': coalesce(sum(n), 0), 'b': coalesce(sum(b), 0)}} FROM days);
 SELECT CASE WHEN getvariable('totals').n < {live} THEN error(format(
   'history export: the {take} files hold {{}} events with a relay, the live feed needs {live}',
@@ -309,43 +332,60 @@ SELECT CASE WHEN getvariable('totals').b < getvariable('goal') THEN error(format
   'history export: the {take} files hold {{}} B of least bytes below the live events, the row needs {target} B',
   getvariable('totals').b - getvariable('live').b)) END;
 {store_cut}
+CREATE TEMP TABLE parts AS SELECT h, (dense_rank() OVER (ORDER BY before // {part_bytes}) - 1)::BIGINT AS k FROM
+  (SELECT h, sum(s) OVER (ORDER BY h) - s AS before FROM hours
+    WHERE h BETWEEN getvariable('cut').t // 3600 AND getvariable('live').t // 3600);
 COPY (SELECT concat(rs, chr(9), event) FROM ev WHERE t > getvariable('live').t
   OR (t = getvariable('live').t AND id >= getvariable('live').id))
   TO '{live_out}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');
-COPY (SELECT concat(rs, chr(9), event) FROM ev WHERE (t < getvariable('live').t
-  OR (t = getvariable('live').t AND id < getvariable('live').id))
-  AND (t > getvariable('cut').t OR (t = getvariable('cut').t AND id >= getvariable('cut').id)) ORDER BY t, id)
-  TO '{history_out}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');
-COPY (SELECT getvariable('cut').b - getvariable('live').b) TO '{numbers_out}' (FORMAT csv, HEADER false);",
-        threads = (EXPORT_MEMORY_GB / EXPORT_THREAD_MEMORY_GB).max(1),
-        spill = work.join("duckdb.tmp").display(),
+COPY (SELECT p.k AS k, e.t AS t, e.id AS id, concat(e.rs, chr(9), e.event) AS line FROM ev e JOIN parts p
+  ON e.t // 3600 = p.h WHERE (e.t < getvariable('live').t OR (e.t = getvariable('live').t AND e.id < getvariable('live').id))
+  AND (e.t > getvariable('cut').t OR (e.t = getvariable('cut').t AND e.id >= getvariable('cut').id)))
+  TO '{stage_out}' (FORMAT parquet, ROW_GROUP_SIZE {STAGE_ROW_GROUP});
+COPY (SELECT getvariable('cut').b - getvariable('live').b, (SELECT count(DISTINCT k) FROM parts) AS parts)
+  TO '{numbers_out}' (FORMAT csv, HEADER false);",
         live_cut = cut_sql("live", "n", &live.to_string()),
         store_cut = cut_sql("cut", "b", "getvariable('goal')"),
+        part_bytes = part_bytes.max(1),
         live_out = live_file.display(),
-        history_out = history_file.display(),
+        stage_out = stage.display(),
         numbers_out = numbers.display(),
     );
-    let out = Command::new("duckdb")
-        .arg("-c")
-        .arg(&sql)
-        .stdin(Stdio::null())
-        .output()?;
-    if !out.status.success() {
-        for f in [&live_file, &history_file, &numbers] {
-            let _ = std::fs::remove_file(f);
+    let mut parts = 0;
+    let done = duckdb(&sql, dir).and_then(|()| {
+        let text = std::fs::read_to_string(&numbers)?;
+        let bad = || io::Error::other(format!("{}: {:?}", numbers.display(), text.trim()));
+        let (least, n) = text.trim().split_once(',').ok_or_else(bad)?;
+        let least: u64 = least.parse().map_err(|_| bad())?;
+        parts = n.parse().map_err(|_| bad())?;
+        let mut sorts = settings.clone();
+        for k in 0..parts {
+            write!(
+                sorts,
+                "\nCOPY (SELECT line FROM read_parquet('{}') WHERE k = {k} ORDER BY t, id)
+  TO '{}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');",
+                stage.display(),
+                part(k).display()
+            )
+            .map_err(io::Error::other)?;
         }
-        let text = [out.stdout, out.stderr].concat();
-        return Err(io::Error::other(format!(
-            "duckdb history export of {} failed: {}",
-            dir.display(),
-            String::from_utf8_lossy(&text).trim()
-        )));
-    }
-    let least_bytes = std::fs::read_to_string(&numbers)?
-        .trim()
-        .parse()
-        .map_err(|e| io::Error::other(format!("{}: {e}", numbers.display())))?;
-    std::fs::remove_file(&numbers)?;
+        duckdb(&sorts, dir)?;
+        Ok(least)
+    });
+    let removed = [&stage, &numbers]
+        .into_iter()
+        .filter(|f| f.exists())
+        .try_for_each(std::fs::remove_file);
+    let least_bytes = match done {
+        Ok(least) => least,
+        Err(e) => {
+            for f in [live_file.clone()].into_iter().chain((0..parts).map(part)) {
+                let _ = std::fs::remove_file(f);
+            }
+            return Err(e);
+        }
+    };
+    removed?;
     let line = format!(
         "{} (Parquet, {take} of {count} files: {} live events, then history of {} least bytes)",
         dir.display(),
@@ -354,10 +394,32 @@ COPY (SELECT getvariable('cut').b - getvariable('live').b) TO '{numbers_out}' (F
     );
     Ok(Export {
         live: live_file,
-        history: history_file,
+        history: (0..parts).map(part).collect(),
         least_bytes,
         line,
     })
+}
+
+/// Rows of a row group of `history.parquet`: the writer of each thread holds one in memory. Measured (#1963) on one
+/// corpus file at 2 GB and 4 threads: the default of 122,880 rows ran out of memory, 8,192 did not.
+const STAGE_ROW_GROUP: u64 = 8192;
+
+/// Runs `sql` in DuckDB; a failure names the corpus `dir` and the output of DuckDB.
+fn duckdb(sql: &str, dir: &Path) -> io::Result<()> {
+    let out = Command::new("duckdb")
+        .arg("-c")
+        .arg(sql)
+        .stdin(Stdio::null())
+        .output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = [out.stdout, out.stderr].concat();
+    Err(io::Error::other(format!(
+        "duckdb history export of {} failed: {}",
+        dir.display(),
+        String::from_utf8_lossy(&text).trim()
+    )))
 }
 
 /// DuckDB statements that set the variable `name` to `{t, id, n, b}`: the event, newest first, at which the running
@@ -548,7 +610,16 @@ async fn run_in(
             // The build skips a line whose signature fails, which DuckDB cannot check: 0.1 % more covers them.
             let goal = target + target / 1000;
             let files = files_for(live, goal);
-            let e = export(corpus, dir, live, goal, NORMAL, max_event_size, files)?;
+            let e = export(
+                corpus,
+                dir,
+                live,
+                goal,
+                NORMAL,
+                max_event_size,
+                files,
+                HISTORY_PART_BYTES,
+            )?;
             let source = feed::Source::file(&e.live, NORMAL, max_event_size, 6)?;
             (e.history, source, e.line)
         }
@@ -560,7 +631,7 @@ async fn run_in(
                 thousands(live),
                 thousands(bytes)
             );
-            (file, feed::Source::synthetic(n, now_s, NORMAL), line)
+            (vec![file], feed::Source::synthetic(n, now_s, NORMAL), line)
         }
     };
     let workers = std::thread::available_parallelism()
@@ -574,7 +645,7 @@ async fn run_in(
         workers,
         &paged,
     )?;
-    std::fs::remove_file(&history)?;
+    history.iter().try_for_each(std::fs::remove_file)?;
     let held = Held {
         events: built.events,
         pairs: built.pairs,
