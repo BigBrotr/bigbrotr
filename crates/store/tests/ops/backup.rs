@@ -801,7 +801,9 @@ async fn backup_has_no_keys() {
 
 // Property (`s3_credentials_not_in_query_log`, docs/spec/security.md#secrets): after a backup to S3, no query in
 // `system.query_log` and no line of the server log (`system.text_log`, every level) since the test started holds the
-// secret, and `system.named_collections` shows it hidden. Source of truth: the logs of the ClickHouse server, read as
+// secret, and `system.named_collections` shows it hidden. The checks read the logs once they hold the two statements
+// that carry the secret, the `CREATE` and the `ALTER` of `bb_backup`: ClickHouse adds the row of a statement after its
+// answer, so a missing row would pass unseen (#1935). Source of truth: the logs of the ClickHouse server, read as
 // admin. Each check compares hex with hex: a literal secret in a check would be folded into a log line of the server
 // ("Query condition cache ... position(query, _CAST('<secret>' ...))", measured), so the check would make the leak.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -816,7 +818,15 @@ async fn s3_credentials_not_in_query_log() {
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
     run(db.store(), &target, plan(start())).await.unwrap();
-    ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let writes: Vec<String> = db
+        .query_log(
+            "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND (startsWith(query, 'CREATE NAMED COLLECTION IF NOT EXISTS bb_backup ') \
+               OR startsWith(query, 'ALTER NAMED COLLECTION bb_backup SET '))",
+            2,
+        )
+        .await;
+    assert_eq!(writes.len(), 2, "the writes of the collection");
     let hex = hex::encode_upper(SECRET);
     for (log, column) in [
         ("query_log", "query"),
