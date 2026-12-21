@@ -147,21 +147,25 @@ async fn role_on(db: &TempDb, clock: &Moved, limits: governor::Limits) -> Role {
     Role::start_with(db, Counter::from(0), limits, wiring).await
 }
 
-/// Moves `clock` into the next bucket, then 60 s further, each time until the relays `pinged` answered a ping more:
-/// the live part pings 60 s after its last ping, so each move asks one, and the pong of the first ping comes before
-/// the second ping goes out.
+/// Moves `clock` forward by `by_ms`, then waits until the relays `pinged` got one ping more: the live part pings 60 s
+/// after its last ping, so a move of 60 s or more asks one.
+async fn moved(clock: &Moved, net: &bigbrotr_replay::Handle, pinged: &[usize], by_ms: i64) {
+    let before: Vec<u64> = pinged.iter().map(|&i| net.counters(i).pings).collect();
+    clock.forward(Duration::from_millis(u64::try_from(by_ms).unwrap()));
+    reached("a ping on each live socket after the move", || async {
+        pinged
+            .iter()
+            .zip(&before)
+            .all(|(&i, b)| net.counters(i).pings > *b)
+    })
+    .await;
+}
+
+/// Moves `clock` into the next bucket, then 60 s further (`moved`): the pong of the first ping comes before the second
+/// ping goes out, so the new bucket holds a pong.
 async fn next_bucket(clock: &Moved, net: &bigbrotr_replay::Handle, pinged: &[usize]) {
-    for by in [BUCKET_MS, 60_000] {
-        let before: Vec<u64> = pinged.iter().map(|&i| net.counters(i).pings).collect();
-        clock.forward(Duration::from_millis(u64::try_from(by).unwrap()));
-        reached("a ping on each live socket after the move", || async {
-            pinged
-                .iter()
-                .zip(&before)
-                .all(|(&i, b)| net.counters(i).pings > *b)
-        })
-        .await;
-    }
+    moved(clock, net, pinged, BUCKET_MS).await;
+    moved(clock, net, pinged, 60_000).await;
 }
 
 /// The `checks` rows of `relay`, each as an object of its columns, in the order of `at` (an `open` row before the
@@ -254,8 +258,8 @@ async fn no_tls(ip: Ipv4Addr) -> (u16, tokio::task::JoinHandle<()>) {
 // row stops the chain. The live part: each relay with a host has its `live` rows, one per 5-min bucket, each inside its
 // bucket and the time of the run, and the `EVENT` messages of its sockets are their `events`: none on the live sockets,
 // whose `REQ` asks only new events, and each event of the corpus at least once on the history socket of relay 1, whose
-// walk asks them all. Source of truth: the corpus that the relay holds; docs/spec/collect.md#backoff (one `live` row per relay
-// and 5-min bucket in which a socket of collect delivered, live or history).
+// walk asks them all. Source of truth: the corpus that the relay holds; docs/spec/collect.md#backoff (one `live` row
+// per relay and 5-min bucket in which a socket of collect delivered, live or history).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn collect_rows_are_checks() {
     const HISTORY_EVENTS: usize = 40;
@@ -694,10 +698,10 @@ async fn read_row_answers() {
 // evidence::live_row_per_bucket. Property: a relay whose live socket delivers events in buckets 1 and 3 and only pongs
 // in bucket 2 has three `live` rows, `events` 2, 0 and 1; a relay in replay mode `NoPong` with no events has the row of
 // the bucket of its `EOSE` and none of the bucket after its last answer, which held only its unanswered pings; never
-// two rows for one relay and bucket. The clock of the actors moves by
-// the test, so the buckets pass with no wait. Source of truth: the events published in each bucket by the test, the
-// pings that each replay relay counted; docs/spec/collect.md#backoff, docs/spec/census.md#check-result (`at`, `last_at`,
-// `events` of a `live` row). Hostile: a relay that never answers a ping. Race: the bucket of the pong ends while its
+// two rows for one relay and bucket. The clock of the actors moves by the test, so the buckets pass with no wait.
+// Source of truth: the events published in each bucket by the test, the pings that each replay relay counted;
+// docs/spec/collect.md#backoff ("written when the bucket ends": the row of bucket 1 is in the record 10 s after its
+// end, before the stop), docs/spec/census.md#check-result (`at`, `last_at`, `events` of a `live` row). Hostile: a relay that never answers a ping. Race: the bucket of the pong ends while its
 // row waits for the clean stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_row_per_bucket() {
@@ -745,7 +749,16 @@ async fn live_row_per_bucket() {
         net.publish(0, e.clone());
     }
     reached("the events of bucket 1 are stored", || stored(2)).await;
-    next_bucket(&clock, &net, &[0]).await;
+    // 10 s after the end of bucket 1 its row is in the record, with the role running.
+    moved(&clock, &net, &[0], BUCKET_MS).await;
+    reached("the row of bucket 1 once the bucket ended", || async {
+        live_rows(&db, relay, host)
+            .await
+            .iter()
+            .any(|r| r.0 - r.0.rem_euclid(BUCKET_MS) == b1)
+    })
+    .await;
+    moved(&clock, &net, &[0], 60_000).await;
     next_bucket(&clock, &net, &[0]).await;
     net.publish(0, events[2].clone());
     reached("the event of bucket 3 is stored", || stored(3)).await;

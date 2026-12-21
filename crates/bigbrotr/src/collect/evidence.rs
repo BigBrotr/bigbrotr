@@ -13,9 +13,11 @@
 //! docs/spec/collect.md#backoff): `at` the first message, `last_at` the last, `events` the `EVENT` messages. The live
 //! part reports a bucket at its end, the history part at its next message or at the end of its work item, and each
 //! part again after a new socket or work item: the reports of one relay and bucket add up into one row. The row goes
-//! out `HOLD_MS` after the end of its bucket on the clock of the actors, and at the end of the stage (a clean stop, a
-//! pause) for each bucket that has not gone out. A report that comes after the row of its bucket went out adds
-//! nothing: never two rows for one relay and bucket, also across a plain restart (`Evidence::after_restart`).
+//! out at the first tick of the stage after its bucket ends on the clock of the actors, so a census round reads it one
+//! epoch after the bucket, and at the end of the stage (a clean stop, a pause) for each bucket that has not gone out.
+//! A report that comes after the row of its bucket went out adds nothing (a history part that waits past the end of
+//! the bucket, a live report behind that tick): never two rows for one relay and bucket, also across a plain restart
+//! (`Evidence::after_restart`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -36,9 +38,6 @@ pub(super) const METHOD: u8 = 128;
 
 /// The span of the bucket of a `live` row.
 const BUCKET_MS: i64 = 300_000;
-/// A bucket's row goes out this long after the end of the bucket: the live part reports at the end, and a history walk
-/// reads its next page within one keepalive interval of the live socket, so their reports add up in one row.
-const HOLD_MS: i64 = 60_000;
 /// The buckets of the last day before the newest row of a relay that `Buckets` knows to have a row. A report of an
 /// older bucket adds nothing: a history part that reports a day late has no row of its own to give.
 const DAY_BUCKETS: i64 = 288;
@@ -167,10 +166,10 @@ impl Evidence {
             .or_insert((*d, host));
     }
 
-    /// The `live` rows of the buckets that ended `HOLD_MS` or more before now, on the clock of the actors.
+    /// The `live` rows of the buckets that ended, on the clock of the actors.
     pub(super) fn due(&mut self) -> Vec<CheckRow> {
         let now_ms = self.clock.unix_ms();
-        self.rows(|bucket_ms| bucket_ms + BUCKET_MS + HOLD_MS <= now_ms)
+        self.rows(|bucket_ms| bucket_ms + BUCKET_MS <= now_ms)
     }
 
     /// The `live` row of every bucket that has not gone out: at the end of the stage, once every actor has ended and
@@ -255,8 +254,8 @@ pub(super) fn open_row(d: &Dial, host: u32, cdn: Option<&str>) -> CheckRow {
     row
 }
 
-/// The `live` row of the deliveries `d` of one relay and bucket, on host `host`: `ok`, `at` the first message, `last_at`
-/// the last, `events` the `EVENT` messages (docs/spec/census.md#check-result), every other column empty.
+/// The `live` row of the deliveries `d` of one relay and bucket, on host `host`: `ok`, `at` the first message,
+/// `last_at` the last, `events` the `EVENT` messages (docs/spec/census.md#check-result), every other column empty.
 fn live_row(d: &Delivered, host: u32) -> CheckRow {
     let mut row = CheckRow::new(
         CheckKind::Live,
@@ -486,10 +485,10 @@ mod tests {
 
     // evidence::live_buckets_add_up. Property: the reports of one relay and bucket, of the live part and of the history
     // part, in any order, give one `live` row with the first `at`, the last `last_at` and the sum of `events`; the row
-    // goes out one minute after its bucket ends, or at `rest`; a report after the row of its bucket went out gives no
-    // second row, also a day later; a late report of a bucket with no row gives its row; relays do not mix. Source of
-    // truth: docs/spec/collect.md#backoff (one `live` row per relay and 5-min bucket, `at` the first, `last_at` the
-    // last, `events` the `EVENT` count), docs/spec/census.md#check-result; the buckets worked here by hand.
+    // goes out when its bucket ends, not a millisecond before, or at `rest`; a report after the row of its bucket went
+    // out gives no second row, also a day later; a late report of a bucket with no row gives its row; relays do not
+    // mix. Source of truth: docs/spec/collect.md#backoff (one `live` row per relay and 5-min bucket, `at` the first,
+    // `last_at` the last, `events` the `EVENT` count), docs/spec/census.md#check-result; the buckets worked here by hand.
     #[test]
     fn live_buckets_add_up() {
         // A bucket start: 2026-12-15T00:00:00Z.
@@ -506,9 +505,9 @@ mod tests {
         e.delivered(&delivered(7, B + 40_000, B + 90_000, 3), 5);
         e.delivered(&delivered(7, B + 1_000, B + 299_999, 10), 5);
         e.delivered(&delivered(8, B + BUCKET_MS + 5, B + BUCKET_MS + 6, 0), 5);
-        at(B + BUCKET_MS + HOLD_MS - 1);
+        at(B + BUCKET_MS - 1);
         assert_eq!(live(&e.due()), vec![]);
-        at(B + BUCKET_MS + HOLD_MS);
+        at(B + BUCKET_MS);
         assert_eq!(live(&e.due()), vec![(7, B + 1_000, B + 299_999, 13)]);
         // Late reports of bucket 0: none gives a second row.
         e.delivered(&delivered(7, B + 500, B + 600, 1), 5);
@@ -542,7 +541,7 @@ mod tests {
         // A day of rows later, bucket 0 and bucket 5 still have theirs.
         let day = DAY_BUCKETS * BUCKET_MS;
         e.delivered(&delivered(7, B + day, B + day + 1, 0), 5);
-        at(B + day + BUCKET_MS + HOLD_MS);
+        at(B + day + BUCKET_MS);
         assert_eq!(live(&e.due()), vec![(7, B + day, B + day + 1, 0)]);
         e.delivered(&delivered(7, B + 7, B + 8, 1), 5);
         e.delivered(
