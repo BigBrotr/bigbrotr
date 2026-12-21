@@ -170,8 +170,8 @@ impl Maintain<'_> {
                 .map(|r| (r.id.0, r.health))
                 .collect(),
         };
-        // The backup facts, the broken parts, the scrub result and the growth come with #2042 and #2044: until then
-        // they are not read, and no rule holds on them.
+        // The backup facts and the growth wait for the doors of #2042; the broken parts and the scrub result are read
+        // with the rest of #558 and #625 (their doors are in `ops`). Until then no rule holds on them.
         let beside = Beside {
             backup: self.target.then(Backup::default),
             listed,
