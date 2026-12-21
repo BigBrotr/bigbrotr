@@ -216,6 +216,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bigbrotr-query"
+version = "0.1.0"
+dependencies = [
+ "bigbrotr-core",
+ "bigbrotr-store",
+ "blake3",
+ "clickhouse",
+ "hex",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "bigbrotr-replay"
 version = "0.1.0"
 dependencies = [

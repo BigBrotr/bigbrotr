@@ -65,7 +65,7 @@ Release: v0.1 onward, as in the table.
 | Event reference on the command line or in the web box | hex, `note`, `nevent`, `naddr`, `kind:pubkey:d`, `npub`, `nprofile`; 1 KiB | exit 2 or `400 invalid-filter` | [cli.md#event](cli.md#event) |
 | HTTP request line and headers | 8 KiB URL, 16 KiB headers; header read timeout 10 s (start values) | 414, 431, or connection closed | this file |
 | POST body | 64 KiB | `413 body-too-large` | [api.md#errors](api.md#errors) |
-| Filter lists | 1,000 values per list (start value); `limit` at most 500 | `400 invalid-filter` | this file; `limit` in [api.md#pagination](api.md#pagination) |
+| Filter lists | 1,000 values per list (start value); the values of one tag at most 128 KiB together as one query parameter (the form field limit `http_max_field_value_size` of ClickHouse, 131,072 bytes); `limit` at most 500 | `400 invalid-filter` | this file; `limit` in [api.md#pagination](api.md#pagination) |
 | Cursor | at most 512 bytes after decoding (start value); the filter hash must match | `400 cursor-filter-mismatch` or `400 invalid-filter` | this file; hash in [api.md#pagination](api.md#pagination) |
 | Archive relay frames (v0.9) | 20 subscriptions per connection, 8 connections per client address ([api.md#archive-relay](api.md#archive-relay)); 128 KiB per client message, 1 MiB send buffer (start values, this file) | `CLOSED`, `NOTICE` or close | [api.md#archive-relay](api.md#archive-relay) |
 
