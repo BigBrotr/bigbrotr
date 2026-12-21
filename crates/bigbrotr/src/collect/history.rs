@@ -881,7 +881,11 @@ impl Runner {
                 unsent,
                 refused,
                 budget,
+                violation,
             } => {
+                if violation {
+                    self.violated(session, relay);
+                }
                 self.fetched(session, relay, &missed, &unsent, refused, budget)
                     .await
             }
@@ -948,22 +952,8 @@ impl Runner {
             return;
         }
         if let Some(rows) = void {
-            // The delete has no session in its key: one that ran after a later session of the relay kept a row would
-            // take that row. So the final row waits for it, and the relay, which the row frees, gets no session
-            // before (`Store::unwant`, "The order of the caller"). On a task of its own: 1,000,000 rows take about
-            // 1,000 s on the share of staging (docs/spec/flow.md#wanted-delete).
-            let (store, relay, done) = (
-                Arc::clone(&self.parts.store),
-                run.relay,
-                self.deleted_tx.clone(),
-            );
-            run.delete = Some(tokio::spawn(async move {
-                let failed = "void wanted rows not deleted; deleted again after the wait";
-                super::admit::retry(rows.len(), failed, || store.unwant(relay, &rows)).await;
-                // A runner that has ended reads nothing.
-                let _ = done.send(session);
-            }));
             run.ended = Some(e);
+            self.unwant(session, rows);
             return;
         }
         let (relay, ids) = (run.relay, run.wanted.clone());
@@ -982,7 +972,31 @@ impl Runner {
         self.drain().await;
     }
 
+    /// Starts the delete of the void rows `rows` of `session`, which waits with its end in hand: its final row goes
+    /// when they are gone (`deleted`). The delete has no session in its key: one that ran after a later session of the
+    /// relay kept a row would take that row. So the final row waits for it, and the relay, which the row frees, gets no
+    /// session before (`Store::unwant`, "The order of the caller"). On a task of its own: 1,000,000 rows take about
+    /// 1,000 s on the share of staging (docs/spec/flow.md#wanted-delete).
+    fn unwant(&mut self, session: SessionId, rows: Arc<[EventId]>) {
+        let Some(run) = self.runs.get_mut(&session) else {
+            return;
+        };
+        let (store, relay, done) = (
+            Arc::clone(&self.parts.store),
+            run.relay,
+            self.deleted_tx.clone(),
+        );
+        run.delete = Some(tokio::spawn(async move {
+            let failed = "void wanted rows not deleted; deleted again after the wait";
+            super::admit::retry(rows.len(), failed, || store.unwant(relay, &rows)).await;
+            // A runner that has ended reads nothing.
+            let _ = done.send(session);
+        }));
+    }
+
     /// The body requests that the free connections take, the ids that failed and the sessions that wait on nothing.
+    /// A session that a request to its own relay ends `violation` has void rows, as one that failed a check: its
+    /// final row waits for their delete (docs/spec/collect.md#sessions, the status `violation`).
     fn pump(&mut self) {
         let actors: BTreeSet<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
         let step = self.fetch.step(&self.served, &actors, FETCH_SLOTS);
@@ -997,16 +1011,28 @@ impl Runner {
             self.asked.insert(req.relay, req);
         }
         for (session, end) in step.ended {
-            if let Some(run) = self.runs.get_mut(&session)
-                && let Some(e) = run.ended.as_mut()
-            {
-                e.status = match end {
-                    fetch::End::Done => e.status,
-                    fetch::End::Interrupted => Status::Interrupted,
-                    fetch::End::Budget => Status::Budget,
-                    fetch::End::Refused => Status::Refused,
-                };
-                self.ready.push(session);
+            let Some(run) = self.runs.get_mut(&session) else {
+                continue;
+            };
+            let Some(e) = run.ended.as_mut() else {
+                continue;
+            };
+            e.status = match end {
+                fetch::End::Done => e.status,
+                fetch::End::Interrupted => Status::Interrupted,
+                fetch::End::Budget => Status::Budget,
+                fetch::End::Refused => Status::Refused,
+                fetch::End::Violation => Status::Violation,
+            };
+            let void = if end == fetch::End::Violation {
+                self.parts.hub.void(run.relay, session);
+                self.parts.hub.void_rows(session)
+            } else {
+                None
+            };
+            match void {
+                Some(rows) => self.unwant(session, rows),
+                None => self.ready.push(session),
             }
         }
     }
@@ -1186,6 +1212,33 @@ impl Runner {
         let span = u64::try_from(2 * refusal::SPREAD_PERMILLE + 1).unwrap_or(1);
         let h = self.spread.hash_one((relay.0, at_ms)) % span;
         i32::try_from(h).unwrap_or(0) - refusal::SPREAD_PERMILLE
+    }
+
+    /// A body request of `session` to `relay` broke the 1% rule (docs/spec/collect.md#verification). The NEG session
+    /// of that relay ends `violation` once its other requests are back (`pump`, which deletes its `wanted` rows
+    /// first), and its end gives the relay its violation wait (`finish`). A request of the sweep, or of a session of another relay, ends no session of this relay: the
+    /// relay gets its violation wait here, as from a session (docs/spec/collect.md#history-wait).
+    fn violated(&mut self, session: SessionId, relay: RelayId) {
+        if self
+            .runs
+            .get(&session)
+            .is_some_and(|run| run.relay == relay)
+        {
+            self.fetch.stop(session, fetch::End::Violation);
+            return;
+        }
+        let at_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
+        let spread = self.spread(relay, at_ms);
+        self.ladder.end(
+            relay,
+            ladder::End {
+                at_ms,
+                status: Status::Violation,
+                covered: false,
+                own_close: false,
+                spread,
+            },
+        );
     }
 
     /// The end of a body request: its counts go to `Fetch` and to the `wanted` rows. A request that credit 0 stopped

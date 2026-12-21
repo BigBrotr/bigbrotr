@@ -947,6 +947,8 @@ async fn fetch_at_credit_0_is_budget() {
             unsent,
             refused,
             budget,
+            violation,
+            ..
         } = next(&mut reports).await
         {
             break Toward::Fetched {
@@ -956,6 +958,7 @@ async fn fetch_at_credit_0_is_budget() {
                 unsent,
                 refused,
                 budget,
+                violation,
             };
         }
     };
@@ -993,6 +996,224 @@ async fn fetch_at_credit_0_is_budget() {
             .any(|r| r.relay == relay && r.window == end.window),
         "the relay waits"
     );
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+/// 2024-01-01 00:00 UTC: after the plan's clock.
+const JAN_1: u64 = 1_704_067_200;
+
+/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, so the plan asks nothing of it there.
+async fn covered_from(db: &TempDb, relay: RelayId, t_from: u64) {
+    let start_ms = i64::try_from(START_S * 1000).unwrap();
+    let jan_ms = i64::try_from(JAN_1 * 1000).unwrap();
+    let mut epoch = testkit::epoch(1);
+    epoch.push_session(SessionRow {
+        id: SessionId(1 << 40),
+        relay,
+        access: bigbrotr_core::Access::Anon,
+        method: SessionMethod::Neg,
+        filter: "{}".into(),
+        t_from,
+        // A history row starts at its `t_to` or later (`Store::covered`).
+        t_to: JAN_1,
+        started_ms: jan_ms,
+        ended_ms: jan_ms + 1_000,
+        found: 0,
+        missing: 0,
+        remote_ids: 0,
+        bytes: 0,
+        messages: 0,
+        pages: 0,
+        rejected: Vec::new(),
+        unserved: Vec::new(),
+        tls: false,
+        status: Status::Ok,
+    });
+    let mut writer = db.writer().await;
+    testkit::seal(&mut epoch, start_ms, start_ms);
+    writer.commit(&epoch).await.unwrap();
+}
+
+/// The next report of an actor of `runner_alone`, with a guard against a hang.
+async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report {
+    tokio::time::timeout(DEADLINE, reports.recv())
+        .await
+        .expect("a report of the actor")
+        .expect("the actor runs")
+}
+
+/// The end of the next body request of `relay`, as the stage gives it to the runner, with its reject counts.
+async fn fetched_of(
+    reports: &mut mpsc::Receiver<Report>,
+    relay: RelayId,
+) -> (Toward, BTreeMap<String, u32>) {
+    loop {
+        if let Report::Fetched {
+            session,
+            relay: of,
+            missed,
+            unsent,
+            refused,
+            budget,
+            rejected,
+            violation,
+        } = next_report(reports).await
+            && of == relay
+        {
+            let t = Toward::Fetched {
+                session,
+                relay,
+                missed,
+                unsent,
+                refused,
+                budget,
+                violation,
+            };
+            return (t, rejected);
+        }
+    }
+}
+
+/// The 10 events of 2023-10 of the relays of the two tests below.
+const FORGED: usize = 10;
+
+/// A runner alone on one NIP-77 replay relay in `Hostile::ForgedCopy` that holds `FORGED` events of 2023-10, with
+/// `since` 2023-10-01 and the credit of the harness; the relay is covered from `t_from`. Its body requests break the 1%
+/// rule: each body comes twice, the second with another, invalid signature, so the last copy of `FORGED` ids is the
+/// 10th bad of 20.
+async fn forging_relay(
+    db: &TempDb,
+    t_from: u64,
+) -> (
+    Runner,
+    mpsc::Receiver<Report>,
+    RelayId,
+    Vec<Event>,
+    bigbrotr_replay::Handle,
+) {
+    let corpus = synthetic_at(FORGED, OCT_15);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: corpus.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::ForgedCopy],
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (mut runner, reports, relays) = runner_alone(db, &net, Some(OCT_1)).await;
+    let relay = relays[0];
+    write_class(db, relay, Class::Nip77).await;
+    covered_from(db, relay, t_from).await;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    // The pool of `runner_alone` starts at credit 0, where the plan starts no session and the sweep reads no page.
+    runner.parts.credit.set(64 << 20);
+    (runner, reports, relay, corpus, net)
+}
+
+/// The history wait of `relay` after a first violation at the plan's first instant: 15 min ± 20%
+/// (`core::retry::violation`), so it runs 12 min after and has ended 18 min after.
+fn violation_wait(runner: &Runner, relay: RelayId) -> (bool, bool) {
+    let at = START_S * 1000;
+    (
+        runner.ladder.waits(relay, at + 12 * 60_000 - 1),
+        runner.ladder.waits(relay, at + 18 * 60_000),
+    )
+}
+
+// Property (#2046, the record review of `verification` on #612): a body request of a NEG session to its own relay that
+// breaks the 1% rule ends the session `violation`, which covers nothing, and gives the relay the violation wait, as a
+// session that breaks it does (docs/spec/collect.md#verification, #history-wait). F covers down to 2023-11, so the plan
+// gives it October; its session reconciles `ok` with its 10 ids to fetch, and F sends each body twice, the second with
+// an invalid signature. Hostile: 10 bad signatures in 20 copies. Source of truth: the bound of the rule (more than 1%
+// and at least 10, written here; the exact bound is `fetch::one_percent_rule` of the net crate), the table of
+// docs/spec/collect.md#history-wait and the first wait of `core::retry::violation`, 15 min ± 20%.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetch_violation_ends_session() {
+    let db = TempDb::new().await;
+    let (mut runner, mut reports, relay, corpus, _net) = forging_relay(&db, NOV_1).await;
+    let (stage, mut finals) = mpsc::channel(16);
+    runner.parts.stage = stage;
+    runner.step().await;
+    let mut need = Vec::new();
+    let end = loop {
+        match next_report(&mut reports).await {
+            Report::Need { ids, .. } => need.extend(ids),
+            Report::SessionEnd(e) if e.method == Method::Neg => break e,
+            _ => {}
+        }
+    };
+    need.sort_unstable();
+    let mut ids: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
+    ids.sort_unstable();
+    assert_eq!((end.status, need.clone()), (Status::Ok, ids));
+    runner
+        .parts
+        .store
+        .want(relay, std::time::SystemTime::now(), &need)
+        .await
+        .unwrap();
+    runner
+        .toward(Toward::Needed {
+            session: end.session,
+            wanted: need,
+        })
+        .await;
+    runner.toward(Toward::End(end.clone())).await;
+    let (fetched, rejected) = fetched_of(&mut reports, relay).await;
+    let Toward::Fetched { violation, .. } = &fetched else {
+        unreachable!()
+    };
+    assert!(*violation);
+    assert_eq!(rejected, BTreeMap::from([("bad_sig".to_owned(), 10)]));
+    runner.toward(fetched).await;
+    let Some(Report::SessionEnd(last)) = finals.recv().await else {
+        panic!("want the final row of the session");
+    };
+    assert_eq!(last.session, end.session);
+    assert_eq!(last.status, Status::Violation);
+    assert!(last.window.is_empty(), "a violation covers nothing");
+    assert_eq!(violation_wait(&runner, relay), (true, false));
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// Property (#2046): a request of the sweep that breaks the 1% rule gives its relay the violation wait, as a session
+// that breaks it does (docs/spec/collect.md#verification, #history-wait); the sweep has no session that could end
+// `violation`. F covers all from 2023-10, so the plan asks nothing of it; its 10 events have `wanted` rows, which the
+// sweep reads at the first plan step and asks of F in one request. Hostile: F sends each body twice, the second with
+// an invalid signature. Source of truth: the bound of the rule (more than 1% and at least 10, written here), the table
+// of docs/spec/collect.md#history-wait and the first wait of `core::retry::violation`, 15 min ± 20%.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sweep_violation_waits() {
+    let db = TempDb::new().await;
+    let (mut runner, mut reports, relay, corpus, _net) = forging_relay(&db, OCT_1).await;
+    let ids: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
+    runner
+        .parts
+        .store
+        .want(relay, std::time::SystemTime::now(), &ids)
+        .await
+        .unwrap();
+    runner.step().await;
+    assert!(runner.runs.is_empty(), "the plan gave F a session");
+    let (fetched, rejected) = fetched_of(&mut reports, relay).await;
+    let Toward::Fetched {
+        session, violation, ..
+    } = &fetched
+    else {
+        unreachable!()
+    };
+    assert_eq!(runner.sweep.sessions.get(&relay), Some(session));
+    assert!(*violation);
+    assert_eq!(rejected, BTreeMap::from([("bad_sig".to_owned(), 10)]));
+    assert_eq!(violation_wait(&runner, relay), (false, false));
+    runner.toward(fetched).await;
+    assert_eq!(violation_wait(&runner, relay), (true, false));
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);
     }

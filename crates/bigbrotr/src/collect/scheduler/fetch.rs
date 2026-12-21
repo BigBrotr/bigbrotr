@@ -60,6 +60,9 @@ pub(crate) enum End {
     Budget,
     /// A refusal or the host pause stopped a request.
     Refused,
+    /// A request to the session's own relay broke the 1% rule (docs/spec/collect.md#verification): the role stops
+    /// the session `violation`.
+    Violation,
 }
 
 /// What `step` decided.
@@ -350,13 +353,15 @@ impl Fetch {
     }
 
     /// The session sends no new request and ends with `end` once its open requests are back. Its queued ids go to a
-    /// session that can still ask, or wait idle for its end. The role stops a session `budget` (`End::Budget`).
+    /// session that can still ask, or wait idle for its end. The role stops a session `budget` (`End::Budget`) and
+    /// `violation` (`End::Violation`).
     pub(crate) fn stop(&mut self, session: SessionId, end: End) {
         let Some(s) = self.sessions.get_mut(&session) else {
             return;
         };
-        // A refusal explains the stop better than credit 0, and credit 0 better than a failed dial of another request
-        // or a lost actor: at credit 0 no request goes out.
+        // A violation explains the stop best: the session's relay broke the rules, whatever else stopped a request.
+        // A refusal explains it better than credit 0, and credit 0 better than a failed dial of another request or a
+        // lost actor: at credit 0 no request goes out.
         s.stop = Some(s.stop.map_or(end, |e| e.max(end)));
         for id in self.dequeue_session(session) {
             self.release(id);
@@ -910,6 +915,29 @@ mod tests {
             }
         }
         assert_eq!(attempts, ATTEMPTS);
+    }
+
+    /// The stop of the role after a request of the session to its own relay broke the 1% rule (#2046): the session
+    /// sends no new request, its queued ids wait idle, and it ends `Violation` once its open request is back, also
+    /// when that request comes back with a refused id; nothing of it stays. Source of truth: the order of the ends that
+    /// `stop` keeps, a violation first (docs/spec/collect.md#history-wait: a violation gives the violation wait, a
+    /// refusal nothing).
+    #[test]
+    fn violation_ends_session() {
+        let (served, actors) = (none(), all());
+        // 600 ids of A, also held by B: the first 500 go to A, the other 100 wait in A's queue.
+        let ids: Vec<Wanted> = (0..600).map(|n| wanted(n, &[A, B], 0)).collect();
+        let mut fetch = Fetch::default();
+        fetch.add(S1, A, &ids);
+        let r = only(&fetch.step(&served, &actors, 16).requests).clone();
+        assert_eq!((r.relay, r.ids.len()), (A, 500));
+        fetch.stop(S1, End::Violation);
+        assert_eq!(fetch.step(&served, &actors, 16), super::Step::default());
+        fetch.report(r.no, &r.ids[1..], &r.ids[..1], true);
+        let step = fetch.step(&served, &actors, 16);
+        assert!(step.requests.is_empty() && step.failed.is_empty());
+        assert_eq!(step.ended, vec![(S1, End::Violation)]);
+        assert!(fetch.sessions.is_empty() && fetch.ids.is_empty() && fetch.queues.is_empty());
     }
 
     /// fetch::requests_bounded. 1,200 open ids of A, also held by B and C, none ever served: requests of at most

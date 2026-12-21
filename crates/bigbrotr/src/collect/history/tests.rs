@@ -356,6 +356,10 @@ struct Role {
     hot: watch::Receiver<Hot>,
     /// What the runner tells the stage summary.
     tally: crate::collect::stages::Tally,
+    /// The verdicts of the stage (`bb_bigbrotr_admitted_total`), and its board with the reject counts of each relay's
+    /// day.
+    verdicts: metrics::AdmitMetrics,
+    board: Board,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
@@ -457,6 +461,7 @@ impl Role {
             provenance: true,
         };
         let unserved = admission.metrics.unserved_ids.clone();
+        let (verdicts, stage_board) = (admission.metrics.clone(), admission.board.clone());
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
@@ -782,6 +787,8 @@ impl Role {
             keys: waiting,
             hot,
             tally,
+            verdicts,
+            board: stage_board,
             hold_chain,
             hold_neg_end,
             release,

@@ -2,8 +2,9 @@
 //! come: in `missed` when its request went out and no admitted copy answered it, in `unsent` when its request never
 //! went out, the relay refused it, or credit 0 cut its answer, never in both; `refused` when a refusal or a host pause
 //! stopped the fetch, not a failed dial; `budget` when credit 0 stopped it (docs/spec/collect.md#nip77, "Wanted rows
-//! and the body fetch"; docs/spec/collect.md#backoff; docs/spec/collect.md#scheduler, "Budget"). After `stop` there is
-//! no `Fetched`.
+//! and the body fetch"; docs/spec/collect.md#backoff; docs/spec/collect.md#scheduler, "Budget"). The report counts each
+//! copy that the fetch did not keep, by reason, and says whether the 1% rule ended it
+//! (docs/spec/collect.md#verification). After `stop` there is no `Fetched`.
 //! Source of truth: the replay server, its own code and not the actor's: its served log, the requests it counts, the
 //! events it holds; for an answer that the replay server does not give (an `EOSE` before the bodies, a copy of an id
 //! not asked, a bad signature, a `CLOSED` with `auth-required:`), the tap in front of it, whose frames are written
@@ -15,28 +16,34 @@ mod common;
 
 // The tests sit in `mod fetch` so that their names are `fetch::<name>`, the names of the issue.
 mod fetch {
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, HashSet};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use bigbrotr_core::permit::PoolKind;
+    use bigbrotr_core::policy::Selector;
     use bigbrotr_core::refusal::{Pause, Refusal as Refused};
-    use bigbrotr_core::{Event, EventId, Method, RelayId, SessionId};
+    use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, Method, RelayId, SessionId};
     use bigbrotr_net::actor::{Limits, Report, Stop};
     use bigbrotr_replay::{Hostile, Refusal, ServedLog, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Run, config, limits, replay, spawn, spawn_at, spawn_limits, turn,
+        BASE_MS, Run, config, limits, replay, spawn, spawn_admitting, spawn_at, spawn_limits, turn,
     };
     use crate::common::tap::{Play, Tap, Up};
 
-    /// The ids of a fetch that did not come, as the actor reports them.
-    #[derive(Debug, PartialEq, Eq)]
+    /// The ids of a fetch that did not come and the counts of the copies that it did not keep, as the actor reports
+    /// them, and the ids of its copies of a kind at `skip` that it reported before its end (`Report::Skipped`).
+    #[derive(Debug, Default, PartialEq, Eq)]
     struct Fetched {
+        skipped: Vec<EventId>,
         missed: Vec<EventId>,
         unsent: Vec<EventId>,
         refused: bool,
         budget: bool,
+        rejected: BTreeMap<String, u32>,
+        violation: bool,
     }
 
     /// The fetch session of every test.
@@ -45,12 +52,16 @@ mod fetch {
     /// The reports up to the `Fetched` of `SESSION`: the ids of its copies, in order, and the `Fetched`. A copy of
     /// another session, or an id in both lists, is a failure.
     async fn fetched(run: &mut Run) -> (Vec<EventId>, Fetched) {
-        let mut copies = Vec::new();
+        let (mut copies, mut skipped) = (Vec::new(), Vec::new());
         loop {
             match run.next().await {
                 Report::Copy { copy, .. } => {
                     assert_eq!((copy.session(), copy.method()), (SESSION, Method::Req));
                     copies.push(copy.event().id);
+                }
+                Report::Skipped(k) => {
+                    assert_eq!(k.session, SESSION);
+                    skipped.push(k.event.id);
                 }
                 Report::Fetched {
                     session,
@@ -59,6 +70,8 @@ mod fetch {
                     unsent,
                     refused,
                     budget,
+                    rejected,
+                    violation,
                 } => {
                     assert_eq!((session, relay), (SESSION, RelayId(7)));
                     let in_missed: HashSet<&EventId> = missed.iter().collect();
@@ -69,10 +82,13 @@ mod fetch {
                     return (
                         copies,
                         Fetched {
+                            skipped,
                             missed,
                             unsent,
                             refused,
                             budget,
+                            rejected,
+                            violation,
                         },
                     );
                 }
@@ -128,7 +144,8 @@ mod fetch {
                 missed: ids(&corpus),
                 unsent: Vec::new(),
                 refused: false,
-                budget: false
+                budget: false,
+                ..Fetched::default()
             }
         );
         // The frames at 5 to 25 s came before the end: they kept the socket busy, not the request open.
@@ -197,7 +214,8 @@ mod fetch {
                 missed: Vec::new(),
                 unsent: Vec::new(),
                 refused: false,
-                budget: false
+                budget: false,
+                ..Fetched::default()
             }
         );
     }
@@ -288,7 +306,8 @@ mod fetch {
                 missed: Vec::new(),
                 unsent: ids(&corpus[1..]),
                 refused: false,
-                budget: true
+                budget: true,
+                ..Fetched::default()
             }
         );
         assert_eq!(run.pool.in_use(PoolKind::History), 0);
@@ -347,7 +366,8 @@ mod fetch {
                 missed,
                 unsent: Vec::new(),
                 refused: false,
-                budget: false
+                budget: false,
+                ..Fetched::default()
             }
         );
         assert_eq!(history_reqs(&net), [asked]);
@@ -374,7 +394,8 @@ mod fetch {
     /// - a dial that fails: all 3 `unsent`, not `refused`;
     /// - the socket lost after the first `EVENT`: the 2 others `missed`;
     /// - an `EOSE` before the bodies: all 3 `missed`, and the late body is no copy of this fetch or the next;
-    /// - a copy with a bad signature, or of an id not asked: it answers nothing, so its asked id is `missed`;
+    /// - a copy with a bad signature, or of an id not asked: it answers nothing, so its asked id is `missed`, and it
+    ///   counts in `rejected` (`bad_sig`, `out_of_filter`);
     /// - restricted: `CLOSED auth-required:` on the first of two requests: its ids `missed`, and the second still
     ///   goes out and is served;
     /// - 1,200 ids whose second request is refused for rate: the ids of requests 2 and 3 `unsent`, `refused`;
@@ -396,6 +417,7 @@ mod fetch {
             unsent: ids(&corpus),
             refused: true,
             budget: false,
+            ..Fetched::default()
         };
         assert_eq!(got, all);
         assert!(history_reqs(&net).is_empty());
@@ -440,7 +462,8 @@ mod fetch {
                 missed: Vec::new(),
                 unsent: ids(&corpus),
                 refused: false,
-                budget: false
+                budget: false,
+                ..Fetched::default()
             }
         );
         assert!(history_reqs(&net).is_empty());
@@ -472,7 +495,8 @@ mod fetch {
                 missed: rest,
                 unsent: Vec::new(),
                 refused: false,
-                budget: false
+                budget: false,
+                ..Fetched::default()
             }
         );
 
@@ -500,7 +524,8 @@ mod fetch {
                 missed: Vec::new(),
                 unsent: Vec::new(),
                 refused: false,
-                budget: false
+                budget: false,
+                ..Fetched::default()
             }
         );
         assert_eq!(history_reqs(&net), [vec![a, b]]);
@@ -541,7 +566,8 @@ mod fetch {
                 missed: ids(&corpus),
                 unsent: Vec::new(),
                 refused: false,
-                budget: false
+                budget: false,
+                ..Fetched::default()
             }
         );
         run.actor.fetch(vec![corpus[0].id], SESSION);
@@ -577,13 +603,17 @@ mod fetch {
         run.actor.fetch(asked.clone(), SESSION);
         let (copies, got) = fetched(&mut run).await;
         assert_eq!(copies, [asked[0]]);
+        // Each copy that answers nothing is counted in the report: X as `out_of_filter`, C as `bad_sig`.
         assert_eq!(
             got,
             Fetched {
+                skipped: Vec::new(),
                 missed: vec![asked[1], asked[2]],
                 unsent: Vec::new(),
                 refused: false,
-                budget: false
+                budget: false,
+                rejected: BTreeMap::from([("bad_sig".into(), 1), ("out_of_filter".into(), 1)]),
+                violation: false,
             }
         );
         // The relay sent X and C: it answered, with no answer to what was asked.
@@ -635,7 +665,8 @@ mod fetch {
                 missed: asked[..500].to_vec(),
                 unsent: Vec::new(),
                 refused: false,
-                budget: false
+                budget: false,
+                ..Fetched::default()
             }
         );
         assert_eq!(history_reqs(&net), [asked[500..].to_vec()]);
@@ -674,7 +705,8 @@ mod fetch {
                 missed: Vec::new(),
                 unsent: asked[500..].to_vec(),
                 refused: true,
-                budget: false
+                budget: false,
+                ..Fetched::default()
             }
         );
         assert_eq!(history_reqs(&net), [asked[..500].to_vec()]);
@@ -709,5 +741,103 @@ mod fetch {
             !rest.iter().any(|r| matches!(r, Report::Fetched { .. })),
             "{rest:?}"
         );
+    }
+
+    /// Property: each copy of a fetch that the fetch does not keep counts once in `Fetched::rejected`, under the key
+    /// of its reason as a session row keys it: one message per reject reason of the chain, `too_large` by the kind of
+    /// its event, and a body of a kind at `skip` as `skipped`, whose id is then `missed`, and whose copy goes to
+    /// collect before the end (`Report::Skipped`, docs/spec/collect.md#dedupe-map, fill rule 4); the valid copies are
+    /// the copies of the fetch. Hostile: the relay plays `Malformed`, which answers the request first with one message per
+    /// reject reason made from the newest asked event, then a valid copy of it with an extra key, then the stored
+    /// events. Restricted: the kind policy skips the kind of one asked event. Source of truth: the mode text of
+    /// `Hostile::Malformed`, the reasons of docs/spec/collect.md#verification and the corpus, written here.
+    #[tokio::test(start_paused = true)]
+    async fn rejects_reported() {
+        let mut corpus = fixtures::synthetic(3);
+        let base = corpus
+            .iter()
+            .min_by_key(|e| (std::cmp::Reverse(e.created_at), e.id))
+            .unwrap()
+            .clone();
+        // Older than the others, so never the base of the hostile messages, and of a kind that no synthetic event has.
+        let skipped = fixtures::signed(
+            &fixtures::keys()[0],
+            fixtures::SYNTHETIC_BASE - 10,
+            Kind(4_242),
+            Vec::new(),
+            "skipped".into(),
+        );
+        corpus.push(skipped.clone());
+        let net = replay(config(corpus.clone(), 0, vec![Hostile::Malformed])).await;
+        let policy =
+            KindPolicy::new(&[(Selector::Kind(Kind(4_242)), Level::Skip)], Level::Full).unwrap();
+        let mut run = spawn_admitting(net.addr(0), policy, Arc::new(|_| None));
+        // The relay answers the first `REQ` of the live socket with its messages too: that request ends before the
+        // live session opens.
+        while !matches!(run.next().await, Report::SessionOpen(o) if o.method == Method::Live) {}
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        // The copy with the extra key first, then each stored event of a kept kind.
+        assert_eq!(copies.first(), Some(&base.id));
+        let kept: HashSet<EventId> = copies.iter().copied().collect();
+        assert_eq!(kept, ids(&corpus[..3]).into_iter().collect());
+        let rejected = [
+            "bad_json".to_owned(),
+            "duplicate_key".into(),
+            "missing_field".into(),
+            "bad_field".into(),
+            format!("too_large:{}", base.kind.0),
+            "bad_id".into(),
+            "bad_sig".into(),
+            "skipped".into(),
+        ];
+        assert_eq!(
+            got,
+            Fetched {
+                skipped: vec![skipped.id],
+                missed: vec![skipped.id],
+                rejected: rejected.into_iter().map(|k| (k, 1)).collect(),
+                ..Fetched::default()
+            }
+        );
+    }
+
+    /// Property: the 1% rule counts over all the copies of one fetch, as over those of a session
+    /// (docs/spec/collect.md#verification): 10 bad signatures in 1,000 copies are 1%, not more, and the fetch ends
+    /// with no `violation`; 10 in 999 are more than 1%, and it reports `violation`. Each counts its 10 bad copies in
+    /// `rejected` and names their ids `missed`, as no admitted copy answered them. The fetch asks the ids newest first,
+    /// so its second filter gets the oldest, and the bad ones, the oldest 10, are the last copies of the fetch: the rule
+    /// holds at no copy before them. Source of truth: the order of the replay server's answer (newest first, then the
+    /// lowest id; NIP-01) and the bound of the rule, written here.
+    #[tokio::test(start_paused = true)]
+    async fn one_percent_rule() {
+        for (n, violation) in [(1_000, false), (999, true)] {
+            let mut corpus = fixtures::synthetic(n);
+            corpus.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
+            let bad: Vec<EventId> = corpus[n - 10..]
+                .iter_mut()
+                .map(|e| {
+                    e.sig[0] ^= 1;
+                    e.id
+                })
+                .collect();
+            let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+            let mut run = spawn(Some((&net, 0)), None);
+            assert_eq!(run.open().await.method, Method::Live);
+            run.actor.fetch(ids(&corpus), SESSION);
+            let (copies, got) = fetched(&mut run).await;
+            assert_eq!(copies, ids(&corpus[..n - 10]), "{n} copies");
+            assert_eq!(
+                got,
+                Fetched {
+                    missed: bad,
+                    rejected: BTreeMap::from([("bad_sig".into(), 10)]),
+                    violation,
+                    ..Fetched::default()
+                },
+                "{n} copies"
+            );
+            assert_eq!(history_reqs(&net).len(), 2);
+        }
     }
 }
