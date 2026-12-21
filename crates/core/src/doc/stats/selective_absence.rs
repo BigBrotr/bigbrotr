@@ -47,11 +47,13 @@ pub struct SelectiveAbsenceParams {
 }
 
 impl SelectiveAbsenceParams {
-    /// The denominator slot of `cite` (docs/spec/api.md#cut): `author_share 0.9 · relay_share 0.1`.
+    /// The denominator slot of `cite` (docs/spec/api.md#cut): `author_share 0.9 · relay_share 0.1`. Each share is
+    /// written as `params` prints it (`1.0`, `1e-7`), never in the form of Rust (`1`, `0.0000001`).
     pub fn slot(&self) -> String {
         format!(
             "author_share {} · relay_share {}",
-            self.author_share, self.relay_share
+            serde_json::Value::from(self.author_share),
+            serde_json::Value::from(self.relay_share)
         )
     }
 }

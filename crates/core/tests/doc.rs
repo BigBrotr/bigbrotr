@@ -2918,3 +2918,224 @@ fn v08_keys_of_api_md() {
     let keys: Vec<String> = first.into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, cell);
 }
+
+/// The keys of the object of `text`, in their order.
+fn keys_in_order(text: &str) -> Vec<String> {
+    let Ordered::Object(entries) = serde_json::from_str::<Ordered>(text).unwrap() else {
+        panic!("not an object: {text}")
+    };
+    entries.into_iter().map(|(k, _)| k).collect()
+}
+
+/// A v0.8 page with `[]` under each of `keys`: it reads with each key kept, prints again to the same bytes, in the
+/// key order of its golden and with `"<key>": []`, and it is valid under its schema. The key left out, or `null` in
+/// place of the list, is refused by the type and by the schema: a page with no row still has its list.
+fn empty_page(name: &str, keys: &[&str]) {
+    let (doc, back) = golden_with(name, |d| {
+        for key in keys {
+            d[*key] = json!([]);
+        }
+    });
+    assert_eq!(back, Ok(doc.clone()), "{name}: {keys:?}");
+    let pretty = printed(name, &doc.to_string(), true).unwrap();
+    assert_eq!(
+        printed(name, &pretty, true).unwrap(),
+        pretty,
+        "{name}: printed again"
+    );
+    assert_eq!(
+        keys_in_order(&pretty),
+        keys_in_order(&golden(name)),
+        "{name}"
+    );
+    for key in keys {
+        assert!(
+            pretty.contains(&format!("\n  \"{key}\": [],\n")),
+            "{name}: {pretty}"
+        );
+    }
+    assert_eq!(schema_errors(name, &doc), Vec::<String>::new(), "{name}");
+
+    for key in keys {
+        let mut left_out = doc.clone();
+        left_out.as_object_mut().unwrap().remove(*key);
+        let mut null = doc.clone();
+        null[*key] = Value::Null;
+        for bad in [left_out, null] {
+            assert!(round_trip(name, &bad.to_string()).is_err(), "{name}: {key}");
+            assert!(!schema_errors(name, &bad).is_empty(), "{name}: {key}");
+        }
+    }
+}
+
+/// A page whose one item is a month not recorded reads back with that item, and the empty page of `name` with none:
+/// the two stay apart, neither turns into the other.
+fn only_a_month_not_recorded<R: MonthRow>(name: &str) {
+    let item = serde_json::to_value(NotRecorded::<R>::new("2026-11".to_owned())).unwrap();
+    let (doc, back) = golden_with(name, |d| {
+        d["items"] = json!([item]);
+        if d.get("authors").is_some() {
+            d["authors"] = json!([]);
+        }
+    });
+    assert_eq!(back, Ok(doc.clone()), "{name}");
+    assert_eq!(doc["items"].as_array().unwrap().len(), 1, "{name}");
+    assert_eq!(schema_errors(name, &doc), Vec::<String>::new(), "{name}");
+    let (empty, _) = golden_with(name, |d| d["items"] = json!([]));
+    let empty = round_trip(name, &empty.to_string()).unwrap();
+    let one = round_trip(name, &doc.to_string()).unwrap();
+    assert_ne!(empty, one, "{name}");
+}
+
+/// Property: a filter of recorded months with no row of arrival spread answers `"items": []`, a page that reads,
+/// prints again to the same bytes and validates, and is not the page of a month not recorded. Source of truth:
+/// api.md#pagination (`items` is a list, of any length) and rule 7 of statistics.md#rules.
+#[test]
+fn arrival_spread_empty_page() {
+    empty_page("stats.arrival_spread", &["items"]);
+    only_a_month_not_recorded::<ArrivalSpread>("stats.arrival_spread");
+}
+
+/// Property: a relay or month with no id check answers `"items": []`, a page that reads, prints again to the same
+/// bytes and validates. Source of truth: api.md#pagination (`items` is a list, of any length).
+#[test]
+fn id_checks_empty_page() {
+    empty_page("stats.id_checks", &["items"]);
+}
+
+/// Property: a filter of recorded months with no deletion request answers `"items": []`, a page that reads, prints
+/// again to the same bytes and validates, and is not the page of a month not recorded. Source of truth:
+/// api.md#pagination and rule 7 of statistics.md#rules.
+#[test]
+fn deletion_compliance_empty_page() {
+    empty_page("stats.deletion_compliance", &["items"]);
+    only_a_month_not_recorded::<DeletionCompliance>("stats.deletion_compliance");
+}
+
+/// Property: a filter of recorded months with no event answers `"items": []`, a page that reads, prints again to the
+/// same bytes and validates, and is not the page of a month not recorded. Source of truth: api.md#pagination and
+/// rule 7 of statistics.md#rules.
+#[test]
+fn no_holder_left_empty_page() {
+    empty_page("stats.no_holder_left", &["items"]);
+    only_a_month_not_recorded::<NoHolderLeft>("stats.no_holder_left");
+}
+
+/// Property: a filter of recorded months with no expected event answers `"items": []` and `"authors": []` (no item,
+/// so no cell), a page that reads, prints again to the same bytes and validates, and is not the page of a month not
+/// recorded. Source of truth: api.md#pagination and rule 7 of statistics.md#rules.
+#[test]
+fn selective_absence_empty_page() {
+    empty_page("stats.selective_absence", &["items", "authors"]);
+    only_a_month_not_recorded::<SelectiveAbsence>("stats.selective_absence");
+}
+
+/// Property: a page of selective absence whose items have no cell past the thresholds, the common case, answers
+/// `"authors": []` beside its items: it reads, prints again to the same bytes and validates. Source of truth:
+/// api.md#res-stats (`authors`, the cells that pass the thresholds of statistics.md#selective-absence).
+#[test]
+fn selective_absence_no_author_cell() {
+    empty_page("stats.selective_absence", &["authors"]);
+}
+
+/// Property: the slot of `cite` of a v0.8 question is the `params` of its answer as printed: each `name value` pair
+/// in the order of `params`, each number in the form that `params` prints, or `params none` for `{}`. Source of
+/// truth: the `params` object of each golden, and `params` printed by serde_json with shares at the edge of their
+/// form (`1.0`, `1e-7`), each read key by key in its order.
+#[test]
+fn v08_params_slot_is_params() {
+    let pairs = |params: Ordered| -> String {
+        let Ordered::Object(entries) = params else {
+            panic!("params is an object: {params:?}")
+        };
+        if entries.is_empty() {
+            return "params none".to_owned();
+        }
+        entries
+            .into_iter()
+            .map(|(name, value)| {
+                let Ordered::Leaf(value) = value else {
+                    panic!("{name}: {value:?}")
+                };
+                format!(
+                    "{name} {}",
+                    value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let read = |name: &str| -> Ordered {
+        let Ordered::Object(entries) = serde_json::from_str::<Ordered>(&golden(name)).unwrap()
+        else {
+            panic!("{name}: not an object")
+        };
+        entries.into_iter().find(|(k, _)| k == "params").unwrap().1
+    };
+    for (name, slot) in [
+        (
+            "stats.arrival_spread",
+            serde_json::from_str::<ArrivalSpreadDoc>(&golden("stats.arrival_spread"))
+                .unwrap()
+                .params
+                .slot(),
+        ),
+        (
+            "stats.id_checks",
+            serde_json::from_str::<IdChecksDoc>(&golden("stats.id_checks"))
+                .unwrap()
+                .params
+                .slot(),
+        ),
+        (
+            "stats.deletion_compliance",
+            serde_json::from_str::<DeletionComplianceDoc>(&golden("stats.deletion_compliance"))
+                .unwrap()
+                .params
+                .slot(),
+        ),
+        (
+            "stats.no_holder_left",
+            serde_json::from_str::<NoHolderLeftDoc>(&golden("stats.no_holder_left"))
+                .unwrap()
+                .params
+                .slot(),
+        ),
+        (
+            "stats.selective_absence",
+            serde_json::from_str::<SelectiveAbsenceDoc>(&golden("stats.selective_absence"))
+                .unwrap()
+                .params
+                .slot(),
+        ),
+    ] {
+        assert_eq!(slot, pairs(read(name)), "{name}");
+    }
+    for (author_share, relay_share) in [
+        (1.0, 1e-7),
+        (0.9, 0.1),
+        (0.5, 0.0),
+        (0.123_456_789_012_345_67, 2.5e-300),
+    ] {
+        let params = SelectiveAbsenceParams {
+            author_share,
+            relay_share,
+        };
+        let text = serde_json::to_string(&params).unwrap();
+        assert_eq!(
+            params.slot(),
+            pairs(serde_json::from_str(&text).unwrap()),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        SelectiveAbsenceParams {
+            author_share: 1.0,
+            relay_share: 1e-7
+        }
+        .slot(),
+        "author_share 1.0 · relay_share 1e-7"
+    );
+}
