@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_census::checks::{Checked, Checks, Net};
+use bigbrotr_census::checks::{self as census_checks, Checked, Checks, Net, OPEN_READ_MS};
 use bigbrotr_census::cycle::Held;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
@@ -337,6 +337,378 @@ mod monitor {
     }
 }
 
+/// The day counters of the refusal measure (docs/spec/collect.md#limits) that the checks write.
+mod counters {
+    use super::*;
+
+    /// `requests_day`, `refusals_day` as JSON text and `refused_after_success` of the `relay_status` row of `relay`.
+    async fn day(db: &TempDb, relay: RelayId) -> (i32, Option<String>, i32) {
+        let row = db
+            .postgres()
+            .query_one(
+                "SELECT requests_day, refusals_day::text, refused_after_success FROM relay_status WHERE relay = $1",
+                &[&i32::try_from(relay.0).unwrap()],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    }
+
+    // Property: each `REQ` of a check counts one request of its relay that day, and each refused answer one refusal by
+    // its answer: `rate-limited` for a `CLOSED rate-limited:` on the open socket, `notice` for a `NOTICE` of the
+    // refused class, and `429`, `403` or `503` (with `Retry-After`) for a refused upgrade. A refused request on an open
+    // socket is never refused after a success, also 1 h after an event on collect's live socket. A refused upgrade is
+    // refused after a success only at most 24 h after a success of the relay: its own answered check about 30 min
+    // before in the same run, its own answered check about 1 h before read from the stored rows by a new run (a
+    // restart of the census), the last event on collect's live socket 23 h before, or an answered new connection of
+    // collect 2 h before; not 25 h after that event, nor 1 h after a failed new connection, nor with no success at
+    // all. A failed upgrade (HTTP 502) and a closed port count no
+    // request and no refusal. Hostile: the refusals themselves; restricted: the census store is the ClickHouse user
+    // `census`. Source of truth: docs/spec/collect.md#limits, the refusal measure (the answers counted; "a refused
+    // upgrade at most 24 h after the success time of the relay, which is the newest of a new connection of this
+    // installation that the relay answered and an event received on collect's live socket"; "a refused request on an
+    // open socket is not one"); the day counters of docs/spec/data.md#postgresql; `relay_status` read with SQL.
+    #[tokio::test]
+    async fn day_counters() {
+        let db = TempDb::new().await;
+        let refuse = |status| {
+            Hostile::Refuse(Refusal::Upgrade {
+                status,
+                retry_after_s: Some(120),
+                headers: Vec::new(),
+            })
+        };
+        // 0 EOSE, then 429 after a restart; 1 CLOSED rate-limited; 2, 3, 4 and 7 HTTP 429; 5 HTTP 502; 6 port closed;
+        // 8 HTTP 403; 9 HTTP 503 with `Retry-After`; 10 a `NOTICE` about its rate; 11 EOSE (no mode in the first
+        // round), then 429 in the same run.
+        let net = Server::spawn(config(
+            1,
+            vec![
+                Hostile::Refuse(Refusal::RateLimited { per_minute: 0 }),
+                refuse(429),
+                refuse(429),
+                refuse(429),
+                refuse(502),
+                Hostile::NoEose,
+                refuse(429),
+                refuse(403),
+                refuse(503),
+                Hostile::Refuse(Refusal::Notice),
+                refuse(429),
+            ],
+        ))
+        .await
+        .unwrap();
+        net.kill(6).await;
+        net.set_hostile(11, None).unwrap();
+        let mut hosts = Fixed::default();
+        let mut ids = Vec::new();
+        for i in 0..12 {
+            let name = format!("c{i}.test");
+            hosts
+                .0
+                .insert(name.clone(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+            let url = format!("ws://{name}:{}", net.addr(i).port());
+            ids.push(relay(&db, &url, "active", "up").await);
+        }
+        // collect's last live event: 1 h before the round for relay 1, 23 h for relay 2, 25 h for relay 3.
+        for (i, hours) in [(1, 1), (2, 23), (3, 25)] {
+            db.postgres()
+                .execute(
+                    "INSERT INTO relay_status (relay, at, socket, attempts, live_event_at) VALUES ($1, $2, 'probe', 0, $2)",
+                    &[&i32::try_from(ids[i].0).unwrap(), &at(T0 - hours * 60 * MIN)],
+                )
+                .await
+                .unwrap();
+        }
+        // collect's last new connection: failed 1 h before for relay 4, answered 2 h before for relay 7.
+        for (i, hours, outcome) in [(4, 1, "failed"), (7, 2, "answered")] {
+            db.postgres()
+                .execute(
+                    "INSERT INTO relay_status (relay, at, socket, attempts, outcome, outcome_at) \
+                     VALUES ($1, $2, 'probe', 0, $3, $2)",
+                    &[
+                        &i32::try_from(ids[i].0).unwrap(),
+                        &at(T0 - hours * 60 * MIN),
+                        &outcome,
+                    ],
+                )
+                .await
+                .unwrap();
+        }
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let store = db.store_as("census").await;
+        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
+
+        let mut run = Checks::new(&dialer, None);
+        let checked = run.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
+        assert_eq!(checked.rows.len(), 24);
+        commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
+        net.set_hostile(0, Some(refuse(429))).unwrap();
+        net.set_hostile(11, Some(refuse(429))).unwrap();
+        // A slice of 1 min of period `p` that holds the offset of relay `i` and of no other relay, so only `i` is
+        // checked in it.
+        let alone = |i: usize, p: i64| {
+            (0..30)
+                .map(|k| T0 + p * PERIOD + k * MIN)
+                .find(|s| {
+                    ids.iter().enumerate().all(|(j, id)| {
+                        census_checks::due(*id, OPEN_READ_MS, *s, s + MIN) == (j == i)
+                    })
+                })
+                .unwrap()
+        };
+        // The same run checks relay 11 in the next period; a new run, as after a clean restart, checks relay 0 in the
+        // period after it.
+        for (i, slice, mut census) in [
+            (11, alone(11, 1), run),
+            (0, alone(0, 2), Checks::new(&dialer, None)),
+        ] {
+            clock.set(slice);
+            let checked = census
+                .round(&store, &clock, slice, slice + MIN)
+                .await
+                .unwrap();
+            let rows = by_relay(&checked);
+            assert_eq!(checked.rows.len(), 2, "{:?}", checked.rows);
+            assert_eq!(rows[&ids[i].0][0].http_status, Some(429));
+        }
+
+        let refused = |answer: &str| Some(format!("{{\"{answer}\": 1}}"));
+        assert_eq!(day(&db, ids[0]).await, (1, refused("429"), 1));
+        assert_eq!(day(&db, ids[1]).await, (1, refused("rate-limited"), 0));
+        assert_eq!(day(&db, ids[2]).await, (0, refused("429"), 1));
+        assert_eq!(day(&db, ids[3]).await, (0, refused("429"), 0));
+        assert_eq!(day(&db, ids[4]).await, (0, refused("429"), 0));
+        assert_eq!(day(&db, ids[5]).await, (0, None, 0));
+        assert_eq!(day(&db, ids[6]).await, (0, None, 0));
+        assert_eq!(day(&db, ids[7]).await, (0, refused("429"), 1));
+        assert_eq!(day(&db, ids[8]).await, (0, refused("403"), 0));
+        assert_eq!(day(&db, ids[9]).await, (0, refused("503"), 0));
+        assert_eq!(day(&db, ids[10]).await, (1, refused("notice"), 0));
+        assert_eq!(day(&db, ids[11]).await, (1, refused("429"), 1));
+    }
+}
+
+/// When a relay is due (docs/spec/census.md#cadence).
+mod cadence {
+    use super::*;
+
+    const SLICE: i64 = 5 * MIN;
+
+    /// Writes the health of `relay` as a test fixture: the judgement of a later issue writes it in production.
+    async fn health(db: &TempDb, relay: RelayId, health: &str) {
+        db.postgres()
+            .execute(
+                "UPDATE relay SET health = $2 WHERE id = $1",
+                &[&i32::try_from(relay.0).unwrap(), &health],
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The `open` rows of a round by relay.
+    fn opens(c: &Checked) -> Vec<u32> {
+        let mut out: Vec<u32> = c
+            .rows
+            .iter()
+            .filter(|r| r.kind == CheckKind::Open)
+            .map(|r| r.relay)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    // Property: an `active` `unknown` relay is checked in the first round of a run, whatever its offset; a round that
+    // is not stored does not count, so it is checked again in the next one; once a stored round checked it, it waits
+    // for its offset like an `up` relay of the same registry, which is checked only at its offset. Health `up` and back
+    // to `unknown` (as `relay alias --none` makes it) gives a first round at once again. Source of truth:
+    // docs/spec/census.md#life-cycle ("`active` · `unknown` ... first round as soon as possible"; the transition
+    // `alias` → `active` · `unknown`: "the first round comes as soon as possible") and #pace rule 1; the rows of the
+    // rounds. The slices are chosen with `checks::due` so that no offset of either relay falls in them.
+    #[tokio::test]
+    async fn unknown_first_at_once() {
+        let db = TempDb::new().await;
+        let net = Server::spawn(config(2, Vec::new())).await.unwrap();
+        let mut hosts = Fixed::default();
+        let mut ids = Vec::new();
+        for (i, health) in [(0, "unknown"), (1, "up")] {
+            let name = format!("u{i}.test");
+            hosts
+                .0
+                .insert(name.clone(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+            let url = format!("ws://{name}:{}", net.addr(i).port());
+            ids.push(relay(&db, &url, "active", health).await);
+        }
+        let (unknown, up) = (ids[0], ids[1]);
+        // The slices of two periods from `from` on with the offset of `unknown` (`own`) or of neither relay.
+        let is_due = |r: RelayId, s: i64| census_checks::due(r, OPEN_READ_MS, s, s + SLICE);
+        let slices = |from: i64| (0..12).map(move |k| from + k * SLICE);
+        let quiet = |from: i64| -> Vec<i64> {
+            slices(from)
+                .filter(|s| !is_due(unknown, *s) && !is_due(up, *s))
+                .take(3)
+                .collect()
+        };
+        let first = quiet(T0);
+        let own = slices(first[2] + SLICE)
+            .find(|s| is_due(unknown, *s) && !is_due(up, *s))
+            .unwrap();
+        let later = quiet(own + SLICE);
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let mut census = Checks::new(&dialer, None);
+        let store = db.store_as("census").await;
+        let round = async |census: &mut Checks<'_, Fixed>, started: i64| {
+            clock.set(started);
+            census
+                .round(&store, &clock, started, started + SLICE)
+                .await
+                .unwrap()
+        };
+
+        // Not stored: still due.
+        assert_eq!(opens(&round(&mut census, first[0]).await), [unknown.0]);
+        let stored = round(&mut census, first[1]).await;
+        assert_eq!(opens(&stored), [unknown.0]);
+        census.stored(stored.seen);
+        assert!(opens(&round(&mut census, first[2]).await).is_empty());
+        assert_eq!(opens(&round(&mut census, own).await), [unknown.0]);
+
+        health(&db, unknown, "up").await;
+        assert!(opens(&round(&mut census, later[0]).await).is_empty());
+        health(&db, unknown, "unknown").await;
+        assert_eq!(opens(&round(&mut census, later[1]).await), [unknown.0]);
+        let upgrades = |i: usize| net.counters(i).upgrades.len();
+        assert_eq!((upgrades(0), upgrades(1)), (4, 0));
+    }
+
+    // Property: an `active` `unknown` relay whose host is paused after a refusal gets `skip` rows with reason `monitor`
+    // and no connection in every round of the pause. A stored round of such rows is no first round: the relay stays
+    // due in each next round, and the first round after the pause checks it. Source of truth: docs/spec/census.md#cadence
+    // ("A relay whose host is paused after a `refused` answer gets `skip` with reason `monitor` until the pause ends")
+    // and #life-cycle (`active` · `unknown`: "first round as soon as possible"); the rows of the rounds and the upgrades
+    // that the replay relay counted.
+    #[tokio::test]
+    async fn unknown_skipped_stays_due() {
+        let db = TempDb::new().await;
+        let net = Server::spawn(config(1, Vec::new())).await.unwrap();
+        let mut hosts = Fixed::default();
+        hosts
+            .0
+            .insert("k0.test".to_owned(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        let url = format!("ws://k0.test:{}", net.addr(0).port());
+        let id = relay(&db, &url, "active", "unknown").await;
+        // The pause of the host, as a refusal of collect writes it: until T0 + 10 min.
+        db.postgres()
+            .execute(
+                "INSERT INTO relay_status (relay, at, socket, attempts, refused_until, refused_wait) \
+                 VALUES ($1, $2, 'probe', 0, $3, 600)",
+                &[&i32::try_from(id.0).unwrap(), &at(T0), &at(T0 + 2 * SLICE)],
+            )
+            .await
+            .unwrap();
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let mut census = Checks::new(&dialer, None);
+        let store = db.store_as("census").await;
+        let skip = (CheckStatus::Skip, Some(CheckReason::Monitor));
+        for k in 0..3 {
+            let started = T0 + k * SLICE;
+            clock.set(started);
+            let checked = census
+                .round(&store, &clock, started, started + SLICE)
+                .await
+                .unwrap();
+            let got: Vec<(CheckStatus, Option<CheckReason>)> =
+                checked.rows.iter().map(|r| (r.status, r.reason)).collect();
+            let want = if k < 2 {
+                vec![skip, skip]
+            } else {
+                vec![(CheckStatus::Ok, None), (CheckStatus::Ok, None)]
+            };
+            assert_eq!(got, want, "round {k}");
+            census.stored(checked.seen);
+        }
+        assert_eq!(net.counters(0).upgrades.len(), 1);
+    }
+
+    // Property: an `active` `down` relay that collect does not read follows the stages of the failure ladder from the
+    // change that made it `down`, at its fixed offset in each stage: 4 checks in the first hour (15 min, the largest
+    // wait of the first hour), one an hour from 2 h to 24 h, one in 6 h from 26 h to 50 h; a `down` relay that collect
+    // reads (socket state `backoff`) gets no census check. Source of truth: docs/spec/census.md#cadence ("An `active` ·
+    // `down` relay": "the largest wait of the stage of the retry ladder at its age: 15 min in the first hour, 1 h up to
+    // 24 h, then 6 h", the age from the newest row of its state log; only for relays that collect does not read) and the
+    // failure ladder of docs/spec/collect.md#backoff; the rows of the rounds, counted per stage.
+    #[tokio::test]
+    async fn down_ladder() {
+        let db = TempDb::new().await;
+        let net = Server::spawn(config(2, Vec::new())).await.unwrap();
+        net.kill(0).await;
+        let mut hosts = Fixed::default();
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            let name = format!("d{i}.test");
+            hosts
+                .0
+                .insert(name.clone(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+            let url = format!("ws://{name}:{}", net.addr(i).port());
+            ids.push(relay(&db, &url, "active", "down").await);
+        }
+        let (down, read) = (ids[0], ids[1]);
+        let pg = db.postgres();
+        for id in [down, read] {
+            pg.execute(
+                "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round)                  VALUES ($1, $2, 'active', 'active', 'down', 'failed', 'round', 3)",
+                &[&i32::try_from(id.0).unwrap(), &at(T0)],
+            )
+            .await
+            .unwrap();
+        }
+        pg.execute(
+            "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, now(), 'backoff', 1)",
+            &[&i32::try_from(read.0).unwrap()],
+        )
+        .await
+        .unwrap();
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let mut census = Checks::new(&dialer, None);
+        let store = db.store_as("census").await;
+        let step = 15 * MIN;
+        let mut checked: Vec<i64> = Vec::new();
+        for k in 0..(50 * 4) {
+            let started = T0 + k * step;
+            clock.set(started);
+            let c = census
+                .round(&store, &clock, started, started + step)
+                .await
+                .unwrap();
+            assert!(c.rows.iter().all(|r| r.relay == down.0), "{:?}", c.rows);
+            checked.extend(
+                c.rows
+                    .iter()
+                    .filter(|r| r.kind == CheckKind::Open)
+                    .map(|r| r.at_ms),
+            );
+        }
+        let hour = 60 * MIN;
+        let within = |from: i64, to: i64| {
+            checked
+                .iter()
+                .filter(|a| (T0 + from * hour..T0 + to * hour).contains(*a))
+                .count()
+        };
+        assert_eq!(
+            (within(0, 1), within(2, 24), within(26, 50)),
+            (4, 22, 4),
+            "{checked:?}"
+        );
+        assert_eq!(net.counters(1).upgrades.len(), 0);
+    }
+}
+
 mod dial {
     use super::*;
 
@@ -441,7 +813,7 @@ mod host {
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
         let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
-        let held = bigbrotr_census::cycle::start(&store).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
 
         let slice = 5 * MIN;
         let mut budget = Vec::new();
@@ -708,7 +1080,7 @@ mod cycle {
         assert_eq!(opens.len(), 9);
         assert!(opens.iter().all(|r| r.status == CheckStatus::Ok));
         assert_eq!(opens.iter().filter(|r| r.cdn == "testcdn").count(), 3);
-        let held = bigbrotr_census::cycle::start(&store).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
 
         let addresses = status::addresses(&store).await.unwrap();
@@ -761,7 +1133,7 @@ mod scope {
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
         let mut census = Checks::new(&dialer, list.as_deref());
         let store = db.store_as("census").await;
-        let held = bigbrotr_census::cycle::start(&store).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
         let slice = 5 * MIN;
         for k in 0..6 {
             let started = T0 + k * slice;
@@ -770,10 +1142,10 @@ mod scope {
                 .round(&store, &clock, started, started + slice)
                 .await
                 .unwrap();
-            let dormant = std::mem::take(&mut checked.dormant);
+            let seen = std::mem::take(&mut checked.seen);
             let number = u32::try_from(k + 1).unwrap();
             commit(&db, &held, checked, number, started, started + slice).await;
-            census.stored(dormant);
+            census.stored(seen);
         }
         let rows: Vec<(u32, u64, u64)> = db
             .clickhouse()

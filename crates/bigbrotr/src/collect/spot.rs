@@ -185,7 +185,7 @@ mod tests {
         Event, EventId, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId, Window,
     };
     use bigbrotr_replay::fixtures;
-    use bigbrotr_store::dedupe::{KnownId, Map};
+    use bigbrotr_store::dedupe::{Hold, KnownId, Map};
 
     use super::{Claims, Ended, Stretch, Verdict, missing_known};
 
@@ -278,7 +278,7 @@ mod tests {
                     permit: pool.try_take(PoolKind::Live, 1).unwrap(),
                 };
                 let copy = admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
-                map.enter(&copy, 1);
+                map.enter(&copy, 1, Hold::Arrival);
                 map.known_id(&e.id).unwrap()
             })
             .collect()
