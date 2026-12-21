@@ -2,10 +2,10 @@
 //! only the numbers from 1 to n - 1 are secret keys (docs/spec/security.md#secrets, docs/spec/cli.md#key). No byte of
 //! a secret key reaches a `Debug` output. A `Signer` signs events that `verify::admit` and the `nostr` crate accept,
 //! with the signature that BIP-340 gives for its auxiliary bytes (docs/spec/census.md#keys).
-//! Sources of truth: the test vectors of BIP-340 (bip-0340/test-vectors.csv of github.com/bitcoin/bips, committed as
-//! tests/data/bip340-test-vectors.csv; rows 0 to 3 also copied below), the generator G of secp256k1 and its order n
-//! (SEC 2, section 2.4.1), and the `nostr` crate (a dev-dependency only), which derives the key, computes the id and
-//! checks the signature with its own serializer and its own secp256k1 build (0.30, not the 0.33 of core).
+//! Sources of truth: the test vectors of BIP-340 (bip-0340/test-vectors.csv of github.com/bitcoin/bips, rows 0 to 3
+//! copied below; every row is checked by `sign::bip340_vectors` in src/sign.rs), the generator G of secp256k1 and its
+//! order n (SEC 2, section 2.4.1), and the `nostr` crate (a dev-dependency only), which derives the key, computes the
+//! id and checks the signature with its own serializer and its own secp256k1 build (0.30, not the 0.33 of core).
 
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -16,8 +16,8 @@ mod common;
 mod sign {
     use bigbrotr_core::nip19::{Bad, nsec};
     use bigbrotr_core::sign::{BadKey, SecretKey, Signer, Template};
-    use bigbrotr_core::verify::{Check, Reject, admit, signature};
-    use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, PubKey};
+    use bigbrotr_core::verify::{Check, Reject, admit};
+    use bigbrotr_core::{Event, Kind, KindPolicy, Level, PubKey};
     use nostr::prelude::{Keys, SecretKey as NostrSecretKey, ToBech32};
     use proptest::prelude::*;
     use sha2::{Digest, Sha256};
@@ -252,54 +252,6 @@ mod sign {
             &t.content,
         )
         .as_bytes()
-    }
-
-    fn hex64(hex: &str) -> [u8; 64] {
-        let mut out = [0; 64];
-        hex::decode_to_slice(hex, &mut out).unwrap();
-        out
-    }
-
-    /// Every row of the BIP-340 vectors. A row with a secret key gives its public key, and signs its message with its
-    /// auxiliary bytes to the committed signature. A row with a 32-byte message, the size of an event id, gets its
-    /// verdict from `verify::signature`. Rows 15 to 18 sign messages of 0, 1, 17 and 100 bytes: core checks no message
-    /// but an event id, so their check is the signature equal to the committed one.
-    #[test]
-    fn bip340_vectors() {
-        let text = include_str!("data/bip340-test-vectors.csv");
-        let (mut signed, mut judged) = (Vec::new(), Vec::new());
-        for line in text.lines().skip(1).filter(|l| !l.trim().is_empty()) {
-            // index, secret key, public key, aux_rand, message, signature, verification result, comment
-            let f: Vec<&str> = line.splitn(8, ',').collect();
-            let (index, public, message, sig) =
-                (f[0], bytes(f[2]), hex::decode(f[4]).unwrap(), hex64(f[5]));
-            if !f[1].is_empty() {
-                let signer = Signer::from_secret(bytes(f[1])).unwrap();
-                assert_eq!(signer.public_key().0, public, "vector {index}");
-                assert_eq!(
-                    signer.signature(&message, bytes(f[3])),
-                    sig,
-                    "vector {index}"
-                );
-                signed.push(index);
-            }
-            if let Ok(id) = <[u8; 32]>::try_from(message.as_slice()) {
-                let want = match f[6] {
-                    "TRUE" => Ok(()),
-                    "FALSE" => Err(Reject::BadSig),
-                    other => panic!("vector {index}: result {other}"),
-                };
-                assert_eq!(
-                    signature(&EventId(id), &PubKey(public), &sig),
-                    want,
-                    "vector {index}: {}",
-                    f[7]
-                );
-                judged.push(index);
-            }
-        }
-        assert_eq!(signed, ["0", "1", "2", "3", "15", "16", "17", "18"]);
-        assert_eq!(judged, (0..15).map(|i| i.to_string()).collect::<Vec<_>>());
     }
 
     /// `{:?}` and `{:#?}` of a signer, alone, in an `Option`, in a `Result` and in a tuple, show `Signer(<npub>)`

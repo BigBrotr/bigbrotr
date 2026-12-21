@@ -93,9 +93,10 @@ impl Signer {
         event
     }
 
-    /// The BIP-340 signature of a message of any length, the form of the BIP-340 test vectors; `sign` gives it the 32
-    /// bytes of the id.
-    pub fn signature(&self, msg: &[u8], aux: [u8; 32]) -> [u8; 64] {
+    /// The BIP-340 signature of a message of any length; `sign` gives it the 32 bytes of the id. Private: the one
+    /// public door signs a `Template`, so no caller signs 32 bytes of a relay's choice, which can be the id of any
+    /// event.
+    fn signature(&self, msg: &[u8], aux: [u8; 32]) -> [u8; 64] {
         secp256k1::schnorr::sign_with_aux_rand(msg, &self.0, &aux).to_byte_array()
     }
 }
@@ -112,4 +113,49 @@ impl fmt::Debug for Signer {
         let npub = nip19::encode(&Input::Author(self.public_key()));
         write!(f, "Signer({npub})")
     }
+}
+
+/// Every row of the BIP-340 test vectors (bip-0340/test-vectors.csv of github.com/bitcoin/bips, committed as is). A row
+/// with a secret key gives its public key and signs its message with its auxiliary bytes to the committed signature. A
+/// row with a 32-byte message, the size of an event id, gets its verdict from `verify::signature`. Rows 15 to 18 sign
+/// messages of 0, 1, 17 and 100 bytes: core checks no message but an event id, so their check is the signature equal
+/// to the committed one. A test of this module, not of tests/sign.rs, because `signature` is private.
+#[cfg(test)]
+#[test]
+fn bip340_vectors() {
+    use crate::verify::{Reject, signature};
+
+    let text = include_str!("../tests/data/bip340-test-vectors.csv");
+    let hex = |s: &str| hex::decode(s).unwrap();
+    let (mut signed, mut judged) = (Vec::new(), Vec::new());
+    for line in text.lines().skip(1).filter(|l| !l.trim().is_empty()) {
+        // index, secret key, public key, aux_rand, message, signature, verification result, comment
+        let f: Vec<&str> = line.splitn(8, ',').collect();
+        let index = f[0];
+        let public = PubKey(hex(f[2]).try_into().unwrap());
+        let (message, sig): (Vec<u8>, [u8; 64]) = (hex(f[4]), hex(f[5]).try_into().unwrap());
+        if !f[1].is_empty() {
+            let signer = Signer::from_secret(hex(f[1]).try_into().unwrap()).unwrap();
+            assert_eq!(signer.public_key(), public, "vector {index}");
+            let aux = hex(f[3]).try_into().unwrap();
+            assert_eq!(signer.signature(&message, aux), sig, "vector {index}");
+            signed.push(index);
+        }
+        if let Ok(id) = <[u8; 32]>::try_from(message.as_slice()) {
+            let want = match f[6] {
+                "TRUE" => Ok(()),
+                "FALSE" => Err(Reject::BadSig),
+                other => panic!("vector {index}: result {other}"),
+            };
+            assert_eq!(
+                signature(&EventId(id), &public, &sig),
+                want,
+                "vector {index}: {}",
+                f[7]
+            );
+            judged.push(index);
+        }
+    }
+    assert_eq!(signed, ["0", "1", "2", "3", "15", "16", "17", "18"]);
+    assert_eq!(judged, (0..15).map(|i| i.to_string()).collect::<Vec<_>>());
 }
