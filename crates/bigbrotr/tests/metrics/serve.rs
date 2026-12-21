@@ -445,6 +445,7 @@ fn handles_reach_the_role() {
             disk_free_ratio,
             disk_free_min_bytes,
             epoch_commit_limit_seconds: _,
+            dedupe_entries: _,
         } = store;
         let events = TableLabel {
             table: "events".into(),
