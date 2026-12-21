@@ -1400,6 +1400,43 @@ fn write_auth() {
     }
 }
 
+/// Property: an `AuthRead` relay sends an `AUTH` challenge first and answers each `REQ` of a connection that did not
+/// authenticate, the one of the census `read` check and one by `ids`, with one `CLOSED auth-required:` and no `EVENT`
+/// or `EOSE`; the subscription is not open after it, so a live event published then reaches none of them. After AUTH
+/// with a key of no event, the same connection gets the corpus and the live event. Source of truth: the corpus and
+/// the event signed here, the `CLOSED` and `auth-required:` of NIP-01 and NIP-42, and the `read` check of
+/// docs/spec/census.md#checks (`["REQ", <sub>, {"limit":1}]`).
+#[test]
+fn auth_read() {
+    let rt = runtime();
+    let corpus = fixtures::synthetic(20);
+    let handle = spawn_hostile(&rt, corpus.clone(), vec![Hostile::AuthRead]);
+    let mut ws = connect_at(handle.addr(0), "/");
+    let c = challenge(&mut ws);
+    for (sub, filter) in [
+        ("read", json!({"limit": 1})),
+        ("id", ids_filter(&[&corpus[3]])),
+    ] {
+        send(&mut ws, &json!(["REQ", sub, filter]));
+        let closed = recv(&mut ws);
+        assert_eq!(closed.as_array().unwrap().len(), 3, "{closed}");
+        assert_eq!((&closed[0], &closed[1]), (&json!("CLOSED"), &json!(sub)));
+        assert!(
+            closed[2].as_str().unwrap().starts_with("auth-required:"),
+            "{closed}"
+        );
+    }
+    let live = sign(9, fixtures::SYNTHETIC_BASE + 9_000, 1, &[], "live");
+    handle.publish(0, live.clone());
+    // The pong closes the answer: an `EVENT` of an open subscription would come before it.
+    ws.send(Message::Ping(b"p".to_vec().into())).unwrap();
+    assert!(matches!(ws.read().unwrap(), Message::Pong(p) if p.as_ref() == b"p"));
+    authenticate(&mut ws, 9, &c);
+    let mut want: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
+    want.push(live.id);
+    assert_eq!(sorted(req(&mut ws, "all", &[json!({})])), sorted(want));
+}
+
 /// Property: a `KindAllowList` relay takes a kind 1 write and then serves it, answers a kind 30078 write with
 /// `OK false` and `blocked:` and does not serve it, and adds `limitation.restricted_writes: false` to its NIP-11
 /// document, keeping the other fields. Source of truth: the events signed here and the Design of the mode.
