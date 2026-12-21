@@ -359,9 +359,10 @@ mod counters {
     // refused class, and `429`, `403` or `503` (with `Retry-After`) for a refused upgrade. A refused request on an open
     // socket is never refused after a success, also 1 h after an event on collect's live socket. A refused upgrade is
     // refused after a success only at most 24 h after a success of the relay: its own answered check about 30 min
-    // before, read from the stored rows by a new run (a restart of the census), the last event on collect's live
-    // socket 23 h before, or an answered new connection of collect 2 h before; not 25 h after that event, nor 1 h after
-    // a failed new connection, nor with no success at all. A failed upgrade (HTTP 502) and a closed port count no
+    // before in the same run, its own answered check about 1 h before read from the stored rows by a new run (a
+    // restart of the census), the last event on collect's live socket 23 h before, or an answered new connection of
+    // collect 2 h before; not 25 h after that event, nor 1 h after a failed new connection, nor with no success at
+    // all. A failed upgrade (HTTP 502) and a closed port count no
     // request and no refusal. Hostile: the refusals themselves; restricted: the census store is the ClickHouse user
     // `census`. Source of truth: docs/spec/collect.md#limits, the refusal measure (the answers counted; "a refused
     // upgrade at most 24 h after the success time of the relay, which is the newest of a new connection of this
@@ -377,8 +378,9 @@ mod counters {
                 headers: Vec::new(),
             })
         };
-        // 0 EOSE, then 429; 1 CLOSED rate-limited; 2, 3, 4 and 7 HTTP 429; 5 HTTP 502; 6 port closed; 8 HTTP 403;
-        // 9 HTTP 503 with `Retry-After`; 10 a `NOTICE` about its rate.
+        // 0 EOSE, then 429 after a restart; 1 CLOSED rate-limited; 2, 3, 4 and 7 HTTP 429; 5 HTTP 502; 6 port closed;
+        // 8 HTTP 403; 9 HTTP 503 with `Retry-After`; 10 a `NOTICE` about its rate; 11 EOSE (no mode in the first
+        // round), then 429 in the same run.
         let net = Server::spawn(config(
             1,
             vec![
@@ -392,14 +394,16 @@ mod counters {
                 refuse(403),
                 refuse(503),
                 Hostile::Refuse(Refusal::Notice),
+                refuse(429),
             ],
         ))
         .await
         .unwrap();
         net.kill(6).await;
+        net.set_hostile(11, None).unwrap();
         let mut hosts = Fixed::default();
         let mut ids = Vec::new();
-        for i in 0..11 {
+        for i in 0..12 {
             let name = format!("c{i}.test");
             hosts
                 .0
@@ -437,30 +441,39 @@ mod counters {
         let store = db.store_as("census").await;
         let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
 
-        let checked = Checks::new(&dialer, None)
-            .round(&store, &clock, T0, T0 + PERIOD)
-            .await
-            .unwrap();
-        assert_eq!(checked.rows.len(), 22);
+        let mut run = Checks::new(&dialer, None);
+        let checked = run.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
+        assert_eq!(checked.rows.len(), 24);
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
-        // A new run, as after a clean restart. In the next period relay 0 refuses its upgrade, in a slice of 1 min that
-        // holds the offset of no other relay, so only relay 0 is checked again.
         net.set_hostile(0, Some(refuse(429))).unwrap();
-        let alone = (0..30)
-            .map(|k| T0 + PERIOD + k * MIN)
-            .find(|s| {
-                ids.iter()
-                    .all(|id| census_checks::due(*id, OPEN_READ_MS, *s, s + MIN) == (*id == ids[0]))
-            })
-            .unwrap();
-        clock.set(alone);
-        let checked = Checks::new(&dialer, None)
-            .round(&store, &clock, alone, alone + MIN)
-            .await
-            .unwrap();
-        let rows = by_relay(&checked);
-        assert_eq!(checked.rows.len(), 2, "{:?}", checked.rows);
-        assert_eq!(rows[&ids[0].0][0].http_status, Some(429));
+        net.set_hostile(11, Some(refuse(429))).unwrap();
+        // A slice of 1 min of period `p` that holds the offset of relay `i` and of no other relay, so only `i` is
+        // checked in it.
+        let alone = |i: usize, p: i64| {
+            (0..30)
+                .map(|k| T0 + p * PERIOD + k * MIN)
+                .find(|s| {
+                    ids.iter().enumerate().all(|(j, id)| {
+                        census_checks::due(*id, OPEN_READ_MS, *s, s + MIN) == (j == i)
+                    })
+                })
+                .unwrap()
+        };
+        // The same run checks relay 11 in the next period; a new run, as after a clean restart, checks relay 0 in the
+        // period after it.
+        for (i, slice, mut census) in [
+            (11, alone(11, 1), run),
+            (0, alone(0, 2), Checks::new(&dialer, None)),
+        ] {
+            clock.set(slice);
+            let checked = census
+                .round(&store, &clock, slice, slice + MIN)
+                .await
+                .unwrap();
+            let rows = by_relay(&checked);
+            assert_eq!(checked.rows.len(), 2, "{:?}", checked.rows);
+            assert_eq!(rows[&ids[i].0][0].http_status, Some(429));
+        }
 
         let refused = |answer: &str| Some(format!("{{\"{answer}\": 1}}"));
         assert_eq!(day(&db, ids[0]).await, (1, refused("429"), 1));
@@ -474,6 +487,7 @@ mod counters {
         assert_eq!(day(&db, ids[8]).await, (0, refused("403"), 0));
         assert_eq!(day(&db, ids[9]).await, (0, refused("503"), 0));
         assert_eq!(day(&db, ids[10]).await, (1, refused("notice"), 0));
+        assert_eq!(day(&db, ids[11]).await, (1, refused("429"), 1));
     }
 }
 

@@ -1033,15 +1033,6 @@ async fn holders_are(db: &TempDb, names: &[&str]) {
     }
 }
 
-/// Waits until `rounds` has `n` rows; at `DEADLINE` the test fails.
-async fn stored(db: &TempDb, n: usize) {
-    let first = Instant::now();
-    while rounds(db).await.len() != n {
-        assert!(first.elapsed() < DEADLINE, "{:?}", rounds(db).await);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 // Property: a run holds the schema lock in shared mode on a connection that `pg_stat_activity` names `bigbrotr census`
 // and reads the announcement at each governor tick. A `migrate` with one file more than this binary that announces
 // itself pauses the run at the next tick: the round open then is never stored, the round closed before it is, the lock
@@ -1071,8 +1062,8 @@ async fn paused_for_a_migration() {
     // The run takes the second tick only after the read of the first one, which found no live announcement.
     run.tick().await;
     run.tick().await;
+    // Round 1 is closed; the pause commits it (the chain seals what it holds once its sender is gone).
     close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
-    stored(&db, 1).await;
     assert_eq!(shared_holders(&db).await, ["bigbrotr census"]);
 
     // A `migrate` that gives up: another role holds the lock to its end.
@@ -1102,7 +1093,6 @@ async fn paused_for_a_migration() {
     other.release().await.unwrap();
     open_until(&clock, T0 + 15 * MIN).await;
     close_at(&clock, T0 + 15 * MIN, T0 + 20 * MIN).await;
-    stored(&db, 2).await;
 
     // A `migrate` that applies once the census let the lock go, and another role then: its last hold.
     let other = SchemaLock::read(db.store(), "maintain").await.unwrap();
