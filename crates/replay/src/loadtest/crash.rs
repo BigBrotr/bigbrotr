@@ -612,8 +612,10 @@ pub async fn run(args: Args) -> io::Result<bool> {
     let work = folder.join("work");
     std::fs::create_dir_all(&work)?;
     let result = run_in(&args, started_ms, &folder, &work).await;
+    let images = stack::remove_images(&stack::run_project());
     let removed = std::fs::remove_dir_all(&work);
     let passed = result?;
+    images?;
     removed?;
     Ok(passed)
 }
