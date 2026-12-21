@@ -678,7 +678,9 @@ CREATE TABLE bigbrotr.checks (
   ip_edition  LowCardinality(Nullable(String)) CODEC(LZ4), -- net, geo: edition of the address database -> ip_info
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
   probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2) CODEC(LZ4),
-  probe_age_s Nullable(UInt32) CODEC(LZ4)        -- retained: age of the previous probe event
+  probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
+  conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted (v0.5)
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows (v0.5)
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
@@ -687,7 +689,9 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by content
   sha256   FixedString(32) CODEC(LZ4),
   body     String CODEC(ZSTD(9)),
-  first_at DateTime64(3) CODEC(LZ4)
+  first_at DateTime64(3) CODEC(LZ4),
+  facts    String DEFAULT '' CODEC(ZSTD(3))   -- the fields that the census extracted: the JSON object of latest.nip11 from
+                                             -- software to retention (census.md#checks)
 ) ENGINE = ReplacingMergeTree ORDER BY sha256
 SETTINGS storage_policy = 'record';
 
