@@ -330,6 +330,11 @@
           "description": "The census or the job that measures it is off, or an input kind is stored at `meta`.",
           "type": "string",
           "const": "not measured"
+        },
+        {
+          "description": "An `as_of` before the current cut asks for a part whose table keeps only its last state.",
+          "type": "string",
+          "const": "not kept per insert day"
         }
       ]
     },

@@ -531,7 +531,7 @@ Every read applies it the same way: `dictGetOrDefault('bigbrotr.canon', 'canonic
 3. the user asks for it with `bigbrotr maintain rebuild` of a relay statistics table ([cli.md#rebuild](cli.md#rebuild));
 4. `bigbrotr relay alias` changed the registry since the last reload ([cli.md#relay](cli.md#relay)): an operator decision is rare and takes effect at the next day pass.
 
-A reload writes the changed rows with version V + 1, runs `SYSTEM RELOAD DICTIONARY bigbrotr.canon`, and starts the rebuild of every statistics table that has a relay column, with a new epoch ([statistics.md#rebuild](statistics.md#rebuild)). The record views switch at the reload; each statistics table switches when its rebuild swaps in. While changes wait, every surface that shows a relay number says "relay map: N changes pending since T". Why batched: a rebuild of the relay tables takes hours at 10 G events (estimate, [statistics.md#rebuild](statistics.md#rebuild)), and alias changes come in bursts (the first census pass, an import).
+A reload writes the changed rows with version V + 1, runs `SYSTEM RELOAD DICTIONARY bigbrotr.canon`, and starts the rebuild of every statistics table that has a relay column ([statistics.md#rebuild](statistics.md#rebuild)). The record views switch at the reload; each statistics table switches when its rebuild swaps in. While changes wait, every surface that shows a relay number says "relay map: N changes pending since T". Why batched: a rebuild of the relay tables takes hours at 10 G events (estimate, [statistics.md#rebuild](statistics.md#rebuild)), and alias changes come in bursts (the first census pass, an import).
 
 **Cost.** The map is a few thousand rows (19,286 addresses of the test corpus: 196 KiB loaded, measured). Applying it costs nothing measurable: the pair count of the densest test corpus month, 2026-03, from the address rows through the map gave 147,701,071 pairs in 4.2 to 4.7 s, the same count as the merged rows in 3.6 to 4.8 s (measured, audit probe, 28 threads, two runs each).
 
@@ -1023,7 +1023,7 @@ CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:ev
 CREATE TABLE derived (                   -- one row per derived table: the checkpoint
   tbl      text PRIMARY KEY,
   done_ins integer NOT NULL,             -- last insert day done
-  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number, part of the insert tokens
+  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; nothing reads it
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer NOT NULL DEFAULT 0,  -- oldest map version of the rows kept for removed months; 0: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
@@ -1331,15 +1331,14 @@ Release: v0.1 (the invariants); v0.3 (`invariant_day`, `doctor` from stored resu
 <a id="unclean-stop"></a>
 ## After an unclean stop
 
-The locators other than `by_arrival` are not synced, but the epoch that wrote them is acknowledged. A power loss can drop locator parts from the page cache while the acknowledgement survives: `id_index` then has no row for a stored event, and `bb.event_by_id` would answer "not found". The statistics tables sync their files and the rename of each part ([#engines](#engines)), so their checkpoint is never newer than their rows. The insert token log of the two `sum` tables is not synced (engine source, `MergeTreeDeduplicationLog::addPart`): a power loss between a `sum` insert and the PostgreSQL commit can keep the synced part and lose its token, and the re-run of the day would count it twice.
+The locators other than `by_arrival` are not synced, but the epoch that wrote them is acknowledged. A power loss can drop locator parts from the page cache while the acknowledgement survives: `id_index` then has no row for a stored event, and `bb.event_by_id` would answer "not found". The statistics tables sync their files and the rename of each part ([#engines](#engines)), so their checkpoint is never newer than their rows. The two `sum` tables (`author_kind`, `current`) are written once: a day whose step did not reach its checkpoint leaves the table marked, and the table is rebuilt, never written again ([statistics.md#sum-once](statistics.md#sum-once)).
 
 `maintain` keeps the ClickHouse start time and the host boot id (`/proc/sys/kernel/random/boot_id`, one value per kernel boot) in the checkpoint of its job row `repair` ([#postgresql](#postgresql)). On every start of ClickHouse (a start time newer than the stored one) and after a host restart (a new boot id), `maintain`:
 
 1. writes a `marked_day` row for each insert day of the last 24 h for each locator, so those days are rebuilt from `events` (seconds per day; an open mark answers "index incomplete", never "not found", [#locators](#locators));
 2. reads `system.detached_parts`: a broken part of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)); a broken part of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts));
-3. after a host restart only (the binary cannot tell a clean one from a power loss), rebuilds `author_kind` and `current` ([statistics.md#rebuild](statistics.md#rebuild)). Cost: 17.8 s and 70.1 s on the test corpus (measured); about 18 min and 70 min at 10 G events (estimate, linear).
 
-The steps are idempotent; a clean restart of ClickHouse runs steps 1 and 2 and costs seconds. The engine keeps the source parts of a merge for 480 s (the 26.8 default of the MergeTree setting for the lifetime of merged-away parts) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
+The steps are idempotent, and they cost seconds. No statistics table is rebuilt for a restart alone: a `sum` table whose step was cut is found by its mark at the next run of the day job, and rebuilt then ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). The engine keeps the source parts of a merge for 480 s (the 26.8 default of the MergeTree setting for the lifetime of merged-away parts) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
 
 **The crash drill** ([code.md#crash-drill](code.md#crash-drill)) checks after each cycle:
 
@@ -1347,7 +1346,7 @@ The steps are idempotent; a clean restart of ClickHouse runs steps 1 and 2 and c
 - from v0.3: also, after `maintain` has run the steps above, `id_index` covers every acknowledged event;
 - from v0.4: also, every statistics table equals its rebuild, and `by_arrival` has a row for every acknowledged body row.
 
-Release: v0.2 (the marks and the drill without repair); v0.3 (steps 1 and 2); v0.4 (step 3)
+Release: v0.2 (the marks and the drill without repair); v0.3 (steps 1 and 2)
 
 <a id="partitions"></a>
 ## Partitions
@@ -1752,7 +1751,7 @@ Release: v0.4; the edge tables v0.10
 | Search path only | A PostgreSQL file changes only objects of the search path: tables, indexes and their rows. Step 3 of `backup verify` runs every file again in a scratch schema of the live database, in one transaction that it rolls back ([deploy.md#backup-verify](deploy.md#backup-verify)). So a file takes no advisory lock: an advisory key belongs to the database, not to a schema, and the daily step would hold it on the live installation until its rollback. What depends on the state of the installation is a step of `migrate` after its files, as its user step: from v0.4 the clean-stop mark of a database where collect never ran ([#postgresql](#postgresql), "Clean stop"). The test `migrate::replay_takes_no_lock` runs every file as that step runs them and finds no advisory lock of its session. |
 | Record tables before v1.0 | Until the tag `0.10.0` a schema change needs no migration path: its migration may recreate the table, because a database of an earlier build is built again and no data is kept. From that tag a schema change is a migration that keeps data ([#fold](#fold)). A settled item, and before the tag a logical item too (its hash is pinned, [#freeze](#freeze)), changes only by a plan pull request with a `DECISIONS.md` row. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) needs no plan pull request. |
 | Record tables from v1.0 | Additive only: a new column with a default, a new value at the end of an `Enum8`, a new table. A change of a column type, a key, the meaning of a value or the physical layout (partition granularity, codecs, fsync settings) needs a `DECISIONS.md` row and a heavy migration that keeps every row ([#freeze](#freeze)). |
-| Derived tables | A change is a new definition, then a rebuild with a new epoch ([statistics.md#rebuild](statistics.md#rebuild)). |
+| Derived tables | A change is a new definition, then a rebuild ([statistics.md#rebuild](statistics.md#rebuild)). |
 | Views | `CREATE OR REPLACE` in the migration that changes them. |
 | Heavy migration | One that rewrites a record table asks for `--confirm=<migration name>` and prints the estimate first. The first line of every file is `-- online` or `-- heavy`. Only a ClickHouse file is heavy: a PostgreSQL file holds coordination tables and runs in its one transaction while every role waits. A heavy file has one line `-- rewrite`: `migrate` applies the statements before it, which rewrite no part, and writes the ledger row; the statements after it are the rewrite. `migrate --confirm=NNNN_<name>` queues the rewrite once, as the `job` row `migrate:clickhouse/NNNN_<name>` with `args` `{"engine", "version", "name"}` and state `queued`, which maintain runs ([deploy.md#upgrade](deploy.md#upgrade)); a second confirm adds no row. |
 
