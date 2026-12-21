@@ -1185,7 +1185,7 @@ CREATE TABLE role_status (               -- v0.3: one row per role but collect, 
 
 CREATE TABLE config_run (                -- v0.3: the configuration each role started with, upserted once at each start of the role
   role   text PRIMARY KEY CHECK (role IN ('collect', 'census', 'serve', 'maintain')),
-  at     timestamptz NOT NULL,           -- the start that wrote the row
+  at     timestamptz NOT NULL,           -- when the role read the file at this start; collect writes the row later, once it holds the collect lock
   hash   text NOT NULL,                  -- sha256 hex of the normalized configuration (config.md#config-check)
   config jsonb NOT NULL CHECK (jsonb_typeof(config) = 'object')  -- the normalized configuration: every table, each key at its value or default
 );

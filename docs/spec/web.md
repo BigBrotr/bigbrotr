@@ -33,7 +33,7 @@ Release: v0.6.
 
 - Every page reads through the query core, like the API. The interface has no queries of its own. Each page ends with links to the equivalent `/v1/…` resource and, where it helps, the SQL view and the CLI command.
 - The role status (lag, permits, governor, disk, alerts) is not in ClickHouse. Each role writes one status row (versioned JSON) to PostgreSQL at each governor tick, every 10 s, and `maintain` writes the alert state; `serve` reads them. So the status page works when ClickHouse is down.
-- Rule: a page shows only data that a CLI command with `--json` also shows. The CLI and the page read the same core function and the same document ([api.md#documents](api.md#documents)). A page whose document has no CLI twin (`/v1/meta`, `/v1/config`, `/v1/relays/counts`, `…/-/docs`, [api.md#documents](api.md#documents)) links its JSON only.
+- Rule: a page shows only data that a CLI command with `--json` also shows. The CLI and the page read the same core function and the same document ([api.md#documents](api.md#documents)), with its one exception: `config_hash` and `config_applied` of `bigbrotr.status/1` are `null` for the page, because serve does not see the file on disk; the header and the configuration page show the roles that are not applied from `/v1/config` ([api.md#res-status](api.md#res-status)). A page whose document has no CLI twin (`/v1/meta`, `/v1/config`, `/v1/relays/counts`, `…/-/docs`, [api.md#documents](api.md#documents)) links its JSON only.
 - The header of every page shows the version, the configuration hash that `serve` loaded and "data as of" (`as_of_ms`). Before the first acknowledged epoch it says `no data yet` in place of "data as of". For a token holder, when a running role is not applied (`applied` per role of `/v1/config`: against the newest `config_run` row, [api.md#res-status](api.md#res-status)), the header names that role and its hash: `census runs 3c1f9a02`.
 - A command that a page prints is written `bigbrotr <command>`, the form of every surface ([cli.md#grammar](cli.md#grammar)).
 
@@ -118,7 +118,7 @@ Release: v0.6.
 <a id="status"></a>
 ### Status (operator)
 
-The operator screen, at `/status`. At the top the verdict and the numbers that matter, then the lag per stage, the governor, memory and disk, the roles, the alerts. Every threshold shown is the one in [flow.md](flow.md); the page reads it, it does not restate it. `bigbrotr status` prints the same document ([api.md#res-status](api.md#res-status)).
+The operator screen, at `/status`. At the top the verdict and the numbers that matter, then the lag per stage, the governor, memory and disk, the roles, the alerts. Every threshold shown is the one in [flow.md](flow.md); the page reads it, it does not restate it. `bigbrotr status` prints the same document ([api.md#res-status](api.md#res-status)), and only it fills `config_hash` and `config_applied`, from the file on disk.
 
 | Block | Content | Source |
 |---|---|---|
@@ -332,7 +332,7 @@ Release: v0.6.
 <a id="config"></a>
 ### Configuration (operator)
 
-The configuration in force and the values the binary derived from it at start (memory shares, connections, socket reserve, permit pool, disk guards, kinds stored, history start). The page does not change anything. Secrets come from secret files and are never shown. Each role's loaded hash is listed; a role whose `applied` of `/v1/config` is false (it does not run, on a key that it reads, the value of the newest `config_run` row, [config.md#reload](config.md#reload)) is marked "restart needed", so a role that keeps an older hash after a change of another role's key is not. The page reads no file: an edit that no role has loaded yet shows only in `bigbrotr config check`. At the bottom, how to change it: edit the file, then the steps of [config.md#reload](config.md#reload) (`bigbrotr config check`, `bigbrotr config env` and `docker compose up -d` when the generated files are stale, `docker compose restart <role>`).
+The configuration in force and the values the binary derived from it at start (memory shares, connections, socket reserve, permit pool, disk guards, kinds stored, history start). The page does not change anything. Secrets come from secret files and are never shown. Each role's loaded hash is listed; a role whose `applied` of `/v1/config` is false (it does not run, on a key that it reads, the value of the newest `config_run` row, [config.md#reload](config.md#reload)) is marked "restart needed", so a role that keeps an older hash after a change of another role's key is not. The page reads no file: an edit that no role has loaded yet shows only in `bigbrotr status` and `bigbrotr config check`. At the bottom, how to change it: edit the file, then the steps of [config.md#reload](config.md#reload) (`bigbrotr config check`, `bigbrotr config env` and `docker compose up -d` when the generated files are stale, `docker compose restart <role>`).
 
 Release: v0.6.
 
