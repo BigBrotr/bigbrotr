@@ -1392,6 +1392,7 @@ schema  clickhouse 0012 → 0014 · postgres 0008 → 0009
   ch 0014_tags_codec      heavy   88 partitions, 1,412,000,000 rows, 310.00 GB, about 51 min 40 s
                           needs 6.00 GB free at most, one partition at a time · free now 2.30 TB ✓
   pg 0009_own_events      online  < 1 s
+config  new keys: [identity] · removed keys: none
 backup  pre-0.5.0 of 2027-05-18T0911Z ✓
 at start: online migrations; the rewrite of 0014 waits for bigbrotr migrate --confirm=0014_tags_codec
           while collection runs on the new schema
@@ -1407,7 +1408,9 @@ $ echo $?
 2
 ```
 
-The text shows the fields of `bigbrotr.migrate/1` and nothing more ([Rules](#rules)): each migration applied, each pending one with `--plan`, the backup check (none when nothing is pending), each heavy migration in the ledger with the state of its rewrite (`waiting`, `queued`, `running`, `done`, `failed`), and the schema; "nothing to apply" only when nothing was applied and nothing is pending. A pipe or a file gets the same lines, with the words of the symbols and bare counts: the plan is read by a person before an upgrade. Migration names, numbers and versions in these examples are made up and fix nothing: each file takes the next free number of its engine when its pull request merges ([data.md#migrations](data.md#migrations)), and `--confirm` takes the full name that `--plan` prints. A test finds a migration by its name part (`tags_codec`), never by its number.
+The text says "nothing to apply" only when nothing was applied and nothing is pending. A pipe or a file gets the same lines, with the words of the symbols and bare counts: the plan is read by a person before an upgrade.
+
+Migration names, numbers and versions in these examples are made up and fix nothing: each file takes the next free number of its engine when its pull request merges ([data.md#migrations](data.md#migrations)), and `--confirm` takes the full name that `--plan` prints. A test finds a migration by its name part (`tags_codec`), never by its number.
 
 Release: v0.1 (`migrate`), v0.3 (`--plan`, `--confirm`, `--no-backup`, the schema lock)
 
