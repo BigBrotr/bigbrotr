@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
+use super::bulk::Ids;
 use super::rebuild::insert;
 use super::{Hooks, LOCATORS, open_postgres, queue};
 use crate::calendar::day;
@@ -184,10 +185,14 @@ pub async fn rebuild_marked_with(
 ) -> Result<Vec<Mark>, Error> {
     open_postgres(store).await?;
     let marks = marked_day::list(store.postgres()).await?;
+    if marks.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut connection = Connection::new(store.pg_config.clone(), false);
+    let ids = Ids::of(store.clickhouse()).await?;
     let mut done = Vec::new();
     for mark in marks {
-        if !rebuild_day(store, &mut connection, &mark, &mut hooks).await? {
+        if !rebuild_day(store, &ids, &mut connection, &mark, &mut hooks).await? {
             break;
         }
         done.push(mark);
@@ -204,6 +209,7 @@ pub async fn rebuild_marked_with(
 /// Returns false where a `Kill` of `hooks` stopped it.
 async fn rebuild_day(
     store: &Store,
+    ids: &Ids,
     connection: &mut Connection,
     mark: &Mark,
     hooks: &mut Hooks<'_, DayStep>,
@@ -218,7 +224,7 @@ async fn rebuild_day(
         .fetch_all()
         .await
         .map_err(ch_error("read the parts of events"))?;
-    ch.query(&insert(tbl, "ins = ?"))
+    ids.tag(ch.query(&insert(tbl, "ins = ?")), "repair")
         .bind(ins)
         .execute()
         .await
@@ -245,12 +251,15 @@ async fn rebuild_day(
     }
     // With no row, another process rebuilt the day and deleted the mark since the list was read.
     if deleted > 0 {
-        ch.query(&insert(tbl, "ins = ? AND NOT has(?, _part)"))
-            .bind(ins)
-            .bind(&before)
-            .execute()
-            .await
-            .map_err(at())?;
+        ids.tag(
+            ch.query(&insert(tbl, "ins = ? AND NOT has(?, _part)")),
+            "repair",
+        )
+        .bind(ins)
+        .bind(&before)
+        .execute()
+        .await
+        .map_err(at())?;
     }
     tx.commit().await.map_err(pg_error(pg_at))?;
     Ok(true)

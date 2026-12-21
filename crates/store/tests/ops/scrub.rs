@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -186,6 +187,35 @@ async fn reads_every_row() {
     assert_eq!((doc.checked, doc.bad), (10_050, 0));
     let (_, doc) = scrub(&db, Some(7)).await;
     assert_eq!((doc.checked, doc.bad), (7, 0));
+}
+
+// Property: maintain's sample (`scrub::sample`, `scrub --sample N` with no bar, docs/spec/code.md#roles) counts in `bad`
+// the one stored row whose signature does not verify, and names it, when the sample holds every row; a sample of N
+// below the rows checks N. Source of truth: the row the test changed, and the `nostr` crate's verification of every
+// stored row.
+#[tokio::test]
+async fn sample_counts_a_damaged_row() {
+    let events = synthetic(300);
+    let db = TempDb::new().await;
+    through_chain(&db, &events).await;
+    let bad = &events[7];
+    flip_sig(&db, bad, 5, 0x01).await;
+    let all = NonZeroU64::new(1_000).unwrap();
+    let doc = scrub::sample(db.store(), all).await.unwrap();
+    assert_eq!(
+        (doc.checked, doc.bad, doc.bad_sig, doc.ok),
+        (300, 1, 1, false)
+    );
+    assert_eq!(doc.bad_ids, vec![hex::encode(bad.id.0)]);
+    assert_eq!(
+        nostr_rejects(&db).await,
+        BTreeSet::from([hex::encode(bad.id.0)])
+    );
+    let part = scrub::sample(db.store(), NonZeroU64::new(40).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(part.checked, 40);
+    assert!(part.bad <= 1, "{part:?}");
 }
 
 /// The count of the last frame that `bar` drew: the number after the cells of the bar.

@@ -3,6 +3,7 @@
 //! of `run`, its document a variant of `OpsReport` and a row of `DOCUMENTS`, and `lib.rs` never changes.
 
 pub mod backup;
+pub mod bulk;
 pub mod compact;
 pub mod doctor;
 pub mod progress;
