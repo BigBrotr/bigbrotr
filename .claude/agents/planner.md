@@ -46,8 +46,8 @@ gives it what it measures. One complete mechanism per issue, in one lane; every 
 of later rows with a lead time. Then the longest chain and the issue most
 others need. An issue never depends on one of a later milestone. A capability
 gets one box through the user's entry point. A change of results starts with
-an issue that records the baseline on real data. Before a settle (the v0.2 and
-v0.3 closes) and before v1.0, read every later row and reserve what it needs.
+an issue that records the baseline on real data. Before the settle (the tag
+`0.10.0`) and before v1.0, read every later row and reserve what it needs.
 Per lane with a feature issue in the milestone: one "Hardening <milestone>:
 <lane>" issue that depends on the other issues of the lane, with one box:
 "Each finding line in the comments has a fix with a test, or a place in the

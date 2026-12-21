@@ -8,13 +8,13 @@ Not in the product: running a public data service, dataset publishing (Zenodo, H
 
 ## Release train
 
-v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first release that keeps data. The logical model is settled from the v0.2 close, the physical layout from the v0.3 close; both freeze at the v1.0 tag.
+v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first release that keeps data. The logical model and the physical layout are settled when the last feature has merged, at the tag `0.10.0`; both freeze at `1.0.0`. Until `0.10.0` a schema change needs no migration path: a database of an earlier build is rebuilt.
 
 | Release | A user can | Exit, short |
 |---|---|---|
 | v0.1 tracer | run `collect` on 20 relays for an hour and get a verified record that an independent oracle confirms | [table](docs/EXIT.md#v0.1): record, oracle, scrub, vectors, CI |
-| v0.2 engine | collect live and history (paged REQ, NIP-77) from 200 relays under flow control; the logical model is settled | [table](docs/EXIT.md#v0.2): load test, crash drill, 65 min run with the history and NIP-77 oracles |
-| v0.3 keep | install with Compose on amd64, answer four questions, collect from every relay of the registry and store the data: backup and restore, alerts, `status`, `bigbrotr sql`, `event`, `relay show` | [table](docs/EXIT.md#v0.3): 65 min run; install, upgrade, restore on a data set of minutes; the physical layout is settled |
+| v0.2 engine | collect live and history (paged REQ, NIP-77) from 200 relays under flow control | [table](docs/EXIT.md#v0.2): load test, crash drill, 65 min run with the history and NIP-77 oracles |
+| v0.3 keep | install with Compose on amd64, answer four questions, collect from every relay of the registry and store the data: backup and restore, alerts, `status`, `bigbrotr sql`, `event`, `relay show` | [table](docs/EXIT.md#v0.3): 65 min run; install, upgrade, restore on a data set of minutes |
 | v0.4 read | read with the query core (`author`, `coverage`, `stats`, `query`), the first statistics, current state; `export` and `import`; `keep` by duration or size | [table](docs/EXIT.md#v0.4): migrations apply to an empty database; a v0.3 database is refused with the rebuild message; export then import gives equal rows; each statistics table equals its reference query |
 | v0.5 observatory | run the full census, publish NIP-66, reach Tor relays, AUTH with `[identity]`, the audit and the removals by cause, `refetch`, `prune` by kind, author, id and provenance, a monitor-only install | [table](docs/EXIT.md#v0.5): a v0.4 database is refused with the rebuild message; the audit on replay relays; a local outage publishes nothing |
 | v0.6 surfaces | read through the HTTP API, OpenAPI and the web pages; publish an instance in public mode; run on arm64 | [table](docs/EXIT.md#v0.6): a v0.5 database is refused with the rebuild message; public load test; API equals CLI on every resource |
