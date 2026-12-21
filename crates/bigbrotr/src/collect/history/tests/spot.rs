@@ -141,7 +141,7 @@ async fn need_sample_not_served_is_violation() {
     assert_eq!(t_from, t_to, "covers nothing");
     let sighted: u64 = db
         .clickhouse()
-        .query("SELECT count() FROM sightings WHERE relay = ?")
+        .query("SELECT count() FROM sightings FINAL WHERE relay = ?")
         .bind(p.0)
         .fetch_one()
         .await
