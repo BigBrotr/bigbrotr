@@ -92,6 +92,10 @@ impl Table {
         Some(&mut self.at_mut(pos).1)
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
     /// Room for `extra` more ids with no growth on the way: the start load knows its count.
     pub(super) fn reserve(&mut self, extra: usize) {
         let len = self.len + extra;

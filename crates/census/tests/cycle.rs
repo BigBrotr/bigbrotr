@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_census::Error;
 use bigbrotr_census::checks::{Checks, Net};
@@ -22,6 +22,9 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Hostile, Rate, Server, fixtures};
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::migrations::{
+    self as store_migrations, CLICKHOUSE, Files, Migration, Options, POSTGRES, SchemaLock,
+};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::CensusEpoch;
 use prometheus_client::registry::Registry;
@@ -40,6 +43,9 @@ const HOLDER: &str = "pg_locks WHERE locktype = 'advisory' AND granted AND objsu
     AND classid = ($1::bigint >> 32)::oid AND objid = ($1::bigint & 4294967295)::oid";
 /// A wait on an event of the engines that never comes fails the test here: a hang guard, never a measure.
 const DEADLINE: Duration = Duration::from_secs(180);
+/// The governor tick, 10 s (docs/spec/deploy.md#upgrade): a census that waits for `migrate` reads the announcement
+/// again one tick later on its clock.
+const TICK_MS: i64 = 10_000;
 
 /// The census chain of `db`, and the sender of its rows. Its clock never moves, so it seals no epoch on its own: it
 /// commits what it holds when the sender is dropped.
@@ -66,7 +72,7 @@ struct Loop {
 impl Loop {
     async fn start(db: &TempDb, clock: &Manual, rows: &mpsc::Sender<CensusEpoch>) -> Loop {
         let store = db.store_as("census").await;
-        let held = cycle::start(&store).await.unwrap();
+        let held = cycle::start(&store, clock).await.unwrap();
         let net = dialer(db, Fixed::default()).await;
         let metrics = CensusMetrics::default();
         let (stop, stopped) = oneshot::channel();
@@ -94,13 +100,15 @@ impl Loop {
 
 /// A census run of `cycle::start` and `cycle::run` on the database of `db` as the user `census`, with the rounds on
 /// `clock` and the census chain on the wall clock (10 s epochs). Only the loop waits on `clock`, so the deadline of
-/// `clock` is the end of the open round, set once the checks of that round have ended; the waits of the dialer (the
-/// pace, the gap between two starts on a host) are on the wall clock. The runs of this file have a list in `[collect]
-/// relays`: they validate none, so no validation pass shares the connection of the store with the reads of their
-/// rounds.
+/// `clock` is the end of the open round, set once the checks of that round have ended; in a pause for a migration it
+/// is the next read of the announcement. The waits of the dialer (the pace, the gap between two starts on a host) are
+/// on the wall clock. The governor ticks of the run are the ones that the test sends (`Run::tick`). The runs of this
+/// file have a list in `[collect] relays`: they validate none, so no validation pass shares the connection of the
+/// store with the reads of their rounds.
 struct Run {
     first: u32,
     metrics: CensusMetrics,
+    ticks: mpsc::Sender<SystemTime>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<Result<(), Error>>,
 }
@@ -140,23 +148,46 @@ impl Run {
         listed: Vec<RelayUrl>,
     ) -> Run {
         let store = db.store_as("census").await;
-        let held = cycle::start(&store).await.unwrap();
+        let held = cycle::start(&store, clock).await.unwrap();
         let first = held.first();
         let (stop, stopped) = oneshot::channel();
+        let (ticks, ticked) = mpsc::channel(1);
         let (run, of_run) = (clock.clone(), metrics.clone());
         let net = dialer(db, hosts).await;
         let task = tokio::spawn(async move {
-            cycle::run(&store, held, &net, Some(&listed), &run, &of_run, async {
+            let stop = async {
                 let _ = stopped.await;
-            })
+            };
+            cycle::run(
+                &store,
+                held,
+                &net,
+                Some(&listed),
+                &run,
+                &of_run,
+                ticked,
+                stop,
+            )
             .await
         });
         Run {
             first,
             metrics,
+            ticks,
             stop,
             task,
         }
+    }
+
+    /// Sends one governor tick and returns once the run took it. The channel holds one tick, so once the run took the
+    /// tick after a first one, it has ended the work of that first one.
+    async fn tick(&self) {
+        let taken = tokio::time::timeout(DEADLINE, async {
+            self.ticks.send(SystemTime::now()).await.unwrap();
+            drop(self.ticks.reserve().await.unwrap());
+        })
+        .await;
+        assert!(taken.is_ok(), "the run took no tick in {DEADLINE:?}");
     }
 
     /// The clean stop: the run ends once the chain has committed every closed round.
@@ -929,6 +960,231 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
     assert_eq!(census_rows(&db).await, [ok("open"), ok("read")]);
     let spans: Vec<(u32, i64, i64)> = rounds(&db).await.iter().map(|r| (r.0, r.2, r.3)).collect();
     assert_eq!(spans, [(1, T0 + SLICE_MS, T0 + 2 * SLICE_MS)]);
+}
+
+/// The ClickHouse files of a release one file ahead of this binary: a new table `census_pause_probe`.
+fn ahead() -> Vec<Migration> {
+    let next = Migration {
+        version: CLICKHOUSE.last().map_or(0, |m| m.version) + 1,
+        name: "census_pause_probe",
+        sql: "-- online\nCREATE TABLE IF NOT EXISTS census_pause_probe (x UInt64 CODEC(LZ4)) ENGINE = MergeTree ORDER BY x",
+    };
+    CLICKHOUSE.iter().copied().chain([next]).collect()
+}
+
+/// A `migrate` of the files `clickhouse` on the database of `db`, as the admin user, with its 300 s wait for the schema
+/// lock on `clock`: it writes the announcement, then waits for the lock in exclusive mode (docs/spec/deploy.md#upgrade).
+/// The deadline that it asks of `clock` says that it waits.
+async fn migrate(
+    db: &TempDb,
+    clickhouse: &[Migration],
+    clock: &Manual,
+) -> Result<store_migrations::MigrateDoc, bigbrotr_store::Error> {
+    let o = Options {
+        files: Files {
+            clickhouse,
+            postgres: POSTGRES,
+        },
+        clock,
+        ..Options::new()
+    };
+    store_migrations::run(db.store(), &o).await
+}
+
+/// Waits until the `migrate` of `clock` has written its announcement and waits for the lock.
+async fn announced(clock: &Manual) {
+    let mut asked = clock.deadline();
+    let waited = tokio::time::timeout(DEADLINE, asked.wait_for(Option::is_some)).await;
+    assert!(waited.is_ok(), "migrate wrote no announcement in time");
+}
+
+/// The application names of the sessions that hold an advisory lock in shared mode in this database, sorted: only
+/// the schema lock is taken in that mode on a named connection. An epoch transaction holds it too, for its `batch` row
+/// (0011_batch_fence.sql), on the connection of a writer, which has no name: it is no hold of a role.
+async fn shared_holders(db: &TempDb) -> Vec<String> {
+    db.postgres()
+        .query(
+            "SELECT a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted AND a.application_name <> '' \
+             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             ORDER BY a.application_name",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// Waits until the sessions that hold the schema lock in shared mode are `names`; at `DEADLINE` the test fails.
+async fn holders_are(db: &TempDb, names: &[&str]) {
+    let first = Instant::now();
+    loop {
+        let now = shared_holders(db).await;
+        if now == names {
+            return;
+        }
+        assert!(
+            first.elapsed() < DEADLINE,
+            "the holders stay {now:?}, not {names:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+// Property: a run holds the schema lock in shared mode on a connection that `pg_stat_activity` names `bigbrotr census`
+// and reads the announcement at each governor tick. A `migrate` with one file more than this binary that announces
+// itself pauses the run at the next tick: the round open then is never stored, the round closed before it is, the lock
+// goes, and nothing is stored while the announcement lives; the census reads it again a governor tick (10 s) later on
+// its clock. When that `migrate` gives up (the hold of another role keeps it off for its 300 s), the next read of the
+// census takes the lock again and its rounds go on, numbered after the last stored one. A second `migrate` applies its
+// file once the census let the lock go; the next read of the census finds a schema newer than its binary, and the run
+// ends with the error of exit 2; a start on that database is refused with it. Hostile: an announcement row that a
+// killed `migrate` left (written by SQL; no `migrate` holds its lock) pauses nothing. Race: the pause comes while a
+// round is open. Restricted: the census reads the ledgers as the ClickHouse user `census`. Source of truth:
+// docs/spec/deploy.md#upgrade ("Two versions never write at the same time": the read at each governor tick of 10 s,
+// steps 1 to 4, the start table: "database newer: exits 2"); pg_locks and pg_stat_activity; the `migrate` of the store
+// with one file more than this binary; `rounds` read with SQL. The ticks and the census clock are the test's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paused_for_a_migration() {
+    let db = TempDb::new().await;
+    db.postgres()
+        .execute(
+            "INSERT INTO migration_announce (id, version, at) VALUES (1, '9999_left_by_a_kill', now())",
+            &[],
+        )
+        .await
+        .unwrap();
+    let clock = Manual::new(T0);
+    let run = Run::start(&db, &clock).await;
+    assert_eq!(shared_holders(&db).await, ["bigbrotr census"]);
+    // The run takes the second tick only after the read of the first one, which found no live announcement.
+    run.tick().await;
+    run.tick().await;
+    // Round 1 is closed; the pause commits it (the chain seals what it holds once its sender is gone).
+    close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
+    assert_eq!(shared_holders(&db).await, ["bigbrotr census"]);
+
+    // A `migrate` that gives up: another role holds the lock to its end.
+    let other = SchemaLock::read(db.store(), "maintain").await.unwrap();
+    let (files, first_clock) = (ahead(), Manual::new(0));
+    {
+        let mut gives_up = std::pin::pin!(migrate(&db, &files, &first_clock));
+        tokio::select! {
+            r = &mut gives_up => panic!("migrate ended with the lock held: {r:?}"),
+            () = async {
+                announced(&first_clock).await;
+                run.tick().await;
+                holders_are(&db, &["bigbrotr maintain"]).await;
+                // Paused: the open round [T0 + 5 min, T0 + 10 min) is never stored; the next read is a tick later.
+                open_until(&clock, T0 + SLICE_MS + TICK_MS).await;
+            } => {}
+        }
+        first_clock.set(300_000);
+        let e = tokio::time::timeout(DEADLINE, gives_up)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 1, "{e}");
+    }
+    clock.set(T0 + 12 * MIN);
+    holders_are(&db, &["bigbrotr census", "bigbrotr maintain"]).await;
+    other.release().await.unwrap();
+    open_until(&clock, T0 + 15 * MIN).await;
+    close_at(&clock, T0 + 15 * MIN, T0 + 20 * MIN).await;
+
+    // A `migrate` that applies once the census let the lock go, and another role then: its last hold.
+    let other = SchemaLock::read(db.store(), "maintain").await.unwrap();
+    let applies = Manual::new(0);
+    let mut applying = std::pin::pin!(migrate(&db, &files, &applies));
+    tokio::select! {
+        r = &mut applying => panic!("migrate ended with the lock held: {r:?}"),
+        () = async {
+            announced(&applies).await;
+            run.tick().await;
+            holders_are(&db, &["bigbrotr maintain"]).await;
+            open_until(&clock, T0 + 15 * MIN + TICK_MS).await;
+        } => {}
+    }
+    other.release().await.unwrap();
+    let doc = tokio::time::timeout(DEADLINE, applying)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc.applied.len(), 1);
+    assert_eq!(doc.applied[0].name, "census_pause_probe");
+    clock.set(T0 + 15 * MIN + TICK_MS);
+    match run.ended().await {
+        Err(Error::Store(e)) => assert_eq!(e.exit_code(), 2, "{e}"),
+        other => panic!("the census ran on a newer schema: {other:?}"),
+    }
+    let spans: Vec<(u32, i64, i64)> = rounds(&db)
+        .await
+        .into_iter()
+        .map(|r| (r.0, r.2, r.3))
+        .collect();
+    assert_eq!(
+        spans,
+        [(1, T0, T0 + SLICE_MS), (2, T0 + 12 * MIN, T0 + 15 * MIN)]
+    );
+    key_free(&db).await;
+    let store = db.store_as("census").await;
+    match cycle::start(&store, &clock).await {
+        Err(e) => assert_eq!(e.exit_code(), 2, "{e}"),
+        Ok(_) => panic!("a census started on a newer schema"),
+    }
+}
+
+// Property: a census that starts while a `migrate` is announced takes its census lock and waits for that `migrate`
+// with no schema lock, reading the announcement again a governor tick (10 s) later on its clock; it starts at the first
+// read after the announcement is gone (the `migrate` gave up), holding the schema lock on a connection named
+// `bigbrotr census`. Source of truth: docs/spec/deploy.md#upgrade, the start table ("a migration announced: waits for
+// migrate") and the read at each governor tick; pg_locks and pg_stat_activity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_waits_for_migrate() {
+    let db = TempDb::new().await;
+    let other = SchemaLock::read(db.store(), "maintain").await.unwrap();
+    let (files, migrate_clock) = (ahead(), Manual::new(0));
+    let mut gives_up = std::pin::pin!(migrate(&db, &files, &migrate_clock));
+    tokio::select! {
+        r = &mut gives_up => panic!("migrate ended with the lock held: {r:?}"),
+        () = announced(&migrate_clock) => {}
+    }
+    let clock = Manual::new(T0);
+    let store = db.store_as("census").await;
+    let start = {
+        let clock = clock.clone();
+        tokio::spawn(async move { cycle::start(&store, &clock).await.map(|held| (held, store)) })
+    };
+    open_until(&clock, T0 + TICK_MS).await;
+    // The census lock is held and the census waits for its next read: the start cannot end before it.
+    assert!(
+        db.postgres()
+            .query_opt(&format!("SELECT pid FROM {HOLDER}"), &[&KEY])
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(shared_holders(&db).await == ["bigbrotr maintain"] && !start.is_finished());
+    migrate_clock.set(300_000);
+    let e = tokio::time::timeout(DEADLINE, gives_up)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    clock.set(T0 + TICK_MS);
+    let (held, _store) = tokio::time::timeout(DEADLINE, start)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.first(), 1);
+    assert_eq!(
+        shared_holders(&db).await,
+        ["bigbrotr census", "bigbrotr maintain"]
+    );
+    other.release().await.unwrap();
 }
 
 /// The resolver of `<name>.test` to loopback for each of `names`.
