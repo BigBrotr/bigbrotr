@@ -528,8 +528,9 @@ Metrics per stage:
 | | `bb_bigbrotr_relays_without_live` | gauge | count | |
 | permits | `bb_core_permits_bytes{pool}` | gauge | bytes | how full are the pools (live, history, message)? |
 | | `bb_core_permits_capacity_bytes{pool}` | gauge | bytes | |
-| admission | `bb_bigbrotr_admitted_total{result}` | counter | count | new, known, rejected, skipped? is the map wrong? |
+| admission | `bb_bigbrotr_admitted_total{result}` | counter | count | new, known, rejected, skipped? is the map wrong? how many ids does it hold? |
 | | `bb_bigbrotr_dedupe_hit_ratio` | gauge | ratio | |
+| | `bb_store_dedupe_entries` (the ids that the dedupe map holds now, of every fill rule of [collect.md#dedupe-map](collect.md#dedupe-map)) | gauge | count | |
 | | `bb_store_repeated_bodies_ratio` | gauge | ratio | |
 | | `bb_bigbrotr_fallback_queue` | gauge | count | |
 | spot checks | `bb_bigbrotr_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | counter | count | are the claims of relays true? |
@@ -639,7 +640,7 @@ hosts       paused 3         —        —               refusals 24 h: 11 host
 permits     live 4.1 MB      —        —               152 MB                ▮▯▯▯▯▯▯▯▯▯ 3%
             history 612 MB   —        —               credit 640 MB         ▮▮▮▮▮▮▮▮▮▯ 96%
 admission   0.3 MB           8 ms     27,970 cps      new 2.1%
-dedupe      fallback 1,204   41 ms    —               of 50,000             ▯▯▯▯▯▯▯▯▯▯ 2%
+dedupe      fallback 1,204   41 ms    —               of 50,000             ▯▯▯▯▯▯▯▯▯▯ 2% · map 6,120,334 ids
 writer      hot 3 months     1.2 s    —               cold 41 MB of 512 MB  ▮▯▯▯▯▯▯▯▯▯ 8%
 chain       epoch 88214      —        0.31 s          of 2.0 s              ▮▮▯▯▯▯▯▯▯▯ 16%
 engine      parts 87         —        —               150 / 300 / 600       merges 31%
@@ -648,7 +649,7 @@ derived     id_index, tags   1.4 s    —               marked days 0
 bottleneck now: history bandwidth (60 MB/s).
 ```
 
-`cps` = copies per second. The last line answers the question of this file: what limits now. It names no idle resource: no row holds the idle cores or the disk write, and no exit row reads them; a load test report that needs what stays idle is the trigger to add them (#1419). `status --json` carries it as `roles.collect.bottleneck`: a name of the `STAGE` column, `bandwidth`, or `none` ([cli.md#status](cli.md#status)).
+`cps` = copies per second. `map` = the ids that the dedupe map holds at collect's tick, the value of `bb_store_dedupe_entries` ([#metrics](#metrics)); `map —` when the part of collect has no count (a part written before collect counted it). The last line answers the question of this file: what limits now. It names no idle resource: no row holds the idle cores or the disk write, and no exit row reads them; a load test report that needs what stays idle is the trigger to add them (#1419). `status --json` carries it as `roles.collect.bottleneck`: a name of the `STAGE` column, `bandwidth`, or `none` ([cli.md#status](cli.md#status)).
 
 **History work.** `relays.history` counts the relays that history asks: the collected relays of class `nip77` or `paged` ([collect.md#class](collect.md#class)); it is 0 with `since = "none"`. `relays.history_done` counts those of them with no second of `created_at` left to ask. One rule says which seconds are left: "What history asks" of the scheduler ([collect.md#history-asks](collect.md#history-asks)). `status` has no rule of its own: collect counts both at its tick, and it takes a relay as done when the function that gives the plan of the scheduler the next window of that relay gives none. One code path gives both results, so `relays.history_done` is below `relays.history` exactly while the scheduler has a window left to ask. History work is left when `relays.history_done` is below `relays.history` or `governor.wanted` is above 0. `status` judges this on the fields of the document that it prints, so a reader of the document judges the same.
 
