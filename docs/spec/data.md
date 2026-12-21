@@ -1125,7 +1125,7 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   guard      text NOT NULL CHECK (guard IN ('none', 'history', 'collection')),  -- disk guard (flow.md#disk)
   p          real, m real, l real,       -- the governor signals of flow.md
   delayed    bigint NOT NULL,            -- engine DelayedInserts, last value
-  rejected   bigint NOT NULL,            -- engine RejectedInserts plus NOT_ENOUGH_SPACE errors, last value
+  rejected   bigint NOT NULL,            -- engine RejectedInserts, last value
   disk_free  bigint NOT NULL,
   wanted     bigint NOT NULL,
   reason     text NOT NULL,              -- reason of the last change

@@ -455,7 +455,13 @@ async fn inserts_carry_the_census_id() {
     let mut epoch = fixture();
     let e = w.commit_census(&mut epoch).await.unwrap_err();
     assert!(
-        matches!(e, bigbrotr_store::Error::ChainHeld { table: "rounds" }),
+        matches!(
+            e,
+            bigbrotr_store::Error::ChainHeld {
+                table: "rounds",
+                form: "census"
+            }
+        ),
         "{e}"
     );
     assert!(

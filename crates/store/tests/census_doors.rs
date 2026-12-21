@@ -381,9 +381,10 @@ async fn kill(db: &TempDb, id: &str) {
 // and `last_round` is the highest stored round, so the next round is in no row. Hostile: queries of the reader with
 // the census id of `rounds` with no token or a wrong one hold nothing, and the take stops neither. Restricted: when a
 // query of another user holds the true id (code 216, as an insert that the engine cannot stop in its 60 s), the take
-// is the error `ChainHeld` of `rounds`, exit 1, with no token in its text, and the lock is not kept; once that query
-// ended, a take holds it. Source of truth: the id built here from the token read by SQL, `system.processes` and
-// `system.query_log` as the admin user, `pg_locks`, and the rounds counted with the SQL of this file.
+// is the error `ChainHeld` of the census id of `rounds`, exit 1, with no token in its text, and the lock is not
+// kept; once that query ended, a take holds it. Source of truth: the id built here from the token read by SQL,
+// `system.processes` and `system.query_log` as the admin user, `pg_locks`, and the rounds counted with the SQL of this
+// file.
 #[tokio::test]
 async fn lock_waits_for_the_earlier_insert() {
     let db = TempDb::new().await;
@@ -500,7 +501,17 @@ async fn lock_waits_for_the_earlier_insert() {
         .await
         .err()
         .expect("a lock beside a held id");
-    assert!(matches!(e, Error::ChainHeld { table: "rounds" }), "{e}");
+    assert!(
+        matches!(
+            e,
+            Error::ChainHeld {
+                table: "rounds",
+                form: "census"
+            }
+        ),
+        "{e}"
+    );
+    assert!(e.to_string().contains("census id of rounds"), "{e}");
     assert_eq!(e.exit_code(), 1);
     assert!(
         !e.to_string().contains(&token) && !format!("{e:?}").contains(&token),

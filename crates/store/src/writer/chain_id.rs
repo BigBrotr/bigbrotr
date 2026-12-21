@@ -236,7 +236,10 @@ impl ChainIds {
         let token = self.installation.token.as_str();
         match e {
             clickhouse::error::Error::BadResponse(text) if text.contains(HELD) => {
-                Error::ChainHeld { table }
+                Error::ChainHeld {
+                    table,
+                    form: self.form.word(),
+                }
             }
             clickhouse::error::Error::BadResponse(text) if text.contains(token) => ch_error(at)(
                 clickhouse::error::Error::BadResponse(text.replace(token, "<token>")),
