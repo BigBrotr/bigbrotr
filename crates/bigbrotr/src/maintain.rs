@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::alerts::Previous;
-use crate::alerts::notify::{Courier, Targets};
+use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Class, Failure, Global, Out, Style};
 use crate::collect::{Signals, Stopped};
 use crate::render::form::{DOT, span};
@@ -32,17 +32,14 @@ const TICK: Duration = Duration::from_secs(10);
 /// `RoleDown` does not judge it (docs/spec/flow.md#alerts).
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let env = |name: &str| std::env::var(name).ok();
-    let targets = match Targets::load(env) {
-        Ok(t) => t,
-        Err(why) => {
-            return Failure::config(
-                "maintain does not start: an alert target file breaks a file rule".into(),
-                why,
-                vec!["bigbrotr config check".into()],
-            )
-            .print(out);
-        }
-    };
+    if let Err(why) = Targets::load(env) {
+        return Failure::config(
+            "maintain does not start: an alert target file breaks a file rule".into(),
+            why,
+            vec!["bigbrotr config check".into()],
+        )
+        .print(out);
+    }
     let checked = config::check(
         &global.config,
         date::Date::today(),
@@ -73,7 +70,11 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let instance = env("BIGBROTR_INSTANCE")
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "bigbrotr".to_owned());
-    let courier = match Courier::new(targets, instance) {
+    // The switch of the posts: maintain reads both target files under the file rules above, so a broken file stops it
+    // with exit 2, but it posts nothing to them until it keeps the alert state in `alert_state` (#2042). With the
+    // state in memory only, a restart loses a `resolved` post, posts a `firing` again with a new `since`, and a
+    // maintain in a crash loop would feed the heartbeat. The tests drive the courier with targets.
+    let courier = match Courier::new(Targets::default(), instance, notify::ANSWER_WITHIN) {
         Ok(c) => c,
         Err(why) => {
             return Failure::internal("the TLS of the alert targets does not start".into(), why)
@@ -113,6 +114,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         previous: Previous::default(),
         courier,
         lock: None,
+        lock_wait: tick::LOCK_WAIT,
     };
     runtime.block_on(async {
         let mut signals = match Signals::new() {

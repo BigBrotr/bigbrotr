@@ -222,7 +222,6 @@ const BY_HAND: [(&str, Edit, Edit); 6] = [
         |i| {
             i.listed_down = vec![RelayDown {
                 relay: 9,
-                host: "relay.example.org".into(),
                 health: "flaky",
             }]
         },
@@ -894,4 +893,34 @@ fn rules_file_matches_code() {
     );
     // The fix of `RecordPartBroken` holds brackets and parentheses; that of `ClockOffset` a parenthesis and backticks.
     assert!(file.contains("[deploy.md#restore](deploy.md#restore)"));
+}
+
+// Property: `ListedRelayDown` names each listed relay that is `flaky` or `down` by its id and health, and no input of the
+// rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte; an `up` or
+// `unknown` relay holds nothing. Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
+// docs/spec/flow.md#alerts (`ListedRelayDown`), the review of PR #2052 (must-fix 3).
+#[test]
+fn listed_relay_down_names_the_id() {
+    use bigbrotr_core::doc::Health;
+    let beside = Beside {
+        listed: vec![
+            (912, Health::Flaky),
+            (7, Health::Up),
+            (13, Health::Down),
+            (5, Health::Unknown),
+        ],
+        ..Beside::default()
+    };
+    let i = inputs(
+        &rows(governor(NOW, Some(part(NOW)))),
+        &[],
+        &derived(),
+        &beside,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        (rule("ListedRelayDown").condition)(&i).as_deref(),
+        Some("relay 912 flaky, relay 13 down")
+    );
 }

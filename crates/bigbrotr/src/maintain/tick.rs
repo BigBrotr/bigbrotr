@@ -22,7 +22,7 @@ use crate::date::unix_ms;
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
 /// The longest wait for the schema lock in a tick: a `migrate` that applies holds it, and the tick never waits for it.
-const LOCK_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(1);
 
 /// What maintain keeps from one tick to the next.
 pub(crate) struct Maintain<'a> {
@@ -41,12 +41,16 @@ pub(crate) struct Maintain<'a> {
     pub(crate) courier: Courier,
     /// The shared schema lock; `None` while a `migrate` is announced, or before the first tick took it.
     pub(crate) lock: Option<SchemaLock>,
+    /// The longest wait for the lock in one tick (`LOCK_WAIT`).
+    pub(crate) lock_wait: Duration,
 }
 
 impl Maintain<'_> {
-    /// The tick at `now`.
+    /// The tick at `now`. The status row of maintain goes first: the rules then read its heartbeat of this tick, never
+    /// the row of a run before a restart.
     pub(crate) async fn tick(&mut self, now: SystemTime) {
         let now_ms = unix_ms(now);
+        self.status(now, State::Running).await;
         self.schema().await;
         if let Some(boot_id) = &self.boot_id {
             match repair::run(self.store, boot_id, now).await {
@@ -74,6 +78,8 @@ impl Maintain<'_> {
                     } else {
                         "firing"
                     };
+                    // No value names a relay but by its id (`alerts::RULES`), so the line holds no relay byte
+                    // (docs/spec/security.md#logs).
                     tracing::warn!(
                         alert = c.rule.name,
                         state,
@@ -87,9 +93,9 @@ impl Maintain<'_> {
             None => self.courier.tick(None, now_ms),
         };
         for a in &answers {
-            if let Sent::Notify { doc, .. } = &a.sent {
+            if let Sent::Notify { doc, change_ms, .. } = &a.sent {
                 self.previous
-                    .delivered(&doc.alert, a.at_ms, a.error.clone());
+                    .delivered(&doc.alert, *change_ms, a.at_ms, a.error.clone());
             }
         }
         match disk::apply_engine_setting(self.store, self.disk_free_min).await {
@@ -101,7 +107,6 @@ impl Maintain<'_> {
                 tracing::warn!(error = %e, "the engine refusal was not written; the next tick writes it")
             }
         }
-        self.status(now, State::Running).await;
     }
 
     /// Holds the shared schema lock while no `migrate` is announced: on an announcement it lets go at once, and
@@ -132,7 +137,7 @@ impl Maintain<'_> {
                 return;
             }
         }
-        match tokio::time::timeout(LOCK_WAIT, SchemaLock::shared(self.store, ROLE)).await {
+        match tokio::time::timeout(self.lock_wait, SchemaLock::shared(self.store, ROLE)).await {
             Ok(Ok(lock)) => self.lock = lock,
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "the schema lock was not taken; the next tick takes it")
@@ -162,7 +167,7 @@ impl Maintain<'_> {
                 .relays
                 .into_iter()
                 .filter(|r| urls.contains(r.url.as_str()))
-                .map(|r| (r.id.0, r.host_name, r.health))
+                .map(|r| (r.id.0, r.health))
                 .collect(),
         };
         // The backup facts, the broken parts, the scrub result and the growth come with #2042 and #2044: until then

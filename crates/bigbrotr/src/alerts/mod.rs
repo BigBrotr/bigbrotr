@@ -106,11 +106,11 @@ pub(crate) struct RoleRow {
     pub(crate) restarts: usize,
 }
 
-/// One listed relay that is not `up` now: its id and host, never its URL (docs/spec/security.md#outbound).
+/// One listed relay that is not `up` now, by its id alone: the value of a rule goes into the log of maintain, which
+/// names a relay by its id (docs/spec/security.md#logs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelayDown {
     pub(crate) relay: u32,
-    pub(crate) host: String,
     /// `flaky` or `down`.
     pub(crate) health: &'static str,
 }
@@ -182,8 +182,8 @@ pub(crate) struct Inputs {
 pub(crate) struct Beside {
     /// `None`: no backup target.
     pub(crate) backup: Option<Backup>,
-    /// With an explicit `[collect] relays` list: each listed relay of the registry with its id, host and health.
-    pub(crate) listed: Vec<(u32, String, Health)>,
+    /// With an explicit `[collect] relays` list: each listed relay of the registry with its id and health.
+    pub(crate) listed: Vec<(u32, Health)>,
     pub(crate) record_parts_broken: Option<u64>,
     pub(crate) scrub_failed: Option<u64>,
     pub(crate) growth_per_day: Option<u64>,
@@ -364,7 +364,7 @@ pub(crate) const RULES: &[Rule] = &[
             let down: Vec<String> = i
                 .listed_down
                 .iter()
-                .map(|r| format!("relay {} ({}) {}", r.relay, r.host, r.health))
+                .map(|r| format!("relay {} {}", r.relay, r.health))
                 .collect();
             (!down.is_empty()).then(|| down.join(", "))
         },
@@ -614,7 +614,7 @@ pub(crate) fn inputs(
     let listed_down = beside
         .listed
         .iter()
-        .filter_map(|(relay, host, health)| {
+        .filter_map(|(relay, health)| {
             let word = match health {
                 Health::Flaky => "flaky",
                 Health::Down => "down",
@@ -622,7 +622,6 @@ pub(crate) fn inputs(
             };
             Some(RelayDown {
                 relay: *relay,
-                host: host.clone(),
                 health: word,
             })
         })

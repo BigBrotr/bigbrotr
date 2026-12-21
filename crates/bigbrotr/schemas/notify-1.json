@@ -8,6 +8,10 @@
       "description": "The rule name, e.g. `BackupLate`.",
       "type": "string"
     },
+    "at": {
+      "description": "When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`. A receiver orders the\nposts of one alert by it.",
+      "type": "string"
+    },
     "bigbrotr": {
       "description": "The version of the binary.",
       "type": "string"
@@ -63,6 +67,7 @@
     "instance",
     "bigbrotr",
     "since",
+    "at",
     "value",
     "says",
     "fix",

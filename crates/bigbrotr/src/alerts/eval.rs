@@ -36,6 +36,20 @@ pub(crate) struct Change {
     pub(crate) row: Alert,
 }
 
+impl Change {
+    /// When the change happened, Unix ms: the end of a resolved row, else its `since`.
+    pub(crate) fn at_ms(&self) -> i64 {
+        change_ms(&self.row)
+    }
+}
+
+/// When the last change of `row` happened, Unix ms: its end when resolved, else its `since`; 0 for none.
+fn change_ms(row: &Alert) -> i64 {
+    row.resolved_at
+        .or(row.since)
+        .map_or(0, crate::date::unix_ms)
+}
+
 /// The result of one evaluation.
 #[derive(Clone, Debug)]
 pub(crate) struct Evaluation {
@@ -56,10 +70,22 @@ impl Previous {
             .collect()
     }
 
-    /// The answer of the post of the change of `alert` sent at `at_ms`: `notified_at` and `notify_error` of its row,
-    /// the last delivery to `notify_url` (docs/spec/flow.md#alerts, the alert state).
-    pub(crate) fn delivered(&mut self, alert: &str, at_ms: i64, error: Option<String>) {
-        if let Some(row) = self.rules.get_mut(alert).and_then(|held| held.row.as_mut()) {
+    /// The answer of the post of the change of `alert` at `change_ms`, sent at `at_ms`: `notified_at` and
+    /// `notify_error` of its row, the last delivery to `notify_url` (docs/spec/flow.md#alerts, the alert state). The
+    /// answer of a post of an older change of the alert is not the delivery of the row's change, and is not kept.
+    pub(crate) fn delivered(
+        &mut self,
+        alert: &str,
+        change_ms: i64,
+        at_ms: i64,
+        error: Option<String>,
+    ) {
+        if let Some(row) = self
+            .rules
+            .get_mut(alert)
+            .and_then(|held| held.row.as_mut())
+            .filter(|row| self::change_ms(row) == change_ms)
+        {
             row.notified_at = Some(at(at_ms));
             row.notify_error = error;
         }

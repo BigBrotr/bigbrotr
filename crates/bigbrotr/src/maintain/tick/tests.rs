@@ -36,8 +36,15 @@ async fn tick_writes_its_row() {
         boot_id: None,
         since: at(NOW - 60_000),
         previous: Previous::default(),
-        courier: Courier::new(Targets::default(), "attic".into()).unwrap(),
+        courier: Courier::new(
+            Targets::default(),
+            "attic".into(),
+            Duration::from_secs(86_400),
+        )
+        .unwrap(),
         lock: None,
+        // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
+        lock_wait: Duration::from_secs(86_400),
     };
     let firing = |m: &Maintain<'_>| -> Vec<String> {
         m.previous

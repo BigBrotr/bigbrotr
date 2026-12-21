@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::alerts::tests::calm;
-use crate::alerts::{Backup, Beside, Previous, evaluate, inputs};
+use crate::alerts::{Backup, Beside, Inputs, Previous, evaluate, inputs};
 use crate::status::read;
 use crate::status::tests::{NOW, derived, governor, hostile_relay, part};
 
@@ -23,12 +23,19 @@ struct Got {
 }
 
 /// How the receiver answers each request.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Answering {
     Status(u16),
     /// Reads the request and never answers.
     Never,
+    /// 503 to the first `n` requests, then 200.
+    FailFirst(usize),
+    /// 200 once the test adds a permit: a request in flight for as long as the test wants.
+    Gate(Arc<tokio::sync::Semaphore>),
 }
+
+/// A day: the wait for an answer of a local receiver in a test, which waits for the answer, never for a time.
+const NO_BOUND: Duration = Duration::from_secs(86_400);
 
 /// A local HTTP/1 receiver on a port of its own: each request it reads goes to the channel. The URL has a secret in
 /// its path and query, as a webhook URL does.
@@ -36,10 +43,13 @@ async fn receiver(answering: Answering) -> (Uri, mpsc::UnboundedReceiver<Got>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = mpsc::unbounded_channel();
+    let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     tokio::spawn(async move {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
             let tx = tx.clone();
+            let answering = answering.clone();
+            let read = Arc::clone(&read);
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0_u8; 4096];
@@ -80,15 +90,25 @@ async fn receiver(answering: Answering) -> (Uri, mpsc::UnboundedReceiver<Got>) {
                     user_agent: header("user-agent"),
                     body: buf,
                 });
-                match answering {
-                    Answering::Status(code) => {
-                        let answer = format!(
-                            "HTTP/1.1 {code} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-                        );
-                        socket.write_all(answer.as_bytes()).await.unwrap();
+                let index = read.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let code = match answering {
+                    Answering::Status(code) => code,
+                    Answering::Never => std::future::pending().await,
+                    Answering::FailFirst(n) => {
+                        if index < n {
+                            503
+                        } else {
+                            200
+                        }
                     }
-                    Answering::Never => std::future::pending::<()>().await,
-                }
+                    Answering::Gate(permits) => {
+                        permits.acquire().await.unwrap().forget();
+                        200
+                    }
+                };
+                let answer =
+                    format!("HTTP/1.1 {code} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                socket.write_all(answer.as_bytes()).await.unwrap();
             });
         }
     });
@@ -110,7 +130,7 @@ fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
             url,
         }),
     };
-    Courier::new(targets, "attic".to_owned()).unwrap()
+    Courier::new(targets, "attic".to_owned(), NO_BOUND).unwrap()
 }
 
 // alerts::notify_delivers. Property: a local webhook receives one `bigbrotr.notify/1` POST with `firing` when a rule
@@ -149,6 +169,7 @@ async fn notify_delivers() {
             instance: "attic".into(),
             bigbrotr: env!("CARGO_PKG_VERSION").into(),
             since: "2027-05-12T08:54:03Z".into(),
+            at: "2027-05-12T08:54:03Z".into(),
             value: "1 broken or unexpected parts of record tables".into(),
             says: rule.says.into(),
             fix: vec!["bigbrotr doctor --json".into()],
@@ -175,8 +196,18 @@ async fn notify_delivers() {
     assert_eq!(c.answer().await.error, None);
     let resolved: NotifyDoc = serde_json::from_slice(&got.recv().await.unwrap().body).unwrap();
     assert_eq!(
-        (resolved.kind, resolved.verdict, resolved.since.as_str()),
-        (Kind::Resolved, VerdictState::Ok, "2027-05-12T08:54:03Z")
+        (
+            resolved.kind,
+            resolved.verdict,
+            resolved.since.as_str(),
+            resolved.at.as_str()
+        ),
+        (
+            Kind::Resolved,
+            VerdictState::Ok,
+            "2027-05-12T08:54:03Z",
+            "2027-05-12T08:54:13Z"
+        )
     );
     assert_eq!(c.failed, 0);
 
@@ -218,6 +249,100 @@ async fn notify_delivers() {
     held.recv().await.unwrap();
     assert_eq!(c.tick(Some((&[], &e.verdict)), NOW + 10_000), Vec::new());
     assert_eq!(c.tick(Some((&[], &e.verdict)), NOW + 20_000), Vec::new());
+}
+
+/// The bodies that the receiver got so far, as (type, `at`), in the order it read them.
+fn bodies(got: &mut mpsc::UnboundedReceiver<Got>) -> Vec<(Kind, String)> {
+    let mut out = Vec::new();
+    while let Ok(g) = got.try_recv() {
+        let doc: NotifyDoc = serde_json::from_slice(&g.body).unwrap();
+        out.push((doc.kind, doc.at));
+    }
+    out
+}
+
+// alerts::notify_keeps_the_order. Property: the posts of one alert reach the webhook in the order of their changes, and
+// each body carries the time of its change (`at`). `InsertRejected` fires at t and ends at t+10 s; the webhook answers
+// 503 to the first post and 200 after: the `resolved` post goes at t+10 s and the waiting retry of `firing` is dropped,
+// so no tick at 1, 5 or 15 min sends `firing` again and the receiver's last word is `resolved`; the answer of the old
+// post is not kept as the delivery of the new row. With the `firing` post still in flight (a webhook that holds it),
+// the `resolved` post waits at its tick and goes at the first tick after the answer. Source of truth:
+// docs/spec/flow.md#alerts (a post when an alert starts and when it ends; retries after 1, 5 and 15 min), the review of
+// PR #2052 (must-fix 2), the bodies the receiver read.
+#[tokio::test]
+async fn notify_keeps_the_order() {
+    let fire = |n: u64| Inputs {
+        rejected_total: Some(n),
+        ..calm()
+    };
+    let (url, mut got) = receiver(Answering::FailFirst(1)).await;
+    let mut c = courier(Some(url), None);
+    let base = evaluate(&fire(5), &Previous::default(), NOW - 10_000).next;
+    let fired = evaluate(&fire(6), &base, NOW);
+    c.tick(Some((&fired.changes, &fired.verdict)), NOW);
+    let a = c.answer().await;
+    assert_eq!(a.error.as_deref(), Some("HTTP 503"));
+    let ended = evaluate(&fire(6), &fired.next, NOW + 10_000);
+    assert_eq!(ended.changes.len(), 1);
+    let mut prev = ended.next.clone();
+    prev.delivered("InsertRejected", NOW, a.at_ms, a.error.clone());
+    let row = |p: &Previous| {
+        p.rows()
+            .into_iter()
+            .find(|r| r.alert == "InsertRejected")
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        (row(&prev).notified_at, row(&prev).notify_error),
+        (None, None),
+        "the old answer kept on the new row"
+    );
+    c.tick(Some((&ended.changes, &ended.verdict)), NOW + 10_000);
+    let a = c.answer().await;
+    assert_eq!(a.error, None);
+    prev.delivered("InsertRejected", NOW + 10_000, a.at_ms, None);
+    assert_eq!(
+        row(&prev).notified_at,
+        Some(crate::status::tests::at(NOW + 10_000))
+    );
+    for later in [60_000, 300_000, 900_000] {
+        c.tick(Some((&[], &ended.verdict)), NOW + later);
+    }
+    assert!(c.queue.is_empty() && c.in_flight.is_empty());
+    assert_eq!(c.failed, 1);
+    assert_eq!(
+        bodies(&mut got),
+        [
+            (Kind::Firing, "2027-05-12T08:54:03Z".to_owned()),
+            (Kind::Resolved, "2027-05-12T08:54:13Z".to_owned())
+        ]
+    );
+
+    // The `firing` post in flight: `resolved` waits for its answer.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (url, mut got) = receiver(Answering::Gate(Arc::clone(&gate))).await;
+    let mut c = courier(Some(url), None);
+    c.tick(Some((&fired.changes, &fired.verdict)), NOW);
+    let first = got.recv().await.unwrap();
+    c.tick(Some((&ended.changes, &ended.verdict)), NOW + 10_000);
+    assert_eq!(
+        c.queue.len(),
+        1,
+        "resolved went out while firing was in flight"
+    );
+    gate.add_permits(1);
+    assert_eq!(c.answer().await.error, None);
+    c.tick(Some((&[], &ended.verdict)), NOW + 20_000);
+    assert!(c.queue.is_empty());
+    let second = got.recv().await.unwrap();
+    gate.add_permits(1);
+    assert_eq!(c.answer().await.error, None);
+    let kinds: Vec<Kind> = [first, second]
+        .iter()
+        .map(|g| serde_json::from_slice::<NotifyDoc>(&g.body).unwrap().kind)
+        .collect();
+    assert_eq!(kinds, [Kind::Firing, Kind::Resolved]);
 }
 
 // alerts::heartbeat_stops_when_unhealthy. Property: over 20 min of 10 s ticks of injected time with the verdict `ok`,
