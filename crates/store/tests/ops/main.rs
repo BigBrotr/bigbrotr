@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod backup;
+mod bulk;
 mod compact;
 mod doctor;
 mod governor;

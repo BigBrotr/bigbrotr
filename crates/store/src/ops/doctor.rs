@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days};
 pub use day::{Day, check_day, closed_days};
-pub use parts::Parts;
+pub use parts::{Parts, broken_parts};
 
 use super::progress::{self, Bar};
 use super::prune::Run;
@@ -315,7 +315,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         let data = data(store).await?;
         let (invariants, checked_to, stored_days, cuts) =
             invariants(store, wait, today, full, day::memory(clickhouse_share)).await?;
-        let detached = parts::detached(store).await?;
+        let detached = broken_parts(store).await?;
         let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();
         let unclean = day::unclean_stop(store.postgres(), today).await?;

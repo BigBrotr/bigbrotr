@@ -35,7 +35,7 @@ use bigbrotr_core::permit::Pool;
 use bigbrotr_core::policy::{PolicyError, Selector};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, KindPolicy, RelayId, SessionId};
-use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared};
+use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
@@ -484,7 +484,7 @@ impl Inputs<'_> {
         let _ = flow_stop.send(());
         // The flow proved the hold of the schema lock at its end: with none, also after a signal, no session is closed
         // and no last epoch is written.
-        let (rows, mut schema) = match flow.await {
+        let (rows, schema) = match flow.await {
             Ok((rows, Ok(schema))) => (Some(rows), Some(schema)),
             Ok((_, Err(why))) => return Err(schema_lost(chain, why).await),
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
@@ -506,63 +506,82 @@ impl Inputs<'_> {
             joined(stage).await;
             last
         };
-        // The hold stays proven to the last epoch: a connection of the lock that ends meanwhile is taken again at once,
-        // and a hold that cannot be proven again ends the role with no clean stop (docs/spec/deploy.md#upgrade).
-        let (last, ended) = {
-            let kept = async {
-                match schema.as_mut() {
-                    Some(s) => s.kept(&store).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::pin!(kept);
-            // Nothing else awaits here: the chain ends soon after the stage, and a chain that ends first reads as a
-            // lost lock.
-            let last = tokio::select! {
-                last = stopped => last,
-                ended = &mut chain => return Err(lost(ended)),
-                why = &mut kept => return Err(schema_lost(chain, why).await),
-            };
-            let ended = tokio::select! {
-                ended = &mut chain => ended,
-                why = &mut kept => return Err(schema_lost(chain, why).await),
-            };
-            (last, ended)
-        };
-        // The row of each relay shows how its actor ended.
-        if let Some(rows) = &rows {
-            rows.last(std::time::SystemTime::now(), last).await;
-        }
-        // The chain has ended, and the writer with it. Its connection held the collect lock, and so did each clone of
-        // its session ids: those of the actors and the runner, which have ended. So the lock is free once this
-        // returns, and a prune that waits for the writer of collect goes on (docs/spec/collect.md#prune-pause, step 3).
-        chain_ended(ended)?;
-        let why = match how {
-            Ok(how) => {
-                tracing::info!("collect stopped: the last epoch is acknowledged");
-                return Ok(Outcome::Stopped(how));
-            }
-            Err(why) => why,
-        };
-        // After the last epoch: `migrate` takes the lock in exclusive mode only once no row of this run can come. A
-        // release that fails had lost its connection, and the lock with it.
-        if let Some(schema) = schema
-            && let Err(e) = schema.release().await
-        {
-            tracing::warn!(error = %e, "the schema lock ended with its connection");
-        }
-        match why {
-            flow::Pause::Migration => tracing::warn!(
-                "collect paused for a migration: the last epoch is acknowledged and the schema lock released; it \
-                 resumes once the announcement is gone"
-            ),
-            flow::Pause::Prune => tracing::warn!(
-                "collect paused for a prune: every cold row and the last epoch are acknowledged and the writer closed; \
-                 it resumes with a new dedupe map once the prune ends"
-            ),
-        }
-        Ok(Outcome::Paused)
+        stop_end(how, stopped, chain, rows, schema.map(|s| (s, &*store))).await
     }
+}
+
+/// The end of the clean stop, also of the pause (`how`: `Err` with the pause), once each actor was told to stop:
+/// `stopped` joins the actors, then the stage, and gives the last status of each actor; the chain commits the last
+/// epoch after the stage. The chain ends `Ok` once the stage has dropped its sender of items, which can be before
+/// `stopped` has joined each handle: each join takes from the cooperative budget of tokio, so `stopped` yields between
+/// them. So only an error of the chain ends the stop before the joins: it wrote no last epoch then
+/// (docs/spec/collect.md#role, #collect-fence). So does a hold of the schema lock that cannot be proven again before
+/// the chain ends (`schema`: the lock of the role and the store on which a lost hold is taken again): the chain is
+/// stopped with no last epoch (docs/spec/collect.md#start-stop-crash, "An upgrade").
+async fn stop_end(
+    how: Result<Stopped, flow::Pause>,
+    stopped: impl Future<Output = Vec<(RelayId, net_status::Status)>>,
+    mut chain: JoinHandle<Result<(), Error>>,
+    rows: Option<rows::Rows>,
+    mut schema: Option<(flow::Schema, &Store)>,
+) -> Result<Outcome, Ended> {
+    let mut stopped = std::pin::pin!(stopped);
+    // The hold stays proven until the chain has ended, after the last epoch: a connection of the lock that ends
+    // meanwhile is taken again at once, and a hold that cannot be proven again ends the role with no clean stop
+    // (docs/spec/deploy.md#upgrade).
+    let (last, ended) = {
+        let kept = async {
+            match schema.as_mut() {
+                Some((s, store)) => s.kept(store).await,
+                None => std::future::pending().await,
+            }
+        };
+        let mut kept = std::pin::pin!(kept);
+        tokio::select! {
+            last = &mut stopped => tokio::select! {
+                ended = &mut chain => (last, ended),
+                why = &mut kept => return Err(schema_lost(chain, why).await),
+            },
+            ended = &mut chain => match ended {
+                Ok(Ok(())) => (stopped.await, ended),
+                ended => return Err(lost(ended)),
+            },
+            why = &mut kept => return Err(schema_lost(chain, why).await),
+        }
+    };
+    // The row of each relay shows how its actor ended.
+    if let Some(rows) = &rows {
+        rows.last(std::time::SystemTime::now(), last).await;
+    }
+    // The chain has ended, and the writer with it. Its connection held the collect lock, and so did each clone of its
+    // session ids: those of the actors and the runner, which have ended. So the lock is free once this returns, and a
+    // prune that waits for the writer of collect goes on (docs/spec/collect.md#prune-pause, step 3).
+    chain_ended(ended)?;
+    let why = match how {
+        Ok(how) => {
+            tracing::info!("collect stopped: the last epoch is acknowledged");
+            return Ok(Outcome::Stopped(how));
+        }
+        Err(why) => why,
+    };
+    // After the last epoch: `migrate` takes the lock in exclusive mode only once no row of this run can come. A release
+    // that fails had lost its connection, and the lock with it.
+    if let Some((schema, _)) = schema
+        && let Err(e) = schema.release().await
+    {
+        tracing::warn!(error = %e, "the schema lock ended with its connection");
+    }
+    match why {
+        flow::Pause::Migration => tracing::warn!(
+            "collect paused for a migration: the last epoch is acknowledged and the schema lock released; it resumes \
+             once the announcement is gone"
+        ),
+        flow::Pause::Prune => tracing::warn!(
+            "collect paused for a prune: every cold row and the last epoch are acknowledged and the writer closed; it \
+             resumes with a new dedupe map once the prune ends"
+        ),
+    }
+    Ok(Outcome::Paused)
 }
 
 /// The end with no clean stop after a schema lock that cannot be proven again, as beside another holder of the collect
@@ -1141,8 +1160,13 @@ mod neg_tests;
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
+    use std::task::Poll;
+
+    use bigbrotr_core::EventId;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Why};
+    use bigbrotr_store::testkit::TempDb;
+    use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
     use super::*;
 
@@ -1282,6 +1306,127 @@ mod tests {
             Ok(ips) => panic!("{ips:?}"),
         }
         assert!(first.elapsed() >= ENGINES_WAIT);
+    }
+
+    /// A wait on the engines that passes this is a failure, never a pass.
+    const DEADLINE: Duration = Duration::from_secs(60);
+
+    /// The chain of collect on a writer of `db` with `provenance`, and the sender of its rows, which the stage holds.
+    async fn chain_of(
+        db: &TempDb,
+        provenance: Provenance,
+    ) -> (mpsc::Sender<chain::Item>, JoinHandle<Result<(), Error>>) {
+        let store = db.store();
+        let lock = store.collect_lock().await.unwrap();
+        let writer = store
+            .collect_writer(lock)
+            .await
+            .unwrap()
+            .with_provenance(provenance);
+        let (items, items_rx) = mpsc::channel(1);
+        let (acks, _) = watch::channel(None);
+        (items, tokio::spawn(chain::run(items_rx, writer, acks)))
+    }
+
+    /// The end of `stop_end` with `how` on a chain of its own database that has committed its last epoch and ended
+    /// while the join of one actor is held: the first poll must leave the stop waiting for that join. Returns the end,
+    /// and by SQL the clean-stop mark and the `batch` rows of collect.
+    async fn held_join(how: Result<Stopped, flow::Pause>) -> (Result<Outcome, Ended>, (bool, i64)) {
+        let db = TempDb::new().await;
+        let (items, chain) = chain_of(&db, Provenance::All).await;
+        // The stage has ended: the chain writes its last epoch and its mark, then ends.
+        drop(items);
+        tokio::time::timeout(DEADLINE, async {
+            while !chain.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the chain did not end in time");
+        // The join of one actor, held until the test lets it end.
+        let (release, held) = oneshot::channel::<()>();
+        let actor = tokio::spawn(async move {
+            let _ = held.await;
+        });
+        let stopped = async move {
+            joined(actor).await;
+            Vec::new()
+        };
+        let mut end = std::pin::pin!(stop_end(how, stopped, chain, None, None));
+        let first = std::future::poll_fn(|cx| Poll::Ready(end.as_mut().poll(cx))).await;
+        assert!(
+            first.is_pending(),
+            "the stop ended before the join of its actor"
+        );
+        release.send(()).unwrap();
+        let end = end.await;
+        let pg = db.postgres();
+        let clean: bool = pg
+            .query_one("SELECT clean FROM collect_stop WHERE id = 1", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let epochs: i64 = pg
+            .query_one("SELECT count(*) FROM batch WHERE writer = 'collect'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        (end, (clean, epochs))
+    }
+
+    /// The end of `stop_end` on a chain of its own database that ended with `ProvenanceOffRow` while the stage still
+    /// sends, with joins that never end.
+    async fn chain_error() -> Result<Outcome, Ended> {
+        let db = TempDb::new().await;
+        let (items, chain) = chain_of(&db, Provenance::Off).await;
+        let sample = SampleRow {
+            relay: RelayId(1),
+            session: SessionId(1),
+            id: EventId([7; 32]),
+            created_at: 1_796_860_000,
+            kind: Kind(1),
+            claim: Claim::Known,
+            outcome: SampleOutcome::Served,
+            asked_at_ms: 1_796_860_000_000,
+        };
+        items.send(chain::Item::Sample(sample)).await.unwrap();
+        let end = tokio::time::timeout(
+            DEADLINE,
+            stop_end(Ok(Stopped::Term), std::future::pending(), chain, None, None),
+        )
+        .await
+        .expect("the stop waited for the joins after an error of the chain");
+        drop(items);
+        end
+    }
+
+    // Property: a clean stop and a pause for a prune in which the chain commits its last epoch before the join of
+    // one actor ends end as the stop and as the pause, never as `CollectLocked` (#2055); a chain that ends with its
+    // own error before the stage ends the stop with that error at once, while the joins never end. Source of truth:
+    // the outcome of the stop (the role exits 0 on `Stopped::Term`, and goes to `gone_after_free` on `Paused`), the
+    // exit code of the error (`Error::exit_code`), and by SQL the clean-stop mark and the one `batch` row that the
+    // chain wrote at its end (docs/spec/statistics.md#clean-stop).
+    #[tokio::test]
+    async fn chain_before_the_joins_is_no_lost_lock() {
+        let (stop, pause, error) = tokio::join!(
+            held_join(Ok(Stopped::Term)),
+            held_join(Err(flow::Pause::Prune)),
+            chain_error()
+        );
+        for (name, (end, written), want_stop) in [("stop", stop, true), ("pause", pause, false)] {
+            match (want_stop, end) {
+                (true, Ok(Outcome::Stopped(Stopped::Term))) | (false, Ok(Outcome::Paused)) => {}
+                (_, Ok(_)) => panic!("{name}: another outcome"),
+                (_, Err(Ended::Store(e))) => panic!("{name}: {e}"),
+                (_, Err(_)) => panic!("{name}: another end"),
+            }
+            assert_eq!(written, (true, 1), "{name}");
+        }
+        match error {
+            Err(Ended::Store(e @ Error::ProvenanceOffRow { .. })) => assert_eq!(e.exit_code(), 1),
+            Err(Ended::Store(e)) => panic!("another error: {e}"),
+            _ => panic!("another end"),
+        }
     }
 
     /// The `config_log` row of the file `text`, with the relays of its list.

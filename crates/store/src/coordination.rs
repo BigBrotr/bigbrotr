@@ -239,10 +239,11 @@ impl Coordination {
         .await
     }
 
-    /// Counts one new connection attempt to `url` at `at`, for a URL with no relay row: in the row of the lowest
-    /// relay id of its host, so the sum of the host counts it (`url_host`). `false` when the host has no relay: nothing
-    /// is written. Sent again only as `count_connection` is, but the Close of its read can wait when the count goes
-    /// out (`pg::Again::Unless`): a session that ends then gives the error of the call.
+    /// Counts one new connection attempt to `url` at `at`: in the row of its relay when the registry has it (a CLI
+    /// command), else in the row of the lowest relay id of its host (a candidate), so the sum of the host counts it
+    /// (`url_host`). `false` when the host has no relay: nothing is written. Sent again only as `count_connection`
+    /// is, but the Close of its read can wait when the count goes out (`pg::Again::Unless`): a session that ends then
+    /// gives the error of the call.
     pub async fn count_url(&self, url: &RelayUrl, at: SystemTime) -> Result<bool, Error> {
         self.run(Again::Unless, |c| async move {
             let counted = async {
@@ -329,13 +330,15 @@ async fn pause(
     relay_status::pause_host(c, host, at, until, wait_s).await
 }
 
-/// The host row of the host of `url` and the lowest id of its relays; `None` when the host has no relay.
+/// The host row of the host of `url` and the relay row that counts `url`: its own when the registry has it, else the
+/// lowest id of the host's relays; `None` when the host has no relay.
 async fn url_relays(c: &Client, url: &RelayUrl) -> Result<Option<(i32, i32)>, Error> {
     // `host.name` is unique: at most one row.
     let row = c
         .query_opt(
-            "SELECT h.id, min(r.id) FROM host h JOIN relay r ON r.host = h.id WHERE h.name = $1 GROUP BY h.id",
-            &[&url.host()],
+            "SELECT h.id, coalesce(min(r.id) FILTER (WHERE r.url = $2), min(r.id)) \
+             FROM host h JOIN relay r ON r.host = h.id WHERE h.name = $1 GROUP BY h.id",
+            &[&url.host(), &url.as_str()],
         )
         .await
         .map_err(pg_error("read the host of a URL"))?;
