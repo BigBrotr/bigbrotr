@@ -2257,6 +2257,58 @@ async fn check_after_spent_reservation() {
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
+/// The setting of `check_after_spent_reservation`, with the credit still above 0 at the checkpoint: the check, with
+/// no reservation left, waits for its slot, as every request slot of the host is taken for the minute, and the
+/// credit falls to 0 during that wait. When the slot comes the check does not go out, as it would read nothing of its
+/// answer (docs/spec/collect.md#spot-checks: a check with no reservation left at credit 0 does not go out), and the
+/// walk ends `budget` at its last passed check, here with nothing covered. Before the fix the check went out and its
+/// `EOSE` was past the reservation (the second caller of the finding of #606 from round 2 of the review of PR #1920).
+/// Source of truth: the corpus sizes, the replay corpus, and the `REQ`s that the relay counts.
+#[tokio::test(start_paused = true)]
+async fn check_without_reservation_at_credit_0_after_its_slot() {
+    const CAP: u64 = 500;
+    let corpus = fixtures::synthetic(10);
+    let oldest = corpus.iter().map(|e| e.created_at).min().unwrap();
+    let w = Window {
+        t_from: oldest,
+        t_to: TEN.t_to,
+    };
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let pool = Pool::new(common::actor::POOL_BYTES, CAP, common::actor::POOL_BYTES);
+    pool.credit().set(CAP);
+    let mut run = spawn_with(net.addr(0), pool, Arc::new(Counter::default()));
+    assert_eq!(run.open().await.method, Method::Live);
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let unknown = EventId([0xee; 32]);
+    let mut ids = Vec::new();
+    let end = loop {
+        match run.next().await {
+            Report::Copy { copy, .. } => ids.push(copy.event().id),
+            Report::Checkpoint { session, .. } => {
+                while run.table.try_request(&run.url).is_ok() {}
+                run.actor.check(session, vec![unknown]);
+                for _ in 0..10_000 {
+                    if run.table.holding(&run.url) {
+                        break;
+                    }
+                    turn().await;
+                }
+                assert!(run.table.holding(&run.url), "the check waits for no slot");
+                run.pool.credit().set(0);
+            }
+            Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+            _ => {}
+        }
+    };
+    ids.sort_unstable();
+    assert_eq!(ids, ids_of(&corpus));
+    assert_eq!((end.status, end.window), (Status::Budget, nothing(w)));
+    let reqs = net.counters(0).reqs;
+    assert_eq!(reqs.len(), 3, "live and two pages: no check");
+    assert!(reqs.iter().all(|r| r.filters[0].ids.is_none()));
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
 /// The setting of `page_at_credit_drop` behind a tap that answers the spot check, a `REQ` by ids, with the frames of
 /// `answer` for its subscription in place of the relay. Returns once the page `REQ` is out and the credit is 0.
 async fn credit_drop_check(
