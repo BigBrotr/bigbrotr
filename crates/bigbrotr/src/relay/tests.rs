@@ -46,9 +46,14 @@ fn census_gap(key: usize) -> Duration {
         format!("{example}\n"),
         "the example has no [resources] table"
     );
+    // A name of its own per call: tests of one process (`cargo test`) read the same key at once.
     let path = std::env::temp_dir().join(format!(
-        "bigbrotr-relay-add-{}-{key}.toml",
-        std::process::id()
+        "bigbrotr-relay-add-{}-{key}-{}.toml",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::write(&path, text).unwrap();
     let seeds = config::seeds::parse(
@@ -221,6 +226,8 @@ async fn run(
             tokio::task::yield_now().await;
             assert!(first.elapsed() < DEADLINE, "relay add did not end");
             let (sleeping, next) = turns.waiting();
+            // On a clock that never moves, a sleep of the table is a wait for a turn of the pace.
+            assert!(!still || sleeping == 0, "relay add waits for a turn");
             let Some(next) = next.filter(|_| !still) else {
                 continue;
             };
@@ -347,8 +354,15 @@ async fn add_list_late_not_failed() {
 async fn add_one_unpaced() {
     let db = TempDb::new().await;
     let ip = Ipv4Addr::new(127, 1, 3, 100);
-    // An IPv6 loopback socket bound and not listening on the port of the replay relay: its SYN is refused.
+    // An IPv6 loopback socket bound and not listening on the port of the replay relay: its SYN is refused. A port
+    // that is taken on ::1 gets another replay relay; a host with no IPv6 loopback fails here, not by a hang.
+    let mut tries = 0;
     let (net, _closed) = loop {
+        tries += 1;
+        assert!(
+            tries <= 20,
+            "no free port on ::1: the host has no IPv6 loopback"
+        );
         let net = replay_on(ip).await;
         let v6 = tokio::net::TcpSocket::new_v6().unwrap();
         if v6
@@ -677,4 +691,123 @@ fn file_lines() {
         crate::cli::Class::Usage
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A candidate of `url` queued before, `waiting` with `attempts` failures and the reason `reason`.
+async fn queued(db: &TempDb, url: &str, attempts: i16, reason: &str) {
+    db.postgres()
+        .execute(
+            "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status, \
+               attempts, next_attempt_at, last_reason) \
+             VALUES ($1, 'clearnet', now(), 'event', now(), 'waiting', $2, now(), $3)",
+            &[&url, &attempts, &reason],
+        )
+        .await
+        .unwrap();
+}
+
+/// The `attempts`, `last_reason` and `next_attempt_at` (Unix ms) of the candidate of `url`.
+async fn candidate(db: &TempDb, url: &str) -> (i16, String, Option<i64>) {
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT attempts, coalesce(last_reason, ''), (extract(epoch FROM next_attempt_at) * 1000)::bigint \
+             FROM candidate WHERE url = $1",
+            &[&url],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2))
+}
+
+// Property: `relay add` of a candidate queued before with 2 failures, whose attempt fails (`port-closed`), writes the
+// failure on the count that `relay_add` read under the URL lock: 3 failures, the reason of the attempt, and the next
+// attempt of the ladder that the item names. When a census attempt counts a failure of the same candidate while the
+// attempt of `relay add` runs, the failure of `relay add` is not written: the item is `taken`, and the row keeps the
+// count and the reason of the census. Source of truth: docs/spec/census.md#validation (each failure counts once, on
+// the ladder), the candidate rows read here, and the listener of the test, which counts the census failure by SQL
+// when the dial of `relay add` reaches it, before it answers.
+#[tokio::test]
+async fn add_queued_counts_once() {
+    let db = TempDb::new().await;
+    let closed = format!(
+        "ws://closed.add.test:{}",
+        free_port(Ipv4Addr::new(127, 1, 3, 151))
+    );
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::new(127, 1, 3, 152), 0))
+        .await
+        .unwrap();
+    let bumped = format!(
+        "ws://bumped.add.test:{}",
+        listener.local_addr().unwrap().port()
+    );
+    for url in [&closed, &bumped] {
+        queued(&db, url, 2, "timeout").await;
+    }
+    let resolver = || {
+        let mut hosts = Fixed::default();
+        hosts.0.insert(
+            "closed.add.test".into(),
+            vec![IpAddr::V4(Ipv4Addr::new(127, 1, 3, 151))],
+        );
+        hosts.0.insert(
+            "bumped.add.test".into(),
+            vec![IpAddr::V4(Ipv4Addr::new(127, 1, 3, 152))],
+        );
+        hosts
+    };
+
+    let added = run(
+        &db,
+        (resolver(), &[]),
+        std::slice::from_ref(&closed),
+        census_gap(1),
+        HOUR,
+        true,
+    )
+    .await;
+    let item = &added.items[0];
+    assert_eq!(
+        (item.result, item.reason.as_deref()),
+        (AddResult::Failed, Some("port-closed")),
+        "{item:?}"
+    );
+    let (attempts, reason, next) = candidate(&db, &closed).await;
+    assert_eq!((attempts, reason.as_str()), (3, "port-closed"));
+    assert!(next.is_some_and(|n| n > HOUR), "{next:?}");
+    assert_eq!(item.next_attempt_ms, next);
+
+    let census = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        db.postgres()
+            .execute(
+                "UPDATE candidate SET attempts = attempts + 1, last_reason = 'census' WHERE url = $1",
+                &[&bumped],
+            )
+            .await
+            .unwrap();
+        drop(socket);
+    };
+    let (added, ()) = tokio::join!(
+        run(
+            &db,
+            (resolver(), &[]),
+            std::slice::from_ref(&bumped),
+            census_gap(1),
+            HOUR,
+            true
+        ),
+        census
+    );
+    assert_eq!(added.items[0].result, AddResult::Taken, "{:?}", added.items);
+    let (attempts, reason, _) = candidate(&db, &bumped).await;
+    assert_eq!((attempts, reason.as_str()), (3, "census"));
+}
+
+/// A port of `ip` that the kernel gave and that nothing listens on now, so a SYN to it is refused.
+fn free_port(ip: Ipv4Addr) -> u16 {
+    let socket = std::net::TcpListener::bind((ip, 0)).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    drop(socket);
+    port
 }

@@ -94,7 +94,8 @@ pub(crate) enum AddResult {
     Rejected,
     /// The same canonical URL as an earlier item.
     Repeated,
-    /// Another writer took the URL during the attempt (`relay block`, a listed URL): the attempt wrote nothing.
+    /// Another writer changed the URL during the attempt (`relay block`, a listed URL), or a census attempt counted
+    /// meanwhile: the attempt wrote nothing.
     Taken,
 }
 
@@ -336,18 +337,15 @@ async fn one<R: Resolve + Sync>(
             };
             return Ok((known, false));
         }
-        Added::New => Some(0),
-        // The count of a candidate that was queued before is not in the answer of `relay_add`: its failure is left to
-        // the next attempt of the census, which reads its count (#2064).
-        Added::Candidate(_) => None,
+        Added::New => 0,
+        // Read under the URL lock: a failure is written on it, and `relay_added` writes none if another attempt
+        // counted meanwhile.
+        Added::Candidate { attempts, .. } => attempts,
     };
     let at_ms = clock.now_ms();
     let outcome = validate::attempt(net, url, at_ms).await;
     let dialed = matches!(outcome, Outcome::Passed | Outcome::Failed(_));
-    let written = match (&outcome, attempts) {
-        (Outcome::Failed(_), None) => None,
-        (_, attempts) => validate::written(attempts.unwrap_or(0), &outcome, at_ms),
-    };
+    let written = validate::written(attempts, &outcome, at_ms);
     if let Some(v) = &written
         && !writes.relay_added(url, clock, v).await?
     {
@@ -372,7 +370,7 @@ async fn one<R: Resolve + Sync>(
             ..base(AddResult::Waiting)
         },
         (Outcome::Late, _) => AddItem {
-            reason: Some("no dial: the hourly connection budget of its host is spent".into()),
+            reason: Some("no dial: the hourly connection budget of its host is spent, or it was not read".into()),
             next_attempt_ms: Some(at_ms.saturating_add(i64::try_from(ADD_HOLD.as_millis()).unwrap_or(0))),
             ..base(AddResult::Waiting)
         },
@@ -470,7 +468,9 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
             AddResult::Repeated => ("·".to_owned(), "repeated: the same URL as a line before".to_owned()),
             AddResult::Taken => (
                 "·".to_owned(),
-                "changed meanwhile by another writer (relay block, a listed URL): the attempt wrote nothing".to_owned(),
+                "changed meanwhile by another writer (relay block, a listed URL) or a census attempt counted \
+                 meanwhile: the attempt wrote nothing"
+                    .to_owned(),
             ),
         };
         if style.tty {
