@@ -304,7 +304,8 @@ SET temp_directory = '{spill}';",
     // event at which a running sum, newest first, reaches its threshold (`cut_sql`). `hours` gives the days and the
     // parts in one pass over `ev`; `t // 3600 // 24 = t // 86400`, and both rise with `t`. Each other read of `ev`
     // names its `t` as a range: DuckDB moves only a range on `t` into the Parquet scan, so the JSON is built only for
-    // the events in it. Without one, each cut built the JSON of every event of the files (#2022).
+    // the events in it. Without one, each cut built the JSON of every event of the files: the second of a cut took
+    // 68 s on one corpus file, 4 s with its range (#2022).
     let sql = format!(
         "{settings}
 CREATE TEMP VIEW src AS SELECT * FROM {files} WHERE created_at IS NOT NULL AND NOT (kind BETWEEN 20000 AND 29999);
@@ -427,7 +428,8 @@ fn duckdb(sql: &str, dir: &Path) -> io::Result<()> {
 /// DuckDB statements that set the variable `name` to `{t, id, n, b}`: the event, newest first, at which the running
 /// sum of `metric` (`n` the events, `b` the least bytes) over `ev` reaches `threshold`, with both sums up to it. Per
 /// day (the table `days`), then per second of that day, then per event of that second. The range on `t` holds the
-/// day `d` at any sign (`//` rounds toward 0, so day 0 holds the second before 0 too) and goes into the Parquet scan.
+/// day `d` at any sign (`//` rounds toward 0, so day 0 also holds the 86,399 seconds before 0) and goes into the
+/// Parquet scan.
 fn cut_sql(name: &str, metric: &str, threshold: &str) -> String {
     format!(
         "SET VARIABLE {name}_d = (SELECT {{'d': d, 'n': cn - n, 'b': cb - b}} FROM (SELECT d, n, b,
