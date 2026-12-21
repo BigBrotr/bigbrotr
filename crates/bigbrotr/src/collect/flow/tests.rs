@@ -1192,13 +1192,14 @@ async fn announced(clock: &Manual) {
         .unwrap();
 }
 
-/// The sessions that hold an advisory lock in shared mode in this database, by pid with their application name: only
-/// the schema lock is taken in that mode (docs/spec/deploy.md#upgrade).
+/// The sessions of the roles that hold an advisory lock in shared mode in this database, by pid with their application
+/// name: only the schema lock is taken in that mode (docs/spec/deploy.md#upgrade). An epoch transaction holds it too,
+/// for its `batch` row (0011_batch_fence.sql), on the writer's connection, which has no name: it is no hold of a role.
 async fn shared_holders(db: &TempDb) -> Vec<(i32, String)> {
     db.postgres()
         .query(
-            "SELECT l.pid, coalesce(a.application_name, '') FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
-             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted \
+            "SELECT l.pid, a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted AND a.application_name <> '' \
              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY l.pid",
             &[],
         )

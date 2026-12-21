@@ -1385,13 +1385,14 @@ async fn stuck(db: &TempDb) -> SchemaLock {
         .unwrap()
 }
 
-/// The application names of the sessions that hold an advisory lock in shared mode in this database, sorted: only the
-/// schema lock is taken in that mode (docs/spec/deploy.md#upgrade).
+/// The application names of the sessions of the roles that hold an advisory lock in shared mode in this database,
+/// sorted: only the schema lock is taken in that mode (docs/spec/deploy.md#upgrade). An epoch transaction holds it too,
+/// for its `batch` row (0011_batch_fence.sql), on the writer's connection, which has no name: it is no hold of a role.
 async fn schema_holders(db: &TempDb) -> Vec<String> {
     db.postgres()
         .query(
-            "SELECT coalesce(a.application_name, '') FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
-             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted \
+            "SELECT a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted AND a.application_name <> '' \
              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY 1",
             &[],
         )

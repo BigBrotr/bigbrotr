@@ -159,8 +159,8 @@ mod tests {
         }
     }
 
-    fn opened(ip: [u8; 4]) -> Result<Opened, Unopened> {
-        Ok(Opened {
+    fn opened(ip: [u8; 4]) -> Opened {
+        Opened {
             peer: SocketAddr::from((ip, 443)),
             family: Family::V4,
             phases: Phases {
@@ -170,7 +170,7 @@ mod tests {
                 upgrade_ms: Some(30),
                 ms: Some(60),
             },
-        })
+        }
     }
 
     // Property: the rows of collect are the census rows of the same dial and read with method 128 and round 0, the
@@ -185,7 +185,7 @@ mod tests {
             &bigbrotr_net::metrics::NetMetrics::default(),
         );
         let mut e = Evidence::new(table);
-        let r = e.dial(&dial(Kind::Live, opened([203, 0, 113, 9])), 5);
+        let r = e.dial(&dial(Kind::Live, Ok(opened([203, 0, 113, 9]))), 5);
         assert_eq!(
             (r.kind, r.host, r.relay, r.at_ms, r.method, r.round),
             (CheckKind::Open, 5, 7, AT, METHOD, 0)
@@ -213,7 +213,7 @@ mod tests {
         );
 
         // A failed live dial ends the wait; a history dial does not start one.
-        e.dial(&dial(Kind::Live, opened([203, 0, 113, 9])), 5);
+        e.dial(&dial(Kind::Live, Ok(opened([203, 0, 113, 9]))), 5);
         let failed = Err(Unopened {
             reason: DialError::Timeout,
             kept: Kept::default(),
@@ -228,7 +228,7 @@ mod tests {
             (CheckStatus::Fail, Some(CheckReason::Timeout), None, None)
         );
         assert_eq!(e.answered(RelayId(7), 5, Some(1), &FirstAnswer::Eose), None);
-        e.dial(&dial(Kind::Other, opened([203, 0, 113, 9])), 5);
+        e.dial(&dial(Kind::Other, Ok(opened([203, 0, 113, 9]))), 5);
         assert_eq!(e.answered(RelayId(7), 5, Some(1), &FirstAnswer::Eose), None);
 
         // A refusal keeps its status and headers; an IPv6 peer gives v6.
