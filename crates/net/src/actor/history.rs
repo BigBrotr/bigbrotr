@@ -754,6 +754,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     let Ok(verdict) = s.admit(r, &self.ctx.shared).await else {
                         return Answer::Violation;
                     };
+                    self.ctx.skip(s).await;
                     let decided = verdict
                         .as_ref()
                         .map(|(copy, _)| copy)

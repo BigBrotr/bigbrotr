@@ -29,7 +29,7 @@ fuzz_target!(|data: &[u8]| {
         local,
         4_096,
     ).expect("a window with a second");
-    let ClientMsg::NegOpen { payload, .. } = client.open() else {
+    let ClientMsg::NegOpen { payload, .. } = client.open(None) else {
         panic!("open is not NEG-OPEN")
     };
     let (mut sent, mut rounds, mut ended) = (HashSet::from([payload]), 0, false);

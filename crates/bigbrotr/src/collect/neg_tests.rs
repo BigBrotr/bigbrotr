@@ -221,7 +221,7 @@ impl<'a> Harness<'a> {
         actor::spawn(
             relay,
             url,
-            None,
+            actor::Stored::default(),
             Shared {
                 guard: Guard::default(),
                 resolver: Arc::new(Loopback),

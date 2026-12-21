@@ -2645,6 +2645,81 @@ mod actor {
         run.stop(Stop::Clean).await;
     }
 
+    /// #2150: each copy of a kind at `skip` that a relay stores goes to collect as `Report::Skipped`, with the event as
+    /// the relay sent it and the permit of its bytes, so that collect holds its id 48 h as skipped
+    /// (docs/spec/collect.md#dedupe-map, fill rule 4); an ephemeral copy at `skip` never does, as no NIP-77 set lists
+    /// one. The window holds R, of kind 7 at `skip`, P, of kind 20001 at `skip`, and N, of kind 1 at `full`. Restricted:
+    /// a policy whose only kind at `skip` is ephemeral reports no copy at all, and parses no copy again. Hostile: R2 has
+    /// the id of N under kind 7 (a forged id): it goes to collect as the relay sent it, as the id is not checked here,
+    /// and `Map::skip` computes it (`admit::tests::skipped_forged_id_not_held`). Source of truth: the events signed by
+    /// the replay fixtures and the policy resolved here by hand.
+    #[tokio::test(start_paused = true)]
+    async fn skipped_copy_reported() {
+        let key = &fixtures::keys()[0];
+        let base = fixtures::SYNTHETIC_BASE;
+        let ephemeral = fixtures::signed(key, base + 1, Kind(20_001), Vec::new(), "e".to_owned());
+        let note = fixtures::signed(key, base + 2, Kind(1), Vec::new(), "kept".to_owned());
+        let reaction = fixtures::signed(key, base + 3, Kind(7), Vec::new(), "+".to_owned());
+        let mut forged = fixtures::signed(key, base + 4, Kind(7), Vec::new(), "-".to_owned());
+        forged.id = note.id;
+        let w = Window {
+            t_from: base,
+            t_to: base + 20,
+        };
+        let corpus = vec![ephemeral.clone(), note.clone(), reaction.clone()];
+        let skipped = |reports: &[Report]| -> Vec<(Event, u64)> {
+            reports
+                .iter()
+                .filter_map(|r| match r {
+                    Report::Skipped(k) => {
+                        assert!(k.permit.bytes() > 0, "the permit of its bytes");
+                        Some((k.event.clone(), k.session.0))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let policy = KindPolicy::new(
+            &[
+                (Selector::Kind(Kind(7)), Level::Skip),
+                (Selector::Kind(Kind(20_001)), Level::Skip),
+            ],
+            Level::Full,
+        )
+        .unwrap();
+        let mut with_forged = corpus.clone();
+        with_forged.push(forged.clone());
+        let net = replay(config(with_forged, 1, Vec::new())).await;
+        let mut run = spawn_admitting(net.addr(0), policy, Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(copies(&before), [(note.id, Method::Req, 101)]);
+        let mut got = skipped(&before);
+        got.sort_by_key(|(e, _)| e.created_at);
+        got.dedup();
+        assert_eq!(got, [(reaction.clone(), 101), (forged, 101)]);
+        run.stop(Stop::Clean).await;
+
+        let only_ephemeral =
+            KindPolicy::new(&[(Selector::Kind(Kind(20_001)), Level::Skip)], Level::Full).unwrap();
+        let net = replay(config(corpus, 1, Vec::new())).await;
+        let mut run = spawn_admitting(net.addr(0), only_ephemeral, Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        assert_eq!(end.status, Status::Ok);
+        assert_eq!(skipped(&before), []);
+        assert_eq!(
+            copies(&before),
+            [(reaction.id, Method::Req, 101), (note.id, Method::Req, 101)]
+        );
+        assert_eq!(end.rejected, BTreeMap::from([("skipped".to_owned(), 1)]));
+        run.stop(Stop::Clean).await;
+    }
+
     /// The host ceiling holds for every request of the actor, of its live part and of its history part together
     /// (docs/spec/collect.md#req-walk, rule 6): the live `REQ`, the recovery `REQ` and a walk of 2,000 events at 50 a
     /// page (a tap cuts each page), asked at once, reach the relay at most 18 in any minute, and each took a slot: the

@@ -121,9 +121,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// but for the dials of the history socket (`History::open`); a set that leaves no room in the whole history pool
     /// for one answer beside them can never run: `budget`, as at credit 0 before its permit comes.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, local: LocalSet) {
-        // Every kind: the local set has no kinds, so a listed filter would make each local id of another kind a `have`
-        // id (finding on #611).
-        let mut s = self.open_window(w, session, Method::Neg, None).await;
+        // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
+        // set of those kinds only, so a local id of another kind is no `have` id.
+        let kinds = self.ctx.history_kinds.asked();
+        let mut s = self.open_window(w, session, Method::Neg, kinds).await;
         // Sorted, so the slice of a piece is found by its bounds; no id twice, which the negentropy set refuses.
         let mut local = local.0;
         local.sort_unstable();
@@ -298,8 +299,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let sub = self.sub().id;
         let msg = ClientMsg::Count {
             sub: sub.clone(),
-            since: p.w.t_from,
-            until: p.w.t_to - 1,
+            filter: Filter {
+                kinds: self.ctx.history_kinds.asked(),
+                since: Some(p.w.t_from),
+                until: Some(p.w.t_to - 1),
+                limit: None,
+            },
         };
         let mut socket = match self.request(msg.encode(), &mut None).await {
             Ok(socket) => socket,
@@ -398,7 +403,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Ok(permit) => Some(permit),
             Err(answer) => return Reconciled::End(unsent(&answer)),
         };
-        let open = client.open().encode();
+        let open = client.open(self.ctx.history_kinds.asked()).encode();
         let sent = open.len();
         let mut socket = match self.request(open, &mut reserve).await {
             Ok(socket) => socket,
