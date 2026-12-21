@@ -15,3 +15,5 @@ Lane: store-schema, store
 - [ ] `config_run::put_and_read` (real engines): two `put` of one role keep one row with the second values; `all` gives each role's row with its `config` equal to the JSON written (the test's own SQL)
 - [ ] `config_run::refused_values`: a role outside the four and a `config` that is not an object are refused, and `put` returns the error
 - [ ] `config_run::empty`: `Coordination::config_runs` on a database with no row gives an empty list, never an error
+
+Harden-phase boxes: on #2114 (build first, 2026-12-21).

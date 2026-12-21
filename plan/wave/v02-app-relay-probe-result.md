@@ -15,3 +15,5 @@ Lane: app
 - [ ] `relay_probe::writes_without_collect`: with no collect, `relay_status` holds the printed class, `probed_at`, `page`, `auth_required` and the flag, `depth_limit` is NULL, and every other column keeps its value (the test's own SQL)
 - [ ] `relay_probe::no_write_while_collect_uses`: while a test process holds the collect lock and the file lists the relay, the row does not change and the text says so; a relay outside the list is written
 - [ ] `relay_probe::counts_requests_and_refusals`: `requests_day` grows by the requests of the replay log; two `rate-limited:` refusals add 2 to `refusals_day`
+
+Harden-phase boxes: on #2116 (build first, 2026-12-21).

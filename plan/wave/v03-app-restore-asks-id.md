@@ -14,3 +14,5 @@ Lane: app
 - [ ] `restore::wrong_answer_changes_nothing`: a wrong id and an end of input each exit 2, and both engines stay empty (the test's own counts)
 - [ ] `restore::not_empty_before_question`: with events in ClickHouse the refusal of the example comes before any question, exit 2
 - [ ] `restore::tag_needs_id`: `restore <tag>` on a terminal takes only the id as the answer, not the tag
+
+Harden-phase boxes: on #2116 (build first, 2026-12-21).

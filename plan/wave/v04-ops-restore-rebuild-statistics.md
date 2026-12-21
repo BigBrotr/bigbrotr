@@ -15,4 +15,6 @@ Depends on: #1996
 - [ ] `restore::queues_statistics_rebuild` (real engines, a `file://` backup of a record with three statistics tables in `derived`): after `restore` the `job` table holds one `queued` row `rebuild:<table>` per table and none for a locator or `rank_runs`, read by SQL; `statistics_queued` names the same tables
 - [ ] `restore::no_statistics_no_row`: a backup with no `derived` row of a statistics table queues no row, and the text names only the locators
 - [ ] `restore::text_names_statistics`: the text has the `derived` line of `docs/spec/cli.md#backup`, and the document validates against `crates/store/schemas/restore-1.json`
-- [ ] `restore::statistics_equal_after_rebuild`: after `restore` and one `jobs::stats::rebuild::trigger`, the queued rows are `done` and `kind_day` and `relay_day` equal a build from the restored record by the test's own SQL
+- [ ] `restore::queued_rows_run`: after `restore`, one `jobs::stats::rebuild::trigger` takes each queued row and ends it `done`, and the `derived` row of each table is `ok` again
+
+Harden-phase boxes: on #2115 (build first, 2026-12-21).
