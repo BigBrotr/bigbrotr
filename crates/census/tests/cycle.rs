@@ -943,24 +943,25 @@ fn names(names: &[&str]) -> Fixed {
     hosts
 }
 
-// Property: a run reads the list of `[collect] relays` at its start and keeps it to its end. A run that lists `a` and
-// the `blocked` relay `x` checks only `a` over 35 min of rounds, also after `b` enters the registry `active` in its
-// first round (as `relay add` or a validation would) and is due in a later one. The next run lists `b` and `x`: its
-// rounds check `b` and no more `a`. `x` stays `blocked` and gets no connection. Source of truth:
-// docs/spec/census.md#scope (only the listed relays; `blocked` rows are never contacted), #cadence (every 30 min); the
-// rows read with SQL and the upgrades that the replay relays counted.
+// Property: a run reads the list of `[collect] relays` at its start and keeps it to its end, and the list holds URLs:
+// each round reads the registry again. A run that lists `a` checks only `a` over 35 min of rounds, also after `b`
+// enters the registry `active` in its first round (as `relay add` or a validation would) and is due in a later one.
+// The next run lists `b` and `c`, which has no registry row at its start; `c` enters the registry in the first round
+// of that run, as the start of collect enters a listed URL (`Store::relay_host`, source `operator`). Its rounds check
+// `b` and `c`, each due in them, and no more `a`. Source of truth: docs/spec/census.md#scope (only the listed relays;
+// a listed URL enters the registry as `active`), #cadence (every 30 min), #pace rule 1 (each relay has one check point
+// in any 30 min); the rows read with SQL and the upgrades that the replay relays counted.
 #[tokio::test]
 async fn a_list_holds_for_its_run() {
     let db = TempDb::new().await;
     let relays = Server::spawn(replay(3, Vec::new())).await.unwrap();
-    let all = ["a", "b", "x"];
+    let all = ["a", "b", "c"];
     let urls: Vec<String> = (0..3)
         .map(|i| format!("ws://{}.test:{}", all[i], relays.addr(i).port()))
         .collect();
     let url = |i: usize| canonical(&urls[i]).unwrap();
     let upgrades = || -> Vec<usize> { (0..3).map(|i| relays.counters(i).upgrades.len()).collect() };
     let a = relay(&db, &urls[0], "active", "up").await;
-    relay(&db, &urls[2], "blocked", "unknown").await;
     let clock = Manual::new(T0);
 
     let run = Run::listed(
@@ -968,7 +969,7 @@ async fn a_list_holds_for_its_run() {
         &clock,
         CensusMetrics::default(),
         names(&all),
-        vec![url(0), url(2)],
+        vec![url(0)],
     )
     .await;
     open_until(&clock, T0 + SLICE_MS).await;
@@ -989,7 +990,10 @@ async fn a_list_holds_for_its_run() {
         vec![url(1), url(2)],
     )
     .await;
+    // Round 8 opens with its checks ended; `c` enters after them, so its one check point of rounds 9 to 14 (30 min)
+    // is the first that can reach it.
     open_until(&clock, T0 + 8 * SLICE_MS).await;
+    let c = db.store().relay_id(&url(2), "operator").await.unwrap();
     for k in 8..=14 {
         close_at(&clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS).await;
     }
@@ -1007,15 +1011,8 @@ async fn a_list_holds_for_its_run() {
         ids
     };
     assert_eq!(checked(1..=7), [a.0], "{rows:?}");
-    assert_eq!(checked(8..=14), [b.0], "{rows:?}");
+    assert_eq!(checked(8..=14), [b.0, c.0], "{rows:?}");
     let last = upgrades();
-    assert_eq!((last[0], last[2]), (first[0], 0), "{last:?}");
-    assert!(last[1] >= 1, "{last:?}");
-    let x: String = db
-        .postgres()
-        .query_one("SELECT state FROM relay WHERE url = $1", &[&urls[2]])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(x, "blocked");
+    assert_eq!(last[0], first[0], "{last:?}");
+    assert!(last[1] >= 1 && last[2] >= 1, "{last:?}");
 }
