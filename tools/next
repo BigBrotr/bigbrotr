@@ -11,7 +11,7 @@ Lines of the issue body: "Depends on: #N, #M"; "Lane: <name>, <name>" (no line: 
 A reporter issue ("ci/<job> failed", "flaky: <test>", "longrun/<job> failed") has the Lane line that its reporter
 wrote: the one lane of the files of its failing tests, or of the path that the job needs ("--lane", below). So it
 holds a place of that lane in flight, and a flaky issue stands in the queue and in the bundles of its lane.
-A lane holds up to lane_cap workers at once (tools/profile; default 1, BigBrotr: 2, store and collect 4, app 3, store-schema 1); a lock holds one.
+A lane holds up to lane_cap workers at once (tools/profile; default 1, BigBrotr: 3, store and collect 4, app 3, store-schema 1); a lock holds one.
 A worker is one issue, or a bundle: the issues of one PR, or of one claim before its PR ("tools/tick --claim N M ...",
 one line "N M ..." in .git/loop.bundles). It holds one place in each lane and the union of the locks of its issues.
 An issue whose title starts with "Study:" holds no lane and takes no worker slot: the planner runs it.
