@@ -118,10 +118,14 @@ pub enum Error {
     PruneRefused { reason: String, fix: String },
     /// A prune action holds the advisory lock `prune` in another process (docs/spec/data.md#prune-restart).
     PruneRunning { detail: String },
-    /// A query with the chain id of `table` still runs (ClickHouse code 216): an insert of an earlier process that the
-    /// engine did not stop in 60 s, an earlier insert of this writer after a lost connection, or a query of another
-    /// user. It holds no engine text, which holds the id and so the token (docs/spec/data.md#writer-stopped).
-    ChainHeld { table: &'static str },
+    /// A query with the id of `table` of the form `form` (`chain` of collect, `census` of the census) still runs
+    /// (ClickHouse code 216): an insert of an earlier process that the engine did not stop in 60 s, an earlier insert of
+    /// this writer after a lost connection, or a query of another user. It holds no engine text, which holds the id and
+    /// so the token (docs/spec/data.md#writer-stopped).
+    ChainHeld {
+        table: &'static str,
+        form: &'static str,
+    },
     /// `migrate` waited `waited_s` for the schema lock, and these sessions still held it: it deleted its announcement
     /// and applied nothing (docs/spec/deploy.md#upgrade).
     SchemaHeld { waited_s: u64, holders: Vec<String> },
@@ -217,9 +221,9 @@ impl fmt::Display for Error {
             Error::BackupFailed { detail, .. } => f.write_str(detail),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
             Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
-            Error::ChainHeld { table } => write!(
+            Error::ChainHeld { table, form } => write!(
                 f,
-                "clickhouse: a query with the chain id of {table} still runs and was not stopped"
+                "clickhouse: a query with the {form} id of {table} still runs and was not stopped"
             ),
             Error::SchemaHeld { waited_s, holders } => write!(
                 f,
@@ -350,7 +354,9 @@ impl Store {
     /// `system.processes`; a user without it gets the engine's `ACCESS_DENIED`, never 0.
     pub async fn chain_inserts_running(&self) -> Result<u64, Error> {
         self.pg
-            .run(pg::Again::Always, |c| writer::ChainIds::read(&self.ch, c))
+            .run(pg::Again::Always, |c| {
+                writer::ChainIds::read(&self.ch, c, writer::Form::Collect)
+            })
             .await?
             .running(&self.ch)
             .await
