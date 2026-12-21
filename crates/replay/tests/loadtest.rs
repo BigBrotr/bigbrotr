@@ -464,9 +464,83 @@ fn row0_finds_a_missing_copy() {
         (3, T0, T0 + 60_000),
     ] {
         let whole = row0::check(ch, name, name, step, from, to).unwrap();
-        let pieces = row0::check_in_pieces(ch, name, name, step, from, to, "1", 1.0).unwrap();
+        let pieces =
+            row0::check_in_pieces(ch, name, name, step, from, to, "1", 1.0, 1 << 30).unwrap();
         assert_eq!(pieces, whole, "step {step}");
     }
+}
+
+// Property: row 0 of a step whose served log asks more memory in one piece than the limit of its queries (the
+// step at 10 × live of `--machine`, #2025) runs in the pieces that the limit gives, and counts each planted lost
+// and extra pair, while merges of the sightings run beside it; the same log in one piece fails with the error of
+// the limit, which names the piece. Source of truth: the pairs planted by hand (150,000 ids on 10 relays each, 7
+// served pairs not sighted, 5 sighted pairs never served) and the limit of ClickHouse.
+#[test]
+fn row0_checks_a_large_step_within_its_memory_limit() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    db.table("sessions");
+    row0::create(ch, name).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.relay_map SELECT concat('ws://127.0.2.1:', toString(10000 + number)), number + 1 \
+         FROM numbers(1990)"
+    ))
+    .unwrap();
+    // Event e is served by the relays (7e + 199j) mod 1990, j < 10: ten different relays.
+    let pairs = "FROM (SELECT number AS e FROM numbers(150000)) ARRAY JOIN range(10) AS j";
+    ch.query(&format!(
+        "INSERT INTO {name}.served SELECT concat('ws://127.0.2.1:', toString(10000 + (e * 7 + j * 199) % 1990)), \
+         SHA256(toString(e)), 'live', {T0} + e % 60000, 1 {pairs}"
+    ))
+    .unwrap();
+    // Every served pair is sighted but e < 7 on j = 0; the five ids 1e9 + e are sighted on relay 1 and never served.
+    let sightings = |later: &str| {
+        format!(
+            "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT 1700000000 + e % 1000, SHA256(toString(e)), 1 + (e * 7 + j * 199) % 1990, 'live', 0, \
+             fromUnixTimestamp64Milli(toInt64({T0} + e % 60000 + 5 {later})), 1, 1 {pairs} WHERE e >= 7 OR j > 0"
+        )
+    };
+    ch.query(&sightings("")).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT 1700000000, SHA256(toString(1000000000 + number)), 1, 'live', 0, \
+         fromUnixTimestamp64Milli({T0} + 10), 1, 1 FROM numbers(5)"
+    ))
+    .unwrap();
+    let limit: u64 = 256 << 20;
+    let check = |per_piece: f64| {
+        row0::check_in_pieces(ch, name, name, 1, T0, T0 + 60_000, "1", per_piece, limit)
+    };
+
+    let whole = check(f64::INFINITY).unwrap_err().to_string();
+    assert!(
+        whole.contains("MEMORY_LIMIT_EXCEEDED")
+            && whole.contains("piece 0 of 1 (1500000 served lines"),
+        "{whole}"
+    );
+
+    // Merges beside the check: the same sightings again with a later first_seen (the AggregatingMergeTree keeps the
+    // first), then merged, while the pieces run.
+    let pieces = std::thread::scope(|s| {
+        let merging = s.spawn(|| {
+            let other = Ch::parse(&ch_url()).unwrap();
+            other.query(&sightings("+ 1")).unwrap();
+            other
+                .query(&format!("OPTIMIZE TABLE {name}.sightings FINAL"))
+                .unwrap();
+        });
+        let pieces = check(row0::piece_lines(limit));
+        merging.join().unwrap();
+        pieces
+    });
+    let c = pieces.unwrap();
+    assert_eq!((c.missing, c.extra, c.unserved), (7, 5, 0));
+    assert_eq!(
+        row0::check_where(ch, name, name, 1, T0, T0 + 60_000, "1").unwrap(),
+        c
+    );
 }
 
 /// One `neg` session of relay 1 over `[T0, T0 + 20 ms]`, planted with `status`, `missing` and `unserved`, and the

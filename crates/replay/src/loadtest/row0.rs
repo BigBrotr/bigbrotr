@@ -113,10 +113,22 @@ pub fn check_where(
     to_ms: u64,
     keep: &str,
 ) -> io::Result<Completeness> {
-    check_in_pieces(ch, record, harness, step, from_ms, to_ms, keep, CHECK_PIECE)
+    let limit = check_limit(server_memory(ch)?);
+    check_in_pieces(
+        ch,
+        record,
+        harness,
+        step,
+        from_ms,
+        to_ms,
+        keep,
+        piece_lines(limit),
+        limit,
+    )
 }
 
-/// `check_where`, in pieces of the ids of at most about `per_piece` served lines each.
+/// `check_where`, in pieces of the ids of at most about `per_piece` served lines each, each query of a piece with
+/// `max_memory_usage = limit` (bytes, at least 1: ClickHouse reads 0 as no limit).
 #[allow(clippy::too_many_arguments)]
 pub fn check_in_pieces(
     ch: &Ch,
@@ -127,6 +139,7 @@ pub fn check_in_pieces(
     to_ms: u64,
     keep: &str,
     per_piece: f64,
+    limit: u64,
 ) -> io::Result<Completeness> {
     let served = |filter: &str| {
         format!(
@@ -143,20 +156,33 @@ pub fn check_in_pieces(
             served(&format!("WHERE s.step = {step}"))
         )
     };
-    // The check runs in pieces of the ids, so that its hash tables hold at most about `CHECK_PIECE` pairs.
+    // The check runs in pieces of the ids, so that its hash tables hold at most about `per_piece` served lines.
     let lines = ch.number(&format!("SELECT count() FROM {harness}.served"))?;
-    let pieces = count((lines / per_piece).ceil()).max(1);
+    let pieces = count((lines / per_piece.max(1.0)).ceil()).max(1);
+    let limit = limit.max(1);
+    let in_piece = |k: u64, sql: String| {
+        ch.number(&format!("{sql} SETTINGS max_memory_usage = {limit}"))
+            .map(count)
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "row 0 of {step}, piece {k} of {pieces} ({lines} served lines, {limit} B a query): {e}"
+                ))
+            })
+    };
     let (mut lost_n, mut extra) = (0, 0);
     for k in 0..pieces {
         let piece = format!("cityHash64(id) % {pieces} = {k}");
-        lost_n += count(ch.number(&format!("SELECT count() FROM ({})", lost_in(&piece)))?);
-        extra += count(ch.number(&format!(
-            "SELECT count() FROM (SELECT DISTINCT relay, id FROM {record}.sightings FINAL \
-             WHERE src = 0 AND first_seen >= fromUnixTimestamp64Milli({from_ms}) \
-             AND first_seen < fromUnixTimestamp64Milli({to_ms}) AND {piece}) AS g LEFT ANTI JOIN \
-             (SELECT relay, id FROM ({}) WHERE {piece}) AS v ON v.relay = g.relay AND v.id = g.id",
-            served("")
-        ))?);
+        lost_n += in_piece(k, format!("SELECT count() FROM ({})", lost_in(&piece)))?;
+        extra += in_piece(
+            k,
+            format!(
+                "SELECT count() FROM (SELECT DISTINCT relay, id FROM {record}.sightings FINAL \
+                 WHERE src = 0 AND first_seen >= fromUnixTimestamp64Milli({from_ms}) \
+                 AND first_seen < fromUnixTimestamp64Milli({to_ms}) AND {piece}) AS g LEFT ANTI JOIN \
+                 (SELECT relay, id FROM ({}) WHERE {piece}) AS v ON v.relay = g.relay AND v.id = g.id",
+                served("")
+            ),
+        )?;
     }
     // Only a pair that its relay announced and never served can be exempt: with none lost, no session is read. The
     // sessions hold their ids whole, so this part runs in one piece: only rows 3 and 5 have `neg` lines.
@@ -179,9 +205,39 @@ pub fn check_in_pieces(
     })
 }
 
-/// The served lines per piece of `check_where`: a phase of the read load serves 90 M copies with `--quick`, whose
-/// check in one piece passed the 11 GB of the ClickHouse of the stack.
-pub const CHECK_PIECE: f64 = 20_000_000.0;
+/// The ClickHouse memory of one served line in a piece of `check_where`, bytes: the upper bound of 830 B measured,
+/// with room. Measured (#2025) on 26.8.59 with `max_server_memory_usage` 2.83 GiB (the stack of `memory = "8GB"`),
+/// 15.3 M served lines, 10 relays per id, every pair sighted, the peak `memory_usage` of the larger of the two
+/// queries of a piece: 2.54 GiB at 7.6 M lines a piece (350 B a line), 1.89 GiB at 3.8 M (520 B), 1.98 GiB at 2.5 M
+/// (830 B), 637 MiB at 1.9 M (350 B), 542 MiB at 0.95 M (570 B), 191 MiB at 0.48 M (420 B); 2 and 8 threads gave
+/// the same within 10 %. The hash tables grow by doubling, so the cost of a line is not one number.
+pub const CHECK_LINE_BYTES: f64 = 1024.0;
+
+/// The memory that one query of `check_where` may take: half of `max_server_memory_usage` of the server. The other
+/// half is for the product beside it: its merges and inserts run while the harness counts. Before, a piece held up
+/// to 20 M lines at any server: after the step at 10 × live of `--machine` (15 M lines, one piece) a query asked
+/// 2.90 GiB of a server of 2.83 GiB (#2025).
+pub fn check_limit(server_memory: u64) -> u64 {
+    server_memory / 2
+}
+
+/// The served lines of one piece of `check_where` under the memory `limit` of its queries.
+pub fn piece_lines(limit: u64) -> f64 {
+    super::float(limit) / CHECK_LINE_BYTES
+}
+
+/// `max_server_memory_usage` of the server, bytes; 0 is an error, not "no limit": the pieces would be one line each.
+fn server_memory(ch: &Ch) -> io::Result<u64> {
+    let bytes = count(ch.number(
+        "SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage'",
+    )?);
+    if bytes == 0 {
+        return Err(io::Error::other(
+            "row 0: ClickHouse reports no max_server_memory_usage",
+        ));
+    }
+    Ok(bytes)
+}
 
 /// The lines that row 0 during row 3 counts: the copies. A `neg` line is an announced id, judged by `held` for each
 /// `ok` session; a `probe` line is a measurement of which collect writes no copy (docs/spec/code.md#load-row3).
