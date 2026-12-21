@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_replay::loadtest::ch::Ch;
@@ -455,18 +455,114 @@ fn row0_finds_a_missing_copy() {
         (3, 2, 1)
     );
 
-    // In pieces of one served line each (the run checks a step of 90 M copies in pieces), every step gives the
-    // same counts.
+    // Hostile repeats: a lost pair served twice in a step (live, then req) is one missing pair; an extra pair with a
+    // row per method is one extra pair (relay 2 id 08); the joins hold every repeat, DISTINCT runs on their output.
+    row0::load(
+        ch,
+        name,
+        4,
+        format!(
+            "ws://127.0.2.2:4000\t{a}\tlive\t{t}\nws://127.0.2.2:4000\t{a}\treq\t{t}\n",
+            a = id(9),
+            t = T0 + 130_000
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    for method in ["live", "req"] {
+        ch.query(&sighting(name, 2, 8, method, T0 + 130_000))
+            .unwrap();
+    }
+    let repeats = row0::check(ch, name, name, 4, T0 + 120_000, T0 + 180_000).unwrap();
+    assert_eq!((repeats.missing, repeats.extra), (1, 1));
+
+    // With a join bound of 1,000 bytes each join of a step goes to disk in buckets (a phase of the read load passes
+    // 1 GB, #2023): every step gives the same counts as in memory.
     for (step, from, to) in [
         (1, T0, T0 + 60_000),
         (1, T0 + 31, T0 + 60_000),
         (2, T0 + 60_000, T0 + 120_000),
         (3, T0, T0 + 60_000),
+        (4, T0 + 120_000, T0 + 180_000),
     ] {
         let whole = row0::check(ch, name, name, step, from, to).unwrap();
-        let pieces = row0::check_in_pieces(ch, name, name, step, from, to, "1", 1.0).unwrap();
-        assert_eq!(pieces, whole, "step {step}");
+        let spilled = row0::check_bounded(ch, name, name, step, from, to, "1", 1_000).unwrap();
+        assert_eq!(spilled, whole, "step {step}");
     }
+}
+
+// Property: a join of row 0 that needs more buckets than ClickHouse allows (1,024) under its bound fails the check;
+// no count comes from a join past its bound. 3,000 served lines and 1,500 sightings need more than 1,024 buckets of
+// 1 byte. Source of truth: the grace hash join's own limit, `LIMIT_EXCEEDED` (290), read from the error text, and the
+// 1,500 lines planted with no sighting.
+#[test]
+fn row0_fails_past_its_join_bound() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    row0::create(ch, name).unwrap();
+    let log: String = (0..3_000u16)
+        .map(|n| format!("ws://127.0.2.1:4000\t{}\tlive\t{}\n", neg_id(n), T0 + 10))
+        .collect();
+    row0::load(ch, name, 1, log.as_bytes()).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT 1700000000, unhex(repeat(leftPad(lower(hex(number)), 4, '0'), 16)), 0, 'live', 0, \
+         fromUnixTimestamp64Milli({}), 1, 1 FROM numbers(1500)",
+        T0 + 20
+    ))
+    .unwrap();
+    let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", 1).unwrap_err();
+    assert!(err.to_string().contains("Code: 290."), "{err}");
+    let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
+    assert_eq!((c.missing, c.extra), (1_500, 0));
+}
+
+// Property: rows that a writer inserts while row 0 counts change no count of the pairs they do not touch: sightings
+// of another relay, first seen after the window, written in a loop during 20 counts (half of them with the joins on
+// disk), leave each count at 1 missing and 0 extra. Source of truth: the served lines and the sighting planted by
+// hand; the writer's rows are of no served pair and outside the window.
+#[test]
+fn row0_counts_beside_a_writer() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    row0::create(ch, name).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.relay_map VALUES ('ws://127.0.2.1:4000', 1)"
+    ))
+    .unwrap();
+    let id = |b: u8| format!("{b:02x}").repeat(32);
+    let log = format!(
+        "ws://127.0.2.1:4000\t{}\tlive\t{t}\nws://127.0.2.1:4000\t{}\tlive\t{t}\n",
+        id(1),
+        id(2),
+        t = T0 + 10
+    );
+    row0::load(ch, name, 1, log.as_bytes()).unwrap();
+    ch.query(&sighting(name, 1, 1, "live", T0 + 20)).unwrap();
+    let stop = AtomicBool::new(false);
+    let written = std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            let mut n: u32 = 0;
+            // At most 40 rows: the bound of 1,000 bytes holds them in fewer than 1,024 buckets.
+            while !stop.load(Ordering::Relaxed) && n < 40 {
+                let b = u8::try_from(3 + n).unwrap();
+                ch.query(&sighting(name, 2, b, "live", T0 + 120_000))
+                    .unwrap();
+                n += 1;
+            }
+            n
+        });
+        for k in 0..20 {
+            let bytes = if k % 2 == 0 { row0::JOIN_BYTES } else { 1_000 };
+            let c = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", bytes).unwrap();
+            assert_eq!((c.missing, c.extra, c.unserved), (1, 0, 0), "count {k}");
+        }
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap()
+    });
+    assert!(written > 0, "the writer wrote while row 0 counted");
 }
 
 /// One `neg` session of relay 1 over `[T0, T0 + 20 ms]`, planted with `status`, `missing` and `unserved`, and the
@@ -542,7 +638,11 @@ impl NegCase {
             unserved.join(", ")
         ))
         .unwrap();
-        row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap()
+        let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
+        // The exemption with its joins on disk judges the same.
+        let spilled = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", 1_000).unwrap();
+        assert_eq!(spilled, c);
+        c
     }
 }
 
@@ -2584,11 +2684,51 @@ mod readload {
     use bigbrotr_replay::loadtest::pass::{self, Item, READ, Verdict};
     use bigbrotr_replay::loadtest::readload::{
         COPIES, Clients, FED_EVENTS_PER_S, POINT_CLIENTS, PhaseMeasures, Read, SCAN_CLIENTS,
-        chain_of, measures_of,
+        chain_of, lookup_ids, measures_of,
     };
     use bigbrotr_replay::loadtest::stack;
 
-    use super::{code_md_measures, fresh_name, numbers, stage_row};
+    use super::{TempCh, code_md_measures, fresh_name, numbers, row0, stage_row};
+
+    // Property: the ids that the lookup clients draw from are the `n` ids of the served log with the least
+    // `cityHash64`: with no line, none; with a log inside the part of the hash range that `lookup_ids` groups
+    // (4 x n x COPIES lines); and with a log 75 times larger, each id with COPIES lines, one with a single line.
+    // Source of truth: the GROUP BY of the whole log, ordered by the hash, which ClickHouse answers on its own.
+    #[test]
+    fn lookup_ids_are_the_least_hashes() {
+        let db = TempCh::new();
+        let (ch, name) = (&db.ch, db.name.as_str());
+        row0::create(ch, name).unwrap();
+        let n: u64 = 20;
+        let whole = || {
+            let ids = ch
+                .query(&format!(
+                    "SELECT lower(hex(id)) FROM {name}.served GROUP BY id ORDER BY cityHash64(id) LIMIT {n}"
+                ))
+                .unwrap();
+            ids.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert!(lookup_ids(ch, name, n).unwrap().is_empty());
+        let fill = |ids: u64| {
+            ch.query(&format!(
+                "INSERT INTO {name}.served SELECT concat('ws://127.0.2.', toString(c), ':4000'), \
+                 unhex(repeat(leftPad(lower(hex(e)), 4, '0'), 16)), 'live', 0, 1 \
+                 FROM (SELECT intDiv(number, {COPIES}) AS e, number % {COPIES} AS c FROM numbers({ids} * {COPIES}))"
+            ))
+            .unwrap();
+        };
+        fill(30);
+        assert_eq!(lookup_ids(ch, name, n).unwrap(), whole());
+        ch.query(&format!("TRUNCATE TABLE {name}.served")).unwrap();
+        fill(6_000);
+        ch.query(&format!(
+            "INSERT INTO {name}.served VALUES ('ws://127.0.2.1:4000', unhex(repeat('ffff', 16)), 'live', 0, 1)"
+        ))
+        .unwrap();
+        let least = lookup_ids(ch, name, n).unwrap();
+        assert_eq!(least.len(), 20);
+        assert_eq!(least, whole());
+    }
 
     // Property: the pass values of the read load are the numbers of the pass cell of row 17 of docs/EXIT.md#v0.3
     // in their order, its setup (300,000 sightings/s and 20,000 events/s fed, 128 and 32 clients) the numbers of
