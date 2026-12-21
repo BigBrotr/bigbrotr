@@ -2188,7 +2188,7 @@ async fn skipped_kind_present() {
     }
     let held: u64 = db
         .clickhouse()
-        .query("SELECT count() FROM events WHERE kind = 7")
+        .query("SELECT count() FROM events FINAL WHERE kind = 7")
         .fetch_one()
         .await
         .unwrap();
