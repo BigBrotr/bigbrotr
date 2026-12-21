@@ -339,6 +339,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// The `open` on a fresh connection and, when it opened, the `read` on its socket.
     async fn open_read(&self, url: &RelayUrl, host_sockets: u16) -> (Open, Option<Read>) {
         let net = &self.net;
+        // The room of the `REQ` before the open, its slot after it (`read`): the socket does not wait idle for the
+        // slot, which a relay or a proxy can close.
+        net.table.request_room(url).await;
         match dial::dial(
             url,
             &net.guard,

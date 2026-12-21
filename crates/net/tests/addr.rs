@@ -1574,6 +1574,54 @@ mod addr {
         drop((six, fourth));
     }
 
+    /// Property: `request_room` waits for room under the ceiling of the host and takes none. With room it returns at
+    /// once and counts no request; with the 2 of the census part taken in the minute it returns when the first leaves
+    /// the minute, and the request after it gets that room; a pause of the host that begins during the wait ends it.
+    /// Source of truth: the census column of docs/spec/collect.md#limits (2 a minute); docs/spec/collect.md#backoff,
+    /// rule 3 (nothing goes out in the pause); the counts worked out by hand.
+    #[tokio::test]
+    async fn request_room_takes_nothing() {
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        table.part(Part::CENSUS);
+        let r = relay(0, 0);
+        table.request_room(&r).await;
+        assert_eq!(metrics.requests.get(), 0);
+        let _first = table.try_request(&r).unwrap();
+        clock.advance(SECOND);
+        let _second = table.try_request(&r).unwrap();
+        let room = |table: &Table| {
+            let (table, r) = (table.clone(), r.clone());
+            tokio::spawn(async move { table.request_room(&r).await })
+        };
+        let waiting = room(&table);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        clock.advance(MINUTE - 2 * SECOND);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !waiting.is_finished(),
+            "room before the first left the minute"
+        );
+        clock.advance(SECOND);
+        waiting.await.unwrap();
+        assert_eq!(metrics.requests.get(), 2);
+        let _third = table.try_request(&r).unwrap();
+
+        let waiting = room(&table);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!waiting.is_finished());
+        let pause = table.refused(&relay(1, 0), Refusal::Http(429), None, 0);
+        waiting.await.unwrap();
+        assert_eq!(table.paused(&r), Some(pause));
+        assert_eq!(clock.now(), MINUTE);
+    }
+
     /// The ranges of the test file, in the form that `gates/seeds/` writes.
     fn test_ranges() -> CdnRanges {
         let text = std::fs::read_to_string(

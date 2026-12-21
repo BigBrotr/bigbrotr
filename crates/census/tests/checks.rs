@@ -866,9 +866,9 @@ mod pace {
 
         /// Runs `work` to its end. Each time it waits on a sleep of the clock, `read` reads the relays and the clock
         /// moves to the end of the first sleep. Returns the output of `work` and each reading with the time of the
-        /// clock at it, the last one at the end of `work`. The clock stands still between two readings, so a request
-        /// that a reading shows for the first time went out at the time of that reading: the work sleeps, or ends,
-        /// only after the answer of its relay, which the relay counts before it sends it.
+        /// clock at it, the last one at the end of `work`. The clock stands still between two readings, so an upgrade
+        /// or a request that a reading shows for the first time came at the time of that reading: the work sleeps, or
+        /// ends, only after the answer of its relay, which the relay counts before it sends it.
         async fn run<T, S>(
             &self,
             work: impl Future<Output = T>,
@@ -940,14 +940,23 @@ mod pace {
         }
     }
 
-    /// The time of the first reading that shows a `REQ` of each relay, in ms of the clock.
-    fn first_requests(seen: &[(Duration, Vec<usize>)]) -> Vec<u128> {
+    /// The upgrades of the three relays of `one_host`, then their `REQ`s, as the relays counted them.
+    fn upgrades_and_reqs(net: &Handle) -> Vec<usize> {
+        let counters: Vec<_> = (0..3).map(|i| net.counters(i)).collect();
+        let upgrades = counters.iter().map(|c| c.upgrades.len());
+        upgrades
+            .chain(counters.iter().map(|c| c.reqs.len()))
+            .collect()
+    }
+
+    /// The time of the first reading that shows each count above 0, in ms of the clock.
+    fn first_times(seen: &[(Duration, Vec<usize>)]) -> Vec<u128> {
         (0..seen[0].1.len())
             .map(|i| {
                 seen.iter()
-                    .find(|(_, reqs)| reqs[i] > 0)
+                    .find(|(_, counts)| counts[i] > 0)
                     .map(|(at, _)| at.as_millis())
-                    .unwrap_or_else(|| panic!("relay {i} got no REQ"))
+                    .unwrap_or_else(|| panic!("count {i} stayed 0"))
             })
             .collect()
     }
@@ -1084,10 +1093,11 @@ mod pace {
     }
 
     // Property: the checks of a round give one host at most 2 requests in any minute: of three due relays of one host,
-    // checked 1 s apart, the third gets its `REQ` 60 s after the first, in the next minute. Source of truth: the census
-    // column of docs/spec/collect.md#limits (requests 2 a minute), docs/spec/census.md#pace rule 2 (1 s between two
-    // starts on a host); the `REQ`s that the replay relays counted, read at each time of a clock that moves only while
-    // the census waits on it.
+    // checked 1 s apart, the third gets its `REQ` 60 s after the first, in the next minute. Each relay upgrades at the
+    // instant of its `REQ`: no socket waits open and idle for its request, which a relay or a proxy can close. Source
+    // of truth: the census column of docs/spec/collect.md#limits (requests 2 a minute), docs/spec/census.md#pace rule 2
+    // (1 s between two starts on a host); the upgrades and `REQ`s that the replay relays counted, read at each time of a
+    // clock that moves only while the census waits on it.
     #[tokio::test]
     async fn two_requests_a_minute_to_one_host() {
         let db = TempDb::new().await;
@@ -1100,26 +1110,23 @@ mod pace {
         let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
         let census_clock = Manual::new(T0);
-        let reqs = || {
-            (0..3)
-                .map(|i| net.counters(i).reqs.len())
-                .collect::<Vec<_>>()
-        };
+        let reqs = || upgrades_and_reqs(&net);
         let (checked, seen) = clock
             .run(census.round(&store, &census_clock, T0, T0 + PERIOD), reqs)
             .await;
         let checked = checked.unwrap();
         assert_eq!(checked.rows.len(), 6);
         assert!(checked.rows.iter().all(|r| r.status == CheckStatus::Ok));
-        assert_eq!(seen.last().unwrap().1, [1, 1, 1]);
-        assert_eq!(first_requests(&seen), [0, 1_000, 60_000]);
+        assert_eq!(seen.last().unwrap().1, [1; 6]);
+        // Each relay upgrades at the instant of its `REQ`: the third waits for the room of its `REQ` before its open.
+        assert_eq!(first_times(&seen), [0, 1_000, 60_000, 0, 1_000, 60_000]);
     }
 
     // Property: a validation attempt of the census takes its request under the same ceiling: three attempts in a row
-    // on three URLs of one host send their `REQ`s at 0, 200 ms (the pace of the census opens) and 60 s, and all pass.
-    // Source of truth: the census column of docs/spec/collect.md#limits (requests 2 a minute), docs/spec/census.md#pace
-    // rule 6 (one open every 200 ms at the default key); the `REQ`s that the replay relays counted, read at each time of
-    // a clock that moves only while the census waits on it.
+    // on three URLs of one host send their `REQ`s at 0, 200 ms (the pace of the census opens) and 60 s, each at the
+    // instant of its upgrade, and all pass. Source of truth: the census column of docs/spec/collect.md#limits (requests
+    // 2 a minute), docs/spec/census.md#pace rule 6 (one open every 200 ms at the default key); the upgrades and `REQ`s
+    // that the replay relays counted, read at each time of a clock that moves only while the census waits on it.
     #[tokio::test]
     async fn a_validation_attempt_takes_the_census_ceiling() {
         let db = TempDb::new().await;
@@ -1134,14 +1141,10 @@ mod pace {
             }
             outcomes
         });
-        let reqs = || {
-            (0..3)
-                .map(|i| net.counters(i).reqs.len())
-                .collect::<Vec<_>>()
-        };
+        let reqs = || upgrades_and_reqs(&net);
         let (outcomes, seen) = clock.run(attempts, reqs).await;
         assert_eq!(outcomes, [Outcome::Passed; 3]);
-        assert_eq!(seen.last().unwrap().1, [1, 1, 1]);
-        assert_eq!(first_requests(&seen), [0, 200, 60_000]);
+        assert_eq!(seen.last().unwrap().1, [1; 6]);
+        assert_eq!(first_times(&seen), [0, 200, 60_000, 0, 200, 60_000]);
     }
 }

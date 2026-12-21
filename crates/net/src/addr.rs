@@ -835,7 +835,26 @@ impl Table {
         .await
     }
 
+    /// Waits until the ceiling of the host of `relay` has room for one request, and takes none; or until the pause
+    /// of the host runs, which the next step of the caller meets. A dial that sends one request on its socket waits
+    /// here before its open and takes its slot (`request`) after it, so the socket does not wait open and idle for
+    /// the slot, which a relay or a proxy can close. Another request of the host can take the room in between: then
+    /// `request` waits.
+    pub async fn request_room(&self, relay: &RelayUrl) {
+        self.wait(|| match self.room_for_request(relay, false) {
+            Ok(()) | Err(NoRequest::Paused(_)) => Ok(()),
+            Err(NoRequest::Full(wait)) => Err(Some(wait)),
+        })
+        .await;
+    }
+
     fn take_request(&self, relay: &RelayUrl) -> Result<RequestSlot, NoRequest> {
+        self.room_for_request(relay, true)
+            .map(|()| RequestSlot { _given: () })
+    }
+
+    /// Room for one request to `relay` under the ceiling of its host now, or why not; `take`: the request counts.
+    fn room_for_request(&self, relay: &RelayUrl, take: bool) -> Result<(), NoRequest> {
         let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
@@ -848,9 +867,11 @@ impl Table {
         host.requests
             .room(now, MINUTE, cap)
             .map_err(NoRequest::Full)?;
-        host.requests.take(now);
-        self.inner.metrics.requests.inc();
-        Ok(RequestSlot { _given: () })
+        if take {
+            host.requests.take(now);
+            self.inner.metrics.requests.inc();
+        }
+        Ok(())
     }
 
     /// The request rate of the host of `relay` now, per minute, for the tests of the ceiling.
