@@ -675,9 +675,9 @@ $ ./bigbrotr relay add 'wss://Relay.Example.org/' wss://nos.lol https://relay.ex
 ✗ https://relay.example.com rejected: scheme must be ws or wss (R1)
 1 added · 1 known · 1 rejected
 ! collect reads [collect] relays in bigbrotr.toml, a list of 100 URLs. To collect the new relay,
-  add this line to that list and restart collect:
+  add this line to that list:
     "wss://relay.example.org",
-  bigbrotr config check shows the change before the restart.
+  then run bigbrotr config check and the commands of its apply line.
 $ echo $?
 3
 ```
@@ -1246,7 +1246,7 @@ Three rules hold for every form:
 $ ./bigbrotr prune --before 2025-01 --dry-run
 error: bigbrotr.toml still collects this period: since = "all" asks history for months before 2025-01.
 Deleting them now would let history fetch them again. Move since forward first, then run prune:
-  since = "2025-01-01"   (then: bigbrotr config check, docker compose restart collect)
+  since = "2025-01-01"   (then: bigbrotr config check and the commands of its apply line)
 Nothing was changed.
 $ echo $?
 2
@@ -1386,6 +1386,10 @@ Release: v0.3 (locators), v0.4 (statistics tables)
 
 Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step and, from v0.4, the mark of a database where collect never ran still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running. `--plan` prints what is pending, its type, rows, disk needed and an estimate. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
 
+When `migrate` applies the schema part of a heavy migration it writes the `job` row of its rewrite, `migrate:clickhouse/<migration>` in state `queued`, with `args` `confirmed` false and the partitions and bytes that `--plan` prints; `--confirm=<migration>` sets `confirmed`. maintain runs only a confirmed row, as one of its heavy jobs: one partition after each go-ahead of the governor, the last partition done in the checkpoint of the row, then `done`, or `failed` with the error. `status` reads the row from PostgreSQL ([status](#status), the line `migration`).
+
+The line `config` names the keys and tables of `bigbrotr.toml` that the release of this binary adds and the file does not write (new keys, at their defaults), and the keys of the file that this binary does not read (removed keys: each is an error of `config check` that names its new form, [deploy.md#upgrade](deploy.md#upgrade)). An upgrade goes to the next release only ([upgrade](#upgrade)), so the keys of this release are the new ones.
+
 ```
 $ ./bigbrotr migrate --plan
 schema  clickhouse 0012 → 0014 · postgres 0008 → 0009
@@ -1407,10 +1411,6 @@ bigbrotr 0.4.0 knows up to clickhouse 0012 and postgres 0008, and never runs on 
 $ echo $?
 2
 ```
-
-When `migrate` applies the schema part of a heavy migration it writes the `job` row of its rewrite, `migrate:clickhouse/<migration>` in state `queued`, with `args` `confirmed` false and the partitions and bytes that `--plan` prints; `--confirm=<migration>` sets `confirmed`. maintain runs only a confirmed row, as one of its heavy jobs: one partition after each go-ahead of the governor, the last partition done in the checkpoint of the row, then `done`, or `failed` with the error. `status` reads the row from PostgreSQL ([status](#status), the line `migration`).
-
-The line `config` names the keys and tables of `bigbrotr.toml` that the release of this binary adds and the file does not write (new keys, at their defaults), and the keys of the file that this binary does not read (removed keys: each is an error of `config check` that names its new form, [deploy.md#upgrade](deploy.md#upgrade)). An upgrade goes to the next release only ([upgrade](#upgrade)), so the keys of this release are the new ones.
 
 Migration names, numbers and versions in these examples are made up and fix nothing: each file takes the next free number of its engine when its pull request merges ([data.md#migrations](data.md#migrations)), and `--confirm` takes the full name that `--plan` prints. A test finds a migration by its name part (`tags_codec`), never by its number.
 
@@ -1459,7 +1459,7 @@ ways forward
   2 move the data to a bigger disk: deploy.md#move-clickhouse
   3 drop old months now: bigbrotr prune --before 2027-01 (move since forward first)
     other prune forms rewrite partitions and free space only above the history guard
-  4 keep less from now on: a lower level in [collect.kinds], then docker compose restart collect
+  4 keep less from now on: a lower level in [collect.kinds], then bigbrotr config check and its apply line
   5 bound the disk: keep = "360GB" in [collect] removes the oldest whole months by itself
     (466 GB − 2 × the 52 GB history guard, rounded down to 10 GB: config.md#keep)
 nothing was deleted; no acknowledged epoch was lost.
