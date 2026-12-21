@@ -23,7 +23,7 @@ use crate::pg::rows::relay_state::{self, Judged, Judgement};
 use crate::pg::rows::relay_status;
 use crate::pg::{Again, Ended, relay_key};
 use crate::registry::{self, Validation};
-use crate::writer::{COLLECT_METHOD, Families, RoundRow};
+use crate::writer::{COLLECT_METHOD, ChainIds, Families, Form, RoundRow};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
 /// The URLs of one seed transaction: each holds its URL lock until the commit, and PostgreSQL holds 6,400 locks of all
@@ -203,8 +203,13 @@ pub struct CensusStatus {
 
 impl Store {
     /// Takes the census lock, `pg_try_advisory_lock(0x626263656e737573)`, on a new PostgreSQL session that it keeps
-    /// (docs/spec/data.md#postgresql). `Err(CensusLocked)` when another session of this database holds the key,
-    /// exclusive or shared: the census exits 1.
+    /// (docs/spec/data.md#postgresql), then stops each insert with a census id that an earlier census left running on
+    /// the server, and returns only after each has ended (docs/spec/data.md#writer-stopped, "The census ids"): the
+    /// server goes on with an insert after its client died or lost the lock, so `last_round` and `copy_missing` read
+    /// a record in which nothing of an earlier census lands any more. `Err(CensusLocked)` when another session of this
+    /// database holds the key, exclusive or shared; `Err(ChainHeld)` when an insert did not end in 60 s or a query of
+    /// another user holds a census id: the session ends with the error, so the lock goes with it. Either way the census
+    /// exits 1.
     pub async fn census_lock(&self) -> Result<CensusLock, Error> {
         let (pg, ended) = postgres_client(&self.pg_config).await?;
         let got: bool = pg
@@ -215,14 +220,19 @@ impl Store {
             .await
             .and_then(|r| r.try_get(0))
             .map_err(pg_error("take the census lock"))?;
-        match got {
-            true => Ok(CensusLock {
-                pg: tokio::sync::Mutex::new(pg),
-                ended,
-                flights: std::sync::Mutex::default(),
-            }),
-            false => Err(Error::CensusLocked),
+        if !got {
+            return Err(Error::CensusLocked);
         }
+        // After the take, so no other census of this database sends an insert meanwhile.
+        ChainIds::read(&self.ch, &pg, Form::Census)
+            .await?
+            .stop(&self.ch)
+            .await?;
+        Ok(CensusLock {
+            pg: tokio::sync::Mutex::new(pg),
+            ended,
+            flights: std::sync::Mutex::default(),
+        })
     }
 
     /// The highest round number of this installation, 0 with none; the next round is one above it, so no number is
@@ -231,6 +241,8 @@ impl Store {
     /// so a census that stopped in a round leaves its number in one of them. Read: `rounds`; the census rows of
     /// `checks` (`method` below 128) from the `started` of the newest `rounds` row on, or all of them with no `rounds`
     /// row; the `relay_state_log` of PostgreSQL; and its ClickHouse copy, for a PostgreSQL that `reconcile` rebuilt.
+    /// The census reads it after `census_lock`, which stopped every insert of an earlier census, so no row of an
+    /// earlier round lands after this read.
     pub async fn last_round(&self) -> Result<u32, Error> {
         let at = "read the last round";
         let registry: Option<i32> = self

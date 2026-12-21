@@ -3,7 +3,8 @@
 //! `core::url::blocked` or is an engine endpoint, connects only to a checked address (both families by RFC 8305),
 //! and upgrades to a WebSocket that must answer `101`: a redirect is never followed. It reports what the `open` rows
 //! of both roles store (docs/spec/census.md#check-result): the time of each phase, the TCP outcome of each family,
-//! and the kept headers of an answer other than `101`.
+//! and the kept headers of an answer other than `101`. `reach` is the part that the NIP-11 GET of `fetch` shares: the
+//! guarded connection up to TLS.
 
 use std::fmt;
 use std::future::Future;
@@ -43,8 +44,9 @@ pub const RECEIVE_BUFFER: usize = 128 * 1024;
 /// nothing gets one pong held and the rest dropped, and a send over it fails, which ends the socket.
 const SEND_BUFFER: usize = 1 << 20;
 
-/// What an installation may dial, and whom a `wss` dial trusts. `Guard::default()` is the guard of the binary;
-/// `Guard::strict()` is the address table alone in every build. Both trust the `webpki-roots` roots in every build.
+/// What an installation may dial, whom a `wss` dial trusts, and how the installation names itself. `Guard::default()`
+/// is the guard of the binary; `Guard::strict()` is the address table alone in every build. Both trust the
+/// `webpki-roots` roots in every build and send `USER_AGENT`.
 #[derive(Clone, Debug)]
 pub struct Guard {
     /// Loopback and the Compose test network may be dialled: only `Guard::default()` of a `test-dial` build.
@@ -53,6 +55,8 @@ pub struct Guard {
     engines: Vec<IpAddr>,
     /// The TLS client of a `wss` dial (step 7). An error of the TLS library fails each `wss` dial with `tls`.
     tls: Result<Arc<ClientConfig>, DialError>,
+    /// The `User-Agent` of every upgrade and every HTTP request (docs/spec/collect.md#user-agent).
+    agent: HeaderValue,
 }
 
 impl Default for Guard {
@@ -78,7 +82,21 @@ impl Guard {
             test_network: false,
             engines: Vec::new(),
             tls: WEBPKI.clone(),
+            agent: HeaderValue::from_static(crate::USER_AGENT),
         }
+    }
+
+    /// Names the operator contact of `[identity] contact` in the `User-Agent` of every upgrade and every HTTP request
+    /// (`crate::user_agent`).
+    // Not a parser: the contact is the operator's own setting (`crate::user_agent`).
+    pub fn with_contact(mut self, contact: &str) -> Result<Self, crate::BadContact> {
+        self.agent = crate::user_agent(Some(contact))?;
+        Ok(self)
+    }
+
+    /// The `User-Agent` that this guard's connections send.
+    pub(crate) fn agent(&self) -> &HeaderValue {
+        &self.agent
     }
 
     /// Trusts `roots` instead of the `webpki-roots` roots: the guard of a test that dials the TLS front of the
@@ -525,14 +543,8 @@ impl core::error::Error for Failed {}
 /// Opens the WebSocket of `url`: the only way to a relay socket. The binary passes `Guard::default()` with the
 /// engine endpoints, a `HostResolver` and the one `Table` of the process.
 ///
-/// Step 4 sits between the lookup and the connection: `Table::admit` waits for the hourly counts of the relay and
-/// the host with nothing held, and for the host's refusal pause on a live socket (any other ends there:
-/// `DialError::Paused`), then takes a socket place on the addresses of the race and counts the connection in one step
-/// (no live place: `DialError::Revisit`); then one open on each address. The waits for room are not part of the open
-/// timeout.
-///
-/// TCP fails only when every family it tried failed; then TLS (`wss`, with the roots of the guard) and the upgrade
-/// run on the attempt that won, each timed apart.
+/// `reach` gives the connection: the lookup, the room in the budget (not part of the open timeout), TCP to a checked
+/// address and, for `wss`, TLS. The upgrade runs on it, timed apart.
 /// `message_max`: the largest WebSocket message and frame of the socket (docs/spec/flow.md#path, step 2).
 pub async fn dial(
     url: &RelayUrl,
@@ -542,8 +554,83 @@ pub async fn dial(
     kind: Kind,
     message_max: usize,
 ) -> Result<Dialed, Box<Failed>> {
+    let Reached {
+        stream,
+        peer,
+        started,
+        connected,
+        families,
+        mut places,
+        dns_ms,
+        tls_end,
+        deadline,
+    } = reach(url, guard, resolver, table, kind, OPEN_TIMEOUT).await?;
+    let reserve = (kind == Kind::Live).then_some(limit::RESERVE);
+    let upgraded = tokio::time::timeout_at(
+        deadline,
+        upgrade(url, guard.agent(), stream, message_max, reserve),
+    )
+    .await
+    .unwrap_or_else(|_| Err(Failed::new(DialError::Timeout, Phases::default())));
+    let phases = Phases::after_tcp(dns_ms, started, connected, tls_end, Some(Instant::now()));
+    // `connect` returns one of the places' addresses; the loser's place returns when `places` drops.
+    let at = places.iter().position(|(addr, _)| *addr == peer);
+    let (ws, at) = match (upgraded, at) {
+        (Ok(ws), Some(at)) => (ws, at),
+        (Ok(_), None) => return Err(Failed::new(DialError::Unreachable, phases)),
+        (Err(mut failed), _) => {
+            failed.phases = phases;
+            failed.families = families;
+            return Err(failed);
+        }
+    };
+    let (_, mut slot) = places.swap_remove(at);
+    slot.opened(url);
+    Ok(Dialed {
+        socket: Socket {
+            ws,
+            peer,
+            _slot: slot,
+        },
+        family: Family::of(peer),
+        phases,
+        families,
+    })
+}
+
+/// A connection that the guard let through: TCP to a checked address and, for `wss`, TLS done. The upgrade of `dial`
+/// or the GET of `fetch` goes over it.
+pub(crate) struct Reached {
+    pub(crate) stream: MaybeTlsStream<TcpStream>,
+    /// The checked address of the attempt that won, when it started and when it connected.
+    pub(crate) peer: SocketAddr,
+    started: Instant,
+    connected: Instant,
+    families: Families,
+    /// The socket places of the race: the winner's holds the connection's place on its address until it drops.
+    pub(crate) places: Vec<(SocketAddr, SocketSlot)>,
+    dns_ms: Option<u32>,
+    tls_end: Option<Instant>,
+    /// The end of `timeout` after the lookup, the waits for room not counted.
+    pub(crate) deadline: Instant,
+}
+
+/// Steps 1 to 7 of docs/spec/collect.md#dial-guard for one connection, within `timeout`: one lookup of the host,
+/// every answer checked (`Guard::resolve`); then `Table::admit` waits for the hourly counts of the relay and the host
+/// with nothing held, and for the host's refusal pause on a live socket (any other ends there: `DialError::Paused`),
+/// then takes a socket place on the addresses of the race and counts the connection in one step (no live place:
+/// `DialError::Revisit`); then one open on each address. The waits for room are not part of `timeout`. TCP fails only
+/// when every family it tried failed; then TLS (`wss`, with the roots of the guard) runs on the attempt that won.
+pub(crate) async fn reach(
+    url: &RelayUrl,
+    guard: &Guard,
+    resolver: &impl Resolve,
+    table: &Table,
+    kind: Kind,
+    timeout: Duration,
+) -> Result<Reached, Box<Failed>> {
     let start = Instant::now();
-    let resolved = tokio::time::timeout(OPEN_TIMEOUT, guard.resolve(url, resolver))
+    let resolved = tokio::time::timeout(timeout, guard.resolve(url, resolver))
         .await
         .unwrap_or(Err(DialError::Timeout));
     let lookup = start.elapsed();
@@ -553,21 +640,27 @@ pub async fn dial(
         ..Phases::default()
     };
     let addrs = resolved.map_err(|reason| Failed::new(reason, dns))?;
-    let mut places = table
+    let places = table
         .admit(url, &attempts(&addrs), kind)
         .await
         .map_err(|pause| Failed::new(DialError::Paused(pause), dns))?;
     if places.is_empty() {
         return Err(Failed::new(DialError::Revisit, dns));
     }
-    // Both families open before the race, so no attempt waits inside the open timeout. A second family that the
-    // race does not reach still counted one open: the safe side of the limit.
+    // Both families open before the race, so no attempt waits inside the timeout. A second family that the race
+    // does not reach still counted one open: the safe side of the limit.
     for (addr, _) in &places {
         table.open(addr.ip()).await;
     }
     let checked: Vec<SocketAddr> = places.iter().map(|(addr, _)| *addr).collect();
-    let deadline = Instant::now() + OPEN_TIMEOUT.saturating_sub(lookup);
-    let won = match connect(&checked, deadline).await {
+    let deadline = Instant::now() + timeout.saturating_sub(lookup);
+    let Won {
+        stream: tcp,
+        peer,
+        started,
+        connected,
+        families,
+    } = match connect(&checked, deadline).await {
         Ok(won) => won,
         Err(lost) => {
             let tcp_ms = Some(millis(lost.ended - lost.started));
@@ -584,56 +677,32 @@ pub async fn dial(
         }
     };
     let (stream, tls_end) = if url.tls() {
-        let shaken = tokio::time::timeout_at(deadline, tls(url, guard, won.stream))
+        let shaken = tokio::time::timeout_at(deadline, tls(url, guard, tcp))
             .await
             .unwrap_or(Err(DialError::Timeout));
         let tls_end = Instant::now();
         match shaken {
             Ok(stream) => (MaybeTlsStream::Rustls(stream), Some(tls_end)),
             Err(reason) => {
-                let phases =
-                    Phases::after_tcp(dns.dns_ms, won.started, won.connected, Some(tls_end), None);
+                let phases = Phases::after_tcp(dns.dns_ms, started, connected, Some(tls_end), None);
                 let mut failed = Failed::new(reason, phases);
-                failed.families = won.families;
+                failed.families = families;
                 return Err(failed);
             }
         }
     } else {
-        (MaybeTlsStream::Plain(won.stream), None)
+        (MaybeTlsStream::Plain(tcp), None)
     };
-    let reserve = (kind == Kind::Live).then_some(limit::RESERVE);
-    let upgraded = tokio::time::timeout_at(deadline, upgrade(url, stream, message_max, reserve))
-        .await
-        .unwrap_or_else(|_| Err(Failed::new(DialError::Timeout, Phases::default())));
-    let phases = Phases::after_tcp(
-        dns.dns_ms,
-        won.started,
-        won.connected,
+    Ok(Reached {
+        stream,
+        peer,
+        started,
+        connected,
+        families,
+        places,
+        dns_ms: dns.dns_ms,
         tls_end,
-        Some(Instant::now()),
-    );
-    // `connect` returns one of `checked`; the loser's place returns when `places` drops.
-    let at = places.iter().position(|(addr, _)| *addr == won.peer);
-    let (ws, at) = match (upgraded, at) {
-        (Ok(ws), Some(at)) => (ws, at),
-        (Ok(_), None) => return Err(Failed::new(DialError::Unreachable, phases)),
-        (Err(mut failed), _) => {
-            failed.phases = phases;
-            failed.families = won.families;
-            return Err(failed);
-        }
-    };
-    let (_, mut slot) = places.swap_remove(at);
-    slot.opened(url);
-    Ok(Dialed {
-        socket: Socket {
-            ws,
-            peer: won.peer,
-            _slot: slot,
-        },
-        family: Family::of(won.peer),
-        phases,
-        families: won.families,
+        deadline,
     })
 }
 
@@ -751,6 +820,7 @@ fn server_name(url: &RelayUrl) -> Result<ServerName<'static>, DialError> {
 /// and the families to a failure. `Limit` reads the frames above TLS, a live socket with the socket reserve.
 async fn upgrade(
     url: &RelayUrl,
+    agent: &HeaderValue,
     stream: MaybeTlsStream<TcpStream>,
     message_max: usize,
     reserve: Option<u64>,
@@ -761,10 +831,9 @@ async fn upgrade(
         .into_client_request()
         .map_err(|_| fail(DialError::Protocol))?;
     // Every upgrade names the installation, and nothing else does (docs/spec/security.md#outbound).
-    request.headers_mut().insert(
-        tungstenite::http::header::USER_AGENT,
-        HeaderValue::from_static(crate::USER_AGENT),
-    );
+    request
+        .headers_mut()
+        .insert(tungstenite::http::header::USER_AGENT, agent.clone());
     let config = WebSocketConfig::default()
         .max_message_size(Some(message_max))
         .max_frame_size(Some(message_max))
@@ -788,7 +857,7 @@ async fn upgrade(
 
 /// The reason of a read or write error of the TLS handshake or the upgrade: a TLS error of rustls, else the relay
 /// closed the socket.
-fn io_reason(e: &io::Error) -> DialError {
+pub(crate) fn io_reason(e: &io::Error) -> DialError {
     match e
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())

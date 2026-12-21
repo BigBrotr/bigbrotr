@@ -30,7 +30,7 @@ pub use census::{
     Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 use census::{CheckRecord, HostRecord};
-pub(crate) use chain_id::ChainIds;
+pub(crate) use chain_id::{ChainIds, Form};
 pub use cold::{Cold, ColdBytes, Hot};
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
@@ -667,6 +667,8 @@ pub struct Writer {
     pub(crate) pinned: Vec<(RelayId, i64)>,
     /// The query ids of the inserts of the chain of collect that have no deadline (docs/spec/data.md#writer-stopped).
     chain: ChainIds,
+    /// The query ids of the inserts of the census epoch (docs/spec/data.md#writer-stopped, "The census ids").
+    census: ChainIds,
 }
 
 /// One `epoch_journal` row that `Writer::complete_journal` wrote and deleted: the sightings it wrote, and the bodies
@@ -807,7 +809,7 @@ impl Writer {
             .await
             .map_err(ch_error("read the hosts copies"))?;
         let pg = connection.client().await?;
-        let chain = ChainIds::read(&ch, pg).await?;
+        let chain = ChainIds::read(&ch, pg, Form::Collect).await?;
         let last: i64 = pg
             .query_one("SELECT coalesce(max(epoch), 0) FROM batch", &[])
             .await
@@ -844,6 +846,7 @@ impl Writer {
             }),
             taken: watch::Sender::new(None),
             pinned,
+            census: chain.of(Form::Census),
             chain,
         })
     }

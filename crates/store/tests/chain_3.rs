@@ -1517,7 +1517,13 @@ mod chain {
         let mut w = db.writer().await;
         let e = w.stop_earlier_inserts().await.unwrap_err();
         assert!(
-            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            matches!(
+                e,
+                bigbrotr_store::Error::ChainHeld {
+                    table: "events",
+                    form: "chain"
+                }
+            ),
             "{e}"
         );
         assert!(e.to_string().contains("events"), "{e}");
@@ -1525,7 +1531,13 @@ mod chain {
         assert_eq!(e.exit_code(), 1);
         let e = w.commit(&epoch).await.unwrap_err();
         assert!(
-            matches!(e, bigbrotr_store::Error::ChainHeld { table: "events" }),
+            matches!(
+                e,
+                bigbrotr_store::Error::ChainHeld {
+                    table: "events",
+                    form: "chain"
+                }
+            ),
             "{e}"
         );
         assert!(!has_token(&e, &token), "the error holds the token");
@@ -1554,7 +1566,13 @@ mod chain {
         let mut w = db.writer().await;
         let e = w.commit(&epoch).await.unwrap_err();
         assert!(
-            matches!(e, bigbrotr_store::Error::ChainHeld { table: "sightings" }),
+            matches!(
+                e,
+                bigbrotr_store::Error::ChainHeld {
+                    table: "sightings",
+                    form: "chain"
+                }
+            ),
             "{e}"
         );
         assert!(!has_token(&e, &token), "the error holds the token");
@@ -1703,7 +1721,13 @@ mod chain {
         let (w, first, done) = task.await.unwrap();
         let e = done.unwrap_err();
         assert!(
-            matches!(e, bigbrotr_store::Error::ChainHeld { table: "sightings" }),
+            matches!(
+                e,
+                bigbrotr_store::Error::ChainHeld {
+                    table: "sightings",
+                    form: "chain"
+                }
+            ),
             "{e}"
         );
         assert_eq!(

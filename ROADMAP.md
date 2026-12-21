@@ -4,21 +4,21 @@ The whole product as an ordered train: every goal has a row or a trigger. Mechan
 
 ## Product
 
-Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. Stages are tagged `0.x.0` and `1.0.0`; no patch release, except from v1.0 for a serious security or data-loss defect (DECISIONS.md).
+Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. The next tags: `0.10.0`, when the last feature has merged and the gate is green, and `1.0.0`, after the harden phase; none between, and no patch release, except from v1.0 for a serious security or data-loss defect (DECISIONS.md).
 
 ## Release train
 
-v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first release that keeps data. The logical model is settled from the v0.2 close, the physical layout from the v0.3 close; both freeze at the v1.0 tag.
+v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first release that keeps data. The logical model and the physical layout are settled at the tag `0.10.0`, when the last feature has merged; both freeze at `1.0.0`. Until that tag a schema change needs no migration path (an earlier database is rebuilt). The fold of the migrations (#1005) is the last build issue before it; from it on, a schema change is a migration that keeps data.
 
 | Release | A user can | Exit, short |
 |---|---|---|
 | v0.1 tracer | run `collect` on 20 relays for an hour and get a verified record that an independent oracle confirms | [table](docs/EXIT.md#v0.1): record, oracle, scrub, vectors, CI |
-| v0.2 engine | collect live and history (paged REQ, NIP-77) from 200 relays under flow control; the logical model is settled | [table](docs/EXIT.md#v0.2): load test, crash drill, 65 min run with the history and NIP-77 oracles |
-| v0.3 keep | install with Compose on amd64, answer four questions, collect from every relay of the registry and store the data: backup and restore, alerts, `status`, `bigbrotr sql`, `event`, `relay show` | [table](docs/EXIT.md#v0.3): 65 min run; install, upgrade, restore on a data set of minutes; the physical layout is settled |
+| v0.2 engine | collect live and history (paged REQ, NIP-77) from 200 relays under flow control | [table](docs/EXIT.md#v0.2): load test, crash drill, 65 min run with the history and NIP-77 oracles |
+| v0.3 keep | install with Compose on amd64, answer four questions, collect from every relay of the registry and store the data: backup and restore, alerts, `status`, `bigbrotr sql`, `event`, `relay show` | [table](docs/EXIT.md#v0.3): 65 min run; install, upgrade, restore on a data set of minutes |
 | v0.4 read | read with the query core (`author`, `coverage`, `stats`, `query`), the first statistics, current state; `export` and `import`; `keep` by duration or size | [table](docs/EXIT.md#v0.4): migrations apply to an empty database; a v0.3 database is refused with the rebuild message; export then import gives equal rows; each statistics table equals its reference query |
 | v0.5 observatory | run the full census, publish NIP-66, reach Tor relays, AUTH with `[identity]`, the audit and the removals by cause, `refetch`, `prune` by kind, author, id and provenance, a monitor-only install | [table](docs/EXIT.md#v0.5): a v0.4 database is refused with the rebuild message; the audit on replay relays; a local outage publishes nothing |
 | v0.6 surfaces | read through the HTTP API, OpenAPI and the web pages; publish an instance in public mode; run on arm64 | [table](docs/EXIT.md#v0.6): a v0.5 database is refused with the rebuild message; public load test; API equals CLI on every resource |
-| v0.7 stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): a v0.6 database is refused with the rebuild message; every remaining critical mechanism reviewed; every threat has its test |
+| v0.7 stable | rely on `--json`, API and configuration formats (frozen at v1.0); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): a v0.6 database is refused with the rebuild message; every remaining critical mechanism reviewed; every threat has its test |
 | v0.8 analytics | read arrival spread, answers to id checks, deletion compliance, events no audited holder has, author-selective absence | [table](docs/EXIT.md#v0.8): each table equals its reference query on a fixture |
 | v0.9 protocols | sync from an archive relay (NIP-77 server), search with NIP-50 | [table](docs/EXIT.md#v0.9): relay equals HTTP on 1,000 filters; strfry syncs from the archive relay |
 | v0.10 graph | follow history, counts per key, relay reach, zap amounts, ranking, NIP-85 | [table](docs/EXIT.md#v0.10): rank equals a reference at a past cut; NIP-85 served equals pushed; migrations folded |
@@ -26,11 +26,12 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## How the work is ordered
 
-- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. It starts when its place is the start stage, the earliest with work that waits for neither time nor the owner, `critical` first, or on a free worker the next stage, never later. A Hardening issue starts only at the end of its stage (`DECISIONS.md`, "Plan ahead").
+- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Two phases (`phase` of `tools/project.json`; `DECISIONS.md`, "Build first, harden after").
+- **Build**: every feature of every stage up to v0.10 starts when it is ready and its lanes and locks are free, the earlier stage first, then `critical`. A feature is done when it works in normal use and its main tests pass. The milestones v0.2 to v0.10 hold only build work; the owner closes one when it has no open issue: no close pass, no exit exam, no tag.
+- **Harden** (the milestone v1.0), after the last feature: the reviews per lane, the long proofs, the extreme cases, the format freezes, every exit table, then the one close: the run reports, the owner tags. Every parked issue is there, not started in the build phase: one "Hardening v1.0: <lane>" per lane, "Close v1.0", the `Run:` and `Study:` issues, the label `harden`. Then the order of starts is `DECISIONS.md`, "Plan ahead".
 - The planner writes the issues of each decided stage; the coordinator publishes them.
-- A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
-- A longer proof is a v1.0 row, run once its code is in `dev` ([early proofs](docs/EXIT.md#early-proofs)).
+- A longer proof is a v1.0 row, run in the harden phase ([early proofs](docs/EXIT.md#early-proofs)).
 
 ## Later, each with its trigger
 
@@ -53,7 +54,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## Studies
 
-Each study is a `Study:` issue of the stage it informs, with no lane, run by the planner in [that order](#how-the-work-is-ordered) (a long measurement: `tools/longrun` or staging); a next-stage planner run holds its worker (`DECISIONS.md`, "A study"). Its stage closes after it; a result that changes a decision is a plan PR.
+Each study is a `Study:` issue of v1.0, with no lane, run by the planner in the harden phase, in [that order](#how-the-work-is-ordered) (a long measurement: `tools/longrun` or staging); a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|
@@ -85,7 +86,7 @@ Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 2
 | serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | no | v0.4 |
 | web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/static/`, `crates/serve/tests/web/` | the web pages, templates, charts, the demo | no | v0.6 |
 
-A file is in the lane of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). No file is in two lanes. A lane takes at most two bundles at once, `store-schema` one (`DECISIONS.md`, lane capacity). A sub-lane's first own issue is in the stage of its From cell; its paths are in force now. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
+A file is in the lane of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). No file is in two lanes. A lane takes at most three bundles at once, `store-schema` one (`DECISIONS.md`, lane capacity). A sub-lane's first own issue is in the stage of its From cell; its paths are in force now. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
 
 ## Locks
 

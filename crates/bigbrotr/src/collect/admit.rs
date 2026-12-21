@@ -10,10 +10,13 @@
 //!
 //! The stage is the only writer of the map; the actors read the fingerprints of their copies from it
 //! (`fingerprints`, docs/spec/collect.md#verification, step 8). The need ids of a NIP-77 session become held
-//! `KnownId` values or `wanted` rows here (docs/spec/collect.md#nip77, "need").
+//! `KnownId` values or `wanted` rows here (docs/spec/collect.md#nip77, "need"); the stage answers the samples of the
+//! session from what it holds, and at the end that its actor reports hands the held ids to the writer as `neg`
+//! sightings when the samples passed, else drops them (docs/spec/collect.md#spot-checks, `spot::Claims`).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime};
@@ -39,6 +42,7 @@ use super::metrics::AdmitMetrics;
 use super::rows::Board;
 use super::scheduler::fetch;
 use super::scheduler::unserved::{Tallies, Tally};
+use super::spot::{Claims, Stretch, Verdict};
 use super::stages::{self, Decided};
 
 /// How often the stage tries to move W.
@@ -111,8 +115,10 @@ pub(super) enum Toward {
         refused: bool,
         budget: bool,
     },
+    /// A walk of the runner waits for the ids of the spot check of `stretch` (`Handle::check`).
     Checkpoint {
         session: SessionId,
+        stretch: Stretch,
     },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
     End(SessionEnd),
@@ -173,6 +179,9 @@ struct HubState {
     sessions: HashSet<SessionId>,
     tallies: Tallies,
     endings: HashMap<SessionId, Ending>,
+    /// The void `wanted` rows of each NIP-77 session that failed its checks, with its relay, in id order, until the
+    /// runner takes its Tally (`Hub::void`).
+    void: HashMap<SessionId, (RelayId, Arc<[EventId]>)>,
 }
 
 impl Hub {
@@ -243,9 +252,55 @@ impl Hub {
         }
     }
 
-    /// The Tally of the NEG session `session`, which leaves the hub: the runner ends the session with it.
+    /// The runner runs `session`: its reports go to the runner.
+    fn runs(&self, session: SessionId) -> bool {
+        self.state().sessions.contains(&session)
+    }
+
+    /// The Tally of the NEG session `session`, which leaves the hub: the runner ends the session with it. Its rows are
+    /// void no more: the runner deleted them, or it ends the session `interrupted`, whose rows stay claims of the
+    /// relay.
     pub(super) fn tally(&self, session: SessionId) -> Option<Tally> {
-        self.state().tallies.take(session)
+        let mut s = self.state();
+        s.void.remove(&session);
+        s.tallies.take(session)
+    }
+
+    /// The NEG session `session` of `relay` failed its checks: its `wanted` rows are void, but for those that another
+    /// session of the relay wanted too, which are that session's claim. The runner deletes the void rows before the
+    /// final row of the session (`void_rows`); until then a body of one of them gives the relay no `neg` sighting,
+    /// only the delete of that row (docs/spec/collect.md#spot-checks, "What a failed check does").
+    fn void(&self, relay: RelayId, session: SessionId) {
+        let mut s = self.state();
+        let mut ids = s.tallies.own(session);
+        if !ids.is_empty() {
+            ids.sort_unstable();
+            s.void.insert(session, (relay, ids.into()));
+        }
+    }
+
+    /// The void rows of `session`: the runner deletes exactly these, so the stage and the runner read one list.
+    pub(super) fn void_rows(&self, session: SessionId) -> Option<Arc<[EventId]>> {
+        let s = self.state();
+        s.void.get(&session).map(|(_, ids)| Arc::clone(ids))
+    }
+
+    /// The void rows among `ids`, each with its relay.
+    fn voided(&self, ids: &[EventId]) -> HashSet<(RelayId, EventId)> {
+        let s = self.state();
+        s.void
+            .values()
+            .flat_map(|(relay, void)| {
+                ids.iter()
+                    .filter(|id| void.binary_search(id).is_ok())
+                    .map(|id| (*relay, *id))
+            })
+            .collect()
+    }
+
+    /// The Tally of `session` holds `id` open.
+    fn open_in(&self, session: SessionId, id: &EventId) -> bool {
+        self.state().tallies.open_in(session, id)
     }
 
     /// The third attempt of each of `ids` failed: it fails in every open NEG session that holds it open.
@@ -262,6 +317,7 @@ impl Hub {
         let mut s = self.state();
         s.closed = true;
         s.tallies = Tallies::default();
+        s.void.clear();
     }
 
     /// A live recovery of `relay` that asked `window` ended: the runner reads it before its row is acknowledged.
@@ -270,12 +326,6 @@ impl Hub {
             // A runner that has ended reads nothing.
             let _ = self.tx.send(Toward::Recovered { relay, window });
         }
-    }
-
-    /// The runner named `session`: a history session, a body fetch of one or a sweep session, not a session of the
-    /// live socket.
-    fn runs(&self, session: SessionId) -> bool {
-        self.state().sessions.contains(&session)
     }
 
     /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
@@ -319,9 +369,15 @@ fn live_pos(gap_from_ms: Option<Option<i64>>) -> Change {
     }
 }
 
-/// A runner's session that the runner no longer ends: a NEG session covers nothing.
+/// A runner's session that the runner no longer ends: a NEG session covers nothing. One that failed a check ends
+/// `interrupted` too: the runner deletes none of its `wanted` rows, and a final row with the status of the failed
+/// check goes only after that delete (`Hub::void`).
 fn interrupted(mut e: SessionEnd) -> SessionEnd {
-    if e.method == Method::Neg && e.status == Status::Ok {
+    let unended = matches!(
+        e.status,
+        Status::Ok | Status::Inconsistent | Status::Violation
+    );
+    if e.method == Method::Neg && unended {
         e.status = Status::Interrupted;
         e.window = bigbrotr_core::Window {
             t_from: e.window.t_to,
@@ -362,7 +418,7 @@ pub(super) struct Admission {
 
 /// `step` until it succeeds: after each error a warning with `failed` and the wait, which doubles from
 /// `READ_RETRY_FIRST` up to `READ_RETRY_MAX`. The stage waits on an engine that is away, as the epochs do.
-async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>>>(
+pub(super) async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>>>(
     ids: usize,
     failed: &'static str,
     mut step: impl FnMut() -> F,
@@ -530,9 +586,11 @@ struct Open {
     pending: u32,
     /// Copies that the actor admitted and the filter did not ask for.
     out_of_filter: u32,
-    /// The need ids of a NIP-77 session whose body is stored or in an open epoch: its `neg` sightings, held until its
-    /// samples pass (docs/spec/collect.md#nip77, "Announced is not served"); #586 and #584 hand them to the writer.
-    announced: Vec<KnownId>,
+    /// The claims of a NIP-77 session: its held `neg` sightings and its have sample. `None` for any other session.
+    claims: Option<Claims>,
+    /// A walk of the runner: the `created_at` and id of each copy it returned since its last spot check, about 40 B
+    /// each, at most the pages between two checks (`net::walk::CHECK_EVERY`). `None` for any other session.
+    walked: Option<Vec<(u64, EventId)>>,
 }
 
 impl Open {
@@ -542,7 +600,8 @@ impl Open {
             asked: Asked::default(),
             pending: 0,
             out_of_filter: 0,
-            announced: Vec::new(),
+            claims: None,
+            walked: None,
         }
     }
 }
@@ -584,6 +643,8 @@ struct Stage {
     hub: Option<Hub>,
     refused: Option<mpsc::UnboundedSender<RelayId>>,
     board: Board,
+    /// The key of the process that makes the seed of the samples of each session, one that a relay cannot guess.
+    seeds: RandomState,
     tally: stages::Tally,
     evidence: Option<Evidence>,
     provenance: bool,
@@ -617,6 +678,7 @@ impl Stage {
             hub: admission.hub,
             refused: admission.refused,
             board: admission.board,
+            seeds: RandomState::new(),
             tally: admission.tally,
             evidence: admission.evidence,
             provenance: admission.provenance,
@@ -666,8 +728,34 @@ impl Stage {
                 self.give(session, t);
                 Ok(())
             }
-            Report::Checkpoint { session, .. } => {
-                self.give(session, Toward::Checkpoint { session });
+            Report::Checkpoint {
+                session,
+                stretch,
+                saturated,
+            } => {
+                let stretch = self.stretch(session, stretch, saturated);
+                self.give(session, Toward::Checkpoint { session, stretch });
+                Ok(())
+            }
+            // The have list is sampled here; the gone records of v0.5 come from it too.
+            Report::Have { session, ids } => {
+                let claims = self
+                    .sessions
+                    .get_mut(&session)
+                    .and_then(|o| o.claims.as_mut());
+                if let Some(claims) = claims {
+                    let map = read_map(&self.map);
+                    for (id, _) in ids {
+                        claims.have(id, map.known_id(&id).map(|k| k.kind()));
+                    }
+                }
+                Ok(())
+            }
+            Report::Samples { session, reply } => {
+                // An actor opens each session before it reports on it; a dropped reply gives the actor no ids.
+                if let Some(claims) = self.claims(session) {
+                    let _ = reply.send(claims.samples());
+                }
                 Ok(())
             }
             Report::Dial(d) => {
@@ -682,9 +770,8 @@ impl Stage {
                     .and_then(|(e, host)| e.answered(relay, host, ms, &answer));
                 self.check(row).await
             }
-            // The have list is spot-checked from v0.2 (#586) and recorded from v0.5. The `live` rows are
-            // #v03-collect-live-rows.
-            Report::Have { .. } | Report::Samples { .. } | Report::Delivered(_) => Ok(()),
+            // The `live` rows are #v03-collect-live-rows.
+            Report::Delivered(_) => Ok(()),
             // The actor paused the host in its table already; the rows share that pause.
             Report::Refused { relay, .. } => {
                 if let Some(rows) = &self.refused {
@@ -693,16 +780,30 @@ impl Stage {
                 Ok(())
             }
             Report::SessionOpen(o) => {
-                self.sessions
+                // The runner names its sessions before their actor opens them.
+                let walk =
+                    o.method == Method::Req && self.hub.as_ref().is_some_and(|h| h.runs(o.session));
+                let seed = self.seeds.hash_one(o.session.0);
+                let open = self
+                    .sessions
                     .entry(o.session)
-                    .or_insert_with(|| Open::new(o.relay))
-                    .asked = Asked::parse(&o.filter);
+                    .or_insert_with(|| Open::new(o.relay));
+                open.asked = Asked::parse(&o.filter);
+                if walk {
+                    open.walked = Some(Vec::new());
+                }
+                if o.method == Method::Neg {
+                    open.claims = Some(Claims::new(seed));
+                }
                 match self.open_row(o) {
                     Some(row) => self.send(Item::Session(row, Change::Keep)).await,
                     None => Ok(()),
                 }
             }
             Report::SessionEnd(e) => {
+                if e.method == Method::Neg {
+                    self.verdict(&e).await?;
+                }
                 // A live recovery: its asked window `[since, t_to)` goes to history (`store::Store::recoveries`).
                 if e.method == Method::Req
                     && e.gap_from_ms.is_some()
@@ -760,6 +861,9 @@ impl Stage {
             self.metrics.count(OUT_OF_FILTER, 1);
             return Ok(());
         }
+        if let Some(walked) = open.walked.as_mut() {
+            walked.push((p.copy.event().created_at, p.copy.event().id));
+        }
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
         self.lookups += 1.0;
@@ -789,7 +893,9 @@ impl Stage {
                     Some(known) => {
                         // The relay holds the body: a `neg` copy for the sole-source share.
                         self.shares.copy(open.relay, &id, Method::Neg, false, now);
-                        open.announced.push(known);
+                        if let Some(claims) = open.claims.as_mut() {
+                            claims.need(known);
+                        }
                     }
                     None if map.skipped(&id) => {}
                     None => wanted.push(id),
@@ -805,6 +911,110 @@ impl Stage {
             (self.want)(open.relay, wanted.clone()).await;
         }
         wanted
+    }
+
+    /// The stretch of a spot check of `session`, with the ids that its walk returned in it. Those of the seconds
+    /// below it stay: the second at the bottom of a stretch is asked again by the next page, whose copies of it are not
+    /// new (`net::walk::Fate::Seen`), so it is part of the next stretch.
+    fn stretch(
+        &mut self,
+        session: SessionId,
+        window: bigbrotr_core::Window,
+        saturated: Vec<u64>,
+    ) -> Stretch {
+        let Some(open) = self.sessions.get_mut(&session) else {
+            return Stretch {
+                window,
+                saturated,
+                kinds: None,
+                returned: HashSet::new(),
+            };
+        };
+        let (returned, below): (Vec<_>, Vec<_>) = open
+            .walked
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|(at, _)| *at >= window.t_from);
+        open.walked = Some(below);
+        Stretch {
+            window,
+            saturated,
+            kinds: open.asked.kinds.clone(),
+            returned: returned.into_iter().map(|(_, id)| id).collect(),
+        }
+    }
+
+    /// The end of a NIP-77 session as its actor reported it (`spot::Verdict`). Its `neg` sightings go to the writer
+    /// before its final row, so in the epoch of that row or an earlier one; then the rows of the bodies that came while
+    /// it waited go, after the sightings of those bodies. A session that failed its checks voids its `wanted` rows
+    /// first, so a body of one of them gives no sighting, now or until the runner has deleted the rows (`Hub::void`).
+    /// The second end of a session of the runner, its final row, finds the verdict taken.
+    async fn verdict(&mut self, e: &SessionEnd) -> Result<(), Closed> {
+        let Some((verdict, ended)) = self.claims(e.session).and_then(|c| c.verdict(e.status))
+        else {
+            return Ok(());
+        };
+        if verdict == Verdict::Failed
+            && let Some(hub) = &self.hub
+        {
+            hub.void(e.relay, e.session);
+        }
+        let arrived: Vec<EventId> = ended.arrived.iter().map(KnownId::id).collect();
+        let void = self.voided(&arrived);
+        let sighted: Vec<KnownId> = ended
+            .arrived
+            .into_iter()
+            .filter(|k| !void.contains(&(e.relay, k.id())))
+            .collect();
+        for id in ended.sightings.into_iter().chain(sighted) {
+            let item = Item::Announced {
+                id,
+                relay: e.relay,
+                access: Access::Anon,
+                recv_ms: e.ended_ms,
+            };
+            self.send(item).await?;
+        }
+        if !arrived.is_empty() {
+            // A delivery, as the rows of every body that came: the sweep leaves the rows of the relay until an
+            // acknowledged epoch holds this delete, so it asks none of these bodies again (`Hub::leave`).
+            if let Some(hub) = &self.hub {
+                hub.state().sending += 1;
+            }
+            let rows = CursorMove {
+                relay: e.relay,
+                stream: Stream::History,
+                pos: Change::Keep,
+                pinned: Change::Keep,
+                wanted: arrived,
+            };
+            self.deliver(Vec::new(), vec![rows]).await?;
+        }
+        Ok(())
+    }
+
+    /// The claims of the NIP-77 session `session`.
+    fn claims(&mut self, session: SessionId) -> Option<&mut Claims> {
+        self.sessions.get_mut(&session)?.claims.as_mut()
+    }
+
+    /// The void `wanted` rows among `ids`, each with its relay: a session of the relay failed its checks
+    /// (`Hub::void`).
+    fn voided(&self, ids: &[EventId]) -> HashSet<(RelayId, EventId)> {
+        self.hub.as_ref().map(|h| h.voided(ids)).unwrap_or_default()
+    }
+
+    /// The claims of the NIP-77 session of `relay` that wanted `id` and waits for its end; of two, the one that
+    /// started first.
+    fn waiting(&mut self, relay: RelayId, id: &EventId) -> Option<&mut Claims> {
+        let hub = self.hub.as_ref()?;
+        self.sessions
+            .iter_mut()
+            .filter(|(s, o)| o.relay == relay && hub.open_in(**s, id))
+            .filter_map(|(s, o)| Some((*s, o.claims.as_mut().filter(|c| c.waits())?)))
+            .min_by_key(|(s, _)| *s)
+            .map(|(_, c)| c)
     }
 
     /// Gives `t` to the runner when it runs `session`; else nothing goes anywhere.
@@ -1132,7 +1342,14 @@ impl Stage {
     /// relay may have written its row of the id since. No row of it comes later: the map knows the body, so `need`
     /// makes a later announcement a `KnownId` with no row, and `need` runs on this task, so each row that it wrote is
     /// on disk before this read.
-    async fn bodies(&self, bodies: Vec<Body>) -> Vec<Item> {
+    ///
+    /// An announcer whose row is void gets no sighting, only the delete (`Hub::void`). The void rows are read before
+    /// the announcers: a void that ends between the two reads had its rows deleted first, so a row that the read
+    /// after it returns is a claim written since, and a row that the runner deletes after the read is void at the
+    /// first. An announcer whose NEG session wanted the id and waits for its end gets its sighting, and loses its row,
+    /// with that end (`spot::Claims::hold`), so a relay that fails its samples gets no `neg` sighting from a body of
+    /// another relay.
+    async fn bodies(&mut self, bodies: Vec<Body>) -> Vec<Item> {
         let known: Vec<(Body, KnownId)> = {
             let map = read_map(&self.map);
             bodies
@@ -1143,15 +1360,21 @@ impl Stage {
         if known.is_empty() {
             return Vec::new();
         }
+        let ids: Vec<EventId> = known.iter().map(|(b, _)| b.id).collect();
+        let void = self.voided(&ids);
         let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
-        for (id, relay) in (self.announcers)(known.iter().map(|(b, _)| b.id).collect()).await {
+        for (id, relay) in (self.announcers)(ids).await {
             holders.entry(id).or_default().push(relay);
         }
         let mut items = Vec::new();
         let mut deletes: BTreeMap<RelayId, Vec<EventId>> = BTreeMap::new();
         for (b, known) in known {
             for relay in holders.remove(&b.id).unwrap_or_default() {
-                if relay != b.server {
+                if relay != b.server && !void.contains(&(relay, b.id)) {
+                    if let Some(claims) = self.waiting(relay, &b.id) {
+                        claims.hold(known);
+                        continue;
+                    }
                     items.push(Item::Announced {
                         id: known,
                         relay,
@@ -1775,6 +1998,416 @@ mod tests {
         );
         // The rows are read once, when the final row goes, and only of the body that the map holds.
         assert_eq!(*asked.lock().unwrap(), [vec![events[0].id]]);
+    }
+
+    /// A stage with a hub, as the runner has it, whose announcers name `relays` for each id.
+    fn hub_stage(
+        map: &SharedMap,
+        relays: Vec<RelayId>,
+    ) -> (
+        Stage,
+        mpsc::Receiver<Item>,
+        Hub,
+        mpsc::UnboundedReceiver<Toward>,
+    ) {
+        hub_stage_read(map, relays, |_| {})
+    }
+
+    /// `hub_stage`, whose read of the announcers runs `at_read` on the hub before it returns its rows: what the runner
+    /// does while the stage waits for that read.
+    fn hub_stage_read(
+        map: &SharedMap,
+        relays: Vec<RelayId>,
+        at_read: impl Fn(&Hub) + Send + Sync + 'static,
+    ) -> (
+        Stage,
+        mpsc::Receiver<Item>,
+        Hub,
+        mpsc::UnboundedReceiver<Toward>,
+    ) {
+        let (hub, toward) = Hub::new();
+        let of_runner = hub.clone();
+        let announcers: Announcers = Arc::new(move |ids: Vec<EventId>| {
+            let pairs = ids
+                .iter()
+                .flat_map(|id| relays.iter().map(|r| (*id, *r)))
+                .collect();
+            at_read(&of_runner);
+            Box::pin(async move { pairs })
+        });
+        let (items, chain) = mpsc::channel(64);
+        let s = Stage::new(
+            items,
+            HashMap::new(),
+            Admission {
+                read: Arc::new(|_| Box::pin(async { Vec::new() })),
+                want: Arc::new(|_, _| Box::pin(async {})),
+                announcers,
+                metrics: AdmitMetrics::default(),
+                queue_max: 8,
+                map: Arc::clone(map),
+                hub: Some(hub.clone()),
+                refused: None,
+                board: Board::default(),
+                shares: Shares::default(),
+                tally: stages::Tally::default(),
+                evidence: None,
+                provenance: true,
+                clock: Arc::new(chain::Wall),
+            },
+        );
+        (s, chain, hub, toward)
+    }
+
+    /// The NEG session `n` of `relay`, which the runner runs, opens, and its actor asks the samples.
+    async fn neg_session(s: &mut Stage, hub: &Hub, n: u64, relay: RelayId) {
+        hub.run(SessionId(n), relay, true);
+        assert!(
+            s.report(open(n, relay, Method::Neg, "{}", now_ms()))
+                .await
+                .is_ok()
+        );
+        let (reply, given) = oneshot::channel();
+        let samples = Report::Samples {
+            session: SessionId(n),
+            reply,
+        };
+        assert!(s.report(samples).await.is_ok());
+        assert!(given.await.is_ok());
+    }
+
+    /// The need list of the NEG session `n`: `ids`, whose bodies the map does not hold yet.
+    async fn need_of(s: &mut Stage, n: u64, ids: &[EventId]) {
+        let need = Report::Need {
+            session: SessionId(n),
+            ids: ids.to_vec(),
+        };
+        assert!(s.report(need).await.is_ok());
+    }
+
+    /// The actor's end of the NEG session `n` of `relay`.
+    fn neg_end(n: u64, relay: RelayId, status: Status) -> Report {
+        let now = now_ms();
+        let mut end = end_with(n, relay, Method::Neg, (now, now + 1), 0, BTreeMap::new());
+        if let Report::SessionEnd(e) = &mut end {
+            e.status = status;
+        }
+        end
+    }
+
+    /// The sightings and deletes that went to the chain, then those of `returned`, with each id as its place in
+    /// `events`: `neg R n` and `move R [n, ..]`.
+    fn seen(
+        chain: &mut mpsc::Receiver<Item>,
+        returned: Vec<Item>,
+        events: &[Event],
+    ) -> Vec<String> {
+        let name = |id: &EventId| events.iter().position(|e| e.id == *id).unwrap();
+        let mut out = Vec::new();
+        while let Ok(item) = chain.try_recv() {
+            out.push(item);
+        }
+        out.extend(returned);
+        out.iter()
+            .filter_map(|i| match i {
+                Item::Announced { id, relay, .. } => {
+                    Some(format!("neg {} {}", relay.0, name(&id.id())))
+                }
+                Item::Cursor(m) => Some(format!(
+                    "move {} {:?}",
+                    m.relay.0,
+                    m.wanted.iter().map(name).collect::<Vec<_>>()
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The body of `e`, served by `server`.
+    fn body_of(e: &Event, server: RelayId) -> Body {
+        Body {
+            id: e.id,
+            server,
+            at_ms: now_ms(),
+        }
+    }
+
+    /// `events` enter the map: their bodies are known.
+    fn known(map: &SharedMap, events: &[Event]) {
+        for e in events {
+            let Report::Copy { copy: c, .. } = copy(e, RelayId(9), 1, Method::Req, 0) else {
+                panic!("no copy");
+            };
+            write_map(map).enter(&c, 1, Hold::Arrival);
+        }
+    }
+
+    // Property: a body that comes on another relay while an announcer's NEG session that wanted the id waits for its
+    // end gives that announcer its `neg` sighting, and the delete of its `wanted` row after it, only with that end: the
+    // sighting when the samples passed. A session that failed a check voids the rows that it wanted: a body of one of
+    // them gives the relay no sighting, held or not, only the delete, until the runner, which deletes those rows,
+    // takes the Tally of the session; the void rows are the list that the runner deletes. After that a row of the
+    // relay is a claim again: one of an earlier session, or of a later session of the relay that wants the id again.
+    // A relay with no NEG session gets both at once, the relay that served the body only the delete.
+    // Race: bodies before the ends and after them, one after the failed end and before the runner has deleted its
+    // rows (#1886). Hostile: the announcer whose need sample failed (`violation`).
+    // Source of truth: docs/spec/collect.md#nip77 ("Announced is not served", "When a body arrives"), #spot-checks
+    // ("What a failed check does"); the items this test reads off the chain's channel.
+    #[tokio::test]
+    async fn arrival_waits_for_samples() {
+        let events = synthetic(4);
+        let map: SharedMap = Arc::default();
+        // A and D announced each id in a NEG session; F has no session; S served each body.
+        let (a, d, f, server) = (RelayId(1), RelayId(2), RelayId(3), RelayId(9));
+        let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![a, d, f, server]);
+        neg_session(&mut s, &hub, 7, a).await;
+        neg_session(&mut s, &hub, 8, d).await;
+        let ids = |of: &[usize]| -> Vec<EventId> { of.iter().map(|n| events[*n].id).collect() };
+        need_of(&mut s, 7, &ids(&[0, 1])).await;
+        need_of(&mut s, 8, &ids(&[0, 1, 3])).await;
+        known(&map, &events[..3]);
+        let body = |n: usize| body_of(&events[n], server);
+        let before = s.bodies(vec![body(0)]).await;
+        assert_eq!(
+            seen(&mut chain, before, &events),
+            ["neg 3 0", "move 3 [0]", "move 9 [0]"]
+        );
+        assert_eq!(hub.void_rows(SessionId(8)), None);
+        assert!(s.report(neg_end(8, d, Status::Violation)).await.is_ok());
+        // The body that D's session held gives D no sighting: its row is void, with every row that the session wanted.
+        assert_eq!(seen(&mut chain, Vec::new(), &events), ["move 2 [0]"]);
+        let mut void = ids(&[0, 1, 3]);
+        void.sort_unstable();
+        assert_eq!(hub.void_rows(SessionId(8)).as_deref(), Some(&void[..]));
+        // The runner deletes D's void rows: a body that comes meanwhile gives D no sighting.
+        let between = s.bodies(vec![body(1)]).await;
+        assert_eq!(
+            seen(&mut chain, between, &events),
+            ["neg 3 1", "move 2 [1]", "move 3 [1]", "move 9 [1]"]
+        );
+        // The rows are deleted: the runner takes D's Tally and sends D's final row, past W.
+        assert!(hub.tally(SessionId(8)).is_some());
+        assert_eq!(hub.void_rows(SessionId(8)), None);
+        hub.end(SessionId(8), Vec::new(), Vec::new());
+        s.w_ms = i64::MAX;
+        assert!(s.report(neg_end(8, d, Status::Violation)).await.is_ok());
+        assert!(!s.sessions.contains_key(&SessionId(8)));
+        assert_eq!(seen(&mut chain, Vec::new(), &events), Vec::<String>::new());
+        assert!(s.report(neg_end(7, a, Status::Ok)).await.is_ok());
+        assert_eq!(
+            seen(&mut chain, Vec::new(), &events),
+            ["neg 1 0", "neg 1 1", "move 1 [0, 1]"]
+        );
+        // D's row of the third body is not of the failed session: D gets its sighting.
+        let after = s.bodies(vec![body(2)]).await;
+        assert_eq!(
+            seen(&mut chain, after, &events),
+            [
+                "neg 1 2",
+                "neg 2 2",
+                "neg 3 2",
+                "move 1 [2]",
+                "move 2 [2]",
+                "move 3 [2]",
+                "move 9 [2]"
+            ]
+        );
+        // A later session of D wants the fourth id again: the row is its claim, and the body gives D its sighting
+        // with that session's end.
+        neg_session(&mut s, &hub, 11, d).await;
+        need_of(&mut s, 11, &ids(&[3])).await;
+        known(&map, &events[3..]);
+        let last = s.bodies(vec![body(3)]).await;
+        assert_eq!(
+            seen(&mut chain, last, &events),
+            [
+                "neg 1 3",
+                "neg 3 3",
+                "move 1 [3]",
+                "move 3 [3]",
+                "move 9 [3]"
+            ]
+        );
+        assert!(s.report(neg_end(11, d, Status::Ok)).await.is_ok());
+        assert_eq!(
+            seen(&mut chain, Vec::new(), &events),
+            ["neg 2 3", "move 2 [3]"]
+        );
+    }
+
+    // Property: the void of a failed NEG session holds for a body whose announcers are read while the void ends. The
+    // read returns D's row, as PostgreSQL read it before the runner's delete took it, and before the read returns
+    // the runner has deleted the rows and taken the Tally of the session: D gets no sighting. Race: the end of the
+    // void between the stage's two reads; with the void read after the announcers, D gets a `neg` sighting of a
+    // session that failed its samples. Hostile: the announcer whose have sample failed
+    // (`inconsistent`). Source of truth: docs/spec/collect.md#spot-checks ("What a failed check does": its `neg`
+    // sightings are dropped) and #1886; the items this test reads off the chain's channel.
+    #[tokio::test]
+    async fn void_ends_while_announcers_are_read() {
+        let events = synthetic(1);
+        let map: SharedMap = Arc::default();
+        let (d, f, server) = (RelayId(2), RelayId(3), RelayId(9));
+        let at_read = |hub: &Hub| {
+            hub.tally(SessionId(8));
+        };
+        let (mut s, mut chain, hub, _toward) = hub_stage_read(&map, vec![d, f, server], at_read);
+        neg_session(&mut s, &hub, 8, d).await;
+        need_of(&mut s, 8, &[events[0].id]).await;
+        assert!(s.report(neg_end(8, d, Status::Inconsistent)).await.is_ok());
+        assert!(hub.void_rows(SessionId(8)).is_some());
+        known(&map, &events);
+        let body = s.bodies(vec![body_of(&events[0], server)]).await;
+        assert_eq!(
+            hub.void_rows(SessionId(8)),
+            None,
+            "the void ended at the read"
+        );
+        assert_eq!(
+            seen(&mut chain, body, &events),
+            ["neg 3 0", "move 2 [0]", "move 3 [0]", "move 9 [0]"]
+        );
+    }
+
+    // Property: the end of a NEG session of the runner that failed a check, which the actor reports after the runner
+    // has ended, is written `interrupted` with an empty window, never with the status of the failed check: the runner
+    // deletes none of its `wanted` rows, and a final row with that status goes only after the delete. Race: the stop
+    // of the runner between the need list of the session and its end. Hostile: the failed checks (`inconsistent`,
+    // `violation`). Source of truth: `Store::unwant` ("The order of the caller": the final row of the session goes
+    // only after the `Ok`); docs/spec/collect.md#nip77 (an `interrupted` end keeps its rows); the final row this test
+    // reads off the chain's channel.
+    #[tokio::test]
+    async fn failed_end_after_the_runner_is_interrupted() {
+        let events = synthetic(1);
+        let d = RelayId(2);
+        for status in [Status::Inconsistent, Status::Violation] {
+            let map: SharedMap = Arc::default();
+            let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![d]);
+            neg_session(&mut s, &hub, 8, d).await;
+            need_of(&mut s, 8, &[events[0].id]).await;
+            hub.close();
+            s.w_ms = i64::MAX;
+            assert!(s.report(neg_end(8, d, status)).await.is_ok());
+            assert_eq!(hub.void_rows(SessionId(8)), None);
+            let mut rows = Vec::new();
+            while let Ok(item) = chain.try_recv() {
+                if let Item::Session(row, _) = item
+                    && row.status != Status::Open
+                {
+                    rows.push((row.status, row.t_from == row.t_to));
+                }
+            }
+            assert_eq!(rows, [(Status::Interrupted, true)], "{status:?}");
+        }
+    }
+
+    // Property: of two NEG sessions of one relay that wanted an id and wait for their end, the one that started first
+    // takes its body that came on another relay, whatever order the stage keeps its sessions in: its end gives the sighting, never the end
+    // of the other. Race: two sessions of one relay open at once, the later one ending first. Source of truth: the
+    // rule of `Stage::waiting` (the smaller session id, given in start order by `bigbrotr_net::actor`); the items this
+    // test reads off the chain's channel. Sixteen stages, each with its own map order: a pick by that order fails one
+    // of them with probability 1 - 2^-16.
+    #[tokio::test]
+    async fn arrival_goes_to_first_waiting_session() {
+        let events = synthetic(1);
+        let (r, server) = (RelayId(5), RelayId(9));
+        for _ in 0..16 {
+            let map: SharedMap = Arc::default();
+            let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![r, server]);
+            neg_session(&mut s, &hub, 21, r).await;
+            neg_session(&mut s, &hub, 20, r).await;
+            need_of(&mut s, 21, &[events[0].id]).await;
+            need_of(&mut s, 20, &[events[0].id]).await;
+            known(&map, &events);
+            let held = s.bodies(vec![body_of(&events[0], server)]).await;
+            assert_eq!(seen(&mut chain, held, &events), ["move 9 [0]"]);
+            assert!(s.report(neg_end(21, r, Status::Ok)).await.is_ok());
+            assert_eq!(seen(&mut chain, Vec::new(), &events), Vec::<String>::new());
+            assert!(s.report(neg_end(20, r, Status::Ok)).await.is_ok());
+            assert_eq!(
+                seen(&mut chain, Vec::new(), &events),
+                ["neg 5 0", "move 5 [0]"]
+            );
+        }
+    }
+
+    // Property: a NEG session that held the body of an id that it wanted deletes the row with any end, so no row stays
+    // for good: with an end that proves nothing (each status but `ok`, `inconsistent` and `violation`) the relay gets
+    // the sighting, as the row stays a claim of the relay; with a failed check it gets none. A body for a row of an
+    // earlier session of the relay is not held: its sighting and delete go at once. Hostile: the session whose have
+    // sample failed (`inconsistent`). Restricted: no case, the stage reads no kind here. Source of truth:
+    // docs/spec/collect.md#nip77 ("When a body arrives": its wanted rows are deleted), #spot-checks ("What a failed
+    // check does": the session's own `wanted` rows are deleted); the items this test reads off the chain's channel.
+    #[tokio::test]
+    async fn arrival_row_goes_on_every_end() {
+        let events = synthetic(3);
+        let (t, server) = (RelayId(4), RelayId(9));
+        let unproved = Status::ALL
+            .into_iter()
+            .filter(|s| !matches!(s, Status::Ok | Status::Inconsistent | Status::Violation));
+        for (n, status) in (40..).zip(unproved) {
+            let map: SharedMap = Arc::default();
+            let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![t, server]);
+            neg_session(&mut s, &hub, n, t).await;
+            need_of(&mut s, n, &[events[0].id]).await;
+            known(&map, &events[..1]);
+            let held = s.bodies(vec![body_of(&events[0], server)]).await;
+            assert_eq!(seen(&mut chain, held, &events), ["move 9 [0]"]);
+            assert!(s.report(neg_end(n, t, status)).await.is_ok());
+            assert_eq!(
+                seen(&mut chain, Vec::new(), &events),
+                ["neg 4 0", "move 4 [0]"],
+                "{status:?}"
+            );
+        }
+        let map: SharedMap = Arc::default();
+        let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![t, server]);
+        neg_session(&mut s, &hub, 31, t).await;
+        need_of(&mut s, 31, &[events[2].id]).await;
+        known(&map, &events[1..]);
+        // The row of the second body is of an earlier session of T: its sighting and delete go now.
+        let held = s
+            .bodies(vec![
+                body_of(&events[1], server),
+                body_of(&events[2], server),
+            ])
+            .await;
+        assert_eq!(
+            seen(&mut chain, held, &events),
+            ["neg 4 1", "move 4 [1]", "move 9 [1, 2]"]
+        );
+        assert!(s.report(neg_end(31, t, Status::Inconsistent)).await.is_ok());
+        assert_eq!(seen(&mut chain, Vec::new(), &events), ["move 4 [2]"]);
+    }
+
+    // Property: with provenance `off` the end of a NEG session sends no `neg` item for the body that it held, as the
+    // chain of that provenance ends the run at one. The delete of the row goes all the same, and the Tally of the
+    // session gets the sighting, so the id cannot count as unserved. The actor asks no sample then, so the `ok` end
+    // proves nothing and the held body is a claim of the relay, as in `arrival_row_goes_on_every_end`. Race: the body
+    // comes on another relay while the session waits for its end.
+    // Source of truth: docs/spec/config.md#provenance ("no sighting at all, and no relay link of any kind"),
+    // docs/spec/collect.md#nip77 ("When a body arrives": its wanted rows are deleted; "Unserved ids"); the items this
+    // test reads off the chain's channel.
+    #[tokio::test]
+    async fn held_arrival_with_provenance_off() {
+        let events = synthetic(1);
+        let (t, server) = (RelayId(4), RelayId(9));
+        let map: SharedMap = Arc::default();
+        let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![t, server]);
+        s.provenance = false;
+        hub.run(SessionId(50), t, true);
+        assert!(
+            s.report(open(50, t, Method::Neg, "{}", now_ms()))
+                .await
+                .is_ok()
+        );
+        need_of(&mut s, 50, &[events[0].id]).await;
+        known(&map, &events);
+        let held = s.bodies(vec![body_of(&events[0], server)]).await;
+        assert_eq!(seen(&mut chain, held, &events), ["move 9 [0]"]);
+        assert!(hub.open_in(SessionId(50), &events[0].id));
+        assert!(s.report(neg_end(50, t, Status::Ok)).await.is_ok());
+        assert_eq!(seen(&mut chain, Vec::new(), &events), ["move 4 [0]"]);
+        assert!(!hub.open_in(SessionId(50), &events[0].id));
     }
 
     // Property: a final row goes to the chain only after a W at or past its end, so no acknowledged epoch holds a
@@ -2863,9 +3496,11 @@ mod tests {
     // loaded it, as the user `collect`) or in an epoch not yet acknowledged is one `KnownId` held by its session, with
     // the `created_at` and kind of its body; a skipped id is present and gets nothing; every other id is one `wanted`
     // row of the session's relay, also when the list names it twice, on disk before the stage takes its next report.
-    // No `neg` sighting goes to the chain.
-    // Source of truth: docs/spec/collect.md#nip77 ("need"), #dedupe-map (a skipped id: no `neg` sighting, no wanted
-    // row), docs/spec/code.md#interfaces (`KnownId`), the `wanted` rows read back, and the ids this test sends.
+    // No `neg` sighting goes to the chain before the session's samples: the need sample asks the held ids, and its
+    // `ok` end gives each its `neg` sighting, at the end of the session.
+    // Source of truth: docs/spec/collect.md#nip77 ("need", "Announced is not served"), #dedupe-map (a skipped id: no
+    // `neg` sighting, no wanted row), docs/spec/code.md#interfaces (`KnownId`), the `wanted` rows read back, and the
+    // ids this test sends.
     // One thread: a write that the stage starts and does not await cannot end before `report` returns, so the flag
     // that the end of the write sets tells "on disk before the next report" from "on disk later".
     #[tokio::test]
@@ -2959,26 +3594,48 @@ mod tests {
         let mut want = vec![(unknown, 0), (made_up, 0)];
         want.sort_unstable();
         assert_eq!(wanted, want);
-        let held: Vec<(EventId, u64, Kind)> = s.sessions[&SessionId(3)]
-            .announced
-            .iter()
-            .map(|k| (k.id(), k.created_at(), k.kind()))
-            .collect();
-        assert_eq!(
-            held,
-            [
-                (stored.id, stored.created_at, stored.kind),
-                (fresh.id, fresh.created_at, fresh.kind)
-            ]
-        );
-        drop(s);
+        // No `neg` sighting before the samples: the need sample asks the held ids.
+        let (reply, given) = oneshot::channel();
+        let samples = Report::Samples {
+            session: SessionId(3),
+            reply,
+        };
+        assert!(s.report(samples).await.is_ok());
+        let mut need = given.await.unwrap().need;
+        need.sort_unstable();
+        let mut held = vec![stored.id, fresh.id];
+        held.sort_unstable();
+        assert_eq!(need, held);
         let mut sent = Vec::new();
-        while let Some(item) = rows.recv().await {
+        while let Ok(item) = rows.try_recv() {
             sent.push(item);
         }
         assert!(
             !sent.iter().any(|i| matches!(i, Item::Announced { .. })),
             "{sent:?}"
+        );
+        // The session ends `ok`: its samples passed, and each held id is a `neg` sighting of its relay.
+        let ended = end_with(3, a, Method::Neg, (now, now + 1), 0, BTreeMap::new());
+        assert!(s.report(ended).await.is_ok());
+        drop(s);
+        while let Some(item) = rows.recv().await {
+            sent.push(item);
+        }
+        let announced: Vec<(EventId, u64, Kind, RelayId, i64)> = sent
+            .iter()
+            .filter_map(|i| match i {
+                Item::Announced {
+                    id, relay, recv_ms, ..
+                } => Some((id.id(), id.created_at(), id.kind(), *relay, *recv_ms)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            announced,
+            [
+                (stored.id, stored.created_at, stored.kind, a, now + 1),
+                (fresh.id, fresh.created_at, fresh.kind, a, now + 1)
+            ]
         );
         assert!(
             sent.iter()

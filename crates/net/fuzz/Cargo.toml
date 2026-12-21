@@ -37,3 +37,10 @@ path = "fuzz_targets/relay_msg.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "nip11_redirect"
+path = "fuzz_targets/nip11_redirect.rs"
+test = false
+doc = false
+bench = false

@@ -7,7 +7,8 @@ usage: tools/publish-issues [--dry-run] DIR [--milestone TITLE] [--project NUMBE
 One file per issue, <slug>.md. The header lines come first, then an empty line, then the body:
     Title: A file of one word prints one line
     Type: Task                      optional: Bug, Feature or Task
-    Labels: critical                optional: needs-owner, blocked, critical, correctness, later
+    Labels: critical                optional: needs-owner, blocked, critical, correctness, later, harden (work for the
+                                    phase harden: tools/next parks it in the phase build)
     Milestone: v0.2                 optional; the default is --milestone
     Lane: storage                   optional: a lane of ROADMAP.md; several for a change that must land in one PR
     Locks: format                   optional
@@ -18,6 +19,11 @@ needs-owner, "Hardening ...", "Close ..." or "Study: ..." issue; a later issue: 
 milestone but its own Milestone line, no dependency), no cycle,
 open issues plus new issues inside open_issues of tools/profile, and at stakes high the label critical on every
 issue of a lane whose "Critical" cell in ROADMAP.md says yes.
+In the phase build (the key phase of tools/profile; DECISIONS.md, "Build first, harden after") a parked issue lives
+in the milestone v1.0: a file that makes a new issue whose title starts with "Hardening", "Close ", "Run:" or
+"Study:", or with the label harden, is refused in any other milestone. A new "Hardening" file is refused while the
+issue "Hardening v1.0: <lane>" of its lane is open: its boxes are a comment on that issue. A file whose issue is
+published is skipped as before, whatever its milestone.
 Order: needs-owner issues first, "*" issues last, each issue after its dependencies. Each milestone that does
 not exist is created first, in stage order (v0.2 < v0.10 < v1.0), with a title only: a milestone has no due date.
 The published body starts with the Lane, Locks and Depends on lines: tools/next reads them there.
@@ -37,7 +43,8 @@ Tested: --self-test, with a fake gh. Not tested: the calls against GitHub.
 import argparse, contextlib, datetime, io, json, os, pathlib, re, subprocess, sys, tempfile
 
 HEADER = ("Title", "Type", "Labels", "Milestone", "Lane", "Locks", "Depends on")
-TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "correctness", "later")
+TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "correctness", "later", "harden")
+PARKED, HARDEN = ("Hardening", "Close ", "Run:", "Study:"), "v1.0"  # the titles that tools/next parks; their milestone
 SLUG = re.compile(r"(?<![\w/.#&`])#([a-z][\w-]*)")  # "#slug" in a body; not a path anchor (docs/x.md#a), code (`#a`) or "#12"
 
 def stage(title):  # "v0.10" -> (0, 10); a title with no number after every stage (as tools/next orders them)
@@ -160,6 +167,17 @@ def publish(issues, opt, gh):
     used, new = [], sum(not done[i["slug"]] and i["head"]["Title"] not in known for i in issues)
     if opt.cap and len(known) + new > opt.cap:
         used.append("%d open issues + %d new = %d; open_issues of tools/profile is %d" % (len(known), new, len(known) + new, opt.cap))
+    for i in issues if getattr(opt, "build", False) else ():  # the phase build: a new parked issue, and one Hardening issue per lane
+        head, title = i["head"], i["head"]["Title"]
+        if done[i["slug"]] or title in known:
+            continue  # published: skipped below
+        milestone = head.get("Milestone") or (None if i.get("later") else opt.milestone)
+        one = "Hardening %s: %s" % (HARDEN, (split(head.get("Lane")) + [title.rpartition(": ")[2]])[0])
+        if title.startswith("Hardening") and one in known:
+            used.append("%s: the issue %r (#%d) is open: append a comment to it, no new Hardening issue in the phase build" % (i["slug"], one, known[one]))
+        elif (title.startswith(PARKED) or "harden" in split(head.get("Labels"))) and milestone != HARDEN:
+            used.append("%s: a parked issue (its title, or the label harden) is in the milestone %s in the phase build, not in %s" % (
+                i["slug"], HARDEN, milestone or "no milestone"))
     if used:
         sys.exit("tools/publish-issues: nothing was published\n  " + "\n  ".join(used))
     wanted = [opt.milestone] * (bool(opt.milestone) and any(not i.get("later") and not i["head"].get("Milestone") for i in issues)) + [i["head"]["Milestone"] for i in issues if i["head"].get("Milestone")]
@@ -259,6 +277,31 @@ def self_test():
             raise AssertionError("no refusal")
         except SystemExit as error:
             assert all(w in str(error) for w in ("Epic", "big", "moon", "0 boxes; this issue has 3 to 6", "y: 1 boxes", "z: lane 'io' is critical", "w: a later issue has no box")), error
+        # the label harden is a label of an issue file: work for the phase harden (tools/next parks it in the phase build)
+        check([{"slug": "freeze", "head": {"Title": "migrate refuses the database of the stage before", "Labels": "harden", "Lane": "ui"}, "body": boxes}], ["ui"])
+        print("--- the phase build: a new parked issue is refused outside the milestone v1.0, and a new Hardening file beside the one of its lane")
+        listed[:] = [{"number": 9, "title": "Hardening v1.0: ui", "state": "OPEN", "createdAt": "2026-01-01T00:00:00Z"},
+                     {"number": 8, "title": "Run: published in v0.10", "state": "OPEN", "createdAt": "2026-01-01T00:00:00Z"}]
+        file = lambda slug, title, m, lab="", lane="ui": dict(parse(pathlib.Path(tmp, "old.md")), slug=slug, deps=[], head=dict(
+            {"Title": title, "Lane": lane}, **({"Milestone": m} if m else {}), **({"Labels": lab} if lab else {})))
+        run = lambda files, build: (setattr(opt, "build", build), publish(order([dict(f) for f in files], opt.milestone), opt, fake_gh))[1]
+        refused = [(file("freeze", "migrate refuses the database of the stage before", "v0.4", "harden"), "freeze: a parked issue"),
+                   (file("freeze", "migrate refuses the database of the stage before", None, "harden"), "is in the milestone v1.0 in the phase build, not in v0.1"),  # --milestone v0.1
+                   (file("study", "Study: x", "v0.5"), "study: a parked issue"), (file("hard", "Hardening v0.4: io", "v0.4", lane="io"), "is in the milestone v1.0"),
+                   (file("crash", "Hardening v1.0: ui, crash", "v1.0"), "crash: the issue 'Hardening v1.0: ui' (#9) is open: append a comment to it")]
+        for f, why in refused:
+            try:
+                run([f], True)
+                raise AssertionError("a new parked issue was published: %s" % f["head"])
+            except SystemExit as error:
+                assert why in str(error) and "nothing was published" in str(error), error
+        before = len(made)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = run([file("freeze", "migrate refuses the database of the stage before", "v1.0", "harden"), file("same", "Hardening v1.0: ui", "v1.0"),
+                      file("old-run", "Run: published in v0.10", "v0.10"), file("feature", "A feature", "v0.4")], True)
+            assert (ok["same"], ok["old-run"]) == (9, 8) and len(made) == before + 2, "v1.0, a published file in any milestone and a feature pass: %s" % ok
+            assert len(run([refused[n][0] for n in (0, 2, 3)], False)) == 3 and len(made) == before + 5, "the phase harden, and no key: as before"
+        opt.build = False
     print("--- a title match never stops a run: an open one is skipped, a closed one is a new issue with a line, one published")
     print("    from this file (created after its commit) is skipped, open or closed")
     listed[:] = [{"number": 7, "title": "Old one", "state": "OPEN", "createdAt": "2026-01-01T00:00:00Z"},
@@ -304,6 +347,7 @@ def main():
     if opt.project and not opt.repo:
         opt.repo = real_gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
     issues = [parse(p) for p in files]
+    opt.build = (prof.get("phase") or {}).get("name") == "build"
     check(issues, lanes_of(roadmap), lanes_of(roadmap, critical=True) if prof["stakes"] == "high" else ())
     publish(order(issues, opt.milestone), opt, real_gh)
 

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Class, Event, Kind, RelayId};
+use bigbrotr_core::{Class, Event, EventId, Kind, RelayId};
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, keys, signed};
 use bigbrotr_replay::{Config, Hostile, Nip77, Rate};
 use bigbrotr_store::ops::prune::{self, History, Month, PruneDoc};
@@ -328,16 +328,19 @@ async fn cold_rows_go_before_the_drop() {
     assert_eq!(rows_before(&db, JAN_2025).await, 0);
 }
 
-// collect::neg_session_open_across_the_pause (race). Property: a NIP-77 session that holds the `neg` sighting of E when
-// the prune asks ends `interrupted` and covers nothing, no `neg` sighting of E lands after the drop, and after the
-// resume E is fetched as new. Relay B (NIP-77) announces E and 20,000 ids that it never serves
+// collect::neg_session_open_across_the_pause (race). Property: a NIP-77 session that announced E and is open when the
+// prune asks ends `interrupted` and covers nothing, no `neg` sighting of E by its relay is left by the drop or lands
+// after it, and after the resume E is fetched as new. Relay B (NIP-77) announces E and 20,000 ids that it never serves
 // (`Hostile::Advertise`); its window of 2023-11 is the first that history asks, as a `neg` row of the test covers B
 // from 2023-12 on. E's body and a sighting from another relay are in the record, so the window load makes E `Known`:
-// the session holds it as a `neg` sighting of B and waits on the wanted ids of the others when the prune asks. After
-// the resume the window is asked again, E's body is gone, and E is a wanted id of B; its id is below about 99.6 % of
-// the others (its first byte is 0), so the first body request asks it. collect asks history with `since = "all"`; the
-// prune reads `since = "none"`, its own file, as a prune of v0.4 that removes ids beside such a history does (its
-// refusal of a `since` before the month is not under test here). Sources of truth: docs/spec/collect.md#prune-pause
+// the session holds it as a `neg` sighting of B and asks B for it once, as its need sample
+// (docs/spec/collect.md#spot-checks); B serves it, so the sighting goes to the writer with the NEG end of the session,
+// before the prune, and the drop takes it with its month. The session waits on the wanted ids of the others when the
+// prune asks: a body request with another id than E went out. After the resume the window is asked again, E's body is
+// gone, and E is a wanted id of B; its id is below about 99.6 % of the others (its first byte is 0), so the first body
+// request asks it. collect asks history with `since = "all"`; the prune reads `since = "none"`, its own file, as a
+// prune of v0.4 that removes ids beside such a history does (its refusal of a `since` before the month is not under
+// test here). Sources of truth: docs/spec/collect.md#prune-pause
 // (step 2: "A NIP-77 session ends `interrupted`, so its held `neg` sightings are never written and its window is asked
 // again"), #nip77 ("When a body arrives: the relay that served it gets a `req` sighting"); the request log of B;
 // `sessions FINAL` and `sightings` by SQL.
@@ -411,17 +414,20 @@ async fn neg_session_open_across_the_pause() {
             .unwrap()
             .get::<_, i64>(0)
     };
-    let body_requests = || {
-        b.counters(0)
-            .reqs
+    // The requests of B that ask an id for which `which` holds, each filter counted.
+    let asked = |which: &dyn Fn(&EventId) -> bool| {
+        let reqs = b.counters(0).reqs;
+        let ids = reqs
             .iter()
-            .filter(|q| q.filters.iter().any(|f| f.ids.is_some()))
-            .count()
+            .flat_map(|q| &q.filters)
+            .filter_map(|f| f.ids.as_ref());
+        ids.filter(|ids| ids.iter().any(which)).count()
     };
     wait_until("B's session waits on its wanted ids", &c, || async {
-        wanted().await > 0 && body_requests() > 0
+        wanted().await > 0 && asked(&|id| *id != e.id) > 0
     })
     .await;
+    assert_eq!(asked(&|id| *id == e.id), 1, "the need sample asks E once");
     assert_eq!(
         neg_sessions(&db, relay).await,
         Vec::new(),
@@ -441,14 +447,11 @@ async fn neg_session_open_across_the_pause() {
         bodies(&db, &e).await == 1 && sightings(&db, &e, relay, "req").await == 1
     })
     .await;
-    let asked: usize = b
-        .counters(0)
-        .reqs
-        .iter()
-        .flat_map(|q| &q.filters)
-        .filter(|f| f.ids.as_ref().is_some_and(|ids| ids.contains(&e.id)))
-        .count();
-    assert_eq!(asked, 1, "E is asked once, after the resume");
+    assert_eq!(
+        asked(&|id| *id == e.id),
+        2,
+        "E is asked once more, after the resume"
+    );
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert_eq!(sightings(&db, &e, relay, "neg").await, 0);

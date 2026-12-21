@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tracing::Instrument;
 
-use super::{RelayRow, Writer, insert_all, network_value, timed};
+use super::{RelayRow, Writer, network_value, send, timed};
 use crate::metrics::TableLabel;
 use crate::pg::rows::relay_state;
 use crate::{Error, count};
@@ -563,7 +563,8 @@ impl Writer {
     /// copy at once; rounds; relay_latest; then the `copied` marks of the PostgreSQL log rows that the epoch holds or
     /// that ClickHouse held before, on the writer's connection. Each step waits for the one before. `Err` means the
     /// epoch is not acknowledged; the same epoch sent again skips each step already acknowledged, so the census chain
-    /// retries it as it is. Runs as the ClickHouse user of the store: `census` in the census role.
+    /// retries it as it is. Runs as the ClickHouse user of the store: `census` in the census role. Each insert carries
+    /// the census id of its table (`insert_census`), which `Store::census_lock` stops at the next start.
     pub async fn commit_census(&mut self, epoch: &mut CensusEpoch) -> Result<CensusAck, Error> {
         let span = tracing::info_span!("census_epoch", id = epoch.number);
         self.census_steps(epoch).instrument(span).await
@@ -579,7 +580,7 @@ impl Writer {
             .filter(|h| !self.hosts.contains(&h.id))
             .cloned()
             .collect();
-        let new_hosts = timed(&m, "hosts", insert_all(&self.ch, "hosts", hosts.iter())).await?;
+        let new_hosts = timed(&m, "hosts", self.insert_census("hosts", hosts.iter())).await?;
         self.hosts.extend(hosts.iter().map(|h| h.id));
         let relays: Vec<RelayRow> = epoch
             .relays
@@ -587,7 +588,7 @@ impl Writer {
             .filter(|r| !self.copied.contains(&r.id))
             .cloned()
             .collect();
-        let new_relays = timed(&m, "relays", insert_all(&self.ch, "relays", relays.iter())).await?;
+        let new_relays = timed(&m, "relays", self.insert_census("relays", relays.iter())).await?;
         self.copied.extend(relays.iter().map(|r| r.id));
 
         let done = epoch.done;
@@ -596,13 +597,13 @@ impl Writer {
                 &m,
                 done.checks,
                 "checks",
-                insert_all(&self.ch, "checks", epoch.checks.iter())
+                self.insert_census("checks", epoch.checks.iter())
             ),
             step(
                 &m,
                 done.state_log,
                 "relay_state_log",
-                insert_all(&self.ch, "relay_state_log", epoch.state_log.iter())
+                self.insert_census("relay_state_log", epoch.state_log.iter())
             ),
         );
         epoch.done.checks |= checks.is_ok();
@@ -613,7 +614,7 @@ impl Writer {
             &m,
             done.rounds,
             "rounds",
-            insert_all(&self.ch, "rounds", epoch.rounds.iter()),
+            self.insert_census("rounds", epoch.rounds.iter()),
         )
         .await?;
         epoch.done.rounds = true;
@@ -621,7 +622,7 @@ impl Writer {
             &m,
             done.latest,
             "relay_latest",
-            insert_all(&self.ch, "relay_latest", epoch.latest.iter()),
+            self.insert_census("relay_latest", epoch.latest.iter()),
         )
         .await?;
         epoch.done.latest = true;
@@ -659,6 +660,26 @@ impl Writer {
             "census epoch acknowledged"
         );
         Ok(ack)
+    }
+
+    /// One INSERT of all `rows` into `table` with the census id of `table` (docs/spec/data.md#writer-stopped), so the
+    /// next census start stops it when this process leaves it running; none when there is no row. Returns the rows
+    /// inserted. Code 216 is `Error::ChainHeld`: an earlier request of this writer with the id that the server still
+    /// runs after a lost connection, or still lists a moment after its answer (#1518); the census chain sends the epoch
+    /// again after its wait. No `system.processes` read: `census` may not read it.
+    async fn insert_census<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
+        &self,
+        table: &'static str,
+        rows: impl Iterator<Item = &'a T>,
+    ) -> Result<u64, Error> {
+        let rows: Vec<&T> = rows.collect();
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        send(&self.ch, table, &rows, Some(self.census.id(table)))
+            .await
+            .map_err(|e| self.census.error(table, &format!("insert {table}"), e))?;
+        Ok(count(rows.len()))
     }
 
     /// Marks `copied` the log rows of `keys` in one statement (`relay_state::mark_copied`). A mark sent again marks the

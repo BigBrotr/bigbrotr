@@ -236,7 +236,7 @@ Release: v0.1
 | new value of an open enum (`"health": "unknown"`) | `/1` stays |
 | key renamed or removed; type changed; meaning changed | from v1.0 the next major version; before v1.0 `/1` stays, changed by a plan pull request |
 
-`doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document from v0.7, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
+`doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document at the tag `0.10.0`, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
 
 Release: v0.1
 
@@ -310,7 +310,7 @@ The machine facts above are shown to check the answers, never to choose them.
     is not stored; to keep it: --encrypted full (646 B per event, 59 GB a month)
 
 ? 3/4 How far back should history go? all, a duration (180d), a month (2025-01), or none   [all]
-  → about 1.4 G events: about 673 GB once, then 44 GB a month · download about 6.6 TB once
+  → about 1.4 G events: about 673 GB once, then 44 GB a month · download at most 37 to 74 TB once, about 20 to 33 days (the largest hosts set the end)
     this disk reaches the history guard in about 5 years
 
 ? 4/4 Memory for the whole installation (computed need for these answers: 10.9 GB)      [11GB]
@@ -322,7 +322,7 @@ summary
   history   all · about 673 GB once
   disk      about 44 GB a month · history guard in about 5 years (estimate)
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free · elsewhere: --data <dir>
-  traffic   live about 2.2 TB a month, history about 6.6 TB once (estimate)
+  traffic   live about 2.2 TB a month, history at most 37 to 74 TB once, about 20 to 33 days, set by the largest hosts (estimate)
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need · 58.2 GB available
   setup     backup none: set BIGBROTR_BACKUP_URL in .env (deploy.md#backup)
