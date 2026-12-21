@@ -2460,9 +2460,12 @@ async fn history_dial_refused() {
 }
 
 /// A NIP-77 relay whose first session ran `ok` and left the history socket open, then every request slot of its host
-/// taken for the minute: the next session's `COUNT` waits for a slot with no dial and no read on the way. The tap,
-/// the run, and the number of `COUNT`s sent so far.
-async fn waiting_for_a_slot(w: Window) -> (bigbrotr_replay::Handle, Tap, Run, usize) {
+/// taken for the minute: the next session's `COUNT`, against `local`, waits for a slot with no dial and no read on the
+/// way. The tap, the run, and the number of `COUNT`s sent so far.
+async fn waiting_for_a_slot(
+    w: Window,
+    local: Option<LocalSet>,
+) -> (bigbrotr_replay::Handle, Tap, Run, usize) {
     let (net, tap, mut run) = nip77(spread(100, w, 22), 1_000_000, Play::pass(), limits()).await;
     run.actor.history(w, Class::Nip77, SessionId(101), None);
     assert_eq!(
@@ -2471,7 +2474,7 @@ async fn waiting_for_a_slot(w: Window) -> (bigbrotr_replay::Handle, Tap, Run, us
     );
     while run.table.try_request(&run.url).is_ok() {}
     let counts = frames(&tap, "COUNT", true).len();
-    run.actor.history(w, Class::Nip77, SessionId(102), None);
+    run.actor.history(w, Class::Nip77, SessionId(102), local);
     let open = run.held().await;
     assert!(matches!(open, Report::SessionOpen(o) if o.session == SessionId(102)));
     for _ in 0..100 {
@@ -2491,7 +2494,7 @@ async fn credit_0_while_waiting_for_a_slot() {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let (_net, tap, mut run, counts) = waiting_for_a_slot(w).await;
+    let (_net, tap, mut run, counts) = waiting_for_a_slot(w, None).await;
     run.pool.credit().set(0);
     let (before, end) = run.until_end().await;
     assert_eq!((end.session, end.status), (SessionId(102), Status::Budget));
@@ -2499,6 +2502,23 @@ async fn credit_0_while_waiting_for_a_slot() {
     assert!(before.is_empty(), "{before:?}");
     assert_eq!(frames(&tap, "COUNT", true).len(), counts);
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// Property: while the `COUNT` of a session waits for a slot of the host ceiling on the open history socket, the
+/// status snapshot holds the permit of its local set (`credit_bytes`, docs/spec/flow.md#status); before, it held 0 up
+/// to the first read. Source of truth: the pool's own count, and 40 B per id of the set.
+#[tokio::test(start_paused = true)]
+async fn credit_while_waiting_for_a_slot() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let local = LocalSet(local_of(&spread(1_000, w, 23)));
+    let (_net, tap, run, counts) = waiting_for_a_slot(w, Some(local)).await;
+    assert_eq!(frames(&tap, "COUNT", true).len(), counts);
+    let held = run.pool.in_use(PoolKind::History);
+    assert_eq!(held, 1_000 * LOCAL_ID_BYTES);
+    assert_eq!(run.actor.status().credit_bytes, held);
 }
 
 /// Property: a refusal of another session of the host, while this session's request waits for room under the host
@@ -2511,7 +2531,7 @@ async fn pause_while_waiting_for_a_slot() {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let (_net, tap, mut run, counts) = waiting_for_a_slot(w).await;
+    let (_net, tap, mut run, counts) = waiting_for_a_slot(w, None).await;
     run.table
         .refused(&run.url, Refusal::ClosedRateLimited, Some(120), 0);
     let (before, end) = run.until_end().await;
@@ -2530,7 +2550,7 @@ async fn stop_while_waiting_for_a_slot() {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let (_net, tap, run, counts) = waiting_for_a_slot(w).await;
+    let (_net, tap, run, counts) = waiting_for_a_slot(w, None).await;
     let stopped_ms = run.clock.unix_ms();
     let pool = run.pool.clone();
     let rest = run.stop(Stop::Removed).await;

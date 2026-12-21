@@ -162,6 +162,49 @@ mod status {
         assert_eq!((s.socket, s.next_attempt_ms), (Socket::Connected, None));
     }
 
+    /// A live dial that starts in the refusal pause of its host: `refused`, and the next attempt is the end of the
+    /// pause, when the table lets the dial out (`Table::admit`); before, the snapshot kept the time of the ladder wait
+    /// that had passed. Source of truth: the pause that the test writes into the table; the replay relay's upgrades.
+    #[tokio::test(start_paused = true)]
+    async fn dial_in_a_pause() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        net.kill(0).await;
+        until(
+            &mut run,
+            |r| matches!(r, Report::SessionEnd(e) if e.method == Method::Live),
+        )
+        .await;
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!(s.socket, Socket::Backoff);
+        let retry_ms = s.next_attempt_ms.unwrap();
+        let pause = run
+            .table
+            .refused(&run.url, Refusal::Http(429), Some(300), 0);
+        assert!(pause.until_ms > retry_ms + 200_000);
+        tokio::time::sleep_until(instant_of(&run, retry_ms)).await;
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!(
+            (s.socket, s.next_attempt_ms),
+            (Socket::Refused, Some(pause.until_ms))
+        );
+        net.restart(0).await.unwrap();
+        until(
+            &mut run,
+            |r| matches!(r, Report::SessionOpen(o) if o.method == Method::Live),
+        )
+        .await;
+        let upgrades = net.counters(0).upgrades;
+        assert_eq!(upgrades.len(), 2);
+        assert_eq!(run.clock.unix_ms_at(upgrades[1]), pause.until_ms);
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.next_attempt_ms), (Socket::Connected, None));
+    }
+
     /// A relay that stays silent on a history request: the walk ends after 30 s, one silence close. The oracle: the
     /// history `REQ`s on the wire that got no frame back.
     async fn silent_history() {

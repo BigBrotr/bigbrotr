@@ -396,15 +396,16 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     async fn connect(&mut self) -> After {
-        // A dial in a pause of the host waits for its end in the table (`Table::admit`).
-        let paused = self.ctx.shared.table.paused(&self.ctx.url).is_some();
+        // A dial in a pause of the host waits for its end in the table (`Table::admit`): that end is its attempt.
+        let paused = self.ctx.shared.table.paused(&self.ctx.url);
         // The bucket fills while no socket reads: its level from the start, not 0 up to the first event.
         let bucket = self.bucket.level(self.ctx.shared.clock.now());
         self.ctx.note(|s| {
             s.bucket = bucket;
             s.attempts = s.attempts.saturating_add(1);
-            if paused {
+            if let Some(pause) = paused {
                 s.socket = SocketState::Refused;
+                s.next_attempt_ms = Some(pause.until_ms);
             }
         });
         let max = self.ctx.shared.limits.message_max;
