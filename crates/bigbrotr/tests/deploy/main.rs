@@ -586,6 +586,48 @@ fn staging_limits_are_its_shares() {
     );
 }
 
+// Property: a container of the staging stack has an interface MTU no larger than the MTU of the device of the host's
+// route to the internet. So the full-size packets that a relay server sends to the MSS that the container announces
+// pass the tunnel of the development host (tailscale0, MTU 1280), also from a server that does no path-MTU discovery
+// (6 relays of v0.2-relays.txt, #1385). The container runs on the network of the merged staging files (compose.yaml,
+// then deploy/staging/compose.override.yaml), in a project of the test; the network has no IPv6 (no enable_ipv6), so
+// the route of IPv4 is the one path. Source of truth: the kernel: /sys/class/net/eth0/mtu in the container that
+// Compose starts on that network, and /sys/class/net/<dev>/mtu of the device that `ip route get` gives.
+#[test]
+fn staging_network_fits_the_host_path() {
+    let project = Project::of(
+        &["compose.yaml", "deploy/staging/compose.override.yaml"],
+        "services: {mtu: {image: 'busybox:1.37', command: [cat, /sys/class/net/eth0/mtu]}}\n",
+    );
+    let out = project.compose(&["run", "--rm", "--no-deps", "mtu"]);
+    assert!(
+        out.status.success(),
+        "run: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mtu: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+    let out = Command::new("ip")
+        .args(["-o", "route", "get", "1.1.1.1"])
+        .output()
+        .unwrap();
+    let route = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "ip route get: {route}");
+    let mut words = route.split_whitespace();
+    let dev = words
+        .find(|w| *w == "dev")
+        .and_then(|_| words.next())
+        .unwrap_or_else(|| panic!("ip route get: no device in {route}"));
+    let host: u32 = std::fs::read_to_string(format!("/sys/class/net/{dev}/mtu"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        mtu <= host,
+        "the staging network has MTU {mtu}, the host's route ({dev}) {host}"
+    );
+}
+
 /// A Compose project of a test: the Compose files `files`, then an override file of the test (no published port), its
 /// own name (docs/spec/code.md#isolation), stopped with its volumes on drop, also when the test fails.
 struct Project {
