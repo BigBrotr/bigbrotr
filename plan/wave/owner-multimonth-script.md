@@ -2,6 +2,7 @@ Title: Owner: the held-out check of the multi-month row judges the peak disk nee
 Type: Task
 Labels: needs-owner
 Milestone: v0.3
+Depends on: v03-gates-multimonth-optimize-chain
 
 **Goal.** `tests/acceptance/v1.0-multimonth.sh` judges `docs/EXIT.md#v1.0` row 7 as the row now says: peak disk need at most 1.4 × the largest partition, no backlog rewrite over replaced parts, and the chain p95 during the hot `OPTIMIZE` printed beside the one before it.
 

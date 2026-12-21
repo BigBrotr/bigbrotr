@@ -378,7 +378,7 @@ Why: such a URL gives an anonymous reader nothing that a path that cannot exist 
 | Below a real path of haven (`/inbox/<words>`) | 36 and 37 pairs on 20 and 19 endpoints: the URL, the root and the random path below the real path give one `doc_norm`, that of the root |
 | Parent paths in the test corpus | 1,499 of the 16,346 bot URLs are below a parent path, on 70 endpoints and 86 pairs of endpoint and parent path; the 11 endpoints hold 190 of them |
 
-Release: v0.5.
+Release: v0.3 (step 1 of the endpoint test, without its NIP-11 GET, so that history walks once per endpoint: [collect.md#one-walk](collect.md#one-walk)), v0.5 (the whole test).
 
 <a id="alias-row"></a>
 ## What an alias row keeps
