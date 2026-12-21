@@ -1,11 +1,12 @@
 //! What the history of each relay holds, as collect's scheduler reads it from `sessions FINAL`: the written windows
 //! of its closed history sessions, its history sessions that ended refused, the asked windows of its closed live
-//! recoveries, and the bytes of its sessions of the last 24 h (docs/spec/collect.md#history-asks, #recovery-windows,
-//! #sessions, #scheduler rule 3), the history ends of a relay since its probe (docs/spec/collect.md#spot-checks, "3 in
-//! a row" and "Depth limit"); and from `sightings`, the newest id that a relay served, which its class probe asks for
-//! (docs/spec/collect.md#class), and the ids held elsewhere, which the spot check "absence of ids held elsewhere" and
-//! probe step 4 ask (docs/spec/collect.md#spot-checks). Each read is one statement, with the ClickHouse user of the
-//! store: `collect` in the role.
+//! recoveries, the bytes of its sessions of the last 24 h (docs/spec/collect.md#history-asks, #recovery-windows,
+//! #sessions, #scheduler rule 3), the sums of its closed history sessions per month (docs/spec/data.md#sessions), the
+//! history ends of a relay since its probe (docs/spec/collect.md#spot-checks, "3 in a row" and "Depth limit"); and
+//! from `sightings`, the newest id that a relay served, which its class probe asks for (docs/spec/collect.md#class),
+//! and the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask
+//! (docs/spec/collect.md#spot-checks). Each read is one statement, with the ClickHouse user of the store: `collect` in
+//! the role.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -40,6 +41,16 @@ pub struct Refused {
     pub t_to: u64,
     pub started_ms: i64,
     pub ended_ms: i64,
+}
+
+/// The closed history sessions of one relay in one month: the sums of their `found`, `bytes` and `pages`, and their
+/// number (docs/spec/data.md#sessions). A sum stops at `u64::MAX`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistorySum {
+    pub found: u64,
+    pub bytes: u64,
+    pub pages: u64,
+    pub sessions: u64,
 }
 
 /// One id of `sightings`.
@@ -347,6 +358,49 @@ impl Store {
                 relay = relay.0,
                 rows = bad,
                 "history sessions with no written window and no `since` and `until` in `filter`"
+            );
+        }
+        Ok(out)
+    }
+
+    /// Per relay and month, the sums of `found`, `bytes` and `pages` of its closed history sessions and their number:
+    /// what history has received (docs/spec/data.md#sessions). A month is the partition of rule 2 of
+    /// docs/spec/collect.md#scheduler, as `events` names it: 0 before 2020, 1 from 2040, else `YYYYMM` of the UTC
+    /// month. A session counts in the month of `t_to − 1`, the top second that it asked: that is the month of `t_from`
+    /// for a window that covers a second, as a history window lies in one month, and the month asked for a session that
+    /// covered nothing, whose final row sets `t_from = t_to`, the start of the next month when it asked a whole month.
+    /// `FINAL`: an open row and its final row count once. One statement over all of `sessions`, as `covered`.
+    pub async fn history_sums(
+        &self,
+    ) -> Result<BTreeMap<RelayId, BTreeMap<u32, HistorySum>>, Error> {
+        type Raw = (u32, u32, u64, u64, u64, u64);
+        // The sums have no alias: with `sum(found) AS found`, the `found` in it would name the alias.
+        let rows: Vec<Raw> = self
+            .clickhouse()
+            .query(&format!(
+                "WITH if(t_to = 0, 0, t_to - 1) AS top \
+                 SELECT relay, toUInt32(multiIf(top < 1577836800, 0, top >= 2208988800, 1, \
+                     toYYYYMM(toDateTime(least(top, 4294967295), 'UTC')))) AS month, \
+                   toUInt64(least(sum(toUInt128(found)), toUInt128(18446744073709551615))), \
+                   toUInt64(least(sum(toUInt128(bytes)), toUInt128(18446744073709551615))), \
+                   toUInt64(least(sum(toUInt128(pages)), toUInt128(18446744073709551615))), \
+                   count() \
+                 FROM sessions FINAL WHERE {HISTORY} AND status != 'open' \
+                 GROUP BY relay, month ORDER BY relay, month"
+            ))
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the history sums"))?;
+        let mut out: BTreeMap<RelayId, BTreeMap<u32, HistorySum>> = BTreeMap::new();
+        for (relay, month, found, bytes, pages, sessions) in rows {
+            out.entry(RelayId(relay)).or_default().insert(
+                month,
+                HistorySum {
+                    found,
+                    bytes,
+                    pages,
+                    sessions,
+                },
             );
         }
         Ok(out)
