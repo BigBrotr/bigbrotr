@@ -42,6 +42,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::maintain::RebuildDoc),
         },
         Document {
+            name: "notify",
+            major: 1,
+            schema: || schemars::schema_for!(crate::alerts::notify::NotifyDoc),
+        },
+        Document {
             name: "status.relay",
             major: 1,
             schema: || schemars::schema_for!(crate::status::RelayDoc),

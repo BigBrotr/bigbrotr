@@ -743,13 +743,14 @@ setup     backup none · notify off · heartbeat off
 `BackupLate` and `BackupVerifyFailed` exist only when a target is set; a set target that fails is an alert like any other ([flow.md#alerts](flow.md#alerts)). The document field is `setup` in `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)).
 
 ```json
-{ "format": "bigbrotr.notify/1", "type": "firing", "alert": "BackupLate", "verdict": "warn",
+{ "format": "bigbrotr.notify/1", "type": "firing", "alert": "BackupLate", "severity": "warn", "verdict": "warn",
   "instance": "attic", "bigbrotr": "0.5.0", "since": "2027-05-17T08:12:00Z",
-  "value": "last backup 31 h ago", "fix": ["bigbrotr backup run", "bigbrotr status"],
+  "value": "last backup 31 h ago", "says": "the backup schedule fails",
+  "fix": ["bigbrotr backup run", "bigbrotr backup list"],
   "doc": "https://bigbrotr.com/docs/0.5/alerts#backup-late" }
 ```
 
-`type` is `firing` or `resolved`. `instance` is `[identity] name` when set (v0.5), else `BIGBROTR_INSTANCE` from `.env`, which `init` writes as the name of the install folder (`bigbrotr` for `~/bigbrotr`); the operator may change it. Never the host name: inside a container that is the container id, which changes at each recreate. A notification names a relay by its id and host, never by its full URL, and carries no Nostr bytes and no secret.
+`type` is `firing` or `resolved`; `severity`, `says` and `fix` are those of the rule ([flow.md#alerts](flow.md#alerts)), `fix` as its commands. `instance` is `[identity] name` when set (v0.5), else `BIGBROTR_INSTANCE` from `.env`, which `init` writes as the name of the install folder (`bigbrotr` for `~/bigbrotr`); the operator may change it. Never the host name: inside a container that is the container id, which changes at each recreate. A notification names a relay by its id and host, never by its full URL, and carries no Nostr bytes and no secret.
 
 | Endpoint | Meaning |
 |---|---|

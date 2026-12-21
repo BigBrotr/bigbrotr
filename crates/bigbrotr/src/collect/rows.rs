@@ -224,6 +224,8 @@ pub(super) struct Seen {
     pub(super) paused: BTreeSet<String>,
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
+    /// The value of `RoleDown` for maintain at the tick (`alerts::maintain_down`).
+    pub(super) maintain_down: Option<String>,
 }
 
 /// The writer of the rows, on a PostgreSQL connection of its own that opens again after it ended.
@@ -283,13 +285,27 @@ impl Rows {
         hosts.into_iter().collect()
     }
 
-    /// The 10 s tick at `at`: what it saw of the running relays.
-    pub(super) async fn tick(&self, at: SystemTime) -> Seen {
+    /// The 10 s tick at `at`: what it saw of the running relays, and `RoleDown` of maintain.
+    pub(super) async fn tick(&mut self, at: SystemTime) -> Seen {
         let running: Vec<(RelayId, Status)> = read_actors(&self.actors)
             .iter()
             .map(|(relay, a)| (*relay, a.status()))
             .collect();
-        self.write(at, running).await
+        let mut seen = self.write(at, running).await;
+        seen.maintain_down = self.maintain_down(at).await;
+        seen
+    }
+
+    /// `RoleDown` for maintain at `at`, from its `role_status` row: collect evaluates this one rule, so a dead
+    /// evaluator shows in `status` (docs/spec/flow.md#alerts). A read that fails judges nothing; the next tick reads.
+    async fn maintain_down(&mut self, at: SystemTime) -> Option<String> {
+        match self.coordination.snapshot(0).await {
+            Ok(s) => crate::alerts::maintain_down(&s.roles, unix_ms(at)),
+            Err(e) => {
+                tracing::warn!(error = %e, "role status rows not read; the next tick reads them");
+                None
+            }
+        }
     }
 
     /// The stop: the last snapshot of each actor of the role, as `Handle::join` gave it.

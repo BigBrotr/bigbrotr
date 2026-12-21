@@ -99,6 +99,7 @@ pub(crate) fn rows(g: Governor) -> Rows {
         epochs: Vec::new(),
         marked_days: 0,
         postgres_schema: Some(5),
+        roles: Vec::new(),
     }
 }
 
@@ -518,4 +519,25 @@ fn store_part_without_sizes() {
     let mut g = governor(NOW, None);
     g.stages.as_object_mut().unwrap().remove("store");
     assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("record_bytes")));
+}
+
+// status::maintain_down_printed (the text of `alerts::collect_judges_maintain`). Property: a fresh part of collect that
+// carries `RoleDown` for maintain gives the verdict `fail` with the reason `RoleDown`, and the verdict line of
+// `status -q` prints it with the commands of its fix (the full text gets its verdict line with #637); a stale part judges nothing, and collect's own `RoleDown`
+// with its fix is the reason. Source of truth: docs/spec/flow.md#alerts (collect evaluates `RoleDown` for maintain, so a
+// dead evaluator shows in `status`; the fix of `RoleDown`) and docs/spec/cli.md#status (the verdict line).
+#[test]
+fn maintain_down_printed() {
+    let mut p = part(NOW - 1_000);
+    p["maintain_down"] = "maintain status row 31 s old".into();
+    let view = build(&rows(governor(NOW, Some(p.clone()))), &derived(), NOW).unwrap();
+    let line = "verdict\tfail · RoleDown · fix: docker compose ps; docker compose logs maintain\n";
+    let quiet = Style {
+        quiet: true,
+        ..PIPE
+    };
+    assert_eq!(text::status(&view, Variant::Lines, &quiet), line);
+    // The same part 31 s old: collect is stale, and its own fix is the reason.
+    let stale = build(&rows(governor(NOW, Some(p))), &derived(), NOW + 30_001).unwrap();
+    assert_eq!(stale.doc.verdict.fix, ["docker compose up -d collect"]);
 }

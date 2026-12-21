@@ -377,3 +377,98 @@ async fn copies_against_replay() {
     );
     assert_eq!(c.ingest.repeated_bodies_ratio, 0.0);
 }
+
+/// The `role_status` row of maintain at `at`, running or stopped cleanly.
+fn maintain_row(at: SystemTime, state: rows::role_status::State) -> rows::role_status::RoleStatus {
+    rows::role_status::RoleStatus {
+        role: rows::role_status::Role::Maintain,
+        at,
+        state,
+        since: at - Duration::from_secs(3_600),
+        fields: serde_json::Map::new(),
+    }
+}
+
+// alerts::collect_judges_maintain. Property: collect evaluates `RoleDown` for maintain at its own tick and carries it in
+// its part of the `governor` row: with the status row of maintain 31 s old the part says so, and `status` gives the
+// verdict `fail` with the reason `RoleDown` and the commands of its fix (its text: `status::maintain_down_printed`);
+// with the row 30 s old, with a row that says `stopped` (a clean stop) however old, and with no row, the part carries
+// nothing and the verdict is `ok`. Race: maintain writes its row while collect reads it; the read sees one whole row. A collect that went stale
+// judges nothing: its own `RoleDown` is the reason. Source of truth: docs/spec/flow.md#alerts ("collect evaluates only
+// `RoleDown` for maintain"; `RoleDown` and its fix) and #status (stale at 30 s), the rows written here.
+#[tokio::test]
+async fn collect_judges_maintain() {
+    use crate::status;
+    let db = TempDb::new().await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let d = crate::status::tests::derived();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let base = SystemTime::now();
+    let judged = |c: &Collect| c.maintain_down.clone();
+    role.tick(base).await;
+    assert_eq!(judged(&part(&db).await), None, "no row of maintain");
+    let running = rows::role_status::State::Running;
+    let stopped = rows::role_status::State::Stopped;
+    for (age_s, state, down) in [
+        (30, running, None),
+        (31, running, Some("maintain status row 31 s old")),
+        (86_400, stopped, None),
+    ] {
+        let at = base + Duration::from_secs(10);
+        rows::role_status::upsert(
+            db.postgres(),
+            &maintain_row(at - Duration::from_secs(age_s), state),
+        )
+        .await
+        .unwrap();
+        role.tick(at).await;
+        assert_eq!(
+            judged(&part(&db).await).as_deref(),
+            down,
+            "{age_s} s {state:?}"
+        );
+        let view = status::build(&status::read(&mut c).await.unwrap(), &d, unix_ms(at)).unwrap();
+        let v = &view.doc.verdict;
+        if down.is_some() {
+            assert_eq!(
+                (v.state, v.reason.as_deref(), v.fix.clone()),
+                (
+                    bigbrotr_core::doc::VerdictState::Fail,
+                    Some("RoleDown"),
+                    vec![
+                        "docker compose ps".to_owned(),
+                        "docker compose logs maintain".to_owned()
+                    ]
+                )
+            );
+        } else {
+            assert_eq!(
+                v.state,
+                bigbrotr_core::doc::VerdictState::Ok,
+                "{age_s} s {state:?}"
+            );
+        }
+    }
+
+    // The race: maintain upserts its row while collect's tick reads it.
+    let at = base + Duration::from_secs(20);
+    let late = maintain_row(at - Duration::from_secs(40), running);
+    let (wrote, ()) = tokio::join!(
+        rows::role_status::upsert(db.postgres(), &late),
+        role.tick(at)
+    );
+    wrote.unwrap();
+    let carried = judged(&part(&db).await);
+    assert!(
+        [None, Some("maintain status row 40 s old".to_owned())].contains(&carried),
+        "{carried:?}"
+    );
+
+    // collect stale: the part judged maintain down, but the reason is collect's own stale row.
+    role.tick(at + Duration::from_secs(1)).await;
+    assert!(judged(&part(&db).await).is_some());
+    let later = unix_ms(at) + 31_001 + 1_000;
+    let view = status::build(&status::read(&mut c).await.unwrap(), &d, later).unwrap();
+    assert_eq!(view.doc.verdict.fix, ["docker compose up -d collect"]);
+    role.stop().await;
+}

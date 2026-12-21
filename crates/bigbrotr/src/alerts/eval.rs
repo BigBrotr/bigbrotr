@@ -1,0 +1,221 @@
+//! One evaluation of every rule at one tick of maintain (docs/spec/flow.md#alerts): pure over the inputs, what the
+//! ticks before left (`Previous`) and the clock, so a test drives it over any span of injected time. It gives the
+//! `alert_state` row of each rule (kept in `Previous`), the rules that started or ended at this tick and the verdict.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::doc::{Verdict, VerdictState};
+use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
+
+use super::{Inputs, RESTARTS_MS, RULES, Rule, Severity, rule};
+
+/// What the evaluation keeps from one tick to the next: per rule the onset of its condition and its row, the last
+/// reading of the engine counter of rejected inserts, and the starts of each role.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Previous {
+    rules: BTreeMap<&'static str, Held>,
+    /// The column `rejected` of the `governor` row at the last reading that had one.
+    rejected: Option<u64>,
+    /// Per role: the start of its run at the last reading, and the starts seen in the last 10 min.
+    starts: BTreeMap<&'static str, (i64, VecDeque<i64>)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Held {
+    /// Since when the condition holds, Unix ms; `None` while it does not.
+    onset: Option<i64>,
+    /// The row of the rule as the last evaluation gave it; `None` for a rule with no row yet.
+    row: Option<Alert>,
+}
+
+/// A rule that started (`Firing`) or ended (`Resolved`) at this tick, with its row: what goes to `notify_url`.
+#[derive(Clone, Debug)]
+pub(crate) struct Change {
+    pub(crate) rule: &'static Rule,
+    pub(crate) row: Alert,
+}
+
+/// The result of one evaluation.
+#[derive(Clone, Debug)]
+pub(crate) struct Evaluation {
+    /// The rules that started or ended at this tick, in the order of `RULES`.
+    pub(crate) changes: Vec<Change>,
+    pub(crate) verdict: Verdict,
+    /// What the next evaluation reads as its `Previous`, with the row of each rule.
+    pub(crate) next: Previous,
+}
+
+impl Previous {
+    /// The `alert_state` row of each rule that exists here or fired here, in the order of `RULES`: what maintain
+    /// writes at each tick.
+    pub(crate) fn rows(&self) -> Vec<&Alert> {
+        RULES
+            .iter()
+            .filter_map(|r| self.rules.get(r.name)?.row.as_ref())
+            .collect()
+    }
+
+    /// The answer of the post of the change of `alert` sent at `at_ms`: `notified_at` and `notify_error` of its row,
+    /// the last delivery to `notify_url` (docs/spec/flow.md#alerts, the alert state).
+    pub(crate) fn delivered(&mut self, alert: &str, at_ms: i64, error: Option<String>) {
+        if let Some(row) = self.rules.get_mut(alert).and_then(|held| held.row.as_mut()) {
+            row.notified_at = Some(at(at_ms));
+            row.notify_error = error;
+        }
+    }
+
+    /// The inputs with what only the ticks before tell, and the memory of this tick: the rejected inserts since the
+    /// last reading (a value below it is a server restart: the new value), and the starts of each role in the last 10
+    /// min.
+    fn count(&self, i: &Inputs, now_ms: i64) -> (Inputs, Previous) {
+        let mut next = self.clone();
+        let mut counted = i.clone();
+        counted.rejected_inserts = match (self.rejected, i.rejected_total) {
+            (Some(last), Some(now)) if now < last => Some(now),
+            (Some(last), Some(now)) => Some(now - last),
+            _ => None,
+        };
+        next.rejected = i.rejected_total.or(self.rejected);
+        for r in &mut counted.roles {
+            let (since, seen) = next
+                .starts
+                .entry(r.role)
+                .or_insert_with(|| (r.since_ms, VecDeque::new()));
+            if *since != r.since_ms {
+                *since = r.since_ms;
+                seen.push_back(now_ms);
+            }
+            while seen.front().is_some_and(|t| now_ms - t > RESTARTS_MS) {
+                seen.pop_front();
+            }
+            r.restarts = seen.len();
+        }
+        (counted, next)
+    }
+}
+
+/// The instant of `alert_state` at Unix ms `ms`.
+fn at(ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
+
+fn severity(r: &Rule) -> alert_state::Severity {
+    match r.severity {
+        Severity::Critical => alert_state::Severity::Critical,
+        Severity::Warn | Severity::Warning => alert_state::Severity::Warn,
+    }
+}
+
+/// Every rule on `i` at `now_ms` after `prev` (docs/spec/flow.md#alerts). A condition fires its rule once it has held
+/// for the hold time of the rule, a clause `at_once` at once; a firing rule ends at the first tick its condition does
+/// not hold. `since` is the instant the rule fired and never moves while it fires; `resolved_at` the instant it ended.
+/// A rule that does not exist here (a backup rule with no target) has no row, and ends when it fired before. The
+/// verdict: `fail` when a `critical` rule fires (a stale role is `RoleDown`), `warn` when any other rule or warning
+/// fires, else `ok`; its reason is the first firing `critical` rule in the order of `RULES`, else the first firing one.
+pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
+    let (i, mut next) = prev.count(i, now_ms);
+    let hold_ms = |r: &Rule| i64::try_from(r.hold_s.saturating_mul(1000)).unwrap_or(i64::MAX);
+    let mut changes = Vec::new();
+    for r in RULES {
+        let held = next.rules.remove(r.name).unwrap_or_default();
+        let exists = (r.exists)(&i);
+        let holds = if exists { (r.condition)(&i) } else { None };
+        let onset = holds.as_ref().map(|_| held.onset.unwrap_or(now_ms));
+        let firing = held.row.as_ref().is_some_and(|w| w.state == State::Firing);
+        let value = exists
+            .then(|| r.at_once.and_then(|f| f(&i)))
+            .flatten()
+            .or_else(|| {
+                holds.filter(|_| firing || onset.is_some_and(|o| now_ms - o >= hold_ms(r)))
+            });
+        let kept = |w: &Alert| (w.notified_at, w.notify_error.clone());
+        let (notified_at, notify_error) = held.row.as_ref().map(kept).unwrap_or_default();
+        let row = match (value, held.row) {
+            (Some(value), Some(w)) if firing => Some(Alert {
+                severity: severity(r),
+                value: Some(value),
+                ..w
+            }),
+            (Some(value), _) => {
+                let row = Alert {
+                    alert: r.name.to_owned(),
+                    severity: severity(r),
+                    state: State::Firing,
+                    since: Some(at(now_ms)),
+                    value: Some(value),
+                    resolved_at: None,
+                    notified_at,
+                    notify_error,
+                };
+                changes.push(Change {
+                    rule: r,
+                    row: row.clone(),
+                });
+                Some(row)
+            }
+            (None, Some(w)) if firing => {
+                let row = Alert {
+                    state: State::Resolved,
+                    resolved_at: Some(at(now_ms)),
+                    ..w
+                };
+                changes.push(Change {
+                    rule: r,
+                    row: row.clone(),
+                });
+                Some(row)
+            }
+            (None, Some(w)) => Some(w),
+            (None, None) => exists.then(|| Alert {
+                alert: r.name.to_owned(),
+                severity: severity(r),
+                state: State::Resolved,
+                since: None,
+                value: None,
+                resolved_at: None,
+                notified_at: None,
+                notify_error: None,
+            }),
+        };
+        next.rules.insert(r.name, Held { onset, row });
+    }
+    let verdict = verdict(&next.rows());
+    Evaluation {
+        changes,
+        verdict,
+        next,
+    }
+}
+
+/// The verdict of the firing rows (docs/spec/flow.md#alerts, "Severity and verdict").
+fn verdict(rows: &[&Alert]) -> Verdict {
+    let firing: Vec<&'static Rule> = rows
+        .iter()
+        .filter(|w| w.state == State::Firing)
+        .filter_map(|w| rule(&w.alert))
+        .collect();
+    let first = firing
+        .iter()
+        .find(|r| r.severity == Severity::Critical)
+        .or_else(|| firing.first());
+    match first {
+        None => Verdict {
+            state: VerdictState::Ok,
+            reason: None,
+            fix: Vec::new(),
+        },
+        Some(r) => Verdict {
+            state: if r.severity == Severity::Critical {
+                VerdictState::Fail
+            } else {
+                VerdictState::Warn
+            },
+            reason: Some(r.name.to_owned()),
+            fix: r.commands(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests;

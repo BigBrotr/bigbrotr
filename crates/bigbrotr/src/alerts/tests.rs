@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use bigbrotr_core::doc::RoleState;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status::{self, Tick};
 use bigbrotr_store::testkit::TempDb;
@@ -130,21 +131,33 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
     (start, hold_s)
 }
 
-/// Each rule: the eight alerts and two warnings of v0.2 (#556) and `CommitSlow` of v0.3 (#1895). The clause of its
-/// condition cell that the rule holds, and the input that the clause names, set in the units of `Start`.
+/// A row of `RoleDown` input: `role` with a heartbeat `age_ms` old, running since `NOW`.
+fn role(role: &'static str, age_ms: i64) -> RoleRow {
+    RoleRow {
+        role,
+        age_ms,
+        stopped: false,
+        since_ms: NOW,
+        restarts: 0,
+    }
+}
+
+/// Each rule whose condition cell the parser reads: the eight alerts and two warnings of v0.2 (#556) and `CommitSlow`
+/// of v0.3 (#1895). The clause of its condition cell that the rule holds, and the input that the clause names, set in
+/// the units of `Start`.
 type Set = fn(&mut Inputs, f64);
 const PROBES: [(&str, usize, Set); 11] = [
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
-    ("HistoryCreditZero", 0, |i, v| i.credit = v as u64),
+    ("HistoryCreditZero", 0, |i, v| i.credit = Some(v as u64)),
     ("InsertRejected", 0, |i, v| {
         i.rejected_inserts = Some(v as u64)
     }),
     ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
-    ("DiskLow", 1, |i, v| i.disk_free = v as u64),
+    ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
     ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v)),
     ("SoleSourceHigh", 0, |i, v| i.sole_source = Some((7, v))),
     ("RoleDown", 0, |i, v| {
-        i.roles = vec![("collect", (v * 1000.0) as i64)]
+        i.roles = vec![role("collect", (v * 1000.0) as i64)]
     }),
     ("PartsHigh", 0, |i, v| i.parts = Some(v)),
     ("ChainSlow", 0, |i, v| i.chain = Some(v)),
@@ -163,19 +176,95 @@ fn holding(i: &Inputs) -> Vec<&'static str> {
 }
 
 fn rule(name: &str) -> &'static Rule {
-    RULES.iter().find(|r| r.name == name).unwrap()
+    super::rule(name).unwrap()
 }
 
 /// The inputs of a running, calm installation: the status rows of the `status` tests at `NOW`.
-fn calm() -> Inputs {
-    inputs(&rows(governor(NOW, Some(part(NOW)))), &[], &derived(), NOW).unwrap()
+pub(super) fn calm() -> Inputs {
+    inputs(
+        &rows(governor(NOW, Some(part(NOW)))),
+        &[],
+        &derived(),
+        &Beside::default(),
+        NOW,
+    )
+    .unwrap()
 }
 
-// Property: the list holds exactly the eight alerts and two warnings of v0.2 and `CommitSlow`, once each; each has
-// the severity, what it says and the fix of its row, and the hold time and the start value of the clause of its
-// condition that it holds: at the start value the condition does not hold, 1% past it, it does. Source of truth: the
-// alerts table and the warnings table of docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556 and
-// #1895.
+/// The rules of v0.3 whose condition cell names no single start value that the parser reads: the start value of each,
+/// written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
+type Edit = fn(&mut Inputs);
+const BY_HAND: [(&str, Edit, Edit); 6] = [
+    // more than 5% of the active hosts: 1 of 20 is 5%, 2 of 39 is above.
+    (
+        "RefusedHigh",
+        |i| i.refused_hosts = (1, 20),
+        |i| i.refused_hosts = (2, 39),
+    ),
+    (
+        "BackupLate",
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(26 * 3_600_000),
+                chain_bad: None,
+            })
+        },
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(26 * 3_600_000 + 1),
+                chain_bad: None,
+            })
+        },
+    ),
+    (
+        "ListedRelayDown",
+        |i| i.listed_down = Vec::new(),
+        |i| {
+            i.listed_down = vec![RelayDown {
+                relay: 9,
+                host: "relay.example.org".into(),
+                health: "flaky",
+            }]
+        },
+    ),
+    (
+        "BackupVerifyFailed",
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(0),
+                chain_bad: Some(0),
+            })
+        },
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(0),
+                chain_bad: Some(1),
+            })
+        },
+    ),
+    (
+        "RecordPartBroken",
+        |i| i.record_parts_broken = Some(0),
+        |i| i.record_parts_broken = Some(1),
+    ),
+    (
+        "ScrubFailed",
+        |i| i.scrub_failed = Some(0),
+        |i| i.scrub_failed = Some(1),
+    ),
+];
+
+/// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", the others at once.
+fn hold_by_hand(name: &str) -> u64 {
+    if name == "ListedRelayDown" { 300 } else { 0 }
+}
+
+// Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
+// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`), once
+// each; each has the severity, what it says and the fix of its row, and the hold time and the start value of its
+// condition: at the start value the condition does not hold, past it, it does. `DerivedLag`, `TextIndexStopped` and
+// `RelayMapCycle` are rows of later releases. Source of truth: the alerts table and the warnings table of
+// docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
     // The parser on the forms of the table: a hold time, one before a parenthesis, a second clause, a multiple, the
@@ -201,7 +290,11 @@ fn rules_match_spec() {
         (Start::Above(30.0), 0)
     );
     let spec = spec_rows(&flow_md());
-    let probed: BTreeSet<&str> = PROBES.iter().map(|p| p.0).collect();
+    let probed: BTreeSet<&str> = PROBES
+        .iter()
+        .map(|p| p.0)
+        .chain(BY_HAND.iter().map(|p| p.0))
+        .collect();
     let names: Vec<&str> = RULES.iter().map(|r| r.name).collect();
     assert_eq!(names.iter().copied().collect::<BTreeSet<_>>(), probed);
     assert_eq!(names.len(), probed.len(), "a rule twice: {names:?}");
@@ -247,6 +340,30 @@ fn rules_match_spec() {
         set(&mut i, over);
         assert_eq!(holding(&i), [name], "{name} past {start:?}");
     }
+    for (name, under, over) in BY_HAND {
+        let r = rule(name);
+        let row = spec.iter().find(|s| s.name == name).unwrap();
+        let severity = match row.severity.as_deref() {
+            Some("critical") => Severity::Critical,
+            _ => Severity::Warn,
+        };
+        assert_eq!(
+            (r.severity, r.says, r.fix, r.hold_s),
+            (
+                severity,
+                row.says.as_str(),
+                row.fix.as_str(),
+                hold_by_hand(name)
+            ),
+            "{name}"
+        );
+        assert_eq!(row.severity.as_deref(), Some(r.severity.word()), "{name}");
+        let mut i = base.clone();
+        under(&mut i);
+        assert_eq!(holding(&i), Vec::<&str>::new(), "{name} at the start value");
+        over(&mut i);
+        assert_eq!(holding(&i), [name], "{name} past the start value");
+    }
 }
 
 // Property: the anchor is the alerts page of this release (`<major>.<minor>`) with the name in lower case and a
@@ -284,15 +401,15 @@ fn conditions_at_start_values() {
         ),
         (
             "HistoryCreditZero",
-            |i| i.credit = 0,
-            |i| i.credit = 1,
+            |i| i.credit = Some(0),
+            |i| i.credit = Some(1),
             "credit 0",
         ),
         (
             "InsertRejected",
             |i| i.rejected_inserts = Some(1),
             |i| i.rejected_inserts = Some(0),
-            "rejected inserts in the last governor tick: 1",
+            "rejected inserts since the last tick: 1",
         ),
         (
             "RepeatedBodies",
@@ -302,8 +419,8 @@ fn conditions_at_start_values() {
         ),
         (
             "DiskLow",
-            |i| i.disk_free = 20_000_000_000 - 1,
-            |i| i.disk_free = 20_000_000_000,
+            |i| i.disk_free = Some(20_000_000_000 - 1),
+            |i| i.disk_free = Some(20_000_000_000),
             "free 20.00 GB below 20.00 GB",
         ),
         (
@@ -326,8 +443,8 @@ fn conditions_at_start_values() {
         ),
         (
             "RoleDown",
-            |i| i.roles = vec![("collect", 30_001)],
-            |i| i.roles = vec![("collect", 30_000)],
+            |i| i.roles = vec![role("collect", 30_001)],
+            |i| i.roles = vec![role("collect", 30_000)],
             "collect status row 30 s old",
         ),
         (
@@ -363,6 +480,8 @@ fn conditions_at_start_values() {
     }
     let unread = Inputs {
         live_lag_p95_s: None,
+        credit: None,
+        disk_free: None,
         rejected_inserts: None,
         repeated_bodies: None,
         clock_offset_s: None,
@@ -376,28 +495,51 @@ fn conditions_at_start_values() {
     assert_eq!(holding(&unread), Vec::<&str>::new());
 }
 
-// Property: `InsertRejected` reads the inserts that the engine rejected in the last governor tick, never the column
-// `rejected`, the engine counter since its start: a row whose counter stays at 1 after one refusal holds nothing at the
-// ticks after it (0 in the tick), nor at a tick that measured nothing (no key); one refusal in the tick makes the rule,
-// and no other, hold. Source of truth: docs/spec/flow.md#status (`rejected_inserts`, the rejected inserts of its tick:
-// the column `rejected` is the engine counter) and #alerts (the alert ends after the refusal).
+// Property: `InsertRejected` reads the column `rejected` of the `governor` row, the engine counter since its start, and
+// compares it with the reading of the tick before: the first reading fires nothing, one more rejected insert fires the
+// rule, a counter that stays fires nothing, so the alert ends; a counter below the last one is a server restart, and
+// its value counts whole. The key `stages.store.rejected_inserts` of one governor tick is never read: a job's tick with
+// no key, or a key of 0, loses no refusal that the column holds. Source of truth: docs/spec/flow.md#status (the column
+// is the counter since the start; `InsertRejected` compares it with its own last reading) and #governor (a value below
+// the last one: the new value); the finding on #558.
 #[test]
-fn insert_rejected_reads_the_tick() {
-    let at_tick = |key: Option<u64>| {
+fn insert_rejected_reads_the_column() {
+    let at = |rejected: i64, key: Option<u64>| {
         let mut g = governor(NOW, Some(part(NOW)));
-        g.rejected = 1;
+        g.rejected = rejected;
         if let Some(n) = key {
             g.stages["store"]["rejected_inserts"] = n.into();
         }
-        inputs(&rows(g), &[], &derived(), NOW).unwrap()
+        inputs(&rows(g), &[], &derived(), &Beside::default(), NOW).unwrap()
     };
-    assert_eq!(holding(&at_tick(None)), Vec::<&str>::new());
-    assert_eq!(holding(&at_tick(Some(0))), Vec::<&str>::new());
-    let i = at_tick(Some(1));
-    assert_eq!(holding(&i), ["InsertRejected"]);
+    let mut prev = Previous::default();
+    let mut firing = Vec::new();
+    for (rejected, key, fires) in [
+        (4, Some(9), false),
+        (5, None, true),
+        (5, Some(1), false),
+        (5, Some(0), false),
+        (2, None, true),
+        (2, None, false),
+    ] {
+        let e = evaluate(&at(rejected, key), &prev, NOW);
+        prev = e.next;
+        let now: Vec<&str> = prev
+            .rows()
+            .iter()
+            .filter(|r| r.state == alert_state::State::Firing)
+            .map(|r| r.alert.as_str())
+            .collect();
+        assert_eq!(now.contains(&"InsertRejected"), fires, "{rejected} {key:?}");
+        firing.push(now.contains(&"InsertRejected"));
+    }
+    assert_eq!(firing, [false, true, false, false, true, false]);
+    // The value names the rejected inserts since the reading before: 2 after a restart from 5.
+    let mut i = at(2, None);
+    i.rejected_inserts = Some(2);
     assert_eq!(
         (rule("InsertRejected").condition)(&i).as_deref(),
-        Some("rejected inserts in the last governor tick: 1")
+        Some("rejected inserts since the last tick: 2")
     );
 }
 
@@ -420,11 +562,11 @@ async fn relay(db: &TempDb, url: &str, share: Option<f32>) -> i32 {
     id
 }
 
-// Property: from the status rows in PostgreSQL, read by a login that may only read, a `governor` row with one
-// rejected insert in its tick, credit 0 and an epoch transaction limit of 15 s gives inputs on which
-// `InsertRejected`, `HistoryCreditZero` and `CommitSlow` hold and no other rule, and no `alert_state` row is written: relay shares of NULL (not measured), of NaN and of 0.4% hold
-// nothing. Source of truth: docs/spec/flow.md#alerts (the rules, and Release: v0.2 evaluates no rule) and #status
-// (`rejected_inserts`), the rows written here.
+// Property: from the status rows in PostgreSQL, read by a login that may only read, a `governor` row with credit 0, an
+// engine counter of 1 rejected insert and an epoch transaction limit of 15 s gives inputs on which `HistoryCreditZero`
+// and `CommitSlow` hold and no other rule, with the counter read from the column, and no `alert_state` row is written:
+// relay shares of NULL (not measured), of NaN and of 0.4% hold nothing. Source of truth: docs/spec/flow.md#alerts (the
+// rules; the inputs write nothing) and #status (the column `rejected`), the rows written here.
 #[tokio::test]
 async fn inputs_from_status_rows() {
     let db = TempDb::new().await;
@@ -463,18 +605,18 @@ async fn inputs_from_status_rows() {
     let (rows, relays) = got.unwrap();
     assert_eq!(relays.len(), 3);
     let hostile = relays.iter().find(|l| l.url == hostile.as_str()).unwrap();
-    let i = inputs(&rows, &relays, &derived(), NOW).unwrap();
+    let i = inputs(&rows, &relays, &derived(), &Beside::default(), NOW).unwrap();
+    let ages: Vec<(&str, i64)> = i.roles.iter().map(|r| (r.role, r.age_ms)).collect();
     assert_eq!(
-        (i.sole_source, i.roles.clone()),
+        (i.sole_source, ages, i.rejected_total),
         (
             Some((hostile.row.tick.relay, f64::from(0.004_f32))),
-            vec![("collect", 2_000)]
+            vec![("collect", 2_000)],
+            Some(1)
         )
     );
-    assert_eq!(
-        holding(&i),
-        ["HistoryCreditZero", "InsertRejected", "CommitSlow"]
-    );
+    // The counter alone holds no rule: `InsertRejected` needs the reading of a tick before (`Previous`).
+    assert_eq!(holding(&i), ["HistoryCreditZero", "CommitSlow"]);
     let written: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM alert_state", &[])
@@ -499,6 +641,7 @@ async fn inputs_hostile_and_race() {
             &rows(governor(NOW, Some(serde_json::json!("garbage")))),
             &[],
             &derived(),
+            &Beside::default(),
             NOW
         ),
         Err(Unread::Collect(_))
@@ -510,7 +653,14 @@ async fn inputs_hostile_and_race() {
         .await
         .unwrap();
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let i = inputs(&read(&mut c).await.unwrap(), &[], &d, NOW).unwrap();
+    let i = inputs(
+        &read(&mut c).await.unwrap(),
+        &[],
+        &d,
+        &Beside::default(),
+        NOW,
+    )
+    .unwrap();
     assert_eq!(i.roles, Vec::new());
     assert_eq!(holding(&i), Vec::<&str>::new());
 
@@ -532,7 +682,7 @@ async fn inputs_hostile_and_race() {
             view.doc.roles.collect.unwrap().state == RoleState::Stale,
             stale
         );
-        let i = inputs(&rows, &relays, &d, NOW).unwrap();
+        let i = inputs(&rows, &relays, &d, &Beside::default(), NOW).unwrap();
         let mut want = vec!["SoleSourceHigh"];
         if stale {
             want.push("RoleDown");
@@ -589,7 +739,14 @@ async fn commit_slow_reads_the_governor_row() {
         row::upsert(db.postgres(), &with_limit(NOW, key.clone()))
             .await
             .unwrap();
-        let i = inputs(&read(&mut c).await.unwrap(), &[], &d, NOW).unwrap();
+        let i = inputs(
+            &read(&mut c).await.unwrap(),
+            &[],
+            &d,
+            &Beside::default(),
+            NOW,
+        )
+        .unwrap();
         assert_eq!(i.commit_limit_ms, read_back, "{key:?}");
         let want: &[&str] = if read_back.is_some_and(|ms| ms > 5_000) {
             &["CommitSlow"]
@@ -598,7 +755,14 @@ async fn commit_slow_reads_the_governor_row() {
         };
         assert_eq!(holding(&i), want, "{key:?}");
     }
-    let i = inputs(&read(&mut c).await.unwrap(), &[], &d, NOW).unwrap();
+    let i = inputs(
+        &read(&mut c).await.unwrap(),
+        &[],
+        &d,
+        &Beside::default(),
+        NOW,
+    )
+    .unwrap();
     assert_eq!(
         (r.condition)(&i).as_deref(),
         Some(format!("epoch transaction limit {} ms", u64::MAX).as_str())
@@ -613,14 +777,28 @@ async fn commit_slow_reads_the_governor_row() {
         row::upsert(db.postgres(), &with_limit(ms, Some(15_000.into())))
             .await
             .unwrap();
-        let i = inputs(&read(&mut c).await.unwrap(), &[], &d, ms).unwrap();
+        let i = inputs(
+            &read(&mut c).await.unwrap(),
+            &[],
+            &d,
+            &Beside::default(),
+            ms,
+        )
+        .unwrap();
         assert_eq!(holding(&i), ["CommitSlow"], "at +{} ms", ms - start);
     }
     let back = start + 610_000;
     row::upsert(db.postgres(), &with_limit(back, Some(5_000.into())))
         .await
         .unwrap();
-    let i = inputs(&read(&mut c).await.unwrap(), &[], &d, back).unwrap();
+    let i = inputs(
+        &read(&mut c).await.unwrap(),
+        &[],
+        &d,
+        &Beside::default(),
+        back,
+    )
+    .unwrap();
     assert_eq!(holding(&i), Vec::<&str>::new());
 
     // collect's last tick, then a job's tick with no part of collect: the row keeps the part, not the limit.
@@ -642,7 +820,7 @@ async fn commit_slow_reads_the_governor_row() {
             .get("collect")
             .is_some()
     );
-    let i = inputs(&rows, &[], &d, NOW).unwrap();
+    let i = inputs(&rows, &[], &d, &Beside::default(), NOW).unwrap();
     assert_eq!((i.commit_limit_ms, holding(&i)), (None, Vec::new()));
 
     // Two readers race an upsert from 15000 ms at NOW - 10 s to 5000 ms at NOW.
@@ -661,7 +839,7 @@ async fn commit_slow_reads_the_governor_row() {
     );
     wrote.unwrap();
     for rows in [first.unwrap(), second.unwrap()] {
-        let i = inputs(&rows, &[], &d, NOW).unwrap();
+        let i = inputs(&rows, &[], &d, &Beside::default(), NOW).unwrap();
         let at_ms = status::build(&rows, &d, NOW).unwrap().governor.at_ms;
         assert!(
             [(NOW - 10_000, Some(15_000)), (NOW, Some(5_000))]
@@ -670,4 +848,50 @@ async fn commit_slow_reads_the_governor_row() {
             i.commit_limit_ms
         );
     }
+}
+
+// alerts::rules_file_matches_code. Property: every rule has a severity, a `fix` and a unique anchor `alerts#<kebab-name>`,
+// and the generated Prometheus rules file holds each rule once, in the order of the list, with its severity word, what
+// it says, its `fix` and its anchor, each as written in the rule; a `fix` with quotes, backticks and brackets stays one
+// scalar of the file. Source of truth: docs/spec/flow.md#alerts ("the generated Prometheus rules file show[s] the same
+// `fix` and anchor"), the rule list, and the file parsed back line by line here.
+#[test]
+fn rules_file_matches_code() {
+    let file = super::rules_file::rules_file();
+    let anchors: BTreeSet<String> = RULES.iter().map(|r| anchor(r.name)).collect();
+    assert_eq!(anchors.len(), RULES.len());
+    let mut rules = file.split("\n      - alert: ").skip(1);
+    for r in RULES {
+        assert!(!r.fix.is_empty() && !r.says.is_empty(), "{}", r.name);
+        assert!(anchor(r.name).contains("/alerts#"), "{}", r.name);
+        let block = rules
+            .next()
+            .unwrap_or_else(|| panic!("{}: not in the file", r.name));
+        let value = |key: &str| -> String {
+            let line = block
+                .lines()
+                .find_map(|l| l.trim().strip_prefix(&format!("{key}: ")))
+                .unwrap_or_else(|| panic!("{}: no {key}", r.name));
+            if line.starts_with('"') {
+                serde_json::from_str(line).unwrap()
+            } else {
+                line.to_owned()
+            }
+        };
+        assert_eq!(block.lines().next(), Some(r.name));
+        assert_eq!(
+            value("expr"),
+            format!("bb_jobs_alerts_firing{{alert=\"{}\"}} == 1", r.name)
+        );
+        assert_eq!(value("severity"), r.severity.word());
+        assert_eq!(value("summary"), r.says);
+        assert_eq!(value("fix"), r.fix);
+        assert_eq!(value("doc"), anchor(r.name));
+    }
+    assert!(
+        rules.next().is_none(),
+        "a rule in the file that the list lacks"
+    );
+    // The fix of `RecordPartBroken` holds brackets and parentheses; that of `ClockOffset` a parenthesis and backticks.
+    assert!(file.contains("[deploy.md#restore](deploy.md#restore)"));
 }

@@ -1,0 +1,503 @@
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use bigbrotr_core::doc::VerdictState;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::testkit::TempDb;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use super::*;
+use crate::alerts::tests::calm;
+use crate::alerts::{Backup, Beside, Previous, evaluate, inputs};
+use crate::status::read;
+use crate::status::tests::{NOW, derived, governor, hostile_relay, part};
+
+/// One request that the receiver got: method, path, `User-Agent`, body.
+#[derive(Debug)]
+struct Got {
+    method: String,
+    path: String,
+    user_agent: String,
+    body: Vec<u8>,
+}
+
+/// How the receiver answers each request.
+#[derive(Clone, Copy)]
+enum Answering {
+    Status(u16),
+    /// Reads the request and never answers.
+    Never,
+}
+
+/// A local HTTP/1 receiver on a port of its own: each request it reads goes to the channel. The URL has a secret in
+/// its path and query, as a webhook URL does.
+async fn receiver(answering: Answering) -> (Uri, mpsc::UnboundedReceiver<Got>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let (head, length) = loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0, "the request ended early");
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8(buf[..end].to_vec()).unwrap();
+                        let length = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .map(str::to_owned)
+                            })
+                            .map_or(0, |n| n.trim().parse::<usize>().unwrap());
+                        buf.drain(..end + 4);
+                        break (head, length);
+                    }
+                };
+                while buf.len() < length {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let mut first = head.lines().next().unwrap().split(' ');
+                let header = |name: &str| {
+                    head.lines()
+                        .find_map(|l| {
+                            l.split_once(": ")
+                                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                        })
+                        .map_or(String::new(), |(_, v)| v.to_owned())
+                };
+                let _ = tx.send(Got {
+                    method: first.next().unwrap().to_owned(),
+                    path: first.next().unwrap().to_owned(),
+                    user_agent: header("user-agent"),
+                    body: buf,
+                });
+                match answering {
+                    Answering::Status(code) => {
+                        let answer = format!(
+                            "HTTP/1.1 {code} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        );
+                        socket.write_all(answer.as_bytes()).await.unwrap();
+                    }
+                    Answering::Never => std::future::pending::<()>().await,
+                }
+            });
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}/hook/secret-path-7f3a?token=secret-query-9c1e")
+        .parse()
+        .unwrap();
+    (url, rx)
+}
+
+/// A courier with `notify` and `heartbeat` as its targets.
+fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
+    let targets = Targets {
+        notify: notify.map(|url| Target {
+            name: "notify_url",
+            url,
+        }),
+        heartbeat: heartbeat.map(|url| Target {
+            name: "heartbeat_url",
+            url,
+        }),
+    };
+    Courier::new(targets, "attic".to_owned()).unwrap()
+}
+
+// alerts::notify_delivers. Property: a local webhook receives one `bigbrotr.notify/1` POST with `firing` when a rule
+// starts and one with `resolved` when it ends, each with the rule's severity, what it says, its fix commands and its
+// anchor, the verdict of the tick, the installation name, `since` in RFC 3339 UTC and the `User-Agent` of
+// docs/spec/collect.md#user-agent; the body is valid under the committed schema of the document. A webhook that answers
+// 503 gets the first attempt and 3 retries, at 1, 5 and 15 min of injected time and at no tick before each, every
+// failure counted and the error "HTTP 503"; then nothing more. A webhook that never answers does not hold the tick: the
+// tick is no `async fn`, the next tick runs, and the request stays in its task. Source of truth: docs/spec/flow.md#alerts
+// ("Where alerts go"), docs/spec/deploy.md#monitoring (the body), the requests the receiver read.
+#[tokio::test]
+async fn notify_delivers() {
+    let (url, mut got) = receiver(Answering::Status(200)).await;
+    let mut c = courier(Some(url), None);
+    let mut i = calm();
+    i.record_parts_broken = Some(1);
+    let e = evaluate(&i, &Previous::default(), NOW);
+    assert_eq!(c.tick(Some((&e.changes, &e.verdict)), NOW), Vec::new());
+    assert_eq!(c.answer().await.error, None);
+    let firing = got.recv().await.unwrap();
+    assert_eq!(
+        (firing.method.as_str(), firing.path.as_str()),
+        ("POST", "/hook/secret-path-7f3a?token=secret-query-9c1e")
+    );
+    assert_eq!(firing.user_agent, crate::config::relays_see());
+    let doc: NotifyDoc = serde_json::from_slice(&firing.body).unwrap();
+    let rule = super::super::rule("RecordPartBroken").unwrap();
+    assert_eq!(
+        doc,
+        NotifyDoc {
+            format: NotifyFormat::V1,
+            kind: Kind::Firing,
+            alert: "RecordPartBroken".into(),
+            severity: "critical".into(),
+            verdict: VerdictState::Fail,
+            instance: "attic".into(),
+            bigbrotr: env!("CARGO_PKG_VERSION").into(),
+            since: "2027-05-12T08:54:03Z".into(),
+            value: "1 broken or unexpected parts of record tables".into(),
+            says: rule.says.into(),
+            fix: vec!["bigbrotr doctor --json".into()],
+            doc: anchor("RecordPartBroken"),
+        }
+    );
+    let schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/schemas/notify-1.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let printed = serde_json::to_value(schemars::schema_for!(NotifyDoc)).unwrap();
+    assert_eq!(
+        schema, printed,
+        "schemas/notify-1.json is not the schema of the body"
+    );
+
+    i.record_parts_broken = Some(0);
+    let e = evaluate(&i, &e.next, NOW + 10_000);
+    c.tick(Some((&e.changes, &e.verdict)), NOW + 10_000);
+    assert_eq!(c.answer().await.error, None);
+    let resolved: NotifyDoc = serde_json::from_slice(&got.recv().await.unwrap().body).unwrap();
+    assert_eq!(
+        (resolved.kind, resolved.verdict, resolved.since.as_str()),
+        (Kind::Resolved, VerdictState::Ok, "2027-05-12T08:54:03Z")
+    );
+    assert_eq!(c.failed, 0);
+
+    // A dead webhook: the first attempt, then 3 retries at 1, 5 and 15 min.
+    let (dead, mut seen) = receiver(Answering::Status(503)).await;
+    let mut c = courier(Some(dead), None);
+    let mut i = calm();
+    i.record_parts_broken = Some(1);
+    let e = evaluate(&i, &Previous::default(), NOW);
+    c.tick(Some((&e.changes, &e.verdict)), NOW);
+    let mut sent = Vec::new();
+    for due in [60_000, 300_000, 900_000] {
+        let a = c.answer().await;
+        assert_eq!(a.error.as_deref(), Some("HTTP 503"));
+        sent.push(a.at_ms - NOW);
+        // No tick before the due time sends it again.
+        c.tick(Some((&[], &e.verdict)), NOW + due - 1);
+        assert_eq!(c.queue.len(), 1);
+        assert_eq!(c.queue[0].0, NOW + due);
+        c.tick(Some((&[], &e.verdict)), NOW + due);
+        assert!(c.queue.is_empty());
+    }
+    let last = c.answer().await;
+    sent.push(last.at_ms - NOW);
+    assert_eq!(sent, [0, 60_000, 300_000, 900_000]);
+    assert!(matches!(last.sent, Sent::Notify { tries: 3, .. }));
+    assert_eq!(c.failed, 4);
+    assert!(c.queue.is_empty(), "a fourth retry");
+    c.tick(Some((&[], &e.verdict)), NOW + 3_600_000);
+    for _ in 0..4 {
+        assert_eq!(seen.recv().await.unwrap().method, "POST");
+    }
+    assert!(seen.try_recv().is_err());
+
+    // A webhook that never answers: two ticks go by while the request waits in its task.
+    let (hung, mut held) = receiver(Answering::Never).await;
+    let mut c = courier(Some(hung), None);
+    c.tick(Some((&e.changes, &e.verdict)), NOW);
+    held.recv().await.unwrap();
+    assert_eq!(c.tick(Some((&[], &e.verdict)), NOW + 10_000), Vec::new());
+    assert_eq!(c.tick(Some((&[], &e.verdict)), NOW + 20_000), Vec::new());
+}
+
+// alerts::heartbeat_stops_when_unhealthy. Property: over 20 min of 10 s ticks of injected time with the verdict `ok`,
+// and then with a firing `warn` rule, the receiver gets one GET with no body every 5 min, the first at the first tick;
+// for 10 min of a forced `RoleDown` (verdict `fail`), and at ticks that could not evaluate the rules, it gets none; at
+// the first tick back to `ok` it gets one; a stopped maintain sends none. A failed heartbeat is not retried and not
+// counted as a failed post. Source of truth: docs/spec/flow.md#alerts (`heartbeat_url`: one GET every 5 min while the
+// verdict is not `fail`; a `warn` alert keeps it; a missed heartbeat is not retried), the requests the receiver read.
+#[tokio::test]
+async fn heartbeat_stops_when_unhealthy() {
+    let (url, mut got) = receiver(Answering::Status(200)).await;
+    let mut c = courier(None, Some(url));
+    let ok = calm();
+    let mut warn = calm();
+    warn.repeated_bodies = Some(0.5);
+    let mut fail = calm();
+    fail.roles = vec![crate::alerts::RoleRow {
+        role: "collect",
+        age_ms: 31_000,
+        stopped: false,
+        since_ms: NOW,
+        restarts: 0,
+    }];
+    let mut beats = Vec::new();
+    let mut prev = Previous::default();
+    for k in 0..=240 {
+        let now = NOW + k * 10_000;
+        let i = match k {
+            0..60 => Some(&ok),
+            60..120 => Some(&warn),
+            120..180 => Some(&fail),
+            180..200 => None,
+            _ => Some(&ok),
+        };
+        let e = i.map(|i| evaluate(i, &prev, now));
+        if let Some(e) = &e {
+            prev = e.next.clone();
+            assert_eq!(
+                e.verdict.state == VerdictState::Fail,
+                (120..180).contains(&k),
+                "tick {k}"
+            );
+        }
+        let before = c.last_heartbeat_ms;
+        c.tick(e.as_ref().map(|e| (&e.changes[..], &e.verdict)), now);
+        if c.last_heartbeat_ms != before {
+            let a = c.answer().await;
+            assert_eq!((a.sent, a.error), (Sent::Heartbeat, None));
+            let g = got.recv().await.unwrap();
+            assert_eq!((g.method.as_str(), g.body.len()), ("GET", 0));
+            beats.push(k);
+        }
+    }
+    // Every 5 min (30 ticks) through ok and warn; none in fail or unread; one at the first ok tick (200), then 230.
+    assert_eq!(beats, [0, 30, 60, 90, 200, 230]);
+    assert_eq!(c.failed, 0);
+    drop(c);
+    assert!(got.try_recv().is_err());
+
+    // A failed heartbeat: no retry, no count of failed posts.
+    let (dead, mut seen) = receiver(Answering::Status(500)).await;
+    let mut c = courier(None, Some(dead));
+    let e = evaluate(&ok, &Previous::default(), NOW);
+    c.tick(Some((&e.changes, &e.verdict)), NOW);
+    assert_eq!(c.answer().await.error.as_deref(), Some("HTTP 500"));
+    seen.recv().await.unwrap();
+    c.tick(Some((&e.changes, &e.verdict)), NOW + 10_000);
+    assert!(c.queue.is_empty());
+    assert_eq!(c.failed, 0);
+}
+
+// notify_has_no_relay_bytes. Property: with markers in a relay URL (host, path and query), in its last error (a NOTICE
+// text with control and bidirectional characters) and in its invalid counts, the bodies of a forced `SoleSourceHigh` (a
+// relay of a marked host at 61%) and a forced `BackupLate`, read from the rows in PostgreSQL, hold no byte of any of
+// them and name the relay by id; nor does the answer of each request, nor the `Debug` of the targets, hold a byte of the
+// target URL. Source of truth: docs/spec/security.md#outbound (a relay by id and host only, no Nostr bytes), the markers
+// written here.
+#[tokio::test]
+async fn notify_has_no_relay_bytes() {
+    let db = TempDb::new().await;
+    let hostile = hostile_relay(&db).await;
+    let marked = canonical_relay(
+        &db,
+        "wss://marker-host-5d2b.example.net/marker-path-81e0?marker-query=1",
+    )
+    .await;
+    row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let mut coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let rows = read(&mut coordination).await.unwrap();
+    let relays = coordination.relay_statuses().await.unwrap();
+    let beside = Beside {
+        backup: Some(Backup {
+            age_ms: Some(27 * 3_600_000),
+            chain_bad: None,
+        }),
+        ..Beside::default()
+    };
+    let i = inputs(&rows, &relays, &derived(), &beside, NOW).unwrap();
+    let e = evaluate(&i, &Previous::default(), NOW);
+    let names: Vec<&str> = e.changes.iter().map(|c| c.rule.name).collect();
+    assert_eq!(names, ["SoleSourceHigh", "BackupLate"]);
+    let (url, mut got) = receiver(Answering::Status(503)).await;
+    let mut c = courier(Some(url.clone()), Some(url));
+    c.tick(Some((&e.changes, &e.verdict)), NOW);
+    let mut texts = vec![format!("{:?}", c.targets)];
+    for _ in 0..3 {
+        let a = c.answer().await;
+        texts.push(format!("{a:?}"));
+        let g = got.recv().await.unwrap();
+        texts.push(String::from_utf8(g.body).unwrap());
+    }
+    let sole = texts
+        .iter()
+        .find(|t| t.contains("SoleSourceHigh") && t.contains("format"))
+        .unwrap();
+    assert!(
+        sole.contains(&format!("relay {marked}: sole source 61.0%")),
+        "{sole}"
+    );
+    let markers = [
+        hostile.host(),
+        "a%20b",
+        "x=1",
+        "\u{1b}[31mred",
+        "\u{202e}",
+        "bad\u{7}sig",
+        "marker-host-5d2b",
+        "marker-path-81e0",
+        "marker-query",
+        "secret-path-7f3a",
+        "secret-query-9c1e",
+        "127.0.0.1",
+    ];
+    for t in &texts {
+        for m in markers {
+            assert!(!t.contains(m), "{m:?} in {t}");
+        }
+    }
+}
+
+/// A relay of the registry at `url` with a sole-source share of 61%; its id.
+async fn canonical_relay(db: &TempDb, url: &str) -> i32 {
+    use bigbrotr_store::pg::rows::relay_status::{self, Tick};
+    let id = db
+        .store()
+        .relay_id(&bigbrotr_core::url::canonical(url).unwrap(), "operator")
+        .await
+        .unwrap()
+        .0;
+    let id = i32::try_from(id).unwrap();
+    let tick = Tick {
+        sole_source: Some(0.61),
+        ..Tick::new(id)
+    };
+    relay_status::upsert_changed(
+        db.postgres(),
+        crate::status::tests::at(NOW - 5_000),
+        &[tick],
+    )
+    .await
+    .unwrap();
+    id
+}
+
+// key_file_rules (in process; the exit 2 of the role: tests/config.rs). Property: a target file that is missing, or
+// holds no line, is a target that is off; a file with one http:// or https:// URL is on; a line that is no such URL (a
+// scheme of its own, two words, no host), a group-readable file, a FIFO and a file over 4 KiB are refused, with a
+// reason that names the variable and the file and holds no byte of the line. Source of truth:
+// docs/spec/security.md#secrets (one `http://` or `https://` URL, the file rules), the files written here.
+#[test]
+fn targets_load_under_the_file_rules() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("bigbrotr-alert-targets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str, mode: u32| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+        path
+    };
+    let load = |path: &std::path::Path| {
+        let path = path.to_str().unwrap().to_owned();
+        Targets::load(move |v| (v == NOTIFY_FILE).then(|| path.clone()))
+    };
+    let on = load(&write("on", "https://hooks.example.com/marker-on\n", 0o600)).unwrap();
+    assert!(on.notify.is_some() && on.heartbeat.is_none());
+    assert_eq!(
+        format!("{on:?}"),
+        "Targets { notify: Some(notify_url), heartbeat: None }"
+    );
+    for off in [dir.join("missing"), write("empty", "\n", 0o600)] {
+        assert!(load(&off).unwrap().notify.is_none(), "{}", off.display());
+    }
+    let fifo = dir.join("fifo");
+    if !fifo.exists() {
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::set_permissions(&fifo, PermissionsExt::from_mode(0o600)).unwrap();
+    for path in [
+        write("scheme", "ftp://marker.example.com/x\n", 0o600),
+        write("words", "https://marker.example.com/a https://b\n", 0o600),
+        write("nohost", "https:///marker\n", 0o600),
+        write("group", "https://marker.example.com/x\n", 0o640),
+        write(
+            "large",
+            &format!("https://marker.example.com/{}\n", "x".repeat(4100)),
+            0o600,
+        ),
+        fifo,
+    ] {
+        let why = load(&path).unwrap_err();
+        assert!(
+            why.contains(NOTIFY_FILE) && why.contains(path.to_str().unwrap()),
+            "{why}"
+        );
+        assert!(!why.contains("marker"), "{why}");
+    }
+}
+
+// notify_has_no_secrets. Property: a target URL with a secret in its path, its query and its user info never shows in
+// the `Debug` of the targets or of the courier's answers, nor in the error of a request that a target answers with 503,
+// that a closed port refuses, or that no URL file allows (a target that is off sends nothing); a body carries no byte
+// of either URL. Source of truth: docs/spec/security.md#secrets (a failed request names the target and the HTTP status
+// only; `notify_url` is a credential), the URLs written here.
+#[tokio::test]
+async fn notify_has_no_secrets() {
+    let (answering, mut got) = receiver(Answering::Status(503)).await;
+    let closed = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let secret = |port: u16| -> Uri {
+        format!(
+            "http://user-7c1d:pass-4e2a@127.0.0.1:{port}/secret-path-7f3a?token=secret-query-9c1e"
+        )
+        .parse()
+        .unwrap()
+    };
+    let mut i = calm();
+    i.scrub_failed = Some(1);
+    let e = evaluate(&i, &Previous::default(), NOW);
+    let mut texts = Vec::new();
+    for (notify, heartbeat) in [
+        (Some(secret(answering.port_u16().unwrap())), None),
+        (Some(secret(closed)), Some(secret(closed))),
+    ] {
+        let mut c = courier(notify, heartbeat);
+        texts.push(format!("{:?}", c.targets));
+        c.tick(Some((&e.changes, &e.verdict)), NOW);
+        let a = c.answer().await;
+        assert!(a.error.is_some());
+        texts.push(format!("{a:?}"));
+    }
+    texts.push(String::from_utf8(got.recv().await.unwrap().body).unwrap());
+    let off = courier(None, None);
+    assert_eq!(
+        format!("{:?}", off.targets),
+        "Targets { notify: None, heartbeat: None }"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("HTTP 503"))
+            && texts.iter().any(|t| t.contains("no answer"))
+    );
+    for t in &texts {
+        for m in [
+            "user-7c1d",
+            "pass-4e2a",
+            "secret-path-7f3a",
+            "secret-query-9c1e",
+            "127.0.0.1",
+        ] {
+            assert!(!t.contains(m), "{m:?} in {t}");
+        }
+    }
+}

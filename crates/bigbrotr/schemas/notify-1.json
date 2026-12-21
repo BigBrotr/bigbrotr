@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NotifyDoc",
+  "description": "`bigbrotr.notify/1`: one rule that started or ended (docs/spec/deploy.md#monitoring). A relay appears by id and\nhost only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).",
+  "type": "object",
+  "properties": {
+    "alert": {
+      "description": "The rule name, e.g. `BackupLate`.",
+      "type": "string"
+    },
+    "bigbrotr": {
+      "description": "The version of the binary.",
+      "type": "string"
+    },
+    "doc": {
+      "description": "`https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.",
+      "type": "string"
+    },
+    "fix": {
+      "description": "The commands of its `fix`.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "format": {
+      "$ref": "#/$defs/NotifyFormat"
+    },
+    "instance": {
+      "description": "`BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host name of the container.",
+      "type": "string"
+    },
+    "says": {
+      "description": "What it says.",
+      "type": "string"
+    },
+    "severity": {
+      "description": "`critical` or `warn`.",
+      "type": "string"
+    },
+    "since": {
+      "description": "When the rule started firing, RFC 3339 in UTC.",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/$defs/Kind"
+    },
+    "value": {
+      "description": "The value that fired it.",
+      "type": "string"
+    },
+    "verdict": {
+      "description": "The verdict of the tick that found the change.",
+      "$ref": "#/$defs/VerdictState"
+    }
+  },
+  "required": [
+    "format",
+    "type",
+    "alert",
+    "severity",
+    "verdict",
+    "instance",
+    "bigbrotr",
+    "since",
+    "value",
+    "says",
+    "fix",
+    "doc"
+  ],
+  "$defs": {
+    "Kind": {
+      "type": "string",
+      "enum": [
+        "firing",
+        "resolved"
+      ]
+    },
+    "NotifyFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.notify/1"
+      ]
+    },
+    "VerdictState": {
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.",
+      "type": "string",
+      "enum": [
+        "ok",
+        "warn",
+        "fail"
+      ]
+    }
+  }
+}

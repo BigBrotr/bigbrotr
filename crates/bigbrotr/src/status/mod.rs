@@ -15,6 +15,7 @@ use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::Governor;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
+use bigbrotr_store::pg::rows::role_status::RoleStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,8 @@ pub(crate) struct Rows {
     pub(crate) marked_days: usize,
     /// The highest version of the PostgreSQL ledger; `None` with no row, or when the user may not read the ledger.
     pub(crate) postgres_schema: Option<i32>,
+    /// The `role_status` row of each role but collect that ever ran.
+    pub(crate) roles: Vec<RoleStatus>,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -63,6 +66,7 @@ pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
         epochs: s.epochs,
         marked_days: s.marked_days.len(),
         postgres_schema,
+        roles: s.roles,
     })
 }
 
@@ -246,16 +250,28 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         }
     });
     let stale = role.as_ref().is_some_and(|r| r.state == RoleState::Stale);
+    // collect's judgement of maintain is as old as its part: a stale collect judges nothing now.
+    let maintain_down = collect
+        .as_ref()
+        .filter(|_| !stale)
+        .is_some_and(|c| c.maintain_down.is_some());
     let doc = StatusDoc {
         format: StatusFormat::V1,
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
         as_of_ms: now_ms,
-        // The alerts and the setup gaps come with v0.3 (#637); until then a stale collect is the one reason.
+        // The alerts of maintain and the setup gaps come with #637; until then a stale collect, and maintain down as
+        // collect judges it, are the reasons.
         verdict: if stale {
             Verdict {
                 state: VerdictState::Fail,
                 reason: Some("RoleDown".to_owned()),
                 fix: vec!["docker compose up -d collect".to_owned()],
+            }
+        } else if maintain_down {
+            Verdict {
+                state: VerdictState::Fail,
+                reason: Some("RoleDown".to_owned()),
+                fix: crate::alerts::role_fix("maintain"),
             }
         } else {
             Verdict {
