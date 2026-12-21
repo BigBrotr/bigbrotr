@@ -236,9 +236,10 @@ mod fetch {
         assert_eq!(counted(&mut rx), [url.as_str()]);
     }
 
-    /// Property: a body of exactly the limit is kept whole; one byte more is `fail`, with no `Fetched` and so no byte
-    /// past the limit, whether the answer announces its length or sends chunks with none. Source of truth: the
-    /// document lengths, counted here; replay sends `Content-Length`, the server here chunks of 64 KiB.
+    /// Property: an empty body and a body of exactly the limit are kept whole; one byte more is `fail`, with no
+    /// `Fetched` and so no byte past the limit, whether the answer announces its length or sends chunks with none.
+    /// Source of truth: the document lengths, counted here; replay sends `Content-Length`, the server here
+    /// `Content-Length: 0` and chunks of 64 KiB.
     #[tokio::test(start_paused = true)]
     async fn body_limit() {
         let net = replay(config(Vec::new(), 2, Vec::new())).await;
@@ -267,11 +268,25 @@ mod fetch {
             out
         };
         let server = Script::spawn(move |target| match target {
+            "/empty" => Reply::Close(
+                b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nx-mark: empty\r\n\r\n".to_vec(),
+            ),
             "/whole" => Reply::Close(chunked(DOCUMENT_MAX)),
             _ => Reply::Close(chunked(DOCUMENT_MAX + 1)),
         })
         .await;
         let port = server.addr.port();
+        // The lower end: a 200 with no body is a fetch with an empty body, its headers kept.
+        let empty = nip11(
+            &relay(&format!("ws://chunks.test:{port}/empty")),
+            &Guard::default(),
+            &At(LOOPBACK),
+            &table,
+        )
+        .await
+        .unwrap();
+        assert!(empty.body.is_empty());
+        assert_eq!(empty.headers.get("x-mark").unwrap(), "empty");
         let whole = nip11(
             &relay(&format!("ws://chunks.test:{port}/whole")),
             &Guard::default(),
