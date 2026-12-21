@@ -1,0 +1,38 @@
+//! `bigbrotr.events/1` (docs/spec/api.md#res-events): a page of the events that match a filter, newest first or by
+//! arrival.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{EventBody, Marks, Missing, Page, Stored};
+
+format_word!(EventsFormat, "bigbrotr.events/1");
+
+/// A page of events. When every kind of the filter is stored at `skip`, `items` and `next` are null and `missing`
+/// is `{"items": "not collected"}`: an empty list would read as "none exist".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsDoc {
+    pub format: EventsFormat,
+    pub items: Option<Vec<EventItem>>,
+    /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
+    /// `kinds`.
+    pub skipped_kinds: Vec<u16>,
+    pub missing: Missing,
+    #[serde(flatten)]
+    pub page: Page,
+}
+
+/// One event of the page with its storage level and the four marks of the event document; a marked event stays in
+/// the list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventItem {
+    #[serde(flatten)]
+    pub event: EventBody,
+    pub level: Stored,
+    pub marks: Marks,
+    /// The time `w` of the epoch of its `by_arrival` row; only on a page by arrival, absent on a page by
+    /// `created_at` (docs/spec/api.md#arrival).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "i64")]
+    pub arrived_ms: Option<i64>,
+}
