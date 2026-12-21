@@ -1196,7 +1196,7 @@ mod chain {
                     announced.push((id.clone(), k));
                 } else {
                     let a = known_copy(&e, relays[k], recv);
-                    let seen = map.enter(&a, number);
+                    let seen = map.enter(&a, number, bigbrotr_store::dedupe::Hold::Arrival);
                     cold.copy(&mut epoch, a, seen, permit(), now);
                 }
                 sent.push(Sent {

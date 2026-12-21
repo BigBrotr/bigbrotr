@@ -441,6 +441,7 @@ impl Role {
             }
         });
         let (acks_tx, acks) = watch::channel(None);
+        let cold = writer.cold();
         let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
@@ -459,6 +460,8 @@ impl Role {
             tally: crate::collect::stages::Tally::default(),
             evidence: None,
             provenance: true,
+            clock: Arc::new(chain::Wall),
+            cold,
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (verdicts, stage_board) = (admission.metrics.clone(), admission.board.clone());

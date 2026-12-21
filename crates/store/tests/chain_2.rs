@@ -157,7 +157,7 @@ mod chain {
                 let mut epoch = testkit::epoch(n);
                 for &(i, r) in &c.copies {
                     let a = copy(&pool[i], relays[r], 1_796_860_000_000);
-                    let seen = map.enter(&a, n);
+                    let seen = map.enter(&a, n, bigbrotr_store::dedupe::Hold::Arrival);
                     epoch.push(a, seen);
                 }
                 for &(i, r, auth) in &c.announced {
@@ -2254,7 +2254,11 @@ mod chain {
         // A `neg` sighting of the first body, which waits in the buffer of the first month.
         let first = first.unwrap();
         let mut map = Map::new();
-        map.enter(&known_copy(&first, relays[0], RECV0), 1);
+        map.enter(
+            &known_copy(&first, relays[0], RECV0),
+            1,
+            bigbrotr_store::dedupe::Hold::Arrival,
+        );
         let before = run.cold.borrow().clone();
         run.send(Item::Announced {
             id: map.known_id(&first.id).unwrap(),
@@ -2546,13 +2550,13 @@ mod chain {
         let x = month_event(&base, starts[0], 0, 40);
         let mut epoch = testkit::epoch(1);
         let a = known_copy(&x, r[0], RECV0);
-        let seen = map.enter(&a, 1);
+        let seen = map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival);
         assert!(matches!(seen, Seen::New), "{seen:?}");
         cold.copy(&mut epoch, a, seen, permit(), CLOCK0);
         assert!(bytes.borrow().relays.contains_key(&r[0]));
         cold.set_hot(hot(Some(months[0])));
         let b = known_copy(&x, r[1], RECV0 + 1);
-        let seen = map.enter(&b, 1);
+        let seen = map.enter(&b, 1, bigbrotr_store::dedupe::Hold::Arrival);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
         cold.copy(&mut epoch, b, seen, permit(), CLOCK0);
         // The buffer left with the copy, and its bytes with it.
@@ -2575,7 +2579,7 @@ mod chain {
         let y = month_event(&base, starts[1], 1, 40);
         let mut epoch = testkit::epoch(2);
         let a = known_copy(&y, r[0], RECV0 + 3);
-        let seen = map.enter(&a, 2);
+        let seen = map.enter(&a, 2, bigbrotr_store::dedupe::Hold::Arrival);
         cold.copy(&mut epoch, a, seen, permit(), CLOCK0);
         cold.fill(&mut epoch, CLOCK0, false);
         testkit::seal(&mut epoch, CLOCK0, RECV0 + 3);
@@ -2590,7 +2594,7 @@ mod chain {
         let mut epoch = testkit::epoch(4);
         cold.set_hot(hot(Some(months[1])));
         let b = known_copy(&y, r[1], RECV0 + 4);
-        let seen = map.enter(&b, 4);
+        let seen = map.enter(&b, 4, bigbrotr_store::dedupe::Hold::Arrival);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
         cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 2_000);
         cold.set_hot(hot(None));
@@ -2613,7 +2617,7 @@ mod chain {
         let z = month_event(&base, starts[2], 2, 40);
         let mut epoch = testkit::epoch(5);
         let a = known_copy(&z, r[0], RECV0 + 5);
-        let seen = map.enter(&a, 5);
+        let seen = map.enter(&a, 5, bigbrotr_store::dedupe::Hold::Arrival);
         cold.copy(&mut epoch, a, seen, permit(), CLOCK0 + 4_000);
         cold.fill(&mut epoch, CLOCK0 + 4_000, false);
         testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 5);
@@ -2621,7 +2625,7 @@ mod chain {
         let mut epoch = testkit::epoch(6);
         cold.set_hot(hot(Some(months[2])));
         let b = known_copy(&z, r[1], RECV0 + 6);
-        let seen = map.enter(&b, 6);
+        let seen = map.enter(&b, 6, bigbrotr_store::dedupe::Hold::Arrival);
         cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 4_000);
         drop((w, cold, epoch, map));
         assert_eq!(broken(&db).await, []);
@@ -2696,7 +2700,7 @@ mod chain {
                         now,
                         plain: Option<CursorMove>| {
             let copy = known_copy(e, s, recv);
-            let seen = map.enter(&copy, n);
+            let seen = map.enter(&copy, n, bigbrotr_store::dedupe::Hold::Arrival);
             cold.copy(epoch, copy, seen, permit(), now);
             if let Some(c) = plain {
                 cold.cursor(epoch, c);
@@ -2750,7 +2754,7 @@ mod chain {
         // A's cold row of another month, sent after its move, 1 ms later: its buffer is due 1 ms after `x`'s.
         let late = month_event(&base, starts[1], 1, 40);
         let copy = known_copy(&late, a, RECV0 + 1);
-        let seen = map.enter(&copy, number);
+        let seen = map.enter(&copy, number, bigbrotr_store::dedupe::Hold::Arrival);
         cold.copy(&mut epoch, copy, seen, permit(), CLOCK0 + 1);
         cold.fill(&mut epoch, CLOCK0 + 1, false);
         commit(&mut w, epoch, CLOCK0 + 1).await;
