@@ -338,7 +338,7 @@ Under pressure, work is given up always in the same order: first what can be fet
 |---|---|---|---|
 | 1 | history backlog | the credit halves; audit requests get permits before backlog | governor, scheduler |
 | 2 | audit | at credit 0 the hourly audit also stops; its sessions close `budget` | governor |
-| 3 | import, rebuilds, compaction, statistics jobs | the current block (one INSERT of at most 1,000,000 rows, or one partition) finishes; the next waits for `bulk = may_start`; they start only on a calm tick, one at a time | import, maintain |
+| 3 | import, rebuilds, compaction, statistics jobs | the current block (one INSERT of at most 1,000,000 rows, one partition, or one slice of a statistics job, [#job-limits](#job-limits)) finishes; the next waits for `bulk = may_start`; they start only on a calm tick, one at a time | import, maintain |
 | 4 | epoch length | doubles up to 10 s: the same rows in fewer parts | writer, on the governor's order |
 | 5 | live of the relays above the sole-source value | past the history guard their live subscriptions close; they recover as `req` when history resumes | governor (disk) |
 | 6 | live of every relay | past the collection guard every live subscription closes; on resume each relay asks its gap from the start of its oldest gap that no recovery answered − 120 s as `req` ([collect.md#live](collect.md#live)) | governor (disk) |
@@ -466,6 +466,23 @@ Measured with the writer at 300,000 sightings/s + 20,000 events/s (development d
 The two heavy reads used 26 to 28 of 28 cores: the cause is CPU, not memory or disk. That is why feeds and active authors use tables, and why the reader has a CPU share.
 
 Release: v0.3 (the `reader` user and its limits for `bigbrotr sql`), v0.4 (the query core).
+
+<a id="job-limits"></a>
+## The jobs never slow the writer or the reads
+
+maintain runs the statistics jobs, the rebuilds and the roll-up as `admin`. Each of their statements carries these limits, which the runner of the jobs crate adds ([statistics.md#limits](statistics.md#limits)):
+
+| Rule | Value |
+|---|---|
+| when | one job statement at a time, each block only after `bulk = may_start` ([#governor](#governor)); the monthly job, the rebuilds and the roll-up at the hour for heavy jobs |
+| CPU | the workload `jobs` in `all`, with `priority = 2`, under the writers and the reads, and `max_concurrent_threads` = a quarter of the cores (at least 1); `max_threads` the same number (start values) |
+| memory per statement | the jobs memory: `max_memory_usage` = a third of the ClickHouse share ([config.md#shares](config.md#shares)): 1.83 GB at `memory = "11GB"`, 0.80 GB at `"6GB"` (start value) |
+| spill | `max_bytes_before_external_group_by` and `max_bytes_before_external_sort` = half of the jobs memory: a `GROUP BY` or a sort above it goes to disk and does not fail |
+| size of a slice | at most K rows, K = the jobs memory ÷ 400 B ([statistics.md#slices](statistics.md#slices)) |
+
+A statement over its memory limit fails alone: the engine stops that statement, not the writer, and its step runs again at the next check. Measured (4 threads, a month of 29.6 M sightings): a hash `GROUP BY` of 29.6 M keys that passed a limit of 1.86 GiB ran in 614 MiB with a spill limit of 500 MB, and one of 3 M keys ran inside a limit of 1 GB with a spill limit of 300 MB. Not measured: the writer's rate while a job runs under these limits; the read-load row of [../EXIT.md#v0.6](../EXIT.md#v0.6) is the place.
+
+Release: v0.4
 
 Open: the CPU share and the concurrency cap are measured before v0.3; reads of `by_time` and `by_author` under load are not measured yet.
 
