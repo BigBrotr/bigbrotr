@@ -129,8 +129,10 @@ pub struct Judged {
 const SPACING_MS: u64 = TICK_MS - 10;
 
 /// The most governor ticks in `(from, to]`, Unix ms, with a tick at `to` and each tick `SPACING_MS` after the one
-/// before. A count of ticks this way is exact for a governor on time, and for a late one whose every tick was read;
-/// it is too high, never too low, only when a reading is missing and the governor was late.
+/// before, so never fewer than the governor wrote there. Counted from a tick of a governor on time, it is exact. It
+/// is too high when the ticks leave room for more: a tick 19.98 s or more after the one before it (a late governor)
+/// counts 2, also when every tick was read; and from the start of the guard it is one too many, also on time, when
+/// the last tick before that start came less than 10 ms times the ticks up to `to` before it.
 fn ticks_in(from: u64, to: u64) -> u64 {
     to.saturating_sub(from + 1) / SPACING_MS + 1
 }
@@ -1026,10 +1028,12 @@ mod tests {
     // Property: the ticks to credit 0 count the ticks that the governor wrote, not the ticks that the readings saw: a
     // tick that no reading saw (the engines answered nothing for 20 s) counts, so row 7 fails "within 2 ticks"; a
     // governor on time counts exactly, also 3 ms early a tick; a governor late by 2 s a tick counts one per tick; a
-    // late governor and an unseen tick count too high, never too low; a tick of before the guard read after its
-    // start does not count; with no tick read before the guard the count runs from its start. Source of truth: the
-    // tick times written here, the 10 s tick with `MissedTickBehavior::Delay` of crates/store/src/governor.rs, and
-    // the failing input of the finding on #669.
+    // late governor and an unseen tick count too high, never too low, and so does a tick 20 s after the one before
+    // it with every reading present; a tick of before the guard read after its start does not count; with no tick
+    // read before the guard the count runs from its start, one too many when the governor ticked unread 5 ms before
+    // it. Source of truth: the tick times written here, the 10 s tick with `MissedTickBehavior::Delay` of
+    // crates/store/src/governor.rs, the failing input of the finding on #669, and the input of the review of #2145
+    // with its count by hand.
     #[test]
     fn a_tick_that_no_reading_saw_counts() {
         let g = guards(3_000_000_000);
@@ -1093,6 +1097,20 @@ mod tests {
         assert_eq!(ticks(&governor(12_000, &[1, 3])), (Some(36_500), Some(3)));
         // Ticks that take 16 s, the one at 32.5 s not read: 4 counted for 3, too high.
         assert_eq!(ticks(&governor(16_000, &[1, 3])), (Some(48_500), Some(4)));
+        // The input of the review of #2145: one reading a second, none missing; the governor ticks at 0.5 s and at
+        // 10.5 s, that tick takes 20 s, so the next fires at once, at 30.5 s, with credit 0. It wrote 2 ticks after
+        // the guard; the count by hand is 1 for the 10 s from 0.5 s and 2 for the 20 s from 10.5 s (2 × 9.99 s fit):
+        // 3, too high with every reading present.
+        let stalled: Vec<Reading> = (0..=31_u64)
+            .map(|s| {
+                let ms = s * 1_000;
+                let tick = [500, 10_500, 30_500].into_iter().rfind(|t| *t <= ms);
+                let free = if s == 0 { 6_000_000_000 } else { 4_900_000_000 };
+                let credit = if tick == Some(30_500) { 0 } else { 50 };
+                r(ms, free, tick.unwrap_or(0), credit, 10, 1)
+            })
+            .collect();
+        assert_eq!(ticks(&stalled), (Some(30_500), Some(3)));
         // A tick of before the guard read after its start (at 0.8 s, read at 2 s), credit 0 on it: no count.
         let late_read = [
             &governor(10_000, &[])[..],
@@ -1113,6 +1131,9 @@ mod tests {
         };
         assert_eq!(ticks(&no_start(10_500)), (Some(10_500), Some(1)));
         assert_eq!(ticks(&no_start(20_500)), (Some(20_500), Some(2)));
+        // A governor on time at 0.995 s, 5 ms before the guard, and at 10.995 s: 1 tick after the guard, counted 2,
+        // as 9.995 s from the start of the guard leaves room for a tick 9.99 s before the one read.
+        assert_eq!(ticks(&no_start(10_995)), (Some(10_995), Some(2)));
     }
 
     // Property: the resume runs from the end of the prune to the first reading with as many live subscriptions as
