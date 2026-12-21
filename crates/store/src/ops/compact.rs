@@ -213,7 +213,7 @@ pub async fn run_with(
         });
         report.no_room = plan.no_room;
         let Some(target) = targets.next() else { break };
-        let bulk = governor::go_ahead(store).await;
+        let bulk = governor::go_ahead(store, min).await;
         if bulk != Bulk::MayStart {
             report.stopped = Some(bulk);
             report.waiting = std::iter::once(target).chain(targets).collect();

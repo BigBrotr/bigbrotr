@@ -7,6 +7,7 @@ use std::panic::AssertUnwindSafe;
 use std::pin::pin;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as gov, Bulk, Disk, Live};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
@@ -139,7 +140,7 @@ async fn prune_under_history_guard() {
         let held = Held::new(&db, guard, bulk).await;
         let doc = held
             .during(async {
-                assert_eq!(gov::go_ahead(db.store()).await, bulk);
+                assert_eq!(gov::go_ahead(db.store(), DiskFreeMin::Auto).await, bulk);
                 prune::before(
                     db.store(),
                     month(before),
@@ -232,7 +233,10 @@ async fn held_returns_after_its_last_renewal() {
     let mut stale = at_guard(Disk::None, Bulk::MayStart);
     stale.at = SystemTime::now() - Duration::from_secs(31);
     row::upsert(db.postgres(), &stale).await.unwrap();
-    assert_eq!(gov::go_ahead(db.store()).await, Bulk::Pause);
+    assert_eq!(
+        gov::go_ahead(db.store(), DiskFreeMin::Auto).await,
+        Bulk::Pause
+    );
 }
 
 // Property (hostile: the session of `Held` ends while the work runs): `during` fails the test, it never returns as if

@@ -9,6 +9,7 @@ use tokio_postgres::Client;
 
 use super::bulk::Ids;
 use super::{Hooks, LOCATORS, open_postgres};
+use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::marked_day::Locator;
@@ -163,7 +164,7 @@ pub async fn run_with(
         .map_err(ch_error("read the months of events"))?;
     // Step 4: one statement per month, every row of `events` in it, with no `ins` limit and no token.
     for (i, month) in months.iter().enumerate() {
-        while governor::go_ahead(store).await != Bulk::MayStart {
+        while governor::go_ahead(store, DiskFreeMin::Auto).await != Bulk::MayStart {
             hooks.reached(|s| *s == Step::Waiting).await;
             tokio::time::sleep(GO_AHEAD_POLL).await;
         }

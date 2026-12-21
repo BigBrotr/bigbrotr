@@ -627,7 +627,7 @@ async fn run_outlasts_a_row() {
         old.at -= Duration::from_secs(31);
         row::upsert(db.postgres(), &old).await.unwrap();
         within("a renewal of the row", async {
-            while governor::go_ahead(db.store()).await != Bulk::MayStart {
+            while governor::go_ahead(db.store(), ROOM).await != Bulk::MayStart {
                 renewed.changed().await.unwrap();
             }
         })
