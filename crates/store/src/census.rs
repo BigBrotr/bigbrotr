@@ -1,28 +1,45 @@
 //! The doors of the census role, so `crates/census` builds on `store` alone (docs/spec/code.md#dependency-rules,
-//! rule 7): its lock (docs/spec/data.md#postgresql), the number of its last round (docs/spec/census.md#check-result)
-//! and the rows of `census status` (docs/spec/census.md#reading).
+//! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
+//! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` and of the relays it checks (`copies`), the
+//! number of its last round (docs/spec/census.md#check-result) and the rows of `census status`
+//! (docs/spec/census.md#reading).
+
+mod copies;
 
 use std::time::SystemTime;
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{Client, IsolationLevel, Row};
 
 use crate::pg::lock::{self, Key};
-use crate::pg::rows::candidate::Status as Candidate;
-use crate::pg::{Again, Ended};
+use crate::pg::rows::candidate::{self, Status as Candidate};
+use crate::pg::rows::registry as rows;
+use crate::pg::rows::relay_state::{self, Judged, Judgement};
+use crate::pg::rows::relay_status;
+use crate::pg::{Again, Ended, relay_key};
+use crate::registry::{self, Validation};
 use crate::writer::{COLLECT_METHOD, Families, RoundRow};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
+/// The URLs of one seed transaction: each holds its URL lock until the commit, and PostgreSQL holds 6,400 locks of all
+/// sessions by default (`max_locks_per_transaction` 64 times `max_connections` 100).
+const SEED_PART: usize = 1_000;
+
 /// The census lock of a database, held by a PostgreSQL session of its own that is never opened again: the lock ends
-/// with that session, and the census with the lock. It is released when it drops.
+/// with that session, and the census with the lock. It is released when it drops. Every registry write of the census
+/// runs on that session, one at a time, so a census that lost its lock commits none (docs/spec/census.md#registry-writes).
 #[must_use = "the census lock is released when it drops"]
 pub struct CensusLock {
-    /// The session that holds the lock: kept only so that it lives.
-    _pg: Client,
+    /// The session that holds the lock.
+    pg: tokio::sync::Mutex<Client>,
     ended: Ended,
+    /// The log rows of the copies in census epochs not yet acknowledged (`copy_missing`).
+    flights: std::sync::Mutex<Vec<copies::Flight>>,
 }
 
 impl CensusLock {
@@ -30,6 +47,114 @@ impl CensusLock {
     /// hold the lock from then on, so the census exits 1.
     pub async fn lost(&self) {
         self.ended.wait().await;
+    }
+
+    /// Writes the judged changes, in relay order, in one transaction: each with one conditional update of its `relay`
+    /// row, which holds only while the row has the state and health that the census judged from, and its log row
+    /// (`relay_state::apply`). A change whose row changed meanwhile (a `relay block`, another writer) is `Stale` and
+    /// writes nothing: the census reads the relay again. The judgements come in the order of `judged`.
+    pub async fn judge(&self, judged: &[Judged]) -> Result<Vec<Judgement>, Error> {
+        let at = "write the judgement of the census";
+        let mut order: Vec<usize> = (0..judged.len()).collect();
+        // Relay order: two writers that take the rows of several relays take them in one order and never deadlock.
+        order.sort_by_key(|&i| (judged[i].change.relay, judged[i].change.at));
+        let mut out = vec![Judgement::Stale; judged.len()];
+        let mut pg = self.pg.lock().await;
+        let tx = pg.transaction().await.map_err(pg_error(at))?;
+        for i in order {
+            out[i] = relay_state::apply(&tx, &judged[i]).await?;
+        }
+        tx.commit().await.map_err(pg_error(at))?;
+        Ok(out)
+    }
+
+    /// Sets the next dormant check of `relay` to `at` while the row is `dormant` (`relay_state::recheck`). Returns
+    /// whether it was `dormant`.
+    pub async fn recheck(&self, relay: RelayId, at: SystemTime) -> Result<bool, Error> {
+        let relay = relay_key(relay)?;
+        relay_state::recheck(&*self.pg.lock().await, relay, at).await
+    }
+
+    /// Writes `refused_since` of `relay`, `None` to clear it, in a statement of its own (`relay_status::refused_since`):
+    /// the tick of collect never writes the column.
+    pub async fn refused_since(
+        &self,
+        relay: RelayId,
+        since: Option<SystemTime>,
+    ) -> Result<(), Error> {
+        let relay = relay_key(relay)?;
+        relay_status::refused_since(&*self.pg.lock().await, relay, since).await
+    }
+
+    /// Writes the pause of the 403 rule of `host` at `at` into every row of the host (`relay_status::pause_403`).
+    /// Returns the rows written.
+    pub async fn pause_403(&self, host: u32, at: SystemTime) -> Result<u64, Error> {
+        // An id above the key range names no host, so no row of it.
+        let Ok(host) = i32::try_from(host) else {
+            return Ok(0);
+        };
+        relay_status::pause_403(&*self.pg.lock().await, host, at).await
+    }
+
+    /// Ends the pause of the 403 rule of `host` that a `pause_403` at or before `at` wrote (`relay_status::end_403`):
+    /// the first round that is not refused ends the run of refusals. Returns the rows written.
+    pub async fn end_403(&self, host: u32, at: SystemTime) -> Result<u64, Error> {
+        // An id above the key range names no host, so no row of it.
+        let Ok(host) = i32::try_from(host) else {
+            return Ok(0);
+        };
+        relay_status::end_403(&*self.pg.lock().await, host, at).await
+    }
+
+    /// Writes the result `v` of a validation attempt of `url` at `at`, in one transaction under the URL lock
+    /// (`registry::validated`): only a `waiting` candidate is written, so a URL that another writer took meanwhile
+    /// (a listed URL, `relay block`) gets nothing. Returns whether the URL had a `waiting` candidate.
+    pub async fn validated(
+        &self,
+        url: &RelayUrl,
+        at: SystemTime,
+        v: &Validation,
+    ) -> Result<bool, Error> {
+        let step = "write a validation attempt";
+        let mut pg = self.pg.lock().await;
+        let tx = pg.transaction().await.map_err(pg_error(step))?;
+        let written = registry::validated(&tx, url, v, || at).await?;
+        tx.commit().await.map_err(pg_error(step))?;
+        Ok(written)
+    }
+
+    /// Enters the shipped list of `release` once (docs/spec/census.md#sources): the URLs of `candidates` that have no
+    /// row in `relay` or `candidate`, `SEED_PART` a transaction, each under the URL locks of its URLs; the `job` row
+    /// `discover:seed` of the release comes in the last one. A release with that row inserts nothing. A seed that
+    /// stopped after some transactions inserts the rest when it runs again. Returns the candidates inserted.
+    pub async fn seed(
+        &self,
+        candidates: &[candidate::Candidate],
+        release: &str,
+        at: SystemTime,
+    ) -> Result<u64, Error> {
+        let step = "seed the candidates of a release";
+        let mut pg = self.pg.lock().await;
+        if rows::seeded(&*pg, release).await? {
+            return Ok(0);
+        }
+        let parts: Vec<&[candidate::Candidate]> = match candidates.len() {
+            0 => vec![&[]],
+            _ => candidates.chunks(SEED_PART).collect(),
+        };
+        let last = parts.len() - 1;
+        let mut inserted = 0;
+        for (i, part) in parts.into_iter().enumerate() {
+            let tx = pg.transaction().await.map_err(pg_error(step))?;
+            let urls: Vec<&str> = part.iter().map(|c| c.url.as_str()).collect();
+            rows::lock_all(&tx, &urls).await?;
+            inserted += rows::insert_new(&tx, part).await?;
+            if i == last {
+                rows::seed_done(&tx, release, at).await?;
+            }
+            tx.commit().await.map_err(pg_error(step))?;
+        }
+        Ok(inserted)
     }
 }
 
@@ -90,7 +215,11 @@ impl Store {
             .and_then(|r| r.try_get(0))
             .map_err(pg_error("take the census lock"))?;
         match got {
-            true => Ok(CensusLock { _pg: pg, ended }),
+            true => Ok(CensusLock {
+                pg: tokio::sync::Mutex::new(pg),
+                ended,
+                flights: std::sync::Mutex::default(),
+            }),
             false => Err(Error::CensusLocked),
         }
     }

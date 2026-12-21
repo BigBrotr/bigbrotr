@@ -18,7 +18,7 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 
-use super::backup::{DEC, NOV, clean, credentials, manifest, plan, start, target, target_url};
+use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
 use super::record;
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
@@ -652,11 +652,11 @@ struct Cli {
 /// (`None`: `--from` names it) and its credentials file, the secret files and the SQL user of the test, and the path
 /// of `bigbrotr.toml.restored`.
 fn facts(url: Option<String>, out: &Folder, secrets: &Folder, user: &User) -> Facts {
-    let credentials_file = out.0.join("backup_credentials");
-    std::fs::write(&credentials_file, credentials()).unwrap();
+    let credentials = out.0.join("backup_credentials");
+    credentials_file(&credentials);
     Facts {
         backup_url: url,
-        credentials: credentials_file,
+        credentials,
         secrets: secrets.0.clone(),
         users: vec![user.name.clone()],
         restored: out.0.join("bigbrotr.toml.restored"),
@@ -680,7 +680,7 @@ async fn command(store: &Store, args: &[&str], facts: &Facts) -> Result<OpsRepor
     }
     match cmd.run(store).await {
         Ok(Report::Ops(report)) => Ok(report),
-        Ok(Report::Migrate(doc)) => panic!("{args:?}: {doc:?}"),
+        Ok(doc @ (Report::Migrate(_) | Report::Sql(_))) => panic!("{args:?}: {doc:?}"),
         Err(e) => {
             let fix = match &e {
                 Error::BackupRefused { fix, .. } | Error::BackupFailed { fix, .. } => fix.clone(),

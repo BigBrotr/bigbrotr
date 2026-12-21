@@ -1,8 +1,9 @@
 //! The metrics of the process (docs/spec/code.md#metrics): one explicit registry, with the sub-registry of each crate
-//! (`bb_core`, `bb_net`, `bb_store`, `bb_bigbrotr`), the `bb_bigbrotr_*` names of docs/spec/flow.md#metrics, and the
-//! metrics reference that `bigbrotr schema metrics` prints from the HELP lines. The endpoints are in `serve`. The
-//! admission names (`admitted`, `dedupe_hit_ratio`, `fallback_queue`) are registered once, by `collect/metrics.rs`,
-//! with the verdict words of docs/spec/collect.md#verification; the served registry takes them with #1329.
+//! (`bb_core`, `bb_net`, `bb_store`, `bb_census`, `bb_bigbrotr`), the `bb_bigbrotr_*` names of
+//! docs/spec/flow.md#metrics, and the metrics reference that `bigbrotr schema metrics` prints from the HELP lines.
+//! The endpoints are in `serve`. The admission names (`admitted`, `dedupe_hit_ratio`, `fallback_queue`) are
+//! registered once, by `collect/metrics.rs`, with the verdict words of docs/spec/collect.md#verification; the served
+//! registry takes them with #1329.
 //!
 //! No label value comes from a relay: each label of this crate is an enum of fixed words.
 
@@ -10,13 +11,15 @@ mod serve;
 
 use std::sync::atomic::AtomicU64;
 
+use bigbrotr_census::metrics::RelaysLabel;
+use bigbrotr_core::doc::{Health, RelayState};
 use prometheus_client::encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
 
-pub(crate) use serve::{COLLECT_PORT, serving};
+pub(crate) use serve::serving;
 
 /// The handles that the `register` of each crate returns. Clones count into the same series.
 #[derive(Clone, Debug)]
@@ -30,6 +33,7 @@ pub(crate) struct Handles {
         expect(dead_code, reason = "collect counts into it with #1286")
     )]
     pub(crate) bigbrotr: BigbrotrMetrics,
+    pub(crate) census: bigbrotr_census::metrics::CensusMetrics,
 }
 
 /// The registry of a role and the handles of each crate: the one place where the crates register, so the served
@@ -42,6 +46,7 @@ pub(crate) fn registry() -> (Registry, Handles) {
         net: bigbrotr_net::metrics::register(&mut registry),
         store: bigbrotr_store::metrics::register(&mut registry),
         bigbrotr: register(&mut registry),
+        census: bigbrotr_census::metrics::register(&mut registry),
     };
     (registry, handles)
 }
@@ -53,7 +58,11 @@ pub(crate) fn reference_registry() -> Registry {
     let (
         registry,
         Handles {
-            core, net, store, ..
+            core,
+            net,
+            store,
+            census,
+            ..
         },
     ) = registry();
     // A pool built with the handle makes these series; the reference is read before any pool is.
@@ -78,6 +87,9 @@ pub(crate) fn reference_registry() -> Registry {
         .get_or_create(&bigbrotr_store::metrics::StepLabel {
             step: "events".into(),
         });
+    let _ = census
+        .relays
+        .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Up));
     registry
 }
 
@@ -589,8 +601,9 @@ mod tests {
         }
         // 5 x 3 spot checks with two labels each; one answer; one table in each of the two
         // table families; one step on each of the 13 bucket samples, the sum and the count of the chain histogram;
-        // one pool in each of the two permit families; one method of the received bytes.
-        assert_eq!(labels, 15 * 2 + 1 + 2 + (13 + 2) + 2 + 1);
+        // one pool in each of the two permit families; one method of the received bytes; one state and health of
+        // the census relays.
+        assert_eq!(labels, 15 * 2 + 1 + 2 + (13 + 2) + 2 + 1 + 2);
     }
 
     // Property: the registry that `/metrics` serves and the one that the reference reads hold the same metrics of the
@@ -608,6 +621,7 @@ mod tests {
             "bb_net_requests",
             "bb_store_parts_max",
             "bb_bigbrotr_live_lag_seconds",
+            "bb_census_canary_ok",
         ] {
             assert!(served.iter().any(|n| n == name), "{name}: {served:?}");
         }

@@ -1,6 +1,7 @@
 //! The per-address table and the per-host budget (docs/spec/collect.md#limits): one `Table` per process, shared by
 //! every actor and by `dial`. It bounds the opens and the sockets on one resolved address, and the new connections,
-//! the requests and the refusal pause of one host. A limit that is reached makes only that address or host wait.
+//! the requests and the refusal pause of one host; it spaces the opens of the process by the gap of its pace. A limit
+//! that is reached makes only that address or host wait; the pace makes each open wait for its turn.
 //!
 //! Every count is a sliding window on the injected clock: a limit of `n` in a span holds for every span, not only
 //! for aligned ones. The census and the CLI share the connection counts through `relay_status` from v0.3; before
@@ -26,9 +27,10 @@ pub use cdn::{CdnError, CdnRanges};
 
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
-/// The start value of the global pace of new connections (`Table::pace`): the path of the development host carried
-/// 600 of 600 new IPv4 connections at 20 a second, and 1,500 of 1,500 at 50 a second (the owner's measurement on
-/// #1072, after the tunnel; before it the path broke at 20 a second, `DECISIONS.md`, the row of the probe budget).
+/// The default of the key `[resources] new_connections_per_second`, which `config` owns (#1828): the new connections
+/// a second of the whole host. Each process that dials relays paces its table at its part of the key, as a gap
+/// between two opens (`Table::pace`; docs/spec/config.md#resources). A start value, no limit measured on any path
+/// (`DECISIONS.md`, the row of the key).
 pub const NEW_CONNECTIONS_PER_SECOND: usize = 20;
 /// Live sockets of collect per address; the relays beyond get socket state `revisit`.
 pub const LIVE_SOCKETS: usize = 32;
@@ -195,8 +197,13 @@ struct Window {
 
 impl Window {
     /// `Ok` when fewer than `cap` stamps are in the span that ends at `now`; else the wait until enough leave it.
+    /// The span of the pace is the caller's gap, which can be as long as `Duration::MAX`: a stamp's end saturates.
     fn room(&mut self, now: Duration, span: Duration, cap: usize) -> Result<(), Duration> {
-        while self.stamps.front().is_some_and(|s| *s + span <= now) {
+        while self
+            .stamps
+            .front()
+            .is_some_and(|s| s.saturating_add(span) <= now)
+        {
             self.stamps.pop_front();
         }
         match self.stamps.len().checked_sub(cap) {
@@ -205,7 +212,7 @@ impl Window {
             Some(over) => Err(self
                 .stamps
                 .get(over)
-                .map_or(span, |s| (*s + span).saturating_sub(now))),
+                .map_or(span, |s| s.saturating_add(span).saturating_sub(now))),
         }
     }
 
@@ -281,9 +288,10 @@ impl Host {
 #[derive(Default)]
 struct State {
     opens: HashMap<IpAddr, Window>,
-    /// The opens of every address, for the global pace (`Table::pace`); `pace` `None`: no global pace.
+    /// The last open over every address while a pace runs: a window of the gap that holds one stamp.
     all_opens: Window,
-    pace: Option<usize>,
+    /// The least time between two opens over every address (`Table::pace`); `None`: no global pace.
+    pace: Option<Duration>,
     sockets: HashMap<(IpAddr, Kind), usize>,
     /// The open sockets of each host, live and other together (`Table::host_sockets`).
     host_sockets: HashMap<String, usize>,
@@ -405,12 +413,13 @@ impl Table {
         }
     }
 
-    /// From now on at most `per_s` connection opens in any second over every address of the table, beside the limit
-    /// of each address: a start that dials thousands of relays at once never opens more new connections a second
-    /// than the path of the host carries. `NEW_CONNECTIONS_PER_SECOND` is the start value; a table never paced has
-    /// no global pace. `per_s` 0 opens nothing: the caller refuses it.
-    pub fn pace(&self, per_s: usize) {
-        self.inner.state().pace = Some(per_s);
+    /// From now on each connection open over every address of the table starts at least `gap` after the open
+    /// before, beside the limit of each address: a start that dials thousands of relays at once opens no burst, and
+    /// a part of the key under one open a second holds. Each role passes the gap of its part of
+    /// `[resources] new_connections_per_second` (docs/spec/config.md#resources). A gap of zero, like a table never
+    /// paced, has no global pace. An open that waits for its turn holds none: a cancelled one frees it.
+    pub fn pace(&self, gap: Duration) {
+        self.inner.state().pace = (!gap.is_zero()).then_some(gap);
     }
 
     /// The open sockets of the process to relays of the host of `relay`, live and other together: the `host_sockets`
@@ -447,8 +456,8 @@ impl Table {
         let state = &mut *guard;
         let opens = state.opens.entry(reached(ip)).or_default();
         opens.room(now, SECOND, OPENS_PER_SECOND)?;
-        if let Some(pace) = state.pace {
-            state.all_opens.room(now, SECOND, pace)?;
+        if let Some(gap) = state.pace {
+            state.all_opens.room(now, gap, 1)?;
             state.all_opens.take(now);
         }
         opens.take(now);

@@ -1695,6 +1695,87 @@ mod actor {
         run.stop(Stop::Clean).await;
     }
 
+    /// Hostile: a relay that ignores the `kinds` of a walk and stores ephemeral events serves one of a kind that the
+    /// policy keeps (`20001 = "full"`), which history never lists (docs/spec/collect.md#levels): the walk lists only
+    /// kind 1. The event is a copy of the walk, as on a walk over every kind, and no event out of the filter (rule 9),
+    /// so the walk ends `ok` and covers its window; its row notes the kind skipped, so its absence stays unknown.
+    /// Before the fix the copy was out of the filter, 1 of the 2 events of the page, and each walk of the window
+    /// ended `violation` (the finding of #606 on the review of #1793). Race: the event lies at the oldest second of
+    /// the page, which rule 2 asks again: the relay serves it twice, and it is one copy. Restricted: the walk `REQ`
+    /// on the wire names no ephemeral kind. Source of truth: the frames that the tap reads on the wire, the events
+    /// signed by the replay fixtures, and rules 2 and 9 by hand.
+    #[tokio::test(start_paused = true)]
+    async fn walk_kept_ephemeral_is_a_copy() {
+        let key = &fixtures::keys()[0];
+        let base = fixtures::SYNTHETIC_BASE;
+        let ephemeral = fixtures::signed(key, base + 1, Kind(20_001), Vec::new(), "e".to_owned());
+        let note = fixtures::signed(key, base + 2, Kind(1), Vec::new(), "kept".to_owned());
+        let w = Window {
+            t_from: base,
+            t_to: base + 20,
+        };
+        let policy = KindPolicy::new(
+            &[
+                (Selector::Kind(Kind(1)), Level::Full),
+                (Selector::Kind(Kind(20_001)), Level::Full),
+            ],
+            Level::Skip,
+        )
+        .unwrap();
+        let listed = r#","kinds":[1],"limit":"#;
+        let net = replay(config(vec![ephemeral.clone(), note.clone()], 1, Vec::new())).await;
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| {
+            let history = text.starts_with(r#"["REQ""#) && !text.contains(r#""live""#);
+            if history {
+                Up::Pass(text.replace(listed, r#","limit":"#))
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_admitting(tap.addr, policy, Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        let pages: Vec<String> = tap
+            .history()
+            .iter()
+            .filter(|f| f.out && f.head().0 == "REQ" && f.text.contains(r#""since""#))
+            .map(|f| f.text.clone())
+            .collect();
+        assert!(
+            pages.len() > 1 && pages.iter().all(|p| p.contains(listed)),
+            "{pages:?}"
+        );
+        // The ephemeral event at the oldest second was served by each page down to it.
+        let served = tap
+            .history()
+            .iter()
+            .filter(|f| !f.out && f.head().0 == "EVENT" && f.text.contains(r#""kind":20001"#))
+            .count();
+        assert!(served >= 2, "{served}");
+        let want = format!(
+            r#"{{"kinds":[1],"since":{},"until":{},"kept":[[1,1]]}}"#,
+            w.t_from,
+            w.t_to - 1
+        );
+        assert_eq!(
+            (end.status, end.window, &*end.filter),
+            (Status::Ok, w, want.as_str())
+        );
+        // Newest first (NIP-01).
+        assert_eq!(
+            copies(&before),
+            [
+                (note.id, Method::Req, 101),
+                (ephemeral.id, Method::Req, 101)
+            ]
+        );
+        assert!(end.rejected.is_empty(), "{:?}", end.rejected);
+        run.stop(Stop::Clean).await;
+    }
+
     /// A policy that keeps no kind gets no live part: its live `REQ` would ask `"kinds":[]`, which some relays read as
     /// every kind, so live asks nothing, as a walk of no kind sends no page (`walk::no_kind_asks_nothing`). Hostile:
     /// the tap plays such a relay, it takes an empty `kinds` out of each request, and the relay holds a stored event

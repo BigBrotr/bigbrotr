@@ -1,8 +1,9 @@
 # The stack of the load test (docs/spec/flow.md#load-test): ClickHouse 26.8 and PostgreSQL 18 of its own, and the
 # test-dial build of collect (tests/load/Dockerfile). The harness (bigbrotr-replay loadtest) brings it up with its own
 # project name, writes the files of BB_LOAD_DIR and sets the memory limits to the shares of `memory` that
-# `bigbrotr config check` computes; it removes the stack and its volumes at the end. Its ports are free ports of
-# 127.0.0.1 that the harness takes at each run (BB_LOAD_CH_PORT, BB_LOAD_PG_PORT), never fixed ones.
+# `bigbrotr config check` computes; it removes the stack and its volumes at the end. Its ports (BB_LOAD_CH_PORT,
+# BB_LOAD_PG_PORT, BIGBROTR_METRICS_LISTEN) are free ports of 127.0.0.1 outside the ephemeral range of the host, which
+# the harness holds for the run (PORTS and take_ports of crates/replay/src/loadtest/stack.rs), never fixed ones.
 #
 # BB_LOAD_CPUS: the cores of every container (tests/load/run sets the cores of measurements, 16-23, on the
 # development host, as tools/longrun sets them for the harness); empty: every core.
@@ -47,8 +48,12 @@ services:
       # On the address of the container: during its first start the image runs a server on 127.0.0.1 only, to create
       # CLICKHOUSE_DB, then stops it; a check on that server would let migrate in while it stops.
       test: ["CMD-SHELL", "clickhouse-client --host \"$$(hostname -i)\" --user bigbrotr --password bigbrotr -q 'SELECT 1'"]
-      interval: 2s
-      retries: 60
+      # The harness sets interval and retries so that the failed checks span its whole start budget of unpaused time
+      # (START_SECS and CHECK_SECS of crates/replay/src/loadtest/stack.rs): a first start that a busy disk slows
+      # (over 195 s at 50 to 67 % I/O full, #1954) is not ended by 60 failed checks. Not a start period: a pause of
+      # tools/longrun ends it, and after the unpause each failed check counts again.
+      interval: ${BB_LOAD_CHECK_SECS:?}s
+      retries: ${BB_LOAD_START_RETRIES:?}
 
   postgres:
     image: postgres:18
@@ -66,8 +71,8 @@ services:
     healthcheck:
       # Over TCP: during its first start the image runs a server on the socket only, which pg_isready would take.
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bigbrotr", "-d", "bigbrotr"]
-      interval: 2s
-      retries: 60
+      interval: ${BB_LOAD_CHECK_SECS:?}s   # as for clickhouse
+      retries: ${BB_LOAD_START_RETRIES:?}
 
   migrate:
     <<: *bigbrotr

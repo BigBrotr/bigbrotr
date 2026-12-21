@@ -5,7 +5,7 @@
 //!
 //! `decide` and `step` are pure; `Governor::tick` and `go_ahead` are the only parts that read the engines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
@@ -40,6 +40,13 @@ const CHAIN_CALM: f64 = 0.25;
 pub const WANTED_MAX: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 const ROW_FRESH: Duration = Duration::from_secs(30);
+/// The chain floor reads the chain times of this many acknowledged epochs: 1 min at the 2 s epoch.
+const CHAIN_WINDOW: usize = 30;
+/// Below this many chain times there is no floor: their p95 would be their slowest, and one slow chain at a start (a
+/// cold cache) would hold a long epoch until 20 more came.
+const CHAIN_MIN: usize = 20;
+/// The epoch is at least this many times the p95 chain time: a chain at 1/5 of its epoch has L 0.2, under the calm 0.25.
+const CHAIN_FLOOR_FACTOR: u32 = 5;
 
 /// The engine signals of one tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +67,9 @@ pub struct Signals {
     pub disk_free: u64,
     /// The rows of `wanted`.
     pub wanted: u64,
+    /// The shortest epoch that the measured chain allows (`chain_floor`): 5 × the p95 chain time of the last 30
+    /// acknowledged epochs, between `EPOCH_MIN` and `EPOCH_MAX`; `EPOCH_MIN` before the 20th.
+    pub chain_floor: Duration,
 }
 
 /// Whether new NIP-77 sessions may start (docs/spec/flow.md#governor): `Hold` while `wanted` is above its bound. The
@@ -160,7 +170,9 @@ fn calm(s: &Signals) -> bool {
     s.parts < PARTS_CALM && s.merge_pool < MERGE_CALM && s.chain_ratio < CHAIN_CALM
 }
 
-/// The rule of docs/spec/flow.md#governor, in its order of evaluation, and the branch it took.
+/// The rule of docs/spec/flow.md#governor, in its order of evaluation, and the branch it took. The epoch is never
+/// below the chain floor, in every branch: a chain that takes a fixed time on a slow disk takes a smaller part of a
+/// longer epoch.
 fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (State, Rule) {
     // `wanted` holds new NIP-77 work and never the credit: the body fetch that lowers `wanted` takes history credit,
     // so a credit of 0 for a high `wanted` would stop history for good.
@@ -169,7 +181,10 @@ fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (Sta
     } else {
         Neg::MayStart
     };
-    let now = &State { neg, ..*now };
+    let now = &State {
+        neg,
+        ..now.with_epoch(now.epoch.max(s.chain_floor))
+    };
     let disk = g.disk(s.disk_free, now.disk);
     if disk == Disk::Collection {
         let next = State {
@@ -211,10 +226,10 @@ fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (Sta
         return (now.halved(max), Rule::Halve);
     }
     if calm(s) {
-        // Live latency is given back before history.
-        if now.epoch > EPOCH_MIN {
+        // Live latency is given back before history, down to the chain floor.
+        if now.epoch > s.chain_floor {
             return (
-                now.with_epoch((now.epoch / 2).max(EPOCH_MIN)),
+                now.with_epoch((now.epoch / 2).max(s.chain_floor)),
                 Rule::EpochBack,
             );
         }
@@ -268,6 +283,13 @@ pub fn step(
         next.epoch = (next.epoch * 2).min(EPOCH_MAX);
     }
     let mut why = Vec::new();
+    if now.epoch < s.chain_floor {
+        why.push(format!(
+            "epoch {:.1} s up to the chain floor {:.1} s (5 x chain p95)",
+            now.epoch.as_secs_f64(),
+            s.chain_floor.as_secs_f64()
+        ));
+    }
     if next.disk != now.disk {
         why.push(match next.disk {
             Disk::Collection => format!(
@@ -497,6 +519,8 @@ pub struct Governor {
     chain_times: mpsc::Receiver<Duration>,
     /// The writer publishes the time at which the chain took the epoch in flight, and `None` at its acknowledgement.
     chain_running: watch::Receiver<Option<SystemTime>>,
+    /// The chain times of the last `CHAIN_WINDOW` acknowledged epochs, oldest first: the chain floor.
+    chains: VecDeque<Duration>,
     /// The epoch length the writer uses.
     epoch_tx: watch::Sender<Duration>,
     metrics: StoreMetrics,
@@ -540,6 +564,7 @@ impl Governor {
             month: None,
             chain_times,
             chain_running,
+            chains: VecDeque::with_capacity(CHAIN_WINDOW),
             epoch_tx,
             metrics,
             state: State::START,
@@ -584,13 +609,20 @@ impl Governor {
         while let Ok(t) = self.chain_times.try_recv() {
             ended.push(t);
         }
+        for &t in &ended {
+            if self.chains.len() == CHAIN_WINDOW {
+                self.chains.pop_front();
+            }
+            self.chains.push_back(t);
+        }
+        let floor = chain_floor(&self.chains);
         let running = *self.chain_running.borrow();
         let chain = chain_ratio(ended, running, at, self.state.epoch);
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
         let (next, pressed, reason, read) = match read(store).await {
             Ok(r) => {
-                let s = self.signals(&r, chain);
+                let s = self.signals(&r, chain, floor);
                 let sizes = Sizes {
                     record: r
                         .partitions
@@ -672,6 +704,14 @@ impl Governor {
             stages["store"]["delayed_inserts"] = delayed_tick.into();
             stages["store"]["rejected_inserts"] = rejected_tick.into();
         }
+        // The limit of the epoch transaction, which the writer sets on the metrics that collect gives both: the row
+        // carries it for `CommitSlow` (docs/spec/flow.md#commit-limit). 0: no writer, or no transaction yet.
+        let commit_limit =
+            Duration::try_from_secs_f64(self.metrics.epoch_commit_limit_seconds.get())
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        if commit_limit > 0 {
+            stages["store"]["commit_limit_ms"] = commit_limit.into();
+        }
         if let Some(part) = self.collect_part() {
             stages["collect"] = part;
         }
@@ -717,7 +757,7 @@ impl Governor {
     }
 
     /// The signals of a reading; updates the counter memory and the engine metrics.
-    fn signals(&mut self, r: &Reading, chain_ratio: f64) -> Signals {
+    fn signals(&mut self, r: &Reading, chain_ratio: f64, chain_floor: Duration) -> Signals {
         let now = Counters {
             uptime: r.uptime,
             delayed: r.delayed,
@@ -743,6 +783,7 @@ impl Governor {
             rejected_inserts: rejected,
             disk_free: r.volume.free,
             wanted,
+            chain_floor,
         };
         let m = &self.metrics;
         m.parts_max.clear();
@@ -779,6 +820,29 @@ fn chain_ratio(
         .and_then(|taken| at.duration_since(taken).ok())
         .unwrap_or_default();
     median.max(age).as_secs_f64() / epoch.as_secs_f64()
+}
+
+/// The chain floor of the chain times `chains` (docs/spec/flow.md#chain-floor): 5 × their p95 (the nearest rank),
+/// between `EPOCH_MIN` and `EPOCH_MAX`; `EPOCH_MIN` with fewer than `CHAIN_MIN` times. Why the p95 and not the median
+/// of L: the floor must hold for nearly every chain, or L passes 0.25 again at the next slow one.
+fn chain_floor(chains: &VecDeque<Duration>) -> Duration {
+    if chains.len() < CHAIN_MIN {
+        return EPOCH_MIN;
+    }
+    (nearest_rank(chains, 95) * CHAIN_FLOOR_FACTOR).clamp(EPOCH_MIN, EPOCH_MAX)
+}
+
+/// The nearest-rank `percent` percentile of `times`: the smallest time with at least `percent`% of the times at or
+/// below it; 0 with no time. The chain floor and the limit of the epoch transaction (`writer::commit_limit`) use it.
+pub(crate) fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Duration {
+    let mut sorted: Vec<Duration> = times.iter().copied().collect();
+    sorted.sort_unstable();
+    (sorted.len() * percent)
+        .div_ceil(100)
+        .checked_sub(1)
+        .and_then(|i| sorted.get(i))
+        .copied()
+        .unwrap_or_default()
 }
 
 /// The sizes of the `store` part of the row, bytes.
@@ -821,7 +885,9 @@ impl Counters {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Counters, chain_ratio};
+    use std::collections::VecDeque;
+
+    use super::{Counters, chain_floor, chain_ratio};
 
     // Property: the counts of a tick are the growth since the last read; after a server restart (a lower uptime, or
     // a counter below its last value) every count since the restart.
@@ -881,6 +947,44 @@ mod tests {
             assert!(
                 (got - want).abs() < 1e-9,
                 "{ended:?} {running:?} {epoch} s: {got}, want {want}"
+            );
+        }
+    }
+
+    // Property: the chain floor is 5 x the nearest-rank p95 of the chain times, within 2 s and 10 s; 2 s with fewer
+    // than 20 times, however slow; from 20 times on, the slowest one alone is above the p95 and does not move it, two
+    // of 30 are not.
+    // Source of truth: the nearest-rank definition (the smallest value with at least 95% of the values at or below
+    // it: for 20 values the 19th, for 30 the 29th) and the bounds of docs/spec/flow.md#chain-floor, by hand per case.
+    #[test]
+    fn chain_floor_cases() {
+        let ms = |v: &[u64]| -> VecDeque<Duration> {
+            v.iter().map(|m| Duration::from_millis(*m)).collect()
+        };
+        let times = |parts: &[(usize, u64)]| -> Vec<u64> {
+            parts
+                .iter()
+                .flat_map(|&(n, ms)| std::iter::repeat_n(ms, n))
+                .collect()
+        };
+        // (chain times, floor in ms)
+        let cases: [(Vec<u64>, u64); 10] = [
+            (vec![], 2_000),
+            (vec![9_000], 2_000),
+            (times(&[(19, 900)]), 2_000),
+            (times(&[(20, 399)]), 2_000),
+            (times(&[(20, 401)]), 2_005),
+            (times(&[(19, 500), (1, 9_000)]), 2_500),
+            (times(&[(29, 500), (1, 9_000)]), 2_500),
+            (times(&[(28, 500), (2, 9_000)]), 10_000),
+            (times(&[(10, 100), (10, 600), (10, 700)]), 3_500),
+            (times(&[(30, 2_500)]), 10_000),
+        ];
+        for (times, want) in cases {
+            assert_eq!(
+                chain_floor(&ms(&times)),
+                Duration::from_millis(want),
+                "{times:?}"
             );
         }
     }

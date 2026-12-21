@@ -20,7 +20,7 @@ use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::level_raise::{self, LevelRaise};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
-use bigbrotr_store::pg::rows::relay_state::{self, Change};
+use bigbrotr_store::pg::rows::relay_state::{self, Change, Judged, Judgement};
 use bigbrotr_store::pg::rows::repeats::{self, Table};
 use bigbrotr_store::testkit::TempDb;
 
@@ -104,6 +104,16 @@ fn change(relay: i32, at: SystemTime, state: RelayState, health: Health) -> Chan
     }
 }
 
+/// `change`, judged from a row in `from_state` and `from_health`; no `recheck_at`.
+fn judged(change: Change, from_state: RelayState, from_health: Health) -> Judged {
+    Judged {
+        change,
+        from_state,
+        from_health,
+        recheck_at: None,
+    }
+}
+
 /// `relay` as (state, health, alias_of, state_at).
 async fn relay_row(
     pg: &tokio_postgres::Client,
@@ -159,13 +169,16 @@ fn s(text: &str) -> String {
     text.to_owned()
 }
 
-// Property: a change of a relay and its log row are written together or not at all. A clean call writes both, with
-// the state before it as from_state and round_outcome NULL when no round wrote it; state_at moves only with the state.
-// A backend killed inside the call, a log row of the same relay and time, a text the engine refuses and an unknown
-// relay each leave neither, with a typed error; two changes of one relay at once both log, the second from the state
-// the first wrote. Source of truth: the rules of docs/spec/data.md#relays and #postgresql ("the census writes the
-// PostgreSQL row in the transaction of the change"; "round_outcome NULL when no round wrote the row") and the rows
-// read here with SQL.
+// Property: a change of a relay and its log row are written together or not at all, and only while the row has the
+// state and health that the change was judged from. A clean call writes both, with the state before it as from_state
+// and round_outcome NULL when no round wrote it; state_at moves only with the state. A backend killed inside the call,
+// a log row of the same relay and time and a text the engine refuses each leave neither, with a typed error; an
+// unknown relay and a row in another state or health are Stale and leave neither. Two changes of one relay at once:
+// the second, judged from the row before the first, waits on it and is Stale; judged from the row the first wrote, it
+// logs that state. Source of truth: the rules of docs/spec/data.md#relays and #postgresql ("the census writes the
+// PostgreSQL row in the transaction of the change"; "round_outcome NULL when no round wrote the row"),
+// docs/spec/census.md#registry-writes ("holds only while the row has the state and health that the census judged
+// from") and the rows read here with SQL.
 #[tokio::test]
 async fn relay_state_apply_is_atomic() {
     let db = TempDb::new().await;
@@ -178,9 +191,26 @@ async fn relay_state_apply_is_atomic() {
         reason: s("down-7d"),
         ..change(r, t(DAY_START), RelayState::Dormant, Health::Unknown)
     };
+    // Judged from a health the row does not have: nothing is written.
+    let before = (dump(pg, "relay").await, dump(pg, "relay_state_log").await);
     assert_eq!(
-        relay_state::apply(pg, &to_dormant).await.unwrap(),
-        RelayState::Active
+        relay_state::apply(
+            pg,
+            &judged(to_dormant.clone(), RelayState::Active, Health::Down)
+        )
+        .await
+        .unwrap(),
+        Judgement::Stale
+    );
+    assert_eq!(
+        (dump(pg, "relay").await, dump(pg, "relay_state_log").await),
+        before
+    );
+    assert_eq!(
+        relay_state::apply(pg, &judged(to_dormant, RelayState::Active, Health::Unknown))
+            .await
+            .unwrap(),
+        Judgement::Written
     );
     assert_eq!(
         relay_row(pg, r).await,
@@ -205,8 +235,10 @@ async fn relay_state_apply_is_atomic() {
         ..change(r, t(DAY_START + 60), RelayState::Active, Health::Up)
     };
     assert_eq!(
-        relay_state::apply(pg, &back).await.unwrap(),
-        RelayState::Dormant
+        relay_state::apply(pg, &judged(back, RelayState::Dormant, Health::Unknown))
+            .await
+            .unwrap(),
+        Judgement::Written
     );
     let flaky = Change {
         round_outcome: Some(Outcome::Failed),
@@ -214,8 +246,10 @@ async fn relay_state_apply_is_atomic() {
         ..change(r, t(DAY_START + 120), RelayState::Active, Health::Flaky)
     };
     assert_eq!(
-        relay_state::apply(pg, &flaky).await.unwrap(),
-        RelayState::Active
+        relay_state::apply(pg, &judged(flaky, RelayState::Active, Health::Up))
+            .await
+            .unwrap(),
+        Judgement::Written
     );
     assert_eq!(
         relay_row(pg, r).await,
@@ -237,12 +271,12 @@ async fn relay_state_apply_is_atomic() {
         )
     );
 
-    // Hostile: the same relay and time again, a NUL byte in the reason, an unknown relay. Each fails typed and
-    // writes nothing.
+    // Hostile: the same relay and time again, a NUL byte in the reason: each fails typed. An unknown relay is Stale.
+    // None writes anything.
     let (relay_before, log_before) = (dump(pg, "relay").await, dump(pg, "relay_state_log").await);
     let again = change(r, t(DAY_START + 120), RelayState::Dormant, Health::Unknown);
     assert_eq!(
-        sqlstate(&relay_state::apply(pg, &again).await),
+        sqlstate(&relay_state::apply(pg, &judged(again, RelayState::Active, Health::Flaky)).await),
         Some(s("23505"))
     );
     let nul = Change {
@@ -250,14 +284,16 @@ async fn relay_state_apply_is_atomic() {
         ..change(r, t(DAY_START + 180), RelayState::Dormant, Health::Unknown)
     };
     assert_eq!(
-        sqlstate(&relay_state::apply(pg, &nul).await),
+        sqlstate(&relay_state::apply(pg, &judged(nul, RelayState::Active, Health::Flaky)).await),
         Some(s("22021"))
     );
     let unknown = change(r + 1000, t(DAY_START + 180), RelayState::Active, Health::Up);
-    assert!(matches!(
-        relay_state::apply(pg, &unknown).await,
-        Err(Error::NoRelay { relay }) if relay == u32::try_from(r + 1000).unwrap()
-    ));
+    assert_eq!(
+        relay_state::apply(pg, &judged(unknown, RelayState::Active, Health::Up))
+            .await
+            .unwrap(),
+        Judgement::Stale
+    );
     assert_eq!(dump(pg, "relay").await, relay_before);
     assert_eq!(dump(pg, "relay_state_log").await, log_before);
 
@@ -273,7 +309,11 @@ async fn relay_state_apply_is_atomic() {
     .unwrap();
     {
         let killed = second(&db).await;
-        let gone = change(r, held, RelayState::Dormant, Health::Unknown);
+        let gone = judged(
+            change(r, held, RelayState::Dormant, Health::Unknown),
+            RelayState::Active,
+            Health::Flaky,
+        );
         let mut call = pin!(relay_state::apply(&killed, &gone));
         until_blocked(pg, &mut call).await;
         let ended: i64 = pg
@@ -292,20 +332,33 @@ async fn relay_state_apply_is_atomic() {
     assert_eq!(dump(pg, "relay").await, relay_before);
     assert_eq!(dump(pg, "relay_state_log").await, log_before);
 
-    // Two changes at once: the first holds the relay row in an open transaction, the second waits on it and logs
-    // the state the first wrote.
+    // Two changes at once: the first holds the relay row in an open transaction; the second, judged from the row
+    // before it, waits on it and then is Stale; judged again from the row the first wrote, it logs that state.
     let other = second(&db).await;
     pg.batch_execute("BEGIN").await.unwrap();
     let down = change(r, t(DAY_START + 300), RelayState::Active, Health::Down);
     assert_eq!(
-        relay_state::apply(pg, &down).await.unwrap(),
-        RelayState::Active
+        relay_state::apply(pg, &judged(down, RelayState::Active, Health::Flaky))
+            .await
+            .unwrap(),
+        Judgement::Written
     );
-    let blocked = change(r, t(DAY_START + 301), RelayState::Dormant, Health::Unknown);
-    let mut call = pin!(relay_state::apply(&other, &blocked));
+    let dormant = change(r, t(DAY_START + 301), RelayState::Dormant, Health::Unknown);
+    let late = judged(dormant.clone(), RelayState::Active, Health::Flaky);
+    let mut call = pin!(relay_state::apply(&other, &late));
     until_blocked(pg, &mut call).await;
     pg.batch_execute("COMMIT").await.unwrap();
-    assert_eq!(call.await.unwrap(), RelayState::Active);
+    assert_eq!(call.await.unwrap(), Judgement::Stale);
+    assert_eq!(
+        relay_row(pg, r).await,
+        (s("active"), s("down"), None, t(DAY_START + 60))
+    );
+    assert_eq!(
+        relay_state::apply(&other, &judged(dormant, RelayState::Active, Health::Down))
+            .await
+            .unwrap(),
+        Judgement::Written
+    );
     let logged = log_rows(pg, r).await;
     assert_eq!(
         logged[logged.len() - 2..]

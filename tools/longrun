@@ -30,8 +30,8 @@ check needs them, with STACK_KB in step; the product limits of a path that the j
 else it stays queued, the runner stops, "status" says the KB it waits for, and the next "start" tries again ("late"
 reports a job that waits over twice its cadence). Each change of .git/longrun/queue reads and writes it under the
 flock of .git/longrun/queue.lock, so a line added while the runner changes it stays. One runner at a time (the directory .git/longrun/lock) runs one job
-at a time, so two queued jobs never take their memory together. While it runs, .git/longrun/hold holds "<job> <KB> <pid of the runner>": tools/profile lowers the workers
-by the full-gate slots that the job takes, and "start" does not queue that job again while that pid is alive (a job
+at a time, so two queued jobs never take their memory together. While it runs, .git/longrun/hold holds "<job> <KB> <pid of the runner>": tools/profile counts that KB
+as one more term of the memory budget (the workers that fit beside the job, then the gate slots), and "start" does not queue that job again while that pid is alive (a job
 with no result line is due, and its result line comes only at its end). The runner takes the oldest queued job, a
 mutants entry only when no job of another name is queued, runs it in a clean checkout of origin/dev (an entry: of its
 commit) under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
@@ -45,7 +45,9 @@ ok only with evidence: an exit of OK_EXIT (default 0) and the job's pattern coun
 counts 1). empty: such an exit and no count, so nothing was proved. failed: any other exit, or the timeout of the job
 (TIMEOUT, else DEFAULT_TIMEOUT). A job leaves the queue when it starts (a job that waits for memory stays queued; a
 runner that dies loses the job, and the next "start" queues it again when it is due). A result that is not ok opens
-the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED.
+the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED. A new issue starts with
+the line "Lane: <lane>" when the path that the job needs (REQUIRES) is in a lane (tools/next --lane), with the label
+critical for a critical lane: in flight it holds a place of that lane.
 mutants (docs/spec/code.md#mutants): no cadence; "add mutants" checks COMMIT (an ancestor of origin/dev) and each FILE
 (a file at COMMIT), puts each file in its test set (MUTANT_SETS), lists the mutants of each set at COMMIT (cargo
 mutants --list, with --base the --in-diff of git diff BASE COMMIT), and queues ceil(n / n_max) entries per set, the
@@ -62,7 +64,8 @@ removes such a line with no result line before it takes a job, and "status" name
 A job of a study (STUDY: job -> issue): once its result line is written, the labels needs-time and blocked leave the
 study issue and a comment gives the line; the study is READY again and its next planner run writes the result.
 tools/profile --check: the worker builds, the gate slots, the development engines and staging fit in 90% of RAM, and
-the largest job fits beside one full gate, the engines and staging; a running job takes worker builds (.git/longrun/hold).
+the largest job fits beside one full gate, the engines and staging; a running job takes the gate slots and then the
+workers that do not fit beside it (.git/longrun/hold).
 Disk: /work is one disk, and a job of PAUSE (the jobs that load it) beside a full gate made that gate over 7 times slower
 (#1135). So every POLL seconds the runner reads the gate slots: while a full gate holds the flock of a
 $CACHE/gate-slot-<i>.lock (seen in /proc/locks, so the check takes no slot), it pauses the running containers of the
@@ -227,6 +230,11 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
     "mutants": (None, None, None),
     "crash": ("tests/load/crash-drill --cycles 20", r"acked_epochs_checked (\d+)", 24),       # v0.2
     "loadtest": ("tests/load/run", r"rows_passed (\d+)", 168),                                # v0.2, then each stage that touches writes
+    # Rows 6 and 7 (EXIT v0.3 row 12) are a job of their own: v0.2-loadtest.sh and v0.2-idle-pools.sh read the report
+    # of rows 0 to 5, and v0.3-loadtest.sh reads the report of these flags (HELD_OUT; the self-test compares them).
+    # The harness takes "--rows 6,7" before it has the two rows, so the job is due only once row 7 is in origin/dev
+    # (REQUIRES, #665); "add" queues it at any time.
+    "loadtest-v03": ("tests/load/run --rows 6,7", r"rows_passed (\d+)", 168),
     # The flags of scale and readload are those whose report the held-out scripts read (EXIT v0.3 rows 2 and 17:
     # v0.3-scale.sh, v0.3-readload.sh); the self-test compares them.
     "scale": ("tests/load/run --scale --minutes 20", r"rows_passed (\d+)", 168),              # 5,000 relays, 2,500 live sockets (EXIT v0.3, v1.0)
@@ -281,6 +289,7 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
 }
 REQUIRES = {"density": "gates/density/run", "crash": "tests/load/crash-drill",
             "loadtest": "tests/load/run", "scale": "tests/load/run", "readload": "tests/load/run",
+            "loadtest-v03": "crates/replay/src/loadtest/row7.rs",
             "machine-ssd": "tests/load/machine.yaml", "machine-hdd": "tests/load/machine.yaml", "multimonth": "gates/multimonth/run",
             "alias": "gates/alias/run", "alias-no-event": "gates/alias/run", "nip77-share": "gates/nip77-share/run",
             "nip66-feed": "gates/nip66-readers/run", "nip66-keep": "gates/nip66-readers/run",
@@ -289,13 +298,13 @@ REQUIRES = {"density": "gates/density/run", "crash": "tests/load/crash-drill",
 READY = {"session-bytes": ("gates/session-bytes/run", "--ready")}  # and only when this file of origin/dev, run with these arguments, exits 0
 PATHS = {"crash": ["crates", "migrations"],
          "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"],
-         "readload": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
+         "readload": ["crates", "migrations", "compose.yaml"], "loadtest-v03": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
-STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "readload": 24000000, "multimonth": 24000000,
+STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "loadtest-v03": 24000000, "readload": 24000000, "multimonth": 24000000,
             "scale": 11000000, "machine-ssd": 8000000, "machine-hdd": 8000000, "write-path": 15500000, "mutants": 13631488}
                        # the compose limits of the containers a job starts: memory = "24GB" of the load test
-                       # (docs/spec/flow.md), the same bound for readload, density, crash and multimonth; the machine
+                       # (docs/spec/flow.md), the same bound for loadtest-v03, readload, density, crash and multimonth; the machine
                        # jobs: memory = "8GB" of the small machine (MEMORY of the harness, loadtest/machine.rs); scale runs at the
                        # computed memory of the whole network, "11GB" (docs/spec/config.md); write-path: the ClickHouse share
                        # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml);
@@ -318,7 +327,7 @@ OK_EXIT = {"mutants": (0, 2, 3)}     # cargo mutants (its docs): 2, a mutant sur
                                      # failed) and the rest are failures
 STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952, "nip66-feed": 1063, "alias-no-event": 1099, "nip66-keep": 1112, "write-path": 526,
          "probe-keep": 1190, "session-bytes": 955}  # the study issue that waits, with the label needs-time, for the job's result
-PAUSE = {"density", "crash", "loadtest", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
+PAUSE = {"density", "crash", "loadtest", "loadtest-v03", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "write-path"}  # the jobs that load the disk: paused while a full gate runs
 DEV = "origin/dev"     # the branch whose commits run
 CACHE = "/work/cache"  # the $CACHE of tools/gate on this host (BB_CACHE_DIR counts there only on hosted CI)
 DOCKER = "docker"
@@ -329,10 +338,12 @@ GRACE = 120            # seconds from the TERM to the job's group to the KILL: "
 DEFAULT_TIMEOUT = 12 * 3600          # (estimate); every other job: a full-density month, 10 G sightings at 300,000
                                       # rows/s, is about 9.3 h (estimate)
 
-# The jobs whose report a held-out script reads, and that script. The harness keeps the arguments of a run with no
-# --rows as the flags of its report (flags in crates/replay/src/loadtest/mod.rs), and the script finds the report by
-# them (report in tests/acceptance/lib.sh): the arguments of the job are the flags that the script names.
-HELD_OUT = {"scale": "tests/acceptance/v0.3-scale.sh", "readload": "tests/acceptance/v0.3-readload.sh"}
+# The jobs whose report a held-out script reads, and that script. The harness keeps the arguments of a run as the
+# flags of its report, "--rows" with its value as given first (flags in crates/replay/src/loadtest/mod.rs), and the
+# script finds the report by them (report in tests/acceptance/lib.sh): the arguments of the job are the flags that
+# the script names. The job loadtest has no entry: it runs with no "--rows", its report says "--rows 0-5", the default.
+HELD_OUT = {"scale": "tests/acceptance/v0.3-scale.sh", "readload": "tests/acceptance/v0.3-readload.sh",
+            "loadtest-v03": "tests/acceptance/v0.3-loadtest.sh"}
 
 def held_out(root, jobs, scripts):
     """A line for each job of scripts whose arguments are not the flags of the one report that its script reads."""
@@ -345,12 +356,22 @@ def held_out(root, jobs, scripts):
     return bad
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NEXT = os.path.join(ROOT, "tools", "next")  # its --lane names the lane of a path
 now = lambda: datetime.datetime.now(datetime.timezone.utc)
 fmt = lambda t: t.strftime("%Y-%m-%dT%H:%MZ")
 parse = lambda s: datetime.datetime.strptime(s, "%Y-%m-%dT%H:%MZ").replace(tzinfo=datetime.timezone.utc)
 
 def git(*args, cwd=None):
     return subprocess.run(("git",) + args, cwd=cwd or ROOT, capture_output=True, text=True).stdout.strip()
+
+def lane(job):
+    """("Lane: <lane>" and an empty line, the label arguments) for the new issue of a job that failed: the lane of its
+    REQUIRES path, as tools/next --lane prints it ("<lane>" or "<lane> critical"). No such path, no lane, or a tool
+    that fails: ("", []), and the issue is opened all the same."""
+    if job not in REQUIRES or not os.path.exists(NEXT):
+        return "", []
+    found = subprocess.run([NEXT, "--lane", REQUIRES[job]], capture_output=True, text=True).stdout.split()
+    return ("Lane: %s\n\n" % found[0], ["--label", "critical"] * (found[1:] == ["critical"])) if found else ("", [])
 
 def home():
     path = os.path.join(ROOT, git("rev-parse", "--git-common-dir") or ".git", "longrun")
@@ -695,7 +716,8 @@ def run_one(job, jobs, gh="gh", line=None):
             found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", 'in:title "%s"' % title, "--json", "number,title"],
                                    capture_output=True, text=True).stdout
             n = next((i["number"] for i in json.loads(found or "[]") if i["title"] == title), None)
-            subprocess.run([gh, "issue", "comment", str(n), "--body", body] if n else [gh, "issue", "create", "--title", title, "--body", body],
+            first, label = ("", []) if n else lane(job)
+            subprocess.run([gh, "issue", "comment", str(n), "--body", body] if n else [gh, "issue", "create", "--title", title, "--body", first + body] + label,
                            capture_output=True, text=True)
         if entry:
             queue_edit(lambda rows: [l for l in rows if l != line])
@@ -731,7 +753,7 @@ def runner(jobs, gh="gh"):
         os.rmdir(lock)
 
 def self_test():
-    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, GRACE, available, clock
+    global ROOT, NEXT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, CACHE, DOCKER, POLL, GRACE, available, clock
     real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
     real_held_out = held_out(ROOT, JOBS, HELD_OUT)
     with open(os.path.join(ROOT, "crates/replay/src/loadtest/machine.rs")) as f:  # the memory of the small machine
@@ -740,6 +762,7 @@ def self_test():
     window = TIMEOUT.get("write-path")
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
+        NEXT = os.path.join(ROOT, "tools", "next")  # none until the case of the Lane line writes one
         # A fake docker: the file "containers" holds "<id> <compose project> running|paused"; each call goes to "docker.calls".
         state, docker_calls = os.path.join(ROOT, "containers"), os.path.join(ROOT, "docker.calls")
         DOCKER, CACHE, POLL, PAUSE = os.path.join(ROOT, "docker"), os.path.join(ROOT, "cache"), 0.05, {"heavy"}
@@ -789,7 +812,7 @@ def self_test():
         odd = {"odd": ("printf 'a\\000b\\n\\377c\\n'; exit 1", r"(\d+)", 24)}
         assert run_one("odd", odd, fake) == "failed", lines("results")  # the NUL raised ValueError in the issue call (#1798)
         calls = open(os.path.join(ROOT, "calls")).read()
-        assert "issue create --title longrun/odd failed --body " in calls and "\na\ufffdb\n\ufffdc\n" in calls, calls
+        assert "issue create --title longrun/odd failed --body Result failed at " in calls and "\na\ufffdb\n\ufffdc\n" in calls, calls
         head = git("rev-parse", "HEAD")
         assert due(jobs, head, t0 + datetime.timedelta(hours=1)) == ["slow"], "ran within its cadence: not due"
         print("--- a job with no result yet that runs now is not due; when its runner died, it is due again")
@@ -901,6 +924,23 @@ def self_test():
         second = git("rev-parse", "HEAD")
         assert due(gated, second, t0) == ["dens", "mut"], "its command merged: due"
         assert run_one("mut", gated, fake) == "ok", "a match with no number counts 1"
+        print("--- the new issue of a failed job starts with the Lane line of its REQUIRES path; a comment on the open one does not")
+        os.makedirs(os.path.dirname(NEXT))
+        with open(NEXT, "w") as f:  # tools/next --lane PATH: the lane, and " critical" for a critical lane
+            f.write('#!/bin/sh\n[ "$1" = --lane ] || exit 1\ncase "$2" in gates/*) echo gates ;; crates/*) echo "store critical" ;; bad/*) exit 1 ;; esac\n')
+        os.chmod(NEXT, 0o755)
+        broke, said = {j: ("exit 1", r"(\d+)", 1) for j in ("in-gates", "in-store", "in-none", "tool-fails", "no-path")}, lambda: open(os.path.join(ROOT, "calls")).read()
+        REQUIRES.update({"in-gates": "gates/c/density", "in-store": "crates/a.rs", "in-none": "tools/x", "tool-fails": "bad/x"})
+        assert all(run_one(j, broke, fake) == "failed" for j in broke), lines("results")
+        assert "issue create --title longrun/in-gates failed --body Lane: gates\n\nResult failed at " in said() and "in-gates failed --label" not in said(), said()
+        assert "issue create --title longrun/in-store failed --body Lane: store\n\nResult failed at " in said() and said().count("--label critical") == 1, said()
+        assert all("issue create --title longrun/%s failed --body Result failed at " % j in said() for j in ("in-none", "tool-fails", "no-path")), \
+            "no lane, a tool that fails, no REQUIRES path: no line, and the issue is opened all the same"
+        with open(os.path.join(ROOT, "list.json"), "w") as f:
+            json.dump([{"number": 77, "title": "longrun/in-gates failed"}], f)
+        assert run_one("in-gates", broke, fake) == "failed" and "issue comment 77 --body Result failed at " in said(), "the open issue is never edited"
+        os.remove(os.path.join(ROOT, "list.json")); os.remove(NEXT)
+        REQUIRES = {"dens": "gates/c/density"}
         later = t0 + datetime.timedelta(hours=3)
         subprocess.run(["git", "-C", ROOT, "commit", "-q", "--allow-empty", "-m", "e"], check=True)
         assert "mut" not in due(gated, git("rev-parse", "HEAD"), later), "no PATHS change since its result: not due"

@@ -832,3 +832,161 @@ async fn recovery_windows_bounded() {
         }
     }
 }
+
+// Property (#606, review of PR #1920 at 7981a8aa): a body request that credit 0 stops ends its NEG session `budget`
+// (docs/spec/collect.md#scheduler, "Budget"), and the relay failed nothing: its history wait and its NEG error count
+// stay as they were (docs/spec/collect.md#history-wait: `budget` adds nothing), and the wanted row keeps its attempts
+// (docs/spec/collect.md#nip77: only an id asked and not served is a failed attempt). One NIP-77 replay relay holds one
+// event of 2023-10, and a row covers it down to 2023-11, so the plan gives it October. Its session reconciles `ok` with
+// that id to fetch; the credit falls to 0 before the runner hears the end, so the body request does not go out. Before
+// the fix the session ended `interrupted` by its own close: one failure in the wait (2 s, the first wait of the failure
+// ladder) and one NEG error. Restricted: the wanted row stays, with no attempt. Race: the credit comes back, and the
+// plan step 1 s later on its clock gives the relay its window again: no wait holds it back. Source of truth: the
+// request log of the replay relay; the `wanted` rows by SQL; the table of docs/spec/collect.md#history-wait; the first
+// wait of `core::retry::failure`, 2 s ± 20%, longer than the 1 s of the second step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetch_at_credit_0_is_budget() {
+    const JAN_1: u64 = 1_704_067_200;
+    let db = TempDb::new().await;
+    let corpus = synthetic_at(1, OCT_15);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: corpus.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (mut runner, mut reports, relays) = runner_alone(&db, &net, Some(OCT_1)).await;
+    let relay = relays[0];
+    write_class(&db, relay, Class::Nip77).await;
+    let start_ms = i64::try_from(START_S * 1000).unwrap();
+    let jan_ms = i64::try_from(JAN_1 * 1000).unwrap();
+    let mut epoch = testkit::epoch(1);
+    epoch.push_session(SessionRow {
+        id: SessionId(1 << 40),
+        relay,
+        access: bigbrotr_core::Access::Anon,
+        method: SessionMethod::Neg,
+        filter: "{}".into(),
+        t_from: NOV_1,
+        // A history row starts at its `t_to` or later (`Store::covered`).
+        t_to: JAN_1,
+        started_ms: jan_ms,
+        ended_ms: jan_ms + 1_000,
+        found: 0,
+        missing: 0,
+        remote_ids: 0,
+        bytes: 0,
+        messages: 0,
+        pages: 0,
+        rejected: Vec::new(),
+        unserved: Vec::new(),
+        tls: false,
+        status: Status::Ok,
+    });
+    let mut writer = db.writer().await;
+    testkit::seal(&mut epoch, start_ms, start_ms);
+    writer.commit(&epoch).await.unwrap();
+    drop(writer);
+    let clock = Arc::new(AtomicU64::new(START_S));
+    runner.setup.clock = {
+        let clock = Arc::clone(&clock);
+        Arc::new(move || UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst)))
+    };
+    let (stage, mut finals) = mpsc::channel(16);
+    runner.parts.stage = stage;
+    /// The next report of the actor, with a guard against a hang.
+    async fn next(reports: &mut mpsc::Receiver<Report>) -> Report {
+        tokio::time::timeout(DEADLINE, reports.recv())
+            .await
+            .expect("a report of the actor")
+            .expect("the actor runs")
+    }
+
+    // The pool of `runner_alone` starts at credit 0, where the plan starts no session.
+    runner.parts.credit.set(64 << 20);
+    runner.step().await;
+    let mut need = Vec::new();
+    let end = loop {
+        match next(&mut reports).await {
+            Report::Need { ids, .. } => need.extend(ids),
+            Report::SessionEnd(e) if e.method == Method::Neg => break e,
+            _ => {}
+        }
+    };
+    assert_eq!((end.status, need.clone()), (Status::Ok, vec![corpus[0].id]));
+    runner
+        .parts
+        .store
+        .want(relay, std::time::SystemTime::now(), &need)
+        .await
+        .unwrap();
+    runner
+        .toward(Toward::Needed {
+            session: end.session,
+            wanted: need.clone(),
+        })
+        .await;
+    runner.parts.credit.set(0);
+    runner.toward(Toward::End(end.clone())).await;
+    let fetched = loop {
+        if let Report::Fetched {
+            session,
+            relay: of,
+            missed,
+            unsent,
+            refused,
+            budget,
+        } = next(&mut reports).await
+        {
+            break Toward::Fetched {
+                session,
+                relay: of,
+                missed,
+                unsent,
+                refused,
+                budget,
+            };
+        }
+    };
+    runner.toward(fetched).await;
+    let Some(Report::SessionEnd(last)) = finals.recv().await else {
+        panic!("want the final row of the session");
+    };
+    assert_eq!(last.session, end.session);
+    assert!(last.window.is_empty(), "a budget end covers nothing");
+    // The status, the history wait 1 ms after the end on the plan's clock, the NEG errors, the attempts of the row.
+    assert_eq!(
+        (
+            last.status,
+            runner.ladder.waits(relay, START_S * 1000 + 1),
+            runner.neg_errors.get(&relay).copied().unwrap_or(0),
+            super::attempts(&db, relay).await,
+        ),
+        (Status::Budget, false, 0, vec![0])
+    );
+    let bodies_asked = net
+        .counters(0)
+        .reqs
+        .iter()
+        .filter(|q| q.filters.iter().any(|f| f.ids.is_some()))
+        .count();
+    assert_eq!(bodies_asked, 0, "a body request went out at credit 0");
+
+    runner.parts.credit.set(64 << 20);
+    clock.store(START_S + 1, Ordering::SeqCst);
+    runner.step().await;
+    assert!(
+        runner
+            .runs
+            .values()
+            .any(|r| r.relay == relay && r.window == end.window),
+        "the relay waits"
+    );
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}

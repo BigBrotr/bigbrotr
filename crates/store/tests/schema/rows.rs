@@ -419,7 +419,6 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         page: Some(500),
         depth_limit: Some(1_600_000_000),
         auth_required: Some(false),
-        refused_since: Some(t(DAY_START - 60)),
         outcome: Some(Outcome::Answered),
         outcome_reason: Some("ok".to_owned()),
         outcome_at: Some(t(DAY_START - 1)),

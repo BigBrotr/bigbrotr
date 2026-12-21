@@ -7,6 +7,8 @@ usage: tools/signs [SINCE] [--json]   SINCE: the date of the last milestone clos
 
 The sweeper (target ci) and the planner's retrospective read it. "n/a": no data, or gh cannot reach the repository.
 The gate numbers come from .git/loop.log (tools/merge-train writes it); the four worker signals from tools/profile;
+the test seconds from the newest green gate of a train on hosted CI in that log, against CEILING: over it the row says
+ALARM (docs/spec/code.md#test-budget);
 the inversions from tools/next. --tokens reads ~/.claude/projects/<this path>*/ (the sessions of the repository and of
 its worktrees, with their subagents/): message.usage of each line, summed by gitBranch; a branch "N-slug" is issue N.
 The thresholds are choices, not measurements.
@@ -23,9 +25,33 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True).stdout
 
 
-def from_log(text):
-    """(gate runs, red, slowest seconds) from .git/loop.log."""
-    gates = [(m.group(1), int(m.group(2))) for m in re.finditer(r"^gate: (\w+) in (\d+)s", text, re.M)]
+# The merged PRs with a drop comment of the train; a search in:comments gives the 50 newest matches of all time instead.
+DROPPED = '[.[] | select(any(.comments[]; .body | contains("The merge train dropped this PR")))] | length'
+CEILING = 8000  # test seconds of one hosted gate (docs/spec/code.md#test-budget): the owner sets it, with the number of shares
+
+
+def test_seconds(text):
+    """The row of the test time, from .git/loop.log: the test seconds, the tests and the seconds per test of the
+    newest green gate of a train on hosted CI ("gate: green in 485s, 1656 tests (train of 2), run R, 5590 test-s"),
+    and ALARM over CEILING. A gate on the development host has no run and does not count: the same tests take up to
+    3 times as long there."""
+    found = re.findall(r"^gate: green in \d+s, (\d+) tests \(train of \d+\), run \d+(?:, \d+ flaky)?, (\d+) test-s$", text, re.M)
+    if not found:
+        return "n/a (no green hosted gate with test seconds)"
+    tests, seconds = (int(x) for x in found[-1])
+    return "%d; %d tests, %.1f s per test%s" % (seconds, tests, seconds / max(tests, 1),
+                                               "; ALARM: over the ceiling, the Tests: sweep is due" if seconds > CEILING else "")
+
+
+def from_log(text, since):
+    """(gate runs, red, slowest seconds) from .git/loop.log: the gate lines under a "--- <date>" line of SINCE or later."""
+    gates, day = [], ""
+    for line in text.splitlines():
+        head = re.match(r"--- (\d{4}-\d\d-\d\d)", line)
+        day = head.group(1) if head else day
+        m = re.match(r"gate: (\w+) in (\d+)s", line)
+        if m and day >= since:
+            gates.append((m.group(1), int(m.group(2))))
     return len(gates), sum(g == "red" for g, _ in gates), max([s for _, s in gates] + [0])
 
 
@@ -91,16 +117,17 @@ def rows(since):
            ("Median changed lines, all files, last 50 merged PRs (sign: above 800)", gh("pr", "list", "--state", "merged", "--limit", "50",
             "--json", "additions,deletions", jq="[.[] | .additions + .deletions] | sort | .[length/2|floor]")),
            ("Of the last 50 merged PRs, dropped by the train once (sign: above 5)", gh("pr", "list", "--state", "merged", "--limit", "50",
-            "--search", '"The merge train dropped this PR" in:comments', "--json", "number", jq="length")),
+            "--json", "comments", jq=DROPPED)),
            ("Of the last 20 merged PRs, with a merge of dev (sign: above 2)", gh("pr", "list", "--state", "merged", "--limit", "20", "--json", "commits",
             jq='[.[] | select(any(.commits[]; .messageHeadline | test("^Merge .*(dev|main|master)")))] | length')),
-           ("Hosted runs on dev since %s: failed of all" % since, gh("run", "list", "--branch", "dev", "--created", ">=" + since, "--limit", "1000",
+           ("Hosted runs of ci on dev since %s: failed of all" % since, gh("run", "list", "--workflow", "ci.yml", "--branch", "dev", "--created", ">=" + since, "--limit", "1000",
             "--json", "conclusion", jq='"\\([.[] | select(.conclusion == "failure")] | length) of \\(length)"'))]
     bugs = gh("issue", "list", "--state", "open", "--search", "type:Bug", "--limit", "1000", "--json", "createdAt", jq="[.[].createdAt] | join(\" \")")
     out.append(("Open bugs by age", "n/a" if bugs == "n/a" else ages(bugs.split(), datetime.date.today())))
     log = os.path.join(git("rev-parse", "--git-common-dir").strip() or ".git", "loop.log")
     if os.path.exists(log):
-        out.append(("Gate runs; red; slowest in seconds (sign: above 600)", "%d; %d; %d" % from_log(open(log, errors="replace").read())))
+        out.append(("Gate runs; red; slowest in seconds (sign: above 600)", "%d; %d; %d" % from_log(open(log, errors="replace").read(), since)))
+        out.append(("Test seconds of the newest green hosted gate (sign: above %d)" % CEILING, test_seconds(open(log, errors="replace").read())))
     else:
         out.append(("Gate runs", "n/a (no .git/loop.log)"))
     later = gh("issue", "list", "--state", "open", "--label", "later", "--limit", "1000", "--json", "body")
@@ -124,7 +151,19 @@ def self_test():
     log = ("--- 2026-01-01T10:00Z train\ngate: green in 40s (train of 2)\ngate: red in 700s (dev alone)\n"
            "--- 2026-01-02T10:00Z session exit 0 cost 1.25 turns 3\n--- 2025-12-30T10:00Z worker #4 done cost 9.00 turns 3\n"
            "--- 2026-01-03T10:00Z worker #5 done cost 2.00 turns 3\n")
-    assert from_log(log) == (2, 1, 700), from_log(log)
+    assert from_log(log, "2026-01-01") == (2, 1, 700), from_log(log, "2026-01-01")
+    later = "gate: red in 900s (dev alone)\n" + log + "--- 2026-01-04T10:00Z train\ngate: green in 50s (train of 1)\n"
+    assert from_log(later, "2026-01-04") == (1, 0, 50), "only the gate lines under a header of SINCE or later, none before the first header"
+    drops = [{"comments": [{"body": "The merge train dropped this PR: red"}]}, {"comments": [{"body": "Review: ok"}]}, {"comments": []}]
+    jq = subprocess.run(["jq", DROPPED], input=json.dumps(drops), capture_output=True, text=True)
+    assert jq.stdout.strip() == "1", "a PR counts once with a drop comment: %r" % jq.stdout
+    assert test_seconds(log) == "n/a (no green hosted gate with test seconds)", "a gate line with no test seconds"
+    gates = ("gate: green in 480s, 1600 tests (train of 2), run 7, 6400 test-s\ngate: green in 2400s, 1600 tests (train of 1), 19000 test-s\n"
+             "gate: red in 300s (without #5), run 8\ngate: green in 470s, 1650 tests (dev alone), run 9, 7000 test-s\n")
+    assert test_seconds(log + gates) == "6400; 1600 tests, 4.0 s per test", "the newest green train gate with a run: not a gate on this host, not dev alone"
+    over = test_seconds(log + gates + "gate: green in 500s, 1700 tests (train of 3), run 10, 1 flaky, %d test-s\n" % (CEILING + 1))
+    assert over == "%d; 1700 tests, %.1f s per test; ALARM: over the ceiling, the Tests: sweep is due" % (CEILING + 1, (CEILING + 1) / 1700), over
+    assert CEILING == 8000, "the ceiling of docs/spec/code.md#test-budget"
     assert stubs([{"body": "One sentence. Source: sweep."}, {"body": "x\n- [ ] y"}, {"body": "w " * 61}]) == 2
     lines = [json.dumps({"timestamp": "2026-01-02T00:00:00Z", "gitBranch": b, "message": {"usage": {"input_tokens": i, "cache_read_input_tokens": c,
              "cache_creation_input_tokens": 1, "output_tokens": 2}}}) for b, i, c in (("12-count", 10, 100), ("12-count", 5, 0), ("dev", 7, 7), ("13-x", 1, 1))]

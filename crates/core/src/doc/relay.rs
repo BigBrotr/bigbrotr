@@ -664,7 +664,8 @@ pub struct ChecksDoc {
     pub as_of_ms: i64,
 }
 
-/// One `checks` row.
+/// One `checks` row. The fields of one check type have the names of `OpenCheck` and `ReadCheck` and are null on a row
+/// of another type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckItem {
     #[serde(rename = "type")]
@@ -680,6 +681,16 @@ pub struct CheckItem {
     pub reason_text: Option<String>,
     /// Null when the check did not reach its end.
     pub ms: Option<u64>,
+    /// `open`: `v4` or `v6`, the family of the address used; null when it reached no address.
+    pub family: Option<String>,
+    pub ip: Option<String>,
+    /// `open`: the provider when the address is in the CDN ranges.
+    pub cdn: Option<String>,
+    /// `open`: a phase not reached is null, never 0.
+    pub phases_ms: Option<Phases>,
+    /// `read`: the events before `EOSE` as the row keeps them (`UInt32`): the census also counts a relay that sends
+    /// more than the `limit` of 1.
+    pub events: Option<u32>,
     pub at_ms: i64,
 }
 

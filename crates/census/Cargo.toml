@@ -1,0 +1,38 @@
+[package]
+name = "bigbrotr-census"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bigbrotr-core.workspace = true
+# The dial guard, the per-address table, the codec and the refused class of the open + read checks.
+bigbrotr-net.workspace = true
+bigbrotr-store.workspace = true
+clap.workspace = true
+# StreamExt::next and SinkExt::send, the only read and write of the socket that net::dial returns.
+futures-util.workspace = true
+prometheus-client.workspace = true
+# The spread of a refusal pause (docs/spec/collect.md#backoff), as net draws it.
+rand.workspace = true
+schemars.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# The frames of the socket that net::dial returns.
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# Test builds only: the loopback allow list of the dial guard, and replay relays (docs/spec/code.md#replay).
+bigbrotr-net = { workspace = true, features = ["test-dial"] }
+bigbrotr-replay.workspace = true
+# TempDb and the census writer as the user census (docs/spec/code.md#integration).
+bigbrotr-store = { workspace = true, features = ["testkit"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 # Dependencies point down only; crates/bigbrotr/tests/layers.rs holds the allowed edges (lane `app`).
-# census joins at v0.3, query and jobs at v0.4, serve at v0.6 (docs/spec/code.md#workspace).
-members = ["crates/core", "crates/net", "crates/store", "crates/replay", "crates/bigbrotr"]
+# query and jobs join at v0.4, serve at v0.6 (docs/spec/code.md#workspace).
+members = ["crates/core", "crates/net", "crates/store", "crates/census", "crates/replay", "crates/bigbrotr"]
 exclude = ["crates/core/fuzz", "crates/net/fuzz"]
 
 [workspace.package]
@@ -15,6 +15,7 @@ publish = false
 
 # Exact versions only (`=x.y.z`), one list. A new entry needs a DECISIONS.md row and the lock `deps`.
 [workspace.dependencies]
+bigbrotr-census = { path = "crates/census" }
 bigbrotr-core = { path = "crates/core" }
 bigbrotr-net = { path = "crates/net" }
 bigbrotr-replay = { path = "crates/replay" }

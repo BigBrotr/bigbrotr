@@ -1284,6 +1284,60 @@ fn no_kind_asks_nothing() {
     assert_eq!((out.status, out.window), (Status::Ok, empty));
 }
 
+/// Hostile: a relay that ignores `kinds` and stores ephemeral events fills second 1500 with a kind 1 event and one of a
+/// kept ephemeral kind (20001, NIP-01: 20000 <= kind < 30000). History never asks an ephemeral kind by name
+/// (docs/spec/collect.md#levels), so the split of the saturated second asks only the kinds that a walk may name: the
+/// listed kinds of a walk of a list, the non-ephemeral kinds of its page for a walk over every kind. Before the fix
+/// each walk asked `kinds:[20001]` in the split (the finding of the review of PR #1920). Source of truth: the NIP-01
+/// range of ephemeral kinds; "The saturated second" of docs/spec/collect.md#req-walk by hand.
+#[test]
+fn split_never_asks_an_ephemeral_kind() {
+    let w = Window {
+        t_from: 1_000,
+        t_to: 2_000,
+    };
+    let full = [ev(0, 1_500, 1), ev(1, 1_500, 20_001)];
+    let listed = vec![Kind(1), Kind(7)];
+    for (kinds, want) in [
+        (
+            Some(listed.clone()),
+            vec![
+                Some(listed.clone()),
+                Some(vec![Kind(1)]),
+                Some(vec![Kind(7)]),
+            ],
+        ),
+        (None, vec![None, Some(vec![Kind(1)]), None]),
+    ] {
+        let mut walk = Walk::new(w, kinds.clone(), 2);
+        let mut asked = Vec::new();
+        loop {
+            match walk.next() {
+                Step::Request(f) => {
+                    assert!(asked.len() < 10, "in a loop: {asked:?}");
+                    asked.push(f.kinds.clone());
+                    let page: Vec<Ev> = full
+                        .iter()
+                        .filter(|e| (f.since..=f.until).contains(&e.created_at))
+                        .cloned()
+                        .collect();
+                    walk.on_page(&page_of(&page), false);
+                    walk.on_page(&[], true);
+                }
+                Step::Check { .. } => walk.on_check(CheckResult::Passed),
+                Step::Done(_) => break,
+            }
+        }
+        let ephemeral = asked
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|k| (20_000..30_000).contains(&k.0));
+        assert!(!ephemeral, "{kinds:?}: {asked:?}");
+        assert_eq!(asked, want, "{kinds:?}");
+    }
+}
+
 /// Whether a `REQ` text that the tap logged asks `id` by id.
 fn asks_ids(text: &str, id: EventId) -> bool {
     text.contains(r#""ids":["#) && text.contains(&hex::encode(id.0))
@@ -2189,6 +2243,58 @@ async fn check_after_spent_reservation() {
             Report::Checkpoint { session, .. } => {
                 run.pool.credit().set(0);
                 run.actor.check(session, vec![unknown]);
+            }
+            Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+            _ => {}
+        }
+    };
+    ids.sort_unstable();
+    assert_eq!(ids, ids_of(&corpus));
+    assert_eq!((end.status, end.window), (Status::Budget, nothing(w)));
+    let reqs = net.counters(0).reqs;
+    assert_eq!(reqs.len(), 3, "live and two pages: no check");
+    assert!(reqs.iter().all(|r| r.filters[0].ids.is_none()));
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
+}
+
+/// The setting of `check_after_spent_reservation`, with the credit still above 0 at the checkpoint: the check, with
+/// no reservation left, waits for its slot, as every request slot of the host is taken for the minute, and the
+/// credit falls to 0 during that wait. When the slot comes the check does not go out, as it would read nothing of its
+/// answer (docs/spec/collect.md#spot-checks: a check with no reservation left at credit 0 does not go out), and the
+/// walk ends `budget` at its last passed check, here with nothing covered. Before the fix the check went out and its
+/// `EOSE` was past the reservation (the second caller of the finding of #606 from round 2 of the review of PR #1920).
+/// Source of truth: the corpus sizes, the replay corpus, and the `REQ`s that the relay counts.
+#[tokio::test(start_paused = true)]
+async fn check_without_reservation_at_credit_0_after_its_slot() {
+    const CAP: u64 = 500;
+    let corpus = fixtures::synthetic(10);
+    let oldest = corpus.iter().map(|e| e.created_at).min().unwrap();
+    let w = Window {
+        t_from: oldest,
+        t_to: TEN.t_to,
+    };
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let pool = Pool::new(common::actor::POOL_BYTES, CAP, common::actor::POOL_BYTES);
+    pool.credit().set(CAP);
+    let mut run = spawn_with(net.addr(0), pool, Arc::new(Counter::default()));
+    assert_eq!(run.open().await.method, Method::Live);
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let unknown = EventId([0xee; 32]);
+    let mut ids = Vec::new();
+    let end = loop {
+        match run.next().await {
+            Report::Copy { copy, .. } => ids.push(copy.event().id),
+            Report::Checkpoint { session, .. } => {
+                while run.table.try_request(&run.url).is_ok() {}
+                run.actor.check(session, vec![unknown]);
+                for _ in 0..10_000 {
+                    if run.table.holding(&run.url) {
+                        break;
+                    }
+                    turn().await;
+                }
+                assert!(run.table.holding(&run.url), "the check waits for no slot");
+                run.pool.credit().set(0);
             }
             Report::SessionEnd(e) if e.session == SessionId(101) => break e,
             _ => {}

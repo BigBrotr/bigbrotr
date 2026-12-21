@@ -7,6 +7,16 @@
       "round": 1748,
       "status": "ok",
       "ms": 71,
+      "family": "v4",
+      "ip": "203.0.113.45",
+      "cdn": null,
+      "phases_ms": {
+        "dns": 3,
+        "tcp": 20,
+        "tls": 29,
+        "upgrade": 22
+      },
+      "events": null,
       "at_ms": 1796812803000
     },
     {
@@ -16,6 +26,16 @@
       "reason": "timeout",
       "reason_text": "no TCP connect in 10 s",
       "ms": null,
+      "family": null,
+      "ip": null,
+      "cdn": null,
+      "phases_ms": {
+        "dns": 12,
+        "tcp": null,
+        "tls": null,
+        "upgrade": null
+      },
+      "events": null,
       "at_ms": 1796809203000
     }
   ],

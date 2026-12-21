@@ -283,8 +283,8 @@ async fn address_counts_users() {
         lookup::address_counts(db.store(), &sets).await.unwrap(),
         want
     );
-    for user in ["reader", "census"] {
-        let store: Store = db.store_as(user).await;
+    for user in [db.reader().await, "census".to_owned()] {
+        let store: Store = db.store_as(&user).await;
         let got = lookup::address_counts(&store, &sets).await;
         assert_eq!(got.unwrap(), want, "{user}");
     }
@@ -300,7 +300,7 @@ async fn address_counts_users() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn address_counts_one_state() {
     let db = TempDb::without_fsync().await;
-    let reader = db.store_as("reader").await;
+    let reader = db.store_as(&db.reader().await).await;
     let set = [ids(&[40, 41, 42, 43, 44, 45, 46, 47, 48, 49])];
     let (one, two) = (counted(1, 0), counted(1, 1));
     let epochs = 12_u32;

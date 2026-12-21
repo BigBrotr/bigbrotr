@@ -1,10 +1,14 @@
 //! The rules of every command: the JSON contract and the exit codes (docs/spec/cli.md#json-contract, #exit-codes),
-//! and `migrate` through the binary on the engines of compose.yaml (docs/spec/cli.md#migrate).
+//! and `migrate` through the binary on the engines of compose.yaml (docs/spec/cli.md#migrate), with its user step
+//! (docs/spec/deploy.md#secrets).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::net::TcpListener;
-use std::process::{Command, Output};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
 
+use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
@@ -16,17 +20,73 @@ type Env<'a> = &'a [(&'a str, &'a str)];
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
-fn bigbrotr(args: &[&str], env: &[(&str, &str)]) -> Output {
+/// The binary with `args` and the variables `env` only: none of the engines, the configuration or the secret files
+/// comes from the environment of the test process.
+fn command(args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
     cmd.args(args)
         .env_remove("BIGBROTR_CLICKHOUSE_URL")
         .env_remove("BIGBROTR_POSTGRES_URL")
         .env_remove("BIGBROTR_CONFIG")
+        .env_remove("BIGBROTR_SECRETS_DIR")
         .env("BIGBROTR_SEEDS", common::seeds(3_000_000));
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.output().unwrap()
+    cmd
+}
+
+fn bigbrotr(args: &[&str], env: &[(&str, &str)]) -> Output {
+    command(args, env).output().unwrap()
+}
+
+/// The text of a valid secret file of `db`: the password of its engine URL, then a newline.
+fn password_line(db: &TempDb) -> Vec<u8> {
+    format!("{}\n", db.clickhouse_password()).into_bytes()
+}
+
+/// A folder of its own for the secret files of one test, under the target folder; removed at the end of the test.
+struct Secrets(PathBuf);
+
+impl Secrets {
+    /// The file `ch_<user>` of each SQL user of the user step of `migrate` (USERS), under the file rules of
+    /// docs/spec/security.md#secrets: owned by this uid, mode 0600. Each holds the password of the engine URL, which
+    /// the shared engine already gives every user, so the step changes no login of another test
+    /// (docs/spec/code.md#isolation).
+    fn of(db: &TempDb) -> Secrets {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("secrets_{}", db.name()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Secrets(dir);
+        for user in USERS {
+            secrets.file(&format!("ch_{user}"), &password_line(db), 0o600);
+        }
+        secrets
+    }
+
+    /// Writes `bytes` as the file `name` with `mode`, in place of the file or the link that was there.
+    fn file(&self, name: &str, bytes: &[u8], mode: u32) {
+        let path = self.0.join(name);
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Makes `name` a symbolic link to the file `target` of this folder.
+    fn link(&self, name: &str, target: &str) {
+        let path = self.0.join(name);
+        let _ = std::fs::remove_file(&path);
+        symlink(self.0.join(target), &path).unwrap();
+    }
+
+    fn dir(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for Secrets {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn example() -> String {
@@ -109,9 +169,11 @@ async fn schema_docs_prints_schema_md() {
 async fn migrate_applies_once() {
     let db = TempDb::unmigrated().await;
     let (ch, pg) = urls(&db);
+    let secrets = Secrets::of(&db);
     let env = [
         ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
         ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
     let first = bigbrotr(&["migrate", "--json"], &env);
     assert_eq!(
@@ -147,6 +209,328 @@ async fn migrate_applies_once() {
     assert_eq!(doc["ok"], true);
 }
 
+/// The users that the migration files of this checkout give a password with `ALTER USER <user> IDENTIFIED`, one entry
+/// per statement, read from migrations/clickhouse/.
+fn migration_password_sets() -> Vec<String> {
+    let dir = format!("{}/../../migrations/clickhouse", env!("CARGO_MANIFEST_DIR"));
+    let mut users = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("ALTER USER ")
+                && let Some((user, _)) = rest.split_once(" IDENTIFIED")
+            {
+                users.push(user.to_owned());
+            }
+        }
+    }
+    users
+}
+
+/// The user that each `ALTER USER … IDENTIFIED` names in the query log of the database of `db`, sorted, once `n` are
+/// there (`TempDb::query_log`): one for each password that a migration file or the user step set in this database.
+async fn password_sets(db: &TempDb, n: usize) -> Vec<String> {
+    let mut users: Vec<String> = db
+        .query_log(
+            "SELECT extract(query, '^ALTER USER `*([a-z_]+)`* IDENTIFIED') FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND match(query, '^ALTER USER .* IDENTIFIED')",
+            n,
+        )
+        .await;
+    users.sort();
+    users
+}
+
+/// What the migration files set and what `runs` user steps set: each user of USERS once per step.
+fn sets_after(runs: usize) -> Vec<String> {
+    let mut want = migration_password_sets();
+    for _ in 0..runs {
+        want.extend(USERS.map(str::to_owned));
+    }
+    want.sort();
+    want
+}
+
+/// The error of `sql` as `user` with `password`, or `None` when the engine ran it.
+async fn as_user(db: &TempDb, user: &str, password: &str, sql: &str) -> Option<String> {
+    db.clickhouse_as(user)
+        .with_password(password)
+        .query(sql)
+        .execute()
+        .await
+        .err()
+        .map(|e| e.to_string())
+}
+
+/// The bytes of each refused secret file: no output may hold them.
+const MARKER: &str = "s3cret-marker";
+
+// Property: `migrate` runs the user step after its migrations, at every start but `--plan`, which writes nothing and
+// exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations (which set the password
+// of reader to the one of the engine URL), then exits 2 with a `config` problem that names `<dir>/ch_census` and says
+// that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link
+// to that file, and an empty file (hostile), each named by its rule and with no byte of the file in any output; and
+// without BIGBROTR_SECRETS_DIR the folder is /run/secrets. With every file (`ch_reader` a link to a file of mode 0600)
+// it exits 0 with nothing on stderr, and once more with nothing pending: each run sets the password of each user once,
+// and collect, census and reader log in with the password of their file. Restricted: after the step each user has the
+// grants of docs/spec/code.md#roles and no more: collect inserts into checks and not into relay_state_log, census into
+// checks and not into events, reader reads and inserts nothing, and none creates a user. Sources of truth:
+// docs/spec/deploy.md#secrets (the step, `ALTER USER … IDENTIFIED`, "at every start"), docs/spec/cli.md#exit-codes
+// (2), the ledger of migrate, ClickHouse's own system.query_log of this database, the migration files, and the logins
+// and grants that the engine enforces. Each valid file holds the password that the shared engine already gives the
+// users, so no other test loses its login.
+#[tokio::test]
+async fn migrate_sets_each_user_from_its_file() {
+    let db = TempDb::unmigrated().await;
+    let (ch, pg) = urls(&db);
+    let secrets = Secrets::of(&db);
+    let password = db.clickhouse_password();
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_SECRETS_DIR", secrets.dir()),
+    ];
+    let refused = |env: &[(&str, &str)], file: &str, rule: &str| {
+        let out = bigbrotr(&["migrate", "--json"], env);
+        let (stdout, stderr) = (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        );
+        assert_eq!(out.status.code(), Some(2), "{file}: {stderr}");
+        let doc: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(doc["type"], "/docs/problems#config", "{doc}");
+        let detail = doc["detail"].as_str().unwrap();
+        assert!(
+            detail.starts_with(&format!("secret file {file}: {rule}"))
+                && detail.ends_with("; the migrations ran, and the user step set no password"),
+            "{detail}"
+        );
+        assert!(
+            stderr.contains(&format!("secret file {file}: {rule}")),
+            "{stderr}"
+        );
+        assert!(
+            !stdout.contains(MARKER) && !stderr.contains(MARKER),
+            "{file}: a byte of the file in the output"
+        );
+    };
+
+    let census = format!("{}/ch_census", secrets.dir());
+    std::fs::remove_file(&census).unwrap();
+    // --plan writes nothing, so it runs no user step and reads no secret file.
+    let plan = bigbrotr(&["migrate", "--plan", "--json"], &env);
+    assert_eq!(
+        plan.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    refused(&env, &census, "missing");
+    let ledger: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM schema_migrations")
+        .fetch_one()
+        .await
+        .unwrap();
+    let clickhouse_files = files().iter().filter(|(e, _, _)| e == "clickhouse").count();
+    assert_eq!(
+        ledger,
+        u64::try_from(clickhouse_files).unwrap(),
+        "the migrations ran first"
+    );
+    // The migrations of the refused run set the password of reader to the one of the engine URL (review of #1943), so
+    // the problem says only that the step set none.
+    let migrations = sets_after(0);
+    assert_eq!(password_sets(&db, migrations.len()).await, migrations);
+
+    let marked = format!("{MARKER}\n");
+    secrets.file("loose", marked.as_bytes(), 0o644);
+    secrets.file("ch_census", marked.as_bytes(), 0o644);
+    refused(&env, &census, "mode 0644: ");
+    secrets.link("ch_census", "loose");
+    refused(&env, &census, "mode 0644: ");
+    secrets.file("ch_census", b"", 0o600);
+    refused(&env, &census, "empty");
+    // The default folder holds no file on a test host, so the step stops at the first user and changes nothing.
+    assert!(
+        std::fs::symlink_metadata("/run/secrets/ch_collect")
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        "this test needs a host without /run/secrets/ch_collect"
+    );
+    refused(&env[..2], "/run/secrets/ch_collect", "missing");
+
+    secrets.file("ch_census", &password_line(&db), 0o600);
+    secrets.file("real_reader", &password_line(&db), 0o600);
+    secrets.link("ch_reader", "real_reader");
+    for run in ["the first", "nothing pending"] {
+        let out = bigbrotr(&["migrate"], &env);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{run}: {stderr}");
+        assert_eq!(stderr, "", "{run}");
+    }
+    let want = sets_after(2);
+    assert_eq!(password_sets(&db, want.len()).await, want);
+    for user in USERS {
+        assert_eq!(
+            as_user(&db, user, password, "SELECT 1").await,
+            None,
+            "{user} logs in with the password of its file"
+        );
+    }
+
+    let probe = format!("{}_probe", db.name());
+    let create_user = format!("CREATE USER `{probe}`");
+    let checks =
+        "INSERT INTO checks (type, host, relay, at, status) VALUES ('open', 1, 1, now64(3), 'ok')";
+    let grants: [(&str, &[&str], &[&str]); 3] = [
+        (
+            "collect",
+            &[checks],
+            &[
+                "INSERT INTO relay_state_log (relay, at, to_state) VALUES (1, now64(3), 'active')",
+                &create_user,
+            ],
+        ),
+        (
+            "census",
+            &[checks],
+            &["INSERT INTO events (kind) VALUES (1)", &create_user],
+        ),
+        (
+            "reader",
+            &["SELECT count() FROM config_log"],
+            &[
+                "INSERT INTO config_log (at, config_hash, provenance, levels) \
+                 VALUES (now64(3), repeat('a', 32), 'all', '{}')",
+                &create_user,
+            ],
+        ),
+    ];
+    for (user, allowed, denied) in grants {
+        for sql in allowed {
+            assert_eq!(
+                as_user(&db, user, password, sql).await,
+                None,
+                "{user}: {sql}"
+            );
+        }
+        for sql in denied {
+            let error = as_user(&db, user, password, sql).await;
+            if error.is_none() && *sql == create_user {
+                db.clickhouse()
+                    .query(&format!("DROP USER `{probe}`"))
+                    .execute()
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("ACCESS_DENIED")),
+                "{user}: {sql}: {error:?}"
+            );
+        }
+    }
+}
+
+/// The lock of `migrate`, "bbmigrat": the `pg_advisory_lock` key that every run takes before it reads the ledgers
+/// (`LOCK` of crates/store/src/migrations/mod.rs).
+const MIGRATE_LOCK: i64 = 0x6262_6d69_6772_6174;
+
+/// The sessions of other backends on the lock of `migrate` in the database of `db`, from `pg_locks`: (holding it,
+/// waiting for it). `pg_locks` gives a key of 64 bits as `classid` (the high half) and `objid`, with `objsubid` 1.
+async fn migrate_lock(db: &TempDb) -> (i64, i64) {
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FILTER (WHERE granted), count(*) FILTER (WHERE NOT granted) FROM pg_locks \
+             WHERE locktype = 'advisory' AND objsubid = 1 AND pid <> pg_backend_pid() \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((classid::text::bigint << 32) | objid::text::bigint) = $1",
+            &[&MIGRATE_LOCK],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+/// Reads `migrate_lock` until it gives `want`, while every run of `runs` still runs: a run that ends first fails the
+/// test. No clock: each try is one read of `pg_locks`.
+async fn until_lock(db: &TempDb, runs: &mut [std::process::Child], want: (i64, i64)) {
+    while migrate_lock(db).await != want {
+        for run in runs.iter_mut() {
+            if let Some(status) = run.try_wait().unwrap() {
+                panic!("a migrate ended ({status}) before the lock of migrate showed {want:?}");
+            }
+        }
+    }
+}
+
+// Property (race): two `migrate` at once on one empty database with the same secret files overlap, and both exit 0;
+// exactly one applies the migration files, and each runs the user step, so each user gets its password twice and logs
+// in with the password of its file. The overlap is the state of the lock of `migrate`, not a time: while the test holds
+// the lock, both runs wait for it; once the test lets it go, one run holds it while the other waits. Sources of truth:
+// `pg_locks` of PostgreSQL, the documents of the two runs, the files of migrations/, ClickHouse's own system.query_log
+// of this database, and the logins that the engine accepts.
+#[tokio::test]
+async fn two_migrates_at_once_set_the_users() {
+    let db = TempDb::unmigrated().await;
+    let (ch, pg) = urls(&db);
+    let secrets = Secrets::of(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_SECRETS_DIR", secrets.dir()),
+    ];
+    let spawn = || {
+        command(&["migrate", "--json"], &env)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let held: bool = db
+        .postgres()
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&MIGRATE_LOCK])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(held, "the lock of migrate is free on a new database");
+    let mut runs = [spawn(), spawn()];
+    until_lock(&db, &mut runs, (0, 2)).await;
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&MIGRATE_LOCK])
+        .await
+        .unwrap();
+    until_lock(&db, &mut runs, (1, 1)).await;
+
+    let runs = runs.map(|run| run.wait_with_output().unwrap());
+    let mut applied: Vec<usize> = runs
+        .iter()
+        .map(|out| {
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            doc["applied"].as_array().unwrap().len()
+        })
+        .collect();
+    applied.sort_unstable();
+    assert_eq!(applied, [0, files().len()]);
+    let want = sets_after(2);
+    assert_eq!(password_sets(&db, want.len()).await, want);
+    for user in USERS {
+        assert_eq!(
+            as_user(&db, user, db.clickhouse_password(), "SELECT 1").await,
+            None,
+            "{user}"
+        );
+    }
+}
+
 /// Property: every document that a command prints with `--json` is one line that starts with `"format"`, a command
 /// document then `"ok"`, and `bigbrotr schema json` knows its name. Source of truth: docs/spec/cli.md#json-contract
 /// and api.md#errors (a problem has no `ok`).
@@ -154,9 +538,11 @@ async fn migrate_applies_once() {
 async fn every_json_document_starts_with_format_then_ok() {
     let db = TempDb::unmigrated().await;
     let (ch, pg) = urls(&db);
+    let secrets = Secrets::of(&db);
     let engines = [
         ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
         ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
     let bad = format!("{}/bad.toml", env!("CARGO_TARGET_TMPDIR"));
     std::fs::write(&bad, "[collect]\nrelays = []\n").unwrap();
@@ -269,7 +655,8 @@ async fn exit_codes() {
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("invalid value 'nosuch'") && stderr.contains("[possible values: collect]"),
+        stderr.contains("invalid value 'nosuch'")
+            && stderr.contains("[possible values: collect, census]"),
         "{stderr}"
     );
     assert_eq!(bigbrotr(&[], &[]).status.code(), Some(2));
@@ -413,12 +800,8 @@ fn v03_tree() {
         &["relay", "block", url, "--confirm=relay.example.com"],
         &["relay", "unblock", url],
         &["relay", "normalize", url, "https://relay.example.com"],
-        &["key", "show"],
-        &["key", "new", "identity", "--confirm=identity"],
-        &["key", "import", "identity", &file],
         &["upgrade", "0.5.0", "--confirm=0.5.0"],
         &["upgrade", "--from", &file],
-        &["maintain", "rebuild", "id_index", "--drop-removed"],
         &["config", "env"],
         &["completions", "bash"],
         &["completions", "zsh"],
@@ -450,6 +833,8 @@ fn v03_tree() {
         &["upgrade", "0.5.0", "--from", &file],
         &["maintain", "rebuild"],
         &["completions", "tcsh"],
+        &["census", "discover"],
+        &["census", "--interval", "60"],
     ] {
         let out = bigbrotr(args, &[]);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -1148,4 +1533,155 @@ async fn maintain_finishes_a_stopped_prune() {
             "step {stop}"
         );
     }
+}
+
+/// Property: `sql` through the binary, as `reader` with the password of `BIGBROTR_SECRETS_DIR/ch_reader`: `--json`
+/// prints the one `bigbrotr.sql/1` document of the rows, a pipe gets one JSON object per row, the same objects; an id
+/// written as admin comes back from `bb_event`, and from the raw table as hex; a value that is not UTF-8 is printed,
+/// never refused, also from a literal with such an escape; a statement that chooses the form of its answer with a
+/// setting exits 2 with `sql-refused`; the ClickHouse error on stderr is inert (docs/spec/security.md#output); a
+/// statement over a limit of `bb_reader` exits 1 with the problem `sql-failed` that holds the ClickHouse error; with
+/// no statement and no `clickhouse` program on PATH it exits 2 with `sql-refused` and the command to run in the
+/// ClickHouse container. Source of truth: docs/spec/cli.md#sql and #exit-codes, the rows of `numbers(3)` (UInt64, a
+/// JSON number) and the profile of docs/spec/api.md#sql-limits (`max_memory_usage` 4 GB CONST).
+#[tokio::test]
+async fn sql_through_the_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let secrets = format!(
+        "{}/{}",
+        env!("CARGO_TARGET_TMPDIR"),
+        bigbrotr_store::testkit::fresh_name()
+    );
+    std::fs::create_dir_all(&secrets).unwrap();
+    let file = format!("{secrets}/ch_reader");
+    std::fs::write(&file, format!("{}\n", db.clickhouse_password())).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_SECRETS_DIR", secrets.as_str()),
+        // An empty folder: no clickhouse program.
+        ("PATH", secrets.as_str()),
+    ];
+    let rows = "SELECT number AS n FROM numbers(3)";
+    let out = bigbrotr(&["sql", rows, "--json"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"format\":\"bigbrotr.sql/1\",\"ok\":true,\"items\":[{\"n\":0},{\"n\":1},{\"n\":2}],\"next\":null}\n"
+    );
+    let out = bigbrotr(&["sql", rows], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n"
+    );
+
+    // The part of docs/EXIT.md#v0.3 row 4: `reader` returns a stored id from the view `bb.event` (`bb_event` in a
+    // test database, docs/spec/code.md#isolation).
+    db.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex(repeat('0a', 32)), 1797000000, unhex(repeat('0b', 32)), unhex(repeat('ab', 64)), [], \
+             '', 0, 'full', 20000)",
+        )
+        .execute()
+        .await
+        .unwrap();
+    let out = bigbrotr(&["sql", "SELECT id FROM bb_event"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{{\"id\":\"{}\"}}\n", "0b".repeat(32))
+    );
+    // The raw table holds the id as 32 bytes: a FixedString is its hex; a String that is not UTF-8 is `\x` and its
+    // hex, never a refusal.
+    let out = bigbrotr(
+        &["sql", "SELECT id, unhex('00ff1b41') AS b FROM events"],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "{{\"id\":\"{}\",\"b\":\"\\\\x00ff1b41\"}}\n",
+            "0b".repeat(32)
+        )
+    );
+    // The same for a literal whose escape is a byte that is not UTF-8.
+    let out = bigbrotr(&["sql", "SELECT '\\xff' AS b"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"b\":\"\\\\xff\"}\n"
+    );
+    // A statement that chooses the form of its answer with a setting is refused: its rows in that form would read
+    // as a line of names, a line of types and two rows.
+    let out = bigbrotr(
+        &[
+            "sql",
+            "SELECT toString(number) AS s FROM numbers(4) SETTINGS default_format = 'JSONCompactEachRow'",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#sql-refused");
+    assert_eq!(
+        doc["fix"][0],
+        "leave default_format out: --json, --out x.csv and --out x.parquet choose the form"
+    );
+    // ClickHouse copies the value it failed on into its error: the text on stderr shows its escape sequences inert.
+    let out = bigbrotr(
+        &[
+            "sql",
+            "SELECT toUInt64(concat('ab', char(27), ']0;PWNED', char(7), char(27), '[2J')) AS x",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        !out.stderr.iter().any(|b| matches!(b, 0x1b | 0x07)),
+        "{:?}",
+        out.stderr
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J"),
+        "{stderr}"
+    );
+
+    let out = bigbrotr(
+        &[
+            "sql",
+            "SELECT 1 SETTINGS max_memory_usage = 8000000000",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#sql-failed");
+    assert!(
+        doc["detail"]
+            .as_str()
+            .unwrap()
+            .contains("(SETTING_CONSTRAINT_VIOLATION)"),
+        "{doc}"
+    );
+
+    let out = bigbrotr(&["sql", "--json"], &env);
+    assert_eq!(out.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#sql-refused");
+    assert_eq!(
+        doc["fix"][0],
+        format!(
+            "docker compose exec clickhouse clickhouse client --user reader --database {} --ask-password",
+            db.name()
+        )
+    );
 }

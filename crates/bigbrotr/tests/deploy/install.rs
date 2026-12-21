@@ -1,6 +1,7 @@
 //! deploy/staging/install and a run on the staging stack (docs/EXIT.md, "Runs": the run's build replaces the soak
 //! for the time of the run). Each test runs the real script on a staging folder of its own under CARGO_TARGET_TMPDIR,
-//! with the run folders of the 65-minute runs in it; the switch test starts a real Compose project of its own, never
+//! with the run folders of the 65-minute runs in it, and the commit of a build folder that the test made (never HEAD,
+//! which can move while the test runs); a test that starts a stack starts a real Compose project of its own, never
 //! bigbrotr-staging.
 
 use std::path::{Path, PathBuf};
@@ -35,14 +36,23 @@ fn now_ms() -> u64 {
         .unwrap()
 }
 
-fn install(staging: &Path) -> Output {
-    Command::new(root().join("deploy/staging/install"))
-        .arg("HEAD")
+/// deploy/staging/install of the repository `repo`, with the staging folder `staging`, for the commit `sha`. A test
+/// passes the SHA of its build folder, never HEAD: install reads HEAD again, and a commit in the worktree between the
+/// two reads makes it build the real folder of the new HEAD, whose .env names the project bigbrotr-staging (#1959).
+fn install(repo: &Path, staging: &Path, sha: &str) -> Output {
+    install_command(repo, staging, sha).output().unwrap()
+}
+
+fn install_command(repo: &Path, staging: &Path, sha: &str) -> Command {
+    let mut c = Command::new(repo.join("deploy/staging/install"));
+    c.arg(sha)
         .env("STAGING", staging)
         .env_remove("RUN_LOG")
         .env_remove("COMPOSE_PROJECT_NAME")
-        .output()
-        .unwrap()
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    c
 }
 
 fn stderr(out: &Output) -> String {
@@ -59,14 +69,23 @@ fn names(dir: &Path) -> Vec<String> {
     v
 }
 
-fn head() -> String {
-    let out = Command::new("git")
-        .args(["rev-parse", "HEAD^{commit}"])
-        .current_dir(root())
-        .output()
-        .unwrap();
-    assert!(out.status.success());
+/// The commit of HEAD in the repository `repo`. A test reads it once and passes it to install.
+fn head(repo: &Path) -> String {
+    let out = git(repo, &["rev-parse", "HEAD^{commit}"]);
+    assert!(out.status.success(), "{}", stderr(&out));
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// `git <args>` in `repo`, with no repository from the caller's environment (a hook of git sets GIT_DIR).
+fn git(repo: &Path, args: &[&str]) -> Output {
+    Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .unwrap()
 }
 
 // Property: while RUN_START is under 65 minutes (3,900 s) old, in the future, or not a Unix time in ms (empty, half
@@ -75,6 +94,7 @@ fn head() -> String {
 // (the run's build holds the stack for the time of the run; the run is 65 min, docs/EXIT.md#v0.1 row 1).
 #[test]
 fn install_refuses_during_a_run() {
+    let sha = head(&root());
     let now = now_ms();
     let young = [
         (now.to_string(), "a run started"),
@@ -95,7 +115,7 @@ fn install_refuses_during_a_run() {
             let run = dir.join(folder);
             std::fs::create_dir_all(run.join("oracle")).unwrap();
             std::fs::write(run.join("RUN_START"), value).unwrap();
-            let out = install(&dir);
+            let out = install(&root(), &dir, &sha);
             assert_eq!(
                 out.status.code(),
                 Some(1),
@@ -129,12 +149,13 @@ fn install_refuses_during_a_run() {
 #[test]
 fn install_refuses_while_a_second_run_holds() {
     let (dir, _) = staging("second");
+    let sha = head(&root());
     let now = now_ms();
     for (folder, start) in [("run65m", now - 4_000_000), ("run-v0.2", now - 60_000)] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
         std::fs::write(dir.join(folder).join("RUN_START"), start.to_string()).unwrap();
     }
-    let out = install(&dir);
+    let out = install(&root(), &dir, &sha);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
         stderr(&out).contains("run-v0.2/RUN_START"),
@@ -153,11 +174,12 @@ fn install_one_at_a_time() {
     let out = Command::new("sh")
         .args([
             "-c",
-            r#"exec 8> "$1/.install.lock" && flock -n 8 && STAGING=$1 "$2" HEAD"#,
+            r#"exec 8> "$1/.install.lock" && flock -n 8 && STAGING=$1 "$2" "$3""#,
             "sh",
         ])
         .arg(&dir)
         .arg(root().join("deploy/staging/install"))
+        .arg(head(&root()))
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
@@ -165,16 +187,12 @@ fn install_one_at_a_time() {
     assert_eq!(names(&dir), [".install.lock"]);
 }
 
-/// The build folder of HEAD that install makes in the staging folder `dir`, and nothing else: a compose file that is
-/// not there ends install at its first Compose command, after it made the folder, before any image, builder or
-/// container.
-fn build_folder_of_head(dir: &Path) -> PathBuf {
-    let out = Command::new(root().join("deploy/staging/install"))
-        .arg("HEAD")
-        .env("STAGING", dir)
+/// The build folder of the commit `sha` that install makes in the staging folder `dir`, and nothing else: a compose
+/// file that is not there ends install at its first Compose command, after it made the folder, before any image,
+/// builder or container.
+fn build_folder_of(dir: &Path, sha: &str) -> PathBuf {
+    let out = install_command(&root(), dir, sha)
         .env("COMPOSE_FILE", dir.join("none.yaml"))
-        .env_remove("RUN_LOG")
-        .env_remove("COMPOSE_PROJECT_NAME")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
@@ -183,7 +201,7 @@ fn build_folder_of_head(dir: &Path) -> PathBuf {
         "{}",
         stderr(&out)
     );
-    let build = dir.join(head());
+    let build = dir.join(sha);
     assert!(
         build.join(".done").exists(),
         "install made the build folder"
@@ -201,7 +219,7 @@ fn install_gives_migrate_its_secret_files() {
     use bigbrotr_store::migrations::users::USERS;
     use std::os::unix::fs::MetadataExt;
     let (dir, _) = staging("secrets");
-    let build = build_folder_of_head(&dir);
+    let build = build_folder_of(&dir, &head(&root()));
 
     let me = std::fs::metadata("/proc/self").unwrap();
     for user in USERS {
@@ -266,7 +284,8 @@ impl Drop for Built {
 #[test]
 fn install_labels_the_image_with_its_commit() {
     let (dir, project) = staging("label");
-    let build = build_folder_of_head(&dir);
+    let sha = head(&root());
+    let build = build_folder_of(&dir, &sha);
     std::fs::write(build.join("Dockerfile"), "FROM busybox:1.37\n").unwrap();
     let built = Built {
         container: format!("{project}-label"),
@@ -306,7 +325,7 @@ fn install_labels_the_image_with_its_commit() {
     );
     assert_eq!(
         String::from_utf8_lossy(&label.stdout).trim(),
-        head(),
+        sha,
         "{}",
         stderr(&label)
     );
@@ -331,7 +350,7 @@ fn build(dir: &Path, project: &str, services: &str) {
 #[test]
 fn install_switch_ends_the_run() {
     let (dir, project) = staging("switch");
-    let sha = head();
+    let sha = head(&root());
     // The new build: one container of an engine image of compose.yaml that waits, so `up -d --wait` returns.
     let service =
         "{probe: {image: 'postgres:18', entrypoint: [sleep, infinity], stop_signal: SIGKILL}}";
@@ -354,7 +373,7 @@ fn install_switch_ends_the_run() {
                 std::fs::write(run2.join("RUN_START"), v).unwrap();
             }
         }
-        let out = install(&dir);
+        let out = install(&root(), &dir, &sha);
         assert!(out.status.success(), "{case}: {}", stderr(&out));
         assert_eq!(
             std::fs::read_link(dir.join("current")).unwrap(),
@@ -379,6 +398,82 @@ fn install_switch_ends_the_run() {
         .output()
         .unwrap();
     assert!(down.status.success(), "{}", stderr(&down));
+}
+
+// Property: install builds the commit it is given, not the HEAD of its repository when it runs. HEAD moves to a second
+// commit after the test read the first; install of the first exits 0, `current` names the test's build folder of the
+// first, its project runs, install makes no folder of the second, and no container of the project bigbrotr-staging
+// has a folder of this test. The repository is a scratch one with the real script, so the test can move its HEAD; its
+// second commit has no compose.yaml, so even an install of HEAD there starts no stack. Source of truth: the SHA
+// argument of deploy/staging/install, git rev-parse of the scratch repository, and the Compose labels that Docker
+// reports (#1959: a commit between the two reads of HEAD started the real staging stack from a test folder).
+#[test]
+fn install_builds_the_given_commit_when_head_moves() {
+    let (dir, project) = staging("head");
+    let (repo, stage) = (dir.join("repo"), dir.join("staging"));
+    std::fs::create_dir_all(repo.join("deploy/staging")).unwrap();
+    std::fs::copy(
+        root().join("deploy/staging/install"),
+        repo.join("deploy/staging/install"),
+    )
+    .unwrap();
+    let commit = |message: &str| {
+        let out = git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
+        assert!(out.status.success(), "{}", stderr(&out));
+    };
+    assert!(git(&repo, &["init", "-q"]).status.success());
+    assert!(git(&repo, &["add", "deploy"]).status.success());
+    commit("first");
+    let sha = head(&repo);
+    let service =
+        "{probe: {image: 'busybox:1.37', entrypoint: [sleep, '86400'], stop_signal: SIGKILL}}";
+    build(&stage.join(&sha), &project, service);
+    let _cleanup = Cleanup {
+        dir: stage.join(&sha),
+        project: project.clone(),
+    };
+    commit("second");
+    let moved = head(&repo);
+    assert_ne!(moved, sha, "HEAD moved");
+
+    let out = install(&repo, &stage, &sha);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        std::fs::read_link(stage.join("current")).unwrap(),
+        PathBuf::from(&sha)
+    );
+    assert_eq!(running(&dir, &project), "probe");
+    assert!(!stage.join(&moved).exists(), "a folder of the moved HEAD");
+    let staging_dirs = docker(
+        &dir,
+        &[
+            "ps",
+            "--all",
+            "--filter",
+            "label=com.docker.compose.project=bigbrotr-staging",
+            "--format",
+            "{{.Label \"com.docker.compose.project.working_dir\"}}",
+        ],
+    );
+    assert!(staging_dirs.status.success(), "{}", stderr(&staging_dirs));
+    let staging_dirs = String::from_utf8_lossy(&staging_dirs.stdout).into_owned();
+    assert!(
+        !staging_dirs.lines().any(|d| Path::new(d).starts_with(&dir)),
+        "bigbrotr-staging runs from a folder of this test: {staging_dirs}"
+    );
 }
 
 /// `docker <args>` in `dir`, with no project name from the caller's environment.
@@ -432,7 +527,7 @@ fn build_folder(dir: &Path, project: &str, run: &str, cpuset: &str, other: &str)
 #[test]
 fn install_builds_on_the_staging_cores() {
     let (dir, project) = staging("build");
-    let sha = head();
+    let sha = head(&root());
     let build = dir.join(&sha);
     let _cleanup = Cleanup {
         dir: build.clone(),
@@ -446,7 +541,7 @@ fn install_builds_on_the_staging_cores() {
 
     let other = "  other: {image: 'busybox:1.37', cpuset: \"1\"}\n";
     build_folder(&build, &project, "true", "0", other);
-    let out = install(&dir);
+    let out = install(&root(), &dir, &sha);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     let err = stderr(&out);
     assert!(
@@ -457,7 +552,7 @@ fn install_builds_on_the_staging_cores() {
     assert!(!dir.join("current").exists(), "two cpusets: no current");
 
     build_folder(&build, &project, "false", "0", "");
-    let out = install(&dir);
+    let out = install(&root(), &dir, &sha);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
         stderr(&out).contains("docker compose build"),
@@ -473,7 +568,7 @@ fn install_builds_on_the_staging_cores() {
         "0",
         "",
     );
-    let out = install(&dir);
+    let out = install(&root(), &dir, &sha);
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(
         std::fs::read_link(dir.join("current")).unwrap(),
@@ -541,7 +636,7 @@ fn install_builds_on_the_staging_cores() {
     );
 
     assert!(docker(&dir, &["buildx", "rm", &project]).status.success());
-    let out = install(&dir);
+    let out = install(&root(), &dir, &sha);
     assert!(
         out.status.success(),
         "the same build again: {}",
@@ -589,7 +684,7 @@ type NewBuild<'a> = &'a dyn Fn(&Path);
 #[test]
 fn install_failure_keeps_the_old_stack() {
     let (dir, project) = staging("keep");
-    let sha = head();
+    let sha = head(&root());
     let new_dir = dir.join(&sha);
     // A name of the commit that is not the folder of the new build: the same migrations.
     let old = dir.join(&sha[..12]);
@@ -644,7 +739,7 @@ fn install_failure_keeps_the_old_stack() {
         let up = docker(&old, &["compose", "up", "-d", "--wait"]);
         assert!(up.status.success(), "{case}: {}", stderr(&up));
         new(&new_dir);
-        let out = install(&dir);
+        let out = install(&root(), &dir, &sha);
         assert_eq!(out.status.code(), Some(1), "{case}: {}", stderr(&out));
         let err = stderr(&out);
         assert!(err.contains(want), "{case}: {err}");
@@ -690,7 +785,7 @@ fn install_failure_keeps_the_old_stack() {
     assert!(up.status.success(), "{}", stderr(&up));
     // The image of the new build is there from the last case: no build, `up` fails on the port.
     build_folder(&new_dir, &project, "true", "0", &taken);
-    let out = install(&dir);
+    let out = install(&root(), &dir, &sha);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(!stderr(&out).contains("again"), "{}", stderr(&out));
     assert_eq!(running(&dir, &project), "", "other migrations");

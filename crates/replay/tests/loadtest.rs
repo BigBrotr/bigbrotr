@@ -2273,7 +2273,7 @@ mod row0 {
                 .collect();
             std::fs::write(dir.join("export.tsv"), lines).unwrap();
             let (store, _) = Store::build(
-                &dir.join("export.tsv"),
+                &[dir.join("export.tsv")],
                 &dir.join("store"),
                 relays,
                 MAX_EVENT_SIZE,
@@ -2980,9 +2980,10 @@ mod scale {
 
 /// The start of the stack while tools/longrun pauses its containers for a full gate (#1710).
 mod start {
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use super::{TempContainer, TempStack, docker, now_ms, temp_stack};
+    use super::{TempContainer, TempStack, docker, fresh_name, now_ms, stack, temp_stack};
 
     /// The four services of tests/load/compose.yaml with their order, each a shell in the PostgreSQL 18 image of
     /// compose.yaml, on the folder of the test (`/shared`). An engine is healthy once the test writes its file;
@@ -3274,6 +3275,117 @@ services:
             "{err}"
         );
     }
+
+    /// The service `postgres` of tests/load/compose.yaml as a shell, with every health setting of that file but its
+    /// test: the check counts its own tries in the container and passes from the fifth. So its first start fails 4
+    /// checks in a row, as initdb under a busy disk did (#1954), at a scale of seconds.
+    const SLOW_ENGINE: &str = r#"services:
+  postgres:
+    entrypoint: ["sh", "-c"]
+    command: ["trap 'exit 0' TERM; sleep infinity & wait"]
+    healthcheck:
+      test: ["CMD-SHELL", "echo >> /tmp/tries; [ $$(wc -l < /tmp/tries) -gt 4 ]"]
+"#;
+
+    /// tests/load/compose.yaml, then each of `overrides`, in a Compose project and folder of the test.
+    fn load_stack(overrides: &[&str]) -> TempStack {
+        let name = fresh_name();
+        let dir = std::env::temp_dir().join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut stack = stack::Stack::prepare(
+            &root.join("tests/load/compose.yaml"),
+            &dir,
+            &[],
+            &[],
+            "24GB",
+            0.0,
+        )
+        .unwrap()
+        .in_project(&name);
+        for (i, text) in overrides.iter().enumerate() {
+            let file = dir.join(format!("override-{i}.yaml"));
+            std::fs::write(&file, text).unwrap();
+            stack = stack.and_file(&file);
+        }
+        TempStack { stack, dir }
+    }
+
+    // Property: the failed checks of each engine of tests/load/compose.yaml span at least the start budget of the
+    // harness, 600 s of unpaused time (START_SECS, the WAIT_SECS that `Stack::start` gives gates/wait-healthy): the
+    // retries times the interval, as the harness sets them. With the 60 retries of 2 s before #1954, 60 failed checks
+    // ended a slow first start after about 120 s. Source of truth: the file as `docker compose config` resolves it
+    // with the variables of `Stack::prepare`, and the 600 s of the harness.
+    #[test]
+    fn the_checks_of_the_engines_span_the_start_budget() {
+        let t = load_stack(&[]);
+        let doc: serde_json::Value =
+            serde_json::from_str(&t.stack.run(&["config", "--format", "json"]).unwrap()).unwrap();
+        for engine in ["clickhouse", "postgres"] {
+            let check = &doc["services"][engine]["healthcheck"];
+            let interval: u64 = check["interval"]
+                .as_str()
+                .and_then(|i| i.strip_suffix('s'))
+                .and_then(|i| i.parse().ok())
+                .unwrap_or_else(|| panic!("{engine}: interval {}", check["interval"]));
+            let retries = check["retries"].as_u64().unwrap();
+            assert!(
+                retries * interval >= 600,
+                "{engine}: {retries} retries of {interval} s"
+            );
+        }
+    }
+
+    // Property: a pause right after `up -d` does not shorten the budget of a start: a paused engine runs no check and
+    // keeps its failing streak (Docker marks it unhealthy at once), so the engine that fails 4 checks and then passes
+    // starts with a budget of 5 retries, a pause of more than one interval in its start included. With a start
+    // period in place of the retries (the head of round 1 of #1972) the same input ended with "2 checks failed in a
+    // row": after an unpause Docker counts each failed check of the start period. A budget of 2 retries ends the
+    // start of the same engine at its second failed check (restricted: the budget holds), and an engine that exits
+    // ends it at once (hostile: no wait of the whole budget for a dead engine). Source of truth: the tries that the
+    // check counts in its container, the failing streak and state that `docker inspect` reports, and Docker's own
+    // count of failed checks for the span of the pause.
+    #[test]
+    fn a_slow_first_start_of_an_engine_holds_through_a_pause() {
+        let mut slow = load_stack(&[SLOW_ENGINE]);
+        slow.stack.set_env("BB_LOAD_START_RETRIES", "5".to_owned());
+        let s = slow.stack.clone();
+        let started = std::thread::spawn(move || s.start(&["postgres"]));
+        let id = running(&slow, &["postgres"]).remove(0);
+        docker(&["pause", &id]);
+        let streak = |state: &str| -> u32 {
+            state
+                .strip_prefix("paused unhealthy ")
+                .unwrap_or_else(|| panic!("{state}"))
+                .parse()
+                .unwrap()
+        };
+        let before = streak(&state(&id));
+        three_checks(&slow);
+        assert_eq!(streak(&state(&id)), before, "a check ran while paused");
+        assert!(!started.is_finished(), "{:?}", started.join());
+        docker(&["unpause", &id]);
+        started.join().unwrap().unwrap();
+        assert_eq!(state(&id), "running healthy 0");
+        let tries: u32 = docker(&["exec", &id, "sh", "-c", "wc -l < /tmp/tries"])
+            .parse()
+            .unwrap();
+        assert!(tries >= 5, "{tries} tries");
+
+        let mut counted = load_stack(&[SLOW_ENGINE]);
+        counted
+            .stack
+            .set_env("BB_LOAD_START_RETRIES", "2".to_owned());
+        let err = counted.stack.start(&["postgres"]).unwrap_err().to_string();
+        assert!(err.contains("2 checks failed in a row"), "{err}");
+
+        let dead = load_stack(&[
+            SLOW_ENGINE,
+            "services:\n  postgres:\n    command: [\"exit 1\"]\n",
+        ]);
+        let err = dead.stack.start(&["postgres"]).unwrap_err().to_string();
+        assert!(err.contains("is exited"), "{err}");
+    }
 }
 
 /// The tests of load test row 3 (docs/spec/code.md#load-row3) outside a run.
@@ -3381,11 +3493,13 @@ fn history_export_least_bytes() {
         (8, 64 + j),
     ];
     let at = |id: u8| rows.iter().find(|r| r.0 == id).unwrap().1;
-    let run = |target: u64, live: u64, name: &str| {
+    let parted = |target: u64, live: u64, name: &str, part_bytes: u64| {
         let work = dir.join(name);
         std::fs::create_dir_all(&work).unwrap();
-        row3::export(&dir, &work, live, target, 4, 524_288, 3)
+        row3::export(&dir, &work, live, target, 4, 524_288, 3, part_bytes)
     };
+    let run =
+        |target: u64, live: u64, name: &str| parted(target, live, name, row3::HISTORY_PART_BYTES);
     let lines = |path: &Path| -> Vec<String> {
         std::fs::read_to_string(path)
             .unwrap()
@@ -3393,6 +3507,11 @@ fn history_export_least_bytes() {
             .map(str::to_owned)
             .collect()
     };
+    // The lines of each part of the history, in the order of the parts.
+    let parts = |paths: &[std::path::PathBuf]| -> Vec<Vec<String>> {
+        paths.iter().map(|p| lines(p)).collect()
+    };
+    let history = |paths: &[std::path::PathBuf]| -> Vec<String> { parts(paths).concat() };
     let line = |id: u8, ranks: &str| format!("{ranks}\t{}", row3_kit::json(id, at(id), 1));
     // Through 3 and 6, one byte short: 5 reaches it, 4 (the same second, a lower id) is left out.
     let target = least[0].1 + least[1].1 + 1;
@@ -3403,7 +3522,7 @@ fn history_export_least_bytes() {
     want.sort();
     assert_eq!(live, want);
     assert_eq!(
-        lines(&got.history),
+        history(&got.history),
         [line(5, "0,1,2"), line(6, "2"), line(3, "0,2")]
     );
     assert_eq!(got.least_bytes, least[..3].iter().map(|l| l.1).sum::<u64>());
@@ -3411,7 +3530,7 @@ fn history_export_least_bytes() {
     let all: u64 = least.iter().map(|l| l.1).sum();
     let got = run(all, 2, "every").unwrap();
     assert_eq!(
-        lines(&got.history),
+        history(&got.history),
         [
             line(8, "0"),
             line(7, "0,3"),
@@ -3422,6 +3541,40 @@ fn history_export_least_bytes() {
         ]
     );
     assert_eq!(got.least_bytes, all);
+    // The five hours of the history fit one part of the default bytes.
+    assert_eq!(got.history.len(), 1);
+    // Restricted: a part of 1 B. Each hour is a part of its own, oldest first; the three events of one second stay
+    // in one part over its bytes; the hour of the live cut, with no history event, is an empty last part.
+    let got = parted(all, 2, "parts", 1).unwrap();
+    assert_eq!(
+        parts(&got.history),
+        [
+            vec![line(8, "0")],
+            vec![line(7, "0,3")],
+            vec![line(4, "1"), line(5, "0,1,2"), line(6, "2")],
+            vec![line(3, "0,2")],
+            vec![]
+        ]
+    );
+    assert_eq!(got.least_bytes, all);
+    // The staged history and the counts are gone; the parts and the live file are what is left.
+    let mut left: Vec<String> = std::fs::read_dir(dir.join("parts"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with("duckdb.tmp"))
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "history-0.tsv",
+            "history-1.tsv",
+            "history-2.tsv",
+            "history-3.tsv",
+            "history-4.tsv",
+            "live.tsv"
+        ]
+    );
     // Hostile: one byte more than the files hold, then more live events than they hold.
     let err = run(all + 1, 2, "above").unwrap_err().to_string();
     assert!(

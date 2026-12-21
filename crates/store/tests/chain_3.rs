@@ -1459,8 +1459,8 @@ mod chain {
             .get(0);
         let wrong = chain_id(&db, "events", &wrong);
         let held = [
-            hold(db.clickhouse_as("reader"), &public),
-            hold(db.clickhouse_as("reader"), &wrong),
+            hold(db.clickhouse_as(&db.reader().await), &public),
+            hold(db.clickhouse_as(&db.reader().await), &wrong),
         ];
         until_running(&db, &public, &held[0]).await;
         until_running(&db, &wrong, &held[1]).await;
@@ -1477,7 +1477,7 @@ mod chain {
         assert_eq!(running(&db, &public).await, 1);
         assert_eq!(running(&db, &wrong).await, 1);
 
-        let reader = db.clickhouse_as("reader");
+        let reader = db.clickhouse_as(&db.reader().await);
         for sql in [
             "SELECT query_id FROM system.processes",
             "SELECT query_id FROM system.query_log",
@@ -1506,7 +1506,7 @@ mod chain {
         let db = TempDb::without_fsync().await;
         let token = token(&db).await;
         let id = chain_id(&db, "events", &token);
-        let held = hold(db.clickhouse_as("reader"), &id);
+        let held = hold(db.clickhouse_as(&db.reader().await), &id);
         until_running(&db, &id, &held).await;
         // `collect` reads the id of a query of another user: the whole id counts, whoever runs it.
         let collect = db.store_as("collect").await;
@@ -1724,7 +1724,8 @@ mod chain {
         done.unwrap();
         // The first try answered it; hostile: a query of another user with the true id.
         w.commit(&epoch(3)).await.unwrap();
-        let (_, done) = commit_beside_held(&db, db.clickhouse_as("reader"), &id, w, epoch(4)).await;
+        let (_, done) =
+            commit_beside_held(&db, db.clickhouse_as(&db.reader().await), &id, w, epoch(4)).await;
         done.unwrap();
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 4);
     }

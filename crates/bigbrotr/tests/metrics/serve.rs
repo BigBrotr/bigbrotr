@@ -24,7 +24,7 @@ async fn server(ready: Readiness) -> (SocketAddr, oneshot::Sender<()>, JoinHandl
 }
 
 fn unset() -> Readiness {
-    Readiness::new(Err("BIGBROTR_POSTGRES_URL not set".into()))
+    Readiness::new(Role::Collect, Err("BIGBROTR_POSTGRES_URL not set".into()))
 }
 
 /// Sends `request` whole and reads until the server closes.
@@ -215,14 +215,19 @@ async fn scrape_during_stop_ends_whole() {
 
 // Property: the default address is every address of the container on the port of the role, a port that needs no
 // capability; `BIGBROTR_METRICS_LISTEN` sets another, and text that is no address is refused.
-// Source of truth: docs/spec/deploy.md (collect: metrics 9464); Linux binds a port below 1024 only with
-// CAP_NET_BIND_SERVICE, which every role drops (`cap_drop: [ALL]`).
+// Source of truth: docs/spec/deploy.md (collect: metrics 9464; census: metrics 9465); Linux binds a port below 1024
+// only with CAP_NET_BIND_SERVICE, which every role drops (`cap_drop: [ALL]`).
 #[test]
 fn listen_address() {
     assert_eq!(
-        listen_addr(None, COLLECT_PORT),
+        listen_addr(None, port(Role::Collect)),
         Some(SocketAddr::from(([0, 0, 0, 0], 9464)))
     );
+    assert_eq!(
+        listen_addr(None, port(Role::Census)),
+        Some(SocketAddr::from(([0, 0, 0, 0], 9465)))
+    );
+    const { assert!(CENSUS_PORT > 1023) };
     assert_eq!(
         listen_addr(Some("127.0.0.1:19464"), COLLECT_PORT),
         Some(SocketAddr::from(([127, 0, 0, 1], 19464)))
@@ -288,10 +293,13 @@ async fn readyz_follows_the_engine() {
     let (login, rest) = pg.split_once('@').unwrap();
     let target = rest.split_once('/').unwrap().0.to_owned();
     let proxy = Proxy::to(target).await;
-    let ready = Readiness::new(Ok((
-        format!("{}/{}", ch.trim_end_matches('/'), db.name()),
-        format!("{login}@{}/{}", proxy.addr, db.name()),
-    )));
+    let ready = Readiness::new(
+        Role::Collect,
+        Ok((
+            format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+            format!("{login}@{}/{}", proxy.addr, db.name()),
+        )),
+    );
     let (addr, _stop, _task) = server(ready).await;
     db.postgres()
         .execute(
@@ -325,7 +333,7 @@ async fn readyz_follows_the_engine() {
         format!("{}/{}", ch.trim_end_matches('/'), db.name()),
         format!("{login}@127.0.0.1:0/{}", db.name()),
     );
-    let (addr, _stop, _task) = server(Readiness::new(Ok(urls.clone()))).await;
+    let (addr, _stop, _task) = server(Readiness::new(Role::Collect, Ok(urls.clone()))).await;
     let (status, body) = get(addr, "/readyz").await;
     assert_eq!(status, 503);
     let health = crate::collect::readiness(&urls.0, &urls.1)
@@ -384,6 +392,8 @@ where
 // histogram as `_count` and `_sum`); the names of docs/spec/flow.md#metrics.
 #[test]
 fn handles_reach_the_role() {
+    use bigbrotr_census::metrics::{CensusMetrics, RelaysLabel};
+    use bigbrotr_core::doc::{Health, RelayState};
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
     use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
@@ -397,6 +407,7 @@ fn handles_reach_the_role() {
             net,
             store,
             bigbrotr,
+            census,
         } = handles;
         // The core handle is set by a pool only.
         let pool = Pool::with_metrics(41, 42, 43, &core);
@@ -432,6 +443,7 @@ fn handles_reach_the_role() {
             cold_bytes,
             disk_free_ratio,
             disk_free_min_bytes,
+            epoch_commit_limit_seconds: _,
         } = store;
         let events = TableLabel {
             table: "events".into(),
@@ -468,6 +480,16 @@ fn handles_reach_the_role() {
             .inc_by(31);
         relays_without_live.set(32);
         clock_offset_seconds.set(-0.375);
+        let CensusMetrics {
+            relays,
+            last_round_timestamp_seconds,
+            canary_ok,
+        } = census;
+        relays
+            .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Flaky))
+            .set(33);
+        last_round_timestamp_seconds.set(34);
+        canary_ok.set(1);
         let body = scrape(addr);
         for (name, value) in [
             ("bb_core_permits_bytes{pool=\"message\"}", 40.0),
@@ -497,6 +519,9 @@ fn handles_reach_the_role() {
             ),
             ("bb_bigbrotr_relays_without_live", 32.0),
             ("bb_bigbrotr_clock_offset_seconds", -0.375),
+            ("bb_census_relays{state=\"active\",health=\"flaky\"}", 33.0),
+            ("bb_census_last_round_timestamp_seconds", 34.0),
+            ("bb_census_canary_ok", 1.0),
         ] {
             assert_eq!(sample(&body, name), Some(value), "{name}: {body}");
         }

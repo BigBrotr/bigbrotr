@@ -6,6 +6,7 @@
 mod calendar;
 pub mod canon;
 pub mod census;
+pub mod census_reads;
 pub mod chain;
 pub mod config_log;
 pub mod coordination;
@@ -18,6 +19,8 @@ pub mod metrics;
 pub mod migrations;
 pub mod ops;
 pub mod pg;
+pub mod registry;
+pub mod sql;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod transfer;
@@ -133,6 +136,14 @@ pub enum Error {
         table: &'static str,
         rows: u64,
     },
+    /// ClickHouse answered a statement of `bigbrotr sql` with an error, or the rows could not be written to the file of
+    /// `--out`: `detail` is the engine's text as it gave it (docs/spec/cli.md#sql), which can hold bytes of the record,
+    /// so a terminal shows it inert. `fix` is the way on: for a timeout, the hint of docs/spec/api.md#sql-limits.
+    SqlFailed { detail: String, fix: String },
+    /// `bigbrotr sql` cannot run as asked: the secret file `ch_reader` breaks a file rule, ClickHouse refused the login
+    /// of `reader`, the statement chooses the form of its own answer or has no result set for `--out`, or no ClickHouse
+    /// client is on `PATH`. `fix` is the way on.
+    SqlRefused { reason: String, fix: String },
 }
 
 impl Error {
@@ -145,7 +156,8 @@ impl Error {
             | Error::Newer { .. }
             | Error::BackupRefused { .. }
             | Error::PruneRefused { .. }
-            | Error::MigrateRefused { .. } => 2,
+            | Error::MigrateRefused { .. }
+            | Error::SqlRefused { .. } => 2,
             Error::ClickHouse { .. }
             | Error::Postgres { .. }
             | Error::CollectLocked
@@ -158,7 +170,8 @@ impl Error {
             | Error::PruneRunning { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
-            | Error::ProvenanceOffRow { .. } => 1,
+            | Error::ProvenanceOffRow { .. }
+            | Error::SqlFailed { .. } => 1,
             Error::Behind { .. } => 3,
         }
     }
@@ -219,6 +232,8 @@ impl fmt::Display for Error {
                 f,
                 "epoch {epoch} holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
             ),
+            Error::SqlFailed { detail, .. } => f.write_str(detail),
+            Error::SqlRefused { reason, .. } => f.write_str(reason),
         }
     }
 }
@@ -245,7 +260,9 @@ impl std::error::Error for Error {
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
             | Error::MigrateRefused { .. }
-            | Error::ProvenanceOffRow { .. } => None,
+            | Error::ProvenanceOffRow { .. }
+            | Error::SqlFailed { .. }
+            | Error::SqlRefused { .. } => None,
         }
     }
 }
@@ -279,6 +296,9 @@ pub struct Store {
     /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
     /// secret files (v0.3, docs/spec/code.md#isolation).
     ch_password: String,
+    /// The ClickHouse URL without its password, which `ch_password` holds: `bigbrotr sql` names its address and opens
+    /// the client on its host.
+    ch_url: ClickHouseUrl,
 }
 
 impl Store {
@@ -306,6 +326,10 @@ impl Store {
             pg_config: pg.clone(),
             pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), false)),
             ch_password: ch.password.clone(),
+            ch_url: ClickHouseUrl {
+                password: String::new(),
+                ..ch.clone()
+            },
         })
     }
 
@@ -334,6 +358,18 @@ impl Store {
 
     pub(crate) fn clickhouse(&self) -> &clickhouse::Client {
         &self.ch
+    }
+
+    pub(crate) fn clickhouse_url(&self) -> &ClickHouseUrl {
+        &self.ch_url
+    }
+
+    /// `host:port` of the ClickHouse URL, as written in it.
+    pub(crate) fn clickhouse_address(&self) -> &str {
+        self.ch_url
+            .origin
+            .strip_prefix("http://")
+            .unwrap_or(&self.ch_url.origin)
     }
 
     /// The newest connection of the store, open or not: it never opens one. The doors of the sub-lanes (`migrate`,
@@ -461,6 +497,8 @@ pub enum StoreCmd {
     Migrate(migrations::MigrateCmd),
     #[command(flatten)]
     Ops(ops::OpsCmd),
+    /// Run SQL, or open the ClickHouse client, as the reader user (docs/spec/cli.md#sql)
+    Sql(sql::SqlCmd),
 }
 
 /// The document of a database command that ran to its end; the binary prints it as JSON or renders its text.
@@ -468,6 +506,7 @@ pub enum StoreCmd {
 pub enum Report {
     Migrate(MigrateDoc),
     Ops(ops::OpsReport),
+    Sql(sql::SqlAnswer),
 }
 
 impl StoreCmd {
@@ -475,6 +514,7 @@ impl StoreCmd {
         match self {
             StoreCmd::Migrate(cmd) => cmd.run(store).await.map(Report::Migrate),
             StoreCmd::Ops(cmd) => cmd.run(store).await.map(Report::Ops),
+            StoreCmd::Sql(cmd) => cmd.run(store).await.map(Report::Sql),
         }
     }
 
@@ -487,6 +527,7 @@ impl StoreCmd {
         };
         std::iter::once(migrate)
             .chain(ops::OpsCmd::DOCUMENTS.iter().copied())
+            .chain([sql::DOCUMENT])
             .collect()
     }
 }
@@ -816,12 +857,16 @@ mod tests {
     }
 
     // Property: OpsCmd is flattened into StoreCmd, so the tree is `migrate`, then each command of OpsCmd in its
-    // order; a new command of lane store-ops changes no line here. Source of truth: the tree of OpsCmd parsed alone.
+    // order, then `sql`; a new command of lane store-ops changes no line here. Source of truth: the tree of OpsCmd
+    // parsed alone.
     #[test]
     fn store_cmd_flattens_ops() {
         let ops = names::<OpsCli>();
         assert!(!ops.is_empty());
-        let want: Vec<String> = std::iter::once("migrate".to_owned()).chain(ops).collect();
+        let want: Vec<String> = std::iter::once("migrate".to_owned())
+            .chain(ops)
+            .chain(["sql".to_owned()])
+            .collect();
         assert_eq!(names::<Cli>(), want);
         assert!(matches!(
             Cli::try_parse_from(["bigbrotr", "migrate"]).unwrap().cmd,

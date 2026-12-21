@@ -47,7 +47,7 @@ async fn config_log_rows_as_collect() {
     collect.log_config(&second).await.unwrap();
     collect.log_config(&second).await.unwrap();
 
-    let reader = db.store_as("reader").await;
+    let reader = db.store_as(&db.reader().await).await;
     let refused = reader.log_config(&first).await.unwrap_err();
     assert!(refused.to_string().contains("ACCESS_DENIED"), "{refused}");
 

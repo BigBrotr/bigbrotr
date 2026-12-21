@@ -1309,7 +1309,7 @@ mod chain {
 
     /// The status of session `id` by SQL as the user `reader`; "none" before its first row.
     async fn status_read(db: &TempDb, id: u64) -> String {
-        db.clickhouse_as("reader")
+        db.clickhouse_as(&db.reader().await)
             .query("SELECT toString(status) FROM sessions FINAL WHERE id = ?")
             .bind(id)
             .fetch_optional::<String>()
