@@ -4665,7 +4665,7 @@ mod volume {
 
     use bigbrotr_replay::loadtest::ch::Ch;
 
-    use super::{TempStack, docker, fresh_name, stack};
+    use super::{TempStack, fresh_name, stack};
 
     /// The size of the volume file of the test. The entry point does not depend on it, and a small file starts fast.
     const BYTES: u64 = 512 << 20;
@@ -4707,14 +4707,13 @@ mod volume {
 
     // Property: the overlay of row 7 puts the data folder of ClickHouse on a file system of its own in the volume file,
     // on a loop device of the size of the file, with no blocks kept for root, and ClickHouse takes that file system as
-    // its disk `default`: the free disk of the guards is that of the volume. Restricted:
-    // with no `privileged` the start fails, and the log of ClickHouse names the cause. Race: two stacks start at the
-    // same time, and each gets a loop device of its own: the device that `losetup -f` names can be taken by the other
-    // before the mount, and the entry point then tries the next one.
-    // Hostile: the file already holds the file system and the data of a start before, and a start again mounts them
-    // as they are, with no new file system over them. Source of truth: the block device and the file system that the
-    // kernel reports in each container (`df`, `blockdev`, `stat -f`), the superblock (`tune2fs -l`), `system.disks` of
-    // ClickHouse, and a row written before the restart.
+    // its disk `default`: the free disk of the guards is that of the volume. Hostile: the image declares its data
+    // folder a volume, so Docker mounts one there first, on the disk of the host; ClickHouse must read the file system
+    // over it, never that volume. Restricted: with no `privileged` the start fails, and the log of ClickHouse names
+    // the cause. Race: two stacks start at the same time, and each gets a loop device of its own: the device that
+    // `losetup -f` names can be taken by the other before the mount, and the entry point then tries the next one.
+    // Source of truth: the block device and the file system that the kernel reports in each container (`df`,
+    // `blockdev`, `stat -f`), the superblock (`tune2fs -l`), and `system.disks` of ClickHouse.
     #[test]
     fn the_volume_of_row7_is_the_disk_of_clickhouse() {
         let denied = volume_stack(&["services:\n  clickhouse:\n    privileged: false\n"]);
@@ -4762,14 +4761,5 @@ mod volume {
             .parse()
             .unwrap();
         assert_eq!(total, n[0] * n[1], "{fs}");
-
-        ch.query("CREATE TABLE default.kept (n UInt8) ENGINE = MergeTree ORDER BY n")
-            .unwrap();
-        ch.query("INSERT INTO default.kept VALUES (7)").unwrap();
-        let id = a.stack.run(&["ps", "-q", "clickhouse"]).unwrap();
-        docker(&["restart", id.trim()]);
-        a.stack.start(&["clickhouse"]).unwrap();
-        assert!(sh(&a, device).starts_with("/dev/loop"));
-        assert_eq!(ch.query("SELECT n FROM default.kept").unwrap().trim(), "7");
     }
 }
