@@ -21,13 +21,13 @@ pub struct StatsRelayDoc {
     pub since: String,
     pub days: Vec<DayEvents>,
     pub kinds: Vec<KindMonth>,
-    /// Null in an answer with `as_of` (docs/spec/api.md#cut).
+    /// Null with `not kept per insert day` in an answer whose `as_of` is before the current cut (docs/spec/api.md#cut).
     pub seen_only_here: Option<Vec<SeenOnlyHere>>,
     /// The arrival delay of copies on this relay, measured from this host (`relay_lag`); null before v0.5.
     pub arrival_delay: Option<Vec<ArrivalDelay>>,
     /// The copies that the relay stopped serving, by removal cause (`relay_removal_month`); null before v0.5.
     pub removals: Option<Vec<Removals>>,
-    /// The pairs of this relay, `relay` the other one; null in an answer with `as_of`.
+    /// The pairs of this relay, `relay` the other one; null as `seen_only_here`: `overlap` keeps only its last state.
     pub overlap: Option<Vec<RelayOverlap>>,
     /// v0.10.
     pub reach: Option<Later>,

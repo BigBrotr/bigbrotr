@@ -49,7 +49,8 @@ impl Question {
 
     /// Whether an answer at an earlier insert day is exact: false for the questions that keep only their last state
     /// ("Where it is not" of docs/spec/api.md#cut), which answer `as_of` with `422`. `deletions` and `relay` take
-    /// `as_of`: their parts from such tables are then null.
+    /// `as_of`: with an `as_of` before the current cut, their parts from such tables are null with
+    /// `not kept per insert day`.
     pub fn per_insert_day(self) -> bool {
         match self {
             Question::Replication(count_by) => count_by == CountBy::SeenAtAnyTime,

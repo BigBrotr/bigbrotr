@@ -1880,6 +1880,57 @@ fn null_with_word(name: &str, edit: impl FnOnce(&mut Value), paths: &[&str], wor
     assert_eq!(schema_errors(name, &back), Vec::<String>::new(), "{name}");
 }
 
+/// The golden `name` as the answer whose `as_of`, 2026-12-01, is before its current cut (`ins_max` 2026-12-09): its
+/// cut and its `cite` (with `cited`, `denominator none` for `relay` by the table of api.md#cut) name that day,
+/// `paths` are `null`, and `missing` is the object `missing`, its words in the order of the fields. The text that
+/// the type prints reads and prints the same bytes, keeps the order of `missing`, holds each path as `null` (never
+/// `0`, never absent) with `not kept per insert day`, and is valid under its schema.
+fn last_state_null(name: &str, cited: &Cited<'_>, paths: &[&str], missing: &str) {
+    let mut doc: Value = serde_json::from_str(&golden(name)).unwrap();
+    assert_eq!(
+        doc["missing"],
+        json!({}),
+        "{name}: the golden misses nothing"
+    );
+    doc["cut"]["ins_max"] = json!("2026-12-01");
+    let cut: Cut = serde_json::from_value(doc["cut"].clone()).unwrap();
+    doc["cite"] = json!(cut.cite(cited));
+    for path in paths {
+        *doc.pointer_mut(path).unwrap() = Value::Null;
+    }
+    // `Value` sorts the keys of an object: `missing` goes in as text, in its own order.
+    let one_line = doc
+        .to_string()
+        .replace(r#""missing":{}"#, &format!(r#""missing":{missing}"#));
+    let text = printed(name, &one_line, true).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(
+        printed(name, &text, true).unwrap(),
+        text,
+        "{name}: parse then print changed the bytes"
+    );
+    let Ordered::Object(keys) = serde_json::from_str::<Ordered>(&text).unwrap() else {
+        panic!("{name}: not an object")
+    };
+    let printed_missing = keys.into_iter().find(|(k, _)| k == "missing").unwrap().1;
+    assert_eq!(
+        printed_missing,
+        serde_json::from_str::<Ordered>(missing).unwrap(),
+        "{name}: the words of missing, in their order"
+    );
+    let back: Value = serde_json::from_str(&text).unwrap();
+    for path in paths {
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        let object = back.pointer(parent).unwrap().as_object().unwrap();
+        assert_eq!(object.get(key), Some(&Value::Null), "{name}{path}");
+        assert_eq!(
+            back["missing"][&path[1..]],
+            "not kept per insert day",
+            "{name}{path}"
+        );
+    }
+    assert_eq!(schema_errors(name, &back), Vec::<String>::new(), "{name}");
+}
+
 /// Property: every count of `AuthorDoc`, `CoverageDoc` and the statistics documents that the spec allows to be
 /// unknown is `null` with a reason, never `0`. Source of truth, each with its reason:
 /// - api.md#res-author: `seen_90d`, `expected_90d` and `share_90d` of a `relay_list` row are `null` with `reason`
@@ -1887,8 +1938,8 @@ fn null_with_word(name: &str, edit: impl FnOnce(&mut Value), paths: &[&str], wor
 ///   `below_retention`), by the reason table; `follows` and `relay_list` are `null` when no kind 3 or 10002 is
 ///   stored at `full` or `lean`, and `found_on` needs provenance `all`: `missing` names them (api.md#conventions).
 /// - api.md#cut: `targets` and `marked` of `deletions`, `seen_only_here` and `overlap` of `stats relay` are `null`
-///   in an answer with `as_of`. No word of api.md#conventions names that reason yet (the Spec conflict of PR #2172):
-///   this test holds only that they stay `null`, never `0` and never absent.
+///   in an answer whose `as_of` is before the current cut, named `not kept per insert day` (the `missing` of the
+///   example of api.md#cut), and the `relay` slot of its `cite` is `denominator none`.
 /// - api.md#res-events, api.md#counts: `items` and `count` are `null` when every kind of the filter is at `skip`,
 ///   named `not collected`.
 /// - api.md#res-coverage: `CoverageDoc` has no count that can be `null`: a relay that was never asked counts in
@@ -1987,6 +2038,29 @@ fn unknown_is_never_zero() {
         &["/count"],
         "not collected",
     );
+    // The parts that read a table kept only at its last state, in an answer whose `as_of` is before the current cut.
+    last_state_null(
+        "stats.deletions",
+        &Cited {
+            question: Question::Deletions,
+            filter: "2026-11",
+            args: "--month 2026-11",
+            denominator: Denominator::None,
+        },
+        &["/targets", "/marked"],
+        between(&section("api.md", "cut"), "`\"missing\": ", "`"),
+    );
+    last_state_null(
+        "stats.relay",
+        &Cited {
+            question: Question::Relay,
+            filter: "wss://relay.example.com 2026-10..2026-11",
+            args: "wss://relay.example.com --since 2026-10 --until 2026-11",
+            denominator: Denominator::None,
+        },
+        &["/seen_only_here", "/overlap"],
+        r#"{"seen_only_here": "not kept per insert day", "overlap": "not kept per insert day"}"#,
+    );
     // A word outside the closed list is refused.
     let mut deletions: Value = serde_json::from_str(&golden("stats.deletions")).unwrap();
     deletions["targets"] = Value::Null;
@@ -2032,13 +2106,8 @@ fn unknown_is_never_zero() {
             ..
         })
     ));
-    // A ratio with no weight is `null`, never 0, in each place that carries one; so are the parts of an answer with
-    // `as_of` that api.md#cut makes `null`.
+    // A ratio with no weight is `null`, never 0, in each place that carries one.
     for (name, path) in [
-        ("stats.deletions", "/targets"),
-        ("stats.deletions", "/marked"),
-        ("stats.relay", "/seen_only_here"),
-        ("stats.relay", "/overlap"),
         ("coverage", "/items/0/weighted_ratio"),
         ("stats.events", "/coverage/0/weighted_ratio"),
         ("stats.replication", "/coverage/0/weighted_ratio"),

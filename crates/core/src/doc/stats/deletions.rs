@@ -13,9 +13,10 @@ format_word!(DeletionsFormat, "bigbrotr.stats.deletions/1");
 pub struct DeletionsDoc {
     pub format: DeletionsFormat,
     pub items: Vec<Deletions>,
-    /// Null in an answer with `as_of`: `deletion` keeps only its last state (docs/spec/api.md#cut).
+    /// Null with `not kept per insert day` in an answer whose `as_of` is before the current cut: `deletion` keeps
+    /// only its last state (docs/spec/api.md#cut).
     pub targets: Option<Targets>,
-    /// Null in an answer with `as_of`, as `targets`.
+    /// Null when `targets` is, with the same word: `current` keeps only its last state.
     pub marked: Option<Marked>,
     pub missing: Missing,
     #[serde(flatten)]
