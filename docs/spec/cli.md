@@ -289,7 +289,7 @@ The default installation, Enter at every question (v0.5.0; at v0.3 and v0.4 ques
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
 bigbrotr init 0.5.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr and README in /work
-this machine   16 cores · 64.0 GB RAM, 58.2 GB available · Docker 27.4
+this machine   16 cores · 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
 network rate   3.0 M new events a day (staging instance, 2027-04; seeds.txt header)
 Four questions. Enter keeps the default. Every answer has a flag.
@@ -347,7 +347,7 @@ A machine where the need does not fit (8 GB of RAM, a 500 GB disk with 466 GB fr
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
 bigbrotr init 0.5.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr and README in /work
-this machine   4 cores · 8.0 GB RAM, 6.9 GB available · Docker 27.4
+this machine   4 cores · 8.0 GB RAM, 6.9 GB available
 data folder    ./data on /dev/sda2 (ext4, SSD) · 466 GB free
 network rate   3.0 M new events a day (staging instance, 2027-04; seeds.txt header)
 Four questions. Enter keeps the default. Every answer has a flag.
@@ -409,7 +409,7 @@ A machine below the smallest supported memory (4 GB of RAM):
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
 bigbrotr init 0.5.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr and README in /work
-this machine   2 cores · 4.0 GB RAM, 3.4 GB available · Docker 27.4
+this machine   2 cores · 4.0 GB RAM, 3.4 GB available
 ✗ BigBrotr does not run on this machine: 3.4 GB available, and the smallest supported memory is 6GB.
   The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD (config.md#defaults).
   to prepare the files here for another host: add --force
