@@ -1,6 +1,6 @@
 Title: The multi-month test measures the chain during an OPTIMIZE FINAL of a month that the sync writes into, and its backlog waits for replaced parts
 Type: Feature
-Milestone: v0.3
+Milestone: v1.0
 Lane: gates
 
 **Goal.** The report of `gates/multimonth/run` says how much one `OPTIMIZE FINAL` of a hot month slows the write chain of a history sync, and its backlog rewrites as maintain does (each after the parts that the last one replaced are gone), so that EXIT v1.0 row 7 judges the measured disk rule and the plan learns whether compaction must avoid a month that history has open.

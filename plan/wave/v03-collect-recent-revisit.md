@@ -17,4 +17,4 @@ Depends on: #645
 - [ ] `revisit::host_quarter`: two relays of one replay host that count 3,000,000 and 2,000,000: the first walks its window, the second only the newest part that fits 6,480 pages a day, and collect's count of cut relays of the last 24 h is 1; a `CLOSED` count walks until the quarter ends
 - [ ] `scheduler::paged_live_relay_no_walk` (replay, real engines): a `paged` relay with a live socket gets no recent walk in 2 simulated days; each recovery window is still asked
 
-Harden-phase boxes: on #658 (build first, 2026-12-21).
+Harden-phase boxes: on #2118 (build first, 2026-12-21).

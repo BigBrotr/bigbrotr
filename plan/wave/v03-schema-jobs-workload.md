@@ -17,4 +17,4 @@ Depends on: #1940
 - [ ] `bulk::job_query_from_outside`: a test of `crates/store/tests/` (outside the crate) sends an `INSERT … SELECT` through `Store::job_query`; its `system.query_log` row has a `bulk:` id of its database and workload `jobs`
 - [ ] `docs/spec/flow.md#jobs-limits` names each formula (Spec change line)
 
-Harden-phase boxes: on #674 (build first, 2026-12-21).
+Harden-phase boxes: on #2114 (build first, 2026-12-21).

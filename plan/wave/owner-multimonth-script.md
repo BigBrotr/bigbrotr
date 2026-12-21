@@ -1,12 +1,12 @@
 Title: Owner: the held-out check of the multi-month row judges the peak disk need at 1.4 x and the wait for replaced parts, and reports the chain during the hot OPTIMIZE
 Type: Task
 Labels: needs-owner
-Milestone: v0.3
-Depends on: v03-gates-multimonth-optimize-chain
+Milestone: v1.0
+Depends on: v10-gates-multimonth-optimize-chain
 
 **Goal.** `tests/acceptance/v1.0-multimonth.sh` judges `docs/EXIT.md#v1.0` row 7 as the row now says: peak disk need at most 1.4 × the largest partition, no backlog rewrite over replaced parts, and the chain p95 during the hot `OPTIMIZE` printed beside the one before it.
 
-**Context.** The plan PR of this file changed row 7 (the risk review of 2026-12-21, risk 6, options 1 and 2): one `OPTIMIZE FINAL` took 1.34 × for `sightings` and its replaced parts went 651 s after the end (#523); back to back up to about 2 × (#950). The new measures of row `multimonth` of `docs/spec/code.md#load-report`: `rewrites_over_replaced`, `optimize_hot_s`, `optimize_chain_p95_ms`, `before_chain_p95_ms`; the harness: #v03-gates-multimonth-optimize-chain. The script keeps its pick of the report; #2077 changes that pick, and the two edits do not overlap.
+**Context.** The plan PR of this file changed row 7 (the risk review of 2026-12-21, risk 6, options 1 and 2): one `OPTIMIZE FINAL` took 1.34 × for `sightings` and its replaced parts went 651 s after the end (#523); back to back up to about 2 × (#950). The new measures of row `multimonth` of `docs/spec/code.md#load-report`: `rewrites_over_replaced`, `optimize_hot_s`, `optimize_chain_p95_ms`, `before_chain_p95_ms`; the harness: #v10-gates-multimonth-optimize-chain. The script keeps its pick of the report; #2077 changes that pick, and the two edits do not overlap.
 
 **Design.** In the header, the line of the disk check becomes:
 

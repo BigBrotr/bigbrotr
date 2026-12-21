@@ -17,4 +17,4 @@ Depends on: v03-app-history-range, v03-collect-recent-revisit, v03-store-collect
 - [ ] `status::history_days_left`: on a fixture of relays, hosts, months left and closed months, `days_left` and `end` follow the rule (a host case and a bandwidth case), `null` in each case of the Design; valid against `status-1.json`
 - [ ] `docs/spec/cli.md#status` and `docs/spec/api.md#res-status` give the line and the fields (Spec change lines), and the golden texts of the render pass
 
-Harden-phase boxes: on #656 (build first, 2026-12-21).
+Harden-phase boxes: on #2116 (build first, 2026-12-21).

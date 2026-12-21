@@ -1,6 +1,6 @@
 Title: Study: does one created_at month of a backfill day fit the memory limit of a job statement of the day pass at memory 11GB and 6GB
 Type: Task
-Milestone: v0.4
+Milestone: v1.0
 Depends on: v04-data-day-pass-slices
 
 **Goal.** A measured `DECISIONS.md` row says whether the month slices of the day pass (`docs/spec/statistics.md#day-slices`) fit the memory limit of a job statement at the default and the smallest `memory` on a backfill day, and, if not, the next cut as a rule of the ClickHouse share. Harden phase: no feature waits for it.

@@ -325,7 +325,7 @@ Release: v0.3 (the mark and the `config check` text), v0.4 (`current`, `deletion
 
 Wide days are a history import, a complete history sync, and from v0.5 every audit day: the audit writes late pairs into every month. The job cannot skip old months, because a late row in any month changes its statistics. Cost at 10 G events (about 97 G sightings): about 97 / 3.23 × 20.9 s = 10.5 min per wide day for the pass, if the table sits in the page cache as the test corpus did; read from SATA disks at about 0.5 GB/s, the 0.67 TB of sightings take at least 22 min (estimate). The size of the day's key set (the `IN` of the pass) grows with the daily late pairs, which nothing has measured yet.
 
-Open: the day pass on a full-density month with a simulated audit day, in the full-density run of v1.0 ([#roll-up](#roll-up)); whether one `created_at` month of a backfill day fits the memory limit of a job statement at `"11GB"` and `"6GB"` ([#day-slices](#day-slices)): the v0.4 study of the day pass memory, in the harden phase, on the day pass as built.
+Open: the day pass on a full-density month with a simulated audit day, in the full-density run of v1.0 ([#roll-up](#roll-up)); whether one `created_at` month of a backfill day fits the memory limit of a job statement at `"11GB"` and `"6GB"` ([#day-slices](#day-slices)): the study of the day pass memory (v1.0, the harden phase), on the day pass as built.
 
 Release: v0.4
 
