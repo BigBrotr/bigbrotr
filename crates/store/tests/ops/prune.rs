@@ -1692,7 +1692,9 @@ async fn end_pause_holder(db: &TempDb) {
 async fn judge(store: &Store, map: &mut Map, e: &Event, relay: RelayId) -> (Admitted, Seen) {
     let a = copy(e, relay, W_MS + 3_000);
     let seen = match map.lookup(&e.id) {
-        Seen::Unsure if resolve(store, &[Key::of(e)]).await.unwrap().is_empty() => map.enter(&a, 1),
+        Seen::Unsure if resolve(store, &[Key::of(e)]).await.unwrap().is_empty() => {
+            map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival)
+        }
         Seen::Unsure => map.stray(&a, W_MS + 3_000),
         known => known,
     };
