@@ -3563,8 +3563,9 @@ services:
 
     // Property: the start ends with an error, and no later step runs, when migrate exits with another code than 0
     // (collect then has no container), and when collect fails its own health checks `retries` times in a row (the
-    // error names them). Source of truth: the exit code that the compose file gives migrate, the containers that
-    // `docker compose ps` lists, and the retries of the compose file.
+    // error names the failed checks that ended it: at least the retries, and fewer than the 600 of the compose file
+    // when `COLLECT_RETRIES` is not set). Source of truth: the exit code that the compose file gives migrate, the
+    // containers that `docker compose ps` lists, and the retries of the health check as `docker inspect` reports them.
     #[test]
     fn the_start_ends_on_a_failed_migrate_and_on_failed_checks() {
         let mut t = temp_stack(ORDERED);
@@ -3581,7 +3582,23 @@ services:
         t.stack.set_env("MIGRATE_EXIT", "0".to_owned());
         t.stack.set_env("COLLECT_RETRIES", "2".to_owned());
         let err = t.stack.start_all().unwrap_err().to_string();
-        assert!(err.contains("2 checks failed in a row"), "{err}");
+        // gates/wait-healthy names the failing streak that it read, not the retries: Docker runs a check each second,
+        // and on a busy host a read of the state comes later than that, after a third failed check (#1958).
+        let streak: u32 = err
+            .split_once(" checks failed in a row")
+            .and_then(|(before, _)| before.rsplit(' ').next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no failed checks named: {err}"));
+        let collect = t.stack.run(&["ps", "-a", "-q", "collect"]).unwrap();
+        let retries: u32 = docker(&[
+            "inspect",
+            "-f",
+            "{{.Config.Healthcheck.Retries}}",
+            collect.trim(),
+        ])
+        .parse()
+        .unwrap();
+        assert_eq!(retries, 2);
+        assert!((retries..600).contains(&streak), "{err}");
     }
 
     // Property: the exit code of a service whose container exited before the wait began is the code of that
@@ -4479,4 +4496,117 @@ fn dead_work_removed() {
     assert!(runs.join("none/work/store/events.bin").exists());
     assert!(remove_dead_work(&runs.join("absent")).unwrap().is_empty());
     std::fs::remove_dir_all(&runs).unwrap();
+}
+
+/// The collect image of tests/load/compose.yaml, built from tests/load/Dockerfile.
+mod image {
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    use super::{docker, fresh_name};
+
+    /// A source tree in the layout that tests/load/Dockerfile copies: the crate `bigbrotr-net` with the feature
+    /// `test-dial` and the constant `MARK`, and the binary `bigbrotr`, which prints it. Every file has the time
+    /// `mtime`: COPY keeps it, and cargo judges a workspace crate fresh by it.
+    fn tree(dir: &Path, mark: &str, mtime: SystemTime) {
+        let files = [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/net\", \"crates/bigbrotr\"]\nresolver = \"3\"\n".to_owned(),
+            ),
+            (
+                "Cargo.lock",
+                "version = 4\n\n[[package]]\nname = \"bigbrotr\"\nversion = \"0.1.0\"\ndependencies = [\n \
+                 \"bigbrotr-net\",\n]\n\n[[package]]\nname = \"bigbrotr-net\"\nversion = \"0.1.0\"\n"
+                    .to_owned(),
+            ),
+            (
+                "crates/net/Cargo.toml",
+                "[package]\nname = \"bigbrotr-net\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\n\
+                 test-dial = []\n"
+                    .to_owned(),
+            ),
+            (
+                "crates/net/src/lib.rs",
+                format!("pub const MARK: &str = \"{mark}\";\n"),
+            ),
+            (
+                "crates/bigbrotr/Cargo.toml",
+                "[package]\nname = \"bigbrotr\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n\
+                 bigbrotr-net = { path = \"../net\" }\n"
+                    .to_owned(),
+            ),
+            (
+                "crates/bigbrotr/src/main.rs",
+                "fn main() {\n    println!(\"{}\", bigbrotr_net::MARK);\n}\n".to_owned(),
+            ),
+            ("migrations/none", String::new()),
+            ("config/none", String::new()),
+        ];
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+        }
+    }
+
+    /// An image of the test, removed at the end.
+    struct TempImage(String);
+
+    impl Drop for TempImage {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("docker")
+                .args(["rmi", "-f", &self.0])
+                .output();
+        }
+    }
+
+    /// Builds tests/load/Dockerfile on the tree `dir` and returns what the binary of the image prints.
+    fn build_and_run(dir: &Path) -> String {
+        let dockerfile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/load/Dockerfile");
+        let iid = dir.join("iid");
+        docker(&[
+            "build",
+            "-q",
+            "--iidfile",
+            iid.to_str().unwrap(),
+            "-f",
+            dockerfile.to_str().unwrap(),
+            dir.to_str().unwrap(),
+        ]);
+        let image = TempImage(std::fs::read_to_string(&iid).unwrap().trim().to_owned());
+        docker(&["run", "--rm", &image.0])
+    }
+
+    // Property (#1955): the binary of the image is built from the sources of its own tree, never from the crates that
+    // a build of another tree left in a cache. Hostile: tree A is built first, so its outputs are newer than every
+    // file of tree B, which differs from A only in the content of one source file of a library crate, under the same
+    // paths and with the same Cargo.lock. Race: then two trees C and D, of the same kind, build at the same time. The
+    // first build runs on a host where no build of these trees ran (the restricted case: nothing to reuse). Source of
+    // truth: the mark of each tree, a random text written into its source, against what the built binary prints.
+    #[test]
+    fn the_image_holds_the_code_of_its_own_tree() {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        let marks: Vec<String> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|t| format!("{}-{t}", fresh_name()))
+            .collect();
+        for (i, mark) in marks.iter().enumerate() {
+            tree(&root.join(i.to_string()), mark, old);
+        }
+        assert_eq!(build_and_run(&root.join("0")), marks[0]);
+        assert_eq!(build_and_run(&root.join("1")), marks[1]);
+        let (c, d) = (root.join("2"), root.join("3"));
+        let c = std::thread::spawn(move || build_and_run(&c));
+        assert_eq!(build_and_run(&d), marks[3]);
+        assert_eq!(c.join().unwrap(), marks[2]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
