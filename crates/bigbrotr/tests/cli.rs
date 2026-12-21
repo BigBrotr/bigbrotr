@@ -1471,15 +1471,46 @@ async fn prune_reads_since_of_the_file() {
     assert_eq!(pruned(&db).await, ((0, 1), vec![("done".to_owned(), 3)]));
 }
 
-/// Property: a prune killed after step 0, 2 or 3 is finished by the next start of `maintain`: the `prune_log` row is
-/// `done` at step 3 and the month is gone. A prune that still runs in another process (its lock held) is left to it,
-/// and a user that may not drop partitions changes nothing and exits 2. Source of truth:
-/// docs/spec/data.md#prune-restart ("maintain at start ... before its first job"; no lock: the action runs elsewhere),
-/// the grants of docs/spec/code.md#roles, and the rows read here with SQL.
+/// The `state` of the status row of maintain; `None` with no row.
+async fn maintain_state(db: &TempDb) -> Option<String> {
+    db.postgres()
+        .query_opt("SELECT state FROM role_status WHERE role = 'maintain'", &[])
+        .await
+        .unwrap()
+        .map(|r| r.get(0))
+}
+
+/// `bigbrotr maintain` with `env`, at its first tick: its status row says `running`, so its start is over.
+async fn maintain_ticks(db: &TempDb, env: &[(&str, String)]) -> common::role::Collect {
+    let role = common::role::Collect::role("maintain", env, &[], Stdio::null());
+    common::role::wait_until("the first tick of maintain", &role, || async {
+        maintain_state(db).await.as_deref() == Some("running")
+    })
+    .await;
+    role
+}
+
+/// SIGTERM ends `role` with exit 0, and its status row says `stopped`.
+async fn maintain_stops(db: &TempDb, role: common::role::Collect) {
+    let (status, log) = role.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+    assert_eq!(maintain_state(db).await.as_deref(), Some("stopped"));
+}
+
+/// Property: a prune killed after step 0, 2 or 3 is finished by the next start of `maintain`, before its first tick:
+/// at that tick the `prune_log` row is `done` at step 3 and the month is gone; the role then runs until SIGTERM, which
+/// ends it with exit 0 and the status row `stopped`. A prune that still runs in another process (its lock held) is
+/// left to it: maintain goes on to its ticks and the row stays. A user that may not drop partitions changes nothing
+/// and exits 2. Source of truth: docs/spec/data.md#prune-restart ("maintain at start ... before its first job"; no
+/// lock: the action runs elsewhere), docs/spec/cli.md#short-commands (a role exits 0 after SIGTERM), the grants of
+/// docs/spec/code.md#roles, and the rows read here with SQL.
 #[tokio::test]
 async fn maintain_finishes_a_stopped_prune() {
     let month = bigbrotr_store::ops::prune::Month::parse("2025-01").unwrap();
     let live = bigbrotr_store::ops::prune::History::LiveOnly;
+    // A role does not start without a valid `bigbrotr.toml` (docs/spec/cli.md#short-commands).
+    let config = since_file("maintain-prune", "2025-01-01");
+    let seeds = common::seeds(3_000_000).display().to_string();
     for stop in [0u8, 2, 3] {
         let db = TempDb::new().await;
         two_months(&db).await;
@@ -1493,14 +1524,13 @@ async fn maintain_finishes_a_stopped_prune() {
         .unwrap();
         assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), stop)]);
         let (ch, pg) = urls(&db);
-        let maintain = |ch: &str| {
-            bigbrotr(
-                &["maintain", "--json"],
-                &[
-                    ("BIGBROTR_CLICKHOUSE_URL", ch),
-                    ("BIGBROTR_POSTGRES_URL", pg.as_str()),
-                ],
-            )
+        let env = |ch: &str| {
+            [
+                ("BIGBROTR_CONFIG", config.clone()),
+                ("BIGBROTR_SEEDS", seeds.clone()),
+                ("BIGBROTR_CLICKHOUSE_URL", ch.to_owned()),
+                ("BIGBROTR_POSTGRES_URL", pg.clone()),
+            ]
         };
         if stop == 2 {
             // Another process holds the lock of the action: maintain goes on and leaves the row as it is.
@@ -1510,28 +1540,29 @@ async fn maintain_finishes_a_stopped_prune() {
                 .await
                 .unwrap();
             assert!(holder.get::<_, bool>(0));
-            let out = maintain(&ch);
-            assert_eq!(problem_type(&out), "/docs/problems#unbuilt");
+            let role = maintain_ticks(&db, &env(&ch)).await;
             assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), 2)]);
+            maintain_stops(&db, role).await;
             db.postgres()
                 .execute("SELECT pg_advisory_unlock(hashtext('prune'))", &[])
                 .await
                 .unwrap();
             // collect may not drop: refused, the row stays.
-            let out = maintain(&ch.replacen("//bigbrotr:", "//collect:", 1));
+            let refused = env(&ch.replacen("//bigbrotr:", "//collect:", 1));
+            let refused: Vec<(&str, &str)> =
+                refused.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let out = bigbrotr(&["maintain", "--json"], &refused);
             assert_eq!(out.status.code(), Some(2));
             assert_eq!(problem_type(&out), "/docs/problems#prune-refused");
             assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), 2)]);
         }
-        let out = maintain(&ch);
-        // The start ran; the jobs are #625.
-        assert_eq!(out.status.code(), Some(1), "step {stop}");
-        assert_eq!(problem_type(&out), "/docs/problems#unbuilt");
+        let role = maintain_ticks(&db, &env(&ch)).await;
         assert_eq!(
             pruned(&db).await,
             ((0, 1), vec![("done".to_owned(), 3)]),
             "step {stop}"
         );
+        maintain_stops(&db, role).await;
     }
 }
 
