@@ -3622,6 +3622,13 @@ fn history_export_cuts_at_day_edges() {
     // The JSON length follows the digits of `created_at`, so each event counts its own least bytes.
     let least = |r: &row3_kit::Row| 64 + u64::try_from(row3_kit::json(r.0, r.1, 1).len()).unwrap();
     let line = |r: &row3_kit::Row| format!("0\t{}", row3_kit::json(r.0, r.1, 1));
+    let lines = |p: &Path| -> Vec<String> {
+        std::fs::read_to_string(p)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
     for (live, k) in (1..=9)
         .map(|k| (1, k))
         .chain([(2, 1), (2, 8), (3, 1), (3, 7)])
@@ -3641,28 +3648,14 @@ fn history_export_cuts_at_day_edges() {
             row3::HISTORY_PART_BYTES,
         )
         .unwrap();
-        let lines: Vec<String> = got
-            .history
-            .iter()
-            .flat_map(|p| {
-                std::fs::read_to_string(p)
-                    .unwrap()
-                    .lines()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let got_history: Vec<String> = got.history.iter().flat_map(|p| lines(p)).collect();
         let want: Vec<String> = history.iter().rev().map(line).collect();
-        assert_eq!(lines, want, "live {live}, {k} events of history");
-        let mut live_lines: Vec<String> = std::fs::read_to_string(&got.live)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        live_lines.sort();
+        assert_eq!(got_history, want, "live {live}, {k} events of history");
+        let mut got_live = lines(&got.live);
+        got_live.sort();
         let mut want_live: Vec<String> = rows[..live].iter().map(line).collect();
         want_live.sort();
-        assert_eq!(live_lines, want_live, "live {live}, {k} events of history");
+        assert_eq!(got_live, want_live, "live {live}, {k} events of history");
         assert_eq!(
             got.least_bytes, target,
             "live {live}, {k} events of history"
