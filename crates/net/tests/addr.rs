@@ -22,7 +22,7 @@ mod addr {
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
-        LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND, OTHER_SOCKETS, REQUESTS_FLOOR,
+        LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND, OTHER_SOCKETS, Part, REQUESTS_FLOOR,
         REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table, TokioClock,
     };
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
@@ -121,9 +121,15 @@ mod addr {
         // The hand-written copy of docs/spec/collect.md#limits: each spec row, its value, and the value in the code.
         // The new connections of a relay and of a host are the "Together" column: the table counts those that the
         // role read for the other roles beside its own (`shared_hour_budget`); the census column of the other sockets
-        // is the census's own cap, from v0.3.
+        // and of the requests is the part of the census (`Part::CENSUS`), the collect column the part of every other
+        // table.
         let n = |v: u32| usize::try_from(v).unwrap();
-        let rows: [(&str, usize, usize); 8] = [
+        let collect = Part::default();
+        assert_eq!(
+            (collect.other_sockets, collect.requests_per_minute),
+            (OTHER_SOCKETS, REQUESTS_PER_MINUTE)
+        );
+        let rows: [(&str, usize, usize); 10] = [
             (
                 "| connection opens | 4 a second, shared |",
                 4,
@@ -134,6 +140,11 @@ mod addr {
                 "| other sockets (history, audit, body fetch; census checks) | 12 | 4 |",
                 12,
                 OTHER_SOCKETS,
+            ),
+            (
+                "| other sockets (history, audit, body fetch; census checks) | 12 | 4 |",
+                4,
+                Part::CENSUS.other_sockets,
             ),
             (
                 "| new connections per relay | the rest | 2 an hour | 12 an hour |",
@@ -149,6 +160,11 @@ mod addr {
                 "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute |",
                 18,
                 n(REQUESTS_PER_MINUTE),
+            ),
+            (
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute | 2 a minute | 20 a minute |",
+                2,
+                n(Part::CENSUS.requests_per_minute),
             ),
             (
                 "collect's request rate halves (down to 1 a minute)",
@@ -1453,6 +1469,92 @@ mod addr {
         // The places of the address are as the test holds them: the dials took none.
         assert!(table.socket(ip(0), Kind::Other).is_none());
         drop(places);
+    }
+
+    /// Property: a table with the part of the census gives 4 `Kind::Other` places on an address outside the CDN ranges
+    /// (a dial beyond waits for a returned place), no cap on a CDN address, and still 32 live places; and 2
+    /// requests to a host in any minute, the third one minute after the first, each host its own 2. A refusal halves
+    /// the 2 to 1, and the rate rises back to 2, never above. Restricted: a lower part while 6 places are held gives
+    /// no place until 3 are held. Race: a dial that waits for a place gets one when the part is raised, with no place
+    /// returned. Source of truth: the census column of docs/spec/collect.md#limits (other sockets 4, requests 2 a
+    /// minute, CDN addresses exempt), docs/spec/census.md#pace rule 3; the counts worked out by hand.
+    #[tokio::test]
+    async fn census_part() {
+        let clock = FakeClock::new();
+        let table = Table::with_cdn(clock.clone(), &NetMetrics::default(), test_ranges());
+        table.part(Part::CENSUS);
+        let cdn: IpAddr = "104.16.0.1".parse().unwrap();
+        let mut held: Vec<SocketSlot> = (0..4)
+            .map(|_| table.socket(ip(0), Kind::Other).unwrap())
+            .collect();
+        assert!(table.socket(ip(0), Kind::Other).is_none());
+        assert_eq!(
+            table
+                .try_admit(&relay(0, 0), &at(0), Kind::Other)
+                .unwrap_err(),
+            None,
+            "a check beyond the 4 waits for a place"
+        );
+        for _ in 0..OTHER_SOCKETS + 1 {
+            held.push(table.socket(cdn, Kind::Other).unwrap());
+        }
+        for _ in 0..LIVE_SOCKETS {
+            held.push(table.socket(ip(0), Kind::Live).unwrap());
+        }
+        assert!(table.socket(ip(0), Kind::Live).is_none());
+        held.clear();
+
+        let (r, same_host, elsewhere) = (relay(0, 0), relay(1, 0), relay(0, 1));
+        let _first = table.try_request(&r).unwrap();
+        clock.advance(SECOND);
+        let _second = table.try_request(&same_host).unwrap();
+        clock.advance(SECOND);
+        assert_eq!(table.try_request(&r).unwrap_err(), MINUTE - 2 * SECOND);
+        for _ in 0..2 {
+            let _slot = table.try_request(&elsewhere).unwrap();
+        }
+        clock.advance(MINUTE - 2 * SECOND);
+        let _third = table.try_request(&r).unwrap();
+        assert!(table.try_request(&r).is_err());
+        table.on_refused(&r);
+        assert_eq!(table.ceiling(&r), 1);
+        clock.advance(RISE_EVERY);
+        assert_eq!(table.ceiling(&r), 2);
+        clock.advance(RISE_EVERY * 10);
+        assert_eq!(table.ceiling(&r), 2);
+
+        // A collect table lowered to the part of the census while it holds 6 places of an address.
+        let lowered = Table::new(clock.clone(), &NetMetrics::default());
+        let mut six: Vec<SocketSlot> = (0..6)
+            .map(|_| lowered.socket(ip(1), Kind::Other).unwrap())
+            .collect();
+        lowered.part(Part::CENSUS);
+        for left in [5, 4] {
+            six.pop();
+            assert!(lowered.socket(ip(1), Kind::Other).is_none(), "{left} held");
+        }
+        six.pop();
+        let fourth = lowered.socket(ip(1), Kind::Other).unwrap();
+        assert!(lowered.socket(ip(1), Kind::Other).is_none());
+
+        // A dial that waits for a place on the full address gets one when the part goes back to collect's.
+        let waiting = tokio::spawn({
+            let lowered = lowered.clone();
+            async move {
+                lowered
+                    .admit(&relay(2, 2), &at(1), Kind::Other)
+                    .await
+                    .unwrap()
+                    .len()
+            }
+        });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!waiting.is_finished());
+        lowered.part(Part::default());
+        assert_eq!(waiting.await.unwrap(), 1);
+        drop((six, fourth));
     }
 
     /// The ranges of the test file, in the form that `gates/seeds/` writes.

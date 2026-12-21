@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Table};
+use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Part, Table};
 use bigbrotr_net::dial::{self, Guard, Resolve, Socket};
 use bigbrotr_net::msg::{ClientMsg, Filter};
 use bigbrotr_net::validate::READ_TIMEOUT;
@@ -74,7 +74,9 @@ impl<R> Net<R> {
     /// attempt waits for its turn, one every `gap` over all addresses. The table is paced here, before any dial, and
     /// every dial path of the census takes this `Net`. The wait for a turn is outside the open timeout and `ms`
     /// (`net::dial::dial`), so a check that waits is late, never failed; its `at` stays the start of the check, the
-    /// instant of its count. A zero gap paces nothing: the role passes the gap of `config check`, never zero.
+    /// instant of its count. A zero gap paces nothing: the role passes the gap of `config check`, never zero. Here too
+    /// the table takes the census part of the shared limits (`Part::CENSUS`, rules 2 and 3): 4 check sockets on an
+    /// address, 2 requests to a host in any minute; a socket or a request beyond waits for its place.
     pub fn new(
         guard: Guard,
         resolver: R,
@@ -84,6 +86,7 @@ impl<R> Net<R> {
         gap: Duration,
     ) -> Net<R> {
         table.pace(gap);
+        table.part(Part::CENSUS);
         Net {
             guard,
             resolver,
