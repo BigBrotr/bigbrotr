@@ -1,0 +1,273 @@
+//! `prune --kind N [--before M]`, `--author <pubkey>` and `--id <ref>` (docs/spec/data.md#prune, "By kind, by author,
+//! by id"): step 1 writes the keys `(created_at, id)` of the events that the selection finds into `prune_keys`; step 2
+//! deletes their sightings, step 3 the events, each with a lightweight delete that names the rows by the keys; the end
+//! deletes the sightings of the keys again and then the run's keys. Space returns when maintain compacts each marked
+//! partition.
+
+use bigbrotr_core::{EventId, PubKey};
+use serde::{Deserialize, Serialize};
+
+use super::{Lock, Month, Plan, SIGHTING_KEY, delete_marked, freed, npub};
+use crate::pg::rows::derived::{self, State};
+use crate::pg::rows::marked_day::{self, Locator};
+use crate::{Error, Store, ch_error};
+
+/// Which events a form by key removes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Select {
+    /// Every stored row of a kind, with `before` only those whose `created_at` is before that month.
+    Kind {
+        kind: u16,
+        before: Option<Month>,
+    },
+    Author(PubKey),
+    Id(EventId),
+}
+
+/// The `arg` of a `kind` row: the kind list and the month of `--before` as its partition value.
+#[derive(Serialize, Deserialize)]
+struct KindArg {
+    kinds: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<u32>,
+}
+
+impl Select {
+    pub(super) fn what(self) -> &'static str {
+        match self {
+            Select::Kind { .. } => "kind",
+            Select::Author(_) => "author",
+            Select::Id(_) => "id",
+        }
+    }
+
+    /// `{"kinds":[4],"before":202501}`, `"<pubkey hex>"`, `["<id hex>"]` (docs/spec/data.md#small-record).
+    pub(super) fn arg(self) -> String {
+        match self {
+            Select::Kind { kind, before } => serde_json::to_string(&KindArg {
+                kinds: vec![kind],
+                before: before.map(Month::value),
+            }),
+            Select::Author(pubkey) => serde_json::to_string(&hex::encode(pubkey.0)),
+            Select::Id(id) => serde_json::to_string(&[hex::encode(id.0)]),
+        }
+        .unwrap_or_default()
+    }
+
+    pub(super) fn parse(what: &str, arg: &str) -> Option<Select> {
+        let bytes = |text: &str| -> Option<[u8; 32]> { hex::decode(text).ok()?.try_into().ok() };
+        match what {
+            "kind" => {
+                let a: KindArg = serde_json::from_str(arg).ok()?;
+                match a.kinds[..] {
+                    [kind] => Some(Select::Kind {
+                        kind,
+                        before: a.before.map(Month::of_value),
+                    }),
+                    _ => None,
+                }
+            }
+            "author" => {
+                let text: String = serde_json::from_str(arg).ok()?;
+                bytes(&text).map(|b| Select::Author(PubKey(b)))
+            }
+            "id" => match serde_json::from_str::<Vec<String>>(arg).ok()?.as_slice() {
+                [text] => bytes(text).map(|b| Select::Id(EventId(b))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The rows of `events` that the selection finds. One id is read through `id_index` (docs/spec/data.md#locators):
+    /// its `(kind, created_at)` are the first columns of the key of `events`, where a read by `id` alone scans every
+    /// row. The hex comes from the decoded bytes, so no text of the user reaches the SQL.
+    fn find(self) -> String {
+        match self {
+            Select::Kind { kind, before } => match before {
+                Some(m) => format!("kind = {kind} AND created_at < {}", m.start_s()),
+                None => format!("kind = {kind}"),
+            },
+            Select::Author(pubkey) => format!("pubkey = unhex('{}')", hex::encode(pubkey.0)),
+            Select::Id(id) => {
+                let hex = hex::encode(id.0);
+                format!(
+                    "(kind, created_at) IN (SELECT kind, created_at FROM id_index \
+                     WHERE id8 = substring(unhex('{hex}'), 1, 8)) AND id = unhex('{hex}')"
+                )
+            }
+        }
+    }
+
+    /// The column of the selection that a delete of `events` adds to the keys, so the engine skips the granules of
+    /// other kinds, authors or ids. No locator: a step names its rows by the arguments and the keys only.
+    fn narrow(self) -> String {
+        match self {
+            Select::Kind { kind, .. } => format!("kind = {kind}"),
+            Select::Author(pubkey) => format!("pubkey = unhex('{}')", hex::encode(pubkey.0)),
+            Select::Id(id) => format!("id = unhex('{}')", hex::encode(id.0)),
+        }
+    }
+
+    pub(super) fn describe(self) -> String {
+        match self {
+            Select::Kind {
+                kind,
+                before: Some(m),
+            } => format!("kind {kind} before {m}"),
+            Select::Kind { kind, before: None } => format!("kind {kind}"),
+            Select::Author(pubkey) => format!("author {}", npub(pubkey)),
+            Select::Id(id) => format!("id {}", hex::encode(id.0)),
+        }
+    }
+}
+
+/// The keys of the run `id` in `prune_keys`, as a filter of `sightings` and `events`.
+fn keys(id: u64) -> String {
+    format!("(created_at, id) IN (SELECT created_at, id FROM prune_keys WHERE run = {id})")
+}
+
+/// What the selection removes: its events and their sightings per partition, each key once, and an estimate of the
+/// space that the compaction of those partitions frees. With no event found, `--id` refuses while `id_index` is
+/// incomplete: the event can be stored where the index does not reach it yet (docs/spec/data.md#locators).
+pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
+    let ch = store.clickhouse();
+    let find = select.find();
+    let events: Vec<(u32, u64)> = ch
+        .query(&format!(
+            "SELECT toUInt32(_partition_id) AS p, uniqExact(id) FROM events WHERE {find} GROUP BY p ORDER BY p"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the events to remove"))?;
+    if events.is_empty() {
+        if let Select::Id(_) = select {
+            index_complete(store).await?;
+        }
+        return Ok(Plan {
+            events: Some(0),
+            ..Plan::default()
+        });
+    }
+    let sightings: Vec<(u32, u64)> = ch
+        .query(&format!(
+            "SELECT toUInt32(_partition_id) AS p, uniqExact({SIGHTING_KEY}) FROM sightings \
+             WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {find}) GROUP BY p"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the sightings to remove"))?;
+    let bytes = freed(store, "events", &[], &events).await?
+        + freed(store, "sightings", &[], &sightings).await?;
+    let n: u64 = events.iter().map(|(_, n)| n).sum();
+    Ok(Plan {
+        form: Some(super::Form::Keys(select)),
+        months: events.iter().map(|(p, _)| *p).collect(),
+        rows: n + sightings.iter().map(|(_, n)| n).sum::<u64>(),
+        bytes,
+        events: Some(n),
+        ..Plan::default()
+    })
+}
+
+/// `Err` while a day of `id_index` is marked for rebuild or the table is being rebuilt: a miss of the index then
+/// proves nothing (docs/spec/data.md#locators), as for a lookup by id.
+async fn index_complete(store: &Store) -> Result<(), Error> {
+    let pg = store.postgres();
+    let marked = marked_day::list(pg)
+        .await?
+        .iter()
+        .any(|m| m.tbl == Locator::IdIndex);
+    let rebuilding = derived::get(pg, Locator::IdIndex.as_str())
+        .await?
+        .is_some_and(|d| d.state == State::Rebuilding);
+    if marked || rebuilding {
+        return Err(Error::PruneRefused {
+            reason: "id_index finds no stored event with this id, and id_index is incomplete now: maintain rebuilds \
+                     it"
+            .to_owned(),
+            fix: "bigbrotr status, then the same prune once maintain has rebuilt id_index".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the
+/// lock. A step that runs again writes the same keys and the table keeps one row per key.
+pub(super) async fn write(
+    store: &Store,
+    lock: &Lock,
+    id: u64,
+    select: Select,
+) -> Result<(), Error> {
+    lock.prove().await?;
+    store
+        .clickhouse()
+        .query(&format!(
+            "INSERT INTO prune_keys (run, created_at, id) SELECT DISTINCT {id}, created_at, id FROM events WHERE {}",
+            select.find()
+        ))
+        .execute()
+        .await
+        .map_err(ch_error("write the keys of the prune"))
+}
+
+/// Step 2, and again at the end: the sightings of the keys. Returns the sightings removed, each key once.
+pub(super) async fn sightings(store: &Store, lock: &Lock, id: u64) -> Result<u64, Error> {
+    delete_marked(store, lock, "sightings", &keys(id), SIGHTING_KEY).await
+}
+
+/// Step 3: the events of the keys. Returns the events removed, each id once.
+pub(super) async fn events(
+    store: &Store,
+    lock: &Lock,
+    id: u64,
+    select: Select,
+) -> Result<u64, Error> {
+    let filter = format!("{} AND {}", select.narrow(), keys(id));
+    delete_marked(store, lock, "events", &filter, "id").await
+}
+
+/// The partitions of the keys of the run `id`, for the rebuild jobs of the locators.
+pub(super) async fn months(store: &Store, id: u64) -> Result<Vec<u32>, Error> {
+    store
+        .clickhouse()
+        .query(
+            "SELECT DISTINCT toUInt32(multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, \
+             toYYYYMM(toDateTime(least(created_at, 4294967295))))) AS p FROM prune_keys WHERE run = ? ORDER BY p",
+        )
+        .bind(id)
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the partitions of the keys"))
+}
+
+/// The end: the run's rows of `prune_keys` go (docs/spec/data.md#prune-restart), under a proof of the lock.
+pub(super) async fn forget(store: &Store, lock: &Lock, id: u64) -> Result<(), Error> {
+    lock.prove().await?;
+    store
+        .clickhouse()
+        .query("DELETE FROM prune_keys WHERE run = ?")
+        .bind(id)
+        .execute()
+        .await
+        .map_err(ch_error("delete the keys of the prune"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Select;
+    use crate::calendar::Month;
+
+    // Property: the selection of `--kind N --before M` keeps the rows of N whose created_at is before the first second
+    // of M. Source of truth: docs/spec/config.md#prune (the kind form with --before); 2025-01-01T00:00:00Z =
+    // 1735689600 (`date -u -d 2025-01-01 +%s`).
+    #[test]
+    fn kind_before_a_month() {
+        let m = Month::parse("2025-01").ok();
+        assert_eq!(
+            Select::Kind { kind: 4, before: m }.find(),
+            "kind = 4 AND created_at < 1735689600"
+        );
+    }
+}

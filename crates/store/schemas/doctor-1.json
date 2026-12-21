@@ -379,7 +379,7 @@
           "minimum": 0
         },
         "months": {
-          "description": "The months of the action, `YYYYMM`; 0 is every `created_at` before 2020.",
+          "description": "The months of a drop (`months`, `provenance`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the\nother forms.",
           "type": "array",
           "items": {
             "type": "integer",
@@ -395,7 +395,7 @@
           "minimum": 0
         },
         "what": {
-          "description": "The form, `months` at v0.3.",
+          "description": "The form: the `what` of its row, `months` (`--before`), `provenance`, `kind`, `level`, `author` or `id`.",
           "type": "string"
         }
       },

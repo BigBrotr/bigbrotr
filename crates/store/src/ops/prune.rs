@@ -1,20 +1,32 @@
-//! `bigbrotr prune --before YYYY-MM` (docs/spec/cli.md#prune, docs/spec/config.md#prune, docs/spec/data.md#prune):
-//! drops the whole `created_at` months before a month from `sightings` and `events`, and the `asked_at` months before
-//! it from `samples`, under the advisory lock `prune`, in the steps of docs/spec/data.md#prune-restart. The
-//! `prune_log` row is written first, so a removed window answers `unknown` with the reason `removed` from step 0 on.
-//! A drop waits for no go-ahead of the governor: it is the way out of a full disk (docs/spec/flow.md#disk). Every
-//! step that removes events runs inside the pause of collect (docs/spec/collect.md#prune-pause): the advisory lock
-//! `prune_pause`, a new token of the collect fence, and a writer of collect that has stopped.
+//! `bigbrotr prune` (docs/spec/cli.md#prune, docs/spec/config.md#prune, docs/spec/data.md#prune): each form runs the
+//! steps of docs/spec/data.md#prune-restart under the advisory lock `prune`. `--before YYYY-MM` drops the whole
+//! `created_at` months before a month from `sightings` and `events`, and the `asked_at` months before it from `samples`
+//! (this module); `--provenance --before` drops the months of `sightings` only (`provenance`); `--kind`, `--author` and
+//! `--id` delete the events that they find by their keys, with their sightings (`keys`); `--kind --to lean|meta`
+//! writes the rows of a kind again at a poorer level (`level`). The `prune_log` row is written first, so a removed
+//! window answers `unknown` with the reason `removed` from step 0 on. A drop waits for no go-ahead of the governor: it
+//! is the way out of a full disk (docs/spec/flow.md#disk). Every form that removes events runs its steps inside the
+//! pause of collect (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a new token of the collect
+//! fence, and a writer of collect that has stopped.
+
+mod keys;
+mod level;
+mod provenance;
 
 use std::fmt::Write;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_core::{EventId, Level, PubKey};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use self::keys::Select;
+use self::level::Rewrite;
 use super::{Hooks, LOCATORS, Marks, gigabytes, queue, thousands};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
+use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats;
 use crate::{Error, Store, ch_error};
 
@@ -42,69 +54,322 @@ pub enum History {
     From(u64),
 }
 
+/// The level of `--to`: one poorer than `full` (docs/spec/data.md#levels).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Poorer {
+    /// No content; id, author, time, tags and signature stay
+    Lean,
+    /// No content, tags or signature; id, author and time stay
+    Meta,
+}
+
+impl Poorer {
+    fn level(self) -> Level {
+        match self {
+            Poorer::Lean => Level::Lean,
+            Poorer::Meta => Level::Meta,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        level_name(self.level())
+    }
+}
+
+/// The name of a level in `bigbrotr.toml` and in `events.level`.
+fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Full => "full",
+        Level::Lean => "lean",
+        Level::Meta => "meta",
+        Level::Skip => "skip",
+    }
+}
+
+/// The order of the levels: a richer level keeps more (docs/spec/data.md#levels).
+fn richness(level: Level) -> u8 {
+    match level {
+        Level::Full => 3,
+        Level::Lean => 2,
+        Level::Meta => 1,
+        Level::Skip => 0,
+    }
+}
+
 /// The arguments of `bigbrotr prune` (docs/spec/cli.md#prune). Outside a terminal the confirmation is `--confirm`;
-/// on a terminal the binary asks the month and puts the answer there.
-#[derive(clap::Args, Debug)]
+/// on a terminal the binary asks the name and puts the answer there. The references of `--author` and `--id` are
+/// text, not parsed values: clap repeats a refused value in its error, and the input can be an `nsec1…` key, so
+/// `action` decodes them with `core::nip19`, whose reason never holds the input.
+#[derive(clap::Args, Clone, Debug)]
+#[command(group(
+    clap::ArgGroup::new("form")
+        .required(true)
+        .multiple(true)
+        .args(["before", "kind", "author", "id"])
+))]
 pub struct Args {
-    /// Drop the whole created_at months before this month
+    /// Drop the whole created_at months before this month; with --kind, only its rows before it
     #[arg(long, value_name = "YYYY-MM", value_parser = Month::parse)]
-    pub before: Month,
+    pub before: Option<Month>,
+    /// With --before: drop only the sightings of those months; the events stay
+    #[arg(long, requires = "before", conflicts_with_all = ["kind", "author", "id"])]
+    pub provenance: bool,
+    /// Remove the stored rows of this kind, with their sightings
+    #[arg(long, value_name = "N", conflicts_with_all = ["author", "id"])]
+    pub kind: Option<u16>,
+    /// With --kind: keep its rows at this poorer level in place of removing them
+    #[arg(long, value_name = "LEVEL", value_enum, requires = "kind")]
+    pub to: Option<Poorer>,
+    /// Remove every stored event of one author, with their sightings: hex, npub1… or nprofile1…
+    #[arg(long, value_name = "PUBKEY", conflicts_with_all = ["before", "id"])]
+    pub author: Option<String>,
+    /// Remove one stored event, with its sightings: hex, note1… or nevent1…
+    #[arg(long, value_name = "REF", conflicts_with = "before")]
+    pub id: Option<String>,
     /// Print the plan and change nothing
     #[arg(long)]
     pub dry_run: bool,
-    /// The month again, to confirm
-    #[arg(long, value_name = "YYYY-MM")]
+    /// The month, the kind, the npub or the id again, to confirm
+    #[arg(long, value_name = "NAME")]
     pub confirm: Option<String>,
-    /// What `since` of the file asks history for. The binary reads the file and sets it; `None` refuses.
+    /// What `since` of the file asks history for. The binary reads the file and sets it; `None` refuses
+    /// `--before`.
     #[arg(skip)]
     pub since: Option<History>,
+    /// Whether `provenance = "all"` in the file: collect writes sightings. `None`, the file was not read, is taken
+    /// as `all`, the case in which `--provenance` refuses more.
+    #[arg(skip)]
+    pub sightings: Option<bool>,
+    /// The level at which the file stores the kind of `--kind` (docs/spec/config.md#kinds). The binary reads the
+    /// file and sets it; `None` refuses `--kind`.
+    #[arg(skip)]
+    pub stores: Option<Level>,
 }
 
-pub(super) async fn run(store: &Store, args: Args) -> Result<PruneDoc, Error> {
-    let Some(since) = args.since else {
-        return Err(Error::PruneRefused {
+impl Args {
+    /// The action of these arguments, with the facts of the file that its refusals need. A reference that does not
+    /// decode, or a fact that the binary did not set, is a refusal (exit 2) that changes nothing.
+    pub fn action(&self) -> Result<Action, Error> {
+        if let Some(kind) = self.kind {
+            let stores = self.stores.ok_or_else(|| Error::PruneRefused {
+                reason: format!(
+                    "the level of kind {kind} in [collect.kinds] of bigbrotr.toml was not read, so prune cannot tell \
+                     whether collect would store these rows again"
+                ),
+                fix: "bigbrotr config check".to_owned(),
+            })?;
+            return Ok(Action::Kind {
+                kind,
+                to: self.to,
+                before: self.before,
+                stores,
+            });
+        }
+        if let Some(text) = &self.author {
+            return author(text).map(Action::Author);
+        }
+        if let Some(text) = &self.id {
+            return event(text).map(Action::Id);
+        }
+        let Some(month) = self.before else {
+            return Err(Error::PruneRefused {
+                reason: "prune needs a form: --before, --kind, --author or --id".to_owned(),
+                fix: "bigbrotr prune --help".to_owned(),
+            });
+        };
+        let since = self.since.ok_or_else(|| Error::PruneRefused {
             reason: "the since of [collect] in bigbrotr.toml was not read, so prune cannot tell whether history \
                      would fetch these months again"
                 .to_owned(),
             fix: "bigbrotr config check".to_owned(),
-        });
+        })?;
+        Ok(if self.provenance {
+            Action::Provenance {
+                month,
+                since,
+                sightings: self.sightings,
+            }
+        } else {
+            Action::Before { month, since }
+        })
+    }
+
+    /// The name that confirms the action (docs/spec/cli.md#prune): the month, the kind, the npub or the id; empty for
+    /// a reference that does not decode, which `action` refuses.
+    pub fn name(&self) -> String {
+        if let Some(kind) = self.kind {
+            return kind.to_string();
+        }
+        if let Some(text) = &self.author {
+            return author(text).map(npub).unwrap_or_default();
+        }
+        if let Some(text) = &self.id {
+            return event(text).map(|id| hex::encode(id.0)).unwrap_or_default();
+        }
+        self.before.map(|m| m.to_string()).unwrap_or_default()
+    }
+}
+
+/// `--author`: hex, `npub1…` or `nprofile1…` (docs/spec/cli.md#grammar).
+fn author(text: &str) -> Result<PubKey, Error> {
+    let refused = |why: &str| Error::PruneRefused {
+        reason: format!("--author is no author reference ({why})"),
+        fix: "write the author as 64 hex characters, npub1… or nprofile1…".to_owned(),
     };
-    before(
+    match nip19::decode(text) {
+        Ok(Input::Author(pubkey)) => Ok(pubkey),
+        Ok(Input::Hex(hex)) => Ok(PubKey(hex.0)),
+        Ok(Input::Event(_) | Input::Address(_)) => Err(refused("it names an event")),
+        Err(bad) => Err(refused(&bad.to_string())),
+    }
+}
+
+/// `--id`: hex, `note1…` or `nevent1…` (docs/spec/cli.md#grammar). An address names every version of a coordinate,
+/// not one event.
+fn event(text: &str) -> Result<EventId, Error> {
+    let refused = |why: &str| Error::PruneRefused {
+        reason: format!("--id is no reference of one event ({why})"),
+        fix: "write the event as 64 hex characters, note1… or nevent1…".to_owned(),
+    };
+    match nip19::decode(text) {
+        Ok(Input::Event(id) | Input::Hex(id)) => Ok(id),
+        Ok(Input::Author(_)) => Err(refused("it names an author")),
+        Ok(Input::Address(_)) => Err(refused("an address names no single event")),
+        Err(bad) => Err(refused(&bad.to_string())),
+    }
+}
+
+fn npub(pubkey: PubKey) -> String {
+    nip19::encode(&Input::Author(pubkey))
+}
+
+/// One prune as asked, with the facts of `bigbrotr.toml` that its refusals read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// `--before M`.
+    Before { month: Month, since: History },
+    /// `--provenance --before M`. `sightings`: whether `provenance = "all"`; `None` is taken as `all`.
+    Provenance {
+        month: Month,
+        since: History,
+        sightings: Option<bool>,
+    },
+    /// `--kind N [--to lean|meta] [--before M]`; `stores`: the level of kind N in the file.
+    Kind {
+        kind: u16,
+        to: Option<Poorer>,
+        before: Option<Month>,
+        stores: Level,
+    },
+    /// `--author <pubkey>`.
+    Author(PubKey),
+    /// `--id <ref>`.
+    Id(EventId),
+}
+
+impl Action {
+    /// The name that confirms it.
+    pub fn name(&self) -> String {
+        match *self {
+            Action::Before { month, .. } | Action::Provenance { month, .. } => month.to_string(),
+            Action::Kind { kind, .. } => kind.to_string(),
+            Action::Author(pubkey) => npub(pubkey),
+            Action::Id(id) => hex::encode(id.0),
+        }
+    }
+
+    /// What the name is, in the words of a refusal.
+    fn object(&self) -> &'static str {
+        match self {
+            Action::Before { .. } | Action::Provenance { .. } => "month",
+            Action::Kind { .. } => "kind",
+            Action::Author(_) => "npub",
+            Action::Id(_) => "id",
+        }
+    }
+
+    /// The flags of the command, for a fix.
+    fn flags(&self) -> String {
+        match *self {
+            Action::Before { month, .. } => format!("--before {month}"),
+            Action::Provenance { month, .. } => format!("--provenance --before {month}"),
+            Action::Kind {
+                kind, to, before, ..
+            } => {
+                let mut flags = format!("--kind {kind}");
+                if let Some(to) = to {
+                    let _ = write!(flags, " --to {}", to.as_str());
+                }
+                if let Some(before) = before {
+                    let _ = write!(flags, " --before {before}");
+                }
+                flags
+            }
+            Action::Author(pubkey) => format!("--author {}", npub(pubkey)),
+            Action::Id(id) => format!("--id {}", hex::encode(id.0)),
+        }
+    }
+}
+
+pub(super) async fn run(store: &Store, args: Args) -> Result<PruneDoc, Error> {
+    let action = args.action()?;
+    act(
         store,
-        args.before,
-        since,
+        action,
         args.confirm.as_deref(),
         args.dry_run,
+        Hooks::default(),
     )
     .await
 }
 
-/// `bigbrotr.prune/1`: what one `prune --before` planned and did.
+/// `bigbrotr.prune/1`: what one prune planned and did.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct PruneDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: PruneFormat,
     pub ok: bool,
-    /// The first month kept, `YYYY-MM`.
-    pub before: String,
+    /// The form, as `what` of its `prune_log` row: `months` (`--before`), `provenance`, `kind`, `level`
+    /// (`--kind --to`), `author` or `id`.
+    pub what: String,
+    /// The first month kept, `YYYY-MM`, of `--before`; `null` without it.
+    pub before: Option<String>,
+    /// The kind of `--kind`.
+    pub kind: Option<u16>,
+    /// The level of `--to`: `lean` or `meta`.
+    pub to: Option<String>,
+    /// The levels above `--to` that the rows of the kind have now, richest first.
+    pub from: Vec<String>,
+    /// The level at which `bigbrotr.toml` stores the kind of `--kind`.
+    pub stores: Option<String>,
+    /// The author of `--author`, `npub1…`.
+    pub author: Option<String>,
+    /// The event of `--id`, lower-case hex.
+    pub event: Option<String>,
     pub dry_run: bool,
-    /// The `created_at` months removed from `events` and `sightings`, as the partition values `YYYYMM`; 0 is every
-    /// `created_at` before 2020. These are the months of the `prune_log` row: the `removed` marker.
+    /// A drop (`months`, `provenance`): the `created_at` months it removes, as the partition values `YYYYMM`; 0 is
+    /// every `created_at` before 2020. These are the months of the `prune_log` row: the `removed` marker. The other
+    /// forms: the partitions in which they remove or rewrite rows, which maintain compacts; 1 is every `created_at`
+    /// from 2040.
     pub months: Vec<u32>,
     /// The `asked_at` months removed from `samples`, `YYYYMM`.
     pub samples_months: Vec<u32>,
-    /// Rows of the dropped partitions, before any merge.
+    /// The events that `kind`, `author` and `id` remove and `level` rewrites, each id once; `null` for a drop.
+    pub events: Option<u64>,
+    /// Rows removed: of the dropped partitions before any merge; of the other forms each key once. `level`: the
+    /// richer rows deleted.
     pub rows: u64,
-    /// Bytes on disk of the dropped partitions.
+    /// A drop: bytes on disk of the dropped partitions. The other forms: the bytes that the compaction of their
+    /// partitions frees, an estimate.
     pub bytes: u64,
-    /// The `prune_log` id of this action; `null` in a dry run or with no `created_at` month to drop (a drop of
-    /// `samples` alone needs no marker).
+    /// The `prune_log` id of this action; `null` in a dry run, with nothing to remove, or with no `created_at` month
+    /// to drop (a drop of `samples` alone needs no marker).
     pub id: Option<u64>,
     /// The `prune_log` ids of the actions that had stopped in the middle and that this run finished first.
     pub finished: Vec<u64>,
-    /// The jobs queued for maintain: one `rebuild:<locator>` per locator.
+    /// The jobs queued for maintain: one `rebuild:<locator>` per locator that the action changed.
     pub rebuilds: Vec<String>,
-    /// Free bytes of the record volume after the drop; `null` in a dry run.
+    /// Free bytes of the record volume after the action; `null` in a dry run.
     pub free_bytes: Option<u64>,
 }
 
@@ -115,7 +380,7 @@ pub enum PruneFormat {
 }
 
 /// The tables that `--before` drops from, in the order of the steps: the rows that point to an event (step 2), then the
-/// events (step 3). `transitions` joins step 2 at v0.5.
+/// events (step 3). `transitions` joins step 2 when its table exists (#727).
 const TABLES: [&str; 3] = ["sightings", "samples", "events"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
@@ -136,7 +401,19 @@ pub async fn before(
     confirm: Option<&str>,
     dry_run: bool,
 ) -> Result<PruneDoc, Error> {
-    act(store, month, since, confirm, dry_run, Hooks::default()).await
+    apply(store, Action::Before { month, since }, confirm, dry_run).await
+}
+
+/// Any form: refuses while the file still collects what it would remove or the confirmation is not its name,
+/// finishes an action that stopped in the middle, plans, and with `dry_run` changes nothing; else it runs the steps
+/// (inside the pause of collect for a form that removes events) and returns what it did.
+pub async fn apply(
+    store: &Store,
+    action: Action,
+    confirm: Option<&str>,
+    dry_run: bool,
+) -> Result<PruneDoc, Error> {
+    act(store, action, confirm, dry_run, Hooks::default()).await
 }
 
 /// `before`, confirmed, with the hooks of a test at the steps: a `Halt` at step `s` acts once step `s` is logged (with
@@ -149,22 +426,31 @@ pub async fn before_with(
     since: History,
     hooks: Hooks<'_, u8>,
 ) -> Result<PruneDoc, Error> {
-    let confirm = month.to_string();
-    act(store, month, since, Some(&confirm), false, hooks).await
+    apply_with(store, Action::Before { month, since }, hooks).await
+}
+
+/// `apply`, confirmed, with the hooks of a test at the steps, as `before_with`.
+#[cfg(feature = "testkit")]
+pub async fn apply_with(
+    store: &Store,
+    action: Action,
+    hooks: Hooks<'_, u8>,
+) -> Result<PruneDoc, Error> {
+    let confirm = action.name();
+    act(store, action, Some(&confirm), false, hooks).await
 }
 
 async fn act(
     store: &Store,
-    month: Month,
-    since: History,
+    action: Action,
     confirm: Option<&str>,
     dry_run: bool,
     mut hooks: Hooks<'_, u8>,
 ) -> Result<PruneDoc, Error> {
-    refuse(month, since, confirm, dry_run)?;
+    refuse(&action, confirm, dry_run)?;
     if dry_run {
-        let plan = Plan::read(store, month).await?;
-        return Ok(plan.doc(month, true, None, Vec::new(), Vec::new(), None));
+        let plan = Plan::read(store, &action).await?;
+        return Ok(plan.doc(&action, true, None, Vec::new(), Vec::new(), None));
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
@@ -173,10 +459,10 @@ async fn act(
         halt: None,
     };
     let finished = finish_locked(store, &lock, &mut finish).await?;
-    let plan = Plan::read(store, month).await?;
-    if plan.months.is_empty() {
-        // Only `samples` months, or nothing: a drop of `samples` needs no row, and a run that stops before it is
-        // done again whole by the next prune.
+    let plan = Plan::read(store, &action).await?;
+    let Some(form) = plan.form.clone() else {
+        // Nothing found, or only `samples` months: a drop of `samples` needs no row, and a run that stops before it
+        // is done again whole by the next prune.
         if !hooks.halted(|&s| s == 0).await {
             drop_partitions(store, &lock, "samples", &plan.samples_months).await?;
         }
@@ -186,11 +472,15 @@ async fn act(
         } else {
             Some(crate::disk::volume(store).await?.free)
         };
-        return Ok(plan.doc(month, false, None, finished, Vec::new(), free));
-    }
+        return Ok(plan.doc(&action, false, None, finished, Vec::new(), free));
+    };
     // Before the row of step 0: a prune that gives up in the wait has written nothing (docs/spec/collect.md#prune-pause).
-    let pause = Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?;
-    let mut run = Run::start(store, &lock, &plan.months).await?;
+    let pause = if form.removes_events() {
+        Some(Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?)
+    } else {
+        None
+    };
+    let mut run = Run::start(store, &lock, form).await?;
     let rebuilds = steps(store, &lock, pause, &mut run, &mut hooks).await?;
     lock.release().await?;
     let free = crate::disk::volume(store).await?.free;
@@ -198,11 +488,61 @@ async fn act(
         rows: run.rows,
         ..plan
     }
-    .doc(month, false, Some(run.id), finished, rebuilds, Some(free)))
+    .doc(&action, false, Some(run.id), finished, rebuilds, Some(free)))
 }
 
 /// The checks that need no engine: a refusal is exit 2 and changes nothing.
-fn refuse(month: Month, since: History, confirm: Option<&str>, dry_run: bool) -> Result<(), Error> {
+fn refuse(action: &Action, confirm: Option<&str>, dry_run: bool) -> Result<(), Error> {
+    match *action {
+        Action::Before { month, since } => {
+            whole_partitions(month)?;
+            collected(month, since, "")?;
+        }
+        Action::Provenance {
+            month,
+            since,
+            sightings,
+        } => {
+            whole_partitions(month)?;
+            if sightings != Some(false) {
+                collected(month, since, "provenance = \"all\" and ")?;
+            }
+        }
+        Action::Kind {
+            kind, to, stores, ..
+        } => {
+            let target = to.map_or(Level::Skip, Poorer::level);
+            if richness(stores) > richness(target) {
+                return Err(Error::PruneRefused {
+                    reason: format!(
+                        "bigbrotr.toml still stores kind {kind} as {}. Pruning its rows now would let collect store \
+                         them again at that level. Change [collect.kinds] first, then run prune",
+                        level_name(stores)
+                    ),
+                    fix: format!(
+                        "\"{kind}\" = \"{}\"   (then: bigbrotr config check, docker compose restart collect)",
+                        level_name(target)
+                    ),
+                });
+            }
+        }
+        Action::Author(_) | Action::Id(_) => {}
+    }
+    let name = action.name();
+    if !dry_run && confirm != Some(name.as_str()) {
+        return Err(Error::PruneRefused {
+            reason: match confirm {
+                None => format!("prune deletes; outside a terminal it needs --confirm={name}"),
+                Some(other) => format!("--confirm={other} is not the {} {name}", action.object()),
+            },
+            fix: format!("bigbrotr prune {} --confirm={name}", action.flags()),
+        });
+    }
+    Ok(())
+}
+
+/// A drop removes whole partitions: before 2020 and from 2040 each `created_at` is in one partition.
+fn whole_partitions(month: Month) -> Result<(), Error> {
     if month < FIRST {
         return Err(Error::PruneRefused {
             reason: format!(
@@ -221,32 +561,29 @@ fn refuse(month: Month, since: History, confirm: Option<&str>, dry_run: bool) ->
             fix: "bigbrotr prune --before 2040-01 (or an earlier month)".to_owned(),
         });
     }
+    Ok(())
+}
+
+/// Refused while `since` asks history for a month before `month`: history would fetch the rows again. `also` names
+/// the other key that makes the file collect them.
+fn collected(month: Month, since: History, also: &str) -> Result<(), Error> {
     let asks = match since {
         History::All => Some("since = \"all\" asks"),
         History::LiveOnly => None,
         History::From(s) => (s < month.start_s()).then_some("since asks"),
     };
-    if let Some(written) = asks {
-        return Err(Error::PruneRefused {
+    match asks {
+        Some(written) => Err(Error::PruneRefused {
             reason: format!(
-                "bigbrotr.toml still collects this period: {written} history for months before {month}. Deleting them \
-                 now would let history fetch them again. Move since forward first, then run prune"
+                "bigbrotr.toml still collects this period: {also}{written} history for months before {month}. \
+                 Deleting them now would let history fetch them again. Move since forward first, then run prune"
             ),
             fix: format!(
                 "since = \"{month}-01\"   (then: bigbrotr config check, docker compose restart collect)"
             ),
-        });
+        }),
+        None => Ok(()),
     }
-    if !dry_run && confirm != Some(month.to_string().as_str()) {
-        return Err(Error::PruneRefused {
-            reason: match confirm {
-                None => format!("prune deletes; outside a terminal it needs --confirm={month}"),
-                Some(other) => format!("--confirm={other} is not the month {month}"),
-            },
-            fix: format!("bigbrotr prune --before {month} --confirm={month}"),
-        });
-    }
-    Ok(())
 }
 
 /// The user of the store may drop partitions of each table: `collect` and `census` may not, and a `prune_log` row that
@@ -276,16 +613,45 @@ async fn can_drop(store: &Store) -> Result<(), Error> {
     Ok(())
 }
 
-/// What a drop before a month removes, from the active parts of `system.parts`.
+/// What an action removes or rewrites, read from the engine before it runs.
+#[derive(Default)]
 struct Plan {
+    /// The row to log; `None` with nothing to remove, or with only `samples` months.
+    form: Option<Form>,
+    /// A drop: the months removed. The other forms: the partitions touched.
     months: Vec<u32>,
     samples_months: Vec<u32>,
     rows: u64,
     bytes: u64,
+    events: Option<u64>,
+    /// `--to`: the levels above the target that the rows have now, richest first.
+    levels: Vec<String>,
 }
 
 impl Plan {
-    async fn read(store: &Store, month: Month) -> Result<Plan, Error> {
+    async fn read(store: &Store, action: &Action) -> Result<Plan, Error> {
+        match *action {
+            Action::Before { month, .. } => Plan::months(store, month).await,
+            Action::Provenance { month, .. } => provenance::plan(store, month).await,
+            Action::Kind {
+                kind,
+                to: None,
+                before,
+                ..
+            } => keys::plan(store, Select::Kind { kind, before }).await,
+            Action::Kind {
+                kind,
+                to: Some(to),
+                before,
+                ..
+            } => level::plan(store, Rewrite { kind, to, before }).await,
+            Action::Author(pubkey) => keys::plan(store, Select::Author(pubkey)).await,
+            Action::Id(id) => keys::plan(store, Select::Id(id)).await,
+        }
+    }
+
+    /// What a drop before `month` removes, from the active parts of `system.parts`.
+    async fn months(store: &Store, month: Month) -> Result<Plan, Error> {
         let parts = parts(store, &TABLES).await?;
         let before = |table: &str, v: u32| match table {
             "samples" => v < month.value(),
@@ -317,36 +683,77 @@ impl Plan {
             }
         }
         Ok(Plan {
+            form: (!months.is_empty()).then(|| Form::Months(months.clone())),
             months,
             samples_months,
             rows: gone.iter().map(|p| p.rows).sum(),
             bytes: gone.iter().map(|p| p.bytes).sum(),
+            ..Plan::default()
         })
     }
 
     fn doc(
         self,
-        month: Month,
+        action: &Action,
         dry_run: bool,
         id: Option<u64>,
         finished: Vec<u64>,
         rebuilds: Vec<String>,
         free_bytes: Option<u64>,
     ) -> PruneDoc {
-        PruneDoc {
+        let mut doc = PruneDoc {
             format: PruneFormat::V1,
             ok: true,
-            before: month.to_string(),
+            what: String::new(),
+            before: None,
+            kind: None,
+            to: None,
+            from: self.levels,
+            stores: None,
+            author: None,
+            event: None,
             dry_run,
             months: self.months,
             samples_months: self.samples_months,
+            events: self.events,
             rows: self.rows,
             bytes: self.bytes,
             id,
             finished,
             rebuilds,
             free_bytes,
+        };
+        match *action {
+            Action::Before { month, .. } => {
+                doc.what = "months".to_owned();
+                doc.before = Some(month.to_string());
+            }
+            Action::Provenance { month, .. } => {
+                doc.what = "provenance".to_owned();
+                doc.before = Some(month.to_string());
+            }
+            Action::Kind {
+                kind,
+                to,
+                before,
+                stores,
+            } => {
+                doc.what = if to.is_some() { "level" } else { "kind" }.to_owned();
+                doc.kind = Some(kind);
+                doc.to = to.map(|t| t.as_str().to_owned());
+                doc.before = before.map(|m| m.to_string());
+                doc.stores = Some(level_name(stores).to_owned());
+            }
+            Action::Author(pubkey) => {
+                doc.what = "author".to_owned();
+                doc.author = Some(npub(pubkey));
+            }
+            Action::Id(id) => {
+                doc.what = "id".to_owned();
+                doc.event = Some(hex::encode(id.0));
+            }
         }
+        doc
     }
 }
 
@@ -379,6 +786,48 @@ async fn parts(store: &Store, tables: &[&str]) -> Result<Vec<Part>, Error> {
         .fetch_all()
         .await
         .map_err(ch_error("read the partitions"))
+}
+
+/// The bytes that the compaction of each partition of `table` frees once `removed` rows of it are gone, an estimate:
+/// the compressed bytes of `columns` (every column when empty) in the active parts of the partition, times the share
+/// of its rows removed. A compact part, a small one, keeps its columns in one file and sizes none of them: its whole
+/// bytes count. `removed`: partition value and rows.
+async fn freed(
+    store: &Store,
+    table: &str,
+    columns: &[&str],
+    removed: &[(u32, u64)],
+) -> Result<u64, Error> {
+    #[derive(clickhouse::Row, Deserialize)]
+    struct Sized {
+        value: u32,
+        rows: u64,
+        bytes: u64,
+    }
+    let sized: Vec<Sized> = store
+        .clickhouse()
+        .query(
+            "SELECT toUInt32(partition_id) AS value, sum(rows) AS rows, sum(bytes) AS bytes FROM ( \
+               SELECT partition_id, name, any(rows) AS rows, \
+                 if(any(part_type) = 'Compact', any(data_compressed_bytes), sum(column_data_compressed_bytes)) AS bytes \
+               FROM system.parts_columns WHERE active AND database = currentDatabase() AND table = ? \
+                 AND (empty(?) OR has(?, column)) GROUP BY partition_id, name) \
+             GROUP BY value",
+        )
+        .bind(table)
+        .bind(columns)
+        .bind(columns)
+        .fetch_all()
+        .await
+        .map_err(ch_error(format!("read the column sizes of {table}")))?;
+    Ok(removed
+        .iter()
+        .filter_map(|&(value, n)| {
+            let p = sized.iter().find(|s| s.value == value && s.rows > 0)?;
+            let share = u128::from(p.bytes) * u128::from(n.min(p.rows)) / u128::from(p.rows);
+            u64::try_from(share).ok()
+        })
+        .sum())
 }
 
 /// The advisory lock `prune`, on a PostgreSQL session of its own that holds it until `release`; a crash or an error
@@ -441,9 +890,9 @@ pub async fn finish_running_with(
     Ok(finished)
 }
 
-/// Under the lock, the `running` rows are actions that stopped: none runs now. Their steps remove events, so each row
-/// runs inside a pause of its own, which its end proves and frees; at the bound of its wait the error returns with the
-/// row as it was (docs/spec/collect.md#prune-pause, steps 3 and 4).
+/// Under the lock, the `running` rows are actions that stopped: none runs now. A row whose steps remove events runs
+/// inside a pause of its own, which its end proves and frees; at the bound of its wait the error returns with the row
+/// as it was (docs/spec/collect.md#prune-pause, steps 3 and 4).
 async fn finish_locked(
     store: &Store,
     lock: &Lock,
@@ -451,7 +900,11 @@ async fn finish_locked(
 ) -> Result<Vec<u64>, Error> {
     let mut finished = Vec::new();
     for mut run in Run::running(store).await? {
-        let pause = Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?;
+        let pause = if run.form.removes_events() {
+            Some(Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?)
+        } else {
+            None
+        };
         tracing::info!(
             id = run.id,
             step = run.step,
@@ -521,6 +974,13 @@ impl Pause {
     }
 }
 
+/// Frees the pause of a run that stops as a kill would, if its form took one.
+async fn free(pause: Option<Pause>) {
+    if let Some(pause) = pause {
+        pause.free().await;
+    }
+}
+
 /// Waits until the writer of collect has stopped: no session holds the collect lock and no insert with a chain id
 /// runs (docs/spec/data.md#writer-stopped). The lock first: an insert that a start sends after the free lock was
 /// read belongs to a writer that took the lock after the new fence token and reads `prune_pause` before it writes.
@@ -558,12 +1018,103 @@ async fn writer_stopped(store: &Store, bound: Duration) -> Result<(), Error> {
     }
 }
 
-/// One `months` action as its `prune_log` row holds it.
+/// What one action removes, as its `prune_log` row holds it: the form (`what`) and its arguments (`arg`), by which
+/// each step names its rows again after a restart (docs/spec/data.md#prune-restart).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    /// `--before`: whole `created_at` months of `events` and `sightings`, and `samples` by `asked_at`.
+    Months(Vec<u32>),
+    /// `--provenance --before`: whole `created_at` months of `sightings`.
+    Provenance(Vec<u32>),
+    /// `--kind`, `--author`, `--id`: the events that a selection finds, by their keys in `prune_keys`.
+    Keys(Select),
+    /// `--kind --to`: the rows of a kind above a level, written again at that level.
+    Level(Rewrite),
+}
+
+impl Form {
+    pub(super) fn what(&self) -> &'static str {
+        match self {
+            Form::Months(_) => "months",
+            Form::Provenance(_) => "provenance",
+            Form::Keys(select) => select.what(),
+            Form::Level(_) => "level",
+        }
+    }
+
+    /// The JSON of `arg` (docs/spec/data.md#small-record).
+    fn arg(&self) -> String {
+        match self {
+            Form::Months(months) | Form::Provenance(months) => {
+                serde_json::to_string(months).unwrap_or_default()
+            }
+            Form::Keys(select) => select.arg(),
+            Form::Level(rewrite) => rewrite.arg(),
+        }
+    }
+
+    fn parse(what: &str, arg: &str) -> Option<Form> {
+        match what {
+            "months" => serde_json::from_str(arg).ok().map(Form::Months),
+            "provenance" => serde_json::from_str(arg).ok().map(Form::Provenance),
+            "level" => Rewrite::parse(arg).map(Form::Level),
+            _ => Select::parse(what, arg).map(Form::Keys),
+        }
+    }
+
+    /// The tables whose rows the steps remove or write.
+    fn tables(&self) -> Vec<&'static str> {
+        match self {
+            Form::Months(_) => TABLES.to_vec(),
+            Form::Provenance(_) => vec!["sightings"],
+            Form::Keys(_) => vec!["sightings", "events"],
+            Form::Level(_) => vec!["events"],
+        }
+    }
+
+    /// A form that removes events pauses collect (docs/spec/collect.md#prune-pause, step 1); `--provenance` and
+    /// `--to` keep every body.
+    fn removes_events(&self) -> bool {
+        matches!(self, Form::Months(_) | Form::Keys(_))
+    }
+
+    /// The months of a drop, the `removed` marker; empty for the other forms.
+    pub(super) fn months(&self) -> &[u32] {
+        match self {
+            Form::Months(months) | Form::Provenance(months) => months,
+            Form::Keys(_) | Form::Level(_) => &[],
+        }
+    }
+
+    /// The locators whose rows the action changes, which maintain rebuilds (docs/spec/data.md#prune): every one after
+    /// a removal of events; `tags` after `--to meta`, whose rows keep no tags; none when only sightings or content go.
+    fn locators(&self) -> &'static [Locator] {
+        match self {
+            Form::Months(_) | Form::Keys(_) => &LOCATORS,
+            Form::Level(Rewrite {
+                to: Poorer::Meta, ..
+            }) => &[Locator::Tags],
+            Form::Provenance(_) | Form::Level(_) => &[],
+        }
+    }
+
+    /// `months 2024-11 → 2024-12`, `kind 4 before 2025-01`: the form and its arguments, as doctor prints them.
+    fn describe(&self) -> String {
+        match self {
+            Form::Months(months) => format!("months {}", span(months)),
+            Form::Provenance(months) => format!("provenance {}", span(months)),
+            Form::Keys(select) => select.describe(),
+            Form::Level(rewrite) => rewrite.describe(),
+        }
+    }
+}
+
+/// One action as its `prune_log` row holds it.
 #[derive(Clone, Debug)]
 pub(super) struct Run {
     pub(super) id: u64,
     at_ms: i64,
-    pub(super) months: Vec<u32>,
+    pub(super) form: Form,
     pub(super) step: u8,
     rows: u64,
     updated_ms: i64,
@@ -573,6 +1124,7 @@ pub(super) struct Run {
 struct LogRow {
     id: u64,
     at_ms: i64,
+    what: String,
     arg: String,
     step: u8,
     rows: u64,
@@ -580,31 +1132,30 @@ struct LogRow {
 }
 
 impl Run {
-    /// The `running` rows, oldest first. Only the form `months` exists before v0.4.
+    /// The `running` rows of every form, oldest first.
     pub(super) async fn running(store: &Store) -> Result<Vec<Run>, Error> {
         let rows: Vec<LogRow> = store
             .clickhouse()
             .query(
-                "SELECT id, toUnixTimestamp64Milli(at) AS at_ms, arg, step, rows, toUnixTimestamp64Milli(updated) AS updated_ms \
-                 FROM prune_log FINAL WHERE state = 'running' AND what = 'months' ORDER BY id",
+                "SELECT id, toUnixTimestamp64Milli(at) AS at_ms, toString(what) AS what, arg, step, rows, \
+                 toUnixTimestamp64Milli(updated) AS updated_ms FROM prune_log FINAL WHERE state = 'running' ORDER BY id",
             )
             .fetch_all()
             .await
             .map_err(ch_error("read the running prune actions"))?;
         rows.into_iter()
             .map(|r| {
-                let months: Vec<u32> =
-                    serde_json::from_str(&r.arg).map_err(|e| Error::PruneRefused {
-                        reason: format!(
-                            "prune_log row {} has an arg that is no list of months: {e}",
-                            r.id
-                        ),
-                        fix: "open an issue and attach: bigbrotr doctor --json".to_owned(),
-                    })?;
+                let form = Form::parse(&r.what, &r.arg).ok_or_else(|| Error::PruneRefused {
+                    reason: format!(
+                        "prune_log row {} has a form {} whose arg this build does not read",
+                        r.id, r.what
+                    ),
+                    fix: "open an issue and attach: bigbrotr doctor --json".to_owned(),
+                })?;
                 Ok(Run {
                     id: r.id,
                     at_ms: r.at_ms,
-                    months,
+                    form,
                     step: r.step,
                     rows: r.rows,
                     updated_ms: r.updated_ms,
@@ -614,8 +1165,8 @@ impl Run {
     }
 
     /// Step 0: a new id, one above every id of `prune_log` (one action at a time, under the lock), and the row
-    /// `running`, step 0: from here the months read `removed`.
-    async fn start(store: &Store, lock: &Lock, months: &[u32]) -> Result<Run, Error> {
+    /// `running`, step 0: from here its windows read `removed`.
+    async fn start(store: &Store, lock: &Lock, form: Form) -> Result<Run, Error> {
         let last: u64 = store
             .clickhouse()
             .query("SELECT max(id) FROM prune_log")
@@ -626,7 +1177,7 @@ impl Run {
         let mut run = Run {
             id: last + 1,
             at_ms: now,
-            months: months.to_vec(),
+            form,
             step: 0,
             rows: 0,
             updated_ms: now - 1,
@@ -640,17 +1191,17 @@ impl Run {
     async fn log(&mut self, store: &Store, lock: &Lock, state: &str) -> Result<(), Error> {
         lock.prove().await?;
         self.updated_ms = now_ms().max(self.updated_ms + 1);
-        let arg = serde_json::to_string(&self.months).unwrap_or_default();
         store
             .clickhouse()
             .query(
                 "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
-                 SELECT ?, fromUnixTimestamp64Milli(?), 'months', ?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
+                 SELECT ?, fromUnixTimestamp64Milli(?), ?, ?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
             )
             .bind(self.id)
             .bind(self.at_ms)
-            .bind(arg)
-            .bind(TABLES.to_vec())
+            .bind(self.form.what())
+            .bind(self.form.arg())
+            .bind(self.form.tables())
             .bind(state)
             .bind(self.step)
             .bind(self.rows)
@@ -663,8 +1214,8 @@ impl Run {
     /// `months 2024-11 → 2024-12, step 2 of 3`: the words of doctor's warning.
     pub(super) fn progress(&self) -> String {
         format!(
-            "prune in progress: months {}, step {} of 3",
-            span(&self.months),
+            "prune in progress: {}, step {} of 3",
+            self.form.describe(),
             self.step
         )
     }
@@ -676,53 +1227,89 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// The steps after the last one logged, each idempotent: it names its partitions by the months of the row, so a step
-/// that ran in part runs again whole. They run inside `pause`, which the end proves before the row `done`. Returns the
-/// rebuild jobs queued.
+/// The steps after the last one logged, each idempotent: it names its rows by the arguments of the row and by
+/// `prune_keys`, so a step that ran in part runs again whole (docs/spec/data.md#prune-restart). Step 1 writes the keys
+/// of a form by key, and the other forms skip it; step 2 removes the rows that point to an event (`--to`: writes the
+/// poorer rows); step 3 removes the events (`--to`: the richer rows). A form that removes events runs them inside
+/// `pause`, which the end proves before the row `done`. Returns the rebuild jobs queued.
 async fn steps(
     store: &Store,
     lock: &Lock,
-    pause: Pause,
+    pause: Option<Pause>,
     run: &mut Run,
     hooks: &mut Hooks<'_, u8>,
 ) -> Result<Vec<String>, Error> {
-    let kept = kept_from(&run.months).unwrap_or(FIRST);
     // A kill frees the pause with its session.
     if hooks.halted(|&s| run.step >= s).await {
-        pause.free().await;
+        free(pause).await;
         return Ok(Vec::new());
     }
-    if run.step < 2 {
-        let samples: Vec<u32> = parts(store, &["samples"])
-            .await?
-            .iter()
-            .map(|p| p.value)
-            .filter(|v| *v < kept.value())
-            .collect();
-        run.rows += drop_partitions(store, lock, "sightings", &run.months).await?;
-        run.rows += drop_partitions(store, lock, "samples", &samples).await?;
-        run.step = 2;
+    for step in run.step + 1..=3 {
+        let removed = match (&run.form, step) {
+            (Form::Keys(select), 1) => {
+                keys::write(store, lock, run.id, *select).await?;
+                0
+            }
+            (_, 1) => continue,
+            (Form::Months(months), 2) => {
+                let kept = kept_from(months).unwrap_or(FIRST);
+                let samples: Vec<u32> = parts(store, &["samples"])
+                    .await?
+                    .iter()
+                    .map(|p| p.value)
+                    .filter(|v| *v < kept.value())
+                    .collect();
+                drop_partitions(store, lock, "sightings", months).await?
+                    + drop_partitions(store, lock, "samples", &samples).await?
+            }
+            (Form::Provenance(months), 2) => {
+                drop_partitions(store, lock, "sightings", months).await?
+            }
+            (Form::Keys(_), 2) => keys::sightings(store, lock, run.id).await?,
+            (Form::Level(rewrite), 2) => {
+                level::insert(store, lock, *rewrite).await?;
+                0
+            }
+            // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop
+            // the partitions again, so it keeps the rows that collect wrote into them since.
+            (Form::Months(months), _) => drop_partitions(store, lock, "events", months).await?,
+            (Form::Provenance(_), _) => 0,
+            (Form::Keys(select), _) => keys::events(store, lock, run.id, *select).await?,
+            (Form::Level(rewrite), _) => level::delete(store, lock, *rewrite).await?,
+        };
+        run.rows += removed;
+        run.step = step;
         run.log(store, lock, "running").await?;
         if hooks.halted(|&s| run.step >= s).await {
-            pause.free().await;
+            free(pause).await;
             return Ok(Vec::new());
         }
     }
-    if run.step < 3 {
-        // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop
-        // the partitions again, so it keeps the rows that collect wrote into them since.
-        run.rows += drop_partitions(store, lock, "events", &run.months).await?;
-        run.step = 3;
-        run.log(store, lock, "running").await?;
-        if hooks.halted(|&s| run.step >= s).await {
-            pause.free().await;
-            return Ok(Vec::new());
+    // The end. Its deletes are the last changes of the record: only a pause held since its take lets the row say
+    // `done`.
+    let months = match &run.form {
+        Form::Months(months) => {
+            let kept = kept_from(months).unwrap_or(FIRST);
+            run.rows += torn(store, lock, run, kept).await?;
+            months.clone()
         }
+        Form::Keys(_) => {
+            // collect writes beside a run that stopped after step 2 until `finish_running` pauses it again: a copy of
+            // a removed id is then a sighting whose body step 3 dropped. With the writer stopped, the sightings of
+            // the keys go again.
+            run.rows += keys::sightings(store, lock, run.id).await?;
+            keys::months(store, run.id).await?
+        }
+        Form::Provenance(months) => months.clone(),
+        Form::Level(rewrite) => level::months(store, *rewrite).await?,
+    };
+    if let Some(pause) = pause {
+        pause.prove().await?;
     }
-    run.rows += torn(store, lock, run, kept).await?;
-    // The delete of the end is the last change of the record: only a pause held since its take lets the row say `done`.
-    pause.prove().await?;
-    let rebuilds = queue_rebuilds(store, lock, run).await?;
+    let rebuilds = queue_rebuilds(store, lock, run.id, &months, run.form.locators()).await?;
+    if let Form::Keys(_) = run.form {
+        keys::forget(store, lock, run.id).await?;
+    }
     run.log(store, lock, "done").await?;
     Ok(rebuilds)
 }
@@ -767,10 +1354,11 @@ async fn drop_partitions(
 /// them; it is idempotent, so a restart from step 3 runs it again. Returns the sightings removed: each key once, at
 /// any number of unmerged copies (docs/spec/data.md#exact-counts).
 async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64, Error> {
-    let from = if run.months.contains(&BEFORE_2020) {
+    let from = if run.form.months().contains(&BEFORE_2020) {
         0
     } else {
-        run.months
+        run.form
+            .months()
             .iter()
             .min()
             .map_or(kept.start_s(), |v| Month::of_value(*v).start_s())
@@ -780,40 +1368,69 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
          (SELECT created_at, id FROM events WHERE created_at >= {from} AND created_at < {to})",
         to = kept.start_s()
     );
+    delete_marked(store, lock, "sightings", &window, SIGHTING_KEY).await
+}
+
+/// `uniqExact` of the key of a sighting: each sighting once, at any number of unmerged copies
+/// (docs/spec/data.md#exact-counts).
+const SIGHTING_KEY: &str = "created_at, id, relay, method, src";
+
+/// A lightweight delete of the rows of `table` that `filter` keeps, under a proof of the lock, and the mark
+/// `repeats.pruned_at` of each partition it touched, so maintain compacts them (docs/spec/data.md#prune). Returns the
+/// rows removed, each `key` once (`uniqExact`), at any number of unmerged copies; with none, nothing is sent.
+async fn delete_marked(
+    store: &Store,
+    lock: &Lock,
+    table: &str,
+    filter: &str,
+    key: &str,
+) -> Result<u64, Error> {
     let ch = store.clickhouse();
     let per_partition: Vec<(String, u64)> = ch
         .query(&format!(
-            "SELECT _partition_id, uniqExact(created_at, id, relay, method, src) FROM sightings WHERE {window} \
-             GROUP BY _partition_id"
+            "SELECT _partition_id, uniqExact({key}) FROM {table} WHERE {filter} GROUP BY _partition_id"
         ))
         .fetch_all()
         .await
-        .map_err(ch_error("read the sightings whose event was dropped"))?;
+        .map_err(ch_error(format!("read the rows of {table} to delete")))?;
     if per_partition.is_empty() {
         return Ok(0);
     }
     lock.prove().await?;
-    ch.query(&format!("DELETE FROM sightings WHERE {window}"))
+    ch.query(&format!("DELETE FROM {table} WHERE {filter}"))
         .execute()
         .await
-        .map_err(ch_error("delete the sightings whose event was dropped"))?;
-    // A lightweight delete frees its space when maintain compacts the partition (docs/spec/data.md#prune). The marks
-    // follow their delete with no proof of their own: they name only the partitions that this delete touched.
+        .map_err(ch_error(format!("delete the rows of {table}")))?;
+    // A lightweight delete frees its space when maintain compacts the partition. The marks follow their delete with
+    // no proof of their own: they name only the partitions that this delete touched.
+    let tbl = match table {
+        "events" => repeats::Table::Events,
+        _ => repeats::Table::Sightings,
+    };
     let at = SystemTime::now();
     for (partition, _) in &per_partition {
         if let Ok(part) = partition.parse::<i32>() {
-            repeats::mark_pruned(store.postgres(), repeats::Table::Sightings, part, at).await?;
+            repeats::mark_pruned(store.postgres(), tbl, part, at).await?;
         }
     }
     Ok(per_partition.iter().map(|(_, n)| n).sum())
 }
 
-/// One `rebuild:<locator>` job per locator, rebuilt by maintain for the removed months (docs/spec/data.md#prune, the
-/// `removed` marker), unless one is already queued: a queued rebuild has not started, so it reads the record after this
-/// drop. One statement, under a proof of the lock.
-async fn queue_rebuilds(store: &Store, lock: &Lock, run: &Run) -> Result<Vec<String>, Error> {
-    let args = serde_json::json!({ "prune": run.id, "months": run.months }).to_string();
-    let names: Vec<String> = LOCATORS
+/// One `rebuild:<locator>` job per locator of `locators`, rebuilt by maintain after the action (docs/spec/data.md#prune,
+/// the `removed` marker), unless one is already queued: a queued rebuild has not started, so it reads the record after
+/// this action. One statement, under a proof of the lock.
+async fn queue_rebuilds(
+    store: &Store,
+    lock: &Lock,
+    id: u64,
+    months: &[u32],
+    locators: &[Locator],
+) -> Result<Vec<String>, Error> {
+    if locators.is_empty() {
+        return Ok(Vec::new());
+    }
+    let args = serde_json::json!({ "prune": id, "months": months }).to_string();
+    let names: Vec<String> = locators
         .iter()
         .map(|l| format!("rebuild:{}", l.as_str()))
         .collect();
@@ -822,18 +1439,25 @@ async fn queue_rebuilds(store: &Store, lock: &Lock, run: &Run) -> Result<Vec<Str
     Ok(names)
 }
 
+/// The name of a partition value: `before 2020`, `from 2040` or `YYYY-MM`.
+fn partition_name(v: u32) -> String {
+    match v {
+        BEFORE_2020 => "before 2020".to_owned(),
+        FROM_2040 => "from 2040".to_owned(),
+        _ => Month::of_value(v).to_string(),
+    }
+}
+
 /// `2024-11 → 2024-12`, `before 2020 → 2020-03`, `2024-11`.
 fn span(months: &[u32]) -> String {
-    let name = |v: u32| {
-        if v == BEFORE_2020 {
-            "before 2020".to_owned()
-        } else {
-            Month::of_value(v).to_string()
-        }
-    };
-    match (months.iter().min(), months.iter().max()) {
-        (Some(&a), Some(&b)) if a == b => name(a),
-        (Some(&a), Some(&b)) => format!("{} → {}", name(a), name(b)),
+    // The partition from 2040 is the last of the months, though its value is 1.
+    let order = |v: &&u32| if **v == FROM_2040 { u32::MAX } else { **v };
+    match (
+        months.iter().min_by_key(order),
+        months.iter().max_by_key(order),
+    ) {
+        (Some(&a), Some(&b)) if a == b => partition_name(a),
+        (Some(&a), Some(&b)) => format!("{} → {}", partition_name(a), partition_name(b)),
         _ => "none".to_owned(),
     }
 }
@@ -849,17 +1473,26 @@ impl PruneDoc {
                 marks.ok
             );
         }
+        match self.what.as_str() {
+            "months" => self.render_months(&mut s, marks),
+            "provenance" => self.render_provenance(&mut s, marks),
+            _ => self.render_rewrite(&mut s, marks),
+        }
+        s
+    }
+
+    fn render_months(&self, s: &mut String, marks: Marks) {
+        let before = self.before.as_deref().unwrap_or_default();
         if self.months.is_empty() && self.samples_months.is_empty() {
-            let _ = writeln!(s, "{} nothing to drop before {}", marks.ok, self.before);
-            return s;
+            let _ = writeln!(s, "{} nothing to drop before {before}", marks.ok);
+            return;
         }
         if self.months.is_empty() {
             let _ = writeln!(
                 s,
-                "plan     drop the samples asked in {} · {} · frees at once · no created_at month before {}",
+                "plan     drop the samples asked in {} · {} · frees at once · no created_at month before {before}",
                 span(&self.samples_months),
                 gigabytes(self.bytes),
-                self.before
             );
             let _ = match self.free_bytes {
                 None => writeln!(s, "dry run: nothing was changed"),
@@ -871,54 +1504,192 @@ impl PruneDoc {
                     gigabytes(free)
                 ),
             };
-            return s;
+            return;
         }
         let n = self.months.len();
         let _ = writeln!(
             s,
             "plan     drop {n} month{} {} of events, sightings, samples, locators · {} · frees at once",
-            if n == 1 { "" } else { "s" },
+            plural(n),
             span(&self.months),
             gigabytes(self.bytes)
         );
+        self.drop_result(s, marks, "dropped");
+    }
+
+    fn render_provenance(&self, s: &mut String, marks: Marks) {
+        let before = self.before.as_deref().unwrap_or_default();
+        if self.months.is_empty() {
+            let _ = writeln!(s, "{} no sightings to drop before {before}", marks.ok);
+            return;
+        }
+        let n = self.months.len();
+        let _ = writeln!(
+            s,
+            "plan     drop the sightings of {n} month{} {} · {} · frees at once · the events stay",
+            plural(n),
+            span(&self.months),
+            gigabytes(self.bytes)
+        );
+        self.drop_result(s, marks, "dropped the sightings of");
+    }
+
+    /// The statistics line and the result of a drop.
+    fn drop_result(&self, s: &mut String, marks: Marks, done: &str) {
+        let n = self.months.len();
         let _ = writeln!(
             s,
             "         statistics keep these rows (counts of what was observed); to remove them: bigbrotr maintain \
              rebuild <table> --drop-removed"
         );
-        match self.free_bytes {
-            None => {
-                let _ = writeln!(s, "dry run: nothing was changed");
-            }
-            Some(free) => {
+        let _ = match self.free_bytes {
+            None => writeln!(s, "dry run: nothing was changed"),
+            Some(free) => writeln!(
+                s,
+                "{} {done} {n} month{} · {} rows · {} free now · marker removed for {} (presence there: unknown, \
+                 removed)",
+                marks.ok,
+                plural(n),
+                thousands(self.rows),
+                gigabytes(free),
+                span(&self.months)
+            ),
+        };
+    }
+
+    /// `--kind`, `--kind --to`, `--author`, `--id`: the forms that rewrite partitions.
+    fn render_rewrite(&self, s: &mut String, marks: Marks) {
+        let kind = self.kind.unwrap_or_default();
+        let what = match (self.what.as_str(), &self.author, &self.event) {
+            ("author", Some(npub), _) => format!("author {npub}"),
+            ("id", _, Some(id)) => format!("event {id}"),
+            _ => format!("kind {kind}"),
+        };
+        let to = self.to.as_deref().unwrap_or_default();
+        let events = self.events.unwrap_or_default();
+        if events == 0 {
+            let _ = if self.what == "level" {
+                writeln!(
+                    s,
+                    "{} nothing to rewrite: no row of kind {kind} above {to}",
+                    marks.ok
+                )
+            } else {
+                writeln!(
+                    s,
+                    "{} nothing to remove: no stored event of {what}",
+                    marks.ok
+                )
+            };
+            return;
+        }
+        let n = self.months.len();
+        let partitions = format!("{n} partition{} ({})", plural(n), span(&self.months));
+        if self.what == "level" {
+            let _ = writeln!(
+                s,
+                "plan     {what} {} → {to} · {} rows in {partitions}",
+                self.from.join(", "),
+                thousands(events)
+            );
+            let _ = writeln!(
+                s,
+                "         {}",
+                if to == "meta" {
+                    "content, tags and signature removed; id, author and time stay"
+                } else {
+                    "content removed; id, author, time, tags and signature stay"
+                }
+            );
+        } else {
+            let _ = writeln!(
+                s,
+                "plan     {what} · {} event{} in {partitions}, with their sightings · {} rows",
+                thousands(events),
+                plural(usize::try_from(events).unwrap_or(usize::MAX)),
+                thousands(self.rows)
+            );
+            if self.what != "kind" {
                 let _ = writeln!(
                     s,
-                    "{} dropped {n} month{} · {} rows · {} free now · marker removed for {} (presence there: unknown, \
-                     removed)",
-                    marks.ok,
-                    if n == 1 { "" } else { "s" },
-                    thousands(self.rows),
-                    gigabytes(free),
-                    span(&self.months)
+                    "         bigbrotr.toml has no {} filter: {} can arrive again from relays",
+                    self.what,
+                    if self.what == "id" {
+                        "this event"
+                    } else {
+                        "events of this author"
+                    }
                 );
             }
         }
-        s
+        let _ = writeln!(
+            s,
+            "frees    about {} (estimate), as maintain compacts the {n} partition{} at its daily heavy hour: one at a \
+             time, only above the history guard",
+            gigabytes(self.bytes),
+            plural(n)
+        );
+        let _ = writeln!(
+            s,
+            "         statistics keep these rows until the next rebuild"
+        );
+        if let Some(stores) = &self.stores {
+            let _ = writeln!(
+                s,
+                "check    bigbrotr.toml stores kind {kind} as {stores} {}",
+                marks.ok
+            );
+        }
+        let _ = match self.free_bytes {
+            None => writeln!(s, "dry run: nothing was changed"),
+            Some(_) if self.what == "level" => writeln!(
+                s,
+                "{} rewrote {} rows to {to} · queued {n} partition{} · progress: bigbrotr status",
+                marks.ok,
+                thousands(events),
+                plural(n)
+            ),
+            Some(_) => writeln!(
+                s,
+                "{} removed {} rows of {what} · queued {n} partition{} · progress: bigbrotr status",
+                marks.ok,
+                thousands(self.rows),
+                plural(n)
+            ),
+        };
     }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FIRST, History, Month, kept_from, refuse, span};
+    use clap::Parser;
+
+    use super::{
+        Action, Args, FIRST, Form, History, Level, Month, Poorer, Rewrite, Select, kept_from,
+        refuse, span,
+    };
+    use bigbrotr_core::nip19::{self, Input};
+    use bigbrotr_core::{EventId, PubKey};
 
     // Property: the first month kept is the month after the last month of the marker; the partition before 2020 keeps
-    // 2020-01. Source of truth: the months that the plan writes, without a hole up to the month before --before.
+    // 2020-01; a span names the overflow partitions in their order. Source of truth: the months that the plan writes,
+    // without a hole up to the month before --before, and docs/spec/data.md#partitions.
     #[test]
     fn kept_after_the_marker() {
         assert_eq!(kept_from(&[202_411, 202_412]), Month::parse("2025-01").ok());
         assert_eq!(kept_from(&[0]), Some(FIRST));
         assert_eq!(kept_from(&[]), None);
         assert_eq!(span(&[0, 202_001, 202_002]), "before 2020 → 2020-02");
+        assert_eq!(span(&[202_411, 1]), "2024-11 → from 2040");
+        assert_eq!(span(&[1]), "from 2040");
+    }
+
+    fn before(m: Month, since: History) -> Action {
+        Action::Before { month: m, since }
     }
 
     // Property: refused (exit 2) while since asks history for a second before the month, or the confirmation is not
@@ -928,7 +1699,7 @@ mod tests {
     fn refusal_rules() {
         let m = Month::parse("2025-01").unwrap();
         let start = m.start_s();
-        let refused = |since, confirm, dry| refuse(m, since, confirm, dry).is_err();
+        let refused = |since, confirm, dry| refuse(&before(m, since), confirm, dry).is_err();
         assert!(refused(History::All, Some("2025-01"), false));
         assert!(refused(History::All, None, true));
         assert!(refused(
@@ -942,10 +1713,214 @@ mod tests {
         assert!(refused(History::LiveOnly, None, false));
         assert!(refused(History::LiveOnly, Some("2024-12"), false));
         let early = Month::parse("2019-12").unwrap();
-        assert!(refuse(early, History::LiveOnly, Some("2019-12"), false).is_err());
+        assert!(refuse(&before(early, History::LiveOnly), Some("2019-12"), false).is_err());
         let late = Month::parse("2040-02").unwrap();
-        assert!(refuse(late, History::LiveOnly, Some("2040-02"), false).is_err());
+        assert!(refuse(&before(late, History::LiveOnly), Some("2040-02"), false).is_err());
         let last = Month::parse("2040-01").unwrap();
-        assert!(refuse(last, History::LiveOnly, Some("2040-01"), false).is_ok());
+        assert!(refuse(&before(last, History::LiveOnly), Some("2040-01"), false).is_ok());
+    }
+
+    // Property: `--provenance --before M` refuses while `provenance = "all"` (or unread) and since asks history for
+    // months before M, and passes with provenance off; `--kind N` refuses while the file stores N richer than the
+    // target (skip for a removal), at the boundary of equal levels it passes; the confirmation is the kind, the npub
+    // or the hex id. Source of truth: docs/spec/config.md#prune (the three stops) and docs/spec/cli.md#prune (name).
+    #[test]
+    fn refusals_of_the_v05_forms() {
+        let m = Month::parse("2025-01").unwrap();
+        let provenance = |since, sightings| Action::Provenance {
+            month: m,
+            since,
+            sightings,
+        };
+        assert!(
+            refuse(
+                &provenance(History::All, Some(true)),
+                Some("2025-01"),
+                false
+            )
+            .is_err()
+        );
+        assert!(refuse(&provenance(History::All, None), Some("2025-01"), false).is_err());
+        assert!(
+            refuse(
+                &provenance(History::All, Some(false)),
+                Some("2025-01"),
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            refuse(
+                &provenance(History::From(m.start_s()), Some(true)),
+                Some("2025-01"),
+                false
+            )
+            .is_ok()
+        );
+        let kind = |to, stores| Action::Kind {
+            kind: 4,
+            to,
+            before: None,
+            stores,
+        };
+        for (to, stores, ok) in [
+            (Some(Poorer::Lean), Level::Full, false),
+            (Some(Poorer::Lean), Level::Lean, true),
+            (Some(Poorer::Lean), Level::Meta, true),
+            (Some(Poorer::Meta), Level::Lean, false),
+            (Some(Poorer::Meta), Level::Meta, true),
+            (None, Level::Meta, false),
+            (None, Level::Skip, true),
+        ] {
+            assert_eq!(
+                refuse(&kind(to, stores), Some("4"), false).is_ok(),
+                ok,
+                "{to:?} {stores:?}"
+            );
+        }
+        assert!(refuse(&kind(None, Level::Skip), Some("5"), false).is_err());
+        let pubkey = PubKey([7; 32]);
+        let npub = Action::Author(pubkey).name();
+        assert!(npub.starts_with("npub1"), "{npub}");
+        assert!(refuse(&Action::Author(pubkey), Some(&npub), false).is_ok());
+        assert!(refuse(&Action::Author(pubkey), Some(&hex::encode([7; 32])), false).is_err());
+        let id = Action::Id(EventId([9; 32]));
+        assert!(refuse(&id, Some(&hex::encode([9; 32])), false).is_ok());
+        assert!(refuse(&id, None, true).is_ok());
+    }
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
+
+    fn parse(args: &[&str]) -> Result<Args, clap::Error> {
+        Cli::try_parse_from(std::iter::once("prune").chain(args.iter().copied())).map(|c| c.args)
+    }
+
+    // Property: the grammar of docs/spec/cli.md#prune: one form, `--to` only with `--kind`, `--provenance` only with
+    // `--before`, `--before` with `--kind` but not with `--author` or `--id`, and no two of the event forms; a
+    // reference that does not decode or names another kind of object is a refusal (exit 2) whose reason never holds
+    // the input, also for an `nsec1…` key and a value over 1 KiB. Source of truth: the grammar block of
+    // docs/spec/cli.md#prune, docs/spec/cli.md#grammar (the reference forms), the examples of NIP-19 (the npub and
+    // nsec of its text) and docs/spec/security.md#input-limits.
+    #[test]
+    fn grammar_and_references() {
+        for ok in [
+            &["--before", "2025-01"][..],
+            &["--provenance", "--before", "2025-01"],
+            &["--kind", "4"],
+            &["--kind", "4", "--to", "lean"],
+            &["--kind", "4", "--to", "meta", "--before", "2025-01"],
+            &["--author", "npub1x"],
+            &["--id", "note1x"],
+        ] {
+            assert!(parse(ok).is_ok(), "{ok:?}");
+        }
+        for wrong in [
+            &[][..],
+            &["--provenance"],
+            &["--to", "lean"],
+            &["--kind", "4", "--to", "full"],
+            &["--kind", "70000"],
+            &["--kind", "4", "--author", "x"],
+            &["--author", "x", "--id", "y"],
+            &["--author", "x", "--before", "2025-01"],
+            &["--id", "x", "--before", "2025-01"],
+            &["--provenance", "--before", "2025-01", "--kind", "4"],
+            &["--dry-run"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+        let mut args = parse(&["--kind", "4", "--to", "lean", "--before", "2025-01"]).unwrap();
+        assert_eq!(args.name(), "4");
+        assert!(args.action().is_err(), "the level of the file was not read");
+        args.stores = Some(Level::Lean);
+        assert_eq!(
+            args.action().unwrap(),
+            Action::Kind {
+                kind: 4,
+                to: Some(Poorer::Lean),
+                before: Month::parse("2025-01").ok(),
+                stores: Level::Lean
+            }
+        );
+        let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+        let npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
+        for given in [hex, npub] {
+            let args = parse(&["--author", given]).unwrap();
+            assert_eq!(args.action().unwrap(), Action::Author(PubKey(hex_32(hex))));
+            assert_eq!(args.name(), npub);
+        }
+        let args = parse(&["--id", hex]).unwrap();
+        assert_eq!(args.action().unwrap(), Action::Id(EventId(hex_32(hex))));
+        assert_eq!(args.name(), hex);
+        let note = nip19::encode(&Input::Event(EventId([5; 32])));
+        let address = format!("30023:{hex}:x");
+        let secret = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
+        let long = "a".repeat(2_000);
+        for (flag, given) in [
+            ("--author", secret),
+            ("--id", secret),
+            ("--author", long.as_str()),
+            ("--id", npub),
+            ("--author", note.as_str()),
+            ("--id", address.as_str()),
+            ("--author", "x' OR 1=1 --"),
+        ] {
+            let args = parse(&[flag, given]).unwrap();
+            let e = args.action().unwrap_err();
+            assert_eq!(e.exit_code(), 2, "{flag} {given}");
+            let text = format!("{e} {e:?}");
+            assert!(!text.contains(given), "{text}");
+            assert_eq!(args.name(), "");
+        }
+    }
+
+    fn hex_32(text: &str) -> [u8; 32] {
+        hex::decode(text).unwrap().try_into().unwrap()
+    }
+
+    // Property: each form reads back from its `what` and `arg` as it was written, and an arg of another shape or an
+    // unknown form reads as none. Source of truth: the arg shapes of docs/spec/data.md#small-record.
+    #[test]
+    fn rows_read_back() {
+        let m = Month::parse("2025-01").ok();
+        let forms = [
+            Form::Months(vec![202_411, 202_412]),
+            Form::Provenance(vec![0, 202_001]),
+            Form::Keys(Select::Kind {
+                kind: 4,
+                before: None,
+            }),
+            Form::Keys(Select::Kind { kind: 4, before: m }),
+            Form::Keys(Select::Author(PubKey([1; 32]))),
+            Form::Keys(Select::Id(EventId([2; 32]))),
+            Form::Level(Rewrite {
+                kind: 30_023,
+                to: Poorer::Meta,
+                before: m,
+            }),
+        ];
+        for form in forms {
+            assert_eq!(
+                Form::parse(form.what(), &form.arg()),
+                Some(form.clone()),
+                "{}",
+                form.arg()
+            );
+        }
+        assert_eq!(
+            Form::Keys(Select::Kind { kind: 4, before: m }).arg(),
+            r#"{"kinds":[4],"before":202501}"#
+        );
+        assert_eq!(
+            Form::Keys(Select::Id(EventId([2; 32]))).arg(),
+            format!("[\"{}\"]", hex::encode([2; 32]))
+        );
+        assert_eq!(Form::parse("kind", "[4]"), None);
+        assert_eq!(Form::parse("keep", "[202411]"), None);
+        assert_eq!(Form::parse("author", "\"zz\""), None);
     }
 }

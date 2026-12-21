@@ -200,7 +200,8 @@ pub(super) async fn parts(
 /// - `sightings_without_event`: a key whose first sighting is on a day of the range and that has no body.
 /// - `events_without_sighting`: a body of a day of the range that has no sighting. Its sightings can have a later day:
 ///   an epoch whose `events` step landed and whose transaction did not is sent again by the next writer, with the
-///   insert day of its new seal (`chain::many_months_stopped_between_partitions`).
+///   insert day of its new seal (`chain::many_months_stopped_between_partitions`). A body of a month whose sightings
+///   `prune --provenance` removed is no fault: it counts "outside removed months" (docs/spec/data.md#write-chain).
 ///
 /// The other side is read by the keys of the range: the `(created_at, id)` primary key limits it to their granules.
 pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
@@ -216,6 +217,8 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
         ),
         Invariant::EventsWithoutSighting => format!(
             "SELECT DISTINCT created_at, id FROM events WHERE {rows} \
+             AND _partition_id NOT IN (SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) \
+               FROM prune_log FINAL WHERE what = 'provenance') \
              AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings \
                WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})"
         ),
