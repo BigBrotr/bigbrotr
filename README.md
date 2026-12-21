@@ -11,7 +11,7 @@ You choose what to collect and store, and how many resources to use.
 
 ## Status
 
-**Design done, code starts.** The specification is complete, and the issues of v0.1 are open. The stages:
+**The build phase.** v0.1 is done (tag `v0.1.0`), and the features of v0.2 to v0.10 are in the build. The stages:
 
 - **v0.1 tracer**: live collection from 20 relays into a verified record that an independent oracle confirms.
 - **v0.2 engine**: live and history (paged REQ, NIP-77) from 200 relays under flow control; the logical data model.

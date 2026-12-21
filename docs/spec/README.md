@@ -45,7 +45,7 @@ Every number carries its status: `(measured)` with where it was measured (the te
 
 Words that assert intent or value ("censorship", "mirror", "quality", "cannot be replaced", "dead", "on purpose", "loses data") are not used for a measurement.
 
-The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages, the groups of features: a feature starts when its dependencies are closed, whatever its stage, and no stage has a close, an exit exam or a tag of its own. None keeps data for the next. At the tag `0.10.0`, when the last feature has merged, the logical model, the physical layout and the formats are settled. v1.0 is the harden phase: it judges every exit table, holds every long proof, and is the first release for real use (the tag `1.0.0`):
+The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages, the groups of features: a feature starts when its dependencies are closed, whatever its stage, and no stage after v0.1 has a close, an exit exam or a tag of its own. None keeps data for the next. At the tag `0.10.0`, when the last feature has merged, the logical model, the physical layout and the formats are settled. v1.0 is the harden phase: it judges every exit table, holds every long proof, and is the first release for real use (the tag `1.0.0`):
 
 | Release | Name | The need it serves |
 |---|---|---|
