@@ -192,7 +192,11 @@ pub enum Report {
     /// 0), that the relay refused (docs/spec/collect.md#backoff), or that did not come in an answer that credit 0 cut.
     /// `refused`: a refusal or a host pause stopped the fetch. `budget`: credit 0 stopped it, and the relay failed
     /// nothing (docs/spec/collect.md#scheduler, "Budget"); never with `refused`. An id is in one list at most; an
-    /// answered id is in none. No `Fetched` after `stop`.
+    /// answered id is in none. `rejected`: the copies of the fetch that it did not keep, by reason, with the keys of
+    /// `SessionEnd::rejected` (`out_of_filter` for an id not asked, `skipped`); a fetch has no row of its own, so this
+    /// is the one report of these counts (docs/spec/collect.md#verification, "Where counters go"). `violation`: the 1%
+    /// rule ended the fetch, over all its copies; the ids of that request that did not come are `missed`, those of the
+    /// requests after it `unsent`. No `Fetched` after `stop`.
     Fetched {
         session: SessionId,
         relay: RelayId,
@@ -200,6 +204,8 @@ pub enum Report {
         unsent: Vec<EventId>,
         refused: bool,
         budget: bool,
+        rejected: BTreeMap<String, u32>,
+        violation: bool,
     },
     /// The relay refused us (docs/spec/collect.md#backoff); `retry_after_s` is its own wait, when it gave one.
     Refused {
@@ -501,7 +507,8 @@ impl Handle {
     }
 
     /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time, each id
-    /// once. Its copies come as `Copy` of `session`, then one `Fetched` with the ids that did not come.
+    /// once. Its copies come as `Copy` of `session`, then one `Fetched` with the ids that did not come and the counts
+    /// of the copies that it did not keep.
     pub fn fetch(&self, ids: Vec<EventId>, session: SessionId) {
         let _ = self.work.send(Work::Fetch { ids, session });
     }
