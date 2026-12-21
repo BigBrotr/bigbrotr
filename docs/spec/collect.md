@@ -81,7 +81,7 @@ Why no rotation: rotation closes and reopens sockets in turns, so it loses arriv
 
 Tests: `relays::live_budget_order` (a case table: budget, shares, seed order), `relays::no_rotation` (a relay with a live socket keeps it when a new relay enters), `relays::live_first_under_memory` (a case table of `memory` and active relays: live sockets take the share before the history pool; the history pool never goes below the floor; a share below the fixed parts plus the floor is a `config check` error).
 
-Release: v0.1 (list), v0.3 (`"discovered"` from the seed list and the census, the computed live budget with live first; it is settled with the meaning of `connections` at the v0.3 close; frozen at v1.0), v0.4 (relays of an imported export folder), v0.5 (discovery, aliases), v0.9 (own URL excluded).
+Release: v0.1 (list), v0.3 (`"discovered"` from the seed list and the census, the computed live budget with live first; it is settled with the meaning of `connections` at the tag `0.10.0`; frozen at v1.0), v0.4 (relays of an imported export folder), v0.5 (discovery, aliases), v0.9 (own URL excluded).
 
 <a id="class"></a>
 ## Relay class and probe
@@ -474,7 +474,7 @@ Without `--dry-run`, `relay sync` writes nothing to the record: it queues one `j
 
 Tests: `neg::local_set_own_sightings_only`, `neg::window_cut_by_count`, `neg::need_sample`, `neg::have_sample`, `neg::wanted_survives_crash`, `neg::wanted_above_the_bound` (a restart with `wanted` above a lowered bound of the governor: the sweep fetches the rows of the closed sessions, a made-up id is asked 3 times and its row goes, the row of a relay with no actor stays, and no NIP-77 session starts before `neg` is `may_start`), `neg::dropped_wanted_keys_leave` (a writer limit of 200 keys and one statement for each transaction: the 500 dropped keys of 1,200 leave `wanted`, each body asked once more), `neg::sweep_reads_at_steps` (600,000 rows of a relay with no actor and a NEG session whose fetch ends bring no body: at most 16 pages from one plan step to the next, and the next pass 10 min of plan time after a pass that asked nothing), `neg::sweep_waits_for_credit` (16,500 rows at their last attempt, of ids that their relay never serves: no page and no request while the credit is 0, from the start and in the middle of a pass; a request that credit 0 stops reads no page and counts no attempt; with the credit back each id is asked once and its row goes), `neg::sweep_rests_after_unsent` (20,000 rows of a relay whose name does not resolve: a request that does not go out reads no page, and the next pass comes 10 min of plan time after a pass of which no id went out), `neg::remote_ids` (a replay relay with a known set: `remote_ids` equals its size for the window), `neg::unserved_id_covers_window` (a replay NIP-77 relay announces 1 id of 10,000 that it never serves, in its newest month: its first two `neg` sessions cover both months, `ok`, and the first has `missing` 1).
 
-Release: v0.2 (NIP-77 history, wanted, body fetch, the samples, `remote_ids`, the interoperability check, the probe of `f`; `remote_ids` is settled with the logical model at the v0.2 close; frozen at v1.0), v0.3 (NIP-77 on every relay of the registry that serves it), v0.5 (audit and gone records).
+Release: v0.2 (NIP-77 history, wanted, body fetch, the samples, `remote_ids`, the interoperability check, the probe of `f`; `remote_ids` is settled with the logical model at the tag `0.10.0`; frozen at v1.0), v0.3 (NIP-77 on every relay of the registry that serves it), v0.5 (audit and gone records).
 
 Open: window cutting, ids per second and the bytes per id are measured in v0.2 on at least 5 real NIP-77 relays, strfry and at least one other implementation ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 6); a first sync, with an empty local set, costs 64.0 B per id (measured on 735 relays, the study "NIP-77 share").
 
@@ -556,11 +556,11 @@ The rule, in every session and for every access:
 
 Collection is not changed: these kinds are asked, verified and stored at their level like any kind. A relay that serves them to anyone gives sightings like any other. Which relays serve them to an anonymous reader is itself an observation: recipe 14 of [api.md#sql-recipes](api.md#sql-recipes) lists them per relay and kind.
 
-The set is part of the logical model: it is settled at the v0.2 close and frozen at v1.0, with the other items of [data.md#freeze](data.md#freeze). A change follows the rule for settled items before v1.0 and for frozen items from v1.0, because it moves presence answers of kept data. It is not the `encrypted` group of [config.md#encrypted](config.md#encrypted): that group is a storage group only, a release may add kinds to it, and it decides nothing about absence. Kinds 4 and 1059 are in both lists; kinds 78 and 30078 are in the restricted set only.
+The set is part of the logical model: it is settled at the tag `0.10.0` and frozen at v1.0, with the other items of [data.md#freeze](data.md#freeze). A change follows the rule for settled items before v1.0 and for frozen items from v1.0, because it moves presence answers of kept data. It is not the `encrypted` group of [config.md#encrypted](config.md#encrypted): that group is a storage group only, a release may add kinds to it, and it decides nothing about absence. Kinds 4 and 1059 are in both lists; kinds 78 and 30078 are in the restricted set only.
 
 Tests: `spot::restricted_never_sampled` ([#spot-checks](#spot-checks)), `presence::restricted_is_unknown` (a closed `ok` history session covers a kind 1059 event of another relay: presence on this relay answers `unknown` with `restricted_kind`, under `anon` and `auth`).
 
-Release: v0.2 (the set and the rule; settled at the v0.2 close; frozen at v1.0); v0.3 (`presence::restricted_is_unknown`, with the presence rule).
+Release: v0.2 (the set and the rule; settled at the tag `0.10.0`; frozen at v1.0); v0.3 (`presence::restricted_is_unknown`, with the presence rule).
 
 <a id="verification"></a>
 ## Verification chain
@@ -750,7 +750,7 @@ What collect writes in each session row:
 | `unserved` | `neg`: the first 100 unserved ids |
 | `status` | one of the eleven values below |
 
-The status values, with their stored numbers ([data.md#sessions](data.md#sessions)): `open` 0, `ok` 1, `interrupted` 2, `saturated` 3, `refused_auth` 4, `refused_size` 5, `refused_age` 6, `refused` 7, `violation` 8, `budget` 9, `inconsistent` 10. Their meanings are settled with the logical model at the v0.2 close and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)).
+The status values, with their stored numbers ([data.md#sessions](data.md#sessions)): `open` 0, `ok` 1, `interrupted` 2, `saturated` 3, `refused_auth` 4, `refused_size` 5, `refused_age` 6, `refused` 7, `violation` 8, `budget` 9, `inconsistent` 10. Their meanings are settled with the logical model at the tag `0.10.0` and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)).
 
 | Status | When | Covers | Next |
 |---|---|---|---|
@@ -800,9 +800,9 @@ GROUP BY method, status ORDER BY method, status;
 
 Seconds add up per session: two sessions on one window count twice. The union of intervals is the coverage view ([data.md](data.md)).
 
-Tests: `session::written_window_is_read_window` (property test over random walks with stops, pauses and failed checks: the written window of every closed session equals the stretch read and checked), `session::pause_never_covered`, `session::nothing_covered_by_failed_check`. Held-out checks in `tests/acceptance/` ([code.md#acceptance](code.md#acceptance)), with no product code: at v0.1 an independent client holds live subscriptions to the first 4 tracer relays and logs `(relay, id)`; every logged pair inside a covered live span has a `live` or `live_auth` sighting, read with its own SQL ([../EXIT.md#v0.1](../EXIT.md#v0.1) row 2). At the v0.2 close, for 20 real relays of at least 5 software families (the family from the families fixture of the acceptance tests, [../EXIT.md](../EXIT.md)), every id that an independent paged `REQ` of a random sub-window (at most 1 h) of an `ok` history session returns is in the record ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 5).
+Tests: `session::written_window_is_read_window` (property test over random walks with stops, pauses and failed checks: the written window of every closed session equals the stretch read and checked), `session::pause_never_covered`, `session::nothing_covered_by_failed_check`. Held-out checks in `tests/acceptance/` ([code.md#acceptance](code.md#acceptance)), with no product code: at v0.1 an independent client holds live subscriptions to the first 4 tracer relays and logs `(relay, id)`; every logged pair inside a covered live span has a `live` or `live_auth` sighting, read with its own SQL ([../EXIT.md#v0.1](../EXIT.md#v0.1) row 2). In the exit table of v0.2, for 20 real relays of at least 5 software families (the family from the families fixture of the acceptance tests, [../EXIT.md](../EXIT.md)), every id that an independent paged `REQ` of a random sub-window (at most 1 h) of an `ok` history session returns is in the record ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 5).
 
-Release: v0.1 (live sessions, the live oracle), v0.2 (history sessions, all statuses, `remote_ids`, the history oracle; the columns and status values are settled with the logical model at the v0.2 close; frozen at v1.0).
+Release: v0.1 (live sessions, the live oracle), v0.2 (history sessions, all statuses, `remote_ids`, the history oracle; the columns and status values are settled with the logical model at the tag `0.10.0`; frozen at v1.0).
 
 <a id="audit"></a>
 ## Audit and transitions

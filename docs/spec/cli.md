@@ -236,7 +236,7 @@ Release: v0.1
 | new value of an open enum (`"health": "unknown"`) | `/1` stays |
 | key renamed or removed; type changed; meaning changed | from v1.0 the next major version; before v1.0 `/1` stays, changed by a plan pull request |
 
-`doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document from v0.7, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
+`doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document at the tag `0.10.0`, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
 
 Release: v0.1
 

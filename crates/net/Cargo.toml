@@ -13,6 +13,11 @@ bytes.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 hickory-resolver.workspace = true
+# The NIP-11 and directory GET over a connection of the dial guard (docs/spec/census.md#checks): the client of
+# notify, at the connection level, so it never resolves or dials by itself; hyper-util adapts the tokio stream.
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 negentropy.workspace = true
 prometheus-client.workspace = true
 rand.workspace = true
@@ -25,6 +30,9 @@ tokio-rustls.workspace = true
 # never `connect`, which resolves and dials by itself and so would bypass the guard (docs/spec/collect.md#dial-guard).
 tokio-tungstenite = { workspace = true, features = ["__rustls-tls"] }
 tracing.workspace = true
+# Resolves the `Location` of a redirect against the URL it answers (RFC 3986, 5.2); the URL rules of core::url judge
+# the target.
+url.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]

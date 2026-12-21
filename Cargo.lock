@@ -198,6 +198,9 @@ dependencies = [
  "futures-util",
  "hex",
  "hickory-resolver",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "negentropy",
  "prometheus-client",
  "proptest",
@@ -208,6 +211,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
+ "url",
  "webpki-roots",
 ]
 
