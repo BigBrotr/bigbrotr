@@ -1,23 +1,56 @@
-//! The chain query ids of collect, `chain:<database>:<table>:<token>` (docs/spec/data.md#writer-stopped): the one code
-//! that builds them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row
-//! `chain_token`, which no ClickHouse user can read, so no other user can hold a chain id and stop collect.
+//! The query ids of the writers of the record (docs/spec/data.md#writer-stopped): the chain ids of collect,
+//! `chain:<database>:<table>:<token>`, and the census ids, `census:<database>:<table>:<token>`. The one code that builds
+//! them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row `chain_token`,
+//! which no ClickHouse user can read, so no other user can hold an id and stop a writer.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{Error, ch_error, pg_error};
 
-/// The tables of the inserts that the chain of collect waits for with no deadline: the inserts with a chain id.
-const TABLES: [&str; 7] = [
-    "relays",
-    "hosts",
-    "events",
-    "sightings",
-    "checks",
-    "sessions",
-    "samples",
-];
+/// The writer whose inserts carry the ids, and so the first word of each id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// The chain of collect: the inserts that it waits for with no deadline.
+    Collect,
+    /// The census chain: every insert of a census epoch. The census runs beside collect, so its ids are never those of
+    /// collect: each writer would get code 216 for the other's insert.
+    Census,
+}
 
-/// How long the engine may take to stop a query that holds a chain id: above the longest measured `events` step (33 s).
+impl Form {
+    fn word(self) -> &'static str {
+        match self {
+            Form::Collect => "chain",
+            Form::Census => "census",
+        }
+    }
+
+    /// The tables of the inserts with an id of this form.
+    fn tables(self) -> &'static [&'static str] {
+        match self {
+            Form::Collect => &[
+                "relays",
+                "hosts",
+                "events",
+                "sightings",
+                "checks",
+                "sessions",
+                "samples",
+            ],
+            Form::Census => &[
+                "hosts",
+                "relays",
+                "checks",
+                "relay_state_log",
+                "rounds",
+                "relay_latest",
+            ],
+        }
+    }
+}
+
+/// How long the engine may take to stop a query that holds an id: above the longest measured `events` step (33 s).
 const STOP_WAIT_MS: u64 = 60_000;
 
 /// The pause between two reads of `unlisted`: the server drops an answered query from its list within milliseconds
@@ -27,23 +60,29 @@ const UNLISTED_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 /// The ClickHouse error name of code 216: a query with this id runs, of this user or of another one.
 const HELD: &str = "(QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING)";
 
-/// The chain ids of one installation. No `Debug`: the token enters no log (docs/spec/security.md#logs).
+/// What every id of one installation holds: its ClickHouse database and the token.
+struct Installation {
+    database: String,
+    token: String,
+}
+
+/// The ids of one form of one installation. No `Debug`: the token enters no log (docs/spec/security.md#logs).
 pub(crate) struct ChainIds {
-    /// `chain:<database>:`
-    start: String,
-    /// `:<token>`
-    end: String,
-    /// Per table of `TABLES`: every request of this writer with its id was answered, so no query of it with that id
+    form: Form,
+    /// Shared by the forms of one writer: the writer is in the future of its chain, whose size clippy bounds.
+    installation: Arc<Installation>,
+    /// Per table of the form: every request of this writer with its id was answered, so no query of it with that id
     /// runs. The server still lists an answered query for a moment (#1518), so the next request with that id can get
     /// code 216 from the writer's own ended query (#1834).
-    answered: [AtomicBool; TABLES.len()],
+    answered: Box<[AtomicBool]>,
 }
 
 impl ChainIds {
-    /// The ids of the database of `ch`, with the token of the PostgreSQL database of `pg`.
+    /// The ids of `form` of the database of `ch`, with the token of the PostgreSQL database of `pg`.
     pub(crate) async fn read(
         ch: &clickhouse::Client,
         pg: &tokio_postgres::Client,
+        form: Form,
     ) -> Result<ChainIds, Error> {
         let database: String = ch
             .query("SELECT currentDatabase()")
@@ -55,16 +94,42 @@ impl ChainIds {
             .await
             .map_err(pg_error("read the chain token"))?
             .get(0);
-        Ok(ChainIds {
-            start: format!("chain:{database}:"),
-            end: format!(":{token}"),
-            answered: std::array::from_fn(|_| AtomicBool::new(false)),
-        })
+        Ok(ChainIds::new(
+            form,
+            Arc::new(Installation { database, token }),
+        ))
     }
 
-    /// The id of the inserts into `table`, one of `TABLES`.
+    fn new(form: Form, installation: Arc<Installation>) -> ChainIds {
+        ChainIds {
+            form,
+            installation,
+            answered: form
+                .tables()
+                .iter()
+                .map(|_| AtomicBool::new(false))
+                .collect(),
+        }
+    }
+
+    /// The ids of `form` of the same installation.
+    pub(crate) fn of(&self, form: Form) -> ChainIds {
+        ChainIds::new(form, Arc::clone(&self.installation))
+    }
+
+    /// The id of the inserts into `table`, one of the tables of the form.
     pub(crate) fn id(&self, table: &str) -> String {
-        format!("{}{table}{}", self.start, self.end)
+        format!("{}{table}{}", self.start(), self.end())
+    }
+
+    /// `<word>:<database>:`, the start of every id of the form.
+    fn start(&self) -> String {
+        format!("{}:{}:", self.form.word(), self.installation.database)
+    }
+
+    /// `:<token>`, the end of every id.
+    fn end(&self) -> String {
+        format!(":{}", self.installation.token)
     }
 
     /// A request with the chain id of `table` is sent. Returns whether every earlier request of this writer with that
@@ -81,10 +146,10 @@ impl ChainIds {
         }
     }
 
-    /// The flag of `table` in `answered`; none for a table outside `TABLES`, whose requests then never count as
+    /// The flag of `table` in `answered`; none for a table outside the form, whose requests then never count as
     /// answered.
     fn flag(&self, table: &str) -> Option<&AtomicBool> {
-        let i = TABLES.iter().position(|t| *t == table)?;
+        let i = self.form.tables().iter().position(|t| *t == table)?;
         self.answered.get(i)
     }
 
@@ -120,12 +185,12 @@ impl ChainIds {
         }
     }
 
-    /// Sends `SELECT 1` with each chain id and `replace_running_query = 1`: the engine cancels a running query of the
-    /// same user with that id and answers after it ended. Code 216 (the query did not end in 60 s, or a query of
-    /// another user holds the id) is `Error::ChainHeld`. The server lists each `SELECT 1` until a moment after its
+    /// Sends `SELECT 1` with each id of the form and `replace_running_query = 1`: the engine cancels a running query
+    /// of the same user with that id and answers after it ended. Code 216 (the query did not end in 60 s, or a query
+    /// of another user holds the id) is `Error::ChainHeld`. The server lists each `SELECT 1` until a moment after its
     /// answer (#1518), so `running` just after can count it; it writes nothing.
     pub(crate) async fn stop(&self, ch: &clickhouse::Client) -> Result<(), Error> {
-        for table in TABLES {
+        for &table in self.form.tables() {
             if let Some(f) = self.flag(table) {
                 f.store(false, Ordering::SeqCst);
             }
@@ -146,32 +211,35 @@ impl ChainIds {
         Ok(())
     }
 
-    /// The queries of `system.processes` with a chain id of this installation. Only the column `query_id` is read,
-    /// the one that `collect` may read; a user without it gets the engine's `ACCESS_DENIED`.
+    /// The queries of `system.processes` with an id of the form of this installation. Only the column `query_id` is
+    /// read, the one that `collect` may read; a user without it gets the engine's `ACCESS_DENIED`.
     pub(crate) async fn running(&self, ch: &clickhouse::Client) -> Result<u64, Error> {
         ch.query(
             "SELECT count() FROM system.processes WHERE startsWith(query_id, ?) AND endsWith(query_id, ?)",
         )
-        .bind(&self.start)
-        .bind(&self.end)
+        .bind(self.start())
+        .bind(self.end())
         .fetch_one()
         .await
         .map_err(ch_error("read the chain inserts that run"))
     }
 
-    /// The error `e` of a request with the chain id of `table`, at the step `at`. Code 216 holds the id, and so the
-    /// token, in its text: it becomes `Error::ChainHeld`, which names the table only. Any other engine text that holds
-    /// the token gets it replaced, so no error of a chain request carries it into a log.
+    /// The error `e` of a request with the id of `table`, at the step `at`. Code 216 holds the id, and so the token,
+    /// in its text: it becomes `Error::ChainHeld`, which names the table only. Any other engine text that holds the
+    /// token gets it replaced, so no error of a request with an id carries it into a log.
     pub(crate) fn error(
         &self,
         table: &'static str,
         at: &str,
         e: clickhouse::error::Error,
     ) -> Error {
-        let token = &self.end[1..];
+        let token = self.installation.token.as_str();
         match e {
             clickhouse::error::Error::BadResponse(text) if text.contains(HELD) => {
-                Error::ChainHeld { table }
+                Error::ChainHeld {
+                    table,
+                    form: self.form.word(),
+                }
             }
             clickhouse::error::Error::BadResponse(text) if text.contains(token) => ch_error(at)(
                 clickhouse::error::Error::BadResponse(text.replace(token, "<token>")),

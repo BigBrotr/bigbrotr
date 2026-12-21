@@ -116,7 +116,8 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
     );
     r.register(
         "inserts_rejected",
-        "Inserts that ClickHouse rejected (RejectedInserts) since the start of the governor",
+        "Inserts that ClickHouse refused for too many parts (RejectedInserts) or for free disk (NOT_ENOUGH_SPACE) \
+         since the start of the governor",
         m.inserts_rejected_total.clone(),
     );
     r.register(
