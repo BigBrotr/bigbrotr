@@ -722,7 +722,7 @@ async fn runner_alone(
     ));
     let board = Board::default();
     for (id, url) in &relays {
-        board.add(*id, url.clone());
+        board.add(*id, url.clone(), 0);
     }
     let mut registry = Registry::default();
     let runner = Runner::new(

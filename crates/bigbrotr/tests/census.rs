@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "common/record.rs"]
+mod record;
 
 use std::net::SocketAddr;
 use std::process::{Command, Output, Stdio};
@@ -506,6 +508,78 @@ mod health {
                 Some(1),
                 "census is not ready: no census holds the census lock of this database\n".into()
             )
+        );
+    }
+}
+
+/// `census status` of the rows that `cycle::address_counts` of crates/census/tests/checks.rs stores, written here as
+/// SQL rows: 9 `active` relays, 3 on each of 127.0.0.1, 127.0.0.2 and 127.0.0.3, the last address in a CDN range.
+mod census_status {
+    use super::record::{self, Chk, R};
+    use super::*;
+
+    // Property: `census status` counts the 9 `active` relays on 2 addresses and 1 CDN address, from the newest census
+    // `open` of each relay, in text ("9 relays on 2 addresses and 1 CDN address", a noun in the singular for 1) and
+    // in `--json`; the `dormant` set has none. Source of truth: docs/spec/census.md#reading (addresses beside a relay
+    // count, CDN addresses apart; the line of the example) and the addresses typed here.
+    #[tokio::test]
+    async fn addresses() {
+        let db = record::database().await;
+        let now = record::now_ms();
+        let relays: Vec<R> = (1..=9)
+            .map(|id| R::active(id, &format!("wss://a{id}.example"), id, "up"))
+            .collect();
+        record::registry(&db, &relays, now).await;
+        let ips = ["127.0.0.1", "127.0.0.2", "127.0.0.3"];
+        let rows: Vec<Chk> = relays
+            .iter()
+            .map(|r| {
+                let at = usize::try_from(r.id - 1).unwrap() / 3;
+                Chk {
+                    ip: Some(ips[at]),
+                    cdn: if at == 2 { "testcdn" } else { "" },
+                    ..Chk::census("open", r.id, r.host, now - 10 * record::MIN, "ok").ms(90)
+                }
+            })
+            .collect();
+        record::checks(&db, &rows).await;
+        let env = vec![
+            ("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)),
+            ("BIGBROTR_POSTGRES_URL", postgres_url(&db)),
+        ];
+        let out = bigbrotr(&["census", "status", "--json"], &env);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (&doc["active"]["addresses"], &doc["active"]["addresses_cdn"]),
+            (&serde_json::json!(2), &serde_json::json!(1)),
+            "{doc}"
+        );
+        assert_eq!(
+            (
+                &doc["dormant"]["addresses"],
+                &doc["dormant"]["addresses_cdn"]
+            ),
+            (&serde_json::json!(0), &serde_json::json!(0)),
+            "{doc}"
+        );
+        let out = bigbrotr(&["census", "status"], &env);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.lines().any(|l| l.starts_with("active")
+                && l.ends_with("9 relays on 2 addresses and 1 CDN address")),
+            "{text}"
         );
     }
 }

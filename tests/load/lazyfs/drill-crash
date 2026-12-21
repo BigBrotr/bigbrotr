@@ -1,29 +1,16 @@
 #!/bin/bash
 # One loss of the page cache of the crash drill (docs/spec/code.md#crash-drill): kill -9 the ClickHouse server, ask
 # LazyFS how many bytes it holds that no fsync reached, and drop them. Prints `unsynced_bytes <n>`. Then
-# `echo > /run/drill/restart` starts the server again on what is left. Each command waits for its answer line in the
-# LazyFS log before the next: LazyFS reads its FIFO in chunks, and two lines in one chunk are one wrong command.
+# `echo > /run/drill/restart` starts the server again on what is left. Each command to LazyFS waits for its answer
+# (drill-lazyfs).
 set -eu
-log=/run/drill/lazyfs.log
 pid=$(cat /run/drill/server.pid)
 # Only the server itself: while the entrypoint still runs its first-start setup, the pid is that script's.
 comm=$(cat "/proc/$pid/comm" 2> /dev/null || true)
 [ "$comm" = clickhouse-serv ] || { echo "drill-crash: pid $pid is '$comm', not the ClickHouse server" >&2; exit 1; }
 kill -KILL "$pid"
 while kill -0 "$pid" 2> /dev/null; do sleep 0.1; done
-# command LINE PATTERN: send LINE and print the first log line after it that matches PATTERN; fail after 600 tries
-# of 0.2 s, about 2 minutes, so a LazyFS that never answers stops the drill, not only the timeout of its job.
-command() {
-  local from tries=0
-  from=$(($(wc -l < "$log") + 1))
-  echo "$1" > /run/drill/faults.fifo
-  until tail -n "+$from" "$log" | grep -m 1 -E "$2"; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 600 ] || { echo "drill-crash: no answer of LazyFS to $1" >&2; exit 1; }
-    sleep 0.2
-  done
-}
-answer=$(command lazyfs::unsynced-data-report 'total number of bytes un-fsynced: [0-9]+|all data blocks are synced')
-command lazyfs::clear-cache 'cache is cleared' > /dev/null
+answer=$(drill-lazyfs lazyfs::unsynced-data-report 'total number of bytes un-fsynced: [0-9]+|all data blocks are synced')
+drill-lazyfs lazyfs::clear-cache 'cache is cleared' > /dev/null
 bytes=$(printf '%s\n' "$answer" | sed -n 's/.*un-fsynced: \([0-9][0-9]*\) bytes.*/\1/p')
 echo "unsynced_bytes ${bytes:-0}"

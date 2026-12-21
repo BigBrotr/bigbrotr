@@ -3,6 +3,7 @@
 //! metrics port of the role and the exit codes. The loop is `bigbrotr_census::cycle`; the document and the readiness
 //! rule are `bigbrotr_census::status`.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,8 @@ use bigbrotr_census::checks::Net;
 use bigbrotr_census::{CensusCmd, cycle, status};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
-use bigbrotr_net::dial::Guard;
+use bigbrotr_net::dial::{Guard, Resolve};
+use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::{Error, Store, engine_hosts};
@@ -93,11 +95,11 @@ fn role(global: &Global, out: &Out) -> u8 {
                 Err(host) => return no_address(&host, "the census").print(out),
             };
             let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
-            let net = Net::new(
-                Guard::default().with_engines(engines),
+            let net = net(
+                engines,
                 resolver,
-                Table::new(Arc::clone(&clock), &handles.net),
                 clock,
+                &handles.net,
                 coordination,
                 derived.census_gap,
             );
@@ -127,6 +129,27 @@ fn role(global: &Global, out: &Out) -> u8 {
     })
 }
 
+/// The dialer of the role: the dial guard that refuses the addresses `engines` of the engines on every port (step 8 of
+/// docs/spec/census.md#dial-guard), and the one table of the process, paced at the census gap `gap`.
+pub(crate) fn net<R: Resolve>(
+    engines: Vec<IpAddr>,
+    resolver: R,
+    clock: Arc<dyn Clock>,
+    metrics: &NetMetrics,
+    coordination: Coordination,
+    gap: Duration,
+) -> Net<R> {
+    let table = Table::new(Arc::clone(&clock), metrics);
+    Net::new(
+        Guard::default().with_engines(engines),
+        resolver,
+        table,
+        clock,
+        coordination,
+        gap,
+    )
+}
+
 /// The exit of a census run that ended by itself.
 fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
     use bigbrotr_census::Error as E;
@@ -145,16 +168,21 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
     }
 }
 
-/// `bigbrotr census status`: the document `bigbrotr.census.status/1`, or its text.
+/// `bigbrotr census status`: the document `bigbrotr.census.status/1`, or its text. The addresses beside the counts are
+/// one more read, of `checks` (`status::addresses`).
 fn status_command(out: &Out) -> u8 {
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let read = runtime.block_on(async { Store::connect(&ch, &pg).await?.census_status().await });
+    let read = runtime.block_on(async {
+        let store = Store::connect(&ch, &pg).await?;
+        let s = store.census_status().await?;
+        Ok::<_, Error>((s, status::addresses(&store).await?))
+    });
     match read {
-        Ok(s) => {
-            let doc = status::document(&s, &status::Addresses::default(), now_ms());
+        Ok((s, addresses)) => {
+            let doc = status::document(&s, &addresses, now_ms());
             out.document(&doc, |style| crate::render::census::status(&doc, style))
         }
         Err(e) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
@@ -192,3 +220,6 @@ pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
         .map_err(|e| format!("census is not ready: {}", crate::collect::cause(&e)))?;
     status::ready(&read).map_err(|why| format!("census is not ready: {why}"))
 }
+
+#[cfg(test)]
+mod tests;

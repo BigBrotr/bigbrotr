@@ -166,7 +166,7 @@ impl Relays {
 
 /// The registry ids of the relays of `urls`, each with its class of `classes` written as a probe of now, so the first
 /// plan step asks its history at once.
-async fn probed(db: &TempDb, urls: &[String], classes: &[Class]) -> Vec<u32> {
+pub(super) async fn probed(db: &TempDb, urls: &[String], classes: &[Class]) -> Vec<u32> {
     let mut ids = Vec::new();
     for (url, class) in urls.iter().zip(classes) {
         let relay = db
@@ -207,7 +207,7 @@ async fn history_sessions(db: &TempDb, relays: &[u32]) -> (u64, u64) {
 }
 
 /// Every relay of `relays` has ended a history session and has none open.
-async fn history_done(db: &TempDb, relays: &[u32]) -> bool {
+pub(super) async fn history_done(db: &TempDb, relays: &[u32]) -> bool {
     for &r in relays {
         let (open, ended) = history_sessions(db, &[r]).await;
         if open > 0 || ended == 0 {

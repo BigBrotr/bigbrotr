@@ -39,6 +39,21 @@ fn hidden(c: char) -> bool {
         )
 }
 
+/// A JSON text with each hidden character as the JSON escape `\u202e`: the same value for a JSON reader, and no
+/// byte that a terminal does not show as itself. `serde_json` escapes the C0 controls only; the hidden characters can
+/// stand only inside strings, where the escape is valid.
+pub(crate) fn inert_json(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if hidden(c) {
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A stranger string as one field of a line: `inert`, cut to `LINE_CHARS`.
 pub(crate) fn inert_line(text: &str) -> String {
     inert_cut(text, LINE_CHARS)

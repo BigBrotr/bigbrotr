@@ -45,7 +45,7 @@ async fn error(client: &clickhouse::Client, sql: &str) -> Option<String> {
 /// `SETTING_CONSTRAINT_VIOLATION`; `'throw'` in a clause and in a parameter must run; and `getSetting` of each mode
 /// and of `max_memory_usage` keeps its value, in a plain query and in both sessions.
 async fn probe(db: &TempDb, modes: &[String], id: &str) -> Vec<String> {
-    let reader = db.clickhouse_as("reader");
+    let reader = db.clickhouse_as(&db.reader().await);
     let session = reader
         .clone()
         .with_setting("session_id", format!("{id}_set"));
@@ -232,7 +232,7 @@ async fn reader_limits_never_break() {
 /// reader may set fails the query: max_rows_to_read and max_bytes_to_read, max_execution_time = 1, and the limits of
 /// sort, GROUP BY, DISTINCT, IN and JOIN. Source of truth: the answer of admin, and the error codes of the engine.
 async fn restricted(db: &TempDb) {
-    let reader = db.clickhouse_as("reader");
+    let reader = db.clickhouse_as(&db.reader().await);
     for n in [1_000_u64, 3_000_000] {
         let truth: Vec<u64> = db
             .clickhouse()

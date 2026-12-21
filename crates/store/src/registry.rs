@@ -30,7 +30,9 @@ pub const ADD_HOLD: Duration = Duration::from_secs(600);
 pub enum Validation {
     /// Steps 1 to 3 passed: the candidate enters the registry.
     Passed,
-    /// The attempt failed: its columns, the status `expired` after the last one.
+    /// The attempt failed: its columns, the status `expired` after the last one. Its `attempts` is the count that its
+    /// maker read plus one, and the write holds only while the row has that count: another attempt that counted
+    /// meanwhile overlapped this one and was its step of the ladder, so this one writes nothing.
     Failed(Attempt),
     /// A refused answer, no attempt: the next one comes at this time.
     Refused(SystemTime),
@@ -41,8 +43,9 @@ pub enum Validation {
 pub enum Added {
     /// A new candidate, source `operator`.
     New,
-    /// A candidate with this status before; it is `waiting` now.
-    Candidate(Status),
+    /// A candidate with the status `was` before; it is `waiting` now. `attempts` is its count of failures, read under
+    /// the URL lock: the failure of the first attempt counts on it (`Validation::Failed`).
+    Candidate { was: Status, attempts: i16 },
     /// A relay of the registry: nothing is written.
     Known { relay: RelayId, state: RelayState },
 }
@@ -91,7 +94,8 @@ impl Coordination {
     }
 
     /// The result of the first attempt of `relay add`, written as `CensusLock::validated` writes it, with its time
-    /// from `clock` after the locks. Returns whether the URL had a `waiting` candidate: with none, nothing is written.
+    /// from `clock` after the locks. Returns whether it wrote: not when the URL has no `waiting` candidate, nor for a
+    /// failure whose count moved since `relay_add` read it (a census attempt counted meanwhile).
     pub async fn relay_added(
         &self,
         url: &RelayUrl,
@@ -167,10 +171,10 @@ async fn add(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Added,
             relay: relay_id(l.id),
             state: l.state,
         },
-        None => match rows::candidate_for_update(&tx, url).await? {
-            Some(status) => {
+        None => match candidate_for_update(&tx, url).await? {
+            Some((was, attempts)) => {
                 rows::requeue(&tx, url, time(clock) + ADD_HOLD).await?;
-                Added::Candidate(status)
+                Added::Candidate { was, attempts }
             }
             None => {
                 let now = time(clock);
@@ -308,10 +312,10 @@ async fn enter(
 }
 
 /// Writes the result `v` of a validation attempt of `url` in the transaction `c`: the URL lock, the candidate row
-/// lock, then the time `at()`. Only a `waiting` candidate is written: `Failed` writes its attempt, `Refused` moves its
-/// next attempt, `Passed` removes it and enters the relay (`active`, health `unknown`, its discovery columns) with a
-/// `validated` log row. A candidate of a URL that is a relay already (two rows that an older binary left) goes, and
-/// the relay stays as it is. Returns whether the URL had a `waiting` candidate.
+/// lock, then the time `at()`. Only a `waiting` candidate is written: `Failed` writes its attempt when the row still has
+/// the count it was made from, `Refused` moves its next attempt, `Passed` removes it and enters the relay (`active`,
+/// health `unknown`, its discovery columns) with a `validated` log row. A candidate of a URL that is a relay already
+/// (two rows that an older binary left) goes, and the relay stays as it is. Returns whether it wrote.
 pub(crate) async fn validated(
     c: &impl GenericClient,
     url: &RelayUrl,
@@ -319,11 +323,13 @@ pub(crate) async fn validated(
     at: impl FnOnce() -> SystemTime,
 ) -> Result<bool, Error> {
     rows::lock(c, url).await?;
-    if rows::candidate_for_update(c, url).await? != Some(Status::Waiting) {
+    let Some((Status::Waiting, count)) = candidate_for_update(c, url).await? else {
         return Ok(false);
-    }
+    };
     let now = at();
     match v {
+        // Saturating, as the ladder counts: a row at the top of the range still takes its next attempt.
+        Validation::Failed(attempt) if attempt.attempts != count.saturating_add(1) => Ok(false),
         Validation::Failed(attempt) => candidate::attempt(c, url, attempt).await,
         Validation::Refused(until) => rows::refused(c, url, *until).await,
         Validation::Passed => {
@@ -338,6 +344,25 @@ pub(crate) async fn validated(
             Ok(true)
         }
     }
+}
+
+/// The status and the count of failed attempts of the `candidate` row of `url`, locked until the end of the
+/// transaction: the count that a failure of the URL is written on.
+async fn candidate_for_update(
+    c: &impl GenericClient,
+    url: &RelayUrl,
+) -> Result<Option<(Status, i16)>, Error> {
+    let at = "read and lock the candidate row of a URL";
+    let row = c
+        .query_opt(
+            "SELECT status, attempts FROM candidate WHERE url = $1 FOR UPDATE",
+            &[&url.as_str()],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map(|r| Ok((r.try_get(0)?, r.try_get(1)?)))
+        .transpose()
+        .map_err(pg_error(at))
 }
 
 /// The id and host of the relay of `url` in the transaction `c`, entered when new (`Store::relay_host`): the URL lock,

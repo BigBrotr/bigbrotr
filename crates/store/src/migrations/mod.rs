@@ -150,6 +150,11 @@ pub const CLICKHOUSE: &[Migration] = &[
         name: "presence_runs",
         sql: include_str!("../../../../migrations/clickhouse/0011_presence_runs.sql"),
     },
+    Migration {
+        version: 12,
+        name: "errors_reads",
+        sql: include_str!("../../../../migrations/clickhouse/0012_errors_reads.sql"),
+    },
 ];
 
 /// The files of `migrations/postgres/`, in order.
@@ -203,6 +208,11 @@ pub const POSTGRES: &[Migration] = &[
         version: 10,
         name: "state_log_copied",
         sql: include_str!("../../../../migrations/postgres/0010_state_log_copied.sql"),
+    },
+    Migration {
+        version: 11,
+        name: "batch_fence",
+        sql: include_str!("../../../../migrations/postgres/0011_batch_fence.sql"),
     },
 ];
 

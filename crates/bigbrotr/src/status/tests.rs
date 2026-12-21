@@ -99,6 +99,7 @@ pub(crate) fn rows(g: Governor) -> Rows {
         epochs: Vec::new(),
         marked_days: 0,
         postgres_schema: Some(5),
+        roles: Vec::new(),
     }
 }
 

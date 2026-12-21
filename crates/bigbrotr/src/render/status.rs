@@ -9,7 +9,8 @@ use bigbrotr_core::doc::{
 };
 
 use super::form::{
-    DASH, DOT, between, count, gb, gb1, labelled, minute, or_dash, percent, span, word,
+    DASH, DOT, between, count, gb, gb1, labelled, minute, on_addresses, or_dash, percent, span,
+    word,
 };
 use super::inert::inert_line;
 use crate::cli::Style;
@@ -271,10 +272,9 @@ fn census(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<String> {
             |t| format!("last check {} ago", between(t, doc.as_of_ms)),
         ),
         format!(
-            "{} active on {} addresses and {} CDN addresses: up {}",
+            "{} active {}: up {}",
             count(style, active),
-            n(r.addresses),
-            n(r.addresses_cdn),
+            on_addresses(style, r.addresses.into(), r.addresses_cdn.into()),
             n(r.up)
         ),
         format!("flaky {}", n(r.flaky)),

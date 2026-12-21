@@ -110,6 +110,19 @@ pub(crate) fn count(style: &Style, n: u64) -> String {
     }
 }
 
+/// `on 1,186 addresses and 64 CDN addresses` beside a count of relays (docs/spec/census.md#reading), each noun in the
+/// singular for 1.
+pub(crate) fn on_addresses(style: &Style, addresses: u64, cdn: u64) -> String {
+    let noun = |n: u64| if n == 1 { "address" } else { "addresses" };
+    format!(
+        "on {} {} and {} CDN {}",
+        count(style, addresses),
+        noun(addresses),
+        count(style, cdn),
+        noun(cdn)
+    )
+}
+
 /// The word of a value of a document: its JSON string, so the text and `--json` say the same word.
 pub(crate) fn word<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {

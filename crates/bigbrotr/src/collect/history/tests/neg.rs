@@ -86,7 +86,7 @@ pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> Strin
         url.as_str(),
         hex::encode(id.0)
     ));
-    db.clickhouse_as("reader")
+    db.clickhouse_as(&db.reader().await)
         .query(&sql)
         .fetch_one()
         .await

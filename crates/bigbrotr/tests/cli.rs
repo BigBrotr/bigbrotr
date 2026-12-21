@@ -695,14 +695,29 @@ async fn exit_codes() {
     );
 }
 
-/// One run of a v0.3 command whose work another issue builds: it read its arguments, so it says with an `unbuilt`
-/// problem (exit 1) that this build does not run it, never a usage error (exit 2).
+/// One run of a v0.3 command with no engine URL and no file of `-c`: it read its arguments, so it prints one JSON
+/// document, never a usage error of its arguments (exit 2 with no document): its result (exit 0, or 3 for a refused
+/// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 1) for work
+/// that another issue builds.
 fn reads_its_arguments(args: &[&str]) {
     let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
-    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["type"], "/docs/problems#unbuilt", "{args:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{args:?}: no document ({e}): {stderr}"));
+    match doc["type"].as_str() {
+        Some(kind) => assert!(
+            matches!(
+                (kind, out.status.code()),
+                ("/docs/problems#unbuilt", Some(1))
+                    | (
+                        "/docs/problems#engine-url" | "/docs/problems#config",
+                        Some(2)
+                    )
+            ),
+            "{args:?}: {doc}"
+        ),
+        None => assert!(matches!(out.status.code(), Some(0 | 3)), "{args:?}: {doc}"),
+    }
 }
 
 /// Property: each v0.3 row of the command tree in lanes app and deploy parses with every flag it names; a flag or a
@@ -876,8 +891,9 @@ fn problem_on_stdout() {
                 "event",
                 "a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18",
             ][..],
-            1,
+            2,
         ),
+        (&["relay", "list", "--socket", "refused"], 1),
         (&["relay", "block", "wss://relay.example.com"], 2),
         (&["relay", "show", "https://relay.example.com"], 2),
         (&["event", nsec], 2),
@@ -1471,15 +1487,46 @@ async fn prune_reads_since_of_the_file() {
     assert_eq!(pruned(&db).await, ((0, 1), vec![("done".to_owned(), 3)]));
 }
 
-/// Property: a prune killed after step 0, 2 or 3 is finished by the next start of `maintain`: the `prune_log` row is
-/// `done` at step 3 and the month is gone. A prune that still runs in another process (its lock held) is left to it,
-/// and a user that may not drop partitions changes nothing and exits 2. Source of truth:
-/// docs/spec/data.md#prune-restart ("maintain at start ... before its first job"; no lock: the action runs elsewhere),
-/// the grants of docs/spec/code.md#roles, and the rows read here with SQL.
+/// The `state` of the status row of maintain; `None` with no row.
+async fn maintain_state(db: &TempDb) -> Option<String> {
+    db.postgres()
+        .query_opt("SELECT state FROM role_status WHERE role = 'maintain'", &[])
+        .await
+        .unwrap()
+        .map(|r| r.get(0))
+}
+
+/// `bigbrotr maintain` with `env`, at its first tick: its status row says `running`, so its start is over.
+async fn maintain_ticks(db: &TempDb, env: &[(&str, String)]) -> common::role::Collect {
+    let role = common::role::Collect::role("maintain", env, &[], Stdio::null());
+    common::role::wait_until("the first tick of maintain", &role, || async {
+        maintain_state(db).await.as_deref() == Some("running")
+    })
+    .await;
+    role
+}
+
+/// SIGTERM ends `role` with exit 0, and its status row says `stopped`.
+async fn maintain_stops(db: &TempDb, role: common::role::Collect) {
+    let (status, log) = role.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+    assert_eq!(maintain_state(db).await.as_deref(), Some("stopped"));
+}
+
+/// Property: a prune killed after step 0, 2 or 3 is finished by the next start of `maintain`, before its first tick:
+/// at that tick the `prune_log` row is `done` at step 3 and the month is gone; the role then runs until SIGTERM, which
+/// ends it with exit 0 and the status row `stopped`. A prune that still runs in another process (its lock held) is
+/// left to it: maintain goes on to its ticks and the row stays. A user that may not drop partitions changes nothing
+/// and exits 2. Source of truth: docs/spec/data.md#prune-restart ("maintain at start ... before its first job"; no
+/// lock: the action runs elsewhere), docs/spec/cli.md#short-commands (a role exits 0 after SIGTERM), the grants of
+/// docs/spec/code.md#roles, and the rows read here with SQL.
 #[tokio::test]
 async fn maintain_finishes_a_stopped_prune() {
     let month = bigbrotr_store::ops::prune::Month::parse("2025-01").unwrap();
     let live = bigbrotr_store::ops::prune::History::LiveOnly;
+    // A role does not start without a valid `bigbrotr.toml` (docs/spec/cli.md#short-commands).
+    let config = since_file("maintain-prune", "2025-01-01");
+    let seeds = common::seeds(3_000_000).display().to_string();
     for stop in [0u8, 2, 3] {
         let db = TempDb::new().await;
         two_months(&db).await;
@@ -1493,14 +1540,13 @@ async fn maintain_finishes_a_stopped_prune() {
         .unwrap();
         assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), stop)]);
         let (ch, pg) = urls(&db);
-        let maintain = |ch: &str| {
-            bigbrotr(
-                &["maintain", "--json"],
-                &[
-                    ("BIGBROTR_CLICKHOUSE_URL", ch),
-                    ("BIGBROTR_POSTGRES_URL", pg.as_str()),
-                ],
-            )
+        let env = |ch: &str| {
+            [
+                ("BIGBROTR_CONFIG", config.clone()),
+                ("BIGBROTR_SEEDS", seeds.clone()),
+                ("BIGBROTR_CLICKHOUSE_URL", ch.to_owned()),
+                ("BIGBROTR_POSTGRES_URL", pg.clone()),
+            ]
         };
         if stop == 2 {
             // Another process holds the lock of the action: maintain goes on and leaves the row as it is.
@@ -1510,28 +1556,29 @@ async fn maintain_finishes_a_stopped_prune() {
                 .await
                 .unwrap();
             assert!(holder.get::<_, bool>(0));
-            let out = maintain(&ch);
-            assert_eq!(problem_type(&out), "/docs/problems#unbuilt");
+            let role = maintain_ticks(&db, &env(&ch)).await;
             assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), 2)]);
+            maintain_stops(&db, role).await;
             db.postgres()
                 .execute("SELECT pg_advisory_unlock(hashtext('prune'))", &[])
                 .await
                 .unwrap();
             // collect may not drop: refused, the row stays.
-            let out = maintain(&ch.replacen("//bigbrotr:", "//collect:", 1));
+            let refused = env(&ch.replacen("//bigbrotr:", "//collect:", 1));
+            let refused: Vec<(&str, &str)> =
+                refused.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let out = bigbrotr(&["maintain", "--json"], &refused);
             assert_eq!(out.status.code(), Some(2));
             assert_eq!(problem_type(&out), "/docs/problems#prune-refused");
             assert_eq!(pruned(&db).await.1, vec![("running".to_owned(), 2)]);
         }
-        let out = maintain(&ch);
-        // The start ran; the jobs are #625.
-        assert_eq!(out.status.code(), Some(1), "step {stop}");
-        assert_eq!(problem_type(&out), "/docs/problems#unbuilt");
+        let role = maintain_ticks(&db, &env(&ch)).await;
         assert_eq!(
             pruned(&db).await,
             ((0, 1), vec![("done".to_owned(), 3)]),
             "step {stop}"
         );
+        maintain_stops(&db, role).await;
     }
 }
 
@@ -1684,4 +1731,170 @@ async fn sql_through_the_binary() {
             db.name()
         )
     );
+}
+
+/// The commands that dial a relay inside the hourly budget that collect, the census and the CLI share
+/// (docs/spec/collect.md#limits).
+mod host {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use bigbrotr_core::url::canonical;
+    use bigbrotr_replay::fixtures::synthetic_at;
+    use bigbrotr_replay::{Class, Config, Handle, Rate, Server};
+    use bigbrotr_store::coordination::Coordination;
+
+    use super::*;
+    use crate::common::role::RELAYS_AT;
+
+    /// A replay relay of class `paged` on `RELAYS_AT`, with 5 events two hours old for step 3 of the probe.
+    async fn relay() -> Handle {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let config = Config {
+            corpus: synthetic_at(5, now - 7_200),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![Class::Paged],
+            served_log: None,
+        };
+        Server::spawn_on(RELAYS_AT, config).await.unwrap()
+    }
+
+    /// The exit code and the `--json` document of `bigbrotr relay probe <url>` on the pair of `db`, with PostgreSQL
+    /// at `pg` and the name `relay.test` at `RELAYS_AT`. The process runs off the runtime that serves the relay.
+    async fn probe(db: &TempDb, pg: &str, url: &str) -> (Option<i32>, Value) {
+        let (ch, pg, url) = (urls(db).0, pg.to_owned(), url.to_owned());
+        let hosts = format!("relay.test={RELAYS_AT}");
+        let out = tokio::task::spawn_blocking(move || {
+            bigbrotr(
+                &["relay", "probe", &url, "--json"],
+                &[
+                    ("BIGBROTR_CLICKHOUSE_URL", &ch),
+                    ("BIGBROTR_POSTGRES_URL", &pg),
+                    ("BB_TEST_HOSTS", &hosts),
+                ],
+            )
+        })
+        .await
+        .unwrap();
+        (
+            out.status.code(),
+            serde_json::from_slice(&out.stdout).unwrap(),
+        )
+    }
+
+    /// The UTC hour of `t`, in hours since 1970.
+    fn hour(t: SystemTime) -> u64 {
+        t.duration_since(UNIX_EPOCH).unwrap().as_secs() / 3_600
+    }
+
+    // Property: `relay probe` against a replay relay counts its new connection in the `conns_hour` of the relay, not
+    // of another relay of its host with a lower id; with the host's 60 connections of the hour already counted, or
+    // the host paused, it exits 1 with the wait named and opens no socket; with PostgreSQL unreachable it opens none
+    // either: no dial without its count. It writes no `checks` row. Source of truth: the upgrades that the replay
+    // server counted, `relay_status` read by SQL, the limits of docs/spec/collect.md#limits (12 a relay and 60 a host
+    // per UTC clock hour; the pause wins), and docs/spec/cli.md#exit-codes (1: a retry later can pass).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cli_in_budget() {
+        let db = TempDb::new().await;
+        let pg = urls(&db).1;
+        let net = relay().await;
+        let url = format!("ws://relay.test:{}", net.addr(0).port());
+        // Another relay of the host, with the lower id: the probe counts in the row of the relay it dials.
+        let other = db
+            .store()
+            .relay_id(&canonical(&format!("{url}/other")).unwrap(), "operator")
+            .await
+            .unwrap();
+        let relay = db
+            .store()
+            .relay_id(&canonical(&url).unwrap(), "operator")
+            .await
+            .unwrap();
+        assert!(other.0 < relay.0);
+        let key = i32::try_from(relay.0).unwrap();
+        let upgrades = || net.counters(0).upgrades.len();
+        let conns = async || -> i16 {
+            db.postgres()
+                .query_one(
+                    "SELECT conns_hour FROM relay_status WHERE relay = $1",
+                    &[&key],
+                )
+                .await
+                .unwrap()
+                .get(0)
+        };
+
+        // The first connection of the relay's row: counted, whatever the hour.
+        let (code, doc) = probe(&db, &pg, &url).await;
+        assert_eq!(code, Some(0), "{doc}");
+        assert_eq!(doc["class"], "paged");
+        assert_eq!(upgrades(), 1);
+        assert_eq!(conns().await, 1);
+
+        // Restricted: no PostgreSQL, no count, no dial.
+        let closed = format!(
+            "postgres://bigbrotr:bigbrotr@127.0.0.1:{}/{}",
+            closed_port(),
+            db.name()
+        );
+        let (code, doc) = probe(&db, &closed, &url).await;
+        assert_eq!(
+            (code, doc["type"].as_str()),
+            (Some(1), Some("/docs/problems#store-unavailable")),
+            "{doc}"
+        );
+        assert_eq!(upgrades(), 1);
+
+        // The host at its 60 of this hour, all of the other relay. A case in which the UTC hour turned runs again: its
+        // 60 were of the hour before.
+        let c = Coordination::connect(&pg).await.unwrap();
+        let (code, doc, before, at) = loop {
+            let at = SystemTime::now();
+            for _ in 0..60 {
+                c.count_connection(other, at).await.unwrap();
+            }
+            let (before, counted) = (upgrades(), conns().await);
+            let (code, doc) = probe(&db, &pg, &url).await;
+            if hour(SystemTime::now()) == hour(at) {
+                assert_eq!(conns().await, counted, "{doc}");
+                break (code, doc, before, at);
+            }
+        };
+        assert_eq!(
+            (code, doc["type"].as_str()),
+            (Some(1), Some("/docs/problems#budget-spent")),
+            "{doc}"
+        );
+        assert_eq!(upgrades(), before);
+        let next = format!("{:02}:00:00 UTC", (hour(at) + 1) % 24);
+        assert!(
+            doc["detail"].as_str().unwrap().contains(&next),
+            "{doc} {next}"
+        );
+
+        // A pause of the host: no dial until its end, the pause named before the count of the hour.
+        let until = SystemTime::now() + Duration::from_secs(7_200);
+        c.pause_host(relay, SystemTime::now(), until, 7_200)
+            .await
+            .unwrap();
+        let (code, doc) = probe(&db, &pg, &url).await;
+        assert_eq!(
+            (code, doc["type"].as_str()),
+            (Some(1), Some("/docs/problems#host-paused")),
+            "{doc}"
+        );
+        assert_eq!(upgrades(), before);
+
+        let checks: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM checks")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(checks, 0);
+    }
 }

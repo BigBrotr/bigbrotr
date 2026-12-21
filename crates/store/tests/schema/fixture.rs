@@ -750,9 +750,9 @@ pub(crate) fn views(db: &TempDb, sql: &str) -> String {
     .statement(sql)
 }
 
-/// The rows of `sql` as `reader`, each as one TSV line.
+/// The rows of `sql` as the reader of the test (`TempDb::reader`), each as one TSV line.
 pub(crate) async fn rows(db: &TempDb, sql: &str) -> Vec<String> {
-    db.clickhouse_as("reader")
+    db.clickhouse_as(&db.reader().await)
         .query_raw(&views(db, sql))
         .fetch_all()
         .await
