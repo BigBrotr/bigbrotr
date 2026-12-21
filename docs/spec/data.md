@@ -20,7 +20,7 @@ Where a number comes from:
 
 There is no third engine. No RocksDB, no DuckLake, no Parquet store. Parquet and JSONL are export formats only ([#export](#export)).
 
-Why no id store in front: an event by id through `id_index` takes p95 20.5 ms cold and 8.7 ms warm (measured, bucket 00). A RocksDB id set costs 36.6 to 39.8 B per key (measured, 167.4 M ids) and a lookup by id in Parquet takes 57 to 339 ms (measured). A global id filter in front of the writer needed 17 to 20 GiB of RAM at 2.48 G keys in Pensieve, and there 17,139 accepted events were lost (measured, from the Pensieve logs). The trigger to add an id store stays written: event by id p95 above 200 ms cold on a production disk.
+Why no id store in front: an event by id through `id_index` takes p95 20.5 ms cold and 8.7 ms warm (measured, bucket 00). A RocksDB id set costs 36.6 to 39.8 B per key (measured, 167.4 M ids) and a lookup by id in Parquet takes 57 to 339 ms (measured). A global id filter in front of the writer needed 17 to 20 GiB of RAM at 2.48 G keys in Pensieve (measured, from the Pensieve logs). The trigger to add an id store stays written: event by id p95 above 200 ms cold on a production disk.
 
 The tables form three families:
 

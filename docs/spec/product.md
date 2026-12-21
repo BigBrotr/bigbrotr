@@ -17,7 +17,7 @@ BigBrotr is that crawler and that archive, done once, for everyone. It is open-s
 | Promise | What it means |
 |---|---|
 | The whole network, or your part | The same binary collects from one relay or from thousands. The user changes values in a file, not the program. |
-| Every event with its provenance | Which relay had it, since when, how BigBrotr knows. The known Nostr archives do not keep this: the v0l dumps have no relay field, Pensieve keeps one relay string per event. |
+| Every event with its provenance | Which relay had it, since when, how BigBrotr knows. The known Nostr archives do not keep this: the v0l dumps have no relay field, and the Parquet format of Pensieve has none (its earlier ClickHouse builder wrote an empty relay string). |
 | Never past your limits | Memory, disk, bandwidth and connections have a ceiling. Near a ceiling BigBrotr slows down; it does not crash and does not lose data without a trace. |
 | Honest answers | What it did not ask a relay is "unknown", never "zero". Every number names the coverage it rests on. |
 
