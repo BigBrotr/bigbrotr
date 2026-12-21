@@ -3,7 +3,7 @@
 //! users that may not drop; then the forms of v0.5 (`--provenance`, `--kind [--to]`, `--author`, `--id`). The record is planted through the writer and with SQL written here; the checks read the
 //! engine (`system.parts`, the tables, `prune_log`, `job`) with SQL written here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bigbrotr_core::url::canonical;
@@ -2952,6 +2952,79 @@ async fn level_writes_only_missing_copies() {
     assert_eq!(
         (fours_at(&db, "lean").await, fours_at(&db, "full").await),
         (12, 0)
+    );
+    doctor_clean(&db).await;
+}
+
+/// The levels of the rows of kind 4 after the merge of each key (`FINAL`), with the rows at each.
+async fn fours_merged(db: &TempDb) -> BTreeMap<String, usize> {
+    let mut levels = BTreeMap::new();
+    for b in bodies(db).await.into_iter().filter(|b| b.kind == 4) {
+        *levels.entry(b.level).or_insert(0) += 1;
+    }
+    levels
+}
+
+// Property (the review of #2192): `--to lean` that loses its room after its copies (step 2) stops before the first
+// delete of step 3 with exit 1 and names its row at step 2. Each of the 12 rows of kind 4 has one lean copy at that
+// point (merges stopped, so no copy can merge away), and after the stop its full row still wins by the version rule:
+// nothing was deleted. The row stays `running` and `doctor` exits 0 with the warning. A start with no room finishes
+// nothing; with room it deletes the full rows: 12 lean, 0 full. Merges run again before the stop, as the deletes need
+// them. Source of truth: docs/spec/data.md#prune ("Rewrites under a full disk", "Order of `--to`": the richer row wins
+// until the delete), docs/spec/cli.md#exit-codes (1: not enough disk), and the fixture (3 rows of kind 4 per month).
+#[tokio::test]
+async fn level_stops_for_room_before_its_deletes() {
+    let (db, _) = form_setup().await;
+    merges(&db, "STOP").await;
+    let lean = Action::Kind {
+        kind: 4,
+        to: Some(Poorer::Lean),
+        before: None,
+        stores: bigbrotr_core::Level::Lean,
+    };
+    let copied = async {
+        assert_eq!(
+            (fours_at(&db, "full").await, fours_at(&db, "lean").await),
+            (12, 12)
+        );
+        merges(&db, "START").await;
+        engine_refusal(&db, u64::MAX / 2).await;
+    };
+    let e = prune::apply_with(db.store(), lean, Hooks::awaiting(2, copied))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::PruneNoRoom { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(e.to_string().contains("step 2 of 3"), "{e}");
+    assert_eq!(
+        fours_merged(&db).await,
+        BTreeMap::from([("full".to_owned(), 12)])
+    );
+    assert_eq!(
+        forms_logged(&db)
+            .await
+            .iter()
+            .map(|r| (r.0.as_str(), r.3.as_str(), r.4))
+            .collect::<Vec<_>>(),
+        [("level", "running", 2)]
+    );
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert_eq!(
+        doc.prune.map(|p| (p.what, p.step)),
+        Some(("level".to_owned(), 2))
+    );
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    assert_eq!(
+        fours_merged(&db).await,
+        BTreeMap::from([("full".to_owned(), 12)])
+    );
+
+    engine_refusal(&db, 0).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_eq!(
+        (fours_at(&db, "full").await, fours_at(&db, "lean").await),
+        (0, 12)
     );
     doctor_clean(&db).await;
 }
