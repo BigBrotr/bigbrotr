@@ -908,24 +908,43 @@ async fn waits_for_a_left_rewrite() {
     assert!(report.snapshot > 0);
 }
 
-/// A read of every row of `events` with the id `id`, on one thread, one row per block and 0.25 s of engine time per
-/// row (85 s for the 340 rows of a test), that runs until the test kills it: it holds every part that was active at
-/// its start until it ends, so the engine keeps them on disk when a rewrite replaces them (measured on 26.8.59.11).
-/// It reads `content`, which no index answers, and filters after `PREWHERE`: there a block is a whole part, and the
-/// engine refuses a block that asks for more than 3 s of sleep.
+/// A read of `events` with the id `id` that holds every part that was active at its start, so the engine keeps them on
+/// disk when a rewrite replaces them, for 300 s or until the test kills it (`kill_held`). The time is in the other side
+/// of a cross join: 600 rows of `numbers`, one per block, with 0.5 s of sleep each, which the engine builds before it
+/// reads `events`; the query takes its parts when it starts. So the time does not depend on the rows of `events`: a
+/// sleep in the read of `events` would ask for more than the 3 s per block that the engine allows, since a part of a
+/// few hundred rows is one block, and fail at once (measured on 26.8.59.11: a part of 340 rows held for as long as the
+/// query ran).
 fn hold_events(db: &TempDb, id: &str) -> tokio::task::JoinHandle<()> {
     let (ch, id) = (db.clickhouse().clone(), id.to_owned());
     tokio::spawn(async move {
         // Killed by the test: its error is the expected end.
         let _ = ch
             .query(
-                "SELECT count() FROM events WHERE NOT ignore(content) AND sleepEachRow(0.25) = 0 \
-                 SETTINGS max_block_size = 1, max_threads = 1, optimize_move_to_prewhere = 0",
+                "SELECT count() FROM events AS e CROSS JOIN \
+                   (SELECT number FROM numbers(600) WHERE sleepEachRow(0.5) = 0 SETTINGS max_block_size = 1) AS n \
+                 WHERE NOT ignore(e.content)",
             )
             .with_setting("query_id", id)
             .execute()
             .await;
     })
+}
+
+/// Kills the read of `hold_events` with the id `id`, which must still run: what it held was on disk until here.
+async fn kill_held(db: &TempDb, id: &str) {
+    let running: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM system.processes WHERE query_id = ?")
+        .bind(id)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(
+        running, 1,
+        "the held read {id} ended before the test killed it"
+    );
+    kill(db, id).await;
 }
 
 /// The bytes on disk of the active parts of one partition: the bytes that its rewrite replaces.
@@ -1028,9 +1047,9 @@ async fn waits_for_replaced_parts() {
 // and the part snapshot is still written. A checkpoint whose end is as old as the wait is not waited for: the next run,
 // with the read still on, rewrites the second partition at once and ends on its own replaced parts. No verdict comes
 // from a clock: a wait of 0 is over at the first read. Source of truth: docs/spec/data.md#replaced-parts (at the
-// limit the run ends and its partitions wait; a run waits for the partition of its checkpoint while the end is less
-// than the wait old), the bytes of the active parts in `system.parts` before the runs, `system.parts` of the second
-// partition.
+// limit the run ends and its partitions wait), the Design of #2136 (a run first waits for the partition of the
+// checkpoint when its end is less than the wait old), the bytes of the active parts in `system.parts` before the runs,
+// `system.parts` of the second partition.
 #[tokio::test]
 async fn replaced_wait_limit() {
     let db = setup().await;
@@ -1054,7 +1073,7 @@ async fn replaced_wait_limit() {
     let first = at_once().await.unwrap();
     let after_first = parts(&db, Table::Events, part(b)).await;
     let second = at_once().await.unwrap();
-    kill(&db, &id).await;
+    kill_held(&db, &id).await;
     read.await.unwrap();
     assert_eq!(keys(&first.done), vec![(Table::Events, part(a))]);
     assert_eq!(
@@ -1086,9 +1105,9 @@ async fn replaced_wait_limit() {
 // rewritten, and the job lock free: a second run is not busy. The next run with the go-ahead first waits for the old
 // parts of the partition of the checkpoint: when its wait finds them, the second partition is not rewritten yet; the
 // test then ends the read, and the run rewrites the second partition. A read holds the old parts, so each wait finds
-// them. Source of truth: docs/spec/data.md#replaced-parts (a pause in the wait stops the run; a run first waits for the
-// partition of its checkpoint), the governor rows written here, the job lock of docs/spec/data.md#postgresql,
-// `system.parts`.
+// them. Source of truth: docs/spec/data.md#replaced-parts (a pause in the wait stops the run; a run after a kill first
+// waits for the partition of the checkpoint) and the Design of #2136 (a run first waits for it), the governor rows
+// written here, the job lock of docs/spec/data.md#postgresql, `system.parts`.
 #[tokio::test]
 async fn pause_in_replaced_wait() {
     let db = setup().await;
@@ -1130,7 +1149,7 @@ async fn pause_in_replaced_wait() {
                         other,
                         "the second partition was rewritten beside the old parts of the first"
                     );
-                    kill(&db, &id).await;
+                    kill_held(&db, &id).await;
                 })
             },
         ),
@@ -1144,8 +1163,9 @@ async fn pause_in_replaced_wait() {
 
 // Property (#2136, hostile: a merge in the partition during the wait): parts of the rewritten partition that a later
 // merge replaces do not count, even when a read keeps them on disk: the run waits only for the parts that its own
-// rewrite replaced, ends with no `replaced_left`, and the later parts are still on disk after it. With a wait of 0 a
-// counted part ends the run at the first read, so the verdict is the filter, not a clock. The later merge is an
+// rewrite replaced and ends with no `replaced_left`, while the 3 later parts are on disk all along: the read that holds
+// them still runs when the test counts them and kills it. With a wait of 0 a counted part ends the run at the first
+// read, so the verdict is the filter, not a clock. The later merge is an
 // `OPTIMIZE` of the test, once the parts that the rewrite replaced are gone and the clock of the engine is past the
 // end of the rewrite, while a read holds the parts that it replaces. Source of truth: docs/spec/data.md#replaced-parts
 // (`remove_time` at or before the end of the rewrite), the names of the parts listed before the run, `system.parts`
@@ -1218,7 +1238,7 @@ async fn later_merge_not_waited() {
         .fetch_one()
         .await
         .unwrap();
-    kill(&db, &id).await;
+    kill_held(&db, &id).await;
     read.unwrap().await.unwrap();
     assert_eq!(keys(&report.done), vec![(Table::Events, part(a))]);
     assert_eq!(report.replaced_left, None);
