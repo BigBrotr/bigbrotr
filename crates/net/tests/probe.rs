@@ -810,6 +810,37 @@ async fn flagged_relay_has_no_live_req() {
     assert_eq!(lives(&net), before + 1);
 }
 
+/// Step 4 asks a known id whose kind is now at `skip` (the policy changed since its sighting): the relay that answers
+/// broad filters with an empty `EOSE` serves it, so it counts as served and the relay is flagged `broad filters
+/// refused` (docs/spec/collect.md#class, step 5: "Step 4 serves an id"). Before, only an admitted copy counted, and
+/// the relay kept its live subscription. Source of truth: the replay corpus of one gift wrap (kind 1059 at `skip`)
+/// and the step 5 table.
+#[tokio::test(start_paused = true)]
+async fn skipped_kind_counts_at_step_four() {
+    let key = &fixtures::keys()[0];
+    let wrap = fixtures::signed(
+        key,
+        now_s() - 2 * HOUR,
+        Kind(1_059),
+        Vec::new(),
+        "wrapped".to_owned(),
+    );
+    let net = replay(config(vec![wrap.clone()], 0, vec![Hostile::EmptyAnswer])).await;
+    let policy = KindPolicy::new(&[(Selector::Kind(Kind(1_059)), Level::Skip)], Level::Full);
+    let mut run = spawn_admitting(net.addr(0), policy.unwrap(), Arc::new(|_| None));
+    assert_eq!(run.open().await.method, Method::Live);
+    let Probed { probe: got, steps } = probed(&run, vec![wrap.id]).await.unwrap();
+    assert_eq!((got.class, got.broad_filters_refused), (Class::Nip77, true));
+    assert_eq!(numbers(&steps), [1, 2, 3, 4]);
+    let Step::Ids {
+        asked, end, served, ..
+    } = steps[3]
+    else {
+        panic!("{steps:?}");
+    };
+    assert_eq!((asked, end, served), (1, End::Eose, 1));
+}
+
 /// A refused upgrade of the history socket is a refusal, not a class: the host pause, `Report::Refused` with the
 /// status, no result, and no request of the probe. Source of truth: the replay counters.
 #[tokio::test(start_paused = true)]
