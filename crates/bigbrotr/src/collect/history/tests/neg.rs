@@ -1670,3 +1670,241 @@ async fn sweep_rests_after_unsent() {
     );
     assert_eq!(counted.await, 0);
 }
+
+/// The `bb_bigbrotr_admitted_total` count of `result`.
+fn verdicts(role: &Role, result: &str) -> u64 {
+    role.verdicts
+        .admitted
+        .get_or_create(&metrics::Verdict {
+            result: result.to_owned(),
+        })
+        .get()
+}
+
+/// The method and the `rejected` map, as `reason=count` joined by commas, of each closed session row of `relay` that
+/// counts a reject.
+async fn rejected_by_method(db: &TempDb, relay: RelayId) -> Vec<(String, String)> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(method), arrayStringConcat(arraySort(arrayMap((k, n) -> concat(k, '=', toString(n)), \
+             mapKeys(rejected), mapValues(rejected))), ',') FROM sessions FINAL \
+             WHERE relay = ? AND status != 'open' AND notEmpty(rejected) ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The signature, in hex, of each row of `id` in `events`: the rows as stored, with no `FINAL`, so a second copy of
+/// the id shows as a second row.
+async fn body_sigs(db: &TempDb, id: &EventId) -> Vec<String> {
+    db.clickhouse()
+        .query("SELECT lower(hex(sig)) FROM events WHERE id = unhex(?)")
+        .bind(hex::encode(id.0))
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+// neg::forged_body_counted (#2046, the record review of `verification` on #612). Property: the rejects of a NIP-77 body
+// fetch reach each counter of docs/spec/collect.md#verification ("Where counters go") once. One NIP-77 replay relay F
+// in `Hostile::ForgedCopy` holds one event E of 2023-11, so its `neg` session of 2023-11 wants E and asks F for it; F
+// sends E, then E with another, invalid signature. Hostile: the forged copy of an asked id. Oracles: `bad_sig` 1 in
+// `bb_bigbrotr_admitted_total`, in F's `invalid` of the day (the board of the stage) and in the `rejected` of F's `neg`
+// row of 2023-11, the one row of F with a count; E has one body row, with its valid signature (the raw rows, no FINAL,
+// so a second one would show), and one sighting, on F by `req`; the mode text of `Hostile::ForgedCopy`; the record
+// read with SQL of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forged_body_counted() {
+    let db = TempDb::new().await;
+    let e = synthetic(1).remove(0);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: vec![e.clone()],
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::ForgedCopy],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let f = relays[0].0;
+    let before = crate::date::now_ms();
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    let db = &db;
+    role.until("F's neg row of 2023-11", || async {
+        november_neg(db, f).await.is_some()
+    })
+    .await;
+    let after = crate::date::now_ms();
+    assert_eq!(verdicts(&role, "bad_sig"), 1);
+    assert_eq!(
+        role.board.invalid_between(before, after),
+        HashMap::from([(f, BTreeMap::from([("bad_sig".to_owned(), 1)]))])
+    );
+    role.stop().await;
+
+    assert_eq!(
+        november_neg(db, f).await,
+        Some(("ok".to_owned(), 1, 0, String::new()))
+    );
+    assert_eq!(
+        rejected_by_method(db, f).await,
+        [("neg".to_owned(), "bad_sig=1".to_owned())]
+    );
+    assert_eq!(body_sigs(db, &e.id).await, [hex::encode(e.sig)]);
+    assert_eq!(
+        sightings_of(db, &e.id).await,
+        BTreeSet::from([(f.0, "req".to_owned())])
+    );
+}
+
+// neg::forged_sweep_counted (#2046). Property: the rejects of a request of the sweep reach the metric and the day of
+// the relay that served them, and no session row (the sweep has none); a forged body is no body, so the `wanted` rows
+// of its id stay until a valid body comes, then go after its sightings. Event E of 2023-10, below `since`, so no NEG
+// session wants it, has a `wanted` row on two NIP-77 replay relays: G holds only E with a false signature, F plays
+// `Hostile::ForgedCopy` and holds E. The sweep asks G first (the lower relay id, no bytes served on the plan's clock),
+// then F; the tap holds F's reports from its copy of E. Hostile: G serves a forged body of an asked id, F a forged
+// copy after the valid one. Race: the test reads the record while F's body is on its way. Oracles: the metric, the
+// board of the stage, `wanted`, `events`, `sightings` and `sessions FINAL` read with SQL of this test;
+// docs/spec/collect.md#sweep, #verification ("Where counters go"); the mode text of `Hostile::ForgedCopy`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forged_sweep_counted() {
+    let db = TempDb::new().await;
+    let e = synthetic_at(1, OCT_15).remove(0);
+    let mut forged = e.clone();
+    forged.sig[0] ^= 1;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![Hostile::ForgedCopy],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    net.publish(0, forged);
+    net.publish(1, e.clone());
+    let relays = relays(&db, &net).await;
+    let (g, f) = (relays[0].0, relays[1].0);
+    assert!(g < f, "the fetch asks G first only when its id is lower");
+    for relay in [g, f] {
+        db.store()
+            .want(relay, SystemTime::now(), &[e.id])
+            .await
+            .unwrap();
+    }
+    let rows = || async { (wanted_rows(&db, g).await, wanted_rows(&db, f).await) };
+    let wiring = Wiring {
+        hold_from: vec![(f, Trigger::Copy(e.id))],
+        ..Wiring::default()
+    };
+    let before = crate::date::now_ms();
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("F's copy of E held", || async {
+        !tapped.lock().unwrap().held_from.is_empty()
+    })
+    .await;
+    // G's answer came before F was asked: its count is in, and both rows stay.
+    assert_eq!(
+        (times_asked(&net, 0, &e.id), times_asked(&net, 1, &e.id)),
+        (1, 1)
+    );
+    assert_eq!(verdicts(&role, "bad_sig"), 1);
+    assert_eq!(
+        role.board.invalid_between(before, crate::date::now_ms()),
+        HashMap::from([(g, BTreeMap::from([("bad_sig".to_owned(), 1)]))])
+    );
+    assert_eq!(rows().await, (1, 1));
+    assert!(sightings_of(&db, &e.id).await.is_empty());
+
+    role.release(f);
+    role.until("E's rows gone after its sightings", || async {
+        rows().await == (0, 0) && sightings_of(&db, &e.id).await.len() == 2
+    })
+    .await;
+    let after = crate::date::now_ms();
+    assert_eq!(verdicts(&role, "bad_sig"), 2);
+    let one = BTreeMap::from([("bad_sig".to_owned(), 1)]);
+    assert_eq!(
+        role.board.invalid_between(before, after),
+        HashMap::from([(g, one.clone()), (f, one)])
+    );
+    role.stop().await;
+
+    assert_eq!(
+        sightings_of(&db, &e.id).await,
+        BTreeSet::from([(f.0, "req".to_owned()), (g.0, "neg".to_owned())])
+    );
+    assert_eq!(body_sigs(&db, &e.id).await, [hex::encode(e.sig)]);
+    for relay in [g, f] {
+        assert!(rejected_by_method(&db, relay).await.is_empty());
+    }
+    assert_eq!(
+        (times_asked(&net, 0, &e.id), times_asked(&net, 1, &e.id)),
+        (1, 1)
+    );
+}
+
+// neg::forged_fetch_voids_rows (#2046, the review of 2e1e9228). Property: a NEG session that a body request to its own
+// relay ends `violation` leaves no `wanted` row of its relay: the rows go before its final row, so nothing asks the
+// relay for those ids again (docs/spec/collect.md#sessions, the status `violation`: "its wanted rows are deleted").
+// One NIP-77 replay relay F holds only forged copies, each with an invalid signature, of 10 events of 2023-11: its
+// `neg` session of 2023-11 wants the 10 ids, and its one body request gets 10 bad signatures in 10 copies, past the 1%
+// rule. Hostile: no body of F is valid. Race: the test reads `wanted` when the final row is in the record; the
+// violation wait of 15 min, at 1 s of plan time a step, outlasts the test, so no second session of F wants the ids
+// again. Oracles: `sessions FINAL` and `wanted`, read with SQL of this test; the request log of F; the bound of the
+// rule (more than 1% and at least 10, docs/spec/collect.md#verification).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forged_fetch_voids_rows() {
+    let db = TempDb::new().await;
+    let events = synthetic(10);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    for e in &events {
+        let mut forged = e.clone();
+        forged.sig[0] ^= 1;
+        net.publish(0, forged);
+    }
+    let relays = relays(&db, &net).await;
+    let f = relays[0].0;
+    let wiring = Wiring {
+        step_s: 1,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let violations = || async {
+        let mut rows = neg_rows(&db, f).await;
+        rows.retain(|(status, ..)| status == "violation");
+        rows
+    };
+    role.until("F's violation row", || async {
+        !violations().await.is_empty()
+    })
+    .await;
+    assert_eq!(wanted_rows(&db, f).await, 0);
+    role.stop().await;
+
+    assert_eq!(violations().await, [("violation".to_owned(), DEC_1, DEC_1)]);
+    assert_eq!(
+        rejected_by_method(&db, f).await,
+        [("neg".to_owned(), "bad_sig=10".to_owned())]
+    );
+    assert_eq!(wanted_rows(&db, f).await, 0);
+    for e in &events {
+        assert_eq!(times_asked(&net, 0, &e.id), 1);
+        assert!(body_sigs(&db, &e.id).await.is_empty());
+    }
+}
