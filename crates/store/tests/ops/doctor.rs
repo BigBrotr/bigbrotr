@@ -1307,6 +1307,62 @@ async fn stored_invariants() {
     assert_eq!(record_checks(&doctor_on(&db, today, true).await.1), (1, 1));
 }
 
+/// The `config_log` row of a start of collect at `at_ms` with `provenance` (`all` or `off`).
+async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
+    db.clickhouse()
+        .query(
+            "INSERT INTO config_log (at, config_hash, provenance, levels) \
+             VALUES (fromUnixTimestamp64Milli(?), '', ?, '{}')",
+        )
+        .bind(at_ms)
+        .bind(provenance)
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property (#2161; docs/spec/data.md#write-chain: `events_without_sighting` is checked outside `off` periods): a body
+// with no sighting on an insert day that had provenance `off` for any part of it is no fault; one on a day of
+// provenance `all` is. The periods: `all` from D 00:00, `off` from D + 1 01:00, `all` from D + 2 00:00, `off` from
+// D + 3 01:00 with no end; so D + 1 and D + 3 are `off`, and D + 2, whose day starts as the `off` period ends, is
+// `all`. One body with no sighting on each of D to D + 3: doctor counts the two of D and D + 2 on the open days and
+// with `--full`; the stored checks of the closed days hold 1, 0 and 1; doctor then counts 2 from them and the open
+// day D + 3. Before the fix every path counted 4. Source of truth: the periods and the bodies written here with SQL,
+// and the rule of the spec (provenance `all` on day d).
+#[tokio::test]
+async fn provenance_off_days_left_out() {
+    let db = TempDb::new().await;
+    record(&db, &synthetic(5)).await;
+    let hour = 3_600_000;
+    for (day, after, provenance) in [
+        (D, 0, "all"),
+        (D + 1, hour, "off"),
+        (D + 2, 0, "all"),
+        (D + 3, hour, "off"),
+    ] {
+        config_start(&db, i64::from(day) * DAY_MS + after, provenance).await;
+    }
+    for (byte, day) in (0xc0..).zip(D..=D + 3) {
+        body(&db, day, byte).await;
+    }
+    let today = D + 3;
+    for full in [false, true] {
+        let (exit, doc) = doctor_on(&db, today, full).await;
+        assert_eq!((exit, record_checks(&doc)), (3, (0, 2)), "--full {full}");
+    }
+    assert_eq!(check_closed(&db, today).await, vec![D, D + 1, D + 2]);
+    let stored: Vec<(Day, i64)> = stored_rows(&db)
+        .await
+        .into_iter()
+        .filter(|(_, name, _)| name == "events_without_sighting")
+        .map(|(ins, _, value)| (ins, value))
+        .collect();
+    assert_eq!(stored, vec![(D, 1), (D + 1, 0), (D + 2, 1)]);
+    let (exit, doc) = doctor_on(&db, today, false).await;
+    assert_eq!((exit, record_checks(&doc)), (3, (0, 2)));
+    assert_eq!(doc.invariants_checked_to.as_deref(), Some("2026-12-11"));
+}
+
 /// Breaks the first active part of `table` on disk and loads the table again, as a server start after a lost write
 /// does: the engine sets the part aside in `detached/` with the reason `broken-on-start`. The part is a file of the
 /// engine's own disk, so the test cuts it inside the ClickHouse container of compose.yaml, which its host name
