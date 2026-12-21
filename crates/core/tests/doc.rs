@@ -2256,8 +2256,9 @@ fn inline(file: &str, anchor: &str, marker: &str) -> String {
 /// Property: the JSON examples of the v0.5 fields in the specification read into their types and are written back
 /// with the same keys in the same order, and are valid under the schemas: the documents of api.md#res-event,
 /// #res-sightings, #res-relays, #res-relay and #res-stats (`stats.relay`, `stats.delay`, `count_by`
-/// `held_at_last_audit`), the absent items of #res-sightings with each of their three proofs, and the excerpt of
-/// `bigbrotr.relay/1` in census.md#reading, whose keys come back in its order with the same values.
+/// `held_at_last_audit`), the absent items of #res-sightings with each of their three proofs (a retention proof with
+/// and without `served_before`; one with another cause is refused), and the excerpt of `bigbrotr.relay/1` in
+/// census.md#reading, whose keys come back in its order with the same values.
 /// Source of truth: the text of api.md and census.md. The golden documents are these examples with their elisions
 /// filled (`fills` checks each against its example), so a golden file that drifts from the text fails here.
 #[test]
@@ -2317,7 +2318,8 @@ fn v05_examples_round_trip() {
         reads_back("stats.replication", &text);
     }
 
-    // The absent items: a proof by a session, by a transition with its cause, by a retention horizon.
+    // The absent items: a proof by a session, by a transition with its cause, by a retention horizon of a relay that
+    // served the event (`stopped`) and of one that never served it (`absent` only, `served_before` null).
     let absent = section("api.md", "res-sightings");
     let mut items: Vec<String> = absent
         .lines()
@@ -2325,6 +2327,11 @@ fn v05_examples_round_trip() {
         .map(str::to_owned)
         .collect();
     items.push(inline("api.md", "res-sightings", "A retention proof: `"));
+    items.push(inline(
+        "api.md",
+        "res-sightings",
+        "One of a relay that never served the event: `",
+    ));
     let mut proofs = BTreeSet::new();
     for line in &items {
         let item: Sighting = serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -2341,14 +2348,31 @@ fn v05_examples_round_trip() {
             proofs.insert(match proof {
                 Proof::Session { .. } => "session",
                 Proof::Transition { .. } => "transition",
-                Proof::Retention { .. } => "retention",
+                Proof::Retention {
+                    served_before: Some(_),
+                    ..
+                } => "retention, served before",
+                Proof::Retention {
+                    served_before: None,
+                    ..
+                } => "retention, never served",
             });
         }
     }
     assert_eq!(
         proofs,
-        BTreeSet::from(["session", "transition", "retention"])
+        BTreeSet::from([
+            "session",
+            "transition",
+            "retention, served before",
+            "retention, never served"
+        ])
     );
+    // A retention proof has the cause `retention` and no other.
+    let never = items.last().unwrap();
+    assert!(never.contains(r#""cause":"retention""#));
+    let other = never.replace(r#""cause":"retention""#, r#""cause":"unexplained""#);
+    assert!(serde_json::from_str::<Sighting>(&other).is_err(), "{other}");
 
     // census.md#reading: an excerpt of the relay document. Its keys, set in the golden relay, come back in its order
     // with the same values.
