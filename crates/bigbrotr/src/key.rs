@@ -15,7 +15,7 @@ use bigbrotr_core::sign::SecretKey;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::{Failure, KeyCmd, Out, Style, confirm};
+use crate::cli::{Failure, KeyCmd, Out, Style, confirmed};
 use crate::date::{Date, unix_ms};
 use crate::render::form::{DOT, clock, day};
 
@@ -494,19 +494,15 @@ fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
 fn new(path: &Path, given: Option<&str>, out: &Out) -> Result<u8, Failure> {
     const COMMAND: &str = "key new identity";
     const EFFECT: &str = "replaces the identity of this installation";
-    confirm(COMMAND, EFFECT, "identity", given)?;
     let today = Date::today();
-    if given.is_none() {
-        let answer = out.ask(|_| question(path, today), "Type \"identity\" to confirm: ");
-        let Some(answer) = answer else {
-            return Err(Failure::usage(
-                "key new identity needs the key name to go on".into(),
-                "the input ended before an answer; nothing was changed".into(),
-                vec!["--confirm=identity".into()],
-            ));
-        };
-        confirm(COMMAND, EFFECT, "identity", Some(&answer))?;
-    }
+    confirmed(
+        out,
+        (COMMAND, EFFECT),
+        "identity",
+        given,
+        |_| question(path, today),
+        "Type \"identity\" to confirm: ",
+    )?;
     let key = random_key().map_err(|e| {
         Failure::internal(
             "the random source of the kernel cannot be read".into(),

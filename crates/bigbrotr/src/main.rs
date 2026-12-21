@@ -20,12 +20,18 @@ mod config;
 mod date;
 mod deploy;
 mod doc;
+mod event;
 mod key;
 mod logs;
 mod maintain;
 mod metrics;
 mod probe;
 mod prune;
+// The SQL rows of the read tests, shared with the process tests of `tests/read.rs`.
+#[cfg(test)]
+#[path = "../tests/common/record.rs"]
+mod record;
+mod relay;
 mod render;
 mod status;
 
@@ -118,35 +124,15 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // run them yet; the work of each is the issue named on its line.
         // `relay sync` goes to the collect scheduler (#1439).
         Command::Relay(RelayCmd::Sync { .. }) => ended(unbuilt("relay sync"), out),
-        // #636: event and the relay commands.
-        Command::Event(args) => ended(
-            event_reference(&args.reference).and_then(|_| unbuilt("event")),
-            out,
-        ),
-        Command::Relay(RelayCmd::List(_)) => ended(unbuilt("relay list"), out),
-        Command::Relay(RelayCmd::Show(args)) => ended(
-            cli::relay_url(&args.url).and_then(|_| unbuilt("relay show")),
-            out,
-        ),
-        Command::Relay(RelayCmd::Add(_)) => ended(unbuilt("relay add"), out),
-        Command::Relay(RelayCmd::Block { url, confirm }) => ended(
-            cli::relay_url(&url)
-                .and_then(|url| {
-                    cli::confirm(
-                        "relay block",
-                        "changes what is collected",
-                        url.host(),
-                        confirm.as_deref(),
-                    )
-                })
-                .and_then(|()| unbuilt("relay block")),
-            out,
-        ),
-        Command::Relay(RelayCmd::Unblock { url }) => ended(
-            cli::relay_url(&url).and_then(|_| unbuilt("relay unblock")),
-            out,
-        ),
-        Command::Relay(RelayCmd::Normalize { .. }) => ended(unbuilt("relay normalize"), out),
+        Command::Event(args) => event::command(&args, out),
+        Command::Relay(RelayCmd::List(args)) => relay::list(&args, global, out),
+        Command::Relay(RelayCmd::Show(args)) => relay::show(&args, global, out),
+        Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
+        Command::Relay(RelayCmd::Block { url, confirm }) => {
+            relay::block(&url, confirm.as_deref(), out)
+        }
+        Command::Relay(RelayCmd::Unblock { url }) => relay::unblock(&url, out),
+        Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, out),
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),

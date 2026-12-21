@@ -1,0 +1,467 @@
+//! `bigbrotr event` and the `bigbrotr relay` commands as processes on the engines of compose.yaml
+//! (docs/spec/cli.md#event, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test database, as the CLI
+//! reads it in an installation; the rows are written with the SQL of `common/record.rs`, never with product code.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+#[path = "common/record.rs"]
+mod record;
+
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+use bigbrotr_replay::{Config, Rate, Server};
+use bigbrotr_store::testkit::TempDb;
+use serde_json::Value;
+
+use common::role::{RELAYS_AT, clickhouse_url, hosts, postgres_url, urls};
+use record::{DAY, Ev, HOUR, MIN, R};
+
+/// The file of `-c`: `relays` as the list of `[collect] relays`.
+fn config(db: &TempDb, name: &str, relays: &[&str], key: Option<u32>) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("read");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}-{name}.toml", db.name()));
+    let list: Vec<String> = relays.iter().map(|u| format!("\"{u}\"")).collect();
+    let key = key.map_or(String::new(), |k| {
+        format!("new_connections_per_second = {k}\n")
+    });
+    std::fs::write(
+        &path,
+        format!(
+            "[collect]\nrelays = [{}]\n[resources]\nmemory = \"8GB\"\n{key}",
+            list.join(", ")
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// The environment of a command on the test pair of `db`: ClickHouse as its reader, the file `config`.
+async fn env(db: &TempDb, config: &std::path::Path) -> Vec<(&'static str, String)> {
+    vec![
+        ("BIGBROTR_CONFIG", config.display().to_string()),
+        (
+            "BIGBROTR_SEEDS",
+            common::seeds(100_000).display().to_string(),
+        ),
+        (
+            "BIGBROTR_CLICKHOUSE_URL",
+            clickhouse_url(db, &db.reader().await),
+        ),
+        ("BIGBROTR_POSTGRES_URL", postgres_url(db)),
+    ]
+}
+
+/// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once).
+fn bigbrotr(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(args)
+        .env_remove("BIGBROTR_CLICKHOUSE_URL")
+        .env_remove("BIGBROTR_POSTGRES_URL")
+        .env_remove("BIGBROTR_CONFIG")
+        .env_remove("BIGBROTR_SEEDS")
+        .envs(env.iter().map(|(k, v)| (*k, v)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8(b.to_vec()).unwrap()
+}
+
+/// The `type` of the problem that `--json` prints on stdout.
+fn problem(out: &Output) -> String {
+    let doc: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
+    doc["type"].as_str().unwrap().to_owned()
+}
+
+/// The rows of PostgreSQL that a user transition writes, for `url`: relay, candidate and log rows.
+async fn written(db: &TempDb, url: &str) -> (i64, i64, i64) {
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT (SELECT count(*) FROM relay WHERE url = $1), (SELECT count(*) FROM candidate WHERE url = $1), \
+               (SELECT count(*) FROM relay_state_log)",
+            &[&url],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2))
+}
+
+// Property: an id that the record does not hold exits 4 with the problem `not-found`; while a day of `id_index` is
+// marked for a rebuild the same id exits 1 with `index-incomplete`, because "not found" cannot be said. `relay add` of
+// one URL that rule R1 refuses (2,049 characters) exits 3 and writes no candidate. `relay block` with no answer on
+// stdin, or with `--confirm` of another host, exits 2 and writes nothing; with `--confirm=<host>` the relay is
+// `blocked`. Source of truth: docs/spec/cli.md#exit-codes, docs/spec/api.md#errors, docs/spec/census.md#url-rules (R1)
+// and docs/spec/cli.md#relay (the confirmation), against the rows read here.
+#[tokio::test]
+async fn exit_codes() {
+    let db = record::database().await;
+    let file = config(&db, "exit", &["wss://listed.example.net"], None);
+    let env = env(&db, &file).await;
+    let missing = record::hex_of(9, 9);
+    let out = bigbrotr(&["--json", "event", &missing], &env, "");
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
+    assert_eq!(problem(&out), "/docs/problems#not-found");
+    record::pg(
+        &db,
+        &format!(
+            "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', {}, now())",
+            record::now_ms() / DAY
+        ),
+    )
+    .await;
+    let out = bigbrotr(&["--json", "event", &missing], &env, "");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(problem(&out), "/docs/problems#index-incomplete");
+    let out = bigbrotr(&["event", &missing], &env, "");
+    assert!(
+        text(&out.stderr).contains(&format!("bigbrotr event {missing} --scan --since")),
+        "{}",
+        text(&out.stderr)
+    );
+
+    let long = format!("wss://relay.example.com/{}", "a".repeat(2_049 - 24));
+    assert_eq!(long.chars().count(), 2_049);
+    let out = bigbrotr(&["relay", "add", &long], &env, "");
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("(R1)"), "{}", text(&out.stdout));
+    let candidates: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM candidate", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(candidates, 0);
+
+    let url = "wss://spam.example.net";
+    for args in [
+        vec!["relay", "block", url],
+        vec!["relay", "block", url, "--confirm=other.example.net"],
+    ] {
+        let out = bigbrotr(&args, &env, "");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(written(&db, url).await, (0, 0, 0), "{args:?}");
+    }
+    let out = bigbrotr(&["relay", "block", url], &env, "");
+    assert!(
+        text(&out.stderr).contains("--confirm=spam.example.net"),
+        "{}",
+        text(&out.stderr)
+    );
+    let out = bigbrotr(
+        &["relay", "block", url, "--confirm=spam.example.net"],
+        &env,
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let state: String = db
+        .postgres()
+        .query_one("SELECT state::text FROM relay WHERE url = $1", &[&url])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(state, "blocked");
+}
+
+// Property: `relay show` of a relay in each case of docs/spec/census.md#reading prints the exact text of its line: a
+// run of HTTP 429 with `Retry-After` shorter than 7 days whose pause is in force, a run of 8 days of HTTP 403 with
+// `cf-mitigated`, 2 limited rounds in 24 h (HTTP 503 without `Retry-After` while a socket to the host was open), and a
+// listed relay whose host has 40 active relays. Outside a terminal the label and the text are one tab apart
+// (docs/spec/cli.md#output). Source of truth: the six lines of docs/spec/census.md#reading, copied, with the times of
+// the rows written here; docs/spec/census.md#refusals and #pace for the cases.
+#[tokio::test]
+async fn refusal_lines() {
+    let db = record::database().await;
+    let now = record::now_ms();
+    let mut relays = vec![
+        R::active(1, "wss://p.example", 1, "up"),
+        R::active(2, "wss://cf.example", 2, "up"),
+        R::active(3, "wss://o.example", 3, "up"),
+        R::active(4, "wss://big.example", 4, "up"),
+    ];
+    relays.extend((5..44).map(|n| R::active(n, &format!("wss://big.example/p{n}"), 4, "up")));
+    record::registry(&db, &relays, now).await;
+    record::rounds(&db, now - 15 * DAY, now).await;
+    let mut rows = Vec::new();
+    for (relay, days, http) in [(1, 6, 429), (2, 8, 403)] {
+        let since = now - days * DAY;
+        rows.extend(record::answered(relay, relay, since - HOUR));
+        let mut at = since;
+        while at < now - HOUR {
+            let mut round = record::refused_round(relay, relay, at, http);
+            if http == 403 {
+                round[0].cf_mitigated = Some("challenge");
+            } else {
+                round[0].retry_after = Some("600");
+            }
+            rows.extend(round);
+            at += 12 * HOUR;
+        }
+        let until = if relay == 1 {
+            now + 10 * MIN
+        } else {
+            now - HOUR
+        };
+        record::status(&db, relay, ("refused", now - MIN), Some(since), Some(until)).await;
+    }
+    // 3: answered a day before, then two rounds of 503 with no Retry-After while 2 sockets to the host were open
+    rows.extend(record::answered(3, 3, now - 2 * DAY));
+    for at in [now - 10 * HOUR, now - 5 * HOUR] {
+        let mut round = record::refused_round(3, 3, at, 503);
+        round[0].host_sockets = 2;
+        rows.extend(round);
+    }
+    record::checks(&db, &rows).await;
+    let file = config(
+        &db,
+        "refusal",
+        &[
+            "wss://p.example",
+            "wss://cf.example",
+            "wss://o.example",
+            "wss://big.example",
+        ],
+        None,
+    );
+    let env = env(&db, &file).await;
+    let cases = [
+        (
+            "wss://p.example",
+            format!(
+                "refused\tpaused (rate limit) until {} (HTTP 429 with Retry-After 600)",
+                record::time(now + 10 * MIN)
+            ),
+        ),
+        (
+            "wss://cf.example",
+            format!(
+                "refused\tblocked by the CDN's bot protection since {} (HTTP 403, cf-mitigated challenge; one \
+                 connection a day)",
+                record::date(now - 8 * DAY)
+            ),
+        ),
+        (
+            "wss://o.example",
+            "limited\t2 rounds in 24 h: new connections fail while the sockets of this installation get answers \
+             (HTTP 503 without Retry-After)"
+                .to_owned(),
+        ),
+        (
+            "wss://big.example",
+            "pace\tchecked every 60 min, not 30: host big.example has 40 active relays (host ceiling 60 new \
+             connections an hour)"
+                .to_owned(),
+        ),
+    ];
+    for (url, line) in cases {
+        let out = bigbrotr(&["relay", "show", url], &env, "");
+        assert_eq!(out.status.code(), Some(0), "{url}: {}", text(&out.stderr));
+        let shown = text(&out.stdout);
+        assert!(
+            shown.lines().any(|l| l == line),
+            "{url}: no line {line:?} in\n{shown}"
+        );
+    }
+}
+
+// Property: `bigbrotr event` of an event whose content, tags and author fields hold markup, a terminal escape
+// sequence, C0 and C1 controls and U+202E prints no control byte but the line ends, and U+202E as the visible escape
+// `\u{202e}`; `--raw` prints it as JSON with no control byte and no U+202E, that reads back as the same content.
+// Source of truth: docs/spec/security.md#output (the fixture of `hostile_content_is_inert` and the test
+// `terminal_output_is_inert`), RFC 8259 section 7 (a `\u` escape is the same character).
+#[tokio::test]
+async fn terminal_output_is_inert() {
+    let db = record::database().await;
+    let hostile = "<script>alert(1)</script> \"><img src=x onerror=alert(1)> javascript:alert(1) \
+                   https://evil.example/i.png \u{1b}[31mred\u{202e}txt\u{7}bell\u{85}next\u{7f}del\ttab\r\n2nd line";
+    let e = Ev {
+        id: record::hex_of(1, 1),
+        pubkey: record::hex_of(2, 1),
+        kind: 1,
+        created_at: u64::try_from(record::now_ms() / 1000).unwrap() - 600,
+        tags: vec![
+            vec!["t".into(), "a\u{202e}b\u{1b}[2J".into()],
+            vec!["client".into(), "<b>x</b>".into()],
+        ],
+        content: hostile.to_owned(),
+    };
+    record::event(&db, &e).await;
+    let file = config(&db, "inert", &["wss://listed.example.net"], None);
+    let env = env(&db, &file).await;
+    let out = bigbrotr(&["event", &e.id], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let shown = text(&out.stdout);
+    // Outside a terminal a tab parts the fields (docs/spec/cli.md#output); the tab of the content is an escape.
+    assert!(
+        !shown
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t'),
+        "{shown:?}"
+    );
+    assert!(shown.contains("del\\u{0009}tab"), "{shown}");
+    assert!(!shown.contains('\u{202e}'), "{shown:?}");
+    assert!(shown.contains("red\\u{202e}txt"), "{shown}");
+    assert!(shown.contains("\\u{001b}[31m"), "{shown}");
+
+    let out = bigbrotr(&["event", &e.id, "--raw"], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let raw = text(&out.stdout);
+    assert!(
+        !raw.trim_end_matches('\n').chars().any(char::is_control),
+        "{raw:?}"
+    );
+    assert!(!raw.contains('\u{202e}'), "{raw:?}");
+    let signed: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(signed["content"], hostile);
+    assert_eq!(signed["tags"][0][1], "a\u{202e}b\u{1b}[2J");
+}
+
+// Property: `relay add <url>` validates a replay relay in the CLI process: it becomes an `active` relay with a
+// `validated` log row and source `operator`, with no census running; a second add of it is `known` and writes nothing.
+// `relay block` then `relay unblock` leave it `dormant` with the same id. With `[resources] new_connections_per_second
+// = 0`, `relay add --file` of the list exits 2 with the rule of `config check` and dials nothing. Source of truth:
+// docs/spec/cli.md#relay, docs/spec/census.md#validation and #life-cycle, docs/spec/config.md#resources (1 to 1,000),
+// the rows read here and the upgrade counters of the replay relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn add_block_unblock() {
+    let db = TempDb::new().await;
+    let net = Server::spawn_on(
+        RELAYS_AT,
+        Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap();
+    let listed = urls(&net);
+    let url = bigbrotr_core::url::canonical(&listed[0]).unwrap();
+    let list = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("read")
+        .join(format!("{}-urls.txt", db.name()));
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    std::fs::write(
+        &list,
+        format!("# one relay\n{}\n\n{}\n", listed[0], listed[0]),
+    )
+    .unwrap();
+    let mut env = env(
+        &db,
+        &config(&db, "zero", &["wss://listed.example.net"], Some(0)),
+    )
+    .await;
+    env.push(("BB_TEST_HOSTS", hosts(&listed)));
+    let out = bigbrotr(
+        &["relay", "add", "--file", list.to_str().unwrap()],
+        &env,
+        "",
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("new_connections_per_second"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(net.counters(0).upgrades.len(), 0);
+    assert_eq!(written(&db, url.as_str()).await, (0, 0, 0));
+
+    env[0].1 = config(&db, "add", &["wss://listed.example.net"], None)
+        .display()
+        .to_string();
+    let out = bigbrotr(&["--json", "relay", "add", &listed[0]], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["format"], "bigbrotr.relay.add/1");
+    assert_eq!(doc["items"][0]["result"], "added", "{doc}");
+    assert_eq!(doc["listed"]["add"][0], url.as_str(), "{doc}");
+    assert_eq!(net.counters(0).upgrades.len(), 1);
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT r.id, r.state::text, r.discovered_source, (SELECT count(*) FROM relay_state_log l \
+               WHERE l.relay = r.id AND l.reason = 'validated') FROM relay r WHERE r.url = $1",
+            &[&url.as_str()],
+        )
+        .await
+        .unwrap();
+    let id: i32 = row.get(0);
+    let (state, source, logged): (String, String, i64) = (row.get(1), row.get(2), row.get(3));
+    assert_eq!(
+        (state.as_str(), source.as_str(), logged),
+        ("active", "operator", 1)
+    );
+
+    let out = bigbrotr(&["--json", "relay", "add", &listed[0]], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["items"][0]["result"], "known", "{doc}");
+    assert_eq!(doc["items"][0]["relay"], id, "{doc}");
+    assert_eq!(
+        net.counters(0).upgrades.len(),
+        1,
+        "a known relay is not dialled"
+    );
+
+    let host = url.host().to_owned();
+    let out = bigbrotr(
+        &["relay", "block", url.as_str(), &format!("--confirm={host}")],
+        &env,
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out = bigbrotr(&["--json", "relay", "unblock", url.as_str()], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (doc["state"].clone(), doc["relay"].clone()),
+        (Value::from("dormant"), Value::from(id))
+    );
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT id, state::text FROM relay WHERE url = $1",
+            &[&url.as_str()],
+        )
+        .await
+        .unwrap();
+    let (after, state): (i32, String) = (row.get(0), row.get(1));
+    assert_eq!((after, state.as_str()), (id, "dormant"));
+    let logged: Vec<String> = db
+        .postgres()
+        .query(
+            "SELECT reason FROM relay_state_log WHERE relay = $1 ORDER BY at, reason",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(logged, ["validated", "relay-block", "relay-unblock"]);
+    // a URL that is no relay: exit 4
+    let out = bigbrotr(&["relay", "unblock", "wss://none.example.net"], &env, "");
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
+}

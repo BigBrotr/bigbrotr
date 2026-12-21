@@ -1,0 +1,176 @@
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+//! The dialer of the role in this process: a round of `cycle::run` on the engines of compose.yaml, with the engine
+//! addresses resolved as the role resolves them.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::net::{Ipv4Addr, TcpListener};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use bigbrotr_census::metrics::CensusMetrics;
+use bigbrotr_net::dial::Dns;
+use bigbrotr_replay::{Config, Rate, Server};
+use bigbrotr_store::chain;
+
+use super::*;
+
+use crate::record;
+
+/// The resolver of this test: each relay name to its address.
+struct Fixed(HashMap<String, Vec<IpAddr>>);
+
+impl Resolve for Fixed {
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        self.0.get(host).cloned().ok_or(Dns::NoName)
+    }
+}
+
+/// The clock of the rounds: a wait moves it to its end at once, so a round closes when its checks end and the next
+/// one starts at its end.
+struct Jump(AtomicI64);
+
+impl chain::Clock for Jump {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.0.fetch_max(at_ms, Ordering::SeqCst);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+// Property: the dialer of the role (`census::net`, with the engine addresses that the role resolves from the engine
+// URLs) runs a round of `cycle::run` whose open and read checks of two replay relays are stored `ok`, and refuses the
+// relay whose name resolves to the engine address 127.0.0.1: its `open` row fails with `blocked-address` and its
+// listener gets no TCP connection, on a port that is no engine port. A `test-dial` build allows all of loopback, so
+// the refusal is the engine rule. Source of truth: docs/spec/census.md#dial-guard (step 8) and #check-result, the rows
+// read here and the kernel queue of the listener.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checks_dial() {
+    let db = record::database().await;
+    let now = record::now_ms();
+    let mut names = HashMap::new();
+    let mut nets = Vec::new();
+    let mut relays = Vec::new();
+    for i in 0..2u8 {
+        let ip = Ipv4Addr::new(127, 1, 4, i + 1);
+        let net = Server::spawn_on(
+            ip,
+            Config {
+                corpus: Vec::new(),
+                relays: 1,
+                rate: Rate::off(),
+                hostile: Vec::new(),
+                classes: Vec::new(),
+                served_log: None,
+            },
+        )
+        .await
+        .unwrap();
+        let name = format!("r{i}.dial.test");
+        names.insert(name.clone(), vec![IpAddr::V4(ip)]);
+        let id = u32::from(i) + 1;
+        relays.push(record::R::active(
+            id,
+            &format!("ws://{name}:{}", net.addr(0).port()),
+            id,
+            "up",
+        ));
+        nets.push(net);
+    }
+    let trap = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    trap.set_nonblocking(true).unwrap();
+    names.insert(
+        "trap.dial.test".into(),
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+    );
+    let trap_url = format!("ws://trap.dial.test:{}", trap.local_addr().unwrap().port());
+    relays.push(record::R::active(3, &trap_url, 3, "up"));
+    record::registry(&db, &relays, now).await;
+
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
+    let hosts = engine_hosts(&ch, &db.postgres_url()).unwrap();
+    let engines = engine_addresses(&hosts, &Resolver::new().unwrap(), Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(
+        engines.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        "{engines:?}"
+    );
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+    let gap = Duration::from_millis(200);
+    let net = net(
+        engines,
+        Fixed(names),
+        clock,
+        &NetMetrics::default(),
+        coordination,
+        gap,
+    );
+    let store = db.store_as("census").await;
+    let held = cycle::start(&store).await.unwrap();
+    let metrics = CensusMetrics::default();
+    // The rounds of one period of 30 min after the first slice: each `active` relay has one check point in it
+    // (docs/spec/census.md#pace, rule 1).
+    let last = (cycle::slice_end(now) + 30 * 60_000) / 1_000;
+    let stop = async {
+        while metrics.last_round_timestamp_seconds.get() < last {
+            tokio::task::yield_now().await;
+        }
+    };
+    cycle::run(
+        &store,
+        held,
+        &net,
+        false,
+        &Jump(AtomicI64::new(now)),
+        &metrics,
+        stop,
+    )
+    .await
+    .unwrap();
+
+    let rows: Vec<(u32, String, String, String)> = db
+        .clickhouse()
+        .query("SELECT relay, toString(type), toString(status), toString(reason) FROM checks ORDER BY relay, type")
+        .fetch_all()
+        .await
+        .unwrap();
+    let of = |relay: u32| -> Vec<(String, String, String)> {
+        rows.iter()
+            .filter(|r| r.0 == relay)
+            .map(|r| (r.1.clone(), r.2.clone(), r.3.clone()))
+            .collect()
+    };
+    // A relay whose check point falls in the first, partial slice has a second one in the last round.
+    for (relay, n) in [(1, &nets[0]), (2, &nets[1])] {
+        let kinds = of(relay);
+        let opens = kinds.iter().filter(|k| k.0 == "open").count();
+        assert!(opens >= 1, "{rows:?}");
+        assert!(kinds.iter().all(|k| k.1 == "ok"), "{rows:?}");
+        assert_eq!(
+            kinds.iter().filter(|k| k.0 == "read").count(),
+            opens,
+            "{rows:?}"
+        );
+        let c = n.counters(0);
+        assert_eq!(
+            (c.upgrades.len(), usize::try_from(c.eoses).unwrap()),
+            (opens, opens)
+        );
+    }
+    let trapped = of(3);
+    assert!(
+        trapped.contains(&("open".into(), "fail".into(), "blocked-address".into())),
+        "{rows:?}"
+    );
+    assert!(
+        matches!(trap.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the engine address got a connection"
+    );
+}

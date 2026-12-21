@@ -1,0 +1,680 @@
+#![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
+
+//! `relay add` in this process on a paused clock: the pace of a list, the open of one URL, and the rules of each
+//! result; and the documents of the relay commands rendered from what they print with `--json`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use bigbrotr_net::addr::Clock;
+use bigbrotr_net::dial::{Dns, Guard, Resolve};
+use bigbrotr_replay::{Config, Handle, Rate, Server};
+use bigbrotr_store::chain;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::testkit::TempDb;
+use tokio::time::Instant as Tick;
+
+use super::add::{self, AddItem, AddResult};
+use crate::config;
+use crate::date::Date;
+
+/// 2026-12-09 22:00:00 UTC: an hour boundary.
+const HOUR: i64 = 1_796_853_600_000;
+/// The deadline of a test on the wall clock: far above what each run takes, so only a run that waits for a time that
+/// never comes reaches it.
+const DEADLINE: Duration = Duration::from_secs(180);
+
+/// The census gap of `[resources] new_connections_per_second = key`, from a file read as `config check` reads it.
+fn census_gap(key: usize) -> Duration {
+    let example = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/example.toml"
+    ))
+    .unwrap();
+    let text = format!("{example}\n").replacen(
+        "[resources]\n",
+        &format!("[resources]\nnew_connections_per_second = {key}\n"),
+        1,
+    );
+    assert_ne!(
+        text,
+        format!("{example}\n"),
+        "the example has no [resources] table"
+    );
+    let path = std::env::temp_dir().join(format!(
+        "bigbrotr-relay-add-{}-{key}.toml",
+        std::process::id()
+    ));
+    std::fs::write(&path, text).unwrap();
+    let seeds = config::seeds::parse(
+        "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.damus.io  # 0.178 1\n",
+    )
+    .unwrap();
+    let checked = config::check(
+        &path,
+        Date::parse_day("2027-01-21").unwrap(),
+        Some(Ok(seeds)),
+    );
+    std::fs::remove_file(&path).unwrap();
+    let (_, derived) = checked.valid.or(checked.unbuilt).unwrap();
+    derived.census_gap
+}
+
+/// The resolver of these tests: each host name to its addresses.
+#[derive(Default)]
+struct Fixed(HashMap<String, Vec<IpAddr>>);
+
+impl Resolve for Fixed {
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        self.0.get(host).cloned().ok_or(Dns::NoName)
+    }
+}
+
+/// The time of the table and of the writes: tokio's paused clock from `start`, at `base_ms` of the wall clock. Each
+/// sleep of the table keeps its deadline in `waits` until it ends or drops, so the driver knows the next turn.
+struct Turns {
+    start: Tick,
+    base_ms: i64,
+    waits: Arc<Mutex<BTreeMap<Tick, usize>>>,
+}
+
+impl Turns {
+    fn ms(&self) -> i64 {
+        self.base_ms + i64::try_from(self.start.elapsed().as_millis()).unwrap()
+    }
+
+    /// The wall time of a tokio instant of the run, in Unix ms.
+    fn unix_ms(&self, at: Tick) -> i64 {
+        self.base_ms + i64::try_from((at - self.start).as_millis()).unwrap()
+    }
+
+    /// The sleeps that run now and the earliest deadline among them.
+    fn waiting(&self) -> (usize, Option<Tick>) {
+        let waits = self.waits.lock().unwrap();
+        (waits.values().sum(), waits.keys().next().copied())
+    }
+}
+
+/// A sleep of the table, counted in `waits` while it runs.
+struct Wait {
+    sleep: Pin<Box<tokio::time::Sleep>>,
+    deadline: Tick,
+    waits: Arc<Mutex<BTreeMap<Tick, usize>>>,
+}
+
+impl Future for Wait {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.sleep.as_mut().poll(cx)
+    }
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        let mut waits = self.waits.lock().unwrap();
+        if let Some(n) = waits.get_mut(&self.deadline) {
+            *n -= 1;
+            if *n == 0 {
+                waits.remove(&self.deadline);
+            }
+        }
+    }
+}
+
+impl Clock for Turns {
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        self.ms()
+    }
+
+    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let deadline = Tick::now() + wait;
+        *self.waits.lock().unwrap().entry(deadline).or_default() += 1;
+        Box::pin(Wait {
+            sleep: Box::pin(tokio::time::sleep_until(deadline)),
+            deadline,
+            waits: Arc::clone(&self.waits),
+        })
+    }
+}
+
+impl chain::Clock for Turns {
+    fn now_ms(&self) -> i64 {
+        self.ms()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let after = Duration::from_millis(u64::try_from(at_ms - self.base_ms).unwrap_or(0));
+        Box::pin(tokio::time::sleep_until(self.start + after))
+    }
+}
+
+/// A replay relay on `ip` that answers `EOSE`.
+async fn replay_on(ip: Ipv4Addr) -> Handle {
+    Server::spawn_on(
+        ip,
+        Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// What a run of `relay add` gave: its items, and the wall time of each upgrade that the replay relays counted,
+/// sorted.
+struct Added {
+    items: Vec<AddItem>,
+    upgrades_ms: Vec<i64>,
+}
+
+/// `relay add` of `urls` with the census gap `census_gap`, from the wall time `base_ms`, on the relays `nets` whose
+/// names `hosts` resolves. The paused clock moves to the next turn only while each URL in flight waits for one: every
+/// relay that upgraded has sent its `EOSE`, and the URLs that sleep or upgraded are all of them (each host has one URL,
+/// and the list is below `PARALLEL`). So no open, read or close timeout of an attempt runs while the clock moves, and
+/// each open is at a turn of the pace. With `still`, the clock never moves: the run must end with no turn.
+async fn run(
+    db: &TempDb,
+    (hosts, nets): (Fixed, &[Handle]),
+    urls: &[String],
+    census_gap: Duration,
+    base_ms: i64,
+    still: bool,
+) -> Added {
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let writes = Coordination::connect(&db.postgres_url()).await.unwrap();
+    // From here the clock is tokio's, paused, and moves only by `advance`: a blocking task that runs keeps the
+    // runtime from moving it by itself (tokio::time::pause, "Preventing auto-advance").
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let blocker = tokio::task::spawn_blocking(move || {
+        let _ = held.recv();
+    });
+    tokio::time::pause();
+    let turns = Arc::new(Turns {
+        start: Tick::now(),
+        base_ms,
+        waits: Arc::default(),
+    });
+    let net = add::net(
+        Guard::default(),
+        hosts,
+        turns.clone(),
+        coordination,
+        (urls.len(), census_gap),
+    );
+    let first = Instant::now();
+    let drive = async {
+        loop {
+            tokio::task::yield_now().await;
+            assert!(first.elapsed() < DEADLINE, "relay add did not end");
+            let (sleeping, next) = turns.waiting();
+            let Some(next) = next.filter(|_| !still) else {
+                continue;
+            };
+            let (upgraded, eoses) = nets.iter().fold((0, 0), |(u, e), n| {
+                let c = n.counters(0);
+                (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
+            });
+            if upgraded == eoses && sleeping + upgraded >= urls.len() {
+                // tokio fires a timer at the end of the ms of its deadline: a deadline reached that has not fired
+                // yet takes one ms more.
+                let wait = next.saturating_duration_since(Tick::now());
+                tokio::time::advance(wait.max(Duration::from_millis(1))).await;
+            }
+        }
+    };
+    let items = tokio::select! {
+        items = add::run(urls, Arc::new(net), Arc::new(writes), turns.clone()) => items.unwrap(),
+        () = drive => unreachable!(),
+    };
+    let mut upgrades_ms: Vec<i64> = nets
+        .iter()
+        .flat_map(|n| n.counters(0).upgrades)
+        .map(|at| turns.unix_ms(at))
+        .collect();
+    upgrades_ms.sort_unstable();
+    tokio::time::resume();
+    drop(hold);
+    blocker.await.unwrap();
+    Added { items, upgrades_ms }
+}
+
+/// `n` replay relays that answer `EOSE`, each on a host and an address of its own (127.1.3.x), and their URLs.
+async fn listed(n: u8) -> (Fixed, Vec<Handle>, Vec<String>) {
+    let mut hosts = Fixed::default();
+    let mut nets = Vec::new();
+    let mut urls = Vec::new();
+    for i in 0..n {
+        let ip = Ipv4Addr::new(127, 1, 3, i + 1);
+        let net = replay_on(ip).await;
+        let name = format!("r{i}.add.test");
+        hosts.0.insert(name.clone(), vec![IpAddr::V4(ip)]);
+        urls.push(format!("ws://{name}:{}", net.addr(0).port()));
+        nets.push(net);
+    }
+    (hosts, nets, urls)
+}
+
+/// Each URL of the run is an `added` relay, and the registry holds it `active` with a `validated` log row.
+async fn all_added(db: &TempDb, added: &Added, urls: &[String]) {
+    assert_eq!(added.items.len(), urls.len());
+    for (item, url) in added.items.iter().zip(urls) {
+        assert_eq!(item.result, AddResult::Added, "{item:?}");
+        let canonical = bigbrotr_core::url::canonical(url).unwrap();
+        assert_eq!(item.url.as_deref(), Some(canonical.as_str()));
+        let row = db
+            .postgres()
+            .query_one(
+                "SELECT r.state::text, r.discovered_source, \
+                   (SELECT count(*) FROM relay_state_log l WHERE l.relay = r.id AND l.reason = 'validated') \
+                 FROM relay r WHERE r.url = $1",
+                &[&canonical.as_str()],
+            )
+            .await
+            .unwrap();
+        let state: String = row.get(0);
+        let source: String = row.get(1);
+        let logged: i64 = row.get(2);
+        assert_eq!(
+            (state.as_str(), source.as_str(), logged),
+            ("active", "operator", 1),
+            "{url}"
+        );
+    }
+}
+
+// Property: at the key 20 (the census gap of 200 ms), `relay add` of a list of 12 replay relays, each on an address of
+// its own, opens them at least 200 ms apart, and all 12 validate: a list never opens its connections at once beside
+// collect and the census. Source of truth: docs/spec/cli.md#relay and docs/spec/census.md#pace, rule 6 (a `relay add`
+// of more than one URL at the census part of the key: ⌈4,000 / 20⌉ = 200 ms), and the instants of the upgrades that
+// the replay relays counted, on the test clock.
+#[tokio::test]
+async fn add_list_paced() {
+    let db = TempDb::new().await;
+    let (hosts, nets, urls) = listed(12).await;
+    let gap = census_gap(20);
+    assert_eq!(gap, Duration::from_millis(200));
+    let added = run(&db, (hosts, &nets), &urls, gap, HOUR, false).await;
+    all_added(&db, &added, &urls).await;
+    let ups = &added.upgrades_ms;
+    assert_eq!(ups.len(), 12);
+    for pair in ups.windows(2) {
+        assert!(pair[1] - pair[0] >= 200, "{ups:?}");
+    }
+}
+
+// Property: at the key 1 (the census gap of 4 s), the same list of 12 opens at least 4 s apart, over 44 s that cross
+// the end of a UTC clock hour, and still all 12 validate: the wait for a turn is outside the timeouts of an attempt,
+// so a URL that waits is late, never failed. Source of truth: docs/spec/census.md#pace, rule 6 (⌈4,000 / 1⌉ = 4,000
+// ms; "a check that waits is late, never failed") and the upgrade instants of the replay relays.
+#[tokio::test]
+async fn add_list_late_not_failed() {
+    let db = TempDb::new().await;
+    let (hosts, nets, urls) = listed(12).await;
+    let gap = census_gap(1);
+    assert_eq!(gap, Duration::from_secs(4));
+    let added = run(&db, (hosts, &nets), &urls, gap, HOUR - 10_000, false).await;
+    all_added(&db, &added, &urls).await;
+    let ups = &added.upgrades_ms;
+    assert_eq!(ups.len(), 12);
+    for pair in ups.windows(2) {
+        assert!(pair[1] - pair[0] >= 4_000, "{ups:?}");
+    }
+    assert!(
+        ups[11] >= HOUR + 30_000,
+        "the last open is not past the hour: {ups:?}"
+    );
+}
+
+// Property: at the key 1, `relay add` of one URL whose host has an IPv6 and an IPv4 address waits for no turn: it
+// opens both families (the IPv6 one refuses) and upgrades over IPv4 at the instant of its start, on a clock that never
+// moves; a paced table would hold its second open 4 s. Source of truth: docs/spec/cli.md#relay ("one URL sets no
+// pace"), docs/spec/census.md#pace, rule 6, RFC 8305 (both families), and the upgrade instant of the replay relay.
+#[tokio::test]
+async fn add_one_unpaced() {
+    let db = TempDb::new().await;
+    let ip = Ipv4Addr::new(127, 1, 3, 100);
+    // An IPv6 loopback socket bound and not listening on the port of the replay relay: its SYN is refused.
+    let (net, _closed) = loop {
+        let net = replay_on(ip).await;
+        let v6 = tokio::net::TcpSocket::new_v6().unwrap();
+        if v6
+            .bind(SocketAddr::new(
+                IpAddr::V6(Ipv6Addr::LOCALHOST),
+                net.addr(0).port(),
+            ))
+            .is_ok()
+        {
+            break (net, v6);
+        }
+    };
+    let mut hosts = Fixed::default();
+    hosts.0.insert(
+        "both.add.test".into(),
+        vec![IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V4(ip)],
+    );
+    let urls = vec![format!("ws://both.add.test:{}", net.addr(0).port())];
+    let added = run(
+        &db,
+        (hosts, std::slice::from_ref(&net)),
+        &urls,
+        census_gap(1),
+        HOUR,
+        true,
+    )
+    .await;
+    all_added(&db, &added, &urls).await;
+    assert_eq!(added.upgrades_ms, vec![HOUR]);
+}
+
+use crate::record;
+
+const PIPE: crate::cli::Style = crate::cli::Style {
+    tty: false,
+    color: false,
+    quiet: false,
+};
+const TTY: crate::cli::Style = crate::cli::Style {
+    tty: true,
+    color: false,
+    quiet: false,
+};
+
+/// `doc` written as JSON and read back.
+fn saved<T: serde::Serialize + serde::de::DeserializeOwned>(doc: &T) -> T {
+    serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap()
+}
+
+// Property: the text of `event`, `event --absence`, `relay list`, `relay show`, `relay show --sessions` and `relay show
+// --checks` on a record with sightings, sessions and checks is the rendering of the document that `--json` prints,
+// written as JSON and read back: equal on a terminal and in a pipe, and not empty. Source of truth:
+// docs/spec/cli.md#rules (the text is a rendering of the document and nothing more), docs/spec/cli.md#event and #relay.
+#[tokio::test]
+async fn text_renders_from_document() {
+    use crate::cli::args::Page;
+    use crate::cli::{EventArgs, RelayListArgs, RelayShowArgs};
+    use crate::event::{self, Read};
+    use crate::render;
+    use record::{DAY, HOUR, MIN, R};
+
+    let db = record::database().await;
+    let now = record::now_ms();
+    record::registry(
+        &db,
+        &[
+            R::active(1, "wss://a.example", 1, "up"),
+            R::active(2, "wss://b.example", 2, "flaky"),
+        ],
+        now,
+    )
+    .await;
+    record::rounds(&db, now - DAY, now).await;
+    let mut rows = Vec::new();
+    for at in [now - 3 * HOUR, now - 2 * HOUR, now - HOUR] {
+        rows.extend(record::answered(1, 1, at));
+    }
+    rows.push(record::Chk::census("open", 2, 2, now - HOUR, "fail").reason("timeout"));
+    record::checks(&db, &rows).await;
+    let e = record::Ev {
+        id: record::hex_of(1, 7),
+        pubkey: record::hex_of(2, 7),
+        kind: 1,
+        created_at: u64::try_from((now - 2 * DAY) / 1000).unwrap(),
+        tags: vec![vec!["t".into(), "attic".into()]],
+        content: "first light".into(),
+    };
+    record::event(&db, &e).await;
+    record::sighting(&db, &e, 1, now - 2 * DAY + 1_500).await;
+    let covered = (e.created_at - 3_600, e.created_at + 3_600);
+    record::session(&db, 81, 2, covered, now - DAY).await;
+    record::session(&db, 82, 1, covered, now - DAY + MIN).await;
+    let store = db.store_as(&db.reader().await).await;
+
+    let input = crate::event_reference(&e.id).unwrap();
+    let mut args = EventArgs {
+        reference: e.id.clone(),
+        // The default is the time of the newest epoch of collect, which this record has none of.
+        at: Some(crate::cli::Time::Instant { ms: now }),
+        raw: false,
+        absence: false,
+        scan: false,
+        since: None,
+    };
+    let Read::Event(doc, page) = event::read(&store, &input, &args, now).await.unwrap() else {
+        panic!("not the event")
+    };
+    args.absence = true;
+    let Read::Absence(absent) = event::read(&store, &input, &args, now).await.unwrap() else {
+        panic!("not the absence page")
+    };
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(absent.items.len(), 1, "{absent:?}");
+    let (doc_s, page_s, absent_s) = (
+        saved(doc.as_ref()),
+        saved(page.as_ref()),
+        saved(absent.as_ref()),
+    );
+    for style in [PIPE, TTY] {
+        let text = render::event::event(&doc, &page, &style);
+        assert!(!text.is_empty());
+        assert_eq!(text, render::event::event(&doc_s, &page_s, &style));
+        assert_eq!(
+            render::event::absence(&absent, &style),
+            render::event::absence(&absent_s, &style)
+        );
+    }
+
+    let listed = crate::config::Relays::Listed(vec![
+        bigbrotr_core::url::canonical("wss://a.example").unwrap(),
+        bigbrotr_core::url::canonical("wss://b.example").unwrap(),
+    ]);
+    let list_args = RelayListArgs {
+        scope: None,
+        state: Vec::new(),
+        health: Vec::new(),
+        socket: Vec::new(),
+        network: Vec::new(),
+        nip: None,
+        software: None,
+        requires: None,
+        sort: None,
+        page: Page {
+            limit: None,
+            cursor: None,
+        },
+        candidates: false,
+        aliases: false,
+    };
+    let list = bigbrotr_store::lookup::relays(
+        &store,
+        &super::collect(&listed),
+        &super::filter(&list_args),
+        100,
+        None,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(list.items.len(), 2, "{list:?}");
+    let list_s = saved(&list);
+    for style in [PIPE, TTY] {
+        assert_eq!(
+            render::relay::relays(&list, &style),
+            render::relay::relays(&list_s, &style)
+        );
+    }
+    let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    for (sessions, checks) in [(false, false), (true, false), (false, true)] {
+        let show = RelayShowArgs {
+            url: url.as_str().to_owned(),
+            sessions,
+            checks,
+            check_type: None,
+            since: None,
+            until: None,
+            page: Page {
+                limit: None,
+                cursor: None,
+            },
+        };
+        let shown = super::shown(&store, &url, &show, Some(&listed), now)
+            .await
+            .unwrap();
+        for style in [PIPE, TTY] {
+            let (a, b) = match &shown {
+                super::Shown::Relay(d) => (
+                    render::relay::relay(d, &style),
+                    render::relay::relay(&saved(d.as_ref()), &style),
+                ),
+                super::Shown::Sessions(d) => {
+                    assert_eq!(d.items.len(), 1, "{d:?}");
+                    (
+                        render::relay::sessions(d, &style),
+                        render::relay::sessions(&saved(d.as_ref()), &style),
+                    )
+                }
+                super::Shown::Checks(d) => {
+                    assert_eq!(d.items.len(), 6, "{d:?}");
+                    (
+                        render::relay::checks(d, &style),
+                        render::relay::checks(&saved(d.as_ref()), &style),
+                    )
+                }
+            };
+            assert!(!a.is_empty());
+            assert_eq!(a, b, "{shown:?}");
+        }
+    }
+}
+
+// Property: `relay add` of a URL whose host already made its hourly ceiling of new connections (another relay of the
+// host counted `CONNECTIONS_PER_HOST` in this clock hour) does not dial: the URL is `waiting`, the replay relay counts
+// no upgrade, and the candidate keeps 0 attempts, due at the hold of `relay add`. Source of truth:
+// docs/spec/cli.md#relay (the CLI counts in the budget of the roles), docs/spec/collect.md#limits (60 new connections a
+// host an hour), docs/spec/census.md#validation; the rows read here and the replay counters.
+#[tokio::test]
+async fn add_cap_reached() {
+    let db = record::database().await;
+    let ip = Ipv4Addr::new(127, 1, 3, 200);
+    let net = replay_on(ip).await;
+    let mut hosts = Fixed::default();
+    hosts
+        .0
+        .insert("capped.add.test".into(), vec![IpAddr::V4(ip)]);
+    record::registry(
+        &db,
+        &[record::R::active(
+            1,
+            "ws://capped.add.test:1/other",
+            1,
+            "up",
+        )],
+        HOUR,
+    )
+    .await;
+    let ceiling = i16::try_from(bigbrotr_net::addr::CONNECTIONS_PER_HOST).unwrap();
+    db.postgres()
+        .execute(
+            "INSERT INTO relay_status (relay, at, socket, attempts, hour_start, conns_hour) \
+             VALUES (1, to_timestamp($1::float8 / 1000), 'probe', 0, to_timestamp($1::float8 / 1000), $2)",
+            &[&(HOUR as f64), &ceiling],
+        )
+        .await
+        .unwrap();
+    let urls = vec![format!("ws://capped.add.test:{}", net.addr(0).port())];
+    let added = run(
+        &db,
+        (hosts, std::slice::from_ref(&net)),
+        &urls,
+        census_gap(1),
+        HOUR + 60_000,
+        true,
+    )
+    .await;
+    assert_eq!(
+        added.items[0].result,
+        AddResult::Waiting,
+        "{:?}",
+        added.items
+    );
+    assert!(
+        added.items[0].reason.as_deref().unwrap().contains("budget"),
+        "{:?}",
+        added.items
+    );
+    assert!(added.upgrades_ms.is_empty());
+    let url = bigbrotr_core::url::canonical(&urls[0]).unwrap();
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT status::text, attempts, (extract(epoch FROM next_attempt_at) * 1000)::bigint FROM candidate \
+             WHERE url = $1",
+            &[&url.as_str()],
+        )
+        .await
+        .unwrap();
+    let (status, attempts, next): (String, i16, i64) = (row.get(0), row.get(1), row.get(2));
+    let hold = i64::try_from(bigbrotr_store::registry::ADD_HOLD.as_millis()).unwrap();
+    assert_eq!(
+        (status.as_str(), attempts, next),
+        ("waiting", 0, HOUR + 60_000 + hold)
+    );
+}
+
+// Property: the URLs of `relay add` are the arguments, then one URL per line of `--file`: blank lines, lines that start
+// with `#` and the text after the URL (a comment of a seed list) are left out, a repeated URL stays an item; a file
+// that is no UTF-8 text, and a file with no URL, refuse with exit 2 before any write or dial. Source of truth:
+// docs/spec/cli.md#relay (`--file F|-`), docs/spec/census.md#seeds (the line form) and the files written here.
+#[test]
+fn file_lines() {
+    let dir = std::env::temp_dir().join(format!("bigbrotr-relay-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        crate::cli::RelayAddArgs {
+            urls: vec!["wss://first.example".into()],
+            file: Some(path),
+        }
+    };
+    let args = file(
+        "list.txt",
+        b"# date: 2027-01-20\n\nwss://a.example  # 0.178 1\n  wss://b.example\nwss://a.example\n",
+    );
+    assert_eq!(
+        add::inputs(&args).unwrap(),
+        [
+            "wss://first.example",
+            "wss://a.example",
+            "wss://b.example",
+            "wss://a.example"
+        ]
+    );
+    let binary = file("binary.txt", b"wss://a.example\n\xff\xfe\n");
+    assert_eq!(
+        add::inputs(&binary).unwrap_err().class,
+        crate::cli::Class::Usage
+    );
+    let empty = crate::cli::RelayAddArgs {
+        urls: Vec::new(),
+        ..file("empty.txt", b"# no URL\n\n")
+    };
+    assert_eq!(
+        add::inputs(&empty).unwrap_err().class,
+        crate::cli::Class::Usage
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

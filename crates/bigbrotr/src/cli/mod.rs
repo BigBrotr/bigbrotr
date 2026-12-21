@@ -14,13 +14,14 @@ use serde::Serialize;
 use crate::date::Date;
 use crate::render;
 
-mod args;
+pub(crate) mod args;
 mod fail;
 
 pub(crate) use args::{
-    EventArgs, KeyCmd, MaintainCmd, RelayAddArgs, RelayListArgs, RelayShowArgs, Shell, UpgradeArgs,
+    EventArgs, KeyCmd, MaintainCmd, RelayAddArgs, RelayListArgs, RelayShowArgs, Shell, Time,
+    UpgradeArgs,
 };
-pub(crate) use fail::{Class, Failure, confirm, relay_url};
+pub(crate) use fail::{Class, Failure, confirmed, relay_url};
 
 /// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
 #[derive(Parser, Debug)]
