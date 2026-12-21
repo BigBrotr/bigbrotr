@@ -136,3 +136,67 @@ fn example_names_every_key_with_its_default() {
         }
     }
 }
+
+// Property: the line of a key in config/example.toml says "not applied in this build" exactly when config check of
+// this build marks that key not applied, and then it names each issue (`#N`) that config check names; so no comment
+// says that this build does what it does not do (a canary, a pace of the whole host, a cap of the sockets). Hostile
+// inputs: the three lines of #2195 round 1 with their old texts, each found. Source of truth: `not_applied` of each
+// row of `config check --json` of this build.
+#[test]
+fn example_says_what_this_build_does_not_apply() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+    std::fs::create_dir_all(&dir).unwrap();
+    let _folder = Removed(dir.clone());
+    let text = read("config/example.toml");
+    let base = check(&dir, &text);
+    let faults = |text: &str| -> Vec<String> {
+        let lines: Vec<&str> = text.lines().collect();
+        key_lines(&lines)
+            .iter()
+            .filter_map(|k| {
+                let line = lines[k.at];
+                let row = base["values"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["key"] == k.key.as_str())?;
+                let says = line.contains("not applied in this build");
+                let issues: Vec<&str> = row["not_applied"]
+                    .as_str()
+                    .map(|n| {
+                        n.split(|c: char| !c.is_ascii_alphanumeric() && c != '#')
+                            .filter(|w| w.starts_with('#'))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let right = match row["not_applied"].as_str() {
+                    Some(_) => says && issues.iter().all(|i| line.contains(i)),
+                    None => !says,
+                };
+                (!right).then(|| format!("{}: {line} / {}", k.key, row["not_applied"]))
+            })
+            .collect()
+    };
+    assert_eq!(faults(&text), Vec::<String>::new());
+    for (key, old) in [
+        (
+            "# canary = []",
+            "9 active relays on 9 hosts, so a fault of this machine reads unknown, not down",
+        ),
+        (
+            "# new_connections_per_second = 20",
+            "new connections of the whole host: collect opens 3/4 of them, the census 1/4",
+        ),
+        (
+            "# connections = \"auto\"",
+            "a socket per listed relay, then the history pool, as the collect share holds",
+        ),
+    ] {
+        let line = text
+            .lines()
+            .find(|l| l.starts_with(key))
+            .unwrap_or_else(|| panic!("no line {key}"));
+        let hostile = text.replacen(line, &format!("{key}    # {old}"), 1);
+        assert_eq!(faults(&hostile).len(), 1, "{key}: {:?}", faults(&hostile));
+    }
+}

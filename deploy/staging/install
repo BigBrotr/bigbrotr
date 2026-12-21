@@ -20,9 +20,10 @@
 # under 65 minutes old or unreadable. A new build removes every RUN_START, and so does each drop of the volumes,
 # before it, so the check of a run never counts the rows of two builds or of none. One install at a time
 # ($STAGING/.install.lock).
-# Each down that removes the containers of a stack first keeps their log lines, with their times, in
-# $STAGING/logs/<UTC time>-<SHA of that stack>.log.gz, so a soak reads the lines since its last reading also across an
-# install; a file goes after 7 days.
+# Before each down that removes the containers of a stack, install stops the stack and keeps the log lines of its
+# containers, with their times and the lines of the stop, in $STAGING/logs/<UTC time>-<SHA of that stack>.log.gz, so
+# a soak reads the lines since its last reading also across an install; a file goes after 7 days. When they cannot be
+# kept, the stack starts again and install ends.
 # It runs as the user that owns the checkout, never as root: compose.yaml runs migrate as the uid of the .env.
 #   STAGING  the staging folder (default /work/staging)
 set -eu
@@ -119,29 +120,21 @@ unmark() {
     if rm "$mark" 2> /dev/null; then echo "deploy/staging/install: $1; removed $mark"; fi
   done
 }
-# keep_logs DIR SHA: the log lines of every container of the stack of DIR into $STAGING/logs, before a down removes
-# them. No container, no file.
+# keep_logs DIR SHA: stop the stack of DIR, then put the log lines of its containers into $STAGING/logs: after the
+# stop, so the lines that the stop writes (collect's clean stop) are in them. No container, no file. A file that
+# gzip could not pack stays as .log, and goes after 7 days too.
 keep_logs() {
+  (cd "$1" && docker compose stop) || return 1
   mkdir -p "$STAGING/logs" || return 1
   log=$STAGING/logs/$(date -u +%Y%m%dT%H%M%SZ)-$2.log
-  (cd "$1" && docker compose logs --no-color --timestamps) > "$log" || return 1
-  if [ -s "$log" ]; then gzip -f "$log" || return 1; else rm "$log"; fi
-  find "$STAGING/logs" -name '*.log.gz' -mtime +6 -delete
-}
-old=$(readlink "$STAGING/current" 2> /dev/null || true)
-again=""
-if [ -n "$old" ] && [ "$old" != "$sha" ] && [ -d "$STAGING/$old" ]; then
-  keep_logs "$STAGING/$old" "$old" || fail "the logs of $STAGING/$old were not kept in $STAGING/logs; its stack runs on"
-  if git cat-file -e "$old^{commit}" 2> /dev/null && git diff --quiet "$old" "$sha" -- migrations; then
-    drop=""
-    again=$old
-  else
-    drop="-v"
-    unmark "other migrations: empty engines"
+  if ! (cd "$1" && docker compose logs --no-color --timestamps) > "$log"; then
+    rm -f "$log"
+    return 1
   fi
-  (cd "$STAGING/$old" && docker compose down $drop --remove-orphans) || fail "docker compose down $drop in $STAGING/$old failed"
-fi
-# A failure after the down: the builder stops, and the old build starts again when its volumes are still there
+  if [ -s "$log" ]; then gzip -f "$log" || return 1; else rm "$log"; fi
+  find "$STAGING/logs" \( -name '*.log' -o -name '*.log.gz' \) -mtime +6 -delete
+}
+# A failure after a stop or a down: the builder stops, and the old build starts again when its volumes are still there
 # (its folder goes only after the switch, its image is tagged by its SHA), so staging is not left with no stack.
 restore() {
   [ -z "$missing" ] || docker buildx stop "$project" > /dev/null 2>&1 || true
@@ -153,6 +146,22 @@ restore() {
     fail "$1; $again did not start again"
   fi
 }
+old=$(readlink "$STAGING/current" 2> /dev/null || true)
+again=""
+if [ -n "$old" ] && [ "$old" != "$sha" ] && [ -d "$STAGING/$old" ]; then
+  if ! keep_logs "$STAGING/$old" "$old"; then
+    again=$old
+    restore "the logs of $STAGING/$old were not kept in $STAGING/logs"
+  fi
+  if git cat-file -e "$old^{commit}" 2> /dev/null && git diff --quiet "$old" "$sha" -- migrations; then
+    drop=""
+    again=$old
+  else
+    drop="-v"
+    unmark "other migrations: empty engines"
+  fi
+  (cd "$STAGING/$old" && docker compose down $drop --remove-orphans) || fail "docker compose down $drop in $STAGING/$old failed"
+fi
 if [ -n "$missing" ]; then
   (cd "$dir" && docker compose build --builder "$project") || restore "docker compose build in $dir failed"
   # Stopped, its limit is no longer beside the stack's.
@@ -161,7 +170,11 @@ fi
 # --fresh: the volumes of the project go after the build, so a failed build leaves the old stack on its data. After
 # the drop the old build has no data to start again on.
 if [ -n "$fresh" ]; then
-  keep_logs "$dir" "$sha" || restore "the logs of $dir were not kept in $STAGING/logs"
+  if ! keep_logs "$dir" "$sha"; then
+    # The stop stopped this build when it is the one that ran.
+    [ "$old" != "$sha" ] || again=$sha
+    restore "the logs of $dir were not kept in $STAGING/logs"
+  fi
   unmark "--fresh: empty engines"
   (cd "$dir" && docker compose down -v --remove-orphans) || restore "docker compose down -v in $dir failed"
   again=""

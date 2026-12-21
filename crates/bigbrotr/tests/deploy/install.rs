@@ -430,6 +430,13 @@ fn install_switch_ends_the_run() {
         if run_start.is_some() {
             assert_eq!(names(&run), ["oracle"], "{case}");
         }
+        // The old build has no container: no file of its logs, not even an empty one.
+        let logs = dir.join("logs");
+        assert!(
+            !logs.exists() || names(&logs).is_empty(),
+            "{case}: {:?}",
+            names(&logs)
+        );
         std::fs::remove_file(dir.join("current")).unwrap();
     }
 }
@@ -451,12 +458,13 @@ fn kept_logs(dir: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-// Property: before a down removes the containers of a stack, install keeps their log lines with their times in
-// $STAGING/logs/<UTC time>-<SHA of that stack>.log.gz: at a switch the lines of the old build, at --fresh of the same
-// SHA the lines of the running build; a file older than 7 days goes, one of 6 days stays. When the folder refuses the
-// file (mode 0500), install exits 1 before the down: the old stack runs on and `current` names it. Sources of truth:
-// the lines that `docker compose logs` gives for each stack before the install (each service writes one line of its
-// own at its start), docker ps of the project, and the times of the files that the test sets.
+// Property: before a down removes the containers of a stack, install stops it and keeps their log lines with their
+// times in $STAGING/logs/<UTC time>-<SHA of that stack>.log.gz, the lines of the stop included: at a switch the lines
+// of the old build, at --fresh of the same SHA the lines of the running build; a file older than 7 days goes, one of
+// 6 days stays. When the folder refuses the file (mode 0500), install exits 1 with no down: the old stack runs again
+// and `current` names it. (No container, no file: install_switch_ends_the_run.) Sources of truth: the line that each
+// service writes at its start (`docker compose logs` shows it before the install) and the line that it writes when
+// SIGTERM stops it, docker ps of the project, and the times of the files that the test sets.
 #[test]
 fn install_keeps_the_logs_of_the_old_stack() {
     let (_folder, dir, project) = staging("logs");
@@ -466,9 +474,11 @@ fn install_keeps_the_logs_of_the_old_stack() {
         dir: new.clone(),
         project: project.clone(),
     };
+    // A line at the start, one more at the stop (SIGTERM, which `docker compose stop` sends).
     let talk = |line: &str| {
         format!(
-            "{{talk: {{image: 'busybox:1.37', entrypoint: [sh, -c, 'echo {line}; exec sleep 86400'], stop_signal: SIGKILL}}}}"
+            "{{talk: {{image: 'busybox:1.37', entrypoint: [sh, -c, 'trap \"echo {line}-stop; exit 0\" TERM; \
+             echo {line}; sleep 86400 & wait'], stop_signal: SIGTERM}}}}"
         )
     };
     // A stack that runs and has written its line: the logs of Compose show it.
@@ -485,7 +495,7 @@ fn install_keeps_the_logs_of_the_old_stack() {
     std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
     start(&old, "bb-old-line");
 
-    // The folder refuses the file: nothing stops.
+    // The folder refuses the file: no down, the stopped stack starts again.
     let logs = dir.join("logs");
     std::fs::create_dir(&logs).unwrap();
     let mode = |m: u32| {
@@ -498,11 +508,12 @@ fn install_keeps_the_logs_of_the_old_stack() {
     // The shell names the cause in a line of its own before it.
     let err = stderr(&out);
     assert_eq!(out.status.code(), Some(1), "{err}");
+    let last = err.lines().last().unwrap_or("");
     assert!(
-        err.lines().last().unwrap_or("").contains("were not kept"),
+        last.contains("were not kept") && last.ends_with("; old runs again"),
         "{err}"
     );
-    assert_eq!(running(&dir, &project), "talk", "the old stack runs on");
+    assert_eq!(running(&dir, &project), "talk", "the old stack runs again");
     assert_eq!(
         std::fs::read_link(dir.join("current")).unwrap(),
         PathBuf::from("old")
@@ -543,12 +554,33 @@ fn install_keeps_the_logs_of_the_old_stack() {
     assert_eq!(container.trim(), "talk-1", "{line}");
     let time = rest.split(' ').next().unwrap();
     assert!(time.ends_with('Z') && time.contains('T'), "{line}");
+    // The old stack stopped twice (the refused install, then this one): its last stop line is in the file too.
+    assert!(
+        text.contains("bb-old-line-stop"),
+        "no line of the stop: {text}"
+    );
 
-    // --fresh of the same SHA: the running build goes, its lines stay.
+    // --fresh of the same SHA: the running build goes, its lines stay. First the folder refuses the file: no down,
+    // the stopped build (the one that ran) starts again.
     start(&new, "bb-new-line");
-    let out = install_command(&root(), &dir, &["--fresh", &sha])
-        .output()
-        .unwrap();
+    let fresh = || {
+        install_command(&root(), &dir, &["--fresh", &sha])
+            .output()
+            .unwrap()
+    };
+    mode(0o500);
+    let out = fresh();
+    mode(0o700);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let last = err.lines().last().unwrap_or("");
+    assert!(
+        last.contains("were not kept") && last.ends_with(&format!("; {sha} runs again")),
+        "{err}"
+    );
+    assert_eq!(running(&dir, &project), "talk", "the build runs again");
+    assert_eq!(kept_logs(&dir).len(), 2, "{:?}", names(&logs));
+    let out = fresh();
     assert!(out.status.success(), "{}", stderr(&out));
     let kept = kept_logs(&dir);
     let ours: Vec<&(String, String)> = kept
@@ -556,7 +588,9 @@ fn install_keeps_the_logs_of_the_old_stack() {
         .filter(|(name, _)| name.ends_with(&format!("-{sha}.log.gz")))
         .collect();
     assert_eq!(ours.len(), 1, "{kept:?}");
-    assert!(ours[0].1.contains("bb-new-line"), "{}", ours[0].1);
+    for line in ["bb-new-line", "bb-new-line-stop"] {
+        assert!(ours[0].1.contains(line), "no {line}: {}", ours[0].1);
+    }
 }
 
 // Property: install builds the commit it is given, not the HEAD of its repository when it runs. HEAD moves to a second
