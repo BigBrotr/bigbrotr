@@ -431,6 +431,7 @@ impl Role {
             tally: crate::collect::stages::Tally::default(),
             evidence: None,
             provenance: true,
+            clock: Arc::new(chain::Wall),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);

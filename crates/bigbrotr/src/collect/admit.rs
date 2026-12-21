@@ -24,9 +24,9 @@ use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{Fingerprints, Report, SessionEnd, SessionOpen};
 use bigbrotr_store::Store;
-use bigbrotr_store::chain::Item;
+use bigbrotr_store::chain::{Clock, Item};
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
-use bigbrotr_store::dedupe::{KnownId, Map, Seen};
+use bigbrotr_store::dedupe::{Hold, KnownId, Map, Seen};
 use bigbrotr_store::writer::{
     Ack, Change, CheckRow, CursorMove, SessionMethod, SessionRow, Stream,
 };
@@ -40,7 +40,6 @@ use super::rows::Board;
 use super::scheduler::fetch;
 use super::scheduler::unserved::{Tallies, Tally};
 use super::stages::{self, Decided};
-use crate::date::now_ms;
 
 /// How often the stage tries to move W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
@@ -273,6 +272,12 @@ impl Hub {
         }
     }
 
+    /// The runner named `session`: a history session, a body fetch of one or a sweep session, not a session of the
+    /// live socket.
+    fn runs(&self, session: SessionId) -> bool {
+        self.state().sessions.contains(&session)
+    }
+
     /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
     fn give(&self, session: SessionId, t: Toward) {
         let s = self.state();
@@ -350,6 +355,9 @@ pub(super) struct Admission {
     pub(super) evidence: Option<Evidence>,
     /// `[collect] provenance` is `all`: with `off` no `neg` sighting and no sample leaves the stage (`Stage::send`).
     pub(super) provenance: bool,
+    /// The clock of the stage: the time at which it sends each copy (the tally, the sole-source shares), of its ticks
+    /// (W, the expiry of the map) and of the hold of a stray. The wall clock in the role.
+    pub(super) clock: Arc<dyn Clock>,
 }
 
 /// `step` until it succeeds: after each error a warning with `failed` and the wait, which doubles from
@@ -469,7 +477,7 @@ pub(super) async fn stage(
             }
             _ = tick.tick(), if own.is_some() => match &own {
                 // No report waits and no actor holds a place on the channel: every copy read before the grace is sent.
-                Some(tx) if tx.capacity() == tx.max_capacity() => s.tick(now_ms()).await,
+                Some(tx) if tx.capacity() == tx.max_capacity() => s.tick(s.clock.now_ms()).await,
                 _ => Ok(()),
             },
         };
@@ -579,6 +587,7 @@ struct Stage {
     tally: stages::Tally,
     evidence: Option<Evidence>,
     provenance: bool,
+    clock: Arc<dyn Clock>,
 }
 
 impl Stage {
@@ -603,7 +612,7 @@ impl Stage {
             sessions: HashMap::new(),
             lookups: 0.0,
             hits: 0.0,
-            expired_ms: now_ms(),
+            expired_ms: admission.clock.now_ms(),
             shares: admission.shares,
             hub: admission.hub,
             refused: admission.refused,
@@ -611,6 +620,7 @@ impl Stage {
             tally: admission.tally,
             evidence: admission.evidence,
             provenance: admission.provenance,
+            clock: admission.clock,
         }
     }
 
@@ -737,6 +747,7 @@ impl Stage {
     /// once; an id that the map does not know waits for the fallback read. With the queue full a live copy is
     /// taken as new and a history copy waits.
     async fn copy(&mut self, p: Pending) -> Result<(), Closed> {
+        let now = self.clock.now_ms();
         let open = self
             .sessions
             .entry(p.copy.session())
@@ -744,8 +755,7 @@ impl Stage {
         if !open.asked.matches(p.copy.event()) {
             // Dropped, but the relay gave a copy: the sole-source share counts a copy of any result.
             let (relay, id) = (p.copy.relay(), p.copy.event().id);
-            self.shares
-                .copy(relay, &id, p.copy.method(), false, now_ms());
+            self.shares.copy(relay, &id, p.copy.method(), false, now);
             open.out_of_filter += 1;
             self.metrics.count(OUT_OF_FILTER, 1);
             return Ok(());
@@ -766,6 +776,7 @@ impl Stage {
     /// in an open epoch is a `KnownId` that the session holds; a skipped id is present and gets nothing; every other
     /// id is a `wanted` row of the session's relay, on disk before the stage takes the next report.
     async fn need(&mut self, session: SessionId, ids: Vec<EventId>) -> Vec<EventId> {
+        let now = self.clock.now_ms();
         // An actor opens each session before it reports on it.
         let Some(open) = self.sessions.get_mut(&session) else {
             return Vec::new();
@@ -777,8 +788,7 @@ impl Stage {
                 match map.known_id(&id) {
                     Some(known) => {
                         // The relay holds the body: a `neg` copy for the sole-source share.
-                        self.shares
-                            .copy(open.relay, &id, Method::Neg, false, now_ms());
+                        self.shares.copy(open.relay, &id, Method::Neg, false, now);
                         open.announced.push(known);
                     }
                     None if map.skipped(&id) => {}
@@ -837,14 +847,15 @@ impl Stage {
     /// so of two copies of one id in the batch only the first brings the body. Then waiting copies take the room.
     async fn answered(&mut self, found: Vec<Found>) -> Result<(), Closed> {
         let found: HashSet<Key> = found.into_iter().map(|f| f.key).collect();
-        let now = now_ms();
+        let now = self.clock.now_ms();
         for p in std::mem::take(&mut self.asked) {
             self.done(p.copy.session());
             self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
             let seen = if found.contains(&Key::of(p.copy.event())) {
                 write_map(&self.map).stray(&p.copy, now)
             } else {
-                write_map(&self.map).enter(&p.copy, self.acked + 1)
+                let hold = self.hold(&p.copy);
+                write_map(&self.map).enter(&p.copy, self.acked + 1, hold)
             };
             self.send_copy(p, seen, true, By::Read).await?;
         }
@@ -865,12 +876,27 @@ impl Stage {
         self.release().await
     }
 
-    /// A copy whose verdict is known or new by the map: it enters the map (a known id holds 48 h more and takes
-    /// the fingerprint of this verified signature when it had none) and goes to the chain.
+    /// A copy whose verdict is known or new by the map: it enters the map (a known id holds by the hold of this copy
+    /// and takes the fingerprint of this verified signature when it had none) and goes to the chain.
     async fn write(&mut self, p: Pending, by: By) -> Result<(), Closed> {
-        let seen = write_map(&self.map).enter(&p.copy, self.acked + 1);
+        let hold = self.hold(&p.copy);
+        let seen = write_map(&self.map).enter(&p.copy, self.acked + 1, hold);
         let fresh = !matches!(seen, Seen::Known { .. });
         self.send_copy(p, seen, fresh, by).await
+    }
+
+    /// How long the map holds the id of `copy` (docs/spec/collect.md#dedupe-map): 48 h for `live` and for a `req` copy
+    /// of the live socket, the recovery after a reconnection; a history copy, of a session that the runner named (a
+    /// walk, a NIP-77 session and its body fetch, the sweep), only by its window. With no runner every `req` session
+    /// is of the live socket.
+    fn hold(&self, copy: &Admitted) -> Hold {
+        match copy.method() {
+            Method::Live => Hold::Arrival,
+            Method::Req if !self.hub.as_ref().is_some_and(|h| h.runs(copy.session())) => {
+                Hold::Arrival
+            }
+            Method::Req | Method::Neg | Method::Import => Hold::Window,
+        }
     }
 
     /// The permit goes to the chain with the copy: it holds the bytes of the rows until their epoch is acknowledged,
@@ -892,7 +918,7 @@ impl Stage {
             Seen::Known { .. } => "known",
             Seen::New | Seen::Unsure => "new",
         };
-        let now = now_ms();
+        let now = self.clock.now_ms();
         self.shares.copy(
             p.copy.relay(),
             &p.copy.event().id,
@@ -1320,13 +1346,14 @@ mod tests {
     use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
     use bigbrotr_replay::{Config, Hostile, Rate, Server};
     use bigbrotr_store::chain;
-    use bigbrotr_store::testkit::TempDb;
+    use bigbrotr_store::testkit::{Manual, TempDb};
     use tokio::sync::Semaphore;
     use tokio::task::JoinHandle;
 
     use super::super::metrics::Verdict;
     use super::super::{MAP_HOLD_MS, Resolver, load_map};
     use super::*;
+    use crate::date::now_ms;
 
     /// The event size limit of the start values (docs/spec/config.md#event-size).
     const MAX_EVENT_SIZE: u32 = 512 << 10;
@@ -1415,6 +1442,8 @@ mod tests {
     /// The stage with the real chain and writer of `db`; the reads and the `wanted` writes of the role, as the user
     /// `collect`, pass through `gate` when one is given. The reports of `first` are on the channel before the stage
     /// starts, so the stage takes them before its first tick can move W: an order by the channel, not by the clock.
+    /// `start` runs the stage on the wall clock with no runner; `start_on` on `clock`, and with `hub` the sessions
+    /// that the test names in it are the runner's. The chain seals its epochs on the wall clock either way.
     struct Run {
         actor: mpsc::Sender<Report>,
         stopping: oneshot::Sender<()>,
@@ -1432,6 +1461,17 @@ mod tests {
             queue_max: usize,
             gate: Option<Arc<Semaphore>>,
             first: Vec<Report>,
+        ) -> Run {
+            Run::start_on(db, queue_max, gate, first, Arc::new(chain::Wall), None).await
+        }
+
+        async fn start_on(
+            db: &TempDb,
+            queue_max: usize,
+            gate: Option<Arc<Semaphore>>,
+            first: Vec<Report>,
+            clock: Arc<dyn chain::Clock>,
+            hub: Option<Hub>,
         ) -> Run {
             let store = Arc::new(db.store_as("collect").await);
             let (role_read, role_want) = (read_of(Arc::clone(&store)), want_of(Arc::clone(&store)));
@@ -1463,7 +1503,7 @@ mod tests {
             let (acks_tx, acks) = watch::channel(None);
             let chain = tokio::spawn(chain::run(items_rx, db.writer().await, acks_tx));
             let metrics = AdmitMetrics::default();
-            let tally = stages::Tally::default();
+            let tally = stages::Tally::new(clock.now_ms(), "all", 0);
             let (stopping, stopping_rx) = oneshot::channel();
             let stage = tokio::spawn(stage(
                 reports,
@@ -1479,12 +1519,13 @@ mod tests {
                     queue_max,
                     map: Arc::clone(&map),
                     shares: Shares::default(),
-                    hub: None,
+                    hub,
                     refused: None,
                     board: Board::default(),
                     tally: tally.clone(),
                     evidence: None,
                     provenance: true,
+                    clock,
                 },
                 stopping_rx,
             ));
@@ -1595,7 +1636,7 @@ mod tests {
         else {
             panic!("no copy");
         };
-        write_map(&map).enter(&known, 1);
+        write_map(&map).enter(&known, 1, Hold::Arrival);
         let (hub, mut toward) = Hub::new();
         let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
         // The `wanted` rows as the stage reads them when the row goes: C wrote its row of the first body after the
@@ -1634,6 +1675,7 @@ mod tests {
                 tally: stages::Tally::default(),
                 evidence: None,
                 provenance,
+                clock: Arc::new(chain::Wall),
             },
             stopping_rx,
         ));
@@ -1802,6 +1844,7 @@ mod tests {
             tally: stages::Tally::default(),
             evidence: None,
             provenance: true,
+            clock: Arc::new(chain::Wall),
         }
     }
 
@@ -2067,7 +2110,10 @@ mod tests {
     // queue is full, history waits. A live copy never waits"; the only source of repeated bodies), docs/spec/cli.md#status
     // ("copies resolved in RAM"), the verdict counter of the stage, the copies this test sends, and `events` read by SQL
     // with its merges stopped. Hostile: a live copy of a stored id while the queue is full. Race: that live copy and the
-    // history copy of the same id that waits for its answer. Restricted: the fallback read is held.
+    // history copy of the same id that waits for its answer. Restricted: the fallback read is held. The stage runs on a
+    // clock that the test holds at one instant, and the test reads the summary at that instant: the shares of the last
+    // minute hold every copy, whatever time the engines take (#2069: on the wall clock, a wait of over 60 s between the
+    // two live copies and the end left them out of `new_ratio`).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn tally_by_path() {
         let db = TempDb::new().await;
@@ -2098,8 +2144,9 @@ mod tests {
         chain.await.unwrap().unwrap();
 
         let gate = Arc::new(Semaphore::new(0));
-        let mut run = Run::start(&db, 2, Some(Arc::clone(&gate)), Vec::new()).await;
         let now = now_ms();
+        let clock: Arc<dyn chain::Clock> = Arc::new(Manual::new(now));
+        let mut run = Run::start_on(&db, 2, Some(Arc::clone(&gate)), Vec::new(), clock, None).await;
         run.send(open(2, a, Method::Live, r#"{"limit":0}"#, now))
             .await;
         run.send(open(3, a, Method::Req, "{}", now - 20_000)).await;
@@ -2120,7 +2167,7 @@ mod tests {
             || async { count(&db, &rows(l1)).await == 1 && count(&db, &rows(stored)).await == 2 },
         )
         .await;
-        let c = run.tally.collect(now_ms(), &stages::Reading::default());
+        let c = run.tally.collect(now, &stages::Reading::default());
         assert_eq!(
             (c.stages.dedupe.fallback, c.stages.admission.queue_bytes),
             (2, 3),
@@ -2161,7 +2208,7 @@ mod tests {
         stage.await.unwrap();
         chain.await.unwrap().unwrap();
 
-        let c = tally.collect(now_ms(), &stages::Reading::default());
+        let c = tally.collect(now, &stages::Reading::default());
         let (known, new) = (verdicts(&metrics, "known"), verdicts(&metrics, "new"));
         assert_eq!((known, new), (2, 4));
         assert_eq!(tally.copies(), known + new);
@@ -2551,7 +2598,7 @@ mod tests {
         else {
             panic!("no copy");
         };
-        assert_eq!(write_map(&map).enter(&known, 1), Seen::New);
+        assert_eq!(write_map(&map).enter(&known, 1, Hold::Arrival), Seen::New);
         let id = known.event().id;
         assert_eq!(lookup(&id), Some(known.fingerprint()));
         let held = write_map(&map);
@@ -2877,6 +2924,7 @@ mod tests {
                 tally: stages::Tally::default(),
                 evidence: None,
                 provenance: true,
+                clock: Arc::new(chain::Wall),
             },
         );
         let skipped = as_kind(&events[2], 20_001);
@@ -2982,5 +3030,261 @@ mod tests {
             1
         );
         assert_eq!(count(&db, "SELECT count() FROM sightings").await, 0);
+    }
+
+    /// The hold of each copy in the dedupe map by its method and its session (docs/spec/collect.md#dedupe-map, fill
+    /// rules 1 and 2; #2070).
+    mod dedupe {
+        use bigbrotr_store::dedupe::{Hold, Map, Seen, Window as MapWindow, WindowId};
+
+        use super::*;
+
+        const HOUR_MS: i64 = 3_600_000;
+
+        /// The sessions of `a` in a stage on a clock held at `now`. The runner runs session 3, a paged walk, and
+        /// session 4, a NIP-77 session whose body fetch sends `req` copies of it. Session 2 is live and session 5 the
+        /// recovery `req` of the live socket: no runner names them. The map holds a window over `[from, to)` of
+        /// `created_at`, the window of the walk and of the NIP-77 session.
+        struct Sessions {
+            run: Run,
+            clock: Manual,
+            hub: Hub,
+            _toward: mpsc::UnboundedReceiver<Toward>,
+            window: WindowId,
+        }
+
+        async fn sessions(db: &TempDb, a: RelayId, now: i64, (from, to): (u64, u64)) -> Sessions {
+            let clock = Manual::new(now);
+            let (hub, toward) = Hub::new();
+            let run = Run::start_on(
+                db,
+                8,
+                None,
+                Vec::new(),
+                Arc::new(clock.clone()),
+                Some(hub.clone()),
+            )
+            .await;
+            let read = MapWindow::read(&db.store_as("collect").await, from, to, &[a], true)
+                .await
+                .unwrap();
+            let window = write_map(&run.map).load_window(read);
+            hub.run(SessionId(3), a, false);
+            hub.run(SessionId(4), a, true);
+            run.send(open(2, a, Method::Live, "{}", now)).await;
+            run.send(open(3, a, Method::Req, "{}", now)).await;
+            run.send(open(4, a, Method::Neg, "{}", now)).await;
+            run.send(open(5, a, Method::Req, "{}", now)).await;
+            Sessions {
+                run,
+                clock,
+                hub,
+                _toward: toward,
+                window,
+            }
+        }
+
+        fn known(map: &SharedMap, e: &Event) -> bool {
+            matches!(read_map(map).lookup(&e.id), Seen::Known { .. })
+        }
+
+        /// Expires the map at `from` and then 2 s later at each acknowledged epoch, until no id of `gone` is known:
+        /// an id whose epoch is not acknowledged yet stays to the next pass. Gives the time of the last pass.
+        async fn expire_until_gone(run: &mut Run, from: i64, gone: &[&Event]) -> i64 {
+            let map = Arc::clone(&run.map);
+            let at = std::sync::atomic::AtomicI64::new(from);
+            run.until("the history ids out of the map", || async {
+                let t = at.fetch_add(2_000, std::sync::atomic::Ordering::SeqCst);
+                write_map(&map).expire(t);
+                gone.iter().all(|e| !known(&map, e))
+            })
+            .await;
+            at.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        // dedupe::history_copy_holds_by_window (#2070). Property: a history copy of a new id, a page of a paged walk
+        // or a body of the fetch of a NIP-77 session, holds the id only while its window is open and its epoch is
+        // not acknowledged: after the window closes the id leaves at the first expiry after that acknowledgement,
+        // with the clock moved 47 h; so does a stored id that the window loaded and a history copy found known. A
+        // `live` copy and a recovery `req` copy of other ids, and a live copy of another loaded id, hold theirs to 48 h
+        // after their arrival, and no longer. Source of truth: docs/spec/collect.md#dedupe-map, fill rules 1 ("live and
+        // the recovery after a reconnection", 48 h of arrival) and 2 (the windows the scheduler has open); the receive
+        // times and the sessions this test gives; `events` read by SQL. Race: an expiry that comes before the epoch of
+        // the history copies is acknowledged keeps them (`expire_until_gone`). Restricted: the window closes while the
+        // stage holds no copy. Hostile: the recovery `req` and the walk come on the same relay and method; only the
+        // session tells them apart.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn history_copy_holds_by_window() {
+            let db = TempDb::new().await;
+            let a = relay(&db, "wss://a.example").await;
+            let events = synthetic(6);
+            let (walked, fetched, live, recovered) =
+                (&events[0], &events[1], &events[2], &events[3]);
+            let (loaded, loaded_live) = (&events[4], &events[5]);
+            // A first run stores the two bodies that the window loads from the record.
+            let first = Run::start(&db, 8, None, Vec::new()).await;
+            let then = now_ms();
+            first.send(open(1, a, Method::Live, "{}", then)).await;
+            for e in [loaded, loaded_live] {
+                first.send(copy(e, a, 1, Method::Live, then)).await;
+            }
+            first
+                .send(end_with(
+                    1,
+                    a,
+                    Method::Live,
+                    (then, then + 1),
+                    2,
+                    BTreeMap::new(),
+                ))
+                .await;
+            let (stage, chain, _) = first.stop();
+            stage.await.unwrap();
+            chain.await.unwrap().unwrap();
+
+            let from = events.iter().map(|e| e.created_at).min().unwrap();
+            let to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
+            let now = now_ms();
+            let Sessions {
+                mut run, window, ..
+            } = sessions(&db, a, now, (from, to)).await;
+            run.send(copy(walked, a, 3, Method::Req, now)).await;
+            run.send(copy(fetched, a, 4, Method::Req, now)).await;
+            run.send(copy(live, a, 2, Method::Live, now)).await;
+            run.send(copy(recovered, a, 5, Method::Req, now)).await;
+            run.send(copy(loaded, a, 3, Method::Req, now)).await;
+            run.send(copy(loaded_live, a, 2, Method::Live, now)).await;
+            run.until("four new bodies written", || async {
+                count(&db, "SELECT count() FROM events").await == 6
+            })
+            .await;
+            // The window is open: every id stays 47 h on.
+            write_map(&run.map).expire(now + 47 * HOUR_MS);
+            for e in &events {
+                assert!(known(&run.map, e), "{}", hex::encode(e.id.0));
+            }
+
+            write_map(&run.map).close_window(window);
+            let last =
+                expire_until_gone(&mut run, now + 47 * HOUR_MS, &[walked, fetched, loaded]).await;
+            assert!(last < now + 48 * HOUR_MS);
+            let held = [live, recovered, loaded_live];
+            assert!(held.iter().all(|e| known(&run.map, e)));
+            // The second 48 h after their arrival ends the hold of the live and the recovery copies.
+            write_map(&run.map).expire(now + 48 * HOUR_MS - 1_000);
+            assert!(held.iter().all(|e| known(&run.map, e)));
+            write_map(&run.map).expire(now + 48 * HOUR_MS);
+            assert!(held.iter().all(|e| !known(&run.map, e)));
+            assert_eq!(
+                (
+                    verdicts(&run.metrics, "new"),
+                    verdicts(&run.metrics, "known")
+                ),
+                (4, 2)
+            );
+            let (stage, chain, _) = run.stop();
+            stage.await.unwrap();
+            chain.await.unwrap().unwrap();
+        }
+
+        // dedupe::late_history_copy_after_window (#2070). Property: once the window of a history copy has closed and
+        // its id has left the map, a second history copy of that id, from another relay, is `Unsure`; the fallback
+        // read finds the stored body, so the copy is a sighting only and no second body is stored; the map then holds
+        // the id 1 h as a stray. Source of truth: docs/spec/collect.md#dedupe-map ("A copy whose id is not in the map
+        // [...] goes to one batched read on the `events` key"; "A found id is a known copy [...] enters the map for
+        // 1 h"); `events` and `sightings` read by SQL with the merges of `events` stopped, so a second body would be a
+        // second row. Hostile: the late copy carries a stored id that the map no longer knows. Race: the clock of the
+        // stage moves 47 h before the late copy. Restricted: no window is open.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn late_history_copy_after_window() {
+            let db = TempDb::new().await;
+            db.clickhouse()
+                .query("SYSTEM STOP MERGES events")
+                .execute()
+                .await
+                .unwrap();
+            let (a, b) = (
+                relay(&db, "wss://a.example").await,
+                relay(&db, "wss://b.example").await,
+            );
+            let events = synthetic(1);
+            let walked = &events[0];
+            let now = now_ms();
+            let Sessions {
+                mut run,
+                clock,
+                hub,
+                window,
+                ..
+            } = sessions(&db, a, now, (walked.created_at, walked.created_at + 1)).await;
+            run.send(copy(walked, a, 3, Method::Req, now)).await;
+            run.until("the body written", || async {
+                count(&db, "SELECT count() FROM events").await == 1
+            })
+            .await;
+            write_map(&run.map).close_window(window);
+            let last = expire_until_gone(&mut run, now + 47 * HOUR_MS, &[walked]).await;
+            assert_eq!(read_map(&run.map).lookup(&walked.id), Seen::Unsure);
+
+            clock.set(last);
+            hub.run(SessionId(6), b, false);
+            run.send(open(6, b, Method::Req, "{}", last)).await;
+            run.send(copy(walked, b, 6, Method::Req, last)).await;
+            run.until("the sighting of the late copy", || async {
+                sightings_of(&db, walked).await == 2
+            })
+            .await;
+            assert_eq!(
+                (
+                    verdicts(&run.metrics, "new"),
+                    verdicts(&run.metrics, "known")
+                ),
+                (1, 1)
+            );
+            assert!(known(&run.map, walked));
+            write_map(&run.map).expire(last + HOUR_MS - 1_000);
+            assert!(known(&run.map, walked), "the stray holds 1 h");
+            let (stage, chain, _) = run.stop();
+            stage.await.unwrap();
+            chain.await.unwrap().unwrap();
+            let rows = format!(
+                "SELECT count() FROM events WHERE id = unhex('{}')",
+                hex::encode(walked.id.0)
+            );
+            assert_eq!(count(&db, &rows).await, 1, "no second body");
+        }
+
+        // dedupe::open_epoch_holds_a_history_copy (#2070). Property: a history copy of an id that no window covers, a
+        // body of the sweep, stays in the map while its epoch is open, whatever the clock; after the acknowledgement
+        // it leaves at the first expiry past the pass that last kept it; an epoch that fails takes its ids out at once. Source of truth: docs/spec/collect.md#dedupe-map ("When an id enters": in an open
+        // epoch the second copy is only a sighting; the ids of an epoch that fails leave the map). Race: the expiry
+        // before the acknowledgement. Restricted: no window at all. Hostile: a clock moved 47 h while the epoch stays
+        // open.
+        #[test]
+        fn open_epoch_holds_a_history_copy() {
+            let events = synthetic(2);
+            let admitted = |e: &Event| {
+                let Report::Copy { copy, .. } = copy(e, RelayId(1), 3, Method::Req, 0) else {
+                    panic!("no copy");
+                };
+                copy
+            };
+            let mut map = Map::new();
+            assert_eq!(map.enter(&admitted(&events[0]), 1, Hold::Window), Seen::New);
+            map.expire(47 * HOUR_MS);
+            assert!(matches!(map.lookup(&events[0].id), Seen::Known { .. }));
+            map.confirm(1);
+            map.expire(47 * HOUR_MS);
+            assert!(
+                matches!(map.lookup(&events[0].id), Seen::Known { .. }),
+                "to the next pass"
+            );
+            map.expire(47 * HOUR_MS + 1_000);
+            assert_eq!(map.lookup(&events[0].id), Seen::Unsure);
+
+            assert_eq!(map.enter(&admitted(&events[1]), 2, Hold::Window), Seen::New);
+            map.drop_epoch(2);
+            assert_eq!(map.lookup(&events[1].id), Seen::Unsure);
+        }
     }
 }

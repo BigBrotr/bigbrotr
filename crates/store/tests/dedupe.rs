@@ -61,12 +61,14 @@ async fn stage(map: &mut Map, store: &Store, a: Admitted, epoch: &mut Epoch) -> 
         Seen::Unsure => {
             let found = resolve(store, &[Key::of(a.event())]).await.unwrap();
             if found.is_empty() {
-                map.enter(&a, epoch.number())
+                map.enter(&a, epoch.number(), bigbrotr_store::dedupe::Hold::Arrival)
             } else {
                 map.stray(&a, NOW_MS)
             }
         }
-        Seen::New | Seen::Known { .. } => map.enter(&a, epoch.number()),
+        Seen::New | Seen::Known { .. } => {
+            map.enter(&a, epoch.number(), bigbrotr_store::dedupe::Hold::Arrival)
+        }
     };
     epoch.push(a, seen);
     seen
@@ -614,7 +616,10 @@ async fn map_evicts_after_window() {
         .find(|e| low.0 <= e.created_at && e.created_at < low.1 && !events.contains(e))
         .unwrap();
     let arrived = admit_by(&map, &fresh, relays[0], NOW_MS).unwrap();
-    assert_eq!(map.enter(&arrived, 9), Seen::New);
+    assert_eq!(
+        map.enter(&arrived, 9, bigbrotr_store::dedupe::Hold::Arrival),
+        Seen::New
+    );
     map.confirm(9);
     let stray_id = low_ids[0];
     let stray_event = events.iter().find(|e| e.id == stray_id).unwrap();
@@ -625,7 +630,10 @@ async fn map_evicts_after_window() {
     let copied_id = low_ids[1];
     let copied_event = events.iter().find(|e| e.id == copied_id).unwrap();
     let copied = admit_by(&map, copied_event, relays[0], NOW_MS + HOUR_MS).unwrap();
-    assert!(matches!(map.enter(&copied, 10), Seen::Known { .. }));
+    assert!(matches!(
+        map.enter(&copied, 10, bigbrotr_store::dedupe::Hold::Arrival),
+        Seen::Known { .. }
+    ));
     map.confirm(10);
     for id in low_ids.iter().chain(&high_ids) {
         assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
@@ -910,7 +918,10 @@ async fn skipped_ids_hold_48h() {
     assert_eq!(sighting_relays(&db, &id(3)).await, vec![relays[1].0]);
     // The same for event 5, but its epoch fails: the id leaves, and its next copy is fetched again.
     let a = admit_by(&map, &events[5], relays[0], NOW_MS + 1_000).unwrap();
-    assert_eq!(map.enter(&a, 3), Seen::New);
+    assert_eq!(
+        map.enter(&a, 3, bigbrotr_store::dedupe::Hold::Arrival),
+        Seen::New
+    );
     map.drop_epoch(3);
     assert_eq!(map.lookup(&id(5)), Seen::Unsure);
     assert_eq!(need(&map, &id(5)), (false, false));
@@ -1050,7 +1061,10 @@ async fn start_load_holds_ids_to_a_second() {
         // A copy of a held id after the load: known by its id, then held 48 h from its arrival.
         let a = admit_by(&map, arrived, relays[0], NOW_MS + HOUR_MS).unwrap();
         assert_eq!(a.check(), Check::Full);
-        assert!(matches!(map.enter(&a, 7), Seen::Known { sig8: Some(_) }));
+        assert!(matches!(
+            map.enter(&a, 7, bigbrotr_store::dedupe::Hold::Arrival),
+            Seen::Known { sig8: Some(_) }
+        ));
         map.confirm(7);
 
         map.expire(UNTIL_MS - 1);
@@ -1101,7 +1115,10 @@ async fn window_load_grows_the_map_beside_an_open_epoch() {
     let mut first = Vec::new();
     for e in &events {
         let a = admit_by(&map, e, relays[0], NOW_MS).unwrap();
-        assert_eq!(map.enter(&a, 1), Seen::New);
+        assert_eq!(
+            map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival),
+            Seen::New
+        );
         first.push(map.lookup(&e.id));
     }
     db.clickhouse()
@@ -1168,7 +1185,7 @@ async fn window_from_events_when_off() {
     let mut writer_map = Map::new();
     for e in stored {
         let a = admit_by(&writer_map, e, relays[0], NOW_MS).unwrap();
-        let seen = writer_map.enter(&a, 1);
+        let seen = writer_map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival);
         epoch.push(a, seen);
     }
     db.writer().await.commit(&sealed(epoch)).await.unwrap();
@@ -1200,10 +1217,13 @@ async fn window_from_events_when_off() {
     assert_eq!(map.local_set(w, relays[0]).unwrap().len(), 10_000);
     let fresh = admit_by(&map, &new[0], relays[0], NOW_MS).unwrap();
     assert!(matches!(map.lookup(&new[0].id), Seen::Unsure));
-    assert_eq!(map.enter(&fresh, 2), Seen::New);
+    assert_eq!(
+        map.enter(&fresh, 2, bigbrotr_store::dedupe::Hold::Arrival),
+        Seen::New
+    );
     let again = admit_by(&map, &stored[7], relays[0], NOW_MS).unwrap();
     assert!(matches!(
-        map.enter(&again, 2),
+        map.enter(&again, 2, bigbrotr_store::dedupe::Hold::Arrival),
         Seen::Known { sig8: Some(_) }
     ));
 

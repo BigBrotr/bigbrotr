@@ -188,6 +188,7 @@ async fn guard_closes_subscriptions() {
         tally: Tally::default(),
         evidence: None,
         provenance: true,
+        clock: Arc::new(store_chain::Wall),
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -779,6 +780,7 @@ impl Role {
             tally: tally.clone(),
             evidence: Some(Evidence::new(shared.table.clone())),
             provenance: true,
+            clock: Arc::new(store_chain::Wall),
         };
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
