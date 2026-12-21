@@ -1,15 +1,20 @@
 #!/bin/sh
-# deploy/staging/install [SHA]: put the build of SHA on the staging stack (docs/spec/deploy.md#staging), project
-# bigbrotr-staging. Default SHA: the newest commit of dev with a green push run of ci.yml. It copies the files of that
-# commit that the stack needs (compose.yaml, the Dockerfile and its inputs, config/) with git archive into
+# deploy/staging/install [--fresh] [SHA]: put the build of SHA on the staging stack (docs/spec/deploy.md#staging),
+# project bigbrotr-staging. Default SHA: the newest commit of dev with a green push run of ci.yml. It copies the files
+# of that commit that the stack needs (compose.yaml, the Dockerfile and its inputs, config/) with git archive into
 # $STAGING/<SHA>/, adds deploy/staging/compose.override.yaml and the staging configuration of the stage
 # (deploy/staging/v0.2.toml, as bigbrotr.toml) of the same commit, a .env and secrets/ch_admin, sets mode 0600 on the
 # secret files of migrate (config/dev-secrets/), builds the image on the staging cores, starts the stack (docker
 # compose up -d --wait) and points $STAGING/current at the folder.
-# The same SHA again changes nothing. A build whose migrations/ differ from the running one drops the volumes first
-# (the data of v0.1 to v0.10 is disposable, docs/ARCHITECTURE.md); the folder of the old build goes after the switch.
+# The same SHA again changes nothing, but with --fresh. A build whose migrations/ differ from the running one drops
+# the volumes first (the data of v0.1 to v0.10 is disposable, docs/ARCHITECTURE.md); the folder of the old build goes
+# after the switch.
 # A failure leaves the old stack running: the checks come before it stops, and a failed build or start after the stop
 # starts the old build again when its volumes were kept.
+# --fresh drops the volumes of the project also when the migrations are the same, and also for the same SHA, so the
+# stack starts on empty engines. A 65-minute run starts so: its check counts the relays whose first sighting of an
+# event came since RUN_START, and history does not ask again the windows that kept volumes cover, so on kept volumes
+# only a relay with a new event counts (#1385).
 # A run holds the stack (docs/EXIT.md, "Runs": the run's build replaces the soak for the time of the run): install
 # refuses while the RUN_START of a run folder ($STAGING/run*: run65m of v0.1-collect.sh, run-v0.2 of v0.2-run.sh) is
 # under 65 minutes old or unreadable, and a new build removes every RUN_START, so the check of a run never counts the
@@ -21,6 +26,10 @@ STAGING=${STAGING:-/work/staging}
 umask 022
 cd "$(dirname "$0")/../.."
 fail() { echo "deploy/staging/install: $*" >&2; exit 1; }
+fresh=""
+if [ "${1:-}" = --fresh ]; then fresh=1; shift; fi
+case ${1:-} in -*) fail "unknown option $1; usage: deploy/staging/install [--fresh] [SHA]" ;; esac
+[ $# -le 1 ] || fail "more than one SHA; usage: deploy/staging/install [--fresh] [SHA]"
 
 mkdir -p "$STAGING"
 exec 9> "$STAGING/.install.lock"
@@ -124,13 +133,18 @@ if [ -n "$missing" ]; then
   # Stopped, its limit is no longer beside the stack's.
   docker buildx stop "$project" || restore "docker buildx stop $project failed"
 fi
+# --fresh: the volumes of the project go after the build, so a failed build leaves the old stack on its data.
+if [ -n "$fresh" ]; then
+  (cd "$dir" && docker compose down -v --remove-orphans) || restore "docker compose down -v in $dir failed"
+fi
 (cd "$dir" && docker compose up -d --wait --no-build) || restore "docker compose up -d --wait in $dir failed"
 ln -sfn "$sha" "$STAGING/current"
-if [ -n "$old" ] && [ "$old" != "$sha" ]; then
-  # The rows since RUN_START are no longer of one build: the check of that run must fail, not pass on a mix.
+if [ -n "$fresh" ] || { [ -n "$old" ] && [ "$old" != "$sha" ]; }; then
+  # The rows since RUN_START are no longer of one build, or are gone: the check of that run must fail, not pass on a
+  # mix or on nothing.
   for mark in "$STAGING"/run*/RUN_START; do
-    if rm "$mark" 2> /dev/null; then echo "deploy/staging/install: a new build; removed $mark"; fi
+    if rm "$mark" 2> /dev/null; then echo "deploy/staging/install: a new build or empty engines; removed $mark"; fi
   done
-  rm -rf "${STAGING:?}/$old"
 fi
+if [ -n "$old" ] && [ "$old" != "$sha" ]; then rm -rf "${STAGING:?}/$old"; fi
 echo "deploy/staging/install: $sha runs in $dir ($STAGING/current)"

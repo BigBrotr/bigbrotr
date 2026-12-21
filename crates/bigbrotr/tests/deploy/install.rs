@@ -40,12 +40,13 @@ fn now_ms() -> u64 {
 /// passes the SHA of its build folder, never HEAD: install reads HEAD again, and a commit in the worktree between the
 /// two reads makes it build the real folder of the new HEAD, whose .env names the project bigbrotr-staging (#1959).
 fn install(repo: &Path, staging: &Path, sha: &str) -> Output {
-    install_command(repo, staging, sha).output().unwrap()
+    install_command(repo, staging, &[sha]).output().unwrap()
 }
 
-fn install_command(repo: &Path, staging: &Path, sha: &str) -> Command {
+/// deploy/staging/install of the repository `repo` with the words `args` (an option and the SHA of a build folder).
+fn install_command(repo: &Path, staging: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(repo.join("deploy/staging/install"));
-    c.arg(sha)
+    c.args(args)
         .env("STAGING", staging)
         .env_remove("RUN_LOG")
         .env_remove("COMPOSE_PROJECT_NAME")
@@ -191,7 +192,7 @@ fn install_one_at_a_time() {
 /// file that is not there ends install at its first Compose command, after it made the folder, before any image,
 /// builder or container.
 fn build_folder_of(dir: &Path, sha: &str) -> PathBuf {
-    let out = install_command(&root(), dir, sha)
+    let out = install_command(&root(), dir, &[sha])
         .env("COMPOSE_FILE", dir.join("none.yaml"))
         .output()
         .unwrap();
@@ -495,7 +496,10 @@ struct Cleanup {
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let image = format!("{}/probe:1", self.project);
-        docker(&self.dir, &["compose", "down", "--remove-orphans"]);
+        docker(
+            &self.dir,
+            &["compose", "down", "--volumes", "--remove-orphans"],
+        );
         docker(&self.dir, &["buildx", "rm", "--force", &self.project]);
         docker(&self.dir, &["image", "rm", "--force", &image]);
     }
@@ -790,4 +794,153 @@ fn install_failure_keeps_the_old_stack() {
     assert!(!stderr(&out).contains("again"), "{}", stderr(&out));
     assert_eq!(running(&dir, &project), "", "other migrations");
     drop(port);
+}
+
+/// Whether the marker file of a fresh test is in the volume of the stack of `dir`.
+fn marked(dir: &Path) -> bool {
+    let out = docker(
+        dir,
+        &["compose", "exec", "-T", "keep", "test", "-e", "/data/mark"],
+    );
+    assert!(matches!(out.status.code(), Some(0 | 1)), "{}", stderr(&out));
+    out.status.success()
+}
+
+// Property: install --fresh starts the stack on empty volumes: after it the file that the old stack wrote into its named
+// volume is gone, both for another build with the same migrations (which install alone starts on the kept volumes) and
+// for the same SHA (which install alone leaves as it is), and every RUN_START goes, because the rows of that run are
+// gone. Hostile words (an unknown option, the option after the SHA, the option twice, two SHAs) exit 1 with one line
+// that gives the usage and touch nothing; a run that holds the stack refuses --fresh before anything is dropped. Source
+// of truth: docker compose exec in the running container (the file in the volume), docs/spec/deploy.md#staging (the
+// data stays when the schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the
+// rows since RUN_START).
+#[test]
+fn install_fresh_starts_on_empty_engines() {
+    let (dir, project) = staging("fresh");
+    let sha = head(&root());
+    let short = &sha[..12];
+    // A name of the commit that is not the folder of the new build: the same migrations.
+    let (old, new) = (dir.join(short), dir.join(&sha));
+    let _cleanup = Cleanup {
+        dir: new.clone(),
+        project: project.clone(),
+    };
+    let keep = "{keep: {image: 'busybox:1.37', entrypoint: [sleep, '86400'], stop_signal: SIGKILL, \
+                volumes: ['data:/data']}}\nvolumes: {data: {}}";
+    let run = dir.join("run-v0.2");
+    std::fs::create_dir_all(&run).unwrap();
+    let over = (now_ms() - 4_000_000).to_string();
+    // The old build runs and has written its file; a run is over.
+    let start_old = || {
+        build(&old, &project, keep);
+        std::os::unix::fs::symlink(short, dir.join("current")).unwrap();
+        let up = docker(&old, &["compose", "up", "-d", "--wait"]);
+        assert!(up.status.success(), "{}", stderr(&up));
+        let mark = docker(
+            &old,
+            &["compose", "exec", "-T", "keep", "touch", "/data/mark"],
+        );
+        assert!(mark.status.success(), "{}", stderr(&mark));
+        std::fs::write(run.join("RUN_START"), &over).unwrap();
+    };
+    start_old();
+    build(&new, &project, keep);
+
+    let before = names(&dir);
+    for args in [
+        vec!["--frsh", sha.as_str()],
+        vec![sha.as_str(), "--fresh"],
+        vec!["--fresh", "--fresh", sha.as_str()],
+        vec!["--fresh", sha.as_str(), short],
+    ] {
+        let out = install_command(&root(), &dir, &args).output().unwrap();
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+        assert!(
+            err.contains("usage: deploy/staging/install [--fresh] [SHA]")
+                && err.lines().count() == 1,
+            "{args:?}: {err}"
+        );
+        assert_eq!(names(&dir), before, "{args:?}");
+        assert!(marked(&old), "{args:?}: the file in the volume");
+    }
+
+    // A run that holds the stack: refused before the down.
+    std::fs::write(run.join("RUN_START"), now_ms().to_string()).unwrap();
+    let out = install_command(&root(), &dir, &["--fresh", &sha])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("a run started"), "{}", stderr(&out));
+    assert!(
+        marked(&old),
+        "a run holds the stack: the file in the volume"
+    );
+    std::fs::write(run.join("RUN_START"), &over).unwrap();
+
+    // Without --fresh, another build with the same migrations keeps the volume.
+    let out = install(&root(), &dir, &sha);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(marked(&new), "the same migrations: the volume stays");
+    assert!(!old.exists() && !run.join("RUN_START").exists());
+    // Without --fresh, the same SHA changes nothing.
+    std::fs::write(run.join("RUN_START"), &over).unwrap();
+    let out = install(&root(), &dir, &sha);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(marked(&new), "the same SHA: the volume stays");
+    assert!(
+        run.join("RUN_START").exists(),
+        "the same SHA: RUN_START stays"
+    );
+
+    // --fresh with the same SHA: empty volume, no RUN_START, the build folder stays.
+    let out = install_command(&root(), &dir, &["--fresh", &sha])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        !marked(&new),
+        "--fresh, the same SHA: the file in the volume"
+    );
+    assert!(
+        !run.join("RUN_START").exists(),
+        "--fresh, the same SHA: RUN_START"
+    );
+    assert!(new.join(".done").exists());
+    assert_eq!(running(&dir, &project), "keep");
+
+    // --fresh with another build of the same migrations: empty volume, the old folder gone.
+    std::fs::remove_file(dir.join("current")).unwrap();
+    start_old();
+    let out = install_command(&root(), &dir, &["--fresh", &sha])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        !marked(&new),
+        "--fresh, another build: the file in the volume"
+    );
+    assert!(!old.exists() && !run.join("RUN_START").exists());
+    assert_eq!(
+        std::fs::read_link(dir.join("current")).unwrap(),
+        PathBuf::from(&sha)
+    );
+
+    // --fresh with no `current` (no old build to take down): the volume of the project and RUN_START go all the same.
+    std::fs::remove_file(dir.join("current")).unwrap();
+    let mark = docker(
+        &new,
+        &["compose", "exec", "-T", "keep", "touch", "/data/mark"],
+    );
+    assert!(mark.status.success(), "{}", stderr(&mark));
+    std::fs::write(run.join("RUN_START"), &over).unwrap();
+    let out = install_command(&root(), &dir, &["--fresh", &sha])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!marked(&new), "--fresh, no current: the file in the volume");
+    assert!(
+        !run.join("RUN_START").exists(),
+        "--fresh, no current: RUN_START"
+    );
 }

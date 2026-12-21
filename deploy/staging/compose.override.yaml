@@ -43,6 +43,14 @@ services:
       - ./bigbrotr.toml:/etc/bigbrotr/bigbrotr.toml:ro
     mem_limit: 1918704578
 
+# The host reaches the internet through a tunnel of MTU 1280 (tailscale0). On a network of MTU 1500 a container
+# announces an MSS of 1460, and a relay server whose full-size packets do not pass the tunnel and that does no path-MTU
+# discovery never ends the TLS handshake: 6 relays of v0.2-relays.txt had no session in 10 h of the soak so, and each
+# answered at once on a network of MTU 1280 (#1385; deploy::staging_network_fits_the_host_path).
+networks:
+  default:
+    driver_opts: {com.docker.network.driver.mtu: "1280"}
+
 # The user admin of the acceptance scripts and the oracle (tests/acceptance/lib.sh, oracle.py): they read the record
 # with the password of secrets/ch_admin, as an operator does. From the container only.
 configs:
