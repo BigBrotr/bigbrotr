@@ -216,6 +216,23 @@ impl Board {
         self.invalid.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The reject counts of each relay whose latest day is a UTC day from `from_ms` to `to_ms`: a test whose counts
+    /// come at times it does not know reads them so also across a midnight.
+    #[cfg(test)]
+    pub(super) fn invalid_between(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> HashMap<RelayId, BTreeMap<String, u64>> {
+        let days = from_ms.div_euclid(DAY_MS)..=to_ms.div_euclid(DAY_MS);
+        self.invalid()
+            .days
+            .iter()
+            .filter(|(_, d)| days.contains(&d.day))
+            .map(|(relay, d)| (*relay, d.counts.clone()))
+            .collect()
+    }
+
     /// The lock of a write of the tick columns outside the tick: the probe of the runner.
     pub(super) async fn write(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.writes.lock().await

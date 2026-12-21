@@ -818,7 +818,11 @@ impl Runner {
                 unsent,
                 refused,
                 budget,
+                violation,
             } => {
+                if violation {
+                    self.violated(session, relay);
+                }
                 self.fetched(session, relay, &missed, &unsent, refused, budget)
                     .await
             }
@@ -933,6 +937,7 @@ impl Runner {
                     fetch::End::Interrupted => Status::Interrupted,
                     fetch::End::Budget => Status::Budget,
                     fetch::End::Refused => Status::Refused,
+                    fetch::End::Violation => Status::Violation,
                 };
                 self.ready.push(session);
             }
@@ -1089,6 +1094,33 @@ impl Runner {
         let span = u64::try_from(2 * refusal::SPREAD_PERMILLE + 1).unwrap_or(1);
         let h = self.spread.hash_one((relay.0, at_ms)) % span;
         i32::try_from(h).unwrap_or(0) - refusal::SPREAD_PERMILLE
+    }
+
+    /// A body request of `session` to `relay` broke the 1% rule (docs/spec/collect.md#verification). The NEG session
+    /// of that relay ends `violation` once its other requests are back, and its end gives the relay its violation
+    /// wait (`finish`). A request of the sweep, or of a session of another relay, ends no session of this relay: the
+    /// relay gets its violation wait here, as from a session (docs/spec/collect.md#history-wait).
+    fn violated(&mut self, session: SessionId, relay: RelayId) {
+        if self
+            .runs
+            .get(&session)
+            .is_some_and(|run| run.relay == relay)
+        {
+            self.fetch.stop(session, fetch::End::Violation);
+            return;
+        }
+        let at_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
+        let spread = self.spread(relay, at_ms);
+        self.ladder.end(
+            relay,
+            ladder::End {
+                at_ms,
+                status: Status::Violation,
+                covered: false,
+                own_close: false,
+                spread,
+            },
+        );
     }
 
     /// The end of a body request: its counts go to `Fetch` and to the `wanted` rows. A request that credit 0 stopped

@@ -104,6 +104,7 @@ pub(super) enum Toward {
         session: SessionId,
         wanted: Vec<EventId>,
     },
+    /// The end of a body request (`Report::Fetched`), less its counts, which the stage took.
     Fetched {
         session: SessionId,
         relay: RelayId,
@@ -111,6 +112,7 @@ pub(super) enum Toward {
         unsent: Vec<EventId>,
         refused: bool,
         budget: bool,
+        violation: bool,
     },
     Checkpoint {
         session: SessionId,
@@ -522,6 +524,9 @@ struct Open {
     pending: u32,
     /// Copies that the actor admitted and the filter did not ask for.
     out_of_filter: u32,
+    /// The rejects of the body fetches of a NIP-77 session (`Report::Fetched`), which the stage counted when each
+    /// fetch ended: its final row carries them (docs/spec/collect.md#verification, "Where counters go").
+    fetched: BTreeMap<String, u32>,
     /// The need ids of a NIP-77 session whose body is stored or in an open epoch: its `neg` sightings, held until its
     /// samples pass (docs/spec/collect.md#nip77, "Announced is not served"); #586 and #584 hand them to the writer.
     announced: Vec<KnownId>,
@@ -534,6 +539,7 @@ impl Open {
             asked: Asked::default(),
             pending: 0,
             out_of_filter: 0,
+            fetched: BTreeMap::new(),
             announced: Vec::new(),
         }
     }
@@ -635,14 +641,23 @@ impl Stage {
                 unsent,
                 refused,
                 budget,
+                rejected,
+                violation,
             } => {
-                // The copies of the request came before its end: the rows of the bodies of the sweep that went to the
-                // chain go now, before the runner asks for more.
-                if self
+                let sweep = self
                     .hub
                     .as_ref()
-                    .is_some_and(|h| h.state().sweeps.contains(&session))
-                {
+                    .is_some_and(|h| h.state().sweeps.contains(&session));
+                // The verdicts of the fetch, once each: the metric, the day of the relay that served them, and the
+                // final row of the NIP-77 session that asked; the sweep has no row (docs/spec/collect.md#verification).
+                self.count_rejects(&rejected);
+                self.board.rejected(relay, now_ms(), &rejected);
+                if !sweep && let Some(open) = self.sessions.get_mut(&session) {
+                    add_counts(&mut open.fetched, &rejected);
+                }
+                // The copies of the request came before its end: the rows of the bodies of the sweep that went to the
+                // chain go now, before the runner asks for more.
+                if sweep {
                     self.sweep_rows().await?;
                 }
                 let t = Toward::Fetched {
@@ -652,6 +667,7 @@ impl Stage {
                     unsent,
                     refused,
                     budget,
+                    violation,
                 };
                 self.give(session, t);
                 Ok(())
@@ -717,11 +733,7 @@ impl Stage {
                     None => e,
                 };
                 self.last_end_ms = self.last_end_ms.max(e.ended_ms);
-                // The verdicts of the actor: every copy that it did not admit, by reason, one count each.
-                for (reason, &n) in &e.rejected {
-                    let result = reason.split_once(':').map_or(reason.as_str(), |(r, _)| r);
-                    self.metrics.count(result, u64::from(n));
-                }
+                self.count_rejects(&e.rejected);
                 self.board.rejected(e.relay, e.ended_ms, &e.rejected);
                 let pos = live_pos(e.gap_from_ms);
                 let Some(row) = self.final_row(e) else {
@@ -1209,12 +1221,17 @@ impl Stage {
     }
 
     /// The final row: the actor's counts, less the copies that the stage found outside the filter, which count as
-    /// `out_of_filter` beside the actor's own.
+    /// `out_of_filter` beside the actor's own, and with the rejects of its body fetches. The stage counted both in the
+    /// metric already.
     fn final_row(&self, e: SessionEnd) -> Option<SessionRow> {
-        let dropped = self.sessions.get(&e.session).map_or(0, |o| o.out_of_filter);
+        let open = self.sessions.get(&e.session);
+        let dropped = open.map_or(0, |o| o.out_of_filter);
         let mut rejected: BTreeMap<String, u32> = e.rejected;
         if dropped > 0 {
             *rejected.entry(OUT_OF_FILTER.to_owned()).or_default() += dropped;
+        }
+        if let Some(o) = open {
+            add_counts(&mut rejected, &o.fetched);
         }
         Some(SessionRow {
             id: e.session,
@@ -1243,6 +1260,23 @@ impl Stage {
 
     fn tls(&self, relay: RelayId) -> bool {
         self.tls.get(&relay).copied().unwrap_or(false)
+    }
+
+    /// The verdicts of an actor: every copy that it did not keep, by reason, one count each in
+    /// `bb_bigbrotr_admitted_total`, `too_large` without its kind.
+    fn count_rejects(&self, rejected: &BTreeMap<String, u32>) {
+        for (reason, &n) in rejected {
+            let result = reason.split_once(':').map_or(reason.as_str(), |(r, _)| r);
+            self.metrics.count(result, u64::from(n));
+        }
+    }
+}
+
+/// Adds the counts of `more` to `to`, by reason.
+fn add_counts(to: &mut BTreeMap<String, u32>, more: &BTreeMap<String, u32>) {
+    for (reason, &n) in more {
+        let count = to.entry(reason.clone()).or_default();
+        *count = count.saturating_add(n);
     }
 }
 
@@ -1424,6 +1458,8 @@ mod tests {
         metrics: AdmitMetrics,
         map: SharedMap,
         tally: stages::Tally,
+        /// The board of the stage: the reject counts of each relay's day.
+        board: Board,
     }
 
     impl Run {
@@ -1464,6 +1500,7 @@ mod tests {
             let chain = tokio::spawn(chain::run(items_rx, db.writer().await, acks_tx));
             let metrics = AdmitMetrics::default();
             let tally = stages::Tally::default();
+            let board = Board::default();
             let (stopping, stopping_rx) = oneshot::channel();
             let stage = tokio::spawn(stage(
                 reports,
@@ -1481,7 +1518,7 @@ mod tests {
                     shares: Shares::default(),
                     hub: None,
                     refused: None,
-                    board: Board::default(),
+                    board: board.clone(),
                     tally: tally.clone(),
                     evidence: None,
                     provenance: true,
@@ -1497,6 +1534,7 @@ mod tests {
                 metrics,
                 map,
                 tally,
+                board,
             }
         }
 
@@ -2317,6 +2355,8 @@ mod tests {
             unsent: vec![events[2].id],
             refused: true,
             budget: false,
+            rejected: BTreeMap::new(),
+            violation: false,
         })
         .await;
         run.send(end_with(4, a, Method::Req, (now, now), 1, BTreeMap::new()))
@@ -2337,6 +2377,81 @@ mod tests {
             2
         );
         assert_eq!(verdicts(&metrics, "new"), 1);
+    }
+
+    // Property (#2046): the rejects of a body fetch count once each: in `bb_bigbrotr_admitted_total`, in the day of the
+    // relay that served them, and in the final row of the NIP-77 session that asked, beside the rejects of the session
+    // itself, which count in the day of its own relay. A's NEG session asks a body of B: B's answer has 2 bad
+    // signatures, a body too large for its kind 1 and a copy of an id not asked; the session read 1 bad id itself. A
+    // fetch of C for a session that no open row holds (the sweep, or a row already sent) counts in the metric and the
+    // day only. Source of truth: docs/spec/collect.md#verification ("Where counters go"; `out_of_filter` is dropped,
+    // not an error, so it is no count of the day), the reports that this test sends, the record read as the admin
+    // user.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fetch_rejects_counted_once() {
+        let db = TempDb::new().await;
+        let (a, b, c) = (
+            relay(&db, "wss://a.example").await,
+            relay(&db, "wss://b.example").await,
+            relay(&db, "wss://c.example").await,
+        );
+        let run = Run::start(&db, 8, None, Vec::new()).await;
+        let board = run.board.clone();
+        let counts = |of: &[(&str, u32)]| -> BTreeMap<String, u32> {
+            of.iter().map(|(k, n)| ((*k).to_owned(), *n)).collect()
+        };
+        let fetch =
+            |session: u64, relay: RelayId, rejected: BTreeMap<String, u32>| Report::Fetched {
+                session: SessionId(session),
+                relay,
+                missed: Vec::new(),
+                unsent: Vec::new(),
+                refused: false,
+                budget: false,
+                rejected,
+                violation: false,
+            };
+        let before = now_ms();
+        run.send(open(5, a, Method::Neg, "{}", before)).await;
+        let from_b = counts(&[("bad_sig", 2), ("too_large:1", 1), (OUT_OF_FILTER, 1)]);
+        run.send(fetch(5, b, from_b)).await;
+        let own = counts(&[("bad_id", 1)]);
+        run.send(end_with(5, a, Method::Neg, (before, before), 0, own))
+            .await;
+        run.send(fetch(6, c, counts(&[("bad_sig", 1)]))).await;
+        let (stage, chain, metrics) = run.stop();
+        stage.await.unwrap();
+        chain.await.unwrap().unwrap();
+        let after = now_ms();
+
+        let rows: Vec<(u64, String)> = db
+            .clickhouse()
+            .query(
+                "SELECT id, arrayStringConcat(arraySort(arrayMap((k, n) -> concat(k, '=', toString(n)), \
+                 mapKeys(rejected), mapValues(rejected))), ',') FROM sessions FINAL WHERE status != 'open' ORDER BY id",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        let row = "bad_id=1,bad_sig=2,out_of_filter=1,too_large:1=1";
+        assert_eq!(rows, [(5, row.to_owned())]);
+        for (result, n) in [
+            ("bad_sig", 3),
+            ("too_large", 1),
+            (OUT_OF_FILTER, 1),
+            ("bad_id", 1),
+        ] {
+            assert_eq!(verdicts(&metrics, result), n, "{result}");
+        }
+        let day = |of: &[(&str, u64)]| -> BTreeMap<String, u64> {
+            of.iter().map(|(k, n)| ((*k).to_owned(), *n)).collect()
+        };
+        let want = HashMap::from([
+            (a, day(&[("bad_id", 1)])),
+            (b, day(&[("bad_sig", 2), ("too_large:1", 1)])),
+            (c, day(&[("bad_sig", 1)])),
+        ]);
+        assert_eq!(board.invalid_between(before, after), want);
     }
 
     // Property: an id whose body is stored but which the map of this run does not know (a restart) is known by the
