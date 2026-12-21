@@ -5,7 +5,6 @@
 use std::fmt::Write;
 
 use bigbrotr_core::doc::ProblemDoc;
-use bigbrotr_store::MigrateDoc;
 use bigbrotr_store::ops::doctor::{DoctorDoc, Severity};
 use bigbrotr_store::ops::prune::PruneDoc;
 use bigbrotr_store::ops::scrub::ScrubDoc;
@@ -20,6 +19,7 @@ pub(crate) mod census;
 pub(crate) mod event;
 pub(crate) mod form;
 pub(crate) mod inert;
+pub(crate) mod migrate;
 pub(crate) mod relay;
 pub(crate) mod sql;
 pub(crate) mod status;
@@ -402,38 +402,6 @@ pub(crate) fn prune(doc: &PruneDoc, style: &Style) -> String {
         ok: &ok,
         error: &error,
     })
-}
-
-/// `migrate`: one line per migration applied, then the schema of each engine.
-pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
-    let mut s = String::new();
-    if !style.quiet {
-        for a in &doc.applied {
-            let name = format!("{:04}_{}", a.version, a.name);
-            line(&mut s, style, &[&style.ok(), &a.engine, &name, "applied"]);
-        }
-    }
-    let result = if doc.applied.is_empty() {
-        "nothing to apply"
-    } else {
-        "applied"
-    };
-    if style.tty {
-        let _ = writeln!(
-            s,
-            "{} {result} · schema clickhouse {:04} · postgres {:04}",
-            style.ok(),
-            doc.schema.clickhouse,
-            doc.schema.postgres
-        );
-    } else {
-        let _ = writeln!(
-            s,
-            "schema\t{}\t{}",
-            doc.schema.clickhouse, doc.schema.postgres
-        );
-    }
-    s
 }
 
 /// `doctor`: one line per section, then the count, then each problem with its fixes (docs/spec/cli.md#doctor). `-q`:
