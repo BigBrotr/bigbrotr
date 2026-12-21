@@ -646,28 +646,45 @@ async fn collect_reads_error_counts() {
 }
 
 /// A ClickHouse server of its own: a container of the image of compose.yaml, with the storage policies of its
-/// `clickhouse-storage` config, on a free port of 127.0.0.1. SQL users are global to a server, so a test that breaks
-/// them needs a server of its own (docs/spec/code.md#isolation). The container and its data volume go when the test
-/// ends.
+/// `clickhouse-storage` config and the health check of its service, on a free port of 127.0.0.1. SQL users are global
+/// to a server, so a test that breaks them needs a server of its own (docs/spec/code.md#isolation). The container and
+/// its data volume go when the test ends.
 struct OwnClickHouse {
     name: String,
     image: String,
+    /// The shell command of the health check of the service, which Compose runs as `sh -c` in the container.
+    probe: String,
     storage: PathBuf,
 }
 
 impl OwnClickHouse {
-    async fn start() -> OwnClickHouse {
+    fn start() -> OwnClickHouse {
         let compose = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compose.yaml"),
         )
         .unwrap();
-        let service = compose.split("\n  clickhouse:\n").nth(1).unwrap();
-        let image = service
+        // The lines of the service, up to the next service.
+        let service: Vec<&str> = compose
+            .split("\n  clickhouse:\n")
+            .nth(1)
+            .unwrap()
             .lines()
+            .take_while(|l| l.is_empty() || l.starts_with("    "))
+            .collect();
+        let image = service
+            .iter()
             .find_map(|l| l.trim().strip_prefix("image:"))
             .unwrap()
             .trim()
             .to_owned();
+        // `CMD-SHELL` runs the string with `sh -c`; YAML reads `\"` as `"`, and Compose reads `$$` as `$`.
+        let probe = service
+            .iter()
+            .find_map(|l| l.trim().strip_prefix(r#"test: ["CMD-SHELL", ""#))
+            .and_then(|l| l.strip_suffix(r#""]"#))
+            .unwrap()
+            .replace(r#"\""#, "\"")
+            .replace("$$", "$");
         let policies: Vec<&str> = compose
             .split("\n  clickhouse-storage:\n    content: |\n")
             .nth(1)
@@ -683,6 +700,7 @@ impl OwnClickHouse {
         let own = OwnClickHouse {
             name,
             image,
+            probe,
             storage,
         };
         let mount = format!(
@@ -712,7 +730,7 @@ impl OwnClickHouse {
         }
         args.extend(["-v".to_owned(), mount, own.image.clone()]);
         own.docker(&args.iter().map(String::as_str).collect::<Vec<_>>());
-        own.ready().await;
+        own.ready();
         own
     }
 
@@ -732,19 +750,45 @@ impl OwnClickHouse {
         format!("http://{}", self.docker(&["port", &self.name, "8123/tcp"]))
     }
 
-    /// Waits until the server answers on the published port. On a new volume the entrypoint first runs a server on
-    /// the loopback of the container only, which the port does not reach. Each try is one request; the deadline only
-    /// ends a hang.
-    async fn ready(&self) {
+    /// Waits until the server answers on the address of the container, by the health check of the service. At each
+    /// start (`CLICKHOUSE_DB`) the entrypoint first runs a server on 127.0.0.1 only, which a probe at `$HOSTNAME` does
+    /// not reach. Each probe is a docker command that blocks, so the loop needs no pause; the deadline only ends a
+    /// hang. A container that stopped fails at once, with its log.
+    fn ready(&self) {
         let deadline = std::time::Instant::now() + Duration::from_secs(300);
-        let ch = admin(&self.url());
-        while ch.query("SELECT 1").execute().await.is_err() {
+        loop {
+            let probe = Command::new("docker")
+                .args(["exec", &self.name, "sh", "-c", &self.probe])
+                .output()
+                .unwrap();
+            if probe.status.success() {
+                return;
+            }
+            let state = self.docker(&[
+                "inspect",
+                "-f",
+                "{{.State.Running}} {{.State.ExitCode}}",
+                &self.name,
+            ]);
+            if !state.starts_with("true ") {
+                let log = Command::new("docker")
+                    .args(["logs", &self.name])
+                    .output()
+                    .unwrap();
+                panic!(
+                    "{} stopped (running, exit code: {state}): {}\nlog:\n{}{}",
+                    self.name,
+                    String::from_utf8_lossy(&probe.stderr).trim(),
+                    String::from_utf8_lossy(&log.stdout),
+                    String::from_utf8_lossy(&log.stderr)
+                );
+            }
             assert!(
                 std::time::Instant::now() < deadline,
-                "{} not ready",
-                self.name
+                "{} not ready: {}",
+                self.name,
+                String::from_utf8_lossy(&probe.stderr).trim()
             );
-            tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
 
@@ -763,11 +807,11 @@ impl OwnClickHouse {
         ]);
     }
 
-    async fn restart(&self, damage: &str) {
+    fn restart(&self, damage: &str) {
         self.docker(&["stop", "-t", "60", &self.name]);
         self.on_data(damage);
         self.docker(&["start", &self.name]);
-        self.ready().await;
+        self.ready();
     }
 }
 
@@ -862,7 +906,7 @@ async fn migrate_and_users(url: &str, db: &TempDb, dir: &Path) {
 // refuses. On a server of its own: the shared one has every test on these users.
 #[tokio::test]
 async fn user_step_repairs_after_a_power_loss() {
-    let own = OwnClickHouse::start().await;
+    let own = OwnClickHouse::start();
     let db = TempDb::unmigrated().await;
     let dir = secrets(&db);
     for user in USERS {
@@ -900,8 +944,7 @@ async fn user_step_repairs_after_a_power_loss() {
     own.restart(
         "cd /var/lib/clickhouse && : > \"$(grep -l '^ATTACH USER reader ' access/*.sql)\" \
          && rm workload/workload_reads_operator.sql",
-    )
-    .await;
+    );
     secret_file(&dir, "ch_census", b"census-2\n", 0o600);
     let url = own.url();
     let damaged = login_at(&url, "reader", "reader-1").await;
