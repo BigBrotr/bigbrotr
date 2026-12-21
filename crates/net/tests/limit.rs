@@ -677,7 +677,9 @@ mod limit {
 
     /// A history request answered with a message above the limit: its header and 1,000 B of its payload in one
     /// write. The request ends with the gap at the `Head` mark, and its session counts the bytes read of the
-    /// message: its first 128 B and the bytes after them that came in the same read, which no mark counts.
+    /// message: its first 128 B and the bytes after them that came in the same read, which no mark counts. The bytes
+    /// served today of the status snapshot count them too (`relay_status.served_today`, docs/spec/data.md#postgresql:
+    /// "bytes served today (history and audit)"): it is the only message of the history socket.
     #[tokio::test(start_paused = true)]
     async fn history_counts_the_bytes_after_the_head() {
         let Wss {
@@ -717,6 +719,7 @@ mod limit {
         );
         assert_eq!(end.messages, 1);
         assert!((HEAD + 1..=1_000).contains(&end.bytes), "{}", end.bytes);
+        assert_eq!(run.actor.status().served_today, end.bytes);
     }
 
     /// The end of a live session that the keepalive ends: interrupted with `missed_pongs`, at most two missed pongs
