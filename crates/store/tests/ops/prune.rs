@@ -314,8 +314,9 @@ async fn refuses_while_since_asks() {
 // write chain (after step 2 the events of the months have no sighting); maintain's start (`finish_running`) runs the
 // next steps, also on a store whose PostgreSQL session ended meanwhile (#1574); after it the row is `done`, both
 // invariants are 0, `prune_keys` holds no row of the run, and the record and the row equal those of the same prune
-// without a kill on a twin record. The same for `prune --kind 4` (`kind_restarts`). Source of truth:
-// docs/spec/data.md#prune-restart (the test `prune::restart_after_crash`), the twin record pruned here without a kill.
+// without a kill on a twin record. `--kind`: `restart_after_crash_kind`, a test of its own so that each stays under
+// the hard limit of one test (docs/spec/code.md#test-budget). Source of truth: docs/spec/data.md#prune-restart (the
+// test `prune::restart_after_crash`), the twin record pruned here without a kill.
 #[tokio::test]
 async fn restart_after_crash() {
     let (twin, _, _) = setup().await;
@@ -375,7 +376,6 @@ async fn restart_after_crash() {
         // Nothing is left to finish.
         assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
     }
-    kind_restarts().await;
 }
 
 /// The user `canon_loader` that the dictionary `canon` of `bb.presence` logs in as, with its one grant on the map of
@@ -2217,12 +2217,15 @@ async fn id_while_index_incomplete() {
     assert_eq!(forms_logged(&db).await.len(), 1);
 }
 
-/// The `--kind` part of `restart_after_crash` (v0.5): a `prune --kind 4` killed after step 0, 1, 2 or 3 leaves a
-/// `running` row; `doctor` then exits 0 with the warning `prune in progress: kind 4, step <n> of 3` and does not count
-/// the two invariants (after step 2 the events of kind 4 have no sighting); the start of maintain (`finish_running`),
-/// on a store whose PostgreSQL session ended, finishes it: the row is `done`, both invariants are 0, `prune_keys`
-/// holds no row, and the record and the row equal those of the same prune without a kill on a twin record.
-async fn kind_restarts() {
+// Property: the `--kind` part of `prune::restart_after_crash` (v0.5): a `prune --kind 4` killed after step 0, 1, 2 or 3
+// leaves a `running` row; `doctor` then exits 0 with the warning `prune in progress: kind 4, step <n> of 3` and does
+// not count the two invariants (after step 2 the events of kind 4 have no sighting); the start of maintain
+// (`finish_running`), on a store whose PostgreSQL session ended, finishes it: the row is `done`, both invariants are
+// 0, `prune_keys` holds no row, and the record and the row equal those of the same prune without a kill on a twin
+// record. Source of truth: docs/spec/data.md#prune-restart (the test `prune::restart_after_crash` with `--kind`), the
+// twin pruned here without a kill.
+#[tokio::test]
+async fn restart_after_crash_kind() {
     let action = Action::Kind {
         kind: 4,
         to: None,
