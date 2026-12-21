@@ -1303,7 +1303,10 @@ async fn sigterm_closes_history_at_w() {
         .into_iter()
         .filter(|id| asked.get(id).copied().unwrap_or(0) < 3)
         .collect();
-    assert!(!kept.is_empty(), "no wanted id of B was asked fewer than 3 times");
+    assert!(
+        !kept.is_empty(),
+        "no wanted id of B was asked fewer than 3 times"
+    );
     let after = wanted().await;
     assert!(
         kept.is_subset(&after),

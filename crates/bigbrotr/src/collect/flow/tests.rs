@@ -1270,6 +1270,43 @@ async fn announcement_read_at_the_tick() {
     assert_eq!(left, 0);
 }
 
+// Property: the tick reads `prune_pause` and asks the role to pause for a prune at the first tick that finds it held by
+// a session of this database; the schema lock stays until the role stops. Hostile: the same lock held by a session of
+// another database (another test on the shared server) pauses nothing, nor does a hold that comes and goes between two
+// ticks. Restricted: the reader is the role's store, the ClickHouse user `collect` and the one PostgreSQL role:
+// `pg_locks` needs no grant. Sources of truth: the key `hashtext('prune_pause')` of docs/spec/data.md#postgresql, taken
+// by SQL of this test; pg_locks; the ticks of the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prune_pause_read_at_the_tick() {
+    let (db, other) = (TempDb::new().await, TempDb::new().await);
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let base = wall_s();
+    let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
+    let (take, free) = (
+        "SELECT pg_advisory_lock(hashtext('prune_pause'))",
+        "SELECT pg_advisory_unlock(hashtext('prune_pause'))",
+    );
+    role.tick(at(0)).await;
+    let holders = shared_holders(&db).await;
+    other.postgres().execute(take, &[]).await.unwrap();
+    role.tick(at(10)).await;
+    assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty));
+    db.postgres().execute(take, &[]).await.unwrap();
+    db.postgres().execute(free, &[]).await.unwrap();
+    role.tick(at(20)).await;
+    assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty));
+    db.postgres().execute(take, &[]).await.unwrap();
+    role.tick(at(30)).await;
+    assert_eq!(role.asked.try_recv(), Ok(Asked::Pause(Pause::Prune)));
+    assert_eq!(
+        shared_holders(&db).await,
+        holders,
+        "the lock stays until the stop"
+    );
+    role.stop().await;
+    assert!(shared_holders(&db).await.is_empty());
+}
+
 // Property: a schema lock lost with its connection is taken again at the next tick on a new connection, with no ask.
 // When the hold cannot be proven again, the tick asks the role to end with no clean stop, never to pause: (1) a
 // `migrate` applied while no hold was there (the schema is newer than the binary); (2) a session holds the lock in
