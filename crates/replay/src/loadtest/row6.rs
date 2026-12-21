@@ -12,6 +12,9 @@ use super::{DURING, LIVE_EVENTS_PER_S, RECORD, Run, float, live_lag, now_ms};
 
 /// The rate of the row, × live (docs/EXIT.md#load-test, row 6).
 pub const X: u32 = 10;
+/// The feed runs this much above `X`: the row judges the writer rate that it measures, `live_x`, at least `X`, and a
+/// feed of exactly `X` measured 9.999 with collect keeping up, by the edges of the window (docs/spec/code.md#load-row6).
+const FEED_ABOVE: f64 = 1.01;
 /// The feed goes on in pieces of this length after the step, until the rebuild ends.
 const PIECE: Duration = Duration::from_secs(10);
 
@@ -45,12 +48,12 @@ pub fn live_x(events: f64, seconds: f64) -> f64 {
     }
 }
 
-/// Row 6 at `X` × live: half of `step_s` first, so the rebuild reads months that hold the events of the row; then the
+/// Row 6 at `X` × live (`FEED_ABOVE` more): half of `step_s` first, so the rebuild reads months that hold the events of the row; then the
 /// rebuild starts in a container of the image of collect (`migrate`, with the admin URL of ClickHouse) and the feed
 /// runs to the end of the step, and on until the rebuild ends, at most `2 × step_s` in all. A rebuild that is still
 /// running then is stopped (`docker rm -f`), so it writes nothing into the rows after it.
 pub(super) async fn run(run: &mut Run<'_>, source: &mut Source, step_s: u64) -> io::Result<Row6> {
-    let rate = f64::from(X) * LIVE_EVENTS_PER_S;
+    let rate = f64::from(X) * FEED_ABOVE * LIVE_EVENTS_PER_S;
     let t0 = now_ms();
     let half = step_s / 2;
     feed::feed(run.net, source, rate, Duration::from_secs(half)).await;
