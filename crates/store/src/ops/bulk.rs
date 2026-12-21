@@ -1,0 +1,116 @@
+//! The bulk statements of the operations in the engine, and their cancel when a `migrate` is announced
+//! (docs/spec/deploy.md#upgrade, step 2; docs/spec/flow.md#give-up-order, step 3). Each statement that copies or reads
+//! the record in bulk carries a query id of its record database (`Ids`): the `BACKUP` of each piece and the `RESTORE`s
+//! that count its rows, the `RESTORE`s and the `CHECK TABLE` of a verify step, the inserts of a rebuild and of the
+//! repair of a marked day, and the reads of a scrub. The `OPTIMIZE`s of compaction have their ids of
+//! docs/spec/data.md#compaction (`compact::query_ids`). The engine goes on with a statement whose client went (a killed
+//! maintain), so only an id finds each one.
+
+use std::collections::BTreeSet;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use clickhouse::query::Query;
+
+use super::compact;
+use crate::{Error, Store, ch_error};
+
+/// The query ids of the bulk statements of one record database: `bulk:<database>:<kind>.<16 hex digits>`, random per
+/// statement. The engine refuses a query with the id of a running one (code 216), and two runs can send the same kind
+/// at once: a `bigbrotr scrub` beside maintain's sample. A kind holds no `:`, so the ids of a database named
+/// `<database>:<more>` are not these.
+#[derive(Clone, Debug)]
+pub(crate) struct Ids {
+    database: String,
+}
+
+impl Ids {
+    pub(crate) fn new(database: &str) -> Ids {
+        Ids {
+            database: database.to_owned(),
+        }
+    }
+
+    /// The ids of the database of `ch`.
+    pub(crate) async fn of(ch: &clickhouse::Client) -> Result<Ids, Error> {
+        let database: String = ch
+            .query("SELECT currentDatabase()")
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the name of the database"))?;
+        Ok(Ids::new(&database))
+    }
+
+    /// `bulk:<database>:`, the start of each id.
+    fn prefix(&self) -> String {
+        format!("bulk:{}:", self.database)
+    }
+
+    /// `query` with a new id of `kind`.
+    pub(crate) fn tag(&self, query: Query, kind: &str) -> Query {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = RandomState::new().hash_one(NEXT.fetch_add(1, Ordering::Relaxed));
+        query.with_setting("query_id", format!("{}{kind}.{n:016x}", self.prefix()))
+    }
+}
+
+/// True when the engine answered that it cancelled the statement (code 394, `QUERY_WAS_CANCELLED`): a `KILL QUERY`,
+/// never a fault of the data. A step that reads a failed `RESTORE` as a damaged piece asks this first, so a cancel never
+/// starts a new base, writes a failed proof or sends another statement.
+pub(crate) fn cancelled(e: &clickhouse::error::Error) -> bool {
+    matches!(e, clickhouse::error::Error::BadResponse(text) if text.starts_with("Code: 394."))
+}
+
+/// Cancels every bulk statement of the record database of `store` that its ClickHouse user runs, those of a killed run
+/// of that user included, and returns when none runs: the number of statements cancelled. Each round is one
+/// `KILL QUERY ... SYNC`, which waits until each statement it finds has ended; a statement whose request was on its way
+/// at the kill is cancelled by the next round, and a round that finds none ends the cancel. The run of a cancelled
+/// statement gets the engine's code 394 and ends there, so it sends no other one; the caller starts no new run until
+/// this returns (maintain stops its jobs first, docs/spec/deploy.md#upgrade). maintain and the backup commands are the
+/// one user `admin`, so a `bigbrotr backup run` on the same database is cancelled too. A statement of another user
+/// never is: a user that can choose a query id can neither make this kill its statements nor keep it running. It needs
+/// `SELECT` on `system.processes`, which `admin` has; another user gets the engine's `ACCESS_DENIED`, never 0. A
+/// statement that the engine cannot cancel (`cant_cancel`) is an error that names it, since each next round would find
+/// it again.
+pub async fn cancel(store: &Store) -> Result<u64, Error> {
+    let ch = store.clickhouse();
+    let ids = Ids::of(ch).await?;
+    let compact = compact::query_ids(&ids.database);
+    let prefix = ids.prefix();
+    // The first byte after the prefix, counted from 1 as `position` counts.
+    let after = u64::try_from(prefix.len()).unwrap_or(u64::MAX) + 1;
+    let mut cancelled = BTreeSet::new();
+    loop {
+        // As text: a KILL that finds no statement answers with no bytes at all, not even the header of a typed read.
+        let answer = ch
+            .query(
+                "KILL QUERY WHERE user = currentUser() \
+                 AND (startsWith(query_id, ?) AND position(query_id, ':', ?) = 0 OR has(?, query_id)) SYNC",
+            )
+            .bind(&prefix)
+            .bind(after)
+            .bind(&compact)
+            .fetch_bytes("TSV")
+            .map_err(ch_error("cancel the bulk statements"))?
+            .collect()
+            .await
+            .map_err(ch_error("cancel the bulk statements"))?;
+        if answer.is_empty() {
+            return Ok(u64::try_from(cancelled.len()).unwrap_or(u64::MAX));
+        }
+        // kill_status, query_id, user, query; TSV escapes each tab and line break inside a field.
+        for row in String::from_utf8_lossy(&answer).lines() {
+            let mut fields = row.split('\t');
+            let (status, id) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+            if status == "cant_cancel" {
+                return Err(Error::ClickHouse {
+                    at: format!("cancel the bulk statement {id}"),
+                    source: clickhouse::error::Error::BadResponse(
+                        "KILL QUERY answered cant_cancel: the engine cannot cancel it".to_owned(),
+                    ),
+                });
+            }
+            cancelled.insert(id.to_owned());
+        }
+    }
+}

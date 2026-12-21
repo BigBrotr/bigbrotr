@@ -19,6 +19,7 @@ use crate::Engine;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::governor::{self, Bulk};
 use crate::migrations;
+use crate::ops::bulk::{self, Ids};
 use crate::ops::progress::Bar;
 use crate::ops::scrub;
 use crate::ops::{Hooks, Marks, gigabytes, thousands};
@@ -426,10 +427,12 @@ fn fits(free: u64, needs: u64, guard: u64) -> Option<Wait> {
     (free.saturating_sub(needs) <= guard).then_some(Wait::Room { needs, free, guard })
 }
 
-/// The scratch database of this record, `<record>_verify`, and the client in it.
+/// The scratch database of this record, `<record>_verify`, the client in it, and the bulk ids of the record: of each
+/// `RESTORE`, `CHECK TABLE` and scrub read of a step.
 struct Scratch {
     database: String,
     ch: clickhouse::Client,
+    ids: Ids,
 }
 
 impl Scratch {
@@ -463,6 +466,7 @@ impl Scratch {
         Ok(Scratch {
             ch: ch.clone().with_database(&database),
             database,
+            ids: Ids::new(&record),
         })
     }
 
@@ -503,21 +507,36 @@ impl Scratch {
         let from = target.clickhouse(&e.piece);
         let ch = store.clickhouse();
         let restore = async {
-            ch.query(&format!(
-                "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1"
-            ))
-            .execute()
-            .await?;
+            self.ids
+                .tag(
+                    ch.query(&format!(
+                        "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1"
+                    )),
+                    "verify",
+                )
+                .execute()
+                .await?;
             ch.query(&format!("SYSTEM STOP MERGES {into}"))
                 .execute()
                 .await?;
-            ch.query(&format!("RESTORE TABLE {source} AS {into} FROM {from}"))
+            self.ids
+                .tag(
+                    ch.query(&format!("RESTORE TABLE {source} AS {into} FROM {from}")),
+                    "verify",
+                )
                 .execute()
                 .await
         };
         if let Err(err) = restore.await {
-            proof.detail = Some(format!("restore: {err}"));
             self.drop_table(&e.table).await?;
+            // A cancel proves nothing about the piece: no failed proof, no mark of its chain.
+            if bulk::cancelled(&err) {
+                return Err(ch_error(format!(
+                    "restore the partition {}/{}",
+                    e.table, e.partition
+                ))(err));
+            }
+            proof.detail = Some(format!("restore: {err}"));
             return Ok(proof);
         }
         hooks.reached(|&at| at == Point::Restored).await;
@@ -550,8 +569,13 @@ impl Scratch {
             self.checksums(&e.table).await?
         };
         if proof.detail.is_none() && e.table == "events" {
-            let checked =
-                scrub::check_in(&self.ch, Some(sample), None::<Bar<std::io::Sink>>).await?;
+            let checked = scrub::check_in(
+                &self.ch,
+                &self.ids,
+                Some(sample),
+                None::<Bar<std::io::Sink>>,
+            )
+            .await?;
             proof.sampled = checked.checked;
             proof.detail = if checked.bad_id > 0 {
                 Some(format!(
@@ -575,10 +599,13 @@ impl Scratch {
     /// `CHECK TABLE`, one row per part: `None` when every file of every part has its checksum.
     async fn checksums(&self, table: &str) -> Result<Option<String>, Error> {
         let parts: Vec<(String, u8, String)> = self
-            .ch
-            .query(&format!(
-                "CHECK TABLE `{table}` SETTINGS check_query_single_value_result = 0"
-            ))
+            .ids
+            .tag(
+                self.ch.query(&format!(
+                    "CHECK TABLE `{table}` SETTINGS check_query_single_value_result = 0"
+                )),
+                "verify",
+            )
             .fetch_all()
             .await
             .map_err(ch_error(format!("CHECK TABLE of the restored {table}")))?;

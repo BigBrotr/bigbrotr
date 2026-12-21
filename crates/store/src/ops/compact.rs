@@ -25,8 +25,8 @@ const ROOM_DEN: u128 = 5;
 /// The record tables that compaction rewrites; `transitions` has parts from v0.5.
 const TABLES: [Table; 3] = [Table::Events, Table::Sightings, Table::Transitions];
 /// The start of the `query_id` of each `OPTIMIZE`: `compact_<database>_<table>`. A run starts no `OPTIMIZE` while
-/// one of these ids of its database runs (one that a killed maintain left: the engine goes on with it), and maintain
-/// can cancel them with `KILL QUERY WHERE startsWith(query_id, 'compact_')`.
+/// one of these ids of its database runs (one that a killed maintain left: the engine goes on with it), and
+/// `bulk::cancel` cancels the ids of its database.
 pub const QUERY_ID_PREFIX: &str = "compact_";
 /// The start of the engine's answer to an `OPTIMIZE` that merged nothing: `CANNOT_ASSIGN_OPTIMIZE`.
 const NOOP: &str = "Code: 388.";
@@ -295,10 +295,15 @@ fn query_id(database: &str, table: Table) -> String {
     format!("{QUERY_ID_PREFIX}{database}_{}", table.as_str())
 }
 
-/// The record tables with an `OPTIMIZE` of this database that runs in the engine now. The ids are matched whole, so
-/// a database whose name starts with this one's name stops nothing here.
+/// The `query_id` of the `OPTIMIZE` of each table in `database`. Matched whole, so the ids of a database whose name
+/// starts with this one's name are not these.
+pub(super) fn query_ids(database: &str) -> Vec<String> {
+    TABLES.iter().map(|&t| query_id(database, t)).collect()
+}
+
+/// The record tables with an `OPTIMIZE` of this database that runs in the engine now.
 async fn running(store: &Store, database: &str) -> Result<Vec<Table>, Error> {
-    let ids: Vec<String> = TABLES.iter().map(|&t| query_id(database, t)).collect();
+    let ids = query_ids(database);
     let found: Vec<String> = store
         .clickhouse()
         .query("SELECT DISTINCT query_id FROM system.processes WHERE has(?, query_id)")

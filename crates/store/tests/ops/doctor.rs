@@ -13,7 +13,8 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::ops::doctor::{
-    Args, Day, DoctorDoc, Invariants, RECONCILE, Severity, check_day, closed_days, run_with,
+    Args, Day, DoctorDoc, Invariants, RECONCILE, Severity, broken_parts, check_day, closed_days,
+    run_with,
 };
 use bigbrotr_store::ops::prune::{self, History};
 use bigbrotr_store::ops::{Hooks, OpsCmd, OpsReport};
@@ -1345,10 +1346,12 @@ pub(crate) async fn break_a_part(db: &TempDb, table: &str) -> String {
         .unwrap()
 }
 
-// Property: a broken part of `events` set aside by the engine makes `detached_parts` 1, a problem with its finding,
-// and exit 3; a broken part of `tags`, a locator rebuilt from the record, and a part that a user detached do not
-// count. Source of truth: the part cut here on the engine's disk, and the reason the engine gives for it in
-// `system.detached_parts`, read as the admin user.
+// Property: a broken part of a record table set aside by the engine counts in `detached_parts`, a problem with its
+// finding, and exit 3; a broken part of `tags`, a locator rebuilt from the record, and a part that a user detached do
+// not count. maintain's door to `RecordPartBroken`, `doctor::broken_parts`, gives the same count: 1 for a broken part
+// of a `sightings` partition, 2 with one of `events` beside it; a user without the grant on `system.detached_parts`
+// gets the engine's `ACCESS_DENIED`, never 0. Source of truth: the parts cut here on the engine's disk, and the reason
+// the engine gives for each in `system.detached_parts`, read as the admin user.
 #[tokio::test]
 async fn detached_record_part() {
     let db = TempDb::new().await;
@@ -1385,12 +1388,22 @@ async fn detached_record_part() {
     assert!(break_a_part(&db, "tags").await.starts_with("broken"));
     let (report, doc) = doctor(&db).await;
     assert_eq!((report.exit_code(), doc.detached_parts), (0, Some(0)));
+    assert_eq!(broken_parts(db.store()).await.unwrap(), 0);
+
+    assert!(break_a_part(&db, "sightings").await.starts_with("broken"));
+    assert_eq!(broken_parts(db.store()).await.unwrap(), 1);
+    let (report, doc) = doctor(&db).await;
+    assert_eq!((report.exit_code(), doc.detached_parts), (3, Some(1)));
 
     assert!(break_a_part(&db, "events").await.starts_with("broken"));
     let (report, doc) = doctor(&db).await;
-    assert_eq!((report.exit_code(), doc.detached_parts), (3, Some(1)));
+    assert_eq!((report.exit_code(), doc.detached_parts), (3, Some(2)));
     let keys: Vec<&str> = doc.findings.iter().map(|f| f.key.as_str()).collect();
     assert!(keys.contains(&"detached_parts"), "{keys:?}");
+    assert_eq!(broken_parts(db.store()).await.unwrap(), 2);
+    let census = db.store_as("census").await;
+    let refused = broken_parts(&census).await.unwrap_err().to_string();
+    assert!(refused.contains("ACCESS_DENIED"), "{refused}");
 }
 
 // Property: `break_a_part` breaks a part while a read of `system.detached_parts` in another database runs, as the

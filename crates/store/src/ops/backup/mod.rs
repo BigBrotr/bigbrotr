@@ -22,6 +22,7 @@ use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::target::{Target, failed, safe_segment};
 use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
+use super::bulk::{self, Ids};
 use super::{Facts, Hooks};
 use crate::disk::DiskFreeMin;
 use crate::migrations::secret::read_secret;
@@ -1002,7 +1003,7 @@ async fn copy_clickhouse(
                     continue;
                 }
                 Choice::Increment { base, chain } => {
-                    match backup_piece(store, target, &p, &piece, Some(&base)).await {
+                    match backup_piece(store, target, &reader.ids, &p, &piece, Some(&base)).await {
                         Ok(sizes) => {
                             done.increments.push(p.partition_id.clone());
                             (piece, chain, sizes)
@@ -1012,7 +1013,8 @@ async fn copy_clickhouse(
                             if source.to_string().contains("BACKUP_NOT_FOUND") =>
                         {
                             target.remove(&piece).await?;
-                            let sizes = backup_piece(store, target, &p, &piece, None).await?;
+                            let sizes =
+                                backup_piece(store, target, &reader.ids, &p, &piece, None).await?;
                             done.bases.push(p.partition_id.clone());
                             (piece, Vec::new(), sizes)
                         }
@@ -1020,7 +1022,7 @@ async fn copy_clickhouse(
                     }
                 }
                 Choice::Base => {
-                    let sizes = backup_piece(store, target, &p, &piece, None).await?;
+                    let sizes = backup_piece(store, target, &reader.ids, &p, &piece, None).await?;
                     done.bases.push(p.partition_id.clone());
                     if chain_bad {
                         rebased.push(key);
@@ -1042,7 +1044,7 @@ async fn copy_clickhouse(
                     // starts a new base, as one that cannot chain does.
                     Err(_) if !chain.is_empty() => {
                         target.remove(&piece).await?;
-                        sizes = backup_piece(store, target, &p, &piece, None).await?;
+                        sizes = backup_piece(store, target, &reader.ids, &p, &piece, None).await?;
                         written += sizes.compressed_size;
                         done.increments.retain(|i| *i != p.partition_id);
                         done.bases.push(p.partition_id.clone());
@@ -1138,6 +1140,8 @@ const PIECE_MARK: &str = "bigbrotr backup run: the rows of one piece";
 /// docs/spec/deploy.md#backup, "The rows of a piece".
 struct PieceReader {
     record: String,
+    /// The bulk ids of `record`: of each `BACKUP` and `RESTORE` of the run.
+    ids: Ids,
     database: String,
     /// The history guard of the room check before each restore.
     disk_free_min: DiskFreeMin,
@@ -1161,6 +1165,7 @@ impl PieceReader {
         }
         let reader = PieceReader {
             database: format!("{record}_piece"),
+            ids: Ids::new(&record),
             record,
             disk_free_min,
         };
@@ -1195,6 +1200,7 @@ impl PieceReader {
     /// minus `bytes` stays above the history guard, as a verify step (docs/spec/deploy.md#backup-verify, step 4);
     /// else the run stops before it, exit 1. A restore that fails anyway (a damaged chain, or room that other writes
     /// took meanwhile) takes the path of a damaged chain, and the room is asked again before the read of the new base.
+    /// A cancelled restore (`bulk::cancel`) is the outer error: the run stops there.
     async fn rows(
         &self,
         store: &Store,
@@ -1236,12 +1242,24 @@ impl PieceReader {
                     "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS allow_different_table_def = 1"
                 ),
             ] {
-                ch.query(&sql).execute().await?;
+                let query = ch.query(&sql);
+                let query = if sql.starts_with("RESTORE") {
+                    self.ids.tag(query, "restore")
+                } else {
+                    query
+                };
+                query.execute().await?;
             }
             Ok(())
         };
         if let Err(e) = restore.await {
             self.drop_scratch(store).await?;
+            // A cancel is no damage of the chain: the run stops, and starts no new base after it.
+            if bulk::cancelled(&e) {
+                return Err(ch_error(format!(
+                    "restore the piece {piece} to count its rows"
+                ))(e));
+            }
             return Ok(Err(e));
         }
         hooks
@@ -1277,9 +1295,11 @@ struct Sizes {
     compressed_size: u64,
 }
 
+/// One `BACKUP` of the partition `p` to `piece`, chained on `base`, with a bulk id (`ids`), so maintain can cancel it.
 async fn backup_piece(
     store: &Store,
     target: &Target,
+    ids: &Ids,
     p: &Partition,
     piece: &str,
     base: Option<&str>,
@@ -1295,10 +1315,13 @@ async fn backup_piece(
     };
     let destination = target.clickhouse(piece);
     let ch = store.clickhouse();
-    ch.query(&format!(
-        "BACKUP TABLE {} PARTITION ID '{}' TO {destination}{settings}",
-        p.table, p.partition_id
-    ))
+    ids.tag(
+        ch.query(&format!(
+            "BACKUP TABLE {} PARTITION ID '{}' TO {destination}{settings}",
+            p.table, p.partition_id
+        )),
+        "backup",
+    )
     .execute()
     .await
     .map_err(at())?;
