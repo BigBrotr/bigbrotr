@@ -1534,3 +1534,154 @@ async fn maintain_finishes_a_stopped_prune() {
         );
     }
 }
+
+/// Property: `sql` through the binary, as `reader` with the password of `BIGBROTR_SECRETS_DIR/ch_reader`: `--json`
+/// prints the one `bigbrotr.sql/1` document of the rows, a pipe gets one JSON object per row, the same objects; an id
+/// written as admin comes back from `bb_event`, and from the raw table as hex; a value that is not UTF-8 is printed,
+/// never refused, also from a literal with such an escape; a statement that chooses the form of its answer with a
+/// setting exits 2 with `sql-refused`; the ClickHouse error on stderr is inert (docs/spec/security.md#output); a
+/// statement over a limit of `bb_reader` exits 1 with the problem `sql-failed` that holds the ClickHouse error; with
+/// no statement and no `clickhouse` program on PATH it exits 2 with `sql-refused` and the command to run in the
+/// ClickHouse container. Source of truth: docs/spec/cli.md#sql and #exit-codes, the rows of `numbers(3)` (UInt64, a
+/// JSON number) and the profile of docs/spec/api.md#sql-limits (`max_memory_usage` 4 GB CONST).
+#[tokio::test]
+async fn sql_through_the_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let secrets = format!(
+        "{}/{}",
+        env!("CARGO_TARGET_TMPDIR"),
+        bigbrotr_store::testkit::fresh_name()
+    );
+    std::fs::create_dir_all(&secrets).unwrap();
+    let file = format!("{secrets}/ch_reader");
+    std::fs::write(&file, format!("{}\n", db.clickhouse_password())).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_SECRETS_DIR", secrets.as_str()),
+        // An empty folder: no clickhouse program.
+        ("PATH", secrets.as_str()),
+    ];
+    let rows = "SELECT number AS n FROM numbers(3)";
+    let out = bigbrotr(&["sql", rows, "--json"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"format\":\"bigbrotr.sql/1\",\"ok\":true,\"items\":[{\"n\":0},{\"n\":1},{\"n\":2}],\"next\":null}\n"
+    );
+    let out = bigbrotr(&["sql", rows], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n"
+    );
+
+    // The part of docs/EXIT.md#v0.3 row 4: `reader` returns a stored id from the view `bb.event` (`bb_event` in a
+    // test database, docs/spec/code.md#isolation).
+    db.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex(repeat('0a', 32)), 1797000000, unhex(repeat('0b', 32)), unhex(repeat('ab', 64)), [], \
+             '', 0, 'full', 20000)",
+        )
+        .execute()
+        .await
+        .unwrap();
+    let out = bigbrotr(&["sql", "SELECT id FROM bb_event"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{{\"id\":\"{}\"}}\n", "0b".repeat(32))
+    );
+    // The raw table holds the id as 32 bytes: a FixedString is its hex; a String that is not UTF-8 is `\x` and its
+    // hex, never a refusal.
+    let out = bigbrotr(
+        &["sql", "SELECT id, unhex('00ff1b41') AS b FROM events"],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "{{\"id\":\"{}\",\"b\":\"\\\\x00ff1b41\"}}\n",
+            "0b".repeat(32)
+        )
+    );
+    // The same for a literal whose escape is a byte that is not UTF-8.
+    let out = bigbrotr(&["sql", "SELECT '\\xff' AS b"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"b\":\"\\\\xff\"}\n"
+    );
+    // A statement that chooses the form of its answer with a setting is refused: its rows in that form would read
+    // as a line of names, a line of types and two rows.
+    let out = bigbrotr(
+        &[
+            "sql",
+            "SELECT toString(number) AS s FROM numbers(4) SETTINGS default_format = 'JSONCompactEachRow'",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#sql-refused");
+    assert_eq!(
+        doc["fix"][0],
+        "leave default_format out: --json, --out x.csv and --out x.parquet choose the form"
+    );
+    // ClickHouse copies the value it failed on into its error: the text on stderr shows its escape sequences inert.
+    let out = bigbrotr(
+        &[
+            "sql",
+            "SELECT toUInt64(concat('ab', char(27), ']0;PWNED', char(7), char(27), '[2J')) AS x",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        !out.stderr.iter().any(|b| matches!(b, 0x1b | 0x07)),
+        "{:?}",
+        out.stderr
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J"),
+        "{stderr}"
+    );
+
+    let out = bigbrotr(
+        &[
+            "sql",
+            "SELECT 1 SETTINGS max_memory_usage = 8000000000",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#sql-failed");
+    assert!(
+        doc["detail"]
+            .as_str()
+            .unwrap()
+            .contains("(SETTING_CONSTRAINT_VIOLATION)"),
+        "{doc}"
+    );
+
+    let out = bigbrotr(&["sql", "--json"], &env);
+    assert_eq!(out.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#sql-refused");
+    assert_eq!(
+        doc["fix"][0],
+        format!(
+            "docker compose exec clickhouse clickhouse client --user reader --database {} --ask-password",
+            db.name()
+        )
+    );
+}

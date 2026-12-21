@@ -83,12 +83,13 @@ jobs:
           if [ "${{ github.event_name }}" = schedule ] && [ "$green" = "${{ github.sha }}" ]; then echo run=false; else echo run=true; fi >> "$GITHUB_OUTPUT"
 
   # Shares 1 to N of the test binaries of tools/gate full, each unit in exactly one share (tools/gate tests --list N).
-  # timeout-minutes: 1.5 x the estimate of the slowest share on a slow runner, about 495 s (PR #1550); no run measured yet.
+  # 1.5 x the slowest share seen: 636 s (tests 4/4 of the run 50665471100, 2026-12-20; 552 s in a train run, 50650551720).
+  # nextest stops one test at 240 s, so this limit stops only a share that hangs outside a test.
   tests:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 13
+    timeout-minutes: 16
     strategy:
       fail-fast: false
       matrix:
