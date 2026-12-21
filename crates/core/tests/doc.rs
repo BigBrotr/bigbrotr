@@ -1,7 +1,8 @@
 //! Property: each document type of `core::doc` is the document of docs/spec/api.md: the example of api.md, copied to
-//! `tests/golden/<name>-1.json`, reads into the type and is written back with the same keys, values and key order,
-//! and it is valid under the schema that schemars generates from the type; `format` is the first key; the presence
-//! counts add up; a value with no source is `null`.
+//! `tests/golden/<name>-1.json` (written from the columns of api.md for a document with no example there, the v0.8
+//! analytics), reads into the type and is written back with the same keys, values and key order, and it is valid
+//! under the schema that schemars generates from the type; `format` is the first key; the presence counts add up; a
+//! value with no source is `null`.
 //! Source of truth: the examples in the text of the specification (the golden files, and the examples read from
 //! api.md and cli.md here), and JSON Schema 2020-12 as `validate` below implements it, independent of schemars.
 
@@ -14,16 +15,21 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    ActiveAuthorsDoc, Answer, AuthorDoc, CheckItem, CheckStatus, CheckType, ChecksDoc, Cited,
-    CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DeletionsDoc, Denominator,
-    EventDoc, EventsDoc, Limited, LimitedRounds, MonthRelayCounts, MonthRelays, OverlapDoc, Pace,
-    PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, Question, RelayDoc, RelaysDoc,
-    ReplicationDoc, SessionsDoc, Sighting, SightingsDoc, StatsEventsDoc, StatsRelayDoc, StatusDoc,
-    StoppedByCause, UnknownByReason, WriteRelayCounts, WriteRelays, keys,
+    ActiveAuthorsDoc, AnnouncedAnswers, Answer, ArrivalSpread, ArrivalSpreadDoc, AuthorCell,
+    AuthorDoc, CheckItem, CheckStatus, CheckType, ChecksDoc, Cited, ClaimedAbsentAnswers, CountBy,
+    CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DeletionCompliance, DeletionComplianceDoc,
+    DeletionsDoc, Denominator, EventDoc, EventsDoc, IdChecksDoc, IdChecksParams, KBand, Limited,
+    LimitedRounds, MonthRelayCounts, MonthRelays, MonthRow, NoHolderLeft, NoHolderLeftDoc,
+    NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts,
+    ProblemDoc, Question, RelayDoc, RelaysDoc, ReplicationDoc, SelectiveAbsence,
+    SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Sighting, SightingsDoc, SpreadBucket,
+    StatedLimit, StatsEventsDoc, StatsRelayDoc, StatusDoc, StoppedByCause, UnknownByReason,
+    WriteRelayCounts, WriteRelays, keys,
 };
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::retry;
+use proptest::prelude::*;
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -129,6 +135,11 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
         "stats.deletions" => through::<DeletionsDoc>(text, pretty),
         "stats.overlap" => through::<OverlapDoc>(text, pretty),
         "stats.relay" => through::<StatsRelayDoc>(text, pretty),
+        "stats.arrival_spread" => through::<ArrivalSpreadDoc>(text, pretty),
+        "stats.id_checks" => through::<IdChecksDoc>(text, pretty),
+        "stats.deletion_compliance" => through::<DeletionComplianceDoc>(text, pretty),
+        "stats.no_holder_left" => through::<NoHolderLeftDoc>(text, pretty),
+        "stats.selective_absence" => through::<SelectiveAbsenceDoc>(text, pretty),
         other => panic!("{other}: a document of core::doc with no round trip in this test"),
     }
 }
@@ -316,7 +327,7 @@ fn schema_errors(name: &str, value: &Value) -> Vec<String> {
 }
 
 #[test]
-fn examples_match_schemas() {
+fn golden_examples_validate() {
     let names: BTreeSet<&str> = DOCUMENTS.iter().map(|d| d.name).collect();
     let files: BTreeSet<String> = std::fs::read_dir(golden_dir())
         .unwrap()
@@ -1558,9 +1569,11 @@ fn quoted_value(text: &str, key: &str) -> String {
 }
 
 /// Property: `Cut::cite` writes the one `cite` format of api.md#cut, character for character, with and without
-/// `canon_removed`; the command ends with `--as-of <ins_max>` only for a question kept per insert day.
+/// `canon_removed`; the command ends with `--as-of <ins_max>` only for a question kept per insert day; the slot of a
+/// v0.8 question is its `params` as `name value` pairs, or `params none`.
 /// Source of truth: the example cut and its `cite` line in the text of api.md#cut, the two `cite` lines of
-/// cli.md#stats, and the template `map <canon>[ (removed months <canon_removed>)]` of api.md#cut.
+/// cli.md#stats, the template `map <canon>[ (removed months <canon_removed>)]` and the table of the denominator slot
+/// of api.md#cut.
 #[test]
 fn cite_format() {
     let text = section("api.md", "cut");
@@ -1612,6 +1625,9 @@ fn cite_format() {
         Question::Overlap,
         Question::Replication(CountBy::HeldAtLastAudit),
         Question::Replication(CountBy::ContentGroups),
+        Question::DeletionCompliance,
+        Question::NoHolderLeft,
+        Question::SelectiveAbsence,
     ] {
         let c = cut.cite(&Cited {
             question,
@@ -1620,7 +1636,13 @@ fn cite_format() {
         assert!(!c.contains("--as-of"), "{c}");
         assert!(c.starts_with(&format!("bigbrotr 0.4.0 · {} 2026-11", question.word())));
     }
-    for question in [Question::Events, Question::Deletions, Question::Relay] {
+    for question in [
+        Question::Events,
+        Question::Deletions,
+        Question::Relay,
+        Question::ArrivalSpread,
+        Question::IdChecks,
+    ] {
         let c = cut.cite(&Cited {
             question,
             ..replication
@@ -1674,6 +1696,32 @@ fn cite_format() {
         assert!(c.contains(&format!(" · {words} · bigbrotr stats ")), "{c}");
     }
 
+    // The slot of the v0.8 questions: the `params` of the answer as `name value` pairs joined as the example of the
+    // table joins them, or `params none` for `{}` (the table of api.md#cut).
+    let none = NoParams {}.slot();
+    let min_answers = IdChecksParams { min_answers: 20 }.slot();
+    let shares = SelectiveAbsenceParams {
+        author_share: 0.9,
+        relay_share: 0.1,
+    }
+    .slot();
+    let row = text
+        .lines()
+        .find(|l| l.contains("| the v0.8 questions"))
+        .unwrap();
+    assert!(row.contains(&format!("(`{min_answers}`; `days 30 · min_checks 5 · ")));
+    assert!(row.contains(&format!("or `{none}` when `params` is `{{}}`")));
+    assert_eq!(shares, "author_share 0.9 · relay_share 0.1");
+    assert!(
+        cut.cite(&Cited {
+            question: Question::IdChecks,
+            filter: "",
+            args: "",
+            denominator: Denominator::Params(&min_answers),
+        })
+        .ends_with(" · schema 8 · min_answers 20 · bigbrotr stats id-checks --as-of 2026-12-09")
+    );
+
     // Each golden statistics document holds the line that its cut and its question give.
     for (name, cited) in [
         ("stats.events", events),
@@ -1718,6 +1766,51 @@ fn cite_format() {
                     covered: 1294,
                     collected: 1482,
                 },
+            },
+        ),
+        (
+            "stats.arrival_spread",
+            Cited {
+                question: Question::ArrivalSpread,
+                filter: "2026-10..2026-11, kinds 1",
+                args: "--since 2026-10 --until 2026-11 --kinds 1",
+                denominator: Denominator::Params(&none),
+            },
+        ),
+        (
+            "stats.id_checks",
+            Cited {
+                question: Question::IdChecks,
+                filter: "2026-11",
+                args: "--month 2026-11",
+                denominator: Denominator::Params(&min_answers),
+            },
+        ),
+        (
+            "stats.deletion_compliance",
+            Cited {
+                question: Question::DeletionCompliance,
+                filter: "2026-11",
+                args: "--month 2026-11",
+                denominator: Denominator::Params(&none),
+            },
+        ),
+        (
+            "stats.no_holder_left",
+            Cited {
+                question: Question::NoHolderLeft,
+                filter: "2026-09..2026-11",
+                args: "--since 2026-09 --until 2026-11",
+                denominator: Denominator::Params(&none),
+            },
+        ),
+        (
+            "stats.selective_absence",
+            Cited {
+                question: Question::SelectiveAbsence,
+                filter: "2026-11",
+                args: "--month 2026-11",
+                denominator: Denominator::Params(&shares),
             },
         ),
     ] {
@@ -2121,4 +2214,707 @@ fn unknown_is_never_zero() {
         assert_eq!(back.pointer(path), Some(&Value::Null), "{name}{path}");
         assert_eq!(schema_errors(name, &back), Vec::<String>::new(), "{name}");
     }
+}
+
+/// A count as a float: every count of these tests is below 2^53, so the conversion is exact.
+#[allow(clippy::as_conversions)]
+fn float(n: u64) -> f64 {
+    n as f64
+}
+
+/// A count of answers to id checks: mostly near the threshold of `min_answers`, sometimes up to 2^51.
+fn answers() -> impl Strategy<Value = u64> {
+    prop_oneof![3 => 0u64..40, 1 => 0u64..(1 << 51)]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Property: the rate of each claim is its part of the classified answers (`served + not_served`) when there are
+    /// at least `min_answers` of them, and at least one (0 / 0 is no rate), else `null`; `not_checkable` never enters
+    /// a rate; the two claims keep two rates, which add up to 1 over the same counts; a document reads back with the
+    /// same rates, and one more `min_answers` than its classified answers refuses a rate. Source of truth: the rule of
+    /// docs/spec/statistics.md#id-checks, checked by multiplication (rate × classified = part), not by the division
+    /// of the type.
+    #[test]
+    fn id_check_rates(
+        served in answers(),
+        not_served in answers(),
+        not_checkable in any::<u64>(),
+        other_not_checkable in any::<u64>(),
+        min_answers in prop_oneof![0u64..45, Just(u64::MAX)],
+    ) {
+        let announced = AnnouncedAnswers::new(served, not_served, not_checkable, min_answers);
+        let absent = ClaimedAbsentAnswers::new(served, not_served, not_checkable, min_answers);
+        let classified = served + not_served;
+        let rated = classified >= min_answers && classified > 0;
+        prop_assert_eq!(announced.not_served_rate.is_some(), rated);
+        prop_assert_eq!(absent.served_rate.is_some(), rated);
+        if let (Some(a), Some(c)) = (announced.not_served_rate, absent.served_rate) {
+            let d = float(classified);
+            prop_assert!((a * d - float(not_served)).abs() <= d * f64::EPSILON, "{}", a);
+            prop_assert!((c * d - float(served)).abs() <= d * f64::EPSILON, "{}", c);
+            prop_assert!((a + c - 1.0).abs() <= 2.0 * f64::EPSILON, "{} + {}", a, c);
+        }
+        let counts = (announced.counts.served, announced.counts.not_served, announced.counts.not_checkable);
+        prop_assert_eq!(counts, (served, not_served, not_checkable));
+        prop_assert_eq!(absent.counts, announced.counts);
+        // `not_checkable` is beside the rate, never in it.
+        let other = AnnouncedAnswers::new(served, not_served, other_not_checkable, min_answers);
+        prop_assert_eq!(other.not_served_rate, announced.not_served_rate);
+        let other = ClaimedAbsentAnswers::new(served, not_served, other_not_checkable, min_answers);
+        prop_assert_eq!(other.served_rate, absent.served_rate);
+
+        let mut doc: Value = serde_json::from_str(&golden("stats.id_checks")).unwrap();
+        doc["params"]["min_answers"] = json!(min_answers);
+        doc["items"] = json!([{ "relay": "wss://relay.example.com", "month": "2026-11",
+            "announced": announced, "claimed_absent": absent }]);
+        let back: Value = serde_json::from_str(&round_trip("stats.id_checks", &doc.to_string()).unwrap()).unwrap();
+        // `serde_json` reads a float of 16 or 17 digits up to one unit in the last place away from the printed one
+        // (measured: 0.9999999999999891 read as 0.9999999999999892), so a rate reads back that near, and a `null`
+        // as `null`.
+        let near = |read: &Value, rate: Option<f64>| match (read.as_f64(), rate) {
+            (Some(a), Some(b)) => (a - b).abs() <= 2.0 * f64::EPSILON * b,
+            (None, None) => read.is_null(),
+            _ => false,
+        };
+        prop_assert!(near(&back["items"][0]["announced"]["not_served_rate"], announced.not_served_rate));
+        prop_assert!(near(&back["items"][0]["claimed_absent"]["served_rate"], absent.served_rate));
+        if rated {
+            doc["params"]["min_answers"] = json!(classified + 1);
+            prop_assert!(round_trip("stats.id_checks", &doc.to_string()).is_err());
+        }
+    }
+}
+
+/// Property: `SpreadBucket::from_b` gives the bucket of the column `b` of `arrival_spread`: `b` 0 is `[0, 1)` and `b`
+/// i is `[2^(i-1), 2^i)`, so each bucket starts where the one before ends; every spread is in the bucket of the `b`
+/// that the step gives it; a `b` of no bucket and bounds of no bucket are refused. Source of truth: the column
+/// comment and the step of docs/spec/statistics.md#arrival-spread, `if(s = 0, 0, floor(log2(s)) + 1)` (here the bit
+/// length of `s`), the 2^53 bound of api.md#conventions, and the three cases of #833.
+#[test]
+fn spread_bucket_bounds() {
+    let bounds = |b: i8| SpreadBucket::from_b(b).map(|k| (k.from, k.to));
+    assert_eq!(bounds(0), Some((0, 1)));
+    assert_eq!(bounds(1), Some((1, 2)));
+    assert_eq!(bounds(10), Some((512, 1024)));
+
+    // The `b` of a spread by the step, and the horizon of 7 days, which ends in `b` 30.
+    for s in [
+        0u64,
+        1,
+        2,
+        3,
+        4,
+        7,
+        8,
+        511,
+        512,
+        1023,
+        1024,
+        604_800_000,
+        (1 << 52) - 1,
+    ] {
+        let b = if s == 0 {
+            0
+        } else {
+            i8::try_from(u64::BITS - s.leading_zeros()).unwrap()
+        };
+        let (from, to) = bounds(b).unwrap();
+        assert!(from <= s && s < to, "{s} in b {b}: [{from}, {to})");
+    }
+    assert_eq!(bounds(30), Some((1 << 29, 1 << 30)));
+
+    // Every bucket reads back as it is written; the last ends at 2^52, the largest power of two below 2^53.
+    let mut end = 0;
+    for b in 0..=52 {
+        let bucket = SpreadBucket::from_b(b).unwrap();
+        assert_eq!(bucket.from, end, "b {b}");
+        end = bucket.to;
+        let text = serde_json::to_string(&bucket).unwrap();
+        assert_eq!(
+            text,
+            format!(r#"{{"from":{},"to":{}}}"#, bucket.from, bucket.to)
+        );
+        assert_eq!(serde_json::from_str::<SpreadBucket>(&text).unwrap(), bucket);
+    }
+    assert_eq!(end, 1 << 52);
+    for b in [i8::MIN, -1, 53, i8::MAX] {
+        assert_eq!(bounds(b), None, "b {b}");
+    }
+    for (from, to) in [
+        (0, 2),
+        (1, 1),
+        (1, 3),
+        (2, 1),
+        (3, 4),
+        (512, 1023),
+        (1_u64 << 52, 1_u64 << 53),
+    ] {
+        let err =
+            serde_json::from_value::<SpreadBucket>(json!({ "from": from, "to": to })).unwrap_err();
+        assert!(
+            err.to_string().contains("a bucket of the spread"),
+            "[{from}, {to}): {err}"
+        );
+    }
+}
+
+/// The golden `name` with `edit`, read into its type and written back; the error of the type when it refuses it.
+fn golden_with(name: &str, edit: impl FnOnce(&mut Value)) -> (Value, Result<Value, String>) {
+    let mut doc: Value = serde_json::from_str(&golden(name)).unwrap();
+    edit(&mut doc);
+    let back = round_trip(name, &doc.to_string())
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .map_err(|e| e.to_string());
+    (doc, back)
+}
+
+/// A month not recorded of the rows `R` in the document `name`: the item names its month, holds each column of a
+/// counted item of the golden as `null` with `not recorded` in `missing`, in the order of the columns, and the
+/// document with it reads, writes back the same and validates; a `0` or any value in place of a `null`, a column
+/// left out, another word, or a column that `missing` leaves out is refused by the type and by the schema.
+fn month_not_recorded<R: MonthRow>(name: &str) {
+    let item = NotRecorded::<R>::new("2026-08".to_owned());
+    let text = serde_json::to_string(&item).unwrap();
+    let Ordered::Object(entries) = serde_json::from_str::<Ordered>(&text).unwrap() else {
+        panic!("{name}: not an object")
+    };
+    let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+    let mut want = vec!["month"];
+    want.extend(R::COLUMNS);
+    want.push("missing");
+    assert_eq!(keys, want, "{name}");
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["month"], "2026-08");
+    let words: serde_json::Map<String, Value> = R::COLUMNS
+        .iter()
+        .map(|c| ((*c).to_owned(), json!("not recorded")))
+        .collect();
+    assert_eq!(value["missing"], Value::Object(words), "{name}");
+    for column in R::COLUMNS {
+        assert_eq!(value[*column], Value::Null, "{name}: {column}");
+    }
+
+    // The columns are those of a counted item: the month hides none and adds none.
+    let doc: Value = serde_json::from_str(&golden(name)).unwrap();
+    let counted = doc["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| !i["month"].is_null() && !i[R::COLUMNS[0]].is_null())
+        .unwrap();
+    let mut columns: Vec<&str> = counted
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .filter(|k| *k != "month" && *k != "missing")
+        .collect();
+    let mut listed = R::COLUMNS.to_vec();
+    columns.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(columns, listed, "{name}");
+
+    let (doc, back) = golden_with(name, |d| {
+        d["items"].as_array_mut().unwrap().insert(0, value.clone());
+    });
+    assert_eq!(back.unwrap(), doc, "{name}");
+    assert_eq!(schema_errors(name, &doc), Vec::<String>::new(), "{name}");
+
+    let mut bad: Vec<Value> = Vec::new();
+    for column in R::COLUMNS {
+        let mut zero = value.clone();
+        zero[*column] = json!(0);
+        bad.push(zero);
+        let mut left_out = value.clone();
+        left_out.as_object_mut().unwrap().remove(*column);
+        bad.push(left_out);
+        let mut unnamed = value.clone();
+        unnamed["missing"].as_object_mut().unwrap().remove(*column);
+        bad.push(unnamed);
+        let mut other_word = value.clone();
+        other_word["missing"][*column] = json!("not measured");
+        bad.push(other_word);
+    }
+    for item in bad {
+        let (doc, back) = golden_with(name, |d| d["items"] = json!([item]));
+        assert!(back.is_err(), "{name}: {}", doc["items"][0]);
+        assert!(
+            !schema_errors(name, &doc).is_empty(),
+            "{name}: {}",
+            doc["items"][0]
+        );
+    }
+}
+
+/// Property: in the v0.8 documents a value that is not known is `null` with its case, never `0` and never absent:
+/// - a rate of an id check is `null` under `params.min_answers` classified answers, beside its counts, while a
+///   measured rate of 0 stays `0.0` (docs/spec/statistics.md#id-checks: "a paged relay with only `known` samples has
+///   no 'announced' rate, not a rate of 0");
+/// - `stated_limit` is `null` when the relay states none of the limits of condition 5, and `null` with
+///   `not measured` in `missing` when the census does not run (docs/spec/api.md#res-stats, api.md#conventions);
+///   `missing_share` is `null` when `expected` is 0;
+/// - a month with no provenance is an item with its month and each other column `null`, named `not recorded`
+///   (docs/spec/statistics.md#rules, rule 7; docs/spec/config.md#provenance: "not recorded", never "zero relays").
+#[test]
+fn v08_unknown_is_never_zero() {
+    // The rates: one `null` and one `0.0` in the golden, both kept as they are.
+    let (_, back) = golden_with("stats.id_checks", |_| {});
+    let back = back.unwrap();
+    let quiet = back["items"][1].as_object().unwrap();
+    assert_eq!(quiet["announced"]["not_served_rate"], Value::Null);
+    assert!(
+        quiet["announced"]
+            .as_object()
+            .unwrap()
+            .contains_key("not_served_rate")
+    );
+    assert_eq!(quiet["claimed_absent"]["served_rate"], json!(0.0));
+    // 20 classified answers have a rate under `min_answers` 20 and none under 21; with 21 a rate is refused, and so
+    // is a `0` or a `null` that hides the rate of 20 answers.
+    let twenty = |min: u64| {
+        json!({ "relay": "wss://relay.example.org", "month": "2026-11",
+            "announced": AnnouncedAnswers::new(15, 5, 9, min),
+            "claimed_absent": ClaimedAbsentAnswers::new(15, 5, 9, min) })
+    };
+    assert_eq!(twenty(20)["announced"]["not_served_rate"], json!(0.25));
+    assert_eq!(twenty(20)["claimed_absent"]["served_rate"], json!(0.75));
+    assert_eq!(twenty(21)["announced"]["not_served_rate"], Value::Null);
+    for (min, item, fits) in [
+        (20, twenty(20), true),
+        (21, twenty(21), true),
+        (21, twenty(20), false),
+        (20, twenty(21), false),
+    ] {
+        let (doc, back) = golden_with("stats.id_checks", |d| {
+            d["params"]["min_answers"] = json!(min);
+            d["items"] = json!([item]);
+        });
+        assert_eq!(back.is_ok(), fits, "min_answers {min}: {}", doc["items"]);
+        assert_eq!(schema_errors("stats.id_checks", &doc), Vec::<String>::new());
+    }
+    let (_, back) = golden_with("stats.id_checks", |d| {
+        d["items"][0]["announced"]["not_served_rate"] = json!(0);
+    });
+    assert!(back.is_err());
+
+    // `stated_limit`: none stated, or not measured with its word; a limit object with no limit is refused.
+    let (doc, back) = golden_with("stats.selective_absence", |_| {});
+    let back = back.unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(back["items"][0]["stated_limit"], Value::Null);
+    assert_eq!(back["items"][0]["missing"], json!({}));
+    assert_eq!(back["items"][2]["missing_share"], Value::Null);
+    assert_eq!(back["items"][2]["expected"], json!(0));
+    let (doc, back) = golden_with("stats.selective_absence", |d| {
+        d["items"][0]["missing"] = json!({ "stated_limit": "not measured" });
+    });
+    let back = back.unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(back["items"][0]["stated_limit"], Value::Null);
+    assert_eq!(back["items"][0]["missing"]["stated_limit"], "not measured");
+    assert_eq!(
+        schema_errors("stats.selective_absence", &doc),
+        Vec::<String>::new()
+    );
+    let (_, back) = golden_with("stats.selective_absence", |d| {
+        d["items"][1]["missing"] = json!({ "stated_limit": "not measured" });
+    });
+    assert!(back.is_err(), "a stated limit is measured");
+    for (limit, stated) in [
+        (json!([false, false, 0]), false),
+        (json!([true, false, 0]), true),
+        (json!([false, true, 0]), true),
+        (json!([false, false, 1]), true),
+    ] {
+        let fields = json!({ "payment_required": limit[0], "restricted_writes": limit[1],
+            "min_pow_difficulty": limit[2] });
+        assert_eq!(
+            serde_json::from_value::<StatedLimit>(fields.clone()).is_ok(),
+            stated,
+            "{fields}"
+        );
+    }
+
+    // A month with no provenance, in each document whose table reads `sightings`.
+    month_not_recorded::<ArrivalSpread>("stats.arrival_spread");
+    month_not_recorded::<DeletionCompliance>("stats.deletion_compliance");
+    month_not_recorded::<NoHolderLeft>("stats.no_holder_left");
+    month_not_recorded::<SelectiveAbsence>("stats.selective_absence");
+}
+
+/// Property: the rows of the v0.8 documents are built and read only when their numbers fit together, so a read
+/// never prints a share or a class that its counts deny, and a value of a closed list (the band of k, `meaning`,
+/// `explanations`) reads only as written. Each class of a table is a `countIf` of its own case, so the classes are
+/// apart. Source of truth: the tables and classes of docs/spec/statistics.md#v08 and its sections; the golden
+/// documents are rows that fit.
+#[test]
+fn v08_rows_fit_together() {
+    let reversed: Vec<Value> = serde_json::from_str::<Value>(&golden("stats.selective_absence"))
+        .unwrap()["explanations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .cloned()
+        .collect();
+    for (name, path, value) in [
+        // A p50 after the p95, a band of k that the step never writes, a band with no event.
+        (
+            "stats.arrival_spread",
+            "/items/1/p50_ms",
+            json!({ "from": 8192, "to": 16384 }),
+        ),
+        ("stats.arrival_spread", "/items/1/k_band", json!(4)),
+        ("stats.arrival_spread", "/items/1/events", json!(0)),
+        // Classes that do not add up to `told`, above it, below it and past u64.
+        ("stats.deletion_compliance", "/items/0/unknown", json!(158)),
+        ("stats.deletion_compliance", "/items/0/told", json!(4119)),
+        (
+            "stats.deletion_compliance",
+            "/items/0/unknown",
+            json!(u64::MAX),
+        ),
+        // More events in the three sets than `events`.
+        (
+            "stats.no_holder_left",
+            "/items/3/none_left",
+            json!(5_418_127),
+        ),
+        ("stats.no_holder_left", "/items/3/caused", json!(u64::MAX)),
+        // Missing events past `expected`, `removed` past `audited`, `audited` past `expected`, a share that the counts
+        // do not give.
+        (
+            "stats.selective_absence",
+            "/items/0/refused_or_never",
+            json!(49_951),
+        ),
+        ("stats.selective_absence", "/items/0/removed", json!(40_001)),
+        ("stats.selective_absence", "/items/0/audited", json!(50_001)),
+        (
+            "stats.selective_absence",
+            "/items/0/missing_share",
+            json!(0.0251),
+        ),
+        (
+            "stats.selective_absence",
+            "/items/0/missing_share",
+            Value::Null,
+        ),
+        (
+            "stats.selective_absence",
+            "/items/2/missing_share",
+            json!(0.0),
+        ),
+        (
+            "stats.selective_absence",
+            "/items/0/missing",
+            json!({ "stated_limit": "not recorded" }),
+        ),
+        (
+            "stats.selective_absence",
+            "/items/0/missing",
+            json!({ "expected": "not measured" }),
+        ),
+        ("stats.selective_absence", "/authors/0/days", json!(0)),
+        ("stats.selective_absence", "/authors/0/days", json!(41)),
+        (
+            "stats.selective_absence",
+            "/authors/0/missing_share",
+            json!(0.9),
+        ),
+        ("stats.selective_absence", "/authors/0/removed", json!(3)),
+        ("stats.selective_absence", "/explanations", json!(reversed)),
+        (
+            "stats.selective_absence",
+            "/explanations",
+            json!(reversed[1..]),
+        ),
+        // A rate that its counts do not give, one with `not_checkable` counted as not served, a `null` rate over
+        // `min_answers`, a rate under it.
+        (
+            "stats.id_checks",
+            "/items/0/announced/not_served_rate",
+            json!(0.05),
+        ),
+        (
+            "stats.id_checks",
+            "/items/0/announced/not_served_rate",
+            json!(60.0 / 1212.0),
+        ),
+        (
+            "stats.id_checks",
+            "/items/0/claimed_absent/served_rate",
+            Value::Null,
+        ),
+        (
+            "stats.id_checks",
+            "/items/1/announced/not_served_rate",
+            json!(0.2),
+        ),
+        ("stats.id_checks", "/params/min_answers", json!(1201)),
+    ] {
+        let (_, back) = golden_with(name, |d| *d.pointer_mut(path).unwrap() = value.clone());
+        assert!(back.is_err(), "{name}{path} = {value}");
+    }
+    for name in DOCUMENTS
+        .iter()
+        .map(|d| d.name)
+        .filter(|n| n.starts_with("stats."))
+    {
+        let (_, back) = golden_with(name, |d| {
+            if d.get("meaning").is_some() {
+                d["meaning"] = json!("the relays that lose events");
+            }
+        });
+        let v08 = serde_json::from_str::<Value>(&golden(name)).unwrap()["meaning"].is_string();
+        assert_eq!(back.is_err(), v08, "{name}: another meaning");
+    }
+
+    // A row twice, a cell twice, a month not recorded beside a row of its month or twice: each is refused; the same
+    // row in a month of its own reads.
+    let month_rows = [
+        "stats.arrival_spread",
+        "stats.deletion_compliance",
+        "stats.no_holder_left",
+        "stats.selective_absence",
+    ];
+    for name in month_rows.iter().chain(&["stats.id_checks"]) {
+        let (_, back) = golden_with(name, |d| {
+            let items = d["items"].as_array_mut().unwrap();
+            items.push(items.last().unwrap().clone());
+        });
+        assert!(back.is_err(), "{name}: a row twice");
+        let (_, back) = golden_with(name, |d| {
+            let items = d["items"].as_array_mut().unwrap();
+            let mut other = items.last().unwrap().clone();
+            other["month"] = json!("2026-12");
+            items.push(other);
+        });
+        assert!(back.is_ok(), "{name}: the row in a month of its own");
+    }
+    let (_, back) = golden_with("stats.selective_absence", |d| {
+        let cells = d["authors"].as_array_mut().unwrap();
+        cells.push(cells[0].clone());
+    });
+    assert!(back.is_err(), "a cell twice");
+    for name in month_rows {
+        // The month of the last row, not recorded: it reads in a month of its own, never beside that row.
+        for (month, apart) in [("2026-07", true), ("", false)] {
+            let (_, back) = golden_with(name, |d| {
+                let items = d["items"].as_array_mut().unwrap();
+                let mut item = items.last().unwrap().clone();
+                let row = item.as_object_mut().unwrap();
+                let words: serde_json::Map<String, Value> = row
+                    .keys()
+                    .filter(|k| *k != "month" && *k != "missing")
+                    .map(|k| (k.clone(), json!("not recorded")))
+                    .collect();
+                for (key, value) in row.iter_mut() {
+                    if key != "month" {
+                        *value = Value::Null;
+                    } else if !month.is_empty() {
+                        *value = json!(month);
+                    }
+                }
+                row.insert("missing".to_owned(), Value::Object(words));
+                items.push(item);
+            });
+            assert_eq!(
+                back.is_ok(),
+                apart,
+                "{name}: a month not recorded {month:?}"
+            );
+        }
+    }
+    for name in ["stats.arrival_spread", "stats.no_holder_left"] {
+        let (_, back) = golden_with(name, |d| {
+            let items = d["items"].as_array_mut().unwrap();
+            items.push(items[0].clone());
+        });
+        assert!(back.is_err(), "{name}: a month not recorded twice");
+    }
+
+    // The type of a row names the row and the rule it breaks.
+    let row = |name: &str, path: &str| -> Value {
+        serde_json::from_str::<Value>(&golden(name))
+            .unwrap()
+            .pointer(path)
+            .unwrap()
+            .clone()
+    };
+    let mut spread = row("stats.arrival_spread", "/items/1");
+    spread["max_ms"] = json!({ "from": 1024, "to": 2048 });
+    let mut compliance = row("stats.deletion_compliance", "/items/0");
+    compliance["removed"] = json!(3651);
+    let mut holders = row("stats.no_holder_left", "/items/1");
+    holders["not_audited"] = json!(8_810_204);
+    let mut absence = row("stats.selective_absence", "/items/0");
+    absence["audited"] = json!(49);
+    let mut cell = row("stats.selective_absence", "/authors/0");
+    cell["days"] = json!(0);
+    for (err, words) in [
+        (
+            serde_json::from_value::<ArrivalSpread>(spread).unwrap_err(),
+            "2026-11 kind 1 k_band 2: the buckets are in order",
+        ),
+        (
+            serde_json::from_value::<DeletionCompliance>(compliance).unwrap_err(),
+            "2026-11 wss://relay.example.com kind 1: still_served + still_announced + removed + unknown = told",
+        ),
+        (
+            serde_json::from_value::<NoHolderLeft>(holders).unwrap_err(),
+            "2026-10 kind 1: none_left + caused + not_audited is at most events",
+        ),
+        (
+            serde_json::from_value::<SelectiveAbsence>(absence).unwrap_err(),
+            "2026-11 wss://relay.example.com kind 1: removed is at most audited",
+        ),
+        (
+            serde_json::from_value::<AuthorCell>(cell).unwrap_err(),
+            "days is at least 1 and at most expected",
+        ),
+    ] {
+        assert!(err.to_string().contains(words), "{err}");
+    }
+
+    // The band of k: the six values of the column `kb`, by their lower bound, and no other byte.
+    for kb in 0..=u8::MAX {
+        let band = KBand::try_from(kb);
+        assert_eq!(band.is_ok(), [2, 3, 5, 10, 20, 50].contains(&kb), "{kb}");
+        if let Ok(band) = band {
+            assert_eq!(u8::from(band), kb);
+        }
+    }
+}
+
+/// The text of a section of the specification with its links left out: ` ([text](target))` and `[text](target)`
+/// become nothing and `text`.
+fn without_links(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let Some(mid) = rest[open..].find("](").map(|m| open + m) else {
+            break;
+        };
+        let Some(close) = rest[mid..].find(')').map(|c| mid + c) else {
+            break;
+        };
+        let label = &rest[open + 1..mid];
+        if open >= 2 && &rest[open - 2..open] == " (" && rest[close + 1..].starts_with(')') {
+            // ` ([text](target))`: a reference, left out with its brackets.
+            out.push_str(&rest[..open - 2]);
+            rest = &rest[close + 2..];
+        } else {
+            out.push_str(&rest[..open]);
+            out.push_str(label);
+            rest = &rest[close + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Property: `meaning` of each v0.8 document is a sentence of the section of its table, `explanations` are the other
+/// explanations of the section of selective absence in its order, and no v0.8 document or its schema holds a word
+/// that its numbers do not claim. Source of truth: the text of docs/spec/statistics.md (links left out) and the list of
+/// words of `stats_words_v08` in docs/spec/statistics.md#v08.
+#[test]
+fn v08_words_of_their_sections() {
+    for (name, anchor) in [
+        ("stats.arrival_spread", "arrival-spread"),
+        ("stats.id_checks", "id-checks"),
+        ("stats.deletion_compliance", "deletion-compliance"),
+        ("stats.no_holder_left", "no-holder-left"),
+        ("stats.selective_absence", "selective-absence"),
+    ] {
+        let doc: Value = serde_json::from_str(&golden(name)).unwrap();
+        let meaning = doc["meaning"].as_str().unwrap();
+        let text = without_links(&section("statistics.md", anchor));
+        assert!(text.contains(meaning), "{name}: {meaning}");
+        let words = section("statistics.md", "v08");
+        // The document and its schema, which `bigbrotr schema json` prints.
+        let schema = DOCUMENTS.iter().find(|d| d.name == name).unwrap().schema;
+        let printed = format!("{}{}", golden(name), (schema)().to_value()).to_lowercase();
+        for word in [
+            "propagation",
+            "censorship",
+            "evidence",
+            "lost from Nostr",
+            "availability",
+        ] {
+            assert!(words.contains(&format!("\"{word}\"")), "{word}");
+            assert!(!printed.contains(&word.to_lowercase()), "{name}: {word}");
+        }
+    }
+    let doc: Value = serde_json::from_str(&golden("stats.selective_absence")).unwrap();
+    let [a, b, c] = [0, 1, 2].map(|i| doc["explanations"][i].as_str().unwrap());
+    let text = section("statistics.md", "selective-absence");
+    assert!(
+        text.contains(&format!("cannot show censorship: {a}, {b}, and {c}.")),
+        "{a} | {b} | {c}"
+    );
+}
+
+/// Property: the v0.8 documents have the keys that api.md#res-stats lists for them, in its order: the keys of a page,
+/// the keys of `stated_limit` and of a cell of `authors`. Source of truth: the text of api.md#res-stats.
+#[test]
+fn v08_keys_of_api_md() {
+    let text = section("api.md", "res-stats");
+    let quoted = |line: &str| -> Vec<String> {
+        line.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    };
+    let page = quoted(
+        &between(&text, "The keys of a v0.8 page, in order: ", ". ")
+            .replace(" (`selective-absence` only)", ""),
+    );
+    let limit = between(&text, "`stated_limit` is `", "`");
+    let cell = quoted(between(&text, "A cell of `authors` has ", ".\n"));
+    for doc in DOCUMENTS
+        .iter()
+        .filter(|d| serde_json::from_str::<Value>(&golden(d.name)).unwrap()["meaning"].is_string())
+    {
+        let Ordered::Object(keys) = serde_json::from_str::<Ordered>(&golden(doc.name)).unwrap()
+        else {
+            panic!("{}: not an object", doc.name)
+        };
+        let keys: Vec<String> = keys.into_iter().map(|(k, _)| k).collect();
+        let selective = doc.name == "stats.selective_absence";
+        let want: Vec<String> = page
+            .iter()
+            .filter(|k| selective || !["authors", "explanations"].contains(&k.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(keys, want, "{}", doc.name);
+    }
+    let doc: Value = serde_json::from_str(&golden("stats.selective_absence")).unwrap();
+    let stated = doc["items"][1]["stated_limit"].as_object().unwrap();
+    let mut written: Vec<&str> = stated.keys().map(String::as_str).collect();
+    let mut listed: Vec<&str> = limit
+        .trim_matches(['{', '}'])
+        .split(", ")
+        .map(|k| k.trim_matches('"'))
+        .collect();
+    written.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(written, listed);
+    let Ordered::Object(entries) =
+        serde_json::from_str::<Ordered>(&golden("stats.selective_absence")).unwrap()
+    else {
+        panic!("not an object")
+    };
+    let authors = entries.into_iter().find(|(k, _)| k == "authors").unwrap().1;
+    let Ordered::Array(cells) = authors else {
+        panic!("authors is a list")
+    };
+    let Some(Ordered::Object(first)) = cells.into_iter().next() else {
+        panic!("a cell")
+    };
+    let keys: Vec<String> = first.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, cell);
 }
