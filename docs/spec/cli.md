@@ -19,7 +19,7 @@ Terminal output in this file is plain text: it fixes the content of each command
 - Text for people on a terminal; with `--json`, one JSON document. The text of a command is a rendering of its JSON document and nothing more: every fact a person sees is a field a script can read. A test renders the text of each command from its JSON document and compares.
 - A command that reads a resource prints the same JSON document as the HTTP API for that resource ([api.md#documents](api.md#documents)).
 - One exit code per outcome, the same in every command ([Exit codes](#exit-codes)).
-- No questions outside a terminal. Each question has a flag. An action that deletes data, changes what is collected or changes the installation's identity asks for the object name on a terminal and `--confirm=<name>` in a script.
+- No questions outside a terminal. Each question has a flag. An action that deletes data, changes what is collected or makes a new identity key asks for the object name on a terminal and `--confirm=<name>` in a script. `key import identity <file>` asks nothing: the file that the operator names is the choice, and the old key file stays ([key](#key)).
 - Each error says what happened with the numbers, the commands to go on, and the state the system stays in.
 - No command writes `bigbrotr.toml`. Only `init` creates it, and `init` never overwrites a file. `restore` writes `bigbrotr.toml.restored` beside it.
 - English only, Simple Technical English.
@@ -99,7 +99,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `reconcile` | rebuild cursors and identity sequences from the record | v0.2 |
 | `scrub [--sample N]` | compute ids and verify signatures of stored events again | v0.1 |
 | `maintain rebuild <table> [--drop-removed]` | rebuild one derived table from the record now ([maintain rebuild](#rebuild)) | v0.3 |
-| `schema json <command>` · `schema docs` | print the JSON Schema of a `--json` document; print the schema reference | v0.1 |
+| `schema json <command>` · `schema metrics` · `schema docs` · `schema openapi` | print the JSON Schema of a `--json` document; print the metrics reference ([code.md#metrics](code.md#metrics)); print the schema reference; print the OpenAPI document that `/openapi.json` serves ([api.md#openapi](api.md#openapi)) | v0.1; `schema openapi` v0.6 |
 
 Global options: `-c, --config <FILE>` (env `BIGBROTR_CONFIG`, default `/etc/bigbrotr/bigbrotr.toml`), `--json`, `-q, --quiet`, `-v, --verbose` (repeatable; `-vv` adds the engine queries), `--color auto|always|never` (`NO_COLOR` is respected), `-h`, `--help`, `-V, --version`.
 
@@ -154,7 +154,7 @@ Maintenance:
   reconcile  Rebuild cursors and identities from the record
   scrub      Compute ids and verify signatures of stored events again
   maintain rebuild <table>  Rebuild one derived table from the record
-  schema     json | docs
+  schema     json | metrics | docs
 
 Exit codes: 0 ok · 1 runtime error · 2 usage or configuration · 3 a check found a problem · 4 not found
 Docs: https://bigbrotr.com/docs/0.6/
@@ -628,12 +628,12 @@ alerts      none
 | nip11, ssl, dns · http | `latest.nip11` (with `declared_nips`, `limitation`, `retention`), `tested_nips`, `latest.ssl`, `latest.dns`, `latest.http`; for an address in the CDN ranges `dns · http` adds "behind CDN <provider>" and `geo · net` prints the ASN as "edge network" | v0.5 |
 | alerts | `alerts` | v0.3 (`SoleSourceHigh`, `ListedRelayDown`); census facts v0.5 |
 
-No line says which events reached this installation first from a relay: no table keeps it. For an alias the document holds `alias_of` and no measurements, and so does the text:
+No line says which events reached this installation first from a relay: no table keeps it. For an alias the document holds `alias_of` and no measurements, and so does the text. `alias_of` is the decided target. The relay map counts the sightings of the alias under the target while the target is not an alias; when the target later becomes an alias itself, under the end of the chain, the first relay that is not an alias, and under the alias itself for a cycle or a chain over 8 steps ([census.md](census.md), "No alias points to an alias when it is decided"; [data.md#canonical](data.md#canonical)). The document has no field for that end, so the text names the target with that condition; `bigbrotr relay show <target>` shows the next step, and the `aliases` line of the end lists the alias:
 
 ```
 $ ./bigbrotr relay show wss://relay.example.com/inbox
 wss://relay.example.com/inbox · clearnet · state alias of wss://relay.example.com
-no measurements: its sightings count under wss://relay.example.com
+no measurements: while its target is not an alias itself, its sightings count under wss://relay.example.com
 $ ./bigbrotr relay show wss://paid.example.org
 wss://paid.example.org · clearnet · state active · refuses this installation · class paged
 refused   refuses this installation since 2026-11-02 (HTTP 429 with Retry-After; host paused until 14:32:10)
@@ -1429,9 +1429,9 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | `health <role>` | nothing when ready; one line with the reason on stderr when not. At v0.1 `health collect` reads the two engines and the newest `batch` row directly; from v0.3 it is the same check as `/readyz` ([deploy.md#monitoring](deploy.md#monitoring)) | 0 ready; 1 not ready or not reachable |
 | `reconcile` | one line per step: cursors rebuilt from sessions (how many moved back), relay rows copied between the engines (a relay row rebuilt in PostgreSQL keeps its id and the host id of its copy), relay, host and session sequences moved above the maximum in ClickHouse and PostgreSQL ([collect.md#start-stop-crash](collect.md#start-stop-crash)); never deletes a row. A copy whose URL or host has another id in PostgreSQL is not copied; the line names its id. collect runs its cursor part by itself at start after an unclean stop. `--json` prints `bigbrotr.reconcile/1` with `cursors` (`checked`, `moved_back`), `relays` (`to_clickhouse`, `to_postgres`, `conflicts`: those ids) and `sequences` (one `name`, `from`, `to` per sequence moved, as the next value) | 0; 1 engine unreachable; 3 a schema older than this binary: nothing runs, and the problem is the one `doctor` gives for it, fix `bigbrotr migrate` (with `--json` a `bigbrotr.problem/1`) |
 | `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then `checked N · bad id N · bad signature N` and the first 100 bad ids. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). `--sample 0` is a usage error: it would check nothing. | 0 all good; 3 at least one bad row, or a schema older than this binary as for `reconcile`; 2 `--sample 0`; 1 engine unreachable |
-| `schema json <command>` · `schema docs` | the JSON Schema of the `--json` document of a command; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`) | 0; 2 for an unknown command |
+| `schema json <command>` · `schema metrics` · `schema docs` · `schema openapi` | the JSON Schema of the `--json` document of a command; the name, type, unit and help text of every metric, as Markdown; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`); the OpenAPI document, the bytes that `/openapi.json` serves | 0; 2 for an unknown command |
 
-Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`), v0.6 (`open`)
+Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`), v0.6 (`open`, `schema openapi`)
 
 <a id="errors"></a>
 ## Errors under stress
