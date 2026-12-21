@@ -270,7 +270,7 @@ The governor is one loop inside collect, every 10 s. It reads the engine, not th
 | P | `SELECT max(c) FROM (SELECT count() c FROM system.parts WHERE active AND database = 'bigbrotr' GROUP BY table, partition)` | most active parts in one partition |
 | M | `system.metrics`: `BackgroundMergesAndMutationsPoolTask` / `BackgroundMergesAndMutationsPoolSize` | merge pool use, 0 to 1 |
 | L | the writer: the longer of the median chain time of the epochs acknowledged in the last tick and the age of the chain in flight at the tick, / epoch length; 0 when no epoch ended and no chain is in flight | how much of the epoch the chain uses |
-| delayed, rejected | `system.events`: `DelayedInserts`, `RejectedInserts` (a missing row means 0); the governor keeps the last value and uses the difference; after a server restart (a lower `uptime()`, or a value below the last one) the new value | the engine's own defences fired |
+| delayed, rejected | `system.events`: `DelayedInserts`, `RejectedInserts`; rejected adds the count of the error `NOT_ENOUGH_SPACE` with `remote = 0` in `system.errors` (a missing row means 0). Why: `RejectedInserts` counts only a refusal for too many parts; an insert refused for free disk (code 243, [#disk](#disk)) leaves it as it was and adds 1 to that error count, once per insert (measured on 26.8.59, #1936). Both are counts of the server, so a refusal in another database counts too. The governor keeps the last value and uses the difference; after a server restart (a lower `uptime()`, or a value below the last one) the new value | the engine's own defences fired |
 | disk | `system.disks`: lowest free space of the policy, against the thresholds of [#disk](#disk); with `"auto"` the thresholds are recomputed in the same tick from the partition sizes in `system.parts` | [#disk](#disk) |
 | wanted | PostgreSQL: `SELECT count(*) FROM wanted` | ids waiting for a body; above 5,000,000 no new NIP-77 session starts |
 
@@ -528,8 +528,9 @@ Metrics per stage:
 | | `bb_bigbrotr_relays_without_live` | gauge | count | |
 | permits | `bb_core_permits_bytes{pool}` | gauge | bytes | how full are the pools (live, history, message)? |
 | | `bb_core_permits_capacity_bytes{pool}` | gauge | bytes | |
-| admission | `bb_bigbrotr_admitted_total{result}` | counter | count | new, known, rejected, skipped? is the map wrong? |
+| admission | `bb_bigbrotr_admitted_total{result}` | counter | count | new, known, rejected, skipped? is the map wrong? how many ids does it hold? |
 | | `bb_bigbrotr_dedupe_hit_ratio` | gauge | ratio | |
+| | `bb_store_dedupe_entries` (the ids that the dedupe map holds, of every fill rule of [collect.md#dedupe-map](collect.md#dedupe-map), read at collect's 10 s tick ([#status](#status))) | gauge | count | |
 | | `bb_store_repeated_bodies_ratio` | gauge | ratio | |
 | | `bb_bigbrotr_fallback_queue` | gauge | count | |
 | spot checks | `bb_bigbrotr_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | counter | count | are the claims of relays true? |
@@ -639,7 +640,7 @@ hosts       paused 3         —        —               refusals 24 h: 11 host
 permits     live 4.1 MB      —        —               152 MB                ▮▯▯▯▯▯▯▯▯▯ 3%
             history 612 MB   —        —               credit 640 MB         ▮▮▮▮▮▮▮▮▮▯ 96%
 admission   0.3 MB           8 ms     27,970 cps      new 2.1%
-dedupe      fallback 1,204   41 ms    —               of 50,000             ▯▯▯▯▯▯▯▯▯▯ 2%
+dedupe      fallback 1,204   41 ms    —               of 50,000             ▯▯▯▯▯▯▯▯▯▯ 2% · map 6,120,334 ids
 writer      hot 3 months     1.2 s    —               cold 41 MB of 512 MB  ▮▯▯▯▯▯▯▯▯▯ 8%
 chain       epoch 88214      —        0.31 s          of 2.0 s              ▮▮▯▯▯▯▯▯▯▯ 16%
 engine      parts 87         —        —               150 / 300 / 600       merges 31%
@@ -648,7 +649,7 @@ derived     id_index, tags   1.4 s    —               marked days 0
 bottleneck now: history bandwidth (60 MB/s).
 ```
 
-`cps` = copies per second. The last line answers the question of this file: what limits now. It names no idle resource: no row holds the idle cores or the disk write, and no exit row reads them; a load test report that needs what stays idle is the trigger to add them (#1419). `status --json` carries it as `roles.collect.bottleneck`: a name of the `STAGE` column, `bandwidth`, or `none` ([cli.md#status](cli.md#status)).
+`cps` = copies per second. `map` = the ids that the dedupe map holds at collect's tick: one read of the map gives this part and `bb_store_dedupe_entries` ([#metrics](#metrics)). The read never waits for the map: a tick that finds the map being written keeps the count of the tick before, in the part and in the gauge; the gauge keeps its last value until the next read. `map —` when the part has no count: a part written before collect counted the map, or a tick before collect's first read of it. The last line answers the question of this file: what limits now. It names no idle resource: no row holds the idle cores or the disk write, and no exit row reads them; a load test report that needs what stays idle is the trigger to add them (#1419). `status --json` carries it as `roles.collect.bottleneck`: a name of the `STAGE` column, `bandwidth`, or `none` ([cli.md#status](cli.md#status)).
 
 **History work.** `relays.history` counts the relays that history asks: the collected relays of class `nip77` or `paged` ([collect.md#class](collect.md#class)); it is 0 with `since = "none"`. `relays.history_done` counts those of them with no second of `created_at` left to ask. One rule says which seconds are left: "What history asks" of the scheduler ([collect.md#history-asks](collect.md#history-asks)). `status` has no rule of its own: collect counts both at its tick, and it takes a relay as done when the function that gives the plan of the scheduler the next window of that relay gives none. One code path gives both results, so `relays.history_done` is below `relays.history` exactly while the scheduler has a window left to ask. History work is left when `relays.history_done` is below `relays.history` or `governor.wanted` is above 0. `status` judges this on the fields of the document that it prints, so a reader of the document judges the same.
 

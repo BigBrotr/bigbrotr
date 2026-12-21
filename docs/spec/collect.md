@@ -237,7 +237,7 @@ collect follows the whole ladder for every relay it reads; its reconnects are th
 | Run | What adds one | Wait |
 |---|---|---|
 | failures | a history session of the relay that covers nothing, ended by a close of the failure class on the relay's own history connection (its dial, its socket, silence, another `CLOSED`) | the failure ladder, by the count and the time since the first failure of the run |
-| violations | a history session of the relay that ended `violation` | the violation wait, by the count |
+| violations | a history session of the relay that ended `violation`; a body request to the relay past the 1% rule that ended no session of it ([#verification](#verification)) | the violation wait, by the count |
 
 The relay waits while either wait runs. Only a history session of the relay that covers a window ends both runs. A successful request does not: a relay can answer every request and cover nothing. Every other end adds nothing and ends nothing: `refused` (the host pause holds the relay back), `budget`, `refused_auth`, `refused_size`, `refused_age`, `inconsistent`, and a NIP-77 session that ended because a body request to another relay did not go out ([#nip77](#nip77)): a relay does not wait for what another relay did. An id that the relay announced and did not serve is no failure either: its session ends by the rule of [#nip77](#nip77). A live recovery is no history session.
 
