@@ -355,17 +355,18 @@ mod counters {
     }
 
     // Property: each `REQ` of a check counts one request of its relay that day, and each refused answer one refusal by
-    // its answer: `rate-limited` for a `CLOSED rate-limited:` on the open socket, never refused after a success (a
-    // refused request on an open socket is no refused upgrade, also 1 h after an event on collect's live socket), and
-    // `429` for a refused upgrade. A refused upgrade is refused after a success only at most 24 h after a success of the
-    // relay: its own answered check about 30 min before in this run, the last event on collect's live socket 23 h
-    // before, or an answered new connection of collect 2 h before; not 25 h after that event, nor 1 h after a failed
-    // new connection. A failed upgrade (HTTP 502) and a closed port count no request and no refusal. Hostile: the refusals themselves; restricted: the census store is the ClickHouse
-    // user `census`. Source of truth:
-    // docs/spec/collect.md#limits, the refusal measure ("a refused upgrade at most 24 h after the success time of the
-    // relay, which is the newest of a new connection of this installation that the relay answered and an event
-    // received on collect's live socket"; "a refused request on an open socket is not one"); the day counters of
-    // docs/spec/data.md#postgresql; `relay_status` read with SQL.
+    // its answer: `rate-limited` for a `CLOSED rate-limited:` on the open socket, `notice` for a `NOTICE` of the
+    // refused class, and `429`, `403` or `503` (with `Retry-After`) for a refused upgrade. A refused request on an open
+    // socket is never refused after a success, also 1 h after an event on collect's live socket. A refused upgrade is
+    // refused after a success only at most 24 h after a success of the relay: its own answered check about 30 min
+    // before, read from the stored rows by a new run (a restart of the census), the last event on collect's live
+    // socket 23 h before, or an answered new connection of collect 2 h before; not 25 h after that event, nor 1 h after
+    // a failed new connection, nor with no success at all. A failed upgrade (HTTP 502) and a closed port count no
+    // request and no refusal. Hostile: the refusals themselves; restricted: the census store is the ClickHouse user
+    // `census`. Source of truth: docs/spec/collect.md#limits, the refusal measure (the answers counted; "a refused
+    // upgrade at most 24 h after the success time of the relay, which is the newest of a new connection of this
+    // installation that the relay answered and an event received on collect's live socket"; "a refused request on an
+    // open socket is not one"); the day counters of docs/spec/data.md#postgresql; `relay_status` read with SQL.
     #[tokio::test]
     async fn day_counters() {
         let db = TempDb::new().await;
@@ -376,17 +377,21 @@ mod counters {
                 headers: Vec::new(),
             })
         };
-        // 0 EOSE, then 429; 1 CLOSED rate-limited; 2, 3, 4 and 7 HTTP 429; 5 HTTP 502; 6 port closed.
+        // 0 EOSE, then 429; 1 CLOSED rate-limited; 2, 3, 4 and 7 HTTP 429; 5 HTTP 502; 6 port closed; 8 HTTP 403;
+        // 9 HTTP 503 with `Retry-After`; 10 a `NOTICE` about its rate.
         let net = Server::spawn(config(
             1,
             vec![
-                Hostile::NoEose,
+                Hostile::Refuse(Refusal::RateLimited { per_minute: 0 }),
                 refuse(429),
                 refuse(429),
                 refuse(429),
                 refuse(502),
                 Hostile::NoEose,
                 refuse(429),
+                refuse(403),
+                refuse(503),
+                Hostile::Refuse(Refusal::Notice),
             ],
         ))
         .await
@@ -394,7 +399,7 @@ mod counters {
         net.kill(6).await;
         let mut hosts = Fixed::default();
         let mut ids = Vec::new();
-        for i in 0..8 {
+        for i in 0..11 {
             let name = format!("c{i}.test");
             hosts
                 .0
@@ -429,21 +434,17 @@ mod counters {
         }
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
+        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
 
-        let close = async {
-            let first = Instant::now();
-            while net.counters(1).reqs.is_empty() {
-                assert!(first.elapsed() < DEADLINE, "no REQ reached relay 1");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            net.closed(1, "rate-limited: slow down");
-        };
-        let (checked, ()) = tokio::join!(census.round(&store, &clock, T0, T0 + PERIOD), close);
-        assert_eq!(checked.unwrap().rows.len(), 16);
-        // Relay 0 answered; in the next period it refuses its upgrade, in a slice of 1 min that holds the offset of no
-        // other relay, so only relay 0 is checked again.
+        let checked = Checks::new(&dialer, None)
+            .round(&store, &clock, T0, T0 + PERIOD)
+            .await
+            .unwrap();
+        assert_eq!(checked.rows.len(), 22);
+        commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
+        // A new run, as after a clean restart. In the next period relay 0 refuses its upgrade, in a slice of 1 min that
+        // holds the offset of no other relay, so only relay 0 is checked again.
         net.set_hostile(0, Some(refuse(429))).unwrap();
         let alone = (0..30)
             .map(|k| T0 + PERIOD + k * MIN)
@@ -453,7 +454,7 @@ mod counters {
             })
             .unwrap();
         clock.set(alone);
-        let checked = census
+        let checked = Checks::new(&dialer, None)
             .round(&store, &clock, alone, alone + MIN)
             .await
             .unwrap();
@@ -470,6 +471,9 @@ mod counters {
         assert_eq!(day(&db, ids[5]).await, (0, None, 0));
         assert_eq!(day(&db, ids[6]).await, (0, None, 0));
         assert_eq!(day(&db, ids[7]).await, (0, refused("429"), 1));
+        assert_eq!(day(&db, ids[8]).await, (0, refused("403"), 0));
+        assert_eq!(day(&db, ids[9]).await, (0, refused("503"), 0));
+        assert_eq!(day(&db, ids[10]).await, (1, refused("notice"), 0));
     }
 }
 
@@ -566,13 +570,63 @@ mod cadence {
         assert_eq!((upgrades(0), upgrades(1)), (4, 0));
     }
 
+    // Property: an `active` `unknown` relay whose host is paused after a refusal gets `skip` rows with reason `monitor`
+    // and no connection in every round of the pause. A stored round of such rows is no first round: the relay stays
+    // due in each next round, and the first round after the pause checks it. Source of truth: docs/spec/census.md#cadence
+    // ("A relay whose host is paused after a `refused` answer gets `skip` with reason `monitor` until the pause ends")
+    // and #life-cycle (`active` · `unknown`: "first round as soon as possible"); the rows of the rounds and the upgrades
+    // that the replay relay counted.
+    #[tokio::test]
+    async fn unknown_skipped_stays_due() {
+        let db = TempDb::new().await;
+        let net = Server::spawn(config(1, Vec::new())).await.unwrap();
+        let mut hosts = Fixed::default();
+        hosts
+            .0
+            .insert("k0.test".to_owned(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        let url = format!("ws://k0.test:{}", net.addr(0).port());
+        let id = relay(&db, &url, "active", "unknown").await;
+        // The pause of the host, as a refusal of collect writes it: until T0 + 10 min.
+        db.postgres()
+            .execute(
+                "INSERT INTO relay_status (relay, at, socket, attempts, refused_until, refused_wait) \
+                 VALUES ($1, $2, 'probe', 0, $3, 600)",
+                &[&i32::try_from(id.0).unwrap(), &at(T0), &at(T0 + 2 * SLICE)],
+            )
+            .await
+            .unwrap();
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let mut census = Checks::new(&dialer, None);
+        let store = db.store_as("census").await;
+        let skip = (CheckStatus::Skip, Some(CheckReason::Monitor));
+        for k in 0..3 {
+            let started = T0 + k * SLICE;
+            clock.set(started);
+            let checked = census
+                .round(&store, &clock, started, started + SLICE)
+                .await
+                .unwrap();
+            let got: Vec<(CheckStatus, Option<CheckReason>)> =
+                checked.rows.iter().map(|r| (r.status, r.reason)).collect();
+            let want = if k < 2 {
+                vec![skip, skip]
+            } else {
+                vec![(CheckStatus::Ok, None), (CheckStatus::Ok, None)]
+            };
+            assert_eq!(got, want, "round {k}");
+            census.stored(checked.seen);
+        }
+        assert_eq!(net.counters(0).upgrades.len(), 1);
+    }
+
     // Property: an `active` `down` relay that collect does not read follows the stages of the failure ladder from the
     // change that made it `down`, at its fixed offset in each stage: 4 checks in the first hour (15 min, the largest
     // wait of the first hour), one an hour from 2 h to 24 h, one in 6 h from 26 h to 50 h; a `down` relay that collect
-    // reads (socket state `backoff`) gets no census check. Source of truth: docs/spec/census.md#cadence (`active` ·
-    // down: "the retry ladder ... doubling from 2 s to 15 min in the first hour of failure, then 1 h, then 6 h, only for
-    // relays that collect does not read") and the failure ladder of docs/spec/collect.md#backoff; the rows of the
-    // rounds, counted per stage.
+    // reads (socket state `backoff`) gets no census check. Source of truth: docs/spec/census.md#cadence ("An `active` ·
+    // `down` relay": "the largest wait of the stage of the retry ladder at its age: 15 min in the first hour, 1 h up to
+    // 24 h, then 6 h", the age from the newest row of its state log; only for relays that collect does not read) and the
+    // failure ladder of docs/spec/collect.md#backoff; the rows of the rounds, counted per stage.
     #[tokio::test]
     async fn down_ladder() {
         let db = TempDb::new().await;
@@ -745,7 +799,7 @@ mod host {
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
         let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
-        let held = bigbrotr_census::cycle::start(&store).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
 
         let slice = 5 * MIN;
         let mut budget = Vec::new();
@@ -1012,7 +1066,7 @@ mod cycle {
         assert_eq!(opens.len(), 9);
         assert!(opens.iter().all(|r| r.status == CheckStatus::Ok));
         assert_eq!(opens.iter().filter(|r| r.cdn == "testcdn").count(), 3);
-        let held = bigbrotr_census::cycle::start(&store).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
 
         let addresses = status::addresses(&store).await.unwrap();
@@ -1065,7 +1119,7 @@ mod scope {
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
         let mut census = Checks::new(&dialer, list.as_deref());
         let store = db.store_as("census").await;
-        let held = bigbrotr_census::cycle::start(&store).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
         let slice = 5 * MIN;
         for k in 0..6 {
             let started = T0 + k * slice;

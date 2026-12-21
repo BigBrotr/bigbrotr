@@ -379,7 +379,7 @@ async fn seeds_once_per_release() {
     .collect();
     let store = db.store_as("census").await;
 
-    let held = cycle::start(&store).await.unwrap();
+    let held = cycle::start(&store, &Manual::new(T0)).await.unwrap();
     assert_eq!(held.seed(&list, "0.3.0", T0).await.unwrap(), 2);
     drop(held);
     let rows = |sql: &'static str| {
@@ -426,7 +426,7 @@ async fn seeds_once_per_release() {
     )
     .await
     .unwrap();
-    let held = cycle::start(&store).await.unwrap();
+    let held = cycle::start(&store, &Manual::new(T0)).await.unwrap();
     assert_eq!(held.seed(&list, "0.3.0", T0 + MIN).await.unwrap(), 0);
     assert_eq!(
         rows("SELECT url, discovered_source FROM candidate ORDER BY url")

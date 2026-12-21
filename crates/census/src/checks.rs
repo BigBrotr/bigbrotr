@@ -26,6 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::relay_state::Writer;
 use bigbrotr_core::retry;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Table};
@@ -33,7 +34,7 @@ use bigbrotr_net::dial::{self, DialError, Guard, Resolve, Socket};
 use bigbrotr_net::msg::{ClientMsg, Filter};
 use bigbrotr_net::validate::READ_TIMEOUT;
 use bigbrotr_store::Store;
-use bigbrotr_store::census_reads::CensusRelay;
+use bigbrotr_store::census_reads::{CensusRelay, Check as StoredCheck};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{
@@ -121,7 +122,8 @@ pub struct Seen {
 
 /// The checks of a census run on the dialer of the run: the relays that the run measures, the relays that waited in
 /// the last round, the last check of each `dormant` relay and the `active` `unknown` relays checked in a stored round
-/// of this run, and the last check of each relay that answered in this run.
+/// of this run, and the last check of each relay that answered the census, in this run or in the stored checks of the
+/// last 24 h before it.
 pub struct Checks<'n, R> {
     net: &'n Net<R>,
     /// The URLs of `[collect] relays = [list]`, read at the start of the run; `None` for `"discovered"`.
@@ -130,12 +132,13 @@ pub struct Checks<'n, R> {
     dormant_checked: HashMap<RelayId, i64>,
     first_done: HashSet<RelayId>,
     answered: HashMap<RelayId, i64>,
+    /// The stored answered checks of the runs before were read into `answered` (at the first round).
+    answered_read: bool,
 }
 
 /// How the check of one relay ended.
 enum Done {
-    /// Its rows, and whether the relay answered the `REQ` (docs/spec/census.md#health-evidence, "answered").
-    Rows(Box<[CheckRow; 2]>, bool),
+    Rows(Box<[CheckRow; 2]>),
     /// The host or the relay is at its hourly ceiling, the count failed, or the round ended before the check started:
     /// no connection, no row.
     Late,
@@ -152,6 +155,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             dormant_checked: HashMap::new(),
             first_done: HashSet::new(),
             answered: HashMap::new(),
+            answered_read: false,
         }
     }
 
@@ -170,6 +174,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         started: i64,
         finished: i64,
     ) -> Result<Checked, Error> {
+        if !self.answered_read {
+            self.read_answered(store, started).await?;
+        }
         let registry = store.census_relays().await.map_err(Error::Store)?;
         let statuses: HashMap<String, RelayStatus> = self
             .net
@@ -275,9 +282,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     Done::Late => {
                         self.late.insert(r.id);
                     }
-                    Done::Rows(rows, answered) => {
+                    Done::Rows(rows) => {
                         let at_ms = rows[0].at_ms;
-                        if answered {
+                        let read = &rows[1];
+                        if monitor::answered(read.status, read.reason, read.auth_challenge) {
                             self.answered.insert(r.id, at_ms);
                         }
                         // A check that a pause skipped is no check of the relay.
@@ -294,6 +302,29 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             }
         }
         Ok(out)
+    }
+
+    /// Reads into `answered` the newest census `read` row of each relay in the 24 h before `started` that says that the
+    /// relay answered (`monitor::answered`): the success time of a relay survives a restart of the census
+    /// (docs/spec/collect.md#limits, the refusal measure). collect's answered connections are in its status row.
+    async fn read_answered(&mut self, store: &Store, started: i64) -> Result<(), Error> {
+        let rows = store
+            .census_rows(
+                system_time(started.saturating_sub(SUCCESS_MS)),
+                system_time(started),
+            )
+            .await
+            .map_err(Error::Store)?;
+        // In `at` order, so the last one of a relay is its newest.
+        for row in rows {
+            if let (Writer::Census, StoredCheck::Read(read)) = (row.writer, row.check)
+                && monitor::answered(read.status, read.reason, read.auth_challenge)
+            {
+                self.answered.insert(row.relay, row.at_ms);
+            }
+        }
+        self.answered_read = true;
+        Ok(())
     }
 
     /// Keeps the checks of a stored round (`Checked::seen`): a `dormant` relay with a `recheck_at` is due again only
@@ -323,7 +354,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 .relay(r, statuses.get(r.url.as_str()), collect, clock, finished)
                 .await;
             // A check whose host was paused, or that waits, started no connection.
-            dialed = matches!(&d, Done::Rows(rows, _) if rows[0].status != CheckStatus::Skip);
+            dialed = matches!(&d, Done::Rows(rows) if rows[0].status != CheckStatus::Skip);
             done.push(d);
         }
         (relays, done)
@@ -350,13 +381,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             at_ms,
         };
         let paused = |s| {
-            Done::Rows(
-                Box::new([
-                    Check::Paused(CheckKind::Open).row(s),
-                    Check::Paused(CheckKind::Read).row(s),
-                ]),
-                false,
-            )
+            Done::Rows(Box::new([
+                Check::Paused(CheckKind::Open).row(s),
+                Check::Paused(CheckKind::Read).row(s),
+            ]))
         };
         let coordination = &self.net.coordination;
         let host = match coordination.host(r.host, at).await {
@@ -387,7 +415,6 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         if requested && let Err(e) = coordination.count_request(r.id, at).await {
             tracing::warn!(relay = r.id.0, error = %e, "a request is not counted");
         }
-        let mut answered = false;
         if let Some((refusal, own)) = monitor::refusal(&open, read.as_ref(), at_ms) {
             let spread = rand::random_range(
                 -bigbrotr_core::refusal::SPREAD_PERMILLE..=bigbrotr_core::refusal::SPREAD_PERMILLE,
@@ -412,24 +439,20 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             {
                 tracing::warn!(relay = r.id.0, error = %e, "a refusal is not counted");
             }
-        } else if let Some(read) = &read {
-            if matches!(read.end, ReadEnd::Eose | ReadEnd::Event) {
-                self.net.table.on_success(&r.url);
-            }
-            // Every `CLOSED` here is no refusal, so it is an answer, as an `AUTH` challenge is.
-            answered = matches!(
-                read.end,
-                ReadEnd::Eose | ReadEnd::Event | ReadEnd::Closed { .. }
-            ) || read.auth_challenge;
+        } else if read
+            .as_ref()
+            .is_some_and(|r| matches!(r.end, ReadEnd::Eose | ReadEnd::Event))
+        {
+            self.net.table.on_success(&r.url);
         }
-        Done::Rows(
-            Box::new([Check::Open(open).row(s), Check::Read(read).row(s)]),
-            answered,
-        )
+        Done::Rows(Box::new([
+            Check::Open(open).row(s),
+            Check::Read(read).row(s),
+        ]))
     }
 
     /// The success time of `relay` (docs/spec/collect.md#limits, the refusal measure): the newest of its last check
-    /// in this run that it answered, the answered new connection of collect and the last event on collect's live
+    /// that it answered (`answered`), the answered new connection of collect and the last event on collect's live
     /// socket that its status row holds.
     fn success_ms(&self, relay: RelayId, status: Option<&RelayStatus>) -> Option<i64> {
         let collect = status.map(|s| &s.tick).into_iter().flat_map(|t| {
