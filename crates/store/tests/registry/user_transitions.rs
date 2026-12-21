@@ -67,10 +67,11 @@ fn user_row(s: i64, from: Option<&str>, to: &str, reason: &str) -> crate::Logged
 
 // Property: relay add follows docs/spec/census.md#validation ("relay add on a URL that is already in the registry
 // changes nothing and prints its state"): a new URL gives a candidate of source operator, an expired and a waiting
-// candidate are waiting again, each with next_attempt_at = at + 10 min, its other columns kept; a known and a blocked
-// relay are Known with their state and nothing is written. relay_added with Passed enters the relay as
-// CensusLock::validated does: active, unknown, the candidate's discovery columns, one validated log row at the time of
-// its clock. Source of truth: the rows read with SQL; the 10 min of the issue (#1755).
+// candidate are waiting again, each with next_attempt_at = at + 10 min, its other columns kept, and Candidate carries
+// the count of failures that the row holds (2, seeded with SQL); a known and a blocked relay are Known with their state
+// and nothing is written. relay_added with Passed enters the relay as CensusLock::validated does: active, unknown, the
+// candidate's discovery columns, one validated log row at the time of its clock. Source of truth: the rows read with
+// SQL; the 10 min of the issue (#1755).
 #[tokio::test]
 async fn add() {
     let db = TempDb::new().await;
@@ -98,7 +99,7 @@ async fn add() {
         candidate(&pg, u, status).await;
         assert_eq!(
             co.relay_add(&url(u), &at).await.unwrap(),
-            Added::Candidate(was)
+            Added::Candidate { was, attempts: 2 }
         );
         assert_eq!(
             candidate_of(&pg, u).await,

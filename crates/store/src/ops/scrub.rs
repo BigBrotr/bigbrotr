@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
+use std::num::NonZeroU64;
 
 use bigbrotr_core::verify::{self, Reject};
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
@@ -11,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::PER_PARTITION;
+use super::bulk::Ids;
 use super::progress::{self, Bar};
 use crate::{Error, Store, ch_error};
 
@@ -163,6 +165,13 @@ pub(crate) async fn run(store: &Store, sample: Option<u64>) -> Result<ScrubDoc, 
     }
 }
 
+/// maintain's daily scrub sample, `scrub --sample n` with no bar (docs/spec/code.md#roles): `bad` of the document is
+/// the count of rows whose id or signature does not verify, which raises `ScrubFailed` (docs/spec/flow.md#alerts).
+/// Its reads carry bulk ids, so `bulk::cancel` stops it.
+pub async fn sample(store: &Store, n: NonZeroU64) -> Result<ScrubDoc, Error> {
+    check(store, Some(n.get()), None::<Bar<std::io::Sink>>).await
+}
+
 /// The bar of scrub: the rows checked of `total`.
 pub fn bar<W: Write>(out: W, total: u64) -> Bar<W> {
     Bar::new(out, "events", "events", total)
@@ -193,12 +202,15 @@ pub async fn check<W: Write>(
     sample: Option<u64>,
     bar: Option<Bar<W>>,
 ) -> Result<ScrubDoc, Error> {
-    check_in(store.clickhouse(), sample, bar).await
+    let ch = store.clickhouse();
+    check_in(ch, &Ids::of(ch).await?, sample, bar).await
 }
 
-/// `check` on the `events` of the database of `ch`: the record, or the scratch database of `backup verify`.
+/// `check` on the `events` of the database of `ch`: the record, or the scratch database of `backup verify`. Its reads
+/// of the rows carry the bulk ids `ids` of the record.
 pub(crate) async fn check_in<W: Write>(
     ch: &clickhouse::Client,
+    ids: &Ids,
     sample: Option<u64>,
     mut bar: Option<Bar<W>>,
 ) -> Result<ScrubDoc, Error> {
@@ -216,11 +228,14 @@ pub(crate) async fn check_in<W: Write>(
     let cut = match sample {
         Some(n) => {
             let seed = RandomState::new().hash_one(n);
-            let max = ch
-                .query(&format!(
-                    "SELECT max(h) FROM (SELECT cityHash64(id, ?) AS h FROM events FINAL WHERE {SIGNED} \
-                     ORDER BY h LIMIT ?) {PER_PARTITION}, {KEYS}"
-                ))
+            let max = ids
+                .tag(
+                    ch.query(&format!(
+                        "SELECT max(h) FROM (SELECT cityHash64(id, ?) AS h FROM events FINAL WHERE {SIGNED} \
+                         ORDER BY h LIMIT ?) {PER_PARTITION}, {KEYS}"
+                    )),
+                    "scrub",
+                )
                 .bind(seed)
                 .bind(n)
                 .fetch_one::<u64>()
@@ -242,8 +257,10 @@ pub(crate) async fn check_in<W: Write>(
         loop {
             // A merge or a mutation that ends between the two reads replaces a part of the page: read it again.
             let (mut page, verdicts) = loop {
-                let page = keys(ch, partition, after.as_ref(), cut).await?;
-                if let Some(verdicts) = bodies(ch, partition, after.as_ref(), &page, cut).await? {
+                let page = keys(ch, ids, partition, after.as_ref(), cut).await?;
+                if let Some(verdicts) =
+                    bodies(ch, ids, partition, after.as_ref(), &page, cut).await?
+                {
                     break (page, verdicts);
                 }
             };
@@ -274,6 +291,7 @@ pub(crate) async fn check_in<W: Write>(
 /// `after`.
 async fn keys(
     ch: &clickhouse::Client,
+    ids: &Ids,
     partition: &str,
     after: Option<&Kept>,
     cut: Option<Cut>,
@@ -284,11 +302,14 @@ async fn keys(
         last: None,
         cut,
     };
-    let query = ch.query(&format!(
-        "SELECT kind, pubkey, created_at, id, _part AS part, _part_offset AS offset FROM events FINAL \
-         WHERE {} ORDER BY kind, pubkey, created_at, id LIMIT {PAGE} {PER_PARTITION}, {KEYS}",
-        rows.filter()
-    ));
+    let query = ids.tag(
+        ch.query(&format!(
+            "SELECT kind, pubkey, created_at, id, _part AS part, _part_offset AS offset FROM events FINAL \
+             WHERE {} ORDER BY kind, pubkey, created_at, id LIMIT {PAGE} {PER_PARTITION}, {KEYS}",
+            rows.filter()
+        )),
+        "scrub",
+    );
     rows.bind(query)
         .fetch_all::<Kept>()
         .await
@@ -299,6 +320,7 @@ async fn keys(
 /// of the page is no longer in an active part.
 async fn bodies(
     ch: &clickhouse::Client,
+    ids: &Ids,
     partition: &str,
     after: Option<&Kept>,
     page: &[Kept],
@@ -318,10 +340,13 @@ async fn bodies(
         last: page.last(),
         cut,
     };
-    let query = ch.query(&format!(
-        "SELECT {COLUMNS} FROM events WHERE {} SETTINGS {BODIES}",
-        rows.filter()
-    ));
+    let query = ids.tag(
+        ch.query(&format!(
+            "SELECT {COLUMNS} FROM events WHERE {} SETTINGS {BODIES}",
+            rows.filter()
+        )),
+        "scrub",
+    );
     let mut verdicts: Vec<Option<Verdict>> = vec![None; page.len()];
     let mut read = rows
         .bind(query)
