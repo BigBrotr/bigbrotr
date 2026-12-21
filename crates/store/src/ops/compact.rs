@@ -213,7 +213,7 @@ struct Rewrite {
 
 /// How the wait for the parts that a rewrite replaced ended.
 enum Wait {
-    /// None is on disk, or the rewrite ended more than the wait before its first read.
+    /// None is on disk.
     Gone,
     /// The go-ahead of the governor is not `may_start`.
     Stopped(Bulk),
@@ -252,7 +252,7 @@ pub async fn run_with(
     let mut report = Report::default();
     // The rewrite whose replaced parts the next pass waits for: first the one of the checkpoint, which a run that a
     // pause or a kill ended in its wait leaves, then the last one of this run (docs/spec/data.md#replaced-parts).
-    let mut last = checkpoint(store).await?;
+    let mut last = checkpoint(store, wait).await?;
     // Each pass reads the engines again: the parts, the counters and the free space change while a rewrite runs, and
     // the space of a rewrite shows in the free space of the next pass. A partition gets one `OPTIMIZE` per run.
     loop {
@@ -455,9 +455,11 @@ async fn save(store: &Store, rewrite: Rewrite) -> Result<(), Error> {
     Ok(())
 }
 
-/// The rewrite in the checkpoint of the newest job row `compact`; `None` with none, and for a checkpoint that this
-/// binary cannot read or that names no record table of compaction.
-async fn checkpoint(store: &Store) -> Result<Option<Rewrite>, Error> {
+/// The rewrite in the checkpoint of the newest job row `compact` while its end is less than `wait` old on the clock of
+/// ClickHouse: a run waits for its replaced parts first. `None` with none, for an older one (its wait is over: the run
+/// that wrote it waited, or a run after it), and for a checkpoint that this binary cannot read or that names no record
+/// table of compaction.
+async fn checkpoint(store: &Store, wait: Duration) -> Result<Option<Rewrite>, Error> {
     let row = store
         .postgres()
         .query_opt(
@@ -476,23 +478,25 @@ async fn checkpoint(store: &Store) -> Result<Option<Rewrite>, Error> {
             end_s: u32::try_from(v.get("end_s")?.as_u64()?).ok()?,
         })
     };
-    Ok(serde_json::from_str(&text).ok().and_then(read))
+    let Some(rewrite) = serde_json::from_str(&text).ok().and_then(read) else {
+        return Ok(None);
+    };
+    let now = u64::from(clock(store).await?);
+    Ok((now < u64::from(rewrite.end_s) + wait.as_secs()).then_some(rewrite))
 }
 
 /// Waits until the parts that `rewrite` replaced are gone (docs/spec/data.md#replaced-parts): the inactive parts of
 /// its table and partition whose `remove_time` is at or before its end. Parts that a merge of the engine replaced
 /// later do not count: on a partition that gets rows they come all the time. A part that is being written is inactive
 /// too, with no `remove_time` (0): it is no replaced part. One read every `wait` / 90, until `wait` after the end of
-/// the rewrite on the clock of ClickHouse: parts still there then are `Left`. A rewrite that ended more than `wait`
-/// before the first read, as an old checkpoint, is not waited for. After each read that finds parts, the go-ahead of
-/// the governor: a pause or a stop ends the wait.
+/// the rewrite on the clock of ClickHouse: parts still there then are `Left`, at the first read with a `wait` of 0.
+/// After each read that finds parts, the go-ahead of the governor: a pause or a stop ends the wait.
 async fn wait_replaced(
     store: &Store,
     rewrite: Rewrite,
     wait: Duration,
     hooks: &mut Hooks<'_, Step>,
 ) -> Result<Wait, Error> {
-    let mut first = true;
     loop {
         let (parts, bytes, past): (u64, u64, u8) = store
             .clickhouse()
@@ -509,7 +513,7 @@ async fn wait_replaced(
             .fetch_one()
             .await
             .map_err(ch_error("read the parts that the last rewrite replaced"))?;
-        if parts == 0 || (past != 0 && first) {
+        if parts == 0 {
             return Ok(Wait::Gone);
         }
         if past != 0 {
@@ -524,7 +528,6 @@ async fn wait_replaced(
         if bulk != Bulk::MayStart {
             return Ok(Wait::Stopped(bulk));
         }
-        first = false;
         tokio::time::sleep(wait / REPLACED_READS).await;
     }
 }
