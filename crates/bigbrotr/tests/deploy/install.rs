@@ -806,14 +806,14 @@ fn marked(dir: &Path) -> bool {
     out.status.success()
 }
 
-// Property: install --fresh starts the stack on empty volumes: after it the file that the old stack wrote into its named
-// volume is gone, both for another build with the same migrations (which install alone starts on the kept volumes) and
-// for the same SHA (which install alone leaves as it is), and every RUN_START goes, because the rows of that run are
-// gone. Hostile words (an unknown option, the option after the SHA, the option twice, two SHAs) exit 1 with one line
-// that gives the usage and touch nothing; a run that holds the stack refuses --fresh before anything is dropped. Source
-// of truth: docker compose exec in the running container (the file in the volume), docs/spec/deploy.md#staging (the
-// data stays when the schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the
-// rows since RUN_START).
+// Property: install --fresh starts the stack on empty volumes: after it the file that the old stack wrote into its
+// named volume is gone, for another build with the same migrations (which install alone starts on the kept volumes),
+// for the same SHA (which install alone leaves as it is) and with no `current`, and every RUN_START goes, because the
+// rows of that run are gone. A build that fails drops nothing: the old build runs again on its volume. Hostile words
+// (an unknown option, the option after the SHA, the option twice, two SHAs) exit 1 with one line that gives the usage
+// and touch nothing; a run that holds the stack refuses --fresh before anything is dropped. Source of truth: docker
+// compose exec in the running container (the file in the volume), docs/spec/deploy.md#staging (the data stays when the
+// schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the rows since RUN_START).
 #[test]
 fn install_fresh_starts_on_empty_engines() {
     let (dir, project) = staging("fresh");
@@ -877,6 +877,28 @@ fn install_fresh_starts_on_empty_engines() {
         "a run holds the stack: the file in the volume"
     );
     std::fs::write(run.join("RUN_START"), &over).unwrap();
+
+    // --fresh with another build whose build step fails: the volumes go only after a build, so the old build runs again
+    // on its volume, and its run stays.
+    build_folder(&new, &project, "false", "0", "");
+    let out = install_command(&root(), &dir, &["--fresh", &sha])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(&format!("{short} runs again")),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        marked(&old),
+        "--fresh, a failed build: the file in the volume"
+    );
+    assert!(
+        run.join("RUN_START").exists(),
+        "--fresh, a failed build: RUN_START"
+    );
+    build(&new, &project, keep);
 
     // Without --fresh, another build with the same migrations keeps the volume.
     let out = install(&root(), &dir, &sha);
