@@ -590,16 +590,18 @@ async fn wanted_above_the_bound() {
     let mut second = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let tapped = Arc::clone(&second.tapped);
     let db = &db;
-    let ok = |relay: RelayId| async move {
-        neg_rows(db, relay)
+    // The NEG session of 2023-11, not the first `ok` one: the session of the open December window ends `ok` one plan
+    // step earlier, before C asks the made-up id again (#2125).
+    let november_ok = |relay: RelayId| async move {
+        november_neg(db, relay)
             .await
-            .iter()
-            .any(|(s, f, t)| s == "ok" && f < t)
+            .is_some_and(|(s, ..)| s == "ok")
     };
     second
-        .until("a NEG session of A and of C ends ok", || async {
-            ok(a).await && ok(c).await
-        })
+        .until(
+            "the NEG session of 2023-11 of A and of C ends ok",
+            || async { november_ok(a).await && november_ok(c).await },
+        )
         .await;
     second.stop().await;
 
