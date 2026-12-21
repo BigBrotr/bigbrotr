@@ -113,10 +113,20 @@ pub fn check_where(
     to_ms: u64,
     keep: &str,
 ) -> io::Result<Completeness> {
-    check_bounded(ch, record, harness, step, from_ms, to_ms, keep, JOIN_BYTES)
+    check_bounded(
+        ch,
+        record,
+        harness,
+        step,
+        from_ms,
+        to_ms,
+        keep,
+        server_bound(ch)?,
+    )
 }
 
-/// `check_where`, with each join holding at most `join_bytes` in memory.
+/// `check_where`, with the memory of each query held by `bound`. A query past its bound fails the check, with the
+/// step, the count and the bound in its error: no count comes from a query that stopped.
 #[allow(clippy::too_many_arguments)]
 pub fn check_bounded(
     ch: &Ch,
@@ -126,9 +136,13 @@ pub fn check_bounded(
     from_ms: u64,
     to_ms: u64,
     keep: &str,
-    join_bytes: u64,
+    bound: Bound,
 ) -> io::Result<Completeness> {
-    let bound = bound(join_bytes);
+    let counted = |what: &str, sql: String| {
+        ch.number(&format!("{sql} {}", bound.settings()))
+            .map(count)
+            .map_err(|e| io::Error::other(format!("row 0 of step {step}, {what}, {bound:?}: {e}")))
+    };
     let sighted = sighted(record);
     // DISTINCT runs on the output of a join only, the pairs lost or extra: few in a run that passes. A DISTINCT of
     // the log or of the record holds each of their pairs in memory.
@@ -137,14 +151,17 @@ pub fn check_bounded(
          WHERE {keep}) AS v LEFT ANTI JOIN ({sighted}) AS g ON v.relay = g.relay AND v.id = g.id)",
         lines(harness, &format!("WHERE s.step = {step}"))
     );
-    let lost_n = count(ch.number(&format!("SELECT count() FROM ({lost}) {bound}"))?);
-    let extra = count(ch.number(&format!(
-        "SELECT count() FROM (SELECT DISTINCT relay, id FROM (SELECT g.relay AS relay, g.id AS id FROM \
-         (SELECT relay, id FROM {record}.sightings FINAL WHERE src = 0 \
-         AND first_seen >= fromUnixTimestamp64Milli({from_ms}) AND first_seen < fromUnixTimestamp64Milli({to_ms})) \
-         AS g LEFT ANTI JOIN (SELECT relay, id FROM ({})) AS v ON g.relay = v.relay AND g.id = v.id)) {bound}",
-        lines(harness, "")
-    ))?);
+    let lost_n = counted("missing", format!("SELECT count() FROM ({lost})"))?;
+    let extra = counted(
+        "extra",
+        format!(
+            "SELECT count() FROM (SELECT DISTINCT relay, id FROM (SELECT g.relay AS relay, g.id AS id FROM \
+             (SELECT relay, id FROM {record}.sightings FINAL WHERE src = 0 \
+             AND first_seen >= fromUnixTimestamp64Milli({from_ms}) AND first_seen < fromUnixTimestamp64Milli({to_ms})) \
+             AS g LEFT ANTI JOIN (SELECT relay, id FROM ({})) AS v ON g.relay = v.relay AND g.id = v.id))",
+            lines(harness, "")
+        ),
+    )?;
     // Only a pair that its relay announced and never served can be exempt: with none lost, or no `neg` line in the
     // log (the read load has none), no session is read.
     let neg_lines = || {
@@ -153,10 +170,13 @@ pub fn check_bounded(
         ))
     };
     let unserved = if lost_n > 0 && neg_lines()? > 0.0 {
-        count(ch.number(&format!(
-            "SELECT count() FROM ({lost}) AS l LEFT SEMI JOIN ({}) AS e ON l.relay = e.relay AND l.id = e.id {bound}",
-            exempt(record, harness, &sighted)
-        ))?)
+        counted(
+            "unserved",
+            format!(
+                "SELECT count() FROM ({lost}) AS l LEFT SEMI JOIN ({}) AS e ON l.relay = e.relay AND l.id = e.id",
+                exempt(record, harness, &sighted)
+            ),
+        )?
     } else {
         0
     };
@@ -167,18 +187,69 @@ pub fn check_bounded(
     })
 }
 
-/// The bytes that one join of row 0 holds in memory; past them ClickHouse splits both of its sides into buckets on
-/// disk and joins one bucket at a time (a grace hash join). A hash join holds its whole right side, and row 0 reads
+/// The most bytes that one join of row 0 holds in memory; past them ClickHouse splits both of its sides into buckets
+/// on disk and joins one bucket at a time (a grace hash join). A hash join holds its whole right side, and row 0 reads
 /// every pair of the run. Measured at the size of one read load phase, 360 M served lines against 360 M sightings, on
 /// a ClickHouse of 11 GiB (#2023): a hash join of 20 M of the pairs, one piece of the ids in 18, passed the 11 GiB
 /// alone; with this bound the `missing` join of all of them peaked at 1.63 GiB in 9.7 min, the `extra` join at
 /// 1.69 GiB in 8.8 min, each with 26 to 27 GiB on disk.
 pub const JOIN_BYTES: u64 = 1_000_000_000;
 
-/// The settings of a row 0 query: each join a grace hash join that holds at most `bytes` in memory. With more than
-/// 1,024 buckets (`grace_hash_join_max_buckets`) the query fails: no count comes from a join past its bound.
-fn bound(bytes: u64) -> String {
-    format!("SETTINGS join_algorithm = 'grace_hash', max_bytes_in_join = {bytes}")
+/// The memory bounds of a query of row 0, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound {
+    /// `max_memory_usage` of the query: past it the query fails, not a query of the product beside it.
+    pub query: u64,
+    /// `max_bytes_in_join` of each join of the query, a grace hash join. With more than 1,024 buckets
+    /// (`grace_hash_join_max_buckets`) the query fails: no count comes from a join past its bound.
+    pub join: u64,
+}
+
+impl Bound {
+    /// The bounds on a server whose memory is `server` bytes (`max_server_memory_usage`): a query takes at most half
+    /// of it, because the merges and inserts of the product run while row 0 counts; a join holds a third of the
+    /// query, at most `JOIN_BYTES`. Measured (#2025) on 26.8.59 at the size of the step at 10 × live of the small
+    /// machine (`--machine`, a server of 2.83 GiB: 15.3 M served lines, 10 relays an id, 16.8 M sightings), with 4
+    /// threads as on its 4 cores, the peak of the `missing` and the `extra` query: 1.43 and 1.44 GiB with joins of
+    /// `JOIN_BYTES`, above half of the server; 717 and 734 MiB with these bounds (joins of 506 MB); 577 and 591 MiB
+    /// with joins of 250 MB. Both bounds are at least 1 B: ClickHouse reads 0 as no limit.
+    pub fn of(server: u64) -> Bound {
+        let query = (server / 2).max(1);
+        Bound {
+            query,
+            join: (query / 3).clamp(1, JOIN_BYTES),
+        }
+    }
+
+    /// The `SETTINGS` of a query of row 0.
+    fn settings(self) -> String {
+        format!(
+            "SETTINGS join_algorithm = 'grace_hash', max_bytes_in_join = {}, max_memory_usage = {}",
+            self.join, self.query
+        )
+    }
+}
+
+/// The bounds of row 0 on the server of `ch`, from its `max_server_memory_usage`.
+pub fn server_bound(ch: &Ch) -> io::Result<Bound> {
+    bound_of(&ch.query(
+        "SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage' FORMAT TSV",
+    )?)
+}
+
+/// `Bound::of` the server memory in `text`, the answer of `server_bound`. A text that is no number of bytes above 0
+/// is an error: 0 is no limit to ClickHouse, and the server always has one.
+pub fn bound_of(text: &str) -> io::Result<Bound> {
+    match text.trim().parse::<u64>() {
+        Ok(server) if server > 0 => Ok(Bound::of(server)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "row 0: max_server_memory_usage of ClickHouse is {:?}",
+                text.trim()
+            ),
+        )),
+    }
 }
 
 /// The lines of the served log that hold `filter` (on `s`, the table `served`): `relay` the registry id of the URL,
@@ -264,8 +335,8 @@ pub fn held(
         load(&mut piece)?;
     }
     // Per held pair without a sighting: `n` the pairs of its session without one; then per pair whether a session
-    // exempts it. Only the sightings of the store relays can answer a held pair; the join holds at most `JOIN_BYTES`,
-    // as in `check_where`.
+    // exempts it. Only the sightings of the store relays can answer a held pair; the query is bounded as in
+    // `check_where`.
     let lacking = format!(
         "SELECT h.relay AS relay, h.id AS id, h.session AS session, count() OVER (PARTITION BY h.session) AS n \
          FROM {harness}.history AS h LEFT ANTI JOIN ({} AND relay IN ({ids})) AS g \
@@ -280,7 +351,7 @@ pub fn held(
     );
     let counts = ch.query(&format!(
         "SELECT countIf(exempt = 0), countIf(exempt = 1) FROM ({judged}) {}",
-        bound(JOIN_BYTES)
+        server_bound(ch)?.settings()
     ))?;
     let mut counts = counts.split_whitespace().map(str::parse::<u64>);
     let (Some(Ok(missing)), Some(Ok(unserved))) = (counts.next(), counts.next()) else {

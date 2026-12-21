@@ -331,6 +331,14 @@ impl Drop for TempCh {
 
 const T0: u64 = 1_800_000_000_000;
 
+/// The bounds of row 0 on the ClickHouse of the tests, with joins of `join` bytes: at a small bound they go to disk.
+fn joins_of(ch: &Ch, join: u64) -> row0::Bound {
+    row0::Bound {
+        join,
+        ..row0::server_bound(ch).unwrap()
+    }
+}
+
 fn sighting(db: &str, relay: u32, id: u8, method: &str, ms: u64) -> String {
     format!(
         "INSERT INTO {db}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
@@ -486,7 +494,8 @@ fn row0_finds_a_missing_copy() {
         (4, T0 + 120_000, T0 + 180_000),
     ] {
         let whole = row0::check(ch, name, name, step, from, to).unwrap();
-        let spilled = row0::check_bounded(ch, name, name, step, from, to, "1", 1_000).unwrap();
+        let spilled =
+            row0::check_bounded(ch, name, name, step, from, to, "1", joins_of(ch, 1_000)).unwrap();
         assert_eq!(spilled, whole, "step {step}");
     }
 }
@@ -512,10 +521,145 @@ fn row0_fails_past_its_join_bound() {
         T0 + 20
     ))
     .unwrap();
-    let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", 1).unwrap_err();
+    let err =
+        row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", joins_of(ch, 1)).unwrap_err();
     assert!(err.to_string().contains("Code: 290."), "{err}");
     let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
     assert_eq!((c.missing, c.extra), (1_500, 0));
+}
+
+// Property: the bounds of row 0 follow the memory of the server (#2025): a query takes at most half of it, a join a
+// third of the query and at most `JOIN_BYTES`, and neither bound is ever 0, which ClickHouse reads as no limit; a
+// server memory that is no number of bytes above 0 is an error, never a query with no bound. Source of truth: the
+// rule computed by hand, the 2.83 GiB of the server of the small machine (the error of #2025) and
+// `max_memory_usage` in the ClickHouse settings documentation ("0 means unlimited").
+#[test]
+fn row0_bound_follows_the_server_memory() {
+    let small = row0::Bound::of(3_038_000_000);
+    assert_eq!((small.query, small.join), (1_519_000_000, 506_333_333));
+    assert_eq!(row0::Bound::of(9_588_433_305).join, row0::JOIN_BYTES);
+    assert_eq!(row0::Bound::of(1), row0::Bound { query: 1, join: 1 });
+    assert_eq!(row0::Bound::of(5), row0::Bound { query: 2, join: 1 });
+    assert_eq!(row0::bound_of("3038000000\n").unwrap(), small);
+    for hostile in [
+        "0",
+        "",
+        "\\N",
+        "-1",
+        "2.83e9",
+        "18446744073709551616",
+        "3038000000 1",
+    ] {
+        let err = row0::bound_of(hostile).unwrap_err().to_string();
+        assert!(
+            err.contains("max_server_memory_usage"),
+            "{hostile:?}: {err}"
+        );
+    }
+}
+
+// Property: each query of row 0 after a step carries the bounds of its server (`held_without_sighting_is_missing`
+// checks the queries over held history): no query of row 0 runs with no memory limit (#2025: a query asked
+// 2.90 GiB of a server of 2.83 GiB). Source of truth: `max_server_memory_usage` of `system.server_settings` and
+// the settings of each query in `system.query_log`, read by the test with its own SQL.
+#[test]
+fn row0_queries_carry_the_server_bound() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    row0::create(ch, name).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.relay_map VALUES ('ws://127.0.2.1:4000', 1)"
+    ))
+    .unwrap();
+    let log = format!(
+        "ws://127.0.2.1:4000\t{}\tlive\t{}\n",
+        "01".repeat(32),
+        T0 + 10
+    );
+    row0::load(ch, name, 1, log.as_bytes()).unwrap();
+    let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
+    assert_eq!((c.missing, c.extra), (1, 0));
+    let (rows, want) = row0_settings(ch, name, 2);
+    assert_eq!(rows, [want.clone(), want], "missing and extra");
+}
+
+/// The settings of the queries of row 0 in the database `name` (its joins: `ANTI JOIN`), each as
+/// `max_memory_usage TAB max_bytes_in_join TAB join_algorithm`, once there are `n`; and that line for the bounds of
+/// the server, from its `max_server_memory_usage`. ClickHouse answers a query before it writes its `QueryFinish` row:
+/// the flush and the read run again until there are `n` rows, at most 100 times, never on a clock.
+fn row0_settings(ch: &Ch, name: &str, n: usize) -> (Vec<String>, String) {
+    let server: u64 = ch
+        .query("SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage'")
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let want = format!(
+        "{}\t{}\tgrace_hash",
+        server / 2,
+        (server / 2 / 3).min(1_000_000_000)
+    );
+    let mut rows = Vec::new();
+    for _ in 0..100 {
+        ch.query("SYSTEM FLUSH LOGS").unwrap();
+        rows = ch
+            .query(&format!(
+                "SELECT Settings['max_memory_usage'], Settings['max_bytes_in_join'], Settings['join_algorithm'] \
+                 FROM system.query_log WHERE type = 'QueryFinish' AND has(databases, '{name}') \
+                 AND position(query, 'ANTI JOIN') > 0 AND position(query, 'system.query_log') = 0 FORMAT TSV"
+            ))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        if rows.len() >= n {
+            break;
+        }
+    }
+    (rows, want)
+}
+
+// Property: a query of row 0 past its memory bound fails the check with the error of ClickHouse and names the step,
+// the count and the bound; no count comes from a query that stopped. 200,000 served lines and their sightings need
+// more than 4 MiB in the join of `missing`. Source of truth: `MEMORY_LIMIT_EXCEEDED` (241) of ClickHouse, read from
+// the error text, and the pairs planted by hand: every served pair sighted but one.
+#[test]
+fn row0_fails_past_its_query_bound() {
+    let db = TempCh::new();
+    let (ch, name) = (&db.ch, db.name.as_str());
+    db.table("sightings");
+    row0::create(ch, name).unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.relay_map SELECT concat('ws://127.0.2.1:', toString(10000 + number)), number + 1 \
+         FROM numbers(10)"
+    ))
+    .unwrap();
+    let pairs = "FROM (SELECT number AS e FROM numbers(20000)) ARRAY JOIN range(10) AS j";
+    ch.query(&format!(
+        "INSERT INTO {name}.served SELECT concat('ws://127.0.2.1:', toString(10000 + j)), SHA256(toString(e)), \
+         'live', {T0} + e % 60000, 1 {pairs}"
+    ))
+    .unwrap();
+    ch.query(&format!(
+        "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT 1700000000 + e % 1000, SHA256(toString(e)), 1 + j, 'live', 0, \
+         fromUnixTimestamp64Milli(toInt64({T0} + e % 60000 + 5)), 1, 1 {pairs} WHERE e > 0 OR j > 0"
+    ))
+    .unwrap();
+    let small = row0::Bound {
+        query: 4 << 20,
+        join: row0::JOIN_BYTES,
+    };
+    let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", small)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Code: 241.") && err.contains(&format!("row 0 of step 1, missing, {small:?}")),
+        "{err}"
+    );
+    let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
+    assert_eq!((c.missing, c.extra, c.unserved), (1, 0, 0));
 }
 
 // Property: rows that a writer inserts while row 0 counts change no count of the pairs they do not touch: sightings
@@ -555,8 +699,10 @@ fn row0_counts_beside_a_writer() {
             n
         });
         for k in 0..20 {
-            let bytes = if k % 2 == 0 { row0::JOIN_BYTES } else { 1_000 };
-            let c = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", bytes).unwrap();
+            let join = if k % 2 == 0 { row0::JOIN_BYTES } else { 1_000 };
+            let c =
+                row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", joins_of(ch, join))
+                    .unwrap();
             assert_eq!((c.missing, c.extra, c.unserved), (1, 0, 0), "count {k}");
         }
         stop.store(true, Ordering::Relaxed);
@@ -640,7 +786,9 @@ impl NegCase {
         .unwrap();
         let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
         // The exemption with its joins on disk judges the same.
-        let spilled = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", 1_000).unwrap();
+        let spilled =
+            row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", joins_of(ch, 1_000))
+                .unwrap();
         assert_eq!(spilled, c);
         c
     }
@@ -2665,8 +2813,9 @@ mod row0 {
     // Property: every event that a store relay holds in the window of an `ok` `req` session needs a sighting of that
     // relay: 3 held in the window with sightings for 2 give `missing` 1; an event outside the window and its sighting
     // change nothing, and neither does a sighting of the third event on another relay; a sighting written after the
-    // session row, in a later epoch, counts. Source of truth: the store and the rows planted by hand, read against
-    // docs/spec/code.md#load-row3 and the window `[t_from, t_to)` of docs/spec/data.md#sessions.
+    // session row, in a later epoch, counts; each count runs with the memory bounds of its server. Source of truth:
+    // the store and the rows planted by hand, read against docs/spec/code.md#load-row3 and the window `[t_from, t_to)`
+    // of docs/spec/data.md#sessions; the bounds from `system.server_settings` and `system.query_log`.
     #[test]
     fn held_without_sighting_is_missing() {
         let db = record();
@@ -2685,6 +2834,9 @@ mod row0 {
         // The last copy arrives after the session row, in a later epoch.
         sightings(&db, 1, &[&inside[2]], "req", T0 + 60_000);
         assert_eq!(judged(&db, &held.store), (0, 0));
+        // Each of the 4 counts ran with the bounds of the server (#2025).
+        let (rows, want) = super::row0_settings(&db.ch, &db.name, 4);
+        assert_eq!(rows, vec![want; 4]);
     }
 
     // Property: an `ok` `neg` session vouches for held ids without a sighting only as far as it counted them: with
