@@ -1331,12 +1331,14 @@ mod tests {
         (items, tokio::spawn(chain::run(items_rx, writer, acks)))
     }
 
-    /// The end of `stop_end` with `how` on a chain of its own database that has committed its last epoch and ended
-    /// while the join of one actor is held: the first poll must leave the stop waiting for that join. Returns the end,
-    /// and by SQL the clean-stop mark and the `batch` rows of collect.
-    async fn held_join(how: Result<Stopped, flow::Pause>) -> (Result<Outcome, Ended>, (bool, i64)) {
-        let db = TempDb::new().await;
-        let (items, chain) = chain_of(&db, Provenance::All).await;
+    /// The end of `stop_end` with `how` on a chain of `db` that has committed its last epoch and ended while the join
+    /// of one actor is held: the first poll must leave the stop waiting for that join. Returns the end, and by SQL the
+    /// clean-stop mark and the `batch` rows of collect.
+    async fn held_join(
+        db: &TempDb,
+        how: Result<Stopped, flow::Pause>,
+    ) -> (Result<Outcome, Ended>, (bool, i64)) {
+        let (items, chain) = chain_of(db, Provenance::All).await;
         // The stage has ended: the chain writes its last epoch and its mark, then ends.
         drop(items);
         tokio::time::timeout(DEADLINE, async {
@@ -1377,11 +1379,10 @@ mod tests {
         (end, (clean, epochs))
     }
 
-    /// The end of `stop_end` on a chain of its own database that ended with `ProvenanceOffRow` while the stage still
-    /// sends, with joins that never end.
-    async fn chain_error() -> Result<Outcome, Ended> {
-        let db = TempDb::new().await;
-        let (items, chain) = chain_of(&db, Provenance::Off).await;
+    /// The end of `stop_end` on a chain of `db` that ended with `ProvenanceOffRow` while the stage still sends, with
+    /// joins that never end.
+    async fn chain_error(db: &TempDb) -> Result<Outcome, Ended> {
+        let (items, chain) = chain_of(db, Provenance::Off).await;
         let sample = SampleRow {
             relay: RelayId(1),
             session: SessionId(1),
@@ -1411,10 +1412,15 @@ mod tests {
     // chain wrote at its end (docs/spec/statistics.md#clean-stop).
     #[tokio::test]
     async fn chain_before_the_joins_is_no_lost_lock() {
+        // The three databases outlive the three runs. A `TempDb` that drops blocks this thread until PostgreSQL has
+        // dropped its database, and DROP DATABASE waits until every backend of the server has taken its signal barrier,
+        // also a backend that waits in authentication for a connect of another run on this thread: that connect then
+        // ended after `authentication_timeout` (60 s) with "connection closed" (#2200).
+        let (a, b, c) = tokio::join!(TempDb::new(), TempDb::new(), TempDb::new());
         let (stop, pause, error) = tokio::join!(
-            held_join(Ok(Stopped::Term)),
-            held_join(Err(flow::Pause::Prune)),
-            chain_error()
+            held_join(&a, Ok(Stopped::Term)),
+            held_join(&b, Err(flow::Pause::Prune)),
+            chain_error(&c)
         );
         for (name, (end, written), want_stop) in [("stop", stop, true), ("pause", pause, false)] {
             match (want_stop, end) {
