@@ -263,7 +263,7 @@ async fn run(
             // Paused: nothing is written until the announcement and the pause of a prune are gone, then the role
             // resumes as after a start.
             Outcome::Paused => tokio::select! {
-                () = gone(|| connect(ch, pg), governor::Every::new()) => {}
+                () = gone_after_free(|| connect(ch, pg)) => {}
                 how = signals.next() => return Ok(how),
             },
         }
@@ -566,6 +566,22 @@ where
     }
 }
 
+/// `gone` after this process let the collect lock go: the first read is one tick later, not at once. The next take
+/// of the lock is on a new connection, which knows no backend of this process, so it reads the backend of the lock
+/// that went as another collect (`CollectLocked`, exit 1) until that backend has ended. A read at once that finds the
+/// announcement or `prune_pause` just gone would let the take come that early. The backend was idle when its
+/// connection closed, so it ends at once; the tick (`governor::TICK`, 10 s) is twice the wait of a take for a backend
+/// of its own (`LOCK_WAIT_MS` of the store).
+async fn gone_after_free<F>(store: impl Fn() -> F)
+where
+    F: Future<Output = Result<Store, Error>>,
+{
+    let mut ticks = governor::Every::new();
+    // The first tick of an `Every` comes at once.
+    governor::Clock::tick(&mut ticks).await;
+    gone(store, ticks).await;
+}
+
 /// What the actors of the role share (`net::actor::Shared`), with the bandwidth budget of `bandwidth`, bytes a second,
 /// `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the start, on the
 /// clock of the table. The role and the tests build it here.
@@ -693,10 +709,10 @@ async fn start(
 
 /// Start step 2 beside a prune (docs/spec/collect.md#prune-pause, step 4): the collect lock, then one read of
 /// `prune_pause`. While a session holds it, the lock goes with its connection, so the writer that it would open is
-/// closed and the prune's wait for a stopped writer passes; collect waits until the pause is free (`gone`, on stores of
-/// `store_of`), then takes the lock and reads once more. The take writes a new token of the collect fence, and the
-/// prune writes its token before it reads the lock, so a start and a prune never both go on: the start reads the pause
-/// held, or the prune reads the lock held and waits for the pause of the role (#collect-fence).
+/// closed and the prune's wait for a stopped writer passes; collect waits until the pause is free (`gone_after_free`,
+/// on stores of `store_of`), then takes the lock and reads once more. The take writes a new token of the collect
+/// fence, and the prune writes its token before it reads the lock, so a start and a prune never both go on: the start
+/// reads the pause held, or the prune reads the lock held and waits for the pause of the role (#collect-fence).
 async fn collect_lock<F>(store: &Store, store_of: impl Fn() -> F) -> Result<CollectLock, Error>
 where
     F: Future<Output = Result<Store, Error>>,
@@ -710,7 +726,7 @@ where
         tracing::warn!(
             "collect waits for a prune: the collect lock is free, and nothing is written until prune_pause is free"
         );
-        gone(&store_of, governor::Every::new()).await;
+        gone_after_free(&store_of).await;
     }
 }
 

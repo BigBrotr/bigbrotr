@@ -194,12 +194,14 @@ async fn logged(c: &Collect, text: &str, n: usize) {
     .await;
 }
 
-/// SIGTERM, then the record holds no sighting without its body and `doctor` exits 0 with every invariant 0.
-async fn stop_clean(db: &TempDb, c: Collect) {
+/// SIGTERM, then the record holds no sighting without its body and `doctor` exits 0 with every invariant 0. The whole
+/// log of the process.
+async fn stop_clean(db: &TempDb, c: Collect) -> String {
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert_invariants_zero(&invariants(db).await, &log);
     assert_doctor_zero(db);
+    log
 }
 
 // collect::copy_after_prune_stores_its_body. Property: after `prune --before 2025-01` ends `done` beside a running
@@ -256,7 +258,9 @@ async fn copy_after_prune_stores_its_body() {
         doc.months.contains(&202_411) && doc.rows >= 2 * 8_192,
         "{doc:?}"
     );
-    assert_eq!(c.count("collect paused for a prune"), 1);
+    // collect writes the line after the relay status rows and the release of the schema lock, which can come after
+    // `done`: the prune goes on once the writer has closed.
+    logged(&c, "collect paused for a prune", 1).await;
     // The copies that came while collect stopped went with the month; those after the resume wait in a cold buffer.
     assert_eq!(rows_before(&db, JAN_2025).await, 0);
     // The resume is a start: its writer takes the lock again, and it loads its map after the prune.
@@ -271,7 +275,14 @@ async fn copy_after_prune_stores_its_body() {
     .await;
     let _ = stop.send(());
     resend.await.unwrap();
-    stop_clean(&db, c).await;
+    let log = stop_clean(&db, c).await;
+    assert_eq!(
+        log.lines()
+            .filter(|l| l.contains("collect paused for a prune"))
+            .count(),
+        1,
+        "one prune, one pause; log:\n{log}"
+    );
     assert_eq!(bodies(&db, &e).await, 1);
     assert_eq!(sightings(&db, &e, b, "live").await, 1);
 }
