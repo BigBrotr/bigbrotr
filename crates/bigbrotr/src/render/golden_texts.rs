@@ -11,7 +11,7 @@ use bigbrotr_core::doc::{
 use serde_json::{Value, json};
 
 use super::event::{absence, event};
-use super::examples::{absent_items, cli_status, golden, spec};
+use super::examples::{absent_items, cli_status, golden, output, spec};
 use super::relay::{checks, relay, relays, sessions};
 use super::status::status;
 use crate::cli::Style;
@@ -21,25 +21,6 @@ const TTY: Style = Style {
     color: false,
     quiet: false,
 };
-
-/// The output that follows the line `command` in the section `anchor` of a spec file: up to the next command line
-/// or the end of the code block.
-fn output(file: &str, anchor: &str, command: &str) -> String {
-    let text = spec(file);
-    let section = &text[text
-        .find(&format!("<a id=\"{anchor}\"></a>"))
-        .unwrap_or_else(|| panic!("{file}#{anchor}"))..];
-    let start = section
-        .find(&format!("{command}\n"))
-        .unwrap_or_else(|| panic!("{command}"))
-        + command.len()
-        + 1;
-    section[start..]
-        .lines()
-        .take_while(|l| !l.starts_with("```") && !l.starts_with("$ "))
-        .map(|l| format!("{l}\n"))
-        .collect()
-}
 
 /// Each line with its spaces at the ends taken off and each run of spaces inside as one.
 fn content(text: &str) -> Vec<String> {
