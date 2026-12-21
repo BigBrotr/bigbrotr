@@ -81,7 +81,7 @@ An instruction the owner gives in chat is written in the same turn: a
   red gate: it stays `correctness` and goes first. It needs a power loss, a
   cache drop, a crash under load, or a load or size above the default:
   `gh issue edit N --add-label harden --remove-label correctness`, and do
-  not start its item this turn.
+  not start its item this turn. In doubt it stays `correctness`.
 - Queue no long job: `.git/longrun/stop` holds the queue of
   `tools/longrun`. The soak goes on.
 

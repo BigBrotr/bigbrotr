@@ -6,7 +6,7 @@ Plan, locks and lanes: `ROADMAP.md`. Exit tables: `docs/EXIT.md`. Decisions: `DE
 
 ## Order of work
 
-Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered". Two phases (`phase` of `tools/project.json`): `build`, every feature first ([Build phase](#build-phase)), then `harden`.
+Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered".
 
 ## Commands
 
@@ -44,19 +44,20 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 ## Build phase
 
-Only in the phase `build` (`DECISIONS.md`, "Build first, harden after").
+Only in the phase `build` (`tools/project.json`; `DECISIONS.md`, "Build first, harden after").
 
-- Parked in v1.0 for the harden phase: the "Hardening", "Close", `Run:` and `Study:` issues and the label `harden`. Start none, open none.
-- A feature is done when it works in normal use: one test per behaviour; its documented errors (wrong input, a relay that is down or refuses, a missing file, a plain restart after a clean stop); the security rules of `docs/spec/security.md`; a table, a view or a document equals its direct or reference answer on a fixture.
-- The move-out list, not built now: crash, kill, power loss, cache drop; a race that needs a held step or a rare interleaving; load, scale, a memory or time bound; property tests, fuzz, mutants; exactness after a replay, a retry or a rebuild, idempotence beyond the plain repeat; hostile relay behaviour beyond the rejection of bad input, unless the issue is about it and in flight; rows of `docs/EXIT.md`, of the load test, of a held-out script or of a long run; "the schema is committed and only gains keys", "pinned to its settled form".
-- A box of that list moves, word for word, into the parked issue "Hardening v1.0: <lane>" of its issue's first lane (none for that lane: the second lane; never the "Close" issue), never reworded or dropped: the one edit of an issue after work starts (`.claude/agents/implementer.md`). In doubt, the box is the feature: build it.
-- A case of that list found on the way: one unticked box in that issue, never a new issue. Never parked: a defect in normal use, a flaky test, a red gate, a security rule.
+- Parked in v1.0 for the harden phase: "Hardening", "Close", `Run:`, `Study:` issues and the label `harden`. Start none; only the planner opens one (`harden`, v1.0).
+- A feature is done when it works in normal use: one test per behaviour; its documented errors (wrong input, a relay down or refusing, a missing file, a plain restart after a clean stop); the security rules of `docs/spec/security.md`; a table, view or document equals its reference answer on a fixture.
+- Its ordinary edge cases are part of it, built and tested now: an empty or a largest input, a boundary of a window or of a page, an unknown id, a duplicate, a relay that answers late or closes, a value at its limit.
+- Only the move-out list goes to hardening: crash, kill, power loss, cache drop; a race that needs a held step or a rare interleaving; load, scale, a memory or time bound; property tests, fuzz, mutants; exactness after a replay, a retry or a rebuild, idempotence beyond the plain repeat; hostile relay behaviour beyond the rejection of bad input, unless the issue is about it and in flight; rows of `docs/EXIT.md`, the load test, a held-out script or a long run; "the schema is committed and only gains keys", "pinned to its settled form".
+- A box of that list moves, word for word, into a comment on the issue "Hardening v1.0: <lane>" of its issue's first lane, else its second, never on "Close"; nobody edits that issue's body. Its implementer takes it out of its issue: the one edit after work starts. In doubt, it is the feature: build it.
+- A case of that list met on the way: one box in a comment there.
 
 ## Project rules
 
 | Rule | Replaces in the playbook |
 |---|---|
-| One PR = a bundle of up to 12 issues and 16 boxes in the lanes of its first, of one stage (harden phase: the start stage or the next), no line limit | rule 7: under 400 lines |
+| One PR = a bundle of up to 12 issues and 16 boxes in the lanes of its first, of one stage, no line limit | rule 7: under 400 lines |
 | A fresh reviewer reads every PR and every commit after the last "Review:"; escalation: the rule in `DECISIONS.md` | rule 14: by risk; round 4 goes to the plan |
 | Stages v0.1 to v0.10, then v1.0 "validate"; no patch release but a serious security or data-loss fix from v1.0 | rule 19: any version |
 | A close consolidates: dogfood, simplify, tests and mutants, CI, then the run's report; the owner tags | rule 16: the `medium` close pass |

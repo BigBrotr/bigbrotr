@@ -58,25 +58,27 @@ one: merge it in), or a PR number and a reason. Nothing else.
    (label `critical` when its lane is critical). Else one finding
    line, as in step 2. An idea beyond the wave: a `later` issue.
 5. Build phase (`AGENTS.md`; not in the phase `harden`): build the feature
-   for normal use, with its main tests. A box of your issue #N that is on
+   for normal use, with its main tests and its ordinary edge cases (an
+   empty or a largest input, a boundary, an unknown id, a duplicate, a
+   relay that answers late or closes). A box of your issue #N that is on
    the move-out list is not built now: move it to H, the parked issue
    "Hardening v1.0: <lane>" of the first lane of #N
    (`gh issue list --search "\"Hardening v1.0: <lane>\" in:title" --state open`;
    none for that lane: the second lane of #N; never the "Close" issue;
    none at all: build the box).
-   - `gh issue view <H> --json body --jq .body`; write it to a file outside
-     the checkout, and at its end the heading
-     `### Moved from #<N>, build first (<date>)` and each moved box, word
-     for word; `gh issue edit <H> --body-file <file>`. Read the body again:
-     your lines are there (two agents can write at once), else write again.
-   - The same way, the body of #N with the plain line
+   - One comment on H, never an edit of its body: a file outside the
+     checkout with the heading `### Moved from #<N>, build first (<date>)`
+     and each moved box, word for word;
+     `gh issue comment <H> --body-file <file>`.
+   - Your own issue: `gh issue view <N> --json body --jq .body`, then its
+     body with the plain line
      `Hardening boxes moved to #<H> (build first, <date>).` in place of
      those boxes: `gh issue edit <N> --body-file <file>`.
    - The PR body lists the moved boxes under "Moved to hardening", each
      line with #H.
 
    In doubt, the box is the feature: build it. A move that the review calls
-   wrong: put the box back, and build it.
+   wrong: put the box back in #N, and build it.
    The Design or Context of #N names an artefact of a parked issue (a
    pinned schema, a settled list or manifest, a held-out script, an exit
    row): build the feature without it; no wait and no spec conflict for

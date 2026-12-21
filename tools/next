@@ -165,8 +165,8 @@ parked  = an issue for the phase harden: its title starts with "Hardening", "Clo
           ("ci/<job> failed", "flaky: <test>"), whatever its labels. A parked issue is no row of the wave: never RED,
           OWNER (parked beats the label needs-owner), READY, held, blocked or LOOSE. It holds no lane, lock or
           worker, waits for nothing, counts in no "blocks N", is in no bundle (its boxes take no room), gives its
-          place to no issue, cannot move, is never the bottleneck, and has no fixes, study, replan, close, record or
-          sweep line; its lane is not dry. One line counts the parked issues by kind
+          place to no issue, is never the bottleneck, and has no fixes, study, replan, close, record or sweep line;
+          its lane is not dry. One line counts the parked issues by kind
           ("harden": the label; "longrun": the reporter issues); --all lists them. A parked issue that is FLIGHT
           (assigned, or an open PR closes it or says "Refs #N") stays FLIGHT under every rule of FLIGHT until its PR
           merges: work that runs ends. An open issue that waits for a parked one stays blocked, "<- #N parked", and
@@ -183,7 +183,8 @@ close   = none, also for a milestone with only its Close issue open; no record a
           "Soak:" comments, and the ci and soak lines are as above; with no open Close issue there is none.
 current = the first line names the earliest stage with an open issue that is not parked: a milestone with only
           parked issues, with no open issue, or closed on GitHub is passed over (--milestone still names one). With
-          no such issue: the first open milestone. Every stage up to T is planned: no "plan" line names one.
+          no such issue: the first open milestone. Every stage up to T is planned: a dry line names the next row
+          only when that row is after T and has no open Close issue, else "none", so no "plan" line names a stage.
 A failed gh call, or tools/merge-train --steps, runs again, up to TRIES times, PAUSE seconds apart (about one gh
 call in 60 times out); then exit 1.
 --locks prints the lanes and locks that FLIGHT issues hold: a maintenance agent leaves those paths alone.
@@ -194,7 +195,7 @@ name is a path of the checkout. It reads only the checkout of this file: the rep
 .github/workflows/ci.yml, tools/longrun) for the Lane line of a new reporter issue.
 --all lists the blocked issues of later milestones too, and in the phase build the parked issues.
 """
-import argparse, datetime, glob, json, os, re, subprocess, sys, tempfile, time
+import argparse, contextlib, datetime, glob, io, json, os, re, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository: git reads it
 
@@ -494,7 +495,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         if end:
             then = row[2][len("  <- "):] + ", " if row[0] == "blocked" else ""
             row[0], row[2], row[3] = "blocked", "  <- %send of stage: %s" % (then, " ".join("#%d" % n for n in end)), 0
-    moves = lambda r: r[0] != "parked" and not labels(r[1]) & set(WAITS) and not (r[1].get("title") or "").startswith("Close ") and (
+    moves = lambda r: not labels(r[1]) & set(WAITS) and not (r[1].get("title") or "").startswith("Close ") and (
         r[0] != "blocked" or "blocked" in labels(r[1]) and not r[1]["open"] or r[1].get("replaced") or any(d not in known for d in needs(r[1])))
     start = min((r[1]["place"] for r in rows if moves(r) and r[1]["place"]), default=None)
     after = min((s for s in [(stage(t), t) for t in stages] + list(home.values()) if start and s[0] > start[0]), default=None)
@@ -637,8 +638,9 @@ def lane_of(root, names, text):
     lane = min(found)[0][len("lane "):]
     return lane, lane in critical_lanes(text)
 
-def render(rows, milestone, lanes=(), train=(), planned=(), whole=False, inverted=(), later=0, after=None, everything=False):
-    """after: the next row to plan (default: the row after milestone); everything: list later blocked issues too."""
+def render(rows, milestone, lanes=(), train=(), planned=(), whole=False, inverted=(), later=0, after=None, everything=False, build=False):
+    """after: the next row to plan (default: the row after milestone; build, the phase build: no default, None is
+    "none": every stage up to its stage through is planned); everything: list later blocked issues too."""
     lane = lambda i: ",".join(lanes_of(i)) or "-"
     title = lambda i: ("[data from @%s] " % i["foreign"] if i.get("foreign") else "") + " ".join(i["title"].split())  # one line each
     head = "%s: %d ready, %d held, %d in flight, %d blocked, %d loose" % (milestone, *(sum(GROUP[r[0]] == g for r in rows) for g in range(5)))
@@ -658,7 +660,7 @@ def render(rows, milestone, lanes=(), train=(), planned=(), whole=False, inverte
         "%s %d" % (k, parked.count(k)) for k in kinds if k in parked))] * bool(parked)
     used = {l for kind, i, _, _, _ in rows if kind != "LOOSE" for l in lanes_of(i)}
     dry = ["all"] if whole else [l for l in lanes if l not in used and l not in planned]
-    after = after or (train[train.index(milestone) + 1:][:1] or [None])[0] if milestone in train else after
+    after = after or (train[train.index(milestone) + 1:][:1] or [None])[0] if milestone in train and not build else after
     out += ["  dry     %s  <- no open issue; next row of the train: %s" % (", ".join(dry), after or "none")] * bool(dry)
     out += ["  inversion #%d <- waits on #%d of %s" % x for x in inverted]
     return "\n".join(out + ["  later   %d  <- not in the wave; the close gives each a fate" % later] * bool(later))
@@ -1784,6 +1786,70 @@ def self_test():
     assert act(rows, soak=True, restructure=True, build=True) == ["start   #790 (a), #791 (b)  <- workers 2, 0 in flight"], "(a) no open Close issue: no soak line"
     assert next_row(long, "v0.3", closes, "v0.10") is None and next_row(long, "v0.3", {}, "v0.10") == "v1.0" and next_row(long, "v0.3", closes) == "v0.9", \
         "(a) the phase build: a stage up to v0.10 with no Close issue is planned, no plan line names it; no phase build: the row to plan, as today"
+    dry = lambda **k: [l for l in render(built(final), "v0.3", ["a", "b", "c", "d", "zz"], long, **k).splitlines() if l.startswith("  dry")]
+    assert dry(after=next_row(long, "v0.3", closes, "v0.10"), build=True) == ["  dry     zz  <- no open issue; next row of the train: none"], \
+        "(a) the phase build: a dry lane names no row to plan (tools/status prints no plan line for none): %s" % dry(after=None, build=True)
+    assert dry(after=None) == ["  dry     zz  <- no open issue; next row of the train: v0.9"], "no phase build: the row after the current one, as today"
+    print("--- the phase build: a parked issue whose replacement is closed; a defect after the stage through; a wait for a parked issue in flight")
+    spent = one(811, "Run: a week, on its own stack", "v1.0", "Replaces: #810")
+    rows = plan([one(810, "Run: a week", "v1.0")], {811}, "v0.2", [], now, trusted={"o"}, stages=long, retired=[spent], through="v0.10")
+    assert seen(rows) == {810: ("parked", "<- phase build")} and not [l for l in act(rows, build=True) if l.startswith("replan")], \
+        "a parked issue whose replacement is closed: no replan line\n%s" % act(rows, build=True)
+    rows = plan([one(810, "Run: a week", "v1.0")], {811}, "v0.2", [], now, trusted={"o"}, stages=long, retired=[spent])
+    assert seen(rows) == {810: ("blocked", "<- replaced by #811, closed")} and [l for l in act(rows) if l.startswith("replan  #810")], "no phase build: as today"
+    defect = [one(812, "wrong count after a plain restart", "v1.0", "Lane: a", ["correctness"]), one(813, "validate", "v1.0", "Lane: b")]
+    assert seen(built(defect)) == {812: ("READY", "[correctness]"), 813: ("held", "<- after v0.10")}, \
+        "a correctness issue that is not parked is never held by the stage through: a defect of normal use starts in any milestone\n%s" % seen(built(defect))
+    inflight = [one(814, "Hardening v1.0: a", "v1.0", "Lane: a", assignees=[{"login": "a"}]), one(815, "needs it", "v0.3", "Lane: b\nDepends on: #814")]
+    rows = built(inflight)
+    assert seen(rows) == {814: ("FLIGHT", "<- assigned"), 815: ("blocked", "<- #814")} and lint(inflight, rows=rows) == [], \
+        "it waits for a parked issue in flight, whose work ends normally: a plain wait, no lint line\n%s" % seen(rows)
+    rows = built([dict(inflight[0], assignees=[]), inflight[1]])
+    assert seen(rows)[815] == ("blocked", "<- #814 parked") and lint(inflight, rows=rows) == [
+        "  lint    #815 (#814)  <- Depends on names a parked issue: the phase build does not reach it"], "the worker ended with no merge: now it is parked"
+    print("--- main(), end to end: the key phase of tools/profile reaches plan(), render() and actions()")
+    def screen(prof, wave, stones):  # main() with its gh, git and tool calls answered here; cwd: a folder with only a ROADMAP.md
+        def run(cmd, **kw):
+            tool, rest = os.path.basename(str(cmd[0])), [str(a) for a in cmd[1:]]
+            out = ""
+            if tool == "profile":
+                out = json.dumps(prof)
+            elif tool == "git" and "--git-common-dir" in rest:
+                out = tmp  # no loop.bundles there
+            elif tool == "gh":
+                out = ("o" if rest[:2] == ["api", "user"] else json.dumps(stones) if rest[0] == "api" and "milestones" in rest[1] else
+                       json.dumps(wave) if rest[:2] == ["issue", "list"] and "open" in rest else
+                       "" if rest[0] == "api" or rest[:2] == ["issue", "view"] else "[]")
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        real, argv, cwd, text = subprocess.run, sys.argv, os.getcwd(), io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            open(os.path.join(tmp, "ROADMAP.md"), "w").write(
+                "## Release train\n| Release | A user can |\n|---|---|\n" + "".join("| %s x | y |\n" % t for t in long[1:]) +
+                "## Lanes\n| Lane | Paths |\n|---|---|\n| a | `src/a/` |\n| b | `src/b/` |\n")
+            try:
+                subprocess.run, sys.argv = run, ["next", "--repo", "o/r"]
+                os.chdir(tmp)
+                with contextlib.redirect_stdout(text):
+                    main()
+            finally:
+                subprocess.run, sys.argv = real, argv
+                os.chdir(cwd)
+        return text.getvalue().splitlines()
+    stones = [{"number": n, "title": t} for n, t in enumerate(long[1:], 2)]
+    wave = [one(900, "feature of v0.3", "v0.3", "Lane: a", createdAt="2025-12-01T00:00:00Z", author=ME),
+            one(901, "feature of v0.10", "v0.10", "Lane: b", createdAt="2025-12-01T00:00:00Z", author=ME),
+            one(902, "Hardening v1.0: a", "v1.0", "Lane: a", createdAt="2025-12-01T00:00:00Z", author=ME),
+            one(903, "Close v1.0", "v1.0", lab=["needs-owner"], createdAt="2025-12-01T00:00:00Z", author=ME)]
+    prof = dict(PROFILE, owner="o", lane_cap={"default": 1})
+    got = screen(dict(prof, phase={"name": "build", "through": "v0.10"}), wave, stones)
+    assert got[0] == "v0.3: 2 ready, 0 held, 0 in flight, 0 blocked, 0 loose" and \
+        "  parked  2  <- Hardening 1, Close 1: the phase harden starts them; tools/next --all lists them" in got and \
+        "  start   #900 (a), #901 (b)  <- workers 2, 0 in flight" in got and not [l for l in got if l.startswith(("  close", "  held", "  dry"))], \
+        "the phase build: v0.2 is open and empty, v0.10 starts, the issues of v1.0 are parked, no close line\n%s" % "\n".join(got)
+    for same in (dict(prof, phase={"name": "harden"}), prof):
+        got = screen(same, wave, stones)
+        assert got[0] == "v0.2: 1 ready, 2 held, 0 in flight, 1 blocked, 0 loose" and "  held    #901  b  feature of v0.10  <- stage v0.3" in got and \
+            not [l for l in got if "parked" in l], "the phase harden and no key: the stage order of today\n%s" % "\n".join(got)
     print("self-test ok")
 
 def main():
@@ -1903,7 +1969,7 @@ def main():
     heads = subprocess.run(["git", "ls-remote", "--heads", "origin"], capture_output=True, text=True).stdout.split()
     branches = pushed([h[len("refs/heads/"):] for h in heads if h.startswith("refs/heads/")])
     shown = render(rows, current, lanes, train, planned, whole, inversions(issues, train, closed), sum("later" in labels(i) for i in issues),
-                   after, opt.all)
+                   after, opt.all, bool(through))
     unplanned = {i["number"] for i in shut if (i.get("stateReason") or "").upper() in ("NOT_PLANNED", "DUPLICATE")}
     print("\n".join([shown] + lint(issues, unplanned, critical_lanes(text) if prof["stakes"] == "high" else [], rows) + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
                                                             conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close and not through else [],
