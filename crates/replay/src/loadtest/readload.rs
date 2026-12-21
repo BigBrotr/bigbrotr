@@ -177,9 +177,7 @@ impl Clients {
                         .get(pick(&mut seed, relays.len()))
                         .copied()
                         .unwrap_or(0);
-                    if let Some(s) = ask(&ch, read, id, relay, &stop) {
-                        out.push(s);
-                    }
+                    out.push(ask(&ch, read, id, relay));
                 }
                 out
             }));
@@ -187,7 +185,9 @@ impl Clients {
         Clients { stop, threads }
     }
 
-    /// Stops every client after its read in flight and returns the samples of all of them.
+    /// Stops every client after its read in flight and returns the samples of all of them. A read that `reader`
+    /// refuses is in flight until it runs: its wait is in its latency, and the longest waits are the ones still
+    /// refused at the stop.
     pub fn stop(self) -> Vec<Sample> {
         self.stop.store(true, Ordering::Relaxed);
         self.threads
@@ -197,23 +197,20 @@ impl Clients {
     }
 }
 
-/// One read, asked again while `reader` refuses it; `None` when the clients stop before it ran.
-fn ask(ch: &Ch, read: Read, id: &str, relay: u32, stop: &AtomicBool) -> Option<Sample> {
+/// One read, asked again while `reader` refuses it, until it runs.
+fn ask(ch: &Ch, read: Read, id: &str, relay: u32) -> Sample {
     let at_ms = now_ms();
     let started = Instant::now();
     let mut refused = 0;
     loop {
         match ch.query(&read.sql(id, relay, now_ms())) {
             Err(e) if e.to_string().contains(REFUSED) => {
-                if stop.load(Ordering::Relaxed) {
-                    return None;
-                }
                 refused += 1;
                 std::thread::sleep(RETRY);
             }
             answer => {
                 let failed = answer.is_err();
-                return Some(Sample {
+                return Sample {
                     at_ms,
                     read,
                     ms: if failed {
@@ -223,7 +220,7 @@ fn ask(ch: &Ch, read: Read, id: &str, relay: u32, stop: &AtomicBool) -> Option<S
                     },
                     refused,
                     failed,
-                });
+                };
             }
         }
     }
@@ -544,9 +541,9 @@ async fn measure(
         let from = now_ms();
         let key = 2_000_000 + u32::try_from(n).unwrap_or(0);
         let fed = feed_step(&run, source, FED_EVENTS_PER_S, phase_s).await;
-        // The phase is its feed: its measures read only the samples asked in it. The clients stop before row 0,
-        // which reads every pair of the run and must not share the memory of ClickHouse with 16 reads of up to 4 GB
-        // each (#2023).
+        // The phase is its feed: its measures read the samples asked in it, each with its wait (`Clients::stop`).
+        // The clients stop before row 0, which reads every pair of the run and must not share the memory of
+        // ClickHouse with 16 reads of up to 4 GB each (#2023).
         let samples = clients.stop();
         let step = judge_step(&mut run, key, fed).await?;
         let to = from + super::whole(step.seconds * 1000.0);

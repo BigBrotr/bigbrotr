@@ -2859,12 +2859,9 @@ mod readload {
         [\"CMD-SHELL\", \"clickhouse-client --host \\\"$$(hostname -i)\\\" --user bigbrotr --password bigbrotr -q \
         'SELECT 1'\"], interval: 1s, retries: 120}\n";
 
-    // Property: every query of the read load clients reaches ClickHouse as `reader`, none as the admin user of the
-    // stack: the query log holds exactly the queries the clients asked, each with the user `reader`. The reads fail
-    // here (the engine has no `bb` views), and a failed query is logged with its user too. Source of truth:
-    // `system.query_log` of the engine, against the reads the clients counted.
-    #[test]
-    fn clients_are_reader() {
+    /// `OwnEngine` with the user `reader`, `settings` its user settings (empty: none); the admin client, then the
+    /// reader client.
+    fn reader_engine(settings: &str) -> (OwnEngine, Ch, Ch) {
         let name = fresh_name();
         let dir = std::env::temp_dir().join(&name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2882,23 +2879,37 @@ mod readload {
             .unwrap();
         let admin = Ch::parse(&engine.stack.ch_url()).unwrap();
         admin
-            .query("CREATE USER reader IDENTIFIED WITH sha256_password BY 'bigbrotr'")
+            .query(&format!(
+                "CREATE USER reader IDENTIFIED WITH sha256_password BY 'bigbrotr' {settings}"
+            ))
             .unwrap();
         admin.query("GRANT SELECT ON *.* TO reader").unwrap();
         let reader = Ch::parse(&engine.stack.reader_url()).unwrap();
+        (engine, admin, reader)
+    }
 
+    /// The distinct queries of the clients in the query log that hold `filter`: each sample names its own read, and
+    /// the clients' queries contain `FROM bb.`, the test's own do not.
+    fn client_queries(admin: &Ch, filter: &str) -> f64 {
+        admin.query("SYSTEM FLUSH LOGS").unwrap();
+        admin
+            .number(&format!(
+                "SELECT uniqExact(query_id) FROM system.query_log \
+                 WHERE position(query, concat('FROM ', 'bb.')) > 0 AND {filter}"
+            ))
+            .unwrap()
+    }
+
+    // Property: every query of the read load clients reaches ClickHouse as `reader`, none as the admin user of the
+    // stack: the query log holds exactly the queries the clients asked, each with the user `reader`. The reads fail
+    // here (the engine has no `bb` views), and a failed query is logged with its user too. Source of truth:
+    // `system.query_log` of the engine, against the reads the clients counted.
+    #[test]
+    fn clients_are_reader() {
+        let (_engine, admin, reader) = reader_engine("");
         let ids = Arc::new(vec!["ab".repeat(32)]);
         let clients = Clients::start(&reader, 2, 1, ids, Arc::new(vec![1]));
-        // Each sample names its own read: harness queries in the log contain `FROM bb.`, this test's own do not.
-        let harness = "position(query, concat('FROM ', 'bb.')) > 0";
-        let count = |filter: &str| {
-            admin.query("SYSTEM FLUSH LOGS").unwrap();
-            admin
-                .number(&format!(
-                    "SELECT uniqExact(query_id) FROM system.query_log WHERE {harness} AND {filter}"
-                ))
-                .unwrap()
-        };
+        let count = |filter: &str| client_queries(&admin, filter);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while count("1") < 30.0 {
             assert!(std::time::Instant::now() < deadline, "no 30 reads in 120 s");
@@ -2914,6 +2925,62 @@ mod readload {
         );
         assert_eq!(count("user = 'reader'"), f64::from(asked));
         assert_eq!(count("user = 'bigbrotr'"), 0.0, "no read as the admin user");
+    }
+
+    // Property: a read that `reader` refuses when the clients stop is asked again until it runs, and its sample holds
+    // each ask: the reads still refused at the end of a phase are its longest waits, and they count in its latency
+    // (docs/spec/code.md#load-report, `phase_refused`). With 1 slot, which a query of the test holds, the 3 clients
+    // are refused across the stop; they ask again 30 times more after it; once the slot is free, the query log holds
+    // exactly the asks that their samples count. Source of truth: `system.query_log` of the engine (refused asks
+    // have the code 202 there), against the asks of the samples.
+    #[test]
+    fn a_read_refused_at_the_stop_runs() {
+        let (_engine, admin, reader) =
+            reader_engine("SETTINGS max_concurrent_queries_for_user = 1");
+        let ids = Arc::new(vec!["ab".repeat(32)]);
+        let clients = Clients::start(&reader, 2, 1, ids, Arc::new(vec![1]));
+        let count = |filter: &str| client_queries(&admin, filter);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let before_deadline = |what: &str| {
+            assert!(std::time::Instant::now() < deadline, "{what} in 120 s");
+        };
+        // The test holds the one slot with a query that runs until it is killed.
+        let holder = std::thread::spawn({
+            let reader = reader.clone();
+            move || {
+                loop {
+                    match reader.query("SELECT count() FROM system.numbers") {
+                        Err(e) if e.to_string().contains("Code: 202.") => {}
+                        other => return other,
+                    }
+                }
+            }
+        });
+        let held = "SELECT count() FROM system.processes WHERE user = 'reader' \
+                    AND position(query, 'system.numbers') > 0";
+        while admin.number(held).unwrap() < 1.0 {
+            before_deadline("the slot held");
+        }
+        let stopped = std::thread::spawn(move || clients.stop());
+        // Refused asks logged after the stop: the clients ask again while the slot is held. The host and the engine
+        // read one clock.
+        let after_stop = format!(
+            "exception_code = 202 AND event_time_microseconds > fromUnixTimestamp64Micro({})",
+            super::now_ms() * 1000
+        );
+        while count(&after_stop) < 30.0 {
+            before_deadline("30 refused asks after the stop");
+        }
+        admin
+            .query(
+                "KILL QUERY WHERE user = 'reader' AND position(query, 'system.numbers') > 0 SYNC",
+            )
+            .unwrap();
+        let samples = stopped.join().unwrap();
+        assert!(holder.join().unwrap().is_err(), "the holder was killed");
+        let asked: u32 = samples.iter().map(|s| 1 + s.refused).sum();
+        assert!(samples.iter().any(|s| s.refused > 0));
+        assert_eq!(count("1"), f64::from(asked), "every ask is in a sample");
     }
 }
 
