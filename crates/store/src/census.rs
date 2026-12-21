@@ -1,7 +1,8 @@
 //! The doors of the census role, so `crates/census` builds on `store` alone (docs/spec/code.md#dependency-rules,
 //! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
-//! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` (`copies`), the number of its last round
-//! (docs/spec/census.md#check-result) and the rows of `census status` (docs/spec/census.md#reading).
+//! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` and of the relays it checks (`copies`), the
+//! number of its last round (docs/spec/census.md#check-result) and the rows of `census status`
+//! (docs/spec/census.md#reading).
 
 mod copies;
 
