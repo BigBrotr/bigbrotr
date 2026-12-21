@@ -1021,13 +1021,25 @@ async fn rejected_by_method(db: &TempDb, relay: RelayId) -> Vec<(String, String)
         .unwrap()
 }
 
+/// The signature, in hex, of each row of `id` in `events`: the rows as stored, with no `FINAL`, so a second copy of
+/// the id shows as a second row.
+async fn body_sigs(db: &TempDb, id: &EventId) -> Vec<String> {
+    db.clickhouse()
+        .query("SELECT lower(hex(sig)) FROM events WHERE id = unhex(?)")
+        .bind(hex::encode(id.0))
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
 // neg::forged_body_counted (#2046, the record review of `verification` on #612). Property: the rejects of a NIP-77 body
 // fetch reach each counter of docs/spec/collect.md#verification ("Where counters go") once. One NIP-77 replay relay F
 // in `Hostile::ForgedCopy` holds one event E of 2023-11, so its `neg` session of 2023-11 wants E and asks F for it; F
 // sends E, then E with another, invalid signature. Hostile: the forged copy of an asked id. Oracles: `bad_sig` 1 in
 // `bb_bigbrotr_admitted_total`, in F's `invalid` of the day (the board of the stage) and in the `rejected` of F's `neg`
-// row of 2023-11, the one row of F with a count; E has one body row (no FINAL, so a second one would show) and one
-// sighting, on F by `req`; the mode text of `Hostile::ForgedCopy`; the record read with SQL of this test.
+// row of 2023-11, the one row of F with a count; E has one body row, with its valid signature (the raw rows, no FINAL,
+// so a second one would show), and one sighting, on F by `req`; the mode text of `Hostile::ForgedCopy`; the record
+// read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forged_body_counted() {
     let db = TempDb::new().await;
@@ -1067,14 +1079,7 @@ async fn forged_body_counted() {
         rejected_by_method(db, f).await,
         [("neg".to_owned(), "bad_sig=1".to_owned())]
     );
-    let bodies: u64 = db
-        .clickhouse()
-        .query("SELECT count() FROM events WHERE id = unhex(?)")
-        .bind(hex::encode(e.id.0))
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(bodies, 1);
+    assert_eq!(body_sigs(db, &e.id).await, [hex::encode(e.sig)]);
     assert_eq!(
         sightings_of(db, &e.id).await,
         BTreeSet::from([(f.0, "req".to_owned())])
@@ -1160,14 +1165,7 @@ async fn forged_sweep_counted() {
         sightings_of(&db, &e.id).await,
         BTreeSet::from([(f.0, "req".to_owned()), (g.0, "neg".to_owned())])
     );
-    let bodies: u64 = db
-        .clickhouse()
-        .query("SELECT count() FROM events WHERE id = unhex(?)")
-        .bind(hex::encode(e.id.0))
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(bodies, 1);
+    assert_eq!(body_sigs(&db, &e.id).await, [hex::encode(e.sig)]);
     for relay in [g, f] {
         assert!(rejected_by_method(&db, relay).await.is_empty());
     }
