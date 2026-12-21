@@ -2,10 +2,11 @@
 //! #staging, docs/EXIT.md#v0.1): the relay lists agree, the configurations are valid, the memory limits are the
 //! shares, the dev ClickHouse has the storage policies and is healthy only on its real server, the healthcheck of
 //! collect is the release form, staging binds 127.0.0.1 on its own cores, its size is the size rule, its install
-//! builds on those cores and leaves a run alone, the image toolchain is the pinned one. Each file is read as text
-//! here; the sources of truth are the spec rules each test names. The image and the static binary that the
-//! Dockerfile builds: image.rs; the guard of its release tests: release.rs; the system logs of the release
-//! ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs; the `cli` service of an install folder: cli.rs.
+//! builds on those cores and leaves a run alone, the image toolchain is the pinned one, and a command that a test runs
+//! in a container reads no stdin. Each file is read as text here; the sources of truth are the spec rules each test
+//! names. The image and the static binary that the Dockerfile builds: image.rs; the guard of its release tests:
+//! release.rs; the system logs of the release ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs; the
+//! `cli` service of an install folder: cli.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -654,11 +655,19 @@ impl Project {
         );
     }
 
+    /// `docker compose exec` with `args`: the options of exec, the service, then the command. The command gets no stdin
+    /// (it reads /dev/null). By default (the hidden flag --interactive) Compose passes the stdin of this process to the
+    /// command, and the engine sometimes never gives the command the end of it, also of an empty stdin: `cat` never
+    /// ended in 3 of 3,600 runs, and in 0 of 3,600 with no stdin (Docker 29.10.1, Compose 5.8.1, 2026-12-21).
+    /// clickhouse-client reads stdin to its end after the rows of an INSERT ... VALUES, so such a query waited until
+    /// nextest stopped the test (#2043).
+    fn exec(&self, args: &[&str]) -> std::process::Output {
+        self.compose(&[&["exec", "-T", "--interactive=false"], args].concat())
+    }
+
     /// The answer of ClickHouse to `sql`, run in its container as the admin user of compose.yaml.
     fn query(&self, sql: &str) -> String {
-        let out = self.compose(&[
-            "exec",
-            "-T",
+        let out = self.exec(&[
             "clickhouse",
             "clickhouse-client",
             "--user",
@@ -747,13 +756,39 @@ fn dev_clickhouse_health_needs_the_container_address() {
 ",
     );
     project.up(&["clickhouse"]);
-    let out = project.compose(&["exec", "-T", "clickhouse", "sh", "-c", &health]);
+    let out = project.exec(&["clickhouse", "sh", "-c", &health]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "healthy on a loopback-only server");
     assert!(
         stderr.contains("Code: 210") && stderr.contains("Connection refused"),
         "the check fails by a refused connection, not another error: {stderr}"
     );
+}
+
+// Property: a command that a deploy test runs in a container through Project::exec reads /dev/null as its stdin, never
+// a pipe that the engine has to end. With the stdin of the caller passed on, the engine sometimes never ended that
+// pipe, and clickhouse-client, which reads stdin to its end after the rows of an INSERT ... VALUES, then waited until
+// nextest stopped the test (#2043). Hostile: `cat`, which reads stdin to its end, ends at once with no byte.
+// Restricted: the same as an unprivileged user (exec --user, as postgres.rs runs it). Sources of truth: the file of
+// descriptor 0 in the kernel's table of the command (/proc/self/fd/0), the user that `id` names, and the bytes and the
+// exit code of `cat`.
+#[test]
+fn exec_gives_the_command_no_stdin() {
+    // No engine: the image of postgres with a command that only waits; init ends it at the stop.
+    let project = Project::new(
+        "services: {box: {image: \"postgres:18\", entrypoint: [sleep, infinity], init: true, mem_limit: 64m}}\n",
+    );
+    project.up(&["box"]);
+    for (options, user) in [(&[][..], "root"), (&["--user", "postgres"][..], "postgres")] {
+        let script = "readlink /proc/self/fd/0; id -un; cat";
+        let out = project.exec(&[options, &["box", "sh", "-c", script]].concat());
+        assert_eq!(
+            (out.status.code(), String::from_utf8_lossy(&out.stdout)),
+            (Some(0), format!("/dev/null\n{user}\n").into()),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 /// The stack of the Compose files `files` as Compose resolves it, with the values of the .env that
