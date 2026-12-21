@@ -665,7 +665,7 @@ The tests of case 2 that do not meet these rules yet, each with a finding line t
 - `install_switch_ends_the_run` (`crates/bigbrotr/tests/deploy/install.rs`): it removes its project with no `Drop` and no `-v` (#602);
 - the self-test of `gates/wait-healthy`: its four `postgres:18` containers (`docker run -d`) are named `bbwh_<unix>_<random>_<case>`, not `t_<unix>_`, so a kill of the gate leaves them where a sweep by that name does not look (#661).
 
-A test that a kill ends before its `Drop` leaves its containers, volumes and builder, and nothing removes them yet: the full gate drops only the test databases (#612). A new test of this kind outside the files of case 2 adds its name to its case above in its PR, with a `Spec change:` line when its issue cites this section or asks for a test on an engine of its own: that issue is the planner's choice, and the review checks the rules above. Else, or when none of the four cases is its reason, the PR is a `Spec conflict:` on this section.
+A test that a kill ends before its `Drop` leaves its containers, volumes and builder, and nothing removes them yet: the full gate drops only the test databases (#612). A new test of this kind outside the files of case 2 adds its name to its case above in its PR, with a `Spec change:` line when its issue cites this section; else, or when none of the four cases is its reason, the PR is a `Spec conflict:` on this section. So an issue that asks for a test on an engine of its own cites this section (#1969 did not, and its PR waited for a plan PR only to add the name).
 
 ```rust
 // crates/store/tests/chain.rs
