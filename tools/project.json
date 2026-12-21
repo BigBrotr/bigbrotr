@@ -12,7 +12,7 @@
   "worker_start": 15,
   "worker_full_after": 0,
   "lane_cap": {
-    "default": 2,
+    "default": 3,
     "store": 4,
     "app": 3,
     "collect": 4,
