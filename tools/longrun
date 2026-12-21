@@ -1064,8 +1064,8 @@ def self_test():
         for j in ("loadtest", "loadtest-v03", "readload", "scale", "machine-ssd", "machine-hdd", "multimonth", "crash",
                   "write-path", "density", "alias", "nip77-share"):
             assert real_lines[j].endswith("nice -n 19 sh -c true") and "ionice" not in real_lines[j], real_lines[j]
-        if not idle_class():
-            print("not run: no ionice here")
+        if not idle_class() or os.environ.get("GITHUB_ACTIONS"):
+            print("not run: no ionice here, or a hosted runner (its jobs cannot read their own class)")
         else:
             assert wrapped == "nice -n 19 ionice -c 3 sh -c true", wrapped
             kept, IDLE = IDLE, {"sweep"}
