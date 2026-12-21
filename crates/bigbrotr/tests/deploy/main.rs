@@ -14,9 +14,11 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use bigbrotr_core::url::canonical;
+use bigbrotr_store::testkit::fresh_name;
 
 mod cli;
 mod config_env;
+mod example;
 mod image;
 mod install;
 mod logs;
@@ -36,6 +38,27 @@ fn staging_kb() -> u64 {
         .expect("tools/longrun has STAGING_KB")
         .parse()
         .unwrap()
+}
+
+/// Calls `probe` until it holds. Each probe is a docker command, so the loop needs no pause; the deadline of 300 s only
+/// ends a test that hangs.
+fn until(what: &str, mut probe: impl FnMut() -> bool) {
+    let first = std::time::Instant::now();
+    while !probe() {
+        assert!(
+            first.elapsed() < std::time::Duration::from_secs(300),
+            "not reached: {what}"
+        );
+    }
+}
+
+/// Removes a folder of a test, with all it holds, when it goes: also when the test fails.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn read(path: &str) -> String {
@@ -643,18 +666,7 @@ impl Project {
     }
 
     fn of(files: &'static [&'static str], overrides: &str) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap();
-        // With a count of this process: two threads of one test got the same time, so the same project (measured).
-        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let name = format!(
-            "t_{}_{}{}_{}",
-            now.as_secs(),
-            std::process::id(),
-            now.subsec_nanos(),
-            MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
+        let name = fresh_name();
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
         std::fs::create_dir_all(&dir).unwrap();
         let project = Project {
@@ -705,6 +717,17 @@ impl Project {
     /// nextest stopped the test (#2043).
     fn exec(&self, args: &[&str]) -> std::process::Output {
         self.compose(&[&["exec", "-T", "--interactive=false"], args].concat())
+    }
+
+    /// The address that Compose published for `port` of `service`, as `127.0.0.1:<port>`.
+    fn published(&self, service: &str, port: &str) -> String {
+        let out = self.compose(&["port", service, port]);
+        assert!(
+            out.status.success(),
+            "port {service} {port}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
     /// The answer of ClickHouse to `sql`, run in its container as the admin user of compose.yaml.

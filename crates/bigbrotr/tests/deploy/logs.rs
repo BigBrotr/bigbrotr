@@ -1,6 +1,7 @@
 //! The system logs of the release ClickHouse (docs/spec/deploy.md#system-logs): it writes the two logs that the
 //! product reads, each row for 14 days, and no other; a data folder of an older start ends bounded too; the TTL keeps
-//! every row of the last 14 days while merges and reads run; no user of a role reads a log. The release
+//! every row of the last 14 days while merges and reads run; no user of a role reads a log; the server log files are
+//! bounded. The release
 //! configuration is the one of the staging stack (compose.yaml, then deploy/staging/compose.override.yaml) until
 //! `config env` writes it (v0.3). Each test starts that ClickHouse in a Compose project of its own and reads the
 //! server, never the text of the file.
@@ -126,6 +127,94 @@ fn release_clickhouse_bounds_the_logs_of_an_older_start() {
     );
 }
 
+/// The levels of the lines of the server log file of the ClickHouse of `project`, with the number of lines of each.
+fn server_log_levels(project: &Project) -> BTreeMap<String, usize> {
+    let out = project.exec(&[
+        "clickhouse",
+        "cat",
+        "/var/log/clickhouse-server/clickhouse-server.log",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // `2026.12.21 20:57:40.852210 [ 85 ] {} <Information> Application: ...`: the level is the first `<Word>`.
+    let mut levels = BTreeMap::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let level = line
+            .split_once(" <")
+            .and_then(|(_, rest)| rest.split_once("> "))
+            .map(|(level, _)| level);
+        if let Some(level) = level {
+            *levels.entry(level.to_owned()).or_insert(0) += 1;
+        }
+    }
+    levels
+}
+
+// Property: the release ClickHouse writes its server log at level information, in files of at most 100 MB with 3 old
+// ones each: ClickHouse reads these logger values from its configuration, and after a start, queries and a merge its
+// log holds lines and none of the levels below information (debug, trace, test). The same server with the settings
+// of the image writes trace lines, so the read sees them. Sources of truth: the values of
+// docs/spec/deploy.md#system-logs, ClickHouse's own reader of its merged configuration (clickhouse
+// extract-from-config) and the server log file of the container.
+#[test]
+fn release_clickhouse_bounds_its_server_log() {
+    // The image settings first: the stack without logs.xml.
+    let project = Project::of(
+        RELEASE,
+        "services:
+  clickhouse:
+    ports: !override []
+    cpuset: !reset null
+    configs: !override [{source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}]
+",
+    );
+    let work = "CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record';
+                INSERT INTO t VALUES (1); INSERT INTO t VALUES (2); OPTIMIZE TABLE t FINAL;
+                SELECT count() FROM t FORMAT Null; DROP TABLE t SYNC; SYSTEM FLUSH LOGS";
+    project.up(&["clickhouse"]);
+    project.query(work);
+    let image = server_log_levels(&project);
+    assert!(
+        image.contains_key("Trace"),
+        "the image writes no trace line: {image:?}"
+    );
+
+    // Compose makes the container again, with its own log files, because its configs changed.
+    project.set_overrides(CLICKHOUSE);
+    project.up(&["clickhouse"]);
+    let logger = |key: &str| {
+        let out = project.exec(&[
+            "clickhouse",
+            "clickhouse",
+            "extract-from-config",
+            "--config-file",
+            "/etc/clickhouse-server/config.xml",
+            "--key",
+            &format!("logger.{key}"),
+        ]);
+        assert!(
+            out.status.success(),
+            "{key}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let got: Vec<String> = ["level", "size", "count"].map(logger).into();
+    assert_eq!(got, ["information", "100M", "3"]);
+    project.query(work);
+    let release = server_log_levels(&project);
+    assert!(
+        release.contains_key("Information"),
+        "no line at information: the read proves nothing: {release:?}"
+    );
+    for low in ["Debug", "Trace", "Test"] {
+        assert!(!release.contains_key(low), "{low} lines: {release:?}");
+    }
+}
+
 /// Sets the flag when it goes out of scope, also by a panic, so the reader of the test below always ends.
 struct Stop<'a>(&'a AtomicBool);
 
@@ -208,17 +297,6 @@ fn release_log_ttl_keeps_the_last_14_days_under_reads() {
     }
 }
 
-/// The address that Compose published for `port` of `service`, as `127.0.0.1:<port>`.
-fn published(project: &Project, service: &str, port: &str) -> String {
-    let out = project.compose(&["port", service, port]);
-    assert!(
-        out.status.success(),
-        "port {service} {port}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
 // Property: no user of a role reads a system log, so the logs that are off take nothing from collect, census or
 // reader, and each system table that a migration grants exists on the release ClickHouse. After `migrate` on the
 // release stack, no SELECT grant of a user that SQL made reaches every database, the whole of `system`, a log table,
@@ -226,17 +304,12 @@ fn published(project: &Project, service: &str, port: &str) -> String {
 // server after the migrations of this checkout; the grants of collect on `system` show that the read sees them.
 #[test]
 fn release_roles_read_no_system_log() {
-    // Each engine on a free port of 127.0.0.1, for the migrate of this host. The health check of postgres in
-    // compose.yaml also passes on the first server of the entrypoint, which has no TCP port (a finding of #660); a
-    // check over TCP waits for the server that stays, so migrate finds it.
+    // Each engine on a free port of 127.0.0.1, for the migrate of this host.
     let project = Project::of(
         RELEASE,
         "services:
   clickhouse: {ports: !override ['127.0.0.1::8123'], cpuset: !reset null}
-  postgres:
-    ports: !override ['127.0.0.1::5432']
-    cpuset: !reset null
-    healthcheck: {test: [CMD, pg_isready, -h, 127.0.0.1, -U, bigbrotr]}
+  postgres: {ports: !override ['127.0.0.1::5432'], cpuset: !reset null}
 ",
     );
     project.up(&["clickhouse", "postgres"]);
@@ -249,14 +322,14 @@ fn release_roles_read_no_system_log() {
             "BIGBROTR_CLICKHOUSE_URL",
             format!(
                 "http://bigbrotr:bigbrotr@{}/bigbrotr",
-                published(&project, "clickhouse", "8123")
+                project.published("clickhouse", "8123")
             ),
         )
         .env(
             "BIGBROTR_POSTGRES_URL",
             format!(
                 "postgres://bigbrotr:bigbrotr@{}/bigbrotr",
-                published(&project, "postgres", "5432")
+                project.published("postgres", "5432")
             ),
         )
         .output()
