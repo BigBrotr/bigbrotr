@@ -5,11 +5,8 @@ use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{
-    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
-};
+use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, PubKey};
 use secp256k1::Keypair;
 use serde_json::Value;
 use tokio_tungstenite::tungstenite::handshake::server::ErrorResponse;
@@ -120,6 +117,11 @@ pub enum Hostile {
     AuthIds {
         hide: bool,
     },
+    /// Sends an `AUTH` challenge on each connection and answers each `REQ` of a connection that did not authenticate
+    /// with `CLOSED` `auth-required:`, and no `EVENT` or `EOSE`, as a relay for members answers an anonymous reader;
+    /// the subscription is not open after it. A connection that authenticated, with any key, gets the answers of a
+    /// normal relay of its class, and so does every other request.
+    AuthRead,
     /// An nginx-like proxy before the relay: at most `per_address` open connections per client address, a NIP-11
     /// GET too while it lives; a connection past the limit gets `over`, a GET too. The open ones are served as usual.
     /// A place is free before the answer of its GET or the close frame of its socket goes out, so a client that
@@ -244,6 +246,7 @@ pub(crate) const RATE_LIMITED: &str = "rate-limited: more than the requests allo
 pub(crate) const RATE_LIMITED_IDS: &str = "rate-limited: too many requests by id";
 pub(crate) const RESTRICTED_OLD: &str = "restricted: old events are for members";
 pub(crate) const AUTH_IDS: &str = "auth-required: reads by id are for authenticated users";
+pub(crate) const AUTH_READ: &str = "auth-required: this relay is for members";
 pub(crate) const RATE_NOTICE: &str = "rate limit: slow down";
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 
@@ -276,14 +279,16 @@ pub(crate) fn unavailable() -> Option<ErrorResponse> {
     upgrade_refusal(503, None, &[])
 }
 
-/// The answer of the relay playing `mode` to a `REQ` of `filters` for `sub` instead of its stored answer, when it
-/// refuses the `REQ`.
+/// The answer of the relay playing `mode` to a `REQ` of `filters` for `sub` on a connection that has `authed` or not,
+/// instead of its stored answer, when it refuses the `REQ`.
 pub(crate) fn refused_req(
     mode: Option<&Hostile>,
+    authed: bool,
     sub: &str,
     filters: &[Filter],
 ) -> Option<Vec<u8>> {
     match mode {
+        Some(Hostile::AuthRead) if !authed => Some(wire::closed_msg(sub, AUTH_READ)),
         Some(Hostile::RefuseOld { before })
             if filters
                 .iter()
@@ -504,15 +509,7 @@ pub(crate) fn authenticate(raw: &[u8], challenge: &str) -> Result<PubKey, &'stat
 
 /// The event, when it passes `core`'s admission (id and signature).
 fn verified(raw: &[u8]) -> Option<Event> {
-    let len = u64::try_from(raw.len()).ok()?;
-    let r = Received {
-        relay: RelayId(0),
-        session: SessionId(0),
-        method: Method::Req,
-        raw: raw.to_vec().into(),
-        recv_ms: 0,
-        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len)?,
-    };
+    let r = fixtures::received(raw.to_vec())?;
     let max = u32::try_from(MAX_EVENT_SIZE).unwrap_or(u32::MAX);
     let admitted = admit(&r, &KindPolicy::all(Level::Full), max, |_| None).ok()?;
     Some(admitted.event().clone())
@@ -554,7 +551,9 @@ pub(crate) fn admit_write(
 /// Whether the relay playing `mode` sends an `AUTH` challenge on a new connection of listener `port`.
 pub(crate) fn challenges(mode: Option<&Hostile>, port: usize) -> bool {
     match mode {
-        Some(Hostile::AuthorOnly | Hostile::WriteAuth { challenge: true }) => true,
+        Some(Hostile::AuthorOnly | Hostile::AuthRead | Hostile::WriteAuth { challenge: true }) => {
+            true
+        }
         Some(Hostile::TwoPorts(Pair::AuthSecond)) => port == 1,
         _ => false,
     }
