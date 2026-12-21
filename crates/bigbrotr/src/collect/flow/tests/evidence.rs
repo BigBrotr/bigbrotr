@@ -68,7 +68,8 @@ fn wide() -> governor::Limits {
 }
 
 /// A clock that runs as tokio's, from `base_ms` on, and that the test moves forward: `now` and `unix_ms` jump by the
-/// move, and each sleep that the move passes ends at once.
+/// move, and each sleep that the move passes ends at once. While halted it runs only by the moves of the test, so a
+/// check holds at a fixed time of the actors.
 #[derive(Clone)]
 struct Moved(Arc<Moving>);
 
@@ -76,6 +77,15 @@ struct Moving {
     start: tokio::time::Instant,
     base_ms: i64,
     moved: watch::Sender<Duration>,
+    halted: std::sync::Mutex<Halted>,
+}
+
+/// The tokio time at which the clock halted, if it is halted, and the tokio time of the halts before, which the
+/// clock does not count.
+#[derive(Default)]
+struct Halted {
+    since: Option<Duration>,
+    before: Duration,
 }
 
 impl Moved {
@@ -84,11 +94,31 @@ impl Moved {
             start: tokio::time::Instant::now(),
             base_ms,
             moved: watch::channel(Duration::ZERO).0,
+            halted: std::sync::Mutex::default(),
         }))
     }
 
     fn forward(&self, by: Duration) {
         self.0.moved.send_modify(|m| *m += by);
+    }
+
+    /// Moves the clock to `unix_ms`, which is ahead of it.
+    fn forward_to(&self, unix_ms: i64) {
+        let by = u64::try_from(unix_ms - self.unix_ms()).unwrap();
+        self.forward(Duration::from_millis(by));
+    }
+
+    fn halt(&self) {
+        let mut h = self.0.halted.lock().unwrap();
+        h.since.get_or_insert(self.0.start.elapsed());
+    }
+
+    /// The clock runs again from the time at which it halted.
+    fn resume(&self) {
+        let mut h = self.0.halted.lock().unwrap();
+        if let Some(since) = h.since.take() {
+            h.before += self.0.start.elapsed() - since;
+        }
     }
 
     /// The table of the actors on this clock, and the clock.
@@ -103,7 +133,9 @@ impl Moved {
 
 impl Clock for Moved {
     fn now(&self) -> Duration {
-        self.0.start.elapsed() + *self.0.moved.borrow()
+        let h = self.0.halted.lock().unwrap();
+        let ran = h.since.unwrap_or_else(|| self.0.start.elapsed()) - h.before;
+        ran + *self.0.moved.borrow()
     }
 
     fn unix_ms(&self) -> i64 {
@@ -700,9 +732,10 @@ async fn read_row_answers() {
 // the bucket of its `EOSE` and none of the bucket after its last answer, which held only its unanswered pings; never
 // two rows for one relay and bucket. The clock of the actors moves by the test, so the buckets pass with no wait.
 // Source of truth: the events published in each bucket by the test, the pings that each replay relay counted;
-// docs/spec/collect.md#backoff ("written when the bucket ends": the row of bucket 1 is in the record 10 s after its
-// end, before the stop), docs/spec/census.md#check-result (`at`, `last_at`, `events` of a `live` row). Hostile: a
-// relay that never answers a ping. Race: the bucket of the pong ends while its row waits for the clean stop.
+// docs/spec/collect.md#backoff ("written when the bucket ends": the row of bucket 1 is in the record while the clock of
+// the actors stands 10 s after the end of the bucket; the stage tick wrote it, not the stop),
+// docs/spec/census.md#check-result (`at`, `last_at`, `events` of a `live` row). Hostile: a relay that never answers a
+// ping. Race: the bucket of the pong ends while its row waits for the clean stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_row_per_bucket() {
     let db = TempDb::new().await;
@@ -749,15 +782,23 @@ async fn live_row_per_bucket() {
         net.publish(0, e.clone());
     }
     reached("the events of bucket 1 are stored", || stored(2)).await;
-    // 10 s after the end of bucket 1 its row is in the record, with the role running.
-    moved(&clock, &net, &[0], BUCKET_MS).await;
-    reached("the row of bucket 1 once the bucket ended", || async {
+    // The clock of the actors halts 10 s after the end of bucket 1: the row of bucket 1 is in the record at that time,
+    // so the stage wrote it when the bucket ended, with the role running.
+    clock.halt();
+    let pings = net.counters(0).pings;
+    clock.forward_to(b1 + BUCKET_MS + 10_000);
+    reached("a ping on the live socket after the move", || async {
+        net.counters(0).pings > pings
+    })
+    .await;
+    reached("the row of bucket 1 at 10 s after its end", || async {
         live_rows(&db, relay, host)
             .await
             .iter()
             .any(|r| r.0 - r.0.rem_euclid(BUCKET_MS) == b1)
     })
     .await;
+    clock.resume();
     moved(&clock, &net, &[0], 60_000).await;
     next_bucket(&clock, &net, &[0]).await;
     net.publish(0, events[2].clone());

@@ -15,9 +15,10 @@
 //! part again after a new socket or work item: the reports of one relay and bucket add up into one row. The row goes
 //! out at the first tick of the stage after its bucket ends on the clock of the actors, so a census round reads it one
 //! epoch after the bucket, and at the end of the stage (a clean stop, a pause) for each bucket that has not gone out.
-//! A report that comes after the row of its bucket went out adds nothing (a history part that waits past the end of
-//! the bucket, a live report behind that tick): never two rows for one relay and bucket, also across a plain restart
-//! (`Evidence::after_restart`).
+//! A report that comes after the row of its bucket went out adds nothing: never two rows for one relay and bucket,
+//! also across a plain restart (`Evidence::after_restart`). Such a report is a live report behind that tick, and,
+//! until the history part of net reports its bucket at the bucket end (#2219), the report of a history socket that
+//! waits past the end of the bucket (for credit, a request slot): its `at`, `last_at` and `events` are in no row.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
