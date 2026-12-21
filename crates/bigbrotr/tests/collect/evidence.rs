@@ -105,10 +105,12 @@ async fn logs_hold_no_relay_bytes() {
 
 // evidence::live_row_at_clean_stop. Property: SIGTERM inside a bucket writes the `live` row of that bucket: each relay
 // has the row of the bucket of its first event, with that event inside `[at, last_at]` and `last_at` before the end of
-// the stop. The stop comes seconds after the event, inside the minute that a row waits after the end of its bucket, so
-// the stop wrote the row. A plain restart that delivers again gives no second row for a bucket: in the bucket of the
-// stop the row of the first process stays the only one. Source of truth: the receive time of each event from its
-// sighting; docs/spec/collect.md#backoff ("at a clean stop for the bucket in progress"; one row per relay and bucket).
+// the stop. The stop comes seconds after the event: when no bucket end falls between them, as in most runs, only the
+// stop can have written the row (a row goes out at the end of its bucket or at the stop); else the stage wrote it at
+// the bucket end, and the row holds the event either way. A plain restart that delivers again gives no second row for
+// a bucket: in the bucket of the stop the row of the first process stays the only one. Source of truth: the receive
+// time of each event from its sighting; docs/spec/collect.md#backoff ("at a clean stop for the bucket in progress";
+// one row per relay and bucket).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_row_at_clean_stop() {
     const BUCKET_MS: i64 = 300_000;

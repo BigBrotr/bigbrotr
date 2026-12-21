@@ -287,16 +287,18 @@ async fn no_tls(ip: Ipv4Addr) -> (u16, tokio::task::JoinHandle<()>) {
 // docs/spec/collect.md#backoff ("collect's evidence for the census"). Race: relay 0 stops while its live session runs
 // and starts again, so its actor dials while nothing listens and then reconnects: a second live connection, whose
 // `read` row is its own. Restricted: a relay row with no host (`Board::add` with host 0) gives no row, and no refused
-// row stops the chain. The live part: each relay with a host has its `live` rows, one per 5-min bucket, each inside its
-// bucket and the time of the run, and the `EVENT` messages of its sockets are their `events`: none on the live sockets,
-// whose `REQ` asks only new events, and each event of the corpus at least once on the history socket of relay 1, whose
-// walk asks them all. Source of truth: the corpus that the relay holds; docs/spec/collect.md#backoff (one `live` row
-// per relay and 5-min bucket in which a socket of collect delivered, live or history).
+// row stops the chain. The live part, on a clock of the actors that the test moves: each relay with a host has its
+// `live` rows, one per 5-min bucket, each inside its bucket and the time of the run, and the `EVENT` messages of its
+// sockets are their `events`: none on the live sockets, whose `REQ` asks only new events, and each event of the corpus
+// at least once on the history socket of relay 1, whose walk asks them all. Source of truth: the corpus that the relay
+// holds; docs/spec/collect.md#backoff (one `live` row per relay and 5-min bucket in which a socket of collect
+// delivered, live or history).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn collect_rows_are_checks() {
     const HISTORY_EVENTS: usize = 40;
     let db = TempDb::new().await;
-    let started_ms = now_ms();
+    let clock = Moved::new(past_bucket() + 10_000);
+    let started_ms = clock.unix_ms();
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic(HISTORY_EVENTS),
         relays: 3,
@@ -317,7 +319,15 @@ async fn collect_rows_are_checks() {
             .await,
         );
     }
-    let mut role = Role::start(&db, Counter::from(0), wide(), Hot::Every).await;
+    // The tap answers the spot check that ends the walk.
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        clock: Arc::new(store_chain::Wall),
+        checks: true,
+        table: clock.wiring(),
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), wide(), wiring).await;
     for (id, url, host) in &relays[..2] {
         role.spawn_on(*id, url, *host);
     }
@@ -325,24 +335,6 @@ async fn collect_rows_are_checks() {
     role.spawn(*no_host, url);
     reached("every relay has its live subscription", || async {
         (0..3).all(|i| net.live_subscriptions(i) == 1)
-    })
-    .await;
-    // The history socket of relay 1 walks the corpus.
-    role.tick_alone(&db, SystemTime::now()).await;
-    let (walker, _, _) = relays[1];
-    let corpus = bigbrotr_core::Window {
-        t_from: SYNTHETIC_BASE,
-        t_to: SYNTHETIC_BASE + u64::try_from(HISTORY_EVENTS).unwrap(),
-    };
-    read_actors(&role.actors)[&walker].history(corpus, Class::Paged, SessionId(1_000_000), None);
-    reached("the walk of relay 1 read the corpus", || async {
-        db.clickhouse()
-            .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'req'")
-            .bind(walker.0)
-            .fetch_one::<u64>()
-            .await
-            .unwrap()
-            == u64::try_from(HISTORY_EVENTS).unwrap()
     })
     .await;
     let (first, _, _) = relays[0];
@@ -362,8 +354,41 @@ async fn collect_rows_are_checks() {
         net.counters(0).eoses >= 2
     })
     .await;
+    // The history socket of relay 1 walks the corpus. The clock of the actors halts 10 s into a bucket and stands
+    // there to the stop: the walk and its report fall in that bucket, whose row the stop writes. Net reports a
+    // bucket of the history part only after its end until #2219, so a walk across a bucket end could lose its events.
+    // The credit of the walk, set here: no governor tick runs in the test, so the load of the engine cannot halve it.
+    role.pool.credit().set(64 << 20);
+    clock.halt();
+    let now = clock.unix_ms();
+    clock.forward_to(now - now.rem_euclid(BUCKET_MS) + BUCKET_MS + 10_000);
+    let (walker, _, _) = relays[1];
+    let corpus = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + u64::try_from(HISTORY_EVENTS).unwrap(),
+    };
+    read_actors(&role.actors)[&walker].history(corpus, Class::Paged, SessionId(1_000_000), None);
+    until(
+        &mut role.saw,
+        "the walk of relay 1 ends ok",
+        |s| s.relay == walker && s.method == Method::Req && s.status == Status::Ok,
+        |s| {
+            s.relay == walker
+                && s.method == Method::Req
+                && !matches!(s.status, Status::Open | Status::Ok)
+        },
+    )
+    .await;
     role.stop().await;
-    let stopped_ms = now_ms();
+    let stopped_ms = clock.unix_ms();
+    let req: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'req'")
+        .bind(walker.0)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(req, u64::try_from(HISTORY_EVENTS).unwrap());
 
     for (i, (id, _, host)) in relays[..2].iter().enumerate() {
         let rows = rows_of(&db, *id).await;
@@ -853,13 +878,15 @@ async fn live_rows_beside_limits() {
         registered(&db, &format!("ws://r0.replay.test:{}", net.addr(0).port())).await;
     let b1 = past_bucket();
     let clock = Moved::new(b1 + 10_000);
-    let mut role = role_on(&db, &clock, wide()).await;
+    let role = role_on(&db, &clock, wide()).await;
     role.spawn_on(relay, &url, host);
     reached("the live subscription is answered", || async {
         net.live_subscriptions(0) == 1 && net.counters(0).eoses >= 1
     })
     .await;
-    role.tick_alone(&db, SystemTime::now()).await;
+    // The credit of the history dial, set here: no governor tick runs in the test, so the load of the engine cannot
+    // halve it.
+    role.pool.credit().set(64 << 20);
     let window = bigbrotr_core::Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 10,
