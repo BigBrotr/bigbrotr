@@ -183,10 +183,11 @@ impl TryFrom<DeclaredRelayFields> for DeclaredRelay {
                 }
             }
             None => match (f.seen_90d, f.expected_90d, f.share_90d) {
-                (Some(seen), Some(expected), Some(_)) if expected > 0 && seen <= expected => {}
+                (Some(seen), Some(expected), Some(share))
+                    if expected > 0 && seen <= expected && (0.0..=1.0).contains(&share) => {}
                 _ => {
                     return bad(
-                        "expected_90d is above 0, seen_90d at most it, and the share a number",
+                        "expected_90d is above 0, seen_90d at most it, and the share from 0 to 1",
                     );
                 }
             },

@@ -219,9 +219,6 @@ pub enum MissingWord {
     /// The census or the job that measures it is off, or an input kind is stored at `meta`.
     #[serde(rename = "not measured")]
     NotMeasured,
-    /// An answer with `as_of` of a part whose table keeps only its last state (docs/spec/api.md#cut).
-    #[serde(rename = "not kept per insert day")]
-    NotKeptPerInsertDay,
 }
 
 /// `missing`: the path of each `null` field that is missing for a known cause, with its word, in the order of the

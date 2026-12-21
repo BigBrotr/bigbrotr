@@ -16,10 +16,10 @@ use std::time::Duration;
 use bigbrotr_core::doc::{
     ActiveAuthorsDoc, Answer, AuthorDoc, CheckItem, CheckStatus, CheckType, ChecksDoc, Cited,
     CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DeletionsDoc, Denominator,
-    EventDoc, EventsDoc, Limited, LimitedRounds, OverlapDoc, Pace, PaceFields, Page, Phases,
-    Presence, PresenceCounts, ProblemDoc, Question, RelayDoc, RelaysDoc, ReplicationDoc,
-    SessionsDoc, Sighting, SightingsDoc, StatsEventsDoc, StatsRelayDoc, StatusDoc, StoppedByCause,
-    UnknownByReason, WriteRelayCounts, WriteRelays, keys,
+    EventDoc, EventsDoc, Limited, LimitedRounds, MonthRelayCounts, MonthRelays, OverlapDoc, Pace,
+    PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, Question, RelayDoc, RelaysDoc,
+    ReplicationDoc, SessionsDoc, Sighting, SightingsDoc, StatsEventsDoc, StatsRelayDoc, StatusDoc,
+    StoppedByCause, UnknownByReason, WriteRelayCounts, WriteRelays, keys,
 };
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
@@ -484,7 +484,7 @@ fn presence_counts_add_up() {
             parts: "the four words",
             total: "relays",
             want: 10,
-            sum: 11
+            sum: Some(11)
         })
     );
     let mut reasons = counts();
@@ -495,7 +495,7 @@ fn presence_counts_add_up() {
             parts: "unknown_by_reason",
             total: "unknown",
             want: 2,
-            sum: 3
+            sum: Some(3)
         })
     ));
     let mut causes = counts();
@@ -1887,7 +1887,8 @@ fn null_with_word(name: &str, edit: impl FnOnce(&mut Value), paths: &[&str], wor
 ///   `below_retention`), by the reason table; `follows` and `relay_list` are `null` when no kind 3 or 10002 is
 ///   stored at `full` or `lean`, and `found_on` needs provenance `all`: `missing` names them (api.md#conventions).
 /// - api.md#cut: `targets` and `marked` of `deletions`, `seen_only_here` and `overlap` of `stats relay` are `null`
-///   in an answer with `as_of`, named `not kept per insert day` in `missing`.
+///   in an answer with `as_of`. No word of api.md#conventions names that reason yet (the Spec conflict of PR #2172):
+///   this test holds only that they stay `null`, never `0` and never absent.
 /// - api.md#res-events, api.md#counts: `items` and `count` are `null` when every kind of the filter is at `skip`,
 ///   named `not collected`.
 /// - api.md#res-coverage: `CoverageDoc` has no count that can be `null`: a relay that was never asked counts in
@@ -1905,14 +1906,15 @@ fn unknown_is_never_zero() {
     for i in 0..3 {
         assert!(row(i, &|_| {}).is_ok(), "row {i} of the golden author");
     }
-    let refused: [(usize, &str, Value); 12] = [
+    let refused: [(usize, &str, Value); 13] = [
         // A covered relay with no reason: 0 events expected is never a bare 0.
         (0, "/expected_90d", json!(0)),
         (0, "/seen_90d", json!(null)),
         (0, "/share_90d", json!(null)),
         (0, "/reason", json!("not_covered")),
-        // More seen than expected.
+        // More seen than expected, or a share past 1.
         (0, "/seen_90d", json!(62)),
+        (0, "/share_90d", json!(5.0)),
         // A `read` relay is never counted, and only a `read` relay is `not_declared_for_writes`.
         (1, "/seen_90d", json!(0)),
         (1, "/reason", json!(null)),
@@ -1971,18 +1973,6 @@ fn unknown_is_never_zero() {
     );
     null_with_word("author", |_| {}, &["/found_on"], "not recorded");
     null_with_word(
-        "stats.deletions",
-        |_| {},
-        &["/targets", "/marked"],
-        "not kept per insert day",
-    );
-    null_with_word(
-        "stats.relay",
-        |_| {},
-        &["/seen_only_here", "/overlap"],
-        "not kept per insert day",
-    );
-    null_with_word(
         "events",
         |d| {
             d["skipped_kinds"] = json!([20001]);
@@ -2019,8 +2009,36 @@ fn unknown_is_never_zero() {
     let mut huge = coverage.clone();
     huge["items"][0]["refused"] = json!(u64::MAX);
     assert!(round_trip("coverage", &huge.to_string()).is_err());
-    // A ratio with no weight is `null`, never 0, in each place that carries one.
+    // A sum past u64 never equals a total, not even u64::MAX.
+    let mut past = coverage.clone();
+    for (key, value) in [
+        ("relays_collected", u64::MAX),
+        ("relays_covered", u64::MAX),
+        ("partial", 1),
+        ("refused", 0),
+        ("paused", 0),
+        ("not_asked", 0),
+    ] {
+        past["items"][0][key] = json!(value);
+    }
+    assert!(round_trip("coverage", &past.to_string()).is_err());
+    let counts: MonthRelayCounts = serde_json::from_value(past["items"][0].clone()).unwrap();
+    assert!(matches!(
+        MonthRelays::try_from(counts),
+        Err(CountError::Sum {
+            total: "relays_collected",
+            want: u64::MAX,
+            sum: None,
+            ..
+        })
+    ));
+    // A ratio with no weight is `null`, never 0, in each place that carries one; so are the parts of an answer with
+    // `as_of` that api.md#cut makes `null`.
     for (name, path) in [
+        ("stats.deletions", "/targets"),
+        ("stats.deletions", "/marked"),
+        ("stats.relay", "/seen_only_here"),
+        ("stats.relay", "/overlap"),
         ("coverage", "/items/0/weighted_ratio"),
         ("stats.events", "/coverage/0/weighted_ratio"),
         ("stats.replication", "/coverage/0/weighted_ratio"),

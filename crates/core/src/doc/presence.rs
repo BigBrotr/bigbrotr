@@ -167,12 +167,9 @@ pub(super) fn add_up(
     want: u64,
     counts: &[u64],
 ) -> Result<(), CountError> {
-    // A sum past u64 is no count of relays: it never equals `want`.
-    let sum = counts
-        .iter()
-        .try_fold(0u64, |acc, n| acc.checked_add(*n))
-        .unwrap_or(u64::MAX);
-    if sum == want {
+    // A sum past u64 is no count of relays: it never equals `want`, not even `u64::MAX`.
+    let sum = counts.iter().try_fold(0u64, |acc, n| acc.checked_add(*n));
+    if sum == Some(want) {
         Ok(())
     } else {
         Err(CountError::Sum {
@@ -192,7 +189,8 @@ pub enum CountError {
         parts: &'static str,
         total: &'static str,
         want: u64,
-        sum: u64,
+        /// `None`: the sum is past u64.
+        sum: Option<u64>,
     },
     /// One of `stopped` and `stopped_by_cause` is null and the other is not.
     OneNull,
@@ -206,7 +204,13 @@ impl fmt::Display for CountError {
                 total,
                 want,
                 sum,
-            } => write!(f, "{parts} add up to {sum}, not to {total} ({want})"),
+            } => match sum {
+                Some(sum) => write!(f, "{parts} add up to {sum}, not to {total} ({want})"),
+                None => write!(
+                    f,
+                    "{parts} add up to more than u64 holds, not to {total} ({want})"
+                ),
+            },
             CountError::OneNull => {
                 f.write_str("stopped and stopped_by_cause are both null or both counts")
             }
