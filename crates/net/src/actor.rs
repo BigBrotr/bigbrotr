@@ -779,7 +779,7 @@ struct Running {
     rejected: BTreeMap<String, u32>,
     /// `Ctx::skips_stored`.
     skips_stored: bool,
-    /// The last copy of a stored kind at `skip` that `admit` read, until the caller reports it (`Ctx::skip`).
+    /// The last copy of a stored kind at `skip` that `admit` read, until the caller takes it (`Ctx::skip`).
     skip: Option<Skipped>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
@@ -1001,10 +1001,11 @@ impl<R> Ctx<R> {
         let _ = self.sink.send(r).await;
     }
 
-    /// The copy of a stored kind at `skip` that the last `Running::admit` of `s` read, if any, goes to collect: a
-    /// walk's copy of its boundary second read twice too, as its id holds 48 h from its last copy.
-    async fn skip(&self, s: &mut Running) {
-        if let Some(skipped) = s.skip.take() {
+    /// The copy of a stored kind at `skip` that `Running::admit` read, if any (`Running::skip`), goes to collect. The
+    /// caller takes it from the session after each `admit` and passes it only for a copy that goes to collect: a
+    /// probe step, which sends nothing to collect, drops it.
+    async fn skip(&self, skipped: Option<Skipped>) {
+        if let Some(skipped) = skipped {
             self.report(Report::Skipped(skipped)).await;
         }
     }

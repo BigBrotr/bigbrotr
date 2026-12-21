@@ -661,7 +661,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One request on the subscription `sub`, read to its `EOSE` or its `CLOSED`; `msg` makes it from the id. A
     /// request after another goes out on a new id, also after a `CLOSED`; a subscription that the relay holds open
     /// gets its `CLOSE` first. `fate` decides each `EVENT` of `sub`: an admitted copy, or why admission made none;
-    /// only a `New` copy goes to collect, and a copy of a kind at `skip` is counted unless it is `Seen`.
+    /// only a `New` copy goes to collect, and a copy of a kind at `skip` is counted, and goes to collect as
+    /// `Report::Skipped` when the policy stores its kind, unless it is `Seen`.
     async fn ask(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
@@ -763,7 +764,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     let Ok(verdict) = s.admit(r, &self.ctx.shared).await else {
                         return Answer::Violation;
                     };
-                    self.ctx.skip(s).await;
+                    let skipped = s.skip.take();
                     let decided = verdict
                         .as_ref()
                         .map(|(copy, _)| copy)
@@ -776,8 +777,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         (Fate::Out, Ok(_)) => {
                             *s.rejected.entry("out_of_filter".to_owned()).or_default() += 1;
                         }
-                        // A walk reads the copies of its boundary second twice (rule 2): a skipped one counts once.
-                        (Fate::New | Fate::Out, Err(Reject::Skipped { .. })) => s.skipped(),
+                        // A walk reads the copies of its boundary second twice (rule 2): a skipped one counts once,
+                        // and goes to collect once; a probe step's copy is `Seen`, so none goes.
+                        (Fate::New | Fate::Out, Err(Reject::Skipped { .. })) => {
+                            s.skipped();
+                            self.ctx.skip(skipped).await;
+                        }
                         // A seen copy; or a reject, which admission counted.
                         (Fate::Seen, _) | (_, Err(_)) => {}
                     }
