@@ -1,0 +1,35 @@
+# Load test row 7 (docs/spec/code.md#load-row7), read after tests/load/compose.yaml: the data folder of ClickHouse on
+# an 8 GiB ext4 file system in the file volume.img of BB_LOAD_VOLUME_DIR, which the harness makes as a sparse file in
+# the row's folder of the run's `work` folder and removes with it. The container makes the file system at its first
+# start and mounts it on a free loop device in its own mount namespace: no mount of the host changes, and the kernel
+# frees the device when the container ends (autoclear). A loop device and a mount need `privileged`; without it the
+# start fails with one of the two lines below, and the harness stops with it.
+#
+# -m 0: no blocks kept for root, so the free space that ClickHouse sees (its user is not root) is the free space of
+# the file system.
+
+services:
+  clickhouse:
+    privileged: true
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        img=/bb/volume.img
+        blkid "$$img" > /dev/null 2>&1 || mkfs.ext4 -q -F -m 0 "$$img"
+        # Another start can take the free device between "losetup -f" and the mount (two runs at once): its mount
+        # then fails busy, and the next try takes the next free device.
+        tries=0
+        until
+          dev=$$(losetup -f) || { echo "row 7: no free loop device; the container needs privileged" >&2; exit 1; }
+          # A device that the kernel made after the start of the container has no node in its /dev yet.
+          [ -b "$$dev" ] || mknod "$$dev" b 7 "$${dev#/dev/loop}"
+          mount -o "loop=$$dev" "$$img" /var/lib/clickhouse
+        do
+          tries=$$((tries + 1))
+          [ "$$tries" -lt 5 ] || { echo "row 7: the loop mount of $$img failed; the container needs privileged" >&2; exit 1; }
+          sleep 1
+        done
+        exec /entrypoint.sh
+    # Beside the volume of tests/load/compose.yaml, which the loop device covers: `down -v` removes that volume.
+    volumes: ["${BB_LOAD_VOLUME_DIR:?}:/bb"]

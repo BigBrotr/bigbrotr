@@ -1,6 +1,6 @@
 # LazyFS of the crash drill (tests/load/lazyfs/Dockerfile). A full cache writes its least recently used dirty page
 # back, as the kernel does, so the drill runs for hours inside the memory of the container. The log holds the
-# answers of the commands that the drill sends to the FIFO (tests/load/lazyfs/crash).
+# answers of the commands that the drill sends to the FIFO (drill-lazyfs).
 [faults]
 fifo_path="/run/drill/faults.fifo"
 [cache]

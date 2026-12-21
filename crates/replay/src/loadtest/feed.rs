@@ -193,7 +193,7 @@ impl Source {
         Source::of(rx, skipped)
     }
 
-    fn of(rx: Receiver<Vec<Copy>>, skipped: Arc<Skipped>) -> Source {
+    pub(super) fn of(rx: Receiver<Vec<Copy>>, skipped: Arc<Skipped>) -> Source {
         Source {
             rx,
             skipped,

@@ -11,7 +11,7 @@
 //! A hostile relay (`Hostile`) plays one mode of the table of docs/spec/code.md#replay among the normal ones.
 //! `Server::spawn_history_on` gives each relay the events of one relay of a history store on disk (`store`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::AsFd;
@@ -422,7 +422,7 @@ impl Server {
                     .get(i)
                     .copied()
                     .unwrap_or(Class::Nip77(Nip77::default())),
-                stored: held.stored,
+                stored: held.stored.into(),
                 announced: held.announced,
                 depth_from: held.depth_from,
                 streamed,
@@ -941,8 +941,9 @@ struct Relay {
     /// The NIP-11 GETs that got a document.
     nip11_gets: u64,
     class: Class,
-    /// Sorted newest first, one copy per id.
-    stored: Vec<Event>,
+    /// Sorted newest first, one copy per id. A deque: a new event goes in at the front, which takes constant time, so
+    /// a relay that is published hundreds of events a second over a whole load test row keeps up (row 7).
+    stored: VecDeque<Event>,
     /// In the NIP-77 set beside `stored`, never served (`hostile::Holding`).
     announced: Vec<Event>,
     depth_from: u64,
