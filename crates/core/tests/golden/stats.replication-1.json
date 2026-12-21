@@ -1,0 +1,54 @@
+{
+  "format": "bigbrotr.stats.replication/1",
+  "items": [
+    {
+      "month": "2026-11",
+      "kind": 1,
+      "relays_from": 1,
+      "relays_to": 1,
+      "events": 4620117
+    },
+    {
+      "month": "2026-11",
+      "kind": 1,
+      "relays_from": 2,
+      "relays_to": 2,
+      "events": 2190044
+    },
+    {
+      "month": "2026-11",
+      "kind": 1,
+      "relays_from": 3,
+      "relays_to": 5,
+      "events": 3108771
+    }
+  ],
+  "count_by": "seen_at_any_time",
+  "coverage": [
+    {
+      "month": "2026-11",
+      "kind": 1,
+      "relays_covered": 1301,
+      "relays_collected": 1482,
+      "weighted_ratio": 0.93,
+      "low_coverage": false
+    }
+  ],
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "cut": {
+    "ins_max": "2026-12-09",
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.4.0"
+  },
+  "cite": "bigbrotr 0.4.0 · replication 2026-11, kinds 1 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09",
+  "next": "eyJrIjpbIjIwMjYtMTEiLDEsMyw1XSwiZiI6ImIxZDA3ZTRhOWMzZjI2NTgifQ",
+  "plan": "stats.replication",
+  "as_of_ms": 1796812937104
+}

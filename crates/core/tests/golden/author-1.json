@@ -1,0 +1,100 @@
+{
+  "format": "bigbrotr.author/1",
+  "pubkey": "74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742",
+  "profile": {
+    "id": "1c0f9ad7422a044176a40ca4512f5a61b9e8b80edc918cc52738b3eb17f4a2d9",
+    "created_at": 1795012003,
+    "versions": 4,
+    "content": "{\"name\":\"mara\",\"about\":\"…\",\"nip05\":\"mara@example.org\"}",
+    "level": "full"
+  },
+  "events": {
+    "total": 1840,
+    "first_created_at": 1672531201,
+    "last_created_at": 1796724012
+  },
+  "kinds": [
+    {
+      "kind": 1,
+      "events": 1203,
+      "level": "full"
+    },
+    {
+      "kind": 7,
+      "events": 590,
+      "level": "meta"
+    },
+    {
+      "kind": 3,
+      "events": 41,
+      "level": "full"
+    },
+    {
+      "kind": 0,
+      "events": 4,
+      "level": "full"
+    },
+    {
+      "kind": 10002,
+      "events": 2,
+      "level": "full"
+    }
+  ],
+  "follows": 412,
+  "gift_wrap_key": false,
+  "relay_list": [
+    {
+      "url": "wss://relay.damus.io",
+      "marker": "",
+      "seen_90d": 59,
+      "expected_90d": 61,
+      "share_90d": 0.97,
+      "reason": null
+    },
+    {
+      "url": "wss://inbox.example.org",
+      "marker": "read",
+      "seen_90d": null,
+      "expected_90d": null,
+      "share_90d": null,
+      "reason": "not_declared_for_writes"
+    },
+    {
+      "url": "wss://paid.example.net",
+      "marker": "write",
+      "seen_90d": 0,
+      "expected_90d": 0,
+      "share_90d": null,
+      "reason": "not_covered"
+    }
+  ],
+  "found_on": [
+    {
+      "url": "wss://relay.damus.io",
+      "events": 1771,
+      "declared": true,
+      "declared_share": 0.62
+    },
+    {
+      "url": "wss://relay.example.net",
+      "events": 1102,
+      "declared": false,
+      "declared_share": 0.41
+    }
+  ],
+  "months": [
+    {
+      "month": "2026-10",
+      "events": 58
+    },
+    {
+      "month": "2026-11",
+      "events": 61
+    }
+  ],
+  "rank": null,
+  "counts": null,
+  "follows_change": null,
+  "missing": {},
+  "as_of_ms": 1796812937104
+}
