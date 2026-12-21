@@ -14,9 +14,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    ChecksDoc, CountError, DOCUMENTS, EventDoc, Limited, LimitedRounds, Pace, PaceFields, Presence,
-    PresenceCounts, ProblemDoc, RelayDoc, RelaysDoc, SessionsDoc, Sighting, SightingsDoc,
-    StatusDoc, StoppedByCause, UnknownByReason, WriteRelayCounts, WriteRelays, keys,
+    CheckItem, CheckStatus, CheckType, ChecksDoc, CountError, DOCUMENTS, EventDoc, Limited,
+    LimitedRounds, Pace, PaceFields, Phases, Presence, PresenceCounts, ProblemDoc, RelayDoc,
+    RelaysDoc, SessionsDoc, Sighting, SightingsDoc, StatusDoc, StoppedByCause, UnknownByReason,
+    WriteRelayCounts, WriteRelays, keys,
 };
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
@@ -1214,4 +1215,222 @@ fn event_holds_its_versions() {
         assert_eq!(back, doc);
         assert_eq!(schema_errors("event", &doc), Vec::<String>::new());
     }
+}
+
+/// The keys of `bigbrotr.checks/1` before the fields of the check types, with their types: the new fields only add
+/// keys to them (docs/spec/code.md#migrations).
+const CHECKS_BEFORE: &[(&str, &str)] = &[
+    ("as_of_ms", "integer"),
+    ("format", "string"),
+    ("items", "array"),
+    ("items[]", "object"),
+    ("items[].at_ms", "integer"),
+    ("items[].ms", "integer|null"),
+    ("items[].reason", "string"),
+    ("items[].reason_text", "string"),
+    ("items[].round", "integer"),
+    ("items[].status", "string"),
+    ("items[].type", "string"),
+    ("next", "null|string"),
+    ("plan", "string"),
+    ("relay", "string"),
+];
+
+/// A checks page of one item, as JSON.
+fn checks_page(item: Value) -> Value {
+    let mut page: Value = serde_json::from_str(&golden("checks")).unwrap();
+    page["items"] = json!([item]);
+    page
+}
+
+// Property: an item of the checks page carries the fields of its check type with the names of `latest.open` and
+// `latest.read`, each `null` on a row of another type and never absent; a phase not reached is `null`, never 0; a
+// `read` row keeps the `events` count of its row (`UInt32`), so a relay that sends more than the `limit` of 1 keeps
+// its count; a value out of range or of another type is refused by the type and by the schema; a page written before
+// these keys stays valid and reads them as `null`; the example of api.md is the golden document and is valid; the
+// schema only adds keys.
+// Source of truth: docs/spec/api.md#res-relay (the checks example and `latest` of the relay example), the column types
+// of `checks` in docs/spec/data.md, and the JSON written here by hand.
+#[test]
+fn check_item_fields() {
+    let text = example(
+        "api.md",
+        "res-relay",
+        "$ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/checks?type=open&since=1796688000&limit=2'",
+    );
+    assert_eq!(
+        serde_json::from_str::<Ordered>(&text).unwrap(),
+        serde_json::from_str::<Ordered>(&golden("checks")).unwrap(),
+        "the example of api.md is the golden document"
+    );
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(schema_errors("checks", &value), Vec::<String>::new());
+
+    // An `ok` open of a `ws://` relay: no TLS phase, an address behind a CDN.
+    let open = CheckItem {
+        kind: CheckType::Open,
+        round: 1750,
+        status: CheckStatus::Ok,
+        reason: None,
+        reason_text: None,
+        ms: Some(42),
+        family: Some("v4".into()),
+        ip: Some("198.51.100.7".into()),
+        cdn: Some("cloudflare".into()),
+        phases_ms: Some(Phases {
+            dns: Some(5),
+            tcp: Some(20),
+            tls: None,
+            upgrade: Some(22),
+        }),
+        events: None,
+        at_ms: 1_796_816_403_000,
+    };
+    let open_text = r#"{"type": "open", "round": 1750, "status": "ok", "ms": 42, "family": "v4",
+        "ip": "198.51.100.7", "cdn": "cloudflare", "phases_ms": {"dns": 5, "tcp": 20, "tls": null, "upgrade": 22},
+        "events": null, "at_ms": 1796816403000}"#;
+    // A `read` that got its `EOSE` after one event.
+    let read = CheckItem {
+        kind: CheckType::Read,
+        round: 1750,
+        status: CheckStatus::Ok,
+        reason: None,
+        reason_text: None,
+        ms: Some(64),
+        family: None,
+        ip: None,
+        cdn: None,
+        phases_ms: None,
+        events: Some(1),
+        at_ms: 1_796_816_403_000,
+    };
+    let read_text = r#"{"type": "read", "round": 1750, "status": "ok", "ms": 64, "family": null, "ip": null,
+        "cdn": null, "phases_ms": null, "events": 1, "at_ms": 1796816403000}"#;
+    let (open_json, read_json): (Value, Value) = (
+        serde_json::from_str(open_text).unwrap(),
+        serde_json::from_str(read_text).unwrap(),
+    );
+    for (item, want, want_text) in [
+        (&open, &open_json, open_text),
+        (&read, &read_json, read_text),
+    ] {
+        let text = serde_json::to_string(item).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Ordered>(&text).unwrap(),
+            serde_json::from_str::<Ordered>(want_text).unwrap(),
+            "keys, values and order"
+        );
+        assert_eq!(&serde_json::from_str::<CheckItem>(&text).unwrap(), item);
+        assert_eq!(
+            schema_errors("checks", &checks_page(want.clone())),
+            Vec::<String>::new()
+        );
+    }
+    // The same fields and words as `latest.open` and `latest.read` of the relay example.
+    let relay: Value = serde_json::from_str(&golden("relay")).unwrap();
+    for key in ["family", "ip", "cdn", "phases_ms"] {
+        assert!(relay["latest"]["open"].get(key).is_some(), "{key}");
+    }
+    let phases: BTreeSet<&String> = relay["latest"]["open"]["phases_ms"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(
+        phases,
+        open_json["phases_ms"].as_object().unwrap().keys().collect()
+    );
+    assert!(relay["latest"]["read"].get("events").is_some());
+
+    // A relay that floods the `limit` of 1: the row keeps its count, up to the largest `UInt32`.
+    let mut flood = read_json.clone();
+    flood["events"] = json!(u32::MAX);
+    let back: Value = serde_json::from_str(
+        &round_trip("checks", &checks_page(flood.clone()).to_string()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(back["items"][0], flood);
+    assert_eq!(
+        schema_errors("checks", &checks_page(flood)),
+        Vec::<String>::new()
+    );
+
+    // Out of range or of another type: refused by the type and by the schema.
+    for (key, bad) in [
+        ("/events", json!(u64::from(u32::MAX) + 1)),
+        ("/events", json!(-1)),
+        ("/phases_ms/tcp", json!(-1)),
+        ("/phases_ms/dns", json!("18")),
+        ("/phases_ms", json!(0)),
+        ("/family", json!(4)),
+        ("/ip", json!([203, 0, 113, 45])),
+    ] {
+        let item = if key == "/events" {
+            &read_json
+        } else {
+            &open_json
+        };
+        let mut item = item.clone();
+        *item.pointer_mut(key).unwrap() = bad.clone();
+        let page = checks_page(item);
+        assert!(
+            round_trip("checks", &page.to_string()).is_err(),
+            "{key} {bad}"
+        );
+        assert!(!schema_errors("checks", &page).is_empty(), "{key} {bad}");
+    }
+
+    // An item without the new keys, as a page written before them: valid under the schema (it requires no `Option`
+    // key, as `ms` before), read, and written back with each key `null`, never absent and never 0.
+    for item in [&open_json, &read_json] {
+        let mut item = item.clone();
+        for key in ["family", "ip", "cdn", "phases_ms", "events"] {
+            item.as_object_mut().unwrap().remove(key);
+        }
+        let page = checks_page(item);
+        assert_eq!(schema_errors("checks", &page), Vec::<String>::new());
+        let back: Value =
+            serde_json::from_str(&round_trip("checks", &page.to_string()).unwrap()).unwrap();
+        for key in ["family", "ip", "cdn", "phases_ms", "events"] {
+            assert_eq!(back["items"][0].get(key), Some(&Value::Null), "{key}");
+        }
+    }
+    // A phase that is absent is not read as 0.
+    let mut item = open_json.clone();
+    item["phases_ms"].as_object_mut().unwrap().remove("tls");
+    let back: Value =
+        serde_json::from_str(&round_trip("checks", &checks_page(item).to_string()).unwrap())
+            .unwrap();
+    assert_eq!(back["items"][0]["phases_ms"]["tls"], Value::Null);
+
+    // The schema only adds keys: each key of before keeps its type, and the new ones are the fields above.
+    let schema = (DOCUMENTS
+        .iter()
+        .find(|d| d.name == "checks")
+        .unwrap()
+        .schema)()
+    .to_value();
+    let now = keys(&schema);
+    for (path, was) in CHECKS_BEFORE {
+        assert_eq!(now.get(*path).map(String::as_str), Some(*was), "{path}");
+    }
+    let added: BTreeSet<(&str, &str)> = now
+        .iter()
+        .map(|(k, t)| (k.as_str(), t.as_str()))
+        .filter(|(k, _)| !CHECKS_BEFORE.iter().any(|(b, _)| b == k))
+        .collect();
+    assert_eq!(
+        added,
+        BTreeSet::from([
+            ("items[].cdn", "null|string"),
+            ("items[].events", "integer|null"),
+            ("items[].family", "null|string"),
+            ("items[].ip", "null|string"),
+            ("items[].phases_ms", "null|object"),
+            ("items[].phases_ms.dns", "integer|null"),
+            ("items[].phases_ms.tcp", "integer|null"),
+            ("items[].phases_ms.tls", "integer|null"),
+            ("items[].phases_ms.upgrade", "integer|null"),
+        ])
+    );
 }

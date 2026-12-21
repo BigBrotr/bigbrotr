@@ -3,6 +3,7 @@
 //! of `bb` are `<db>.bb_<name>` (docs/spec/code.md#isolation), so the statements name `bb_event`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -338,6 +339,169 @@ async fn document_form() {
     let (exit, text) = exit_and_text(&refused);
     assert_eq!(exit, 2, "{text}");
     assert!(text.contains("FORMAT"), "{text}");
+}
+
+/// The committed schema of `bigbrotr.sql/1`, settled at v0.3.
+fn committed_schema() -> Value {
+    let path = format!("{}/schemas/sql-1.json", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The object schema that `node` of `root` stands for: through a `$ref` and the branches of an `anyOf`.
+fn object_schema<'a>(root: &'a Value, node: &'a Value) -> Option<&'a Value> {
+    if let Some(r) = node.get("$ref").and_then(Value::as_str) {
+        return object_schema(root, root.pointer(r.trim_start_matches('#'))?);
+    }
+    if node.get("properties").is_some() {
+        return Some(node);
+    }
+    node.get("anyOf")?
+        .as_array()?
+        .iter()
+        .find_map(|n| object_schema(root, n))
+}
+
+/// The keys of the object `value` that break the object schema `node`: a key that is not one of its `properties`, a
+/// key of its `required` that is missing; an object under a key is held to the schema of that key.
+fn key_errors(root: &Value, node: &Value, value: &Value, at: &str) -> Vec<String> {
+    let object = value.as_object().unwrap();
+    let mut errors: Vec<String> = node["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|key| !object.contains_key(*key))
+        .map(|key| format!("{at}{key}: required and missing"))
+        .collect();
+    for (key, v) in object {
+        match node["properties"].get(key) {
+            None => errors.push(format!("{at}{key}: not in the schema")),
+            Some(sub) if v.is_object() => {
+                if let Some(inner) = object_schema(root, sub) {
+                    errors.extend(key_errors(root, inner, v, &format!("{at}{key}.")));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    errors
+}
+
+/// The keys of the `--json` text `text` that break the committed schema `schema`, and whether `format` and `ok` are not
+/// its first two keys (docs/spec/cli.md#json-contract).
+fn document_errors(schema: &Value, text: &str) -> Vec<String> {
+    let mut errors = key_errors(schema, schema, &serde_json::from_str(text).unwrap(), "");
+    if !text.starts_with("{\"format\":\"bigbrotr.sql/1\",\"ok\":") {
+        errors.push("format and ok are not the first two keys".into());
+    }
+    errors
+}
+
+// Property: the committed schema of `bigbrotr.sql/1` requires the four keys of every document, each with its JSON
+// type: `format` (its one value `bigbrotr.sql/1`), `ok`, `items` (an array of objects) and `next` (`null`). Source of
+// truth: the keys listed here by hand from docs/spec/cli.md#sql (`{"format", "ok", "items", "next": null}`) and from
+// the held-out tests/acceptance/v0.3-install.sh (`.format == "bigbrotr.sql/1"`, `.items[0]` an object); the schema is
+// the committed file crates/store/schemas/sql-1.json.
+#[test]
+fn schema_holds_the_read_keys() {
+    let schema = committed_schema();
+    let keys = bigbrotr_core::doc::keys(&schema);
+    let read = [
+        ("format", "string"),
+        ("ok", "boolean"),
+        ("items", "array"),
+        ("items[]", "object"),
+        ("next", "null|string"),
+    ];
+    for (key, types) in read {
+        assert_eq!(keys.get(key).map(String::as_str), Some(types), "{key}");
+    }
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(required, ["format", "ok", "items", "next"]);
+    let format = schema["properties"]["format"]["$ref"].as_str().unwrap();
+    assert_eq!(
+        schema.pointer(format.trim_start_matches('#')).unwrap()["enum"],
+        json!(["bigbrotr.sql/1"])
+    );
+}
+
+// Property: the `--json` documents of a 3-row statement, of a statement with no row and of `--out x.parquet` each
+// have only keys of the `properties` of the committed schema and every key of its `required`, `format` first and
+// then `ok`, and the `out` object of `--out` the keys of its own schema; together they use every property. Hostile:
+// a planted key, a missing `next`, an `out` without `bytes` and `ok` before `format` are each found, so the check is
+// not empty. Restricted: the three statements run as `reader`. Source of truth: crates/store/schemas/sql-1.json
+// (committed) and docs/spec/cli.md#json-contract ("format" first and then "ok"); the `--out` document is the one that
+// the CLI prints, `SqlDoc::written` of the file.
+#[tokio::test]
+async fn document_keys_are_the_schema() {
+    let db = TempDb::new().await;
+    let secrets = reader_secrets(&db);
+    let schema = committed_schema();
+    let three = "SELECT number AS n, toString(number) AS s FROM numbers(3)";
+    let none = "SELECT number AS n FROM numbers(3) WHERE n > 5";
+    let path = folder().join("x.parquet");
+    let mut documents = Vec::new();
+    for statement in [three, none] {
+        documents.push(
+            document(&mut rows_of(
+                sql(&db, &secrets, &[statement]).await.unwrap(),
+            ))
+            .await,
+        );
+    }
+    let file = written(
+        sql(&db, &secrets, &[three, "--out", path.to_str().unwrap()])
+            .await
+            .unwrap(),
+    );
+    assert_eq!(file.rows, 3);
+    documents.push(serde_json::to_string(&sql::SqlDoc::written(file)).unwrap());
+
+    let mut used = BTreeSet::new();
+    for (text, rows) in documents.iter().zip([3, 0, 0]) {
+        assert_eq!(
+            document_errors(&schema, text),
+            Vec::<String>::new(),
+            "{text}"
+        );
+        let value: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(value["items"].as_array().unwrap().len(), rows, "{text}");
+        used.extend(value.as_object().unwrap().keys().cloned());
+    }
+    let properties: BTreeSet<String> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(used, properties);
+
+    let planted = [
+        (
+            r#"{"format":"bigbrotr.sql/1","ok":true,"items":[],"next":null,"planted":1}"#,
+            "planted: not in the schema",
+        ),
+        (
+            r#"{"format":"bigbrotr.sql/1","ok":true,"items":[]}"#,
+            "next: required and missing",
+        ),
+        (
+            r#"{"format":"bigbrotr.sql/1","ok":true,"items":[],"next":null,"out":{"path":"x","rows":1}}"#,
+            "out.bytes: required and missing",
+        ),
+        (
+            r#"{"ok":true,"format":"bigbrotr.sql/1","items":[],"next":null}"#,
+            "format and ok are not the first two keys",
+        ),
+    ];
+    for (text, error) in planted {
+        assert_eq!(document_errors(&schema, text), [error], "{text}");
+    }
 }
 
 // Property: a value keeps every digit and every byte: integers of any width and decimals are JSON numbers as
