@@ -357,6 +357,8 @@ impl Inputs<'_> {
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let (hub, toward) = admit::Hub::new();
         let board = rows::Board::default();
+        let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
+        evidence.after_restart(&store).await;
         let admission = admit::Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
@@ -369,10 +371,7 @@ impl Inputs<'_> {
             refused: Some(refused),
             board: board.clone(),
             tally: tally.clone(),
-            evidence: Some(evidence::Evidence::new(
-                shared.table.clone(),
-                Arc::clone(&shared.clock),
-            )),
+            evidence: Some(evidence),
             provenance,
         };
         let unserved = admission.metrics.unserved_ids.clone();

@@ -104,36 +104,42 @@ async fn logs_hold_no_relay_bytes() {
 }
 
 // evidence::live_row_at_clean_stop. Property: SIGTERM inside a bucket writes the `live` row of that bucket: each relay
-// has the row of the bucket of its last event, with that event inside `[at, last_at]` and `last_at` before the end of
-// the stop; one row per relay and bucket. The stop comes seconds after the event, inside the minute that a row waits
-// after the end of its bucket, so the stop wrote the row.
-// Source of truth: the receive time of each event from its sighting; docs/spec/collect.md#backoff ("at a clean stop
-// for the bucket in progress").
+// has the row of the bucket of its first event, with that event inside `[at, last_at]` and `last_at` before the end of
+// the stop. The stop comes seconds after the event, inside the minute that a row waits after the end of its bucket, so
+// the stop wrote the row. A plain restart that delivers again gives no second row for a bucket: in the bucket of the
+// stop the row of the first process stays the only one. Source of truth: the receive time of each event from its
+// sighting; docs/spec/collect.md#backoff ("at a clean stop for the bucket in progress"; one row per relay and bucket).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_row_at_clean_stop() {
     const BUCKET_MS: i64 = 300_000;
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let c = live_only(&db, &urls(&net));
-    live_open(&db, &c, 2).await;
-    let events = recent(2);
-    for (i, e) in events.iter().enumerate() {
-        net.publish(i, e.clone());
+    let events = recent(4);
+    let mut stopped_ms = 0;
+    for run in 0..2 {
+        let c = live_only(&db, &urls(&net));
+        live_open(&db, &c, 2).await;
+        for i in 0..2 {
+            net.publish(i, events[2 * run + i].clone());
+        }
+        wait_until("the events of the run are in the record", &c, || async {
+            count(&db, "SELECT count() FROM sightings WHERE method = 'live'").await
+                == u64::try_from(2 * run + 2).unwrap()
+        })
+        .await;
+        let (status, log) = c.term().await;
+        assert_eq!(status.code(), Some(0), "log:\n{log}");
+        if run == 0 {
+            stopped_ms = i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap();
+        }
     }
-    wait_until("both events are in the record", &c, || async {
-        count(&db, "SELECT count() FROM sightings WHERE method = 'live'").await == 2
-    })
-    .await;
-    let (status, log) = c.term().await;
-    let stopped_ms = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap();
-    assert_eq!(status.code(), Some(0), "log:\n{log}");
-    let seen: Vec<(u32, i64)> = db
+    let first: Vec<(u32, i64)> = db
         .clickhouse()
         .query(
             "SELECT relay, toUnixTimestamp64Milli(min(first_seen)) FROM sightings WHERE method = 'live' \
@@ -142,8 +148,9 @@ async fn live_row_at_clean_stop() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(seen.len(), 2);
-    for (relay, received_ms) in seen {
+    assert_eq!(first.len(), 2);
+    let bucket = |ms: i64| ms - ms.rem_euclid(BUCKET_MS);
+    for (relay, received_ms) in first {
         let rows: Vec<(i64, i64, u32)> = db
             .clickhouse()
             .query(
@@ -154,18 +161,21 @@ async fn live_row_at_clean_stop() {
             .fetch_all()
             .await
             .unwrap();
-        let bucket = |ms: i64| ms - ms.rem_euclid(BUCKET_MS);
         let mut buckets: Vec<i64> = rows.iter().map(|r| bucket(r.0)).collect();
         buckets.dedup();
-        assert_eq!(buckets.len(), rows.len(), "{rows:?}");
-        let last = rows
+        assert_eq!(
+            buckets.len(),
+            rows.len(),
+            "two rows of one bucket: {rows:?}"
+        );
+        let row = rows
             .iter()
             .find(|r| bucket(r.0) == bucket(received_ms))
-            .unwrap_or_else(|| panic!("no row of the bucket of the event: {rows:?}"));
+            .unwrap_or_else(|| panic!("no row of the bucket of the first event: {rows:?}"));
         assert!(
-            last.0 <= received_ms && received_ms <= last.1 && last.1 <= stopped_ms,
-            "{last:?} {received_ms} {stopped_ms}"
+            row.0 <= received_ms && received_ms <= row.1 && row.1 <= stopped_ms,
+            "{row:?} {received_ms} {stopped_ms}"
         );
-        assert!(last.2 >= 1, "{last:?}");
+        assert!(row.2 >= 1, "{row:?}");
     }
 }

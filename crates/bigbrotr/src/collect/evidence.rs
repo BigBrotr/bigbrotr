@@ -15,16 +15,20 @@
 //! part again after a new socket or work item: the reports of one relay and bucket add up into one row. The row goes
 //! out `HOLD_MS` after the end of its bucket on the clock of the actors, and at the end of the stage (a clean stop, a
 //! pause) for each bucket that has not gone out. A report that comes after the row of its bucket went out adds
-//! nothing: never two rows for one relay and bucket.
+//! nothing: never two rows for one relay and bucket, also across a plain restart (`Evidence::after_restart`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::relay_state::Writer;
 use bigbrotr_net::actor::{Delivered, Dial, FirstAnswer};
 use bigbrotr_net::addr::{Clock, Kind, Table};
+use bigbrotr_store::Store;
+use bigbrotr_store::census_reads;
 use bigbrotr_store::writer::{CheckKind, CheckRow};
 
 /// `collect-v1`: the check definition of collect's connections (docs/spec/census.md#check-result).
@@ -120,6 +124,28 @@ impl Evidence {
             clock,
             waits: HashMap::new(),
             buckets: HashMap::new(),
+        }
+    }
+
+    /// The `live` rows of collect in the record for the bucket in progress and the one before it count as written: a
+    /// plain restart inside a bucket gives it no second row, and the deliveries of the new process in that bucket add
+    /// nothing. A failed read leaves them unknown: the bucket may get a second row, which the census reads as one.
+    pub(super) async fn after_restart(&mut self, store: &Store) {
+        let now_ms = self.clock.unix_ms();
+        let from_ms = now_ms - now_ms.rem_euclid(BUCKET_MS) - BUCKET_MS;
+        let at = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0));
+        let rows = match store.census_rows(at(from_ms), at(now_ms + BUCKET_MS)).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(error = %e, "the live rows of the last buckets not read; a restart may add a second row");
+                return;
+            }
+        };
+        for r in rows {
+            if let (Writer::Collect, census_reads::Check::Live { .. }) = (r.writer, r.check) {
+                let b = self.buckets.entry(r.relay).or_default();
+                b.wrote(r.at_ms - r.at_ms.rem_euclid(BUCKET_MS));
+            }
         }
     }
 
