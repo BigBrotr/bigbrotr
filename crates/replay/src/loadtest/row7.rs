@@ -110,9 +110,10 @@ pub struct Judged {
     pub collection: Option<(u64, u64)>,
     /// The first governor tick after the history guard started that shows credit 0.
     pub credit_zero_tick: Option<u64>,
-    /// The governor ticks after the history guard started, up to and with `credit_zero_tick`. `None` with no history
-    /// guard, and with no such tick: a count of the ticks read would be a lower bound, which passes "at most 2" when
-    /// the governor wrote fewer than 2 ticks after the guard started, so the row gets no measure and does not pass.
+    /// The governor ticks after the history guard started, up to and with `credit_zero_tick`: the most that fit
+    /// between the ticks read (`ticks_in`), so a tick that no reading saw counts too. `None` with no history guard,
+    /// and with no such tick: a count of the ticks read would be a lower bound, which passes "at most 2" when the
+    /// governor wrote fewer than 2 ticks after the guard started, so the row gets no measure and does not pass.
     pub credit_zero_ticks: Option<u64>,
     /// The most relays that a guard closes and that held a live subscription at one reading, from `GRACE_MS` after
     /// the guard started to its end: under the collection guard every relay, under the history guard the relays
@@ -120,6 +121,18 @@ pub struct Judged {
     pub live_held_at_guard: Option<u64>,
     /// The relays with a live subscription at the last reading before the history guard.
     pub live_before: u64,
+}
+
+/// The shortest time between two ticks of the governor of one collect: it ticks every `TICK_MS`, later only after a
+/// tick that took longer (`MissedTickBehavior::Delay`, crates/store/src/governor.rs); tokio fires a tick up to 5 ms
+/// late and keeps the time of the next, and the harness reads `at` in whole ms.
+const SPACING_MS: u64 = TICK_MS - 10;
+
+/// The most governor ticks in `(from, to]`, Unix ms, with a tick at `to` and each tick `SPACING_MS` after the one
+/// before. A count of ticks this way is exact for a governor on time, and for a late one whose every tick was read;
+/// it is too high, never too low, only when a reading is missing and the governor was late.
+fn ticks_in(from: u64, to: u64) -> u64 {
+    to.saturating_sub(from + 1) / SPACING_MS + 1
 }
 
 /// The spans of the readings under a guard of `limit`: from the first reading under `limit` to the first reading
@@ -166,22 +179,25 @@ pub fn judge(readings: &[Reading], g: &Guards) -> Judged {
             .take_while(|r| r.ms < at)
             .last()
             .map_or(0, |r| r.open);
-        let mut ticks: Vec<u64> = Vec::new();
-        for r in readings.iter().filter(|r| r.ms >= at) {
-            let Some(tick) = r.tick_ms.filter(|t| *t > at) else {
+        // A reading that the engines did not answer leaves a tick unread, so each tick read after the start of the
+        // guard counts the most ticks that fit since the tick read before it (a tick of before the guard too, also
+        // one read after the start), or since the start.
+        let (mut last, mut ticks) = (None, 0);
+        for r in readings {
+            let Some(tick) = r.tick_ms.filter(|t| Some(*t) > last) else {
                 continue;
             };
-            if ticks.last() != Some(&tick) {
-                ticks.push(tick);
+            if tick > at {
+                let from = last.map_or(at, |l| at.max(l + SPACING_MS - 1));
+                ticks += ticks_in(from, tick);
+                if r.credit == Some(0) {
+                    judged.credit_zero_tick = Some(tick);
+                    break;
+                }
             }
-            if r.credit == Some(0) {
-                judged.credit_zero_tick = Some(tick);
-                break;
-            }
+            last = Some(tick);
         }
-        judged.credit_zero_ticks = judged
-            .credit_zero_tick
-            .map(|_| u64::try_from(ticks.len()).unwrap_or(u64::MAX));
+        judged.credit_zero_ticks = judged.credit_zero_tick.map(|_| ticks);
     }
     let inside = |spans: &[(u64, u64)], ms: u64| {
         spans
@@ -1005,6 +1021,98 @@ mod tests {
             [(0, 1_000), (2_000, u64::MAX)]
         );
         assert_eq!(judge(&flap, &g).history, Some((0, 4_900_000_000)));
+    }
+
+    // Property: the ticks to credit 0 count the ticks that the governor wrote, not the ticks that the readings saw: a
+    // tick that no reading saw (the engines answered nothing for 20 s) counts, so row 7 fails "within 2 ticks"; a
+    // governor on time counts exactly, also 3 ms early a tick; a governor late by 2 s a tick counts one per tick; a
+    // late governor and an unseen tick count too high, never too low; a tick of before the guard read after its
+    // start does not count; with no tick read before the guard the count runs from its start. Source of truth: the
+    // tick times written here, the 10 s tick with `MissedTickBehavior::Delay` of crates/store/src/governor.rs, and
+    // the failing input of the finding on #669.
+    #[test]
+    fn a_tick_that_no_reading_saw_counts() {
+        let g = guards(3_000_000_000);
+        let ticks = |rs: &[Reading]| {
+            let j = judge(rs, &g);
+            (j.credit_zero_tick, j.credit_zero_ticks)
+        };
+        // The finding on #669: the readings from 6 s to 24 s are missing; the governor wrote 4 s, 14 s and 24 s.
+        let finding = [
+            r(0, 6_000_000_000, 0, 0, 10, 1),
+            r(1_000, 4_900_000_000, 500, 7, 10, 1),
+            r(5_000, 4_900_000_000, 4_000, 50, 10, 1),
+            r(25_000, 4_900_000_000, 24_000, 0, 10, 1),
+        ];
+        assert_eq!(ticks(&finding), (Some(24_000), Some(3)));
+        // A governor at 0.5 s and every `step` ms after it; the guard starts at 1 s; the readings of the ticks in
+        // `read`, each 0.5 s after its tick, credit 0 at the last.
+        let governor = |step: u64, read: &[u64]| {
+            let mut rs = vec![
+                r(0, 6_000_000_000, 500, 7, 10, 1),
+                r(1_000, 4_900_000_000, 500, 7, 10, 1),
+            ];
+            for (k, n) in read.iter().enumerate() {
+                let credit = if k + 1 == read.len() { 0 } else { 50 };
+                let tick = 500 + n * step;
+                rs.push(r(tick + 500, 4_900_000_000, tick, credit, 10, 1));
+            }
+            rs
+        };
+        // On time, the tick at 20.5 s not read: 3 ticks, and row 7 fails on them alone.
+        let unseen = governor(10_000, &[1, 3]);
+        assert_eq!(ticks(&unseen), (Some(30_500), Some(3)));
+        let row = pass::ROWS.iter().find(|r| r.row == 7).unwrap();
+        let facts = Facts {
+            volume_bytes: VOLUME_BYTES,
+            judged: Judged {
+                collection: Some((2_000, 3_900_000_000)),
+                live_held_at_guard: Some(0),
+                ..judge(&unseen, &g)
+            },
+            inserts_rejected: 0,
+            prune_freed_bytes: 1,
+            resume_s: 1.0,
+            gaps_not_req: 0,
+        };
+        let m: Vec<Measure> = measures(&facts)
+            .into_iter()
+            .map(|(name, v)| Measure::new(7, None, name, json!(v)))
+            .collect();
+        assert!(matches!(
+            pass::judge(row, &m, None),
+            pass::Verdict::Fail(f) if f.len() == 1 && f[0].starts_with("credit_zero_ticks 3")
+        ));
+        // On time with every reading, and 3 ms early a tick, read or not: exact.
+        assert_eq!(ticks(&governor(10_000, &[1, 2])), (Some(20_500), Some(2)));
+        assert_eq!(ticks(&governor(9_997, &[1, 2])), (Some(20_494), Some(2)));
+        assert_eq!(ticks(&governor(9_997, &[2])), (Some(20_494), Some(2)));
+        assert_eq!(ticks(&governor(9_997, &[1, 3])), (Some(30_491), Some(3)));
+        // Ticks that take 12 s: one each, read or not read.
+        assert_eq!(ticks(&governor(12_000, &[1, 2])), (Some(24_500), Some(2)));
+        assert_eq!(ticks(&governor(12_000, &[1, 3])), (Some(36_500), Some(3)));
+        // Ticks that take 16 s, the one at 32.5 s not read: 4 counted for 3, too high.
+        assert_eq!(ticks(&governor(16_000, &[1, 3])), (Some(48_500), Some(4)));
+        // A tick of before the guard read after its start (at 0.8 s, read at 2 s), credit 0 on it: no count.
+        let late_read = [
+            &governor(10_000, &[])[..],
+            &[
+                r(2_000, 4_900_000_000, 800, 0, 10, 1),
+                r(11_000, 4_900_000_000, 10_800, 0, 10, 1),
+            ],
+        ]
+        .concat();
+        assert_eq!(ticks(&late_read), (Some(10_800), Some(1)));
+        // No tick read before the guard: the ticks that fit from its start.
+        let no_start = |tick: u64| {
+            [
+                r(0, 6_000_000_000, 0, 0, 10, 1),
+                r(1_000, 4_900_000_000, 0, 0, 10, 1),
+                r(tick + 500, 4_900_000_000, tick, 0, 10, 1),
+            ]
+        };
+        assert_eq!(ticks(&no_start(10_500)), (Some(10_500), Some(1)));
+        assert_eq!(ticks(&no_start(20_500)), (Some(20_500), Some(2)));
     }
 
     // Property: the resume runs from the end of the prune to the first reading with as many live subscriptions as
