@@ -499,7 +499,8 @@ mod tests {
             Arc::new(bigbrotr_net::addr::TokioClock::default()),
             &bigbrotr_net::metrics::NetMetrics::default(),
         );
-        let mut e = Evidence::new(table, Arc::clone(&clock) as Arc<dyn Clock>);
+        let actors: Arc<dyn Clock> = clock.clone();
+        let mut e = Evidence::new(table, actors);
         let at = |ms: i64| clock.0.store(ms, std::sync::atomic::Ordering::SeqCst);
         // Bucket 0 of relay 7: history first, then live; relay 8 only live, in bucket 1.
         e.delivered(&delivered(7, B + 40_000, B + 90_000, 3), 5);
