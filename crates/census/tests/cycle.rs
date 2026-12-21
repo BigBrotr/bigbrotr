@@ -15,6 +15,7 @@ use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_core::RelayId;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -71,7 +72,7 @@ impl Loop {
         let (stop, stopped) = oneshot::channel();
         let (run, rows, of_run) = (clock.clone(), rows.clone(), metrics.clone());
         let task = tokio::spawn(async move {
-            let mut checks = Checks::new(&net);
+            let mut checks = Checks::new(&net, None);
             cycle::rounds(&store, &held, &mut checks, &run, &rows, &of_run, async {
                 let _ = stopped.await;
             })
@@ -94,8 +95,9 @@ impl Loop {
 /// A census run of `cycle::start` and `cycle::run` on the database of `db` as the user `census`, with the rounds on
 /// `clock` and the census chain on the wall clock (10 s epochs). Only the loop waits on `clock`, so the deadline of
 /// `clock` is the end of the open round, set once the checks of that round have ended; the waits of the dialer (the
-/// pace, the gap between two starts on a host) are on the wall clock. The runs of this file have no candidate: they
-/// validate none, so no validation pass shares the connection of the store with the reads of their rounds.
+/// pace, the gap between two starts on a host) are on the wall clock. The runs of this file have a list in `[collect]
+/// relays`: they validate none, so no validation pass shares the connection of the store with the reads of their
+/// rounds.
 struct Run {
     first: u32,
     metrics: CensusMetrics,
@@ -115,8 +117,28 @@ impl Run {
         run
     }
 
-    /// Takes the lock and starts the run: its first round checks the relays due at the time of `clock`.
+    /// Takes the lock and starts the run: its first round checks the relays due at the time of `clock`. Its list is
+    /// every relay of the registry at its start.
     async fn begin(db: &TempDb, clock: &Manual, metrics: CensusMetrics, hosts: Fixed) -> Run {
+        let every: Vec<RelayUrl> = db
+            .postgres()
+            .query("SELECT url FROM relay", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| canonical(r.get(0)).unwrap())
+            .collect();
+        Run::listed(db, clock, metrics, hosts, every).await
+    }
+
+    /// `begin` with `listed` as the list of `[collect] relays`.
+    async fn listed(
+        db: &TempDb,
+        clock: &Manual,
+        metrics: CensusMetrics,
+        hosts: Fixed,
+        listed: Vec<RelayUrl>,
+    ) -> Run {
         let store = db.store_as("census").await;
         let held = cycle::start(&store).await.unwrap();
         let first = held.first();
@@ -124,7 +146,7 @@ impl Run {
         let (run, of_run) = (clock.clone(), metrics.clone());
         let net = dialer(db, hosts).await;
         let task = tokio::spawn(async move {
-            cycle::run(&store, held, &net, false, &run, &of_run, async {
+            cycle::run(&store, held, &net, Some(&listed), &run, &of_run, async {
                 let _ = stopped.await;
             })
             .await
@@ -907,4 +929,93 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
     assert_eq!(census_rows(&db).await, [ok("open"), ok("read")]);
     let spans: Vec<(u32, i64, i64)> = rounds(&db).await.iter().map(|r| (r.0, r.2, r.3)).collect();
     assert_eq!(spans, [(1, T0 + SLICE_MS, T0 + 2 * SLICE_MS)]);
+}
+
+/// The resolver of `<name>.test` to loopback for each of `names`.
+fn names(names: &[&str]) -> Fixed {
+    let mut hosts = Fixed::default();
+    for name in names {
+        hosts.0.insert(
+            format!("{name}.test"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        );
+    }
+    hosts
+}
+
+// Property: a run reads the list of `[collect] relays` at its start and keeps it to its end. A run that lists `a` and
+// the `blocked` relay `x` checks only `a` over 35 min of rounds, also after `b` enters the registry `active` in its
+// first round (as `relay add` or a validation would) and is due in a later one. The next run lists `b` and `x`: its
+// rounds check `b` and no more `a`. `x` stays `blocked` and gets no connection. Source of truth:
+// docs/spec/census.md#scope (only the listed relays; `blocked` rows are never contacted), #cadence (every 30 min); the
+// rows read with SQL and the upgrades that the replay relays counted.
+#[tokio::test]
+async fn a_list_holds_for_its_run() {
+    let db = TempDb::new().await;
+    let relays = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    let all = ["a", "b", "x"];
+    let urls: Vec<String> = (0..3)
+        .map(|i| format!("ws://{}.test:{}", all[i], relays.addr(i).port()))
+        .collect();
+    let url = |i: usize| canonical(&urls[i]).unwrap();
+    let upgrades = || -> Vec<usize> { (0..3).map(|i| relays.counters(i).upgrades.len()).collect() };
+    let a = relay(&db, &urls[0], "active", "up").await;
+    relay(&db, &urls[2], "blocked", "unknown").await;
+    let clock = Manual::new(T0);
+
+    let run = Run::listed(
+        &db,
+        &clock,
+        CensusMetrics::default(),
+        names(&all),
+        vec![url(0), url(2)],
+    )
+    .await;
+    open_until(&clock, T0 + SLICE_MS).await;
+    let b = relay(&db, &urls[1], "active", "up").await;
+    for k in 1..=7 {
+        close_at(&clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS).await;
+    }
+    run.stop().await.unwrap();
+    key_free(&db).await;
+    let first = upgrades();
+    assert_eq!(first[1..], [0, 0]);
+
+    let run = Run::listed(
+        &db,
+        &clock,
+        CensusMetrics::default(),
+        names(&all),
+        vec![url(1), url(2)],
+    )
+    .await;
+    open_until(&clock, T0 + 8 * SLICE_MS).await;
+    for k in 8..=14 {
+        close_at(&clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS).await;
+    }
+    run.stop().await.unwrap();
+
+    // The relays with stored rows in the rounds of each run: 1 to 7, then 8 to 14.
+    let rows = census_rows(&db).await;
+    let checked = |rounds: std::ops::RangeInclusive<u32>| {
+        let mut ids: Vec<u32> = rows
+            .iter()
+            .filter(|r| rounds.contains(&r.1) && r.2 == "open")
+            .map(|r| r.0)
+            .collect();
+        ids.dedup();
+        ids
+    };
+    assert_eq!(checked(1..=7), [a.0], "{rows:?}");
+    assert_eq!(checked(8..=14), [b.0], "{rows:?}");
+    let last = upgrades();
+    assert_eq!((last[0], last[2]), (first[0], 0), "{last:?}");
+    assert!(last[1] >= 1, "{last:?}");
+    let x: String = db
+        .postgres()
+        .query_one("SELECT state FROM relay WHERE url = $1", &[&urls[2]])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(x, "blocked");
 }
