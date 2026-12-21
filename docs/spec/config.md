@@ -20,7 +20,7 @@ Commands named here are specified in [cli.md](cli.md); the `init` session itself
 
 Why: a file can be versioned, reviewed and copied, and a short file needs no resolver.
 
-Release: v0.1 (the file and `config check`); v0.7 (the format is settled); v1.0 (the format is frozen: from v1.0 no key is removed or renamed without an error that names the new form, and each release tests that the `bigbrotr.toml` of the release before it passes `config check` with no error).
+Release: v0.1 (the file and `config check`); the format is settled at the tag `0.10.0`; v1.0 (the format is frozen: from v1.0 no key is removed or renamed without an error that names the new form, and each release tests that the `bigbrotr.toml` of the release before it passes `config check` with no error).
 
 <a id="defaults"></a>
 ## One set of defaults
@@ -271,7 +271,7 @@ Content in newer data is larger than in this test corpus, so `full` grows with i
 
 The one rule that no line of the file shows: ephemeral kinds (20000 to 29999) are `skip` unless a rule names them by number or range. Relays do not store them, so history never covers them. An explicit number or range in 20000 to 29999 at `meta` or `full` is allowed: those kinds are collected live only, and their coverage is always "unknown" ([collect.md#sessions](collect.md#sessions)). `lean` for an ephemeral kind is an error, because its signature can never be checked against a body that comes back later. `config check` prints the rule as a default.
 
-Release: v0.3 in the file; the level column is settled in the schema at the v0.2 close; frozen at v1.0.
+Release: v0.3 in the file; the level column is settled in the schema at the tag `0.10.0`; frozen at v1.0.
 
 <a id="kinds"></a>
 ## Kinds, ranges, the encrypted group and classes
@@ -616,7 +616,7 @@ All factors are estimates or start values: 576 KiB per socket is a formula, the 
 
 Test: `relays::live_first_under_memory` (at `"8GB"` and 1,812 active relays, collect opens 806 live sockets and a history pool of 20, and every relay out of live gets its daily revisit; at `"6GB"` with `"discovered"`, `config check` exits 2 and names `seeds:20`).
 
-Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the computed need, live first with the history floor; these `connections` semantics are settled at the v0.3 close; frozen at v1.0)
+Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the computed need, live first with the history floor; these `connections` semantics are settled at the tag `0.10.0`; frozen at v1.0)
 
 <a id="serve"></a>
 ## [serve]

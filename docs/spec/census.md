@@ -11,7 +11,7 @@ The census arrives in two steps. v0.3 ships the minimal loop that every installa
 
 | Part | Release |
 |---|---|
-| URL rules v1 and the dial guard. Relay identity (URL rules v1) is settled with the logical model at the v0.2 close; frozen at v1.0 | v0.1 |
+| URL rules v1 and the dial guard. Relay identity (URL rules v1) is settled with the logical model at the tag `0.10.0`; frozen at v1.0 | v0.1 |
 | The minimal census loop: the registry, the seed list, `relay add` / `block` / `unblock`, validation steps 1 to 3, the `open` + `read` check on a fresh connection every 30 min, collect's connection rows in `checks`, the canary, health and the life cycle with one evidence and one executor, the dormant re-check, the `refused` class, the `User-Agent` and the operators page; the canonical mapping (the identity map until aliases exist) | v0.3 |
 | The alias states that `import export` brings from another installation, as aliases of the canonical mapping ([data.md#import](data.md#import)); `relay alias`, the user's alias decision | v0.4 |
 | The full census: discovery from the record and from other monitors, validation step 4 (the alias test) and the re-test per endpoint, the checks `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, the write probe, NIP-66 publication, Tor, the probe key and the use of the identity key, the `[identity]` table, the monitor-only installation | v0.5 |
@@ -119,7 +119,7 @@ Release: v0.3 (seed, operator), v0.5 (event, nip66, directories, own subscriptio
 `network_rate` is in distinct events per day; `nip77_share` gives the two values of `f` that set the range of the history download ([collect.md#traffic](collect.md#traffic)); each `bytes` line is a kind group of [data.md#kind-groups](data.md#kind-groups), its share of the stored events and the bytes of its `events` rows per event, and `total` the bytes of the whole record per event, measured as that section says; `text` is the `content` column of `events` per stored event, uncompressed and compressed; every list carries it, and the binary reads it from v0.9, for the cost of the text index ([config.md#search-cost](config.md#search-cost)) (the numbers above show the form only).
 - **Per line.** Each URL line ends with a comment of two numbers for the first N lines, N being the line number: the cumulative share of distinct events that they cover, and the mean relays per event (over the events they cover, the mean number of those N relays that served each event). Example form: `wss://relay.example.com  # 0.648 2.9`.
 - **What reads it.** The binary reads the header and the per-line numbers from the shipped file; no estimate uses a constant of the code. The variable `BIGBROTR_SEEDS` names another file of the same form, read in its place: the tests read a fixture list through it, and a build that ships no list needs it (`config check` then names it in its error). For `seeds:N`, `init` scales the network rate by the share of line N, and multiplies events by the mean relays per event of line N for the sightings. For `"discovered"` it uses, at every stage, the whole network rate and the relays per event over the whole staging registry (a header line), for the memory need and for the size estimates ([config.md#init-files](config.md#init-files)). Before v0.5 the registry holds the seed list and the relays the user adds, so the real traffic is lower than this estimate. A URL that is not in the list has no disk or traffic estimate until 24 h of collection ([cli.md#init](cli.md#init)); its memory need uses the rate of the first line ([config.md#shares](config.md#shares)).
-- **Refresh.** The tool `gates/seeds/` writes the file again from the last 48 hours of the soak and opens a pull request: when the release check on its age would fail; for v1.0 once before the v0.10 close, so the long runs of v1.0 measure the list that v1.0 ships and the 7-day run checks it over its 7 days ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 10); from v1.0 before each release. The binary carries both files, so a refresh runs again every long proof of the binary ([../EXIT.md#early-proofs](../EXIT.md#early-proofs)). Until the first refresh a stage ships the list of [the first list](#seeds-first); the diff is reviewed like code ([code.md](code.md)). The same tool and pull request refresh `config/cdn-ranges.txt`, the shipped file of published CDN address ranges ([pace](#pace)): a first line `# date: <YYYY-MM-DD>`, then one line per range, `<CIDR> <provider> <source URL>`, the URL being the provider's published list it came from. The release check fails when the header date of either file is older than 60 days (start value).
+- **Refresh.** The tool `gates/seeds/` writes the file again from the last 48 hours of the soak and opens a pull request: when the release check on its age would fail; for v1.0 once before the tag `0.10.0`, so the long runs of v1.0 measure the list that v1.0 ships and the 7-day run checks it over its 7 days ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 10); from v1.0 before each release. The binary carries both files, so a refresh runs again every long proof of the binary ([../EXIT.md#early-proofs](../EXIT.md#early-proofs)). Until the first refresh a stage ships the list of [the first list](#seeds-first); the diff is reviewed like code ([code.md](code.md)). The same tool and pull request refresh `config/cdn-ranges.txt`, the shipped file of published CDN address ranges ([pace](#pace)): a first line `# date: <YYYY-MM-DD>`, then one line per range, `<CIDR> <provider> <source URL>`, the URL being the provider's published list it came from. The release check fails when the header date of either file is older than 60 days (start value).
 - **At run time** seeds are only candidates. With `relays = "discovered"` discovery supersedes them from v0.5. With `init --relays seeds:N` the first N lines are written into `bigbrotr.toml` as a list ([config.md#which-relays](config.md#which-relays)), and `config check` names listed relays that are no longer `active`.
 
 How events spread over hosts, on the test corpus (bucket 00, host as a proxy for the alias merge, hosts in greedy event order): the top 20 hosts hold 64.8% of the distinct events, the top 50 75.4%, the top 100 83.6%, the top 300 95.7%; 38.3% of the events were seen on one host only (measured). The last number is why `"discovered"` stays the default: the best N relays never hold every event. One URL per host also keeps the relays per event of a seed set low: about 2 (1.56 at 20 lines, 2.04 at 100 lines, measured on bucket 00 by host), against 9.69 for the whole test corpus with aliases mapped ([deploy.md#sizing](deploy.md#sizing)).
@@ -154,7 +154,7 @@ Release: v0.3 (scope), v0.5 (monitor-only installation).
 <a id="url-rules"></a>
 ## URL rules v1
 
-A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is never reused, not even after a restore. Each registry row stores `norm_version = 1`. From v1.0 a change of the rules is the next version, and the column says which rows to convert; before v1.0 a change edits the rules of version 1 ([README.md#no-trail](README.md#no-trail)). The rules are settled with the logical model at the v0.2 close and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)). They live in `core::url`.
+A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is never reused, not even after a restore. Each registry row stores `norm_version = 1`. From v1.0 a change of the rules is the next version, and the column says which rows to convert; before v1.0 a change edits the rules of version 1 ([README.md#no-trail](README.md#no-trail)). The rules are settled with the logical model at the tag `0.10.0` and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)). They live in `core::url`.
 
 | Rule | Statement |
 |---|---|
@@ -211,7 +211,7 @@ $ echo $?
 
 Exit code 3 means at least one URL was rejected ([cli.md](cli.md)).
 
-Release: v0.1 (built); settled at the v0.2 close; frozen at v1.0.
+Release: v0.1 (built); settled at the tag `0.10.0`; frozen at v1.0.
 
 <a id="dial-guard"></a>
 ## Dial guard
@@ -298,7 +298,7 @@ Different hosts are never merged. One backend can serve several host names (`nos
 
 A relay URL inside an event that a rule applies per relay (the `relay` tags of a NIP-62 vanish request) is matched to the registry with URL rules v1 and then the canonical mapping, so a request that names an alias URL applies to the relay it copies.
 
-Release: v0.2 (relay identity, settled at the close; frozen at v1.0), v0.3 (the mapping table and dictionary, the identity map), v0.4 (alias states from an import, `relay alias`), v0.5 (live test).
+Release: v0.2 (relay identity, settled at the tag `0.10.0`; frozen at v1.0), v0.3 (the mapping table and dictionary, the identity map), v0.4 (alias states from an import, `relay alias`), v0.5 (live test).
 
 <a id="alias-test"></a>
 ## The alias test

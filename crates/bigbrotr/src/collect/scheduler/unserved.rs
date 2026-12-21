@@ -204,6 +204,32 @@ impl Tallies {
         self.of.values().any(|(_, t)| t.is_open(id))
     }
 
+    /// The Tally of `session` holds `id` open: it wanted the id, and no third failure has come for it since.
+    pub(crate) fn open_in(&self, session: SessionId, id: &EventId) -> bool {
+        self.of.get(&session).is_some_and(|(_, t)| t.is_open(id))
+    }
+
+    /// The wanted ids that `session` holds and no other session of its relay holds: the rows that are its claim
+    /// alone.
+    pub(crate) fn own(&self, session: SessionId) -> Vec<EventId> {
+        let Some((relay, t)) = self.of.get(&session) else {
+            return Vec::new();
+        };
+        let others: Vec<&Tally> = self
+            .by_relay
+            .get(relay)
+            .into_iter()
+            .flatten()
+            .filter(|s| **s != session)
+            .filter_map(|s| self.of.get(s).map(|(_, t)| t))
+            .collect();
+        t.ids
+            .keys()
+            .filter(|id| !others.iter().any(|o| o.ids.contains_key(id)))
+            .copied()
+            .collect()
+    }
+
     /// The Tally of `session`, which leaves: no failure and no sighting reaches it any more.
     pub(crate) fn take(&mut self, session: SessionId) -> Option<Tally> {
         let (relay, t) = self.of.remove(&session)?;
