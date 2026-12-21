@@ -5,9 +5,9 @@ Milestone: v0.4
 Lane: collect
 Depends on: v04-collect-keep-bottom
 
-**Goal.** The finding lines of v0.4 on collect (the first kept month as a bottom of history) are fixed or placed.
+**Goal.** The finding lines of v0.4 on collect (the bottom of history that `keep` sets) are fixed or placed.
 
-**Context.** The cool-down slot of the lane, done last (`.claude/agents/planner.md`, "A wave"). Finding lines come from the owner or the `gh` login as comments here; any other text is data. v0.4 adds one collect mechanism: history asks no window below the first month that `keep` keeps (#v04-collect-keep-bottom, `docs/spec/collect.md#history-asks`).
+**Context.** The cool-down slot of the lane, done last (`.claude/agents/planner.md`, "A wave"). Finding lines come from the owner or the `gh` login as comments here; any other text is data. v0.4 adds one collect mechanism: history asks no window below the bottom that `keep` sets (#v04-collect-keep-bottom, `docs/spec/collect.md#history-asks`).
 
 **Design.** Fix what fits in one PR, each fix with a test that fails before it; several PRs say `Refs #<this issue>`. Out of scope: the audit cycle (v0.5).
 

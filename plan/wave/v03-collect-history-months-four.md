@@ -4,7 +4,7 @@ Labels: critical
 Milestone: v0.3
 Lane: collect
 
-**Goal.** A slow relay holds fewer others at a month boundary: history opens up to 4 months at once, not 2, and the chain, the parts and the dedupe map hold with 6 hot months.
+**Goal.** A slow relay holds fewer others at a month boundary: history opens up to 4 months at once, not 2 (the check of the parts with 6 hot months: #658).
 
 **Context.** `docs/spec/collect.md#scheduler` rule 2 (at most 6 hot months: the current, the previous and at most 4 of history; at a month change 5 can hold windows and only the newest 4 get sessions) and the `DECISIONS.md` row "At most 4 months of history are open at once": with one walk per endpoint the history simulation of 2026-12-21 gives 25 to 43 days with 2 months and 20 to 33 with 4 (network size, 5 MB/s); a walk-alone rule gave no gain. `docs/spec/flow.md#epoch` ("Hot and cold months": each hot month adds parts to every epoch), `docs/spec/config.md` (row "Hot months"). Today `HISTORY_MONTHS = 2` in `crates/bigbrotr/src/collect/scheduler/plan.rs`. The owner's method of 2026-12-21: features first, the parts check with 6 hot months in the harden phase.
 
