@@ -76,13 +76,15 @@ async fn checks(db: &TempDb, census: &Manual, hosts: Fixed, cdn: CdnRanges) -> C
         census: census.clone(),
         waited_ms: AtomicU64::new(0),
     });
-    Checks::new(Net {
-        guard: Guard::default(),
-        resolver: hosts,
-        table: Table::with_cdn(clock.clone(), &NetMetrics::default(), cdn),
+    // Paced at the census gap of the default key: 200 ms (docs/spec/census.md#pace, rule 6).
+    Checks::new(Net::new(
+        Guard::default(),
+        hosts,
+        Table::with_cdn(clock.clone(), &NetMetrics::default(), cdn),
         clock,
-        coordination: Coordination::connect(&db.postgres_url()).await.unwrap(),
-    })
+        Coordination::connect(&db.postgres_url()).await.unwrap(),
+        Duration::from_millis(200),
+    ))
 }
 
 fn config(relays: usize, hostile: Vec<Hostile>) -> Config {

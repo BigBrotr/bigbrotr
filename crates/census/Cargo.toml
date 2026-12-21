@@ -20,6 +20,8 @@ prometheus-client.workspace = true
 rand.workspace = true
 schemars.workspace = true
 serde.workspace = true
+# The reason word of a failed validation attempt, as serde names it (`validate::reason`).
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 # The frames of the socket that net::dial returns.
 tokio-tungstenite.workspace = true
@@ -31,7 +33,6 @@ bigbrotr-net = { workspace = true, features = ["test-dial"] }
 bigbrotr-replay.workspace = true
 # TempDb and the census writer as the user census (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
-serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

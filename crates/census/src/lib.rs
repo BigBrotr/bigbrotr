@@ -10,6 +10,7 @@ pub mod cycle;
 pub mod metrics;
 pub mod monitor;
 pub mod status;
+pub mod validate;
 
 use bigbrotr_core::doc::Document;
 

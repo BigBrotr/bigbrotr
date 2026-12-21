@@ -398,6 +398,8 @@ Release: v0.3
 
 Supported means built and tested in CI on each push, with an image attached to the release. The load tests run on amd64 only. The image is `ghcr.io/bigbrotr/bigbrotr:<version>`, multi-architecture from v0.6, one image for every role and the CLI.
 
+The data folder needs an SSD ([config.md#defaults](config.md#defaults)). An HDD is not supported: on an HDD the product loses nothing, but live lag, the write chain and merges are not held, and `init` and `doctor --probe` name the HDD, or a disk as slow as one, as the usual cause of slowness: the measured speed decides, not the kernel flag `queue/rotational`, which Linux sets on every virtio-blk disk ([flow.md#load-test](flow.md#load-test), "Small machine").
+
 Release: v0.3, v0.6 (arm64)
 
 Open: the musl build of secp256k1 on aarch64 and the ClickHouse 26.8 arm64 image on a Raspberry Pi 5 are checked when the arm64 CI job first runs (v0.6).

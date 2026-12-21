@@ -1203,16 +1203,13 @@ async fn sigterm_closes_history_at_w() {
         ids.push(id.0);
     }
     let c = Collect::spawn(&super::common::role::env(&db, &list), &[], Stdio::null());
-    // The `wanted` ids of B asked at most `attempts` times.
-    let wanted = |attempts: i16| {
+    // The ids of B's `wanted` rows.
+    let wanted = || {
         let db = &db;
         let relay = i32::try_from(ids[1]).unwrap();
         async move {
             db.postgres()
-                .query(
-                    "SELECT id FROM wanted WHERE relay = $1 AND attempts <= $2",
-                    &[&relay, &attempts],
-                )
+                .query("SELECT id FROM wanted WHERE relay = $1", &[&relay])
                 .await
                 .unwrap()
                 .iter()
@@ -1231,17 +1228,16 @@ async fn sigterm_closes_history_at_w() {
     })
     .await;
     wait_until("B's session waits on its wanted ids", &c, || async {
-        !wanted(0).await.is_empty()
+        !wanted().await.is_empty()
             && b.counters(0)
                 .reqs
                 .iter()
                 .any(|q| q.filters.iter().any(|f| f.ids.is_some()))
     })
     .await;
-    // An id leaves `wanted` at its third failed attempt (docs/spec/collect.md#nip77, "Unserved ids"): one not asked
-    // yet cannot get there in the instant before SIGTERM, inside the 18 requests a minute of its host.
-    let waits = wanted(0).await;
-    assert!(!waits.is_empty(), "no wanted id of B waits unasked");
+    // The rows of B before the stop. Its body requests go on until the process ends (#1974): the 18 requests of a
+    // minute of its host can all go at once, so which rows are left at the stop is read from B's own log after it.
+    let waits = wanted().await;
     // `term` fails the test when the exit takes more than 30 s (`common::role::CLEAN_STOP`).
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -1295,8 +1291,29 @@ async fn sigterm_closes_history_at_w() {
         .unwrap();
     assert_eq!(row.2, "interrupted", "{rows:?}");
     assert_eq!(row.3, row.4, "{rows:?}");
-    let after = wanted(2).await;
-    assert!(waits.is_subset(&after), "a wanted row went");
+    // An id leaves `wanted` only at its third failed attempt (docs/spec/collect.md#nip77, "Unserved ids"); the stop
+    // deletes no row. B serves none, so every id that B was asked fewer than 3 times over the run keeps its row.
+    let mut asked: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    for f in b.counters(0).reqs.iter().flat_map(|q| &q.filters) {
+        for id in f.ids.iter().flatten() {
+            *asked.entry(id.0.to_vec()).or_default() += 1;
+        }
+    }
+    let kept: BTreeSet<Vec<u8>> = waits
+        .into_iter()
+        .filter(|id| asked.get(id).copied().unwrap_or(0) < 3)
+        .collect();
+    assert!(
+        !kept.is_empty(),
+        "no wanted id of B was asked fewer than 3 times"
+    );
+    let after = wanted().await;
+    assert!(
+        kept.is_subset(&after),
+        "a wanted row went: {} of {}",
+        kept.difference(&after).count(),
+        kept.len()
+    );
 }
 
 /// The ClickHouse files of a release one file ahead of this binary: a new table `pause_probe`.

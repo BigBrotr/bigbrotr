@@ -10,11 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bigbrotr_core::Event;
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::{sized_at, synthetic_at};
-use bigbrotr_replay::{Class, Config, Hostile, Nip77, Rate, Server};
+use bigbrotr_replay::{Class, Config, Hostile, Nip77, Rate, Refusal, Server};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::testkit::TempDb;
 
-use super::common::role::{Collect, RELAYS_AT, count, env, live_open, urls, wait_until};
+use super::common::role::{Collect, DEADLINE, RELAYS_AT, count, env, live_open, urls, wait_until};
 use super::history::history_env;
 use super::served::{listening, scrape};
 
@@ -128,29 +128,7 @@ impl Relays {
             nets.push(handle);
         }
         let classes = [classes(half), classes(half - others)].concat();
-        let mut ids = Vec::new();
-        for (url, class) in all.iter().zip(classes) {
-            let relay = db
-                .store()
-                .relay_id(&canonical(url).unwrap(), "operator")
-                .await
-                .unwrap();
-            let probe = Probe {
-                class: Some(match class {
-                    Class::Paged => bigbrotr_core::Class::Paged,
-                    Class::Nip77(_) => bigbrotr_core::Class::Nip77,
-                }),
-                probed_at: Some(SystemTime::now()),
-                page: Some(PAGE),
-                auth_required: Some(false),
-                broad_filters_refused: None,
-            };
-            db.store()
-                .write_probe(relay, SystemTime::now(), &probe)
-                .await
-                .unwrap();
-            ids.push(relay.0);
-        }
+        let ids = probed(db, &all, &classes).await;
         Relays {
             nets,
             places,
@@ -184,6 +162,35 @@ impl Relays {
         }
         Collect::spawn(&env, &[], Stdio::null())
     }
+}
+
+/// The registry ids of the relays of `urls`, each with its class of `classes` written as a probe of now, so the first
+/// plan step asks its history at once.
+async fn probed(db: &TempDb, urls: &[String], classes: &[Class]) -> Vec<u32> {
+    let mut ids = Vec::new();
+    for (url, class) in urls.iter().zip(classes) {
+        let relay = db
+            .store()
+            .relay_id(&canonical(url).unwrap(), "operator")
+            .await
+            .unwrap();
+        let probe = Probe {
+            class: Some(match class {
+                Class::Paged => bigbrotr_core::Class::Paged,
+                Class::Nip77(_) => bigbrotr_core::Class::Nip77,
+            }),
+            probed_at: Some(SystemTime::now()),
+            page: Some(PAGE),
+            auth_required: Some(false),
+            broad_filters_refused: None,
+        };
+        db.store()
+            .write_probe(relay, SystemTime::now(), &probe)
+            .await
+            .unwrap();
+        ids.push(relay.0);
+    }
+    ids
 }
 
 /// The history sessions in the record of `relays`: (open, ended).
@@ -444,6 +451,205 @@ async fn slow_relay_gives_its_permit_back() {
     .await;
 
     drop(relays);
+    idle_reads_zero(&c, addr).await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+}
+
+/// The address of the relays of `history_pool_returns_to_zero` that fill it: `FULL` relays, 12 history places beside
+/// the live sockets (docs/spec/collect.md#limits), so 2 history dials wait for a place.
+const FULL_AT: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 4);
+const FULL: usize = 14;
+
+/// The status of each history session of `relay` in the record, oldest first.
+async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(status) FROM sessions FINAL WHERE relay = ? AND method IN ('req', 'neg') ORDER BY id",
+        )
+        .bind(relay)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+// flow::history_pool_returns_to_zero (#1860, ../EXIT.md#v0.2 row 10). Property: no history permit outlives its
+// session, whatever way the session ends, and a dial that waits holds none (#1861): after history sessions that end
+// `ok`, `refused`, `interrupted` by the stop of their relay and with a failed fetch, and 2 whose dial waits for a place,
+// the history pool reads 0 once the relays are stopped and the store is idle. 14 paged replay relays on `FULL_AT` hold
+// 60 events of 2 days ago: 12 end `ok` and keep their idle history sockets, which hold the 12 places of the address for
+// 10 min, so the other 2 stay `open` with a dial that waits. On `RELAYS_AT`, with 5 other events: a NIP-77 relay that
+// announces them and serves none (`Hostile::AdvertisePopular`), whose session ends `ok` with `missing` after 3 failed
+// fetches of each (fewer than 10: no `violation`); a paged relay that writes 4 bytes a second (`Hostile::Slow`), whose
+// session is open when the test drops the servers; and a NIP-77 relay with 10 events of its own that refuses each
+// request by ids (`Refusal::RateLimitedIds`), whose fetch of its wanted ids is refused, so its session ends `refused`.
+// Hostile: the refusal, the announced ids that are never served, the slow relay. Restricted: a full address. Race: the
+// stop of the relays while a request is out and while 2 dials wait. Source of truth: the pool's own count on
+// `/metrics` (`bb_core_permits_bytes{pool="history"}`) against the bytes of each relay's history requests
+// (`relay_status.credit_bytes`), both in the message of a failure; `sessions FINAL`; the spec rule that a leaked permit
+// never returns, so a leak fails at the deadline. On the code before #1878 the 2 waiting dials held 1,250,000 B each,
+// the page reservation of a walk, until the idle sockets closed 600 s later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_pool_returns_to_zero() {
+    let db = TempDb::new().await;
+    let base = now_s() - 2 * 86_400;
+    let full = Server::spawn_with_paths_on(
+        FULL_AT,
+        Config {
+            corpus: synthetic_at(CORPUS, base),
+            relays: FULL,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![Class::Paged; FULL],
+            served_log: None,
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let others = Server::spawn_with_paths_on(
+        RELAYS_AT,
+        Config {
+            corpus: synthetic_at(5, base + 3_600),
+            relays: 0,
+            rate: Rate::off(),
+            hostile: vec![Hostile::AdvertisePopular, Hostile::Slow { bytes_per_s: 4 }],
+            classes: vec![Class::Nip77(Nip77::default()), Class::Paged],
+            served_log: None,
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    // Events that no other relay holds: its fetch asks it first.
+    let refusing = Server::spawn_with_paths_on(
+        RELAYS_AT,
+        Config {
+            corpus: synthetic_at(10, base + 7_200),
+            relays: 0,
+            rate: Rate::off(),
+            hostile: vec![Hostile::Refuse(Refusal::RateLimitedIds { retry_ms: None })],
+            classes: vec![Class::Nip77(Nip77::default())],
+            served_log: None,
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let named = |net: &bigbrotr_replay::Handle, prefix: &str| -> Vec<String> {
+        urls(net)
+            .iter()
+            .map(|u| u.replacen("ws://r", &format!("ws://{prefix}"), 1))
+            .collect()
+    };
+    let (full_urls, mut other_urls) = (named(&full, "f"), named(&others, "o"));
+    other_urls.extend(named(&refusing, "p"));
+    let all_urls = [full_urls.clone(), other_urls.clone()].concat();
+    let full_ids = probed(&db, &full_urls, &vec![Class::Paged; FULL]).await;
+    let other_ids = probed(
+        &db,
+        &other_urls,
+        &[
+            Class::Nip77(Nip77::default()),
+            Class::Paged,
+            Class::Nip77(Nip77::default()),
+        ],
+    )
+    .await;
+    let [advertise, slow, refused] = [other_ids[0], other_ids[1], other_ids[2]];
+    let mut env = history_env(&db, &all_urls);
+    let hosts: Vec<String> = all_urls
+        .iter()
+        .map(|u| {
+            let at = if full_urls.contains(u) {
+                FULL_AT
+            } else {
+                RELAYS_AT
+            };
+            format!("{}={at}", canonical(u).unwrap().host())
+        })
+        .collect();
+    for (key, value) in &mut env {
+        if *key == "BB_TEST_HOSTS" {
+            *value = hosts.join(",");
+        }
+    }
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    let addr = listening(&c).await;
+
+    wait_until(
+        "12 full relays ok and 2 open, a refused session, a failed fetch",
+        &c,
+        || async {
+            let mut ok = 0;
+            let mut waiting = 0;
+            for &r in &full_ids {
+                let s = statuses(&db, r).await;
+                ok += usize::from(s.iter().any(|s| s == "ok"));
+                waiting += usize::from(s == ["open"]);
+            }
+            let failed_fetch: u64 = db
+                .clickhouse()
+                .query("SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'neg' AND status = 'ok' AND missing > 0")
+                .bind(advertise)
+                .fetch_one()
+                .await
+                .unwrap();
+            ok == FULL - 2
+                && waiting == 2
+                && failed_fetch > 0
+                && statuses(&db, refused).await.iter().any(|s| s == "refused")
+        },
+    )
+    .await;
+    // The silence of 30 s ends each request of the slow relay, and the plan asks it again: the stop comes while one is
+    // out.
+    wait_until("a request of the slow relay out", &c, || async {
+        statuses(&db, slow)
+            .await
+            .last()
+            .is_some_and(|s| s == "open")
+    })
+    .await;
+    drop((full, others, refusing));
+    wait_until(
+        "the open session of the slow relay interrupted",
+        &c,
+        || async {
+            statuses(&db, slow)
+                .await
+                .last()
+                .is_some_and(|s| s == "interrupted")
+        },
+    )
+    .await;
+
+    // The idle reading, with the bytes of each relay's history requests beside the pool's own count.
+    let first = std::time::Instant::now();
+    loop {
+        let now = scrape(addr).await.unwrap();
+        let held: Vec<(i32, i64)> = db
+            .postgres()
+            .query(
+                "SELECT relay, credit_bytes FROM relay_status WHERE credit_bytes > 0 ORDER BY relay",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        let pool = now.get(&bytes("history")).copied();
+        if now.get("bb_store_cold_bytes") == Some(&0.0) && pool == Some(0.0) {
+            break;
+        }
+        assert!(
+            first.elapsed() < DEADLINE,
+            "history pool {pool:?} B; history bytes by relay {held:?}; full relays {full_ids:?}; log:\n{}",
+            c.log()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     idle_reads_zero(&c, addr).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
