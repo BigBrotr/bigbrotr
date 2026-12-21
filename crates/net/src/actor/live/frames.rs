@@ -606,8 +606,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     /// `stop`: every session on the socket ends at the last instant read (now, or where reading stopped), then a short
-    /// goodbye to the relay. The live session ends `ok` at `Stop::Clean` and `interrupted` at `Stop::Removed`; the
-    /// others end `interrupted`.
+    /// goodbye to the relay. The live session ends `ok` at `Stop::Clean` and `interrupted` at `Stop::Removed` or when
+    /// the handle dropped; the others end `interrupted`.
     pub(super) async fn goodbye(&mut self, c: &mut Conn) -> After {
         settle(c);
         let at = self.read_until(c);
@@ -615,11 +615,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.end(c, s, Status::Interrupted, at).await;
         }
         if let Some(live) = c.live.session.take() {
-            let status = match *self.stopped.borrow() {
+            let stop = *self.stopped.borrow();
+            let status = match stop {
                 Some(Stop::Clean) => Status::Ok,
                 Some(Stop::Removed) | None => Status::Interrupted,
             };
-            if status == Status::Interrupted {
+            // With no stop the handle dropped: collect ends with no clean stop (a lost schema lock, a lost engine)
+            // and writes no row of this end, and the repair of the next start closes the session
+            // (docs/spec/collect.md#start-stop-crash). A line would make it look closed.
+            if stop == Some(Stop::Removed) {
                 self.log_interrupted(live.id, Cause::Stop);
             }
             self.end(c, live, status, at).await;

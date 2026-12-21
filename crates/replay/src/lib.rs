@@ -706,8 +706,11 @@ impl Handle {
                 Some(format!("relay {relay} answers from a history store"))
             }
             Some(Hostile::BrokenAaaa) => Some("BrokenAaaa is only a mode at spawn".to_owned()),
-            Some(m) if r.path.is_some() && needs_own_listener(m).is_some() => {
-                needs_own_listener(m).map(|why| format!("relay {relay} has a path: {why}"))
+            Some(m)
+                if r.path.is_some()
+                    && let Some(why) = needs_own_listener(m) =>
+            {
+                Some(format!("relay {relay} has a path: {why}"))
             }
             Some(Hostile::TwoPorts(_)) if r.second.is_none() => {
                 Some("TwoPorts needs the second listener of a TwoPorts relay at spawn".to_owned())
@@ -722,8 +725,8 @@ impl Handle {
         Ok(())
     }
 
-    /// The relay behind its proxy is gone: from now on every upgrade gets HTTP 503 without `Retry-After`, and the
-    /// open sockets close.
+    /// The relay behind its proxy is gone: from now on every request, an upgrade or a NIP-11 GET, gets HTTP 503
+    /// without `Retry-After`, and the open sockets close.
     pub fn stop_backend(&self, relay: usize) {
         let mut r = lock(&self.shared.relays[relay]);
         r.backend_down = true;
@@ -1232,7 +1235,9 @@ impl Relay {
                     sub: sub.clone(),
                     filters: filters.clone(),
                 });
-                if let Some(answer) = hostile::refused_req(mode.as_ref(), &sub, &filters) {
+                if let Some(answer) =
+                    hostile::refused_req(mode.as_ref(), !authed.is_empty(), &sub, &filters)
+                {
                     // A refused `REQ` ends a subscription of the same id that was open (NIP-01: a `REQ` replaces it).
                     c.subs.remove(&sub);
                     c.send_text(&answer);

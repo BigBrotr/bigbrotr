@@ -4,7 +4,8 @@
 use std::io;
 use std::path::Path;
 
-use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::{Event, EventId, Kind, Method, PubKey, Received, RelayId, SessionId};
 use secp256k1::{Keypair, schnorr};
 
 /// The `created_at` of the first second of the generated events.
@@ -141,6 +142,20 @@ pub fn from_jsonl(path: &Path) -> io::Result<Vec<Event>> {
         .collect()
 }
 
+/// `raw` as a `REQ` copy of relay 0, with a permit of its own size from a pool of its own: the input of the full
+/// admission of `core` (`verify::admit`). `None` when the pool gives no permit of that size.
+pub fn received(raw: Vec<u8>) -> Option<Received> {
+    let len = u64::try_from(raw.len()).ok()?;
+    Some(Received {
+        relay: RelayId(0),
+        session: SessionId(0),
+        method: Method::Req,
+        raw: raw.into(),
+        recv_ms: 0,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len)?,
+    })
+}
+
 pub(crate) fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *state;
@@ -153,24 +168,14 @@ pub(crate) fn splitmix64(state: &mut u64) -> u64 {
 mod tests {
     use std::collections::HashSet;
 
-    use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::verify::{Reject, admit};
-    use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId};
+    use bigbrotr_core::{KindPolicy, Level};
 
     use super::*;
 
     /// The full admission of core: id and Schnorr signature.
     fn admitted(e: &Event) -> Result<(), Reject> {
-        let raw = e.to_json();
-        let len = u64::try_from(raw.len()).unwrap();
-        let r = Received {
-            relay: RelayId(0),
-            session: SessionId(0),
-            method: Method::Req,
-            raw: raw.into(),
-            recv_ms: 0,
-            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-        };
+        let r = received(e.to_json()).unwrap();
         admit(&r, &KindPolicy::all(Level::Full), 1 << 20, |_| None).map(|_| ())
     }
 
