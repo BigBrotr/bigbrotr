@@ -1,0 +1,183 @@
+//! The cut of a statistics answer and its one `cite` line (docs/spec/api.md#cut), and the keys that every
+//! statistics answer has (docs/spec/api.md#res-stats).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// What a statistics answer was computed from: with the same cut, the same request gives the same number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Cut {
+    /// The last insert day included, `YYYY-MM-DD`.
+    pub ins_max: String,
+    /// The version of the relay map that the tables were built with.
+    pub canon: u32,
+    /// The map version of the rows of removed months that a rebuild carried over; null when no removed month is
+    /// kept.
+    pub canon_removed: Option<u32>,
+    /// The import runs whose rows are in the counts (the `src` values).
+    pub imports: Vec<u16>,
+    pub config_hash: String,
+    pub schema: u32,
+    /// The version of the binary that built the answer.
+    pub software: String,
+}
+
+/// A statistics question as the CLI names it, with whether its tables keep each insert day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Question {
+    Events,
+    Replication(CountBy),
+    ActiveAuthors,
+    Deletions,
+    Overlap,
+    /// `stats relay <url>`.
+    Relay,
+}
+
+impl Question {
+    /// The word of `bigbrotr stats <word>`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Question::Events => "events",
+            Question::Replication(_) => "replication",
+            Question::ActiveAuthors => "active-authors",
+            Question::Deletions => "deletions",
+            Question::Overlap => "overlap",
+            Question::Relay => "relay",
+        }
+    }
+
+    /// Whether an answer at an earlier insert day is exact: false for the questions that keep only their last state
+    /// ("Where it is not" of docs/spec/api.md#cut), which answer `as_of` with `422`. `deletions` and `relay` take
+    /// `as_of`: with an `as_of` before the current cut, their parts from such tables are null with
+    /// `not kept per insert day`.
+    pub fn per_insert_day(self) -> bool {
+        match self {
+            Question::Replication(count_by) => count_by == CountBy::SeenAtAnyTime,
+            Question::ActiveAuthors | Question::Overlap => false,
+            Question::Events | Question::Deletions | Question::Relay => true,
+        }
+    }
+}
+
+/// What `replication` counts per event (docs/spec/statistics.md#replication-month).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CountBy {
+    /// The relays seen holding it at any time, a relay that removed it later included.
+    SeenAtAnyTime,
+    /// The same, less the relays whose latest removal has no `back` (v0.5).
+    HeldAtLastAudit,
+    /// Distinct content groups.
+    ContentGroups,
+}
+
+/// The denominator slot of `cite`, by the table of docs/spec/api.md#cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denominator {
+    /// `relays covered <covered> of <collected>`: the coverage of the month (and kind) that the table names.
+    Covered { covered: u64, collected: u64 },
+    /// `denominator none`: the question counts what was seen.
+    None,
+}
+
+/// The parts of a `cite` line that come from the question and its answer, not from the cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cited<'a> {
+    pub question: Question,
+    /// The filter as the text names it: `2026-11, kinds 1`; empty for none.
+    pub filter: &'a str,
+    /// The arguments of `bigbrotr stats <word>` that repeat the answer, `--as-of` left out:
+    /// `--month 2026-11 --kinds 1`; empty for none.
+    pub args: &'a str,
+    pub denominator: Denominator,
+}
+
+impl Cut {
+    /// The one `cite` format of docs/spec/api.md#cut:
+    /// `bigbrotr <version> · <question> <filter> · cut ins ≤ <ins_max> · map <canon>[ (removed months
+    /// <canon_removed>)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI
+    /// command that repeats the answer>`. The command ends with `--as-of <ins_max>` only for a question kept per
+    /// insert day, as any other gets `422` for it.
+    pub fn cite(&self, cited: &Cited<'_>) -> String {
+        let word = cited.question.word();
+        let removed = self
+            .canon_removed
+            .map(|v| format!(" (removed months {v})"))
+            .unwrap_or_default();
+        let imports = if self.imports.is_empty() {
+            "none".to_owned()
+        } else {
+            // `, ` and never `,`: a list of ids must not read as one number with a thousands separator.
+            let ids: Vec<String> = self.imports.iter().map(u16::to_string).collect();
+            ids.join(", ")
+        };
+        let denominator = match cited.denominator {
+            Denominator::Covered { covered, collected } => format!(
+                "relays covered {} of {}",
+                thousands(covered),
+                thousands(collected)
+            ),
+            Denominator::None => "denominator none".to_owned(),
+        };
+        let as_of = if cited.question.per_insert_day() {
+            format!(" --as-of {}", self.ins_max)
+        } else {
+            String::new()
+        };
+        format!(
+            "bigbrotr {software} · {asked} · cut ins ≤ {ins_max} · map {canon}{removed} · imports {imports} · \
+             config {config} · schema {schema} · {denominator} · {command}{as_of}",
+            software = self.software,
+            asked = joined(word, cited.filter),
+            ins_max = self.ins_max,
+            canon = self.canon,
+            config = self.config_hash,
+            schema = self.schema,
+            command = joined(&format!("bigbrotr stats {word}"), cited.args),
+        )
+    }
+}
+
+/// `head tail`, or `head` alone when `tail` is empty.
+fn joined(head: &str, tail: &str) -> String {
+    if tail.is_empty() {
+        head.to_owned()
+    } else {
+        format!("{head} {tail}")
+    }
+}
+
+/// `1,301`: the digits in groups of three, as the example of docs/spec/api.md#cut writes a count.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The keys of every statistics answer (docs/spec/api.md#res-stats): how complete its tables are, and its cut.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Answer {
+    /// The last insert day that the job finished, `YYYY-MM-DD`.
+    pub complete_to: String,
+    /// Null unless a table of the answer is being rebuilt; then the answer is its last good state.
+    pub rebuilding: Option<Rebuilding>,
+    pub cut: Cut,
+    /// The line to cite the answer with: [`Cut::cite`].
+    pub cite: String,
+}
+
+/// A table being rebuilt: the answer holds its last good state (docs/spec/statistics.md#rebuild).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Rebuilding {
+    /// The time the rebuild started.
+    pub since_ms: i64,
+    /// The last insert day of the state served, `YYYY-MM-DD`.
+    pub good_as_of: String,
+}

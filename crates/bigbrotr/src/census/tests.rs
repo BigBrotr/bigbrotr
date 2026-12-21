@@ -127,7 +127,7 @@ async fn checks_dial() {
         &store,
         held,
         &net,
-        false,
+        None,
         &Jump(AtomicI64::new(now)),
         &metrics,
         stop,

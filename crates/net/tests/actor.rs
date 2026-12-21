@@ -80,6 +80,7 @@ mod actor {
         no_eose_at_the_limit().await;
         no_eose_flood().await;
         eose_just_after_the_limit().await;
+        event_before_the_since_eose().await;
         stray_eoses().await;
         closed_at_the_limit().await;
         cut_at_the_limit().await;
@@ -560,6 +561,94 @@ mod actor {
                     method: Method::Live,
                     session: 2,
                     at: ms(31_000),
+                },
+                Seen::End {
+                    session: 2,
+                    method: Method::Live,
+                    status: Status::Ok,
+                    started,
+                    ended: ms(40_000),
+                    found: 1,
+                    messages: 1,
+                },
+            ]
+        );
+    }
+
+    /// An event after the late `EOSE` and before the `EOSE` of the `since` subscription that replaces the live one:
+    /// the 30 s of the replacement count from its `REQ`, so the event, 0.5 s after it and 30.5 s after the first
+    /// `REQ`, is a `req` copy of the session of the early events and starts no live session; the live session starts
+    /// at the `EOSE` of the replacement. Without the new wait at that `REQ`, the event would start the live session
+    /// (`first_event`) before the relay answered the replacement.
+    async fn event_before_the_since_eose() {
+        let (mut run, mut relay, asked) = scripted().await;
+        let ms = ms_after(&run, asked);
+        let events = fixtures::synthetic(3);
+        advance_to(asked, millis(10_000)).await;
+        write(&mut relay, &event_msg(&events[0])).await;
+        let mut got = vec![seen(&run.held().await), seen(&run.held().await)];
+        advance_to(asked, millis(30_001)).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let since = unix_s(ms(30_001));
+        assert_eq!(
+            read(&mut relay).await,
+            format!(r#"["REQ","live",{{"since":{since},"limit":0}}]"#)
+        );
+        advance_to(asked, millis(30_500)).await;
+        write(&mut relay, &event_msg(&events[1])).await;
+        got.push(seen(&run.held().await));
+        advance_to(asked, millis(31_000)).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        got.push(seen(&run.held().await));
+        got.push(seen(&run.held().await));
+        advance_to(asked, millis(32_000)).await;
+        write(&mut relay, &event_msg(&events[2])).await;
+        got.push(seen(&run.held().await));
+        advance_to(asked, millis(40_000)).await;
+        got.extend(run.stop(Stop::Clean).await.iter().map(seen));
+        let started = ms(31_000);
+        assert_eq!(
+            got,
+            [
+                Seen::Open {
+                    session: 1,
+                    method: Method::Req,
+                    filter: EARLY.to_owned(),
+                    at: ms(10_000),
+                },
+                Seen::Copy {
+                    id: events[0].id,
+                    method: Method::Req,
+                    session: 1,
+                    at: ms(10_000),
+                },
+                Seen::Copy {
+                    id: events[1].id,
+                    method: Method::Req,
+                    session: 1,
+                    at: ms(30_500),
+                },
+                // Two events and two `EOSE`s.
+                Seen::End {
+                    session: 1,
+                    method: Method::Req,
+                    status: Status::Interrupted,
+                    started: ms(10_000),
+                    ended: started,
+                    found: 2,
+                    messages: 4,
+                },
+                Seen::Open {
+                    session: 2,
+                    method: Method::Live,
+                    filter: format!(r#"{{"since":{since},"limit":0,"start":"since"}}"#),
+                    at: started,
+                },
+                Seen::Copy {
+                    id: events[2].id,
+                    method: Method::Live,
+                    session: 2,
+                    at: ms(32_000),
                 },
                 Seen::End {
                     session: 2,
