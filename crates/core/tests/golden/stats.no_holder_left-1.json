@@ -1,0 +1,63 @@
+{
+  "format": "bigbrotr.stats.no_holder_left/1",
+  "items": [
+    {
+      "month": "2026-09",
+      "kind": null,
+      "events": null,
+      "none_left": null,
+      "caused": null,
+      "not_audited": null,
+      "missing": {
+        "kind": "not recorded",
+        "events": "not recorded",
+        "none_left": "not recorded",
+        "caused": "not recorded",
+        "not_audited": "not recorded"
+      }
+    },
+    {
+      "month": "2026-10",
+      "kind": 1,
+      "events": 8810204,
+      "none_left": 388,
+      "caused": 19802,
+      "not_audited": 5904113
+    },
+    {
+      "month": "2026-11",
+      "kind": 1,
+      "events": 9104331,
+      "none_left": 412,
+      "caused": 20410,
+      "not_audited": 6120044
+    },
+    {
+      "month": "2026-11",
+      "kind": 7,
+      "events": 15220456,
+      "none_left": 1033,
+      "caused": 2210,
+      "not_audited": 9800120
+    }
+  ],
+  "meaning": "\"No audited holder still has it\": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.",
+  "params": {},
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "cut": {
+    "ins_max": "2026-12-09",
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.8.0"
+  },
+  "cite": "bigbrotr 0.8.0 · no-holder-left 2026-09..2026-11 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats no-holder-left --since 2026-09 --until 2026-11",
+  "next": null,
+  "plan": "stats.no_holder_left",
+  "as_of_ms": 1796812937104
+}

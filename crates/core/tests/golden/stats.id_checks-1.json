@@ -1,0 +1,58 @@
+{
+  "format": "bigbrotr.stats.id_checks/1",
+  "items": [
+    {
+      "relay": "wss://relay.example.com",
+      "month": "2026-11",
+      "announced": {
+        "served": 1152,
+        "not_served": 48,
+        "not_checkable": 12,
+        "not_served_rate": 0.04
+      },
+      "claimed_absent": {
+        "served": 3,
+        "not_served": 297,
+        "not_checkable": 40,
+        "served_rate": 0.01
+      }
+    },
+    {
+      "relay": "wss://relay.example.net",
+      "month": "2026-11",
+      "announced": {
+        "served": 12,
+        "not_served": 3,
+        "not_checkable": 0,
+        "not_served_rate": null
+      },
+      "claimed_absent": {
+        "served": 0,
+        "not_served": 40,
+        "not_checkable": 2,
+        "served_rate": 0.0
+      }
+    }
+  ],
+  "meaning": "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id.",
+  "params": {
+    "min_answers": 20
+  },
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "cut": {
+    "ins_max": "2026-12-09",
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.8.0"
+  },
+  "cite": "bigbrotr 0.8.0 · id-checks 2026-11 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · min_answers 20 · bigbrotr stats id-checks --month 2026-11 --as-of 2026-12-09",
+  "next": null,
+  "plan": "stats.id_checks",
+  "as_of_ms": 1796812937104
+}
