@@ -1,0 +1,1457 @@
+//! `lookup::relay`, `lookup::relays`, `lookup::checks` and `lookup::sessions` as the user `reader`
+//! (docs/spec/api.md#res-relays, docs/spec/api.md#res-relay): the registry from PostgreSQL, the census evidence of
+//! `checks` judged by `core::relay_state`, the sessions of collect. Each expected value is stated from the rows that
+//! the test writes (`world`) and the rule of the spec, or read by the test's own SQL, never from a lookup.
+
+use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::{CheckStatus, CheckType, Health, MissingWord, Network, RelayState};
+use bigbrotr_core::relay_state::{CheckReason, Words};
+use bigbrotr_core::session::Status as SessionStatus;
+use bigbrotr_core::{Access, Method};
+use bigbrotr_store::Store;
+use bigbrotr_store::lookup::{
+    self, CheckFilter, Collect, LookupError, RelayFilter, Relays, Scope, SessionFilter, Sort,
+};
+use bigbrotr_store::testkit::TempDb;
+
+use crate::fixture;
+use crate::world::{
+    self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, candidates, discovered, log, registry, rounds,
+    status, url,
+};
+
+async fn reader(db: &TempDb) -> Store {
+    db.store_as(&db.reader().await).await
+}
+
+fn ids(set: &[u32]) -> Vec<RelayId> {
+    set.iter().copied().map(RelayId).collect()
+}
+
+// Property: `twin` of wss://h is ws://h while ws://h is a relay of the registry that is not an alias; `twin` of
+// wss://a is null when ws://a is an alias of it, and ws://a is then in `aliases` beside every other address that the
+// relay map counts under wss://a; the alias address gives its own document with `alias_of` and no measurements. The
+// counts of the list are the registry totals, and `counts.addresses` is `lookup::address_counts` of the collected and
+// of the known relays. Read as `reader`; a URL outside the registry is `NoRelay`. Source of truth:
+// docs/spec/api.md#res-relay (`aliases`, `twin`, `alias_of`) and #res-relays (`counts`); the addresses also stated
+// from the rows below by hand.
+#[tokio::test]
+async fn relay_twin_and_counts() {
+    let db = fixture::database().await;
+    registry(
+        &db,
+        &[
+            R::active(1, "wss://h.example", 1, "up"),
+            R::active(2, "ws://h.example", 1, "up"),
+            R::active(3, "wss://a.example", 2, "up"),
+            R::active(4, "ws://a.example", 2, "up").alias_of(3),
+            R::active(5, "wss://a.example/inbox", 2, "up").alias_of(3),
+            R::active(6, "wss://b.example", 3, "up").state("dormant"),
+            R::active(7, "wss://c.example", 4, "up").state("blocked"),
+            R::active(8, "wss://d.example", 5, "flaky"),
+        ],
+    )
+    .await;
+    candidates(&db, &["wss://e.example", "wss://f.example"]).await;
+    // one address for 1 and 2, a CDN address for 3, an address of its own for 6; 8 reached no address
+    let open = |relay, host, at, ip: Option<&'static str>, cdn| Chk {
+        ip,
+        cdn,
+        family: Some("v4"),
+        ..Chk::census("open", relay, host, at, "ok").ms(100)
+    };
+    world::checks(
+        &db,
+        &[
+            open(1, 1, NOW - HOUR, Some("::ffff:192.0.2.1"), ""),
+            open(2, 1, NOW - HOUR, Some("::ffff:192.0.2.1"), ""),
+            open(3, 2, NOW - HOUR, Some("::ffff:192.0.2.2"), "cloudflare"),
+            open(6, 3, NOW - DAY, Some("::ffff:192.0.2.3"), ""),
+            Chk {
+                reason: "dns",
+                ..Chk::census("open", 8, 5, NOW - HOUR, "fail")
+            },
+        ],
+    )
+    .await;
+    // a run of refusals of 2 days on 2 and of 9 days on 3
+    for (relay, days) in [(2, 2), (3, 9)] {
+        status(
+            &db,
+            relay,
+            &Status {
+                socket: "refused",
+                at: NOW - MIN,
+                refused_since: Some(NOW - days * DAY),
+                ..Status::default()
+            },
+        )
+        .await;
+    }
+    let store = reader(&db).await;
+    let collect = discovered();
+
+    let h = lookup::relay(&store, &url("wss://h.example"), &collect, NOW)
+        .await
+        .unwrap();
+    assert_eq!(h.twin.as_deref(), Some("ws://h.example"));
+    assert_eq!(h.aliases, Vec::<String>::new());
+    assert_eq!(h.links.checks, "/v1/relays/wss/h.example/-/checks", "{h:?}");
+    let a = lookup::relay(&store, &url("wss://a.example"), &collect, NOW)
+        .await
+        .unwrap();
+    assert_eq!(a.twin, None);
+    assert_eq!(a.aliases, ["ws://a.example", "wss://a.example/inbox"]);
+    let alias = lookup::relay(&store, &url("ws://a.example"), &collect, NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            alias.state,
+            alias.alias_of.as_deref(),
+            alias.twin.as_deref()
+        ),
+        (
+            RelayState::Alias,
+            Some("wss://a.example"),
+            Some("wss://a.example")
+        )
+    );
+    assert!(!alias.collected && alias.latest.open.is_none() && alias.pace.is_none());
+    assert_eq!(alias.open_success.attempted, 0);
+    assert_eq!(
+        alias.missing.0,
+        [
+            ("live".to_owned(), MissingWord::NotCollected),
+            ("collection".to_owned(), MissingWord::NotCollected)
+        ]
+    );
+    let got = lookup::relay(&store, &url("wss://nowhere.example"), &collect, NOW).await;
+    assert!(matches!(got, Err(LookupError::NoRelay)), "{got:?}");
+
+    let list = lookup::relays(&store, &collect, &RelayFilter::default(), 100, None, NOW)
+        .await
+        .unwrap();
+    let c = &list.counts;
+    // collected: the active relays 1, 2, 3, 8; known: every row
+    assert_eq!(
+        (
+            c.collected,
+            c.known,
+            c.paused,
+            c.refusing,
+            c.candidates,
+            c.aliases
+        ),
+        (4, 8, 1, 1, 2, 2)
+    );
+    let want = lookup::address_counts(
+        &store,
+        &[ids(&[1, 2, 3, 8]), ids(&(1..=8).collect::<Vec<_>>())],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        [
+            (c.addresses.collected, c.addresses.collected_cdn),
+            (c.addresses.known, c.addresses.known_cdn)
+        ],
+        [
+            (want[0].addresses, want[0].cdn),
+            (want[1].addresses, want[1].cdn)
+        ]
+    );
+    // by hand: .1 and the CDN address .2 collected; .3 too in the known set
+    assert_eq!(
+        [
+            (c.addresses.collected, c.addresses.collected_cdn),
+            (c.addresses.known, c.addresses.known_cdn)
+        ],
+        [(1, 1), (2, 1)]
+    );
+    assert_eq!(list.matching, 4);
+    // collect off: no relay is collected, so no relay is counted paused or refusing either
+    let off = Collect {
+        runs: false,
+        relays: Relays::Discovered,
+    };
+    let list = lookup::relays(&store, &off, &RelayFilter::default(), 100, None, NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            list.matching,
+            list.counts.collected,
+            list.counts.paused,
+            list.counts.refusing
+        ),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(list.counts.addresses.collected, 0);
+}
+
+/// A refused `open` of the census at `at`: HTTP `http` on the upgrade, then the `read` that it skips.
+fn refused_round(relay: u32, host: u32, at: i64, http: u16) -> [Chk; 2] {
+    [
+        Chk::census("open", relay, host, at, "fail").http(http),
+        Chk::census("read", relay, host, at, "skip").reason("dependency"),
+    ]
+}
+
+/// An answered check of the census at `at`: `open` and `read` ok.
+fn answered(relay: u32, host: u32, at: i64) -> [Chk; 2] {
+    [
+        Chk::census("open", relay, host, at, "ok").ms(100),
+        Chk {
+            events: Some(1),
+            ..Chk::census("read", relay, host, at, "ok").ms(150)
+        },
+    ]
+}
+
+/// The refused answers of docs/spec/census.md#refused among `rows`: HTTP 429 or 403 on the upgrade, 503 with
+/// `Retry-After`, or a `read` closed `rate-limited`.
+fn is_refused(c: &Chk) -> bool {
+    match (c.kind, c.status, c.reason, c.http) {
+        ("open", "fail", "http", Some(429 | 403)) => true,
+        ("open", "fail", "http", Some(503)) => c.retry_after.is_some(),
+        ("read", "fail", "rate-limited", _) => true,
+        _ => false,
+    }
+}
+
+// Property: the words of a run of refused rounds are the one rule of docs/spec/census.md#refusals over the run that
+// the census wrote (`relay_status.refused_since`) and the answers of its rows: 6 days of 429 give `paused`, 8 days of
+// 429 `refuses`, 8 days of HTTP 403 with `cf-mitigated` `bot_protection`, and that relay is checked once a day
+// (`pace.base_interval_s` 86400); a `dormant` relay gives the `state_reason` of its newest change of state,
+// `refused-30d`. `refused.count` counts the refused answers of 7 days of both writers: a 503 with no `Retry-After` is
+// no refusal, a `read` closed `rate-limited` is one; `answer` is the newest with its headers, and `paused_until_ms`
+// only a pause still in force. Source of truth: docs/spec/api.md#res-relay (`refused`, `pace`, `state_reason`) and
+// docs/spec/census.md#refused, against the rows below.
+#[tokio::test]
+async fn refusal_words() {
+    let db = fixture::database().await;
+    registry(
+        &db,
+        &[
+            R::active(1, "wss://p.example", 1, "up"),
+            R::active(2, "wss://q.example", 2, "up"),
+            R::active(3, "wss://cf.example", 3, "up"),
+            R::active(4, "wss://dorm.example", 4, "up").state("dormant"),
+        ],
+    )
+    .await;
+    rounds(&db, NOW - 15 * DAY, NOW, &[]).await;
+    let mut rows = Vec::new();
+    for (relay, days, http) in [(1, 6, 429), (2, 8, 429), (3, 8, 403)] {
+        let since = NOW - days * DAY;
+        rows.extend(answered(relay, relay, since - HOUR));
+        let mut at = since;
+        while at < NOW - HOUR {
+            let mut round = refused_round(relay, relay, at, http);
+            if http == 403 {
+                round[0].cf_mitigated = Some("challenge");
+                round[0].server = Some("cloudflare");
+            } else {
+                round[0].retry_after = Some("600");
+                round[0].server = Some("nginx");
+            }
+            rows.extend(round);
+            at += 12 * HOUR;
+        }
+        status(
+            &db,
+            relay,
+            &Status {
+                socket: "refused",
+                at: NOW - MIN,
+                refused_since: Some(since),
+                // a pause still in force on 1 only
+                refused_until: Some(if relay == 1 {
+                    NOW + 10 * MIN
+                } else {
+                    NOW - HOUR
+                }),
+                ..Status::default()
+            },
+        )
+        .await;
+    }
+    // on 1, two hours before its last refusal: a 503 with no Retry-After (no refusal), and a read of collect closed
+    // `rate-limited` (a refusal of the other writer)
+    let last_1 = rows
+        .iter()
+        .filter(|c| c.relay == 1 && is_refused(c))
+        .map(|c| c.at)
+        .max()
+        .unwrap();
+    rows.push(Chk::census("open", 1, 1, last_1 - 2 * HOUR, "fail").http(503));
+    rows.push(Chk::collect("open", 1, 1, last_1 - 3 * HOUR, "ok"));
+    rows.push(Chk::collect("read", 1, 1, last_1 - 3 * HOUR, "fail").reason("rate-limited"));
+    world::checks(&db, &rows).await;
+    log(
+        &db,
+        4,
+        NOW - 40 * DAY,
+        (None, "active"),
+        Some("unknown"),
+        "validated",
+    )
+    .await;
+    log(
+        &db,
+        4,
+        NOW - 2 * DAY,
+        (Some("active"), "dormant"),
+        Some("unknown"),
+        "refused-30d",
+    )
+    .await;
+    // a later row that changes no state: the reason stays the one of the change
+    log(
+        &db,
+        4,
+        NOW - DAY,
+        (Some("dormant"), "dormant"),
+        Some("unknown"),
+        "round",
+    )
+    .await;
+    let store = reader(&db).await;
+    let collect = discovered();
+    let doc = |u: &'static str| {
+        let (store, collect) = (&store, &collect);
+        async move { lookup::relay(store, &url(u), collect, NOW).await.unwrap() }
+    };
+
+    let p = doc("wss://p.example").await;
+    let q = doc("wss://q.example").await;
+    let cf = doc("wss://cf.example").await;
+    assert_eq!(
+        [p.refused.words, q.refused.words, cf.refused.words],
+        [
+            Some(Words::Paused),
+            Some(Words::Refuses),
+            Some(Words::BotProtection)
+        ]
+    );
+    assert_eq!(
+        [p.refused.since_ms, q.refused.since_ms, cf.refused.since_ms],
+        [
+            Some(NOW - 6 * DAY),
+            Some(NOW - 8 * DAY),
+            Some(NOW - 8 * DAY)
+        ]
+    );
+    assert_eq!(
+        [p.refused.paused_until_ms, q.refused.paused_until_ms],
+        [Some(NOW + 10 * MIN), None]
+    );
+    for (doc, relay) in [(&p, 1), (&q, 2), (&cf, 3)] {
+        let refused: Vec<&Chk> = rows
+            .iter()
+            .filter(|c| c.relay == relay && is_refused(c) && c.at >= NOW - 7 * DAY)
+            .collect();
+        assert_eq!(world::n(refused.len()), doc.refused.count, "relay {relay}");
+        assert_eq!(doc.refused.last_ms, refused.iter().map(|c| c.at).max());
+    }
+    let answer = cf.refused.answer.as_ref().unwrap();
+    assert_eq!(
+        (
+            answer.http_status,
+            answer.cf_mitigated.as_deref(),
+            answer.server.as_deref(),
+            answer.retry_after.as_deref()
+        ),
+        (Some(403), Some("challenge"), Some("cloudflare"), None)
+    );
+    let answer = p.refused.answer.as_ref().unwrap();
+    assert_eq!(
+        (
+            answer.http_status,
+            answer.retry_after.as_deref(),
+            answer.server.as_deref()
+        ),
+        (Some(429), Some("600"), Some("nginx"))
+    );
+    // a refusal never changes health; 403 with cf-mitigated for 7 days is checked once a day, 429 every 30 min
+    assert_eq!((cf.health, cf.state), (Health::Up, RelayState::Active));
+    let pace = |d: &bigbrotr_core::doc::RelayDoc| {
+        let p = d.pace.as_ref().unwrap();
+        (p.base_interval_s, p.interval_s, p.stretched)
+    };
+    assert_eq!(pace(&cf), (86_400, 86_400, false));
+    assert_eq!(pace(&q), (1_800, 1_800, false));
+
+    let dorm = doc("wss://dorm.example").await;
+    assert_eq!(
+        (
+            dorm.state,
+            dorm.state_reason.as_str(),
+            dorm.refused.words,
+            pace(&dorm)
+        ),
+        (
+            RelayState::Dormant,
+            "refused-30d",
+            None,
+            (86_400, 86_400, false)
+        )
+    );
+    let list = lookup::relays(
+        &store,
+        &collect,
+        &RelayFilter {
+            scope: Scope::Known,
+            ..RelayFilter::default()
+        },
+        100,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!((list.counts.paused, list.counts.refusing), (1, 2));
+    let reason = |u: &str| {
+        list.items
+            .iter()
+            .find(|i| i.url == u)
+            .map(|i| i.state_reason.clone())
+            .unwrap()
+    };
+    assert_eq!(reason("wss://dorm.example"), "refused-30d");
+    assert_eq!(reason("wss://p.example"), "");
+}
+
+// Property: `open_success` counts the census rounds of 7 days by the outcome that `relay_state::judge` gives them
+// with the rows of both writers: a round whose fresh census `open` failed while a collect `live` row overlapped its
+// slice is `limited`, so is a 503 with no `Retry-After` while a socket to the host was open within 7 days of an
+// answered round; a round of a slice stored `unknown` is `unknown`; a refused upgrade is `refused`. A round of
+// collect alone, a slice answered only by a `live` row, a skipped check and a round older than 7 days are no census
+// round. With no failed round the four counts add up to `attempted`; the failed rounds are the rest of it. `limited`
+// counts the limited rounds of 24 h with the answer of the last. Source of truth: docs/spec/api.md#res-relay
+// (`open_success`, `limited`) and docs/spec/census.md#health-evidence, against the rows below.
+#[tokio::test]
+async fn open_success_counts() {
+    let db = fixture::database().await;
+    registry(
+        &db,
+        &[
+            R::active(1, "wss://o.example", 1, "up"),
+            R::active(2, "wss://f.example", 2, "flaky"),
+        ],
+    )
+    .await;
+    let unknown_at = NOW - 3 * DAY + MIN;
+    rounds(&db, NOW - 15 * DAY, NOW, &[unknown_at]).await;
+    let mut rows = Vec::new();
+    // answered: 8 days ago (outside the window), 6 and 5 days ago
+    for at in [NOW - 8 * DAY, NOW - 6 * DAY, NOW - 5 * DAY] {
+        rows.extend(answered(1, 1, at + MIN));
+    }
+    // limited by the 503 rule, 4 days ago: a socket to the host was open, the relay answered a day before
+    let mut b = refused_round(1, 1, NOW - 4 * DAY + MIN, 503);
+    b[0].host_sockets = 2;
+    rows.extend(b);
+    // unknown: an answered check in a slice stored unknown
+    rows.extend(answered(1, 1, unknown_at));
+    // refused, 2 days ago
+    rows.extend(refused_round(1, 1, NOW - 2 * DAY + MIN, 429));
+    // skipped by a pause, a day ago: no round
+    rows.push(Chk::census("open", 1, 1, NOW - DAY + MIN, "skip").reason("monitor"));
+    rows.push(Chk::census("read", 1, 1, NOW - DAY + MIN, "skip").reason("monitor"));
+    // collect alone, 20 h ago: three failed connections in one slice, a round of collect
+    for k in 0..3 {
+        rows.push(
+            Chk::collect("open", 1, 1, NOW - 20 * HOUR + MIN + k * 10_000, "fail")
+                .reason("timeout"),
+        );
+    }
+    // limited, 10 h ago: the census open timed out while the live socket got answers
+    let e = NOW - 10 * HOUR + MIN;
+    rows.push(Chk::census("open", 1, 1, e, "fail").reason("timeout"));
+    rows.push(Chk::census("read", 1, 1, e, "skip").reason("dependency"));
+    rows.push(Chk::live(1, 1, NOW - 10 * HOUR, NOW - 10 * HOUR + 4 * MIN));
+    // a slice answered by the live socket alone, 5 h ago
+    rows.push(Chk::live(1, 1, NOW - 5 * HOUR, NOW - 5 * HOUR + 4 * MIN));
+    // relay 2: answered 3 days ago (outside the unknown slice), then two failed rounds
+    rows.extend(answered(2, 2, NOW - 3 * DAY + 30 * MIN));
+    for at in [NOW - 2 * DAY + MIN, NOW - DAY + MIN] {
+        rows.push(Chk::census("open", 2, 2, at, "fail").reason("timeout"));
+        rows.push(Chk::census("read", 2, 2, at, "skip").reason("dependency"));
+    }
+    world::checks(&db, &rows).await;
+    let store = reader(&db).await;
+    let doc = lookup::relay(&store, &url("wss://o.example"), &discovered(), NOW)
+        .await
+        .unwrap();
+    let s = &doc.open_success;
+    // answered 6 and 5 days ago, limited 4 days and 10 h ago, unknown, refused
+    assert_eq!(
+        (s.attempted, s.ok, s.limited, s.unknown, s.refused),
+        (6, 2, 2, 1, 1)
+    );
+    assert_eq!(s.ok + s.limited + s.unknown + s.refused, s.attempted);
+    assert_eq!(doc.limited.count, 1);
+    let answer = doc.limited.answer.as_ref().unwrap();
+    assert_eq!(
+        (
+            answer.reason,
+            answer.http_status,
+            answer.retry_after.as_deref()
+        ),
+        (CheckReason::Timeout, None, None)
+    );
+    // the latest census open that ran: the one of 10 h ago
+    assert_eq!(
+        doc.latest.open.as_ref().map(|o| (o.at_ms, o.status)),
+        Some((e, CheckStatus::Fail))
+    );
+    let f = lookup::relay(&store, &url("wss://f.example"), &discovered(), NOW)
+        .await
+        .unwrap()
+        .open_success;
+    assert_eq!(
+        (f.attempted, f.ok, f.limited, f.unknown, f.refused),
+        (3, 1, 0, 0, 0)
+    );
+    // the failed rounds: the rest of attempted
+    assert_eq!(f.attempted - (f.ok + f.limited + f.unknown + f.refused), 2);
+}
+
+const ONION: &str = "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion";
+
+/// The 50 relays of the list: clearnet `wss://rNN.example` on a host each, every tenth a tor relay on one onion host;
+/// every 7th `dormant`, every 11th an alias of 1, every 13th `blocked`, the others `active` with the health
+/// `up`, `flaky`, `down`, `unknown` in turn.
+fn fifty() -> Vec<R> {
+    (1..=50_u32)
+        .map(|n| {
+            let health = ["up", "flaky", "down", "unknown"][usize::try_from(n % 4).unwrap()];
+            let r = if n % 10 == 0 {
+                R::active(n, &format!("ws://{ONION}/r{n:02}"), 100, health)
+            } else {
+                R::active(n, &format!("wss://r{n:02}.example"), n, health)
+            };
+            match n {
+                _ if n % 11 == 0 => r.alias_of(1),
+                _ if n % 7 == 0 => r.state("dormant"),
+                _ if n % 13 == 0 => r.state("blocked"),
+                _ => r,
+            }
+        })
+        .collect()
+}
+
+/// The census and collect rows of the list: three answered checks in 24 h for most relays (their `ms` differ), one
+/// answered check of 2 days ago for every fifth, a failed newest check for every eighth, an AUTH challenge for every
+/// sixth (of collect for every twelfth), and on relay 2 the `skip` checks of a refusal pause after its last check.
+fn fifty_rows(relays: &[R]) -> Vec<Chk> {
+    let mut rows = Vec::new();
+    for r in relays.iter().filter(|r| r.state != "alias") {
+        let (n, h) = (r.id, r.host);
+        if n % 5 == 4 {
+            rows.extend(answered(n, h, NOW - 2 * DAY));
+        } else {
+            for k in 1..=3_u32 {
+                let at = NOW - i64::from(k) * HOUR;
+                let mut a = answered(n, h, at);
+                a[0].ms = Some((n * 37) % 500 + 50 + k * 10);
+                a[1].ms = Some((n * 53) % 700 + 80 + k * 5);
+                rows.extend(a);
+            }
+        }
+        if n % 8 == 1 {
+            rows.push(Chk::census("open", n, h, NOW - 30 * MIN, "fail").reason("timeout"));
+            rows.push(Chk::census("read", n, h, NOW - 30 * MIN, "skip").reason("dependency"));
+        }
+        if n % 6 == 0 {
+            let at = NOW - 2 * HOUR + MIN;
+            let mut read = if n % 12 == 0 {
+                Chk::collect("read", n, h, at, "fail").reason("auth-required")
+            } else {
+                Chk::census("read", n, h, at, "fail").reason("auth-required")
+            };
+            read.auth = 1;
+            rows.push(read);
+        }
+    }
+    for at in [NOW - 20 * MIN, NOW - 10 * MIN] {
+        rows.push(Chk::census("open", 2, 2, at, "skip").reason("monitor"));
+        rows.push(Chk::census("read", 2, 2, at, "skip").reason("monitor"));
+    }
+    rows
+}
+
+/// Every URL of `filter`, page by page with `limit`, and `matching` of each page.
+async fn walk(
+    store: &Store,
+    collect: &Collect,
+    filter: &RelayFilter,
+    limit: usize,
+) -> (Vec<String>, Vec<u64>) {
+    let (mut urls, mut matching, mut after) = (Vec::new(), Vec::new(), None::<String>);
+    loop {
+        let page = lookup::relays(store, collect, filter, limit, after.as_deref(), NOW)
+            .await
+            .unwrap();
+        assert!(page.items.len() <= limit);
+        urls.extend(page.items.iter().map(|i| i.url.clone()));
+        matching.push(page.matching);
+        match page.next {
+            Some(n) => after = Some(n),
+            None => return (urls, matching),
+        }
+    }
+}
+
+/// The URLs of the relays `ids` in byte order of the URL, by the registry in PostgreSQL.
+async fn urls_of(db: &TempDb, sql_where: &str) -> Vec<String> {
+    db.postgres()
+        .query(
+            &format!("SELECT r.url FROM relay r LEFT JOIN relay_status s ON s.relay = r.id WHERE {sql_where} ORDER BY r.url COLLATE \"C\""),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// The ids of a ClickHouse query of one `UInt32` column, as an SQL list.
+async fn id_list(db: &TempDb, sql: &str) -> String {
+    let ids: Vec<u32> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    let ids: Vec<String> = ids.iter().map(u32::to_string).collect();
+    if ids.is_empty() {
+        "NULL".to_owned()
+    } else {
+        ids.join(", ")
+    }
+}
+
+// Property: every filter and every sort of the list gives the rows of the test's own SQL over the registry and the
+// checks, in that order, page by page, and `matching` is their number on every page. With collect off no relay is
+// collected; a list in `[collect] relays` collects only its `active` relays. A relay in a refusal pause, whose checks
+// are `skip`, keeps the `last_check_ms` of its last check before the pause. Hostile input: a `q` of SQL quotes
+// matches no URL and is no error; a cursor of another sort is `Cursor`. Source of truth: docs/spec/api.md#res-relays
+// (filters, `matching`, `collected`, `last_check_ms`, `open_ms_p50`), as SQL below.
+#[tokio::test]
+async fn relay_list_filters() {
+    let db = fixture::database().await;
+    let relays = fifty();
+    registry(&db, &relays).await;
+    for r in relays.iter().filter(|r| r.id % 3 != 2) {
+        let class = if r.id % 3 == 0 { "nip77" } else { "paged" };
+        status(
+            &db,
+            r.id,
+            &Status {
+                socket: "connected",
+                class: Some(class),
+                at: NOW - MIN,
+                ..Status::default()
+            },
+        )
+        .await;
+    }
+    let rows = fifty_rows(&relays);
+    world::checks(&db, &rows).await;
+    let store = reader(&db).await;
+    let collect = discovered();
+    let known = |f: RelayFilter| RelayFilter {
+        scope: Scope::Known,
+        ..f
+    };
+    let auth = id_list(
+        &db,
+        &format!(
+            "SELECT DISTINCT relay FROM checks WHERE type = 'read' AND auth_challenge = 1 \
+             AND at >= fromUnixTimestamp64Milli({})",
+            NOW - 30 * DAY
+        ),
+    )
+    .await;
+    let cases: Vec<(RelayFilter, Vec<String>)> = vec![
+        (
+            RelayFilter::default(),
+            urls_of(&db, "r.state = 'active'").await,
+        ),
+        (known(RelayFilter::default()), urls_of(&db, "true").await),
+        (
+            known(RelayFilter {
+                state: vec![RelayState::Dormant, RelayState::Blocked],
+                ..RelayFilter::default()
+            }),
+            urls_of(&db, "r.state IN ('dormant', 'blocked')").await,
+        ),
+        (
+            RelayFilter {
+                health: vec![Health::Flaky, Health::Down],
+                ..RelayFilter::default()
+            },
+            urls_of(&db, "r.state = 'active' AND r.health IN ('flaky', 'down')").await,
+        ),
+        (
+            known(RelayFilter {
+                network: vec![Network::Tor],
+                ..RelayFilter::default()
+            }),
+            urls_of(&db, "r.network = 'tor'").await,
+        ),
+        (
+            known(RelayFilter {
+                nip: Some(42),
+                ..RelayFilter::default()
+            }),
+            urls_of(&db, &format!("r.id IN ({auth})")).await,
+        ),
+        (
+            known(RelayFilter {
+                nip: Some(77),
+                ..RelayFilter::default()
+            }),
+            urls_of(&db, "s.class = 'nip77'").await,
+        ),
+        // no NIP-11 before v0.5: a declared NIP and a software match no relay
+        (
+            known(RelayFilter {
+                nip: Some(1),
+                ..RelayFilter::default()
+            }),
+            Vec::new(),
+        ),
+        (
+            known(RelayFilter {
+                software: Some("strfry".to_owned()),
+                ..RelayFilter::default()
+            }),
+            Vec::new(),
+        ),
+        (
+            known(RelayFilter {
+                q: Some("R1".to_owned()),
+                ..RelayFilter::default()
+            }),
+            urls_of(&db, "r.url ILIKE '%r1%'").await,
+        ),
+        (
+            known(RelayFilter {
+                q: Some("%' OR 1=1 --".to_owned()),
+                ..RelayFilter::default()
+            }),
+            Vec::new(),
+        ),
+        (
+            RelayFilter {
+                sort: Sort::Url,
+                ..RelayFilter::default()
+            },
+            urls_of(&db, "r.state = 'active'").await,
+        ),
+    ];
+    // one page of each filter, and the walk by pages of 7 of the two widest
+    for (i, (filter, want)) in cases.iter().enumerate() {
+        let limits: &[usize] = if i < 2 { &[500, 7] } else { &[500] };
+        for limit in limits {
+            let (got, matching) = walk(&store, &collect, filter, *limit).await;
+            assert_eq!(&got, want, "{filter:?} by {limit}");
+            assert!(
+                matching.iter().all(|m| *m == world::n(want.len())),
+                "{filter:?}: {matching:?}"
+            );
+        }
+    }
+
+    // the sorts with a value: the test's own medians and newest checks, then the relays with none by URL
+    let by_value = |sql: String| {
+        let db = &db;
+        async move {
+            let rows: Vec<(u32, i64)> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+            rows
+        }
+    };
+    let p50 = by_value(format!(
+        "SELECT relay, toInt64(assumeNotNull(quantileExactLow(0.5)(ms))) FROM checks WHERE type = 'open' AND status = 'ok' \
+         AND method < 128 AND at >= fromUnixTimestamp64Milli({}) GROUP BY relay",
+        NOW - DAY
+    ))
+    .await;
+    let last = by_value(
+        "SELECT relay, toInt64(toUnixTimestamp64Milli(max(at))) FROM checks WHERE type IN ('open', 'read') \
+         AND status != 'skip' AND method < 128 GROUP BY relay"
+            .to_owned(),
+    )
+    .await;
+    let all: Vec<(u32, String)> = relays.iter().map(|r| (r.id, r.url.clone())).collect();
+    let order = |values: &[(u32, i64)], lowest_first: bool| {
+        let mut v: Vec<(Option<i64>, String)> = all
+            .iter()
+            .map(|(id, url)| (values.iter().find(|x| x.0 == *id).map(|x| x.1), url.clone()))
+            .collect();
+        v.sort_by(|a, b| match (a.0, b.0) {
+            (Some(x), Some(y)) if lowest_first => x.cmp(&y).then(a.1.cmp(&b.1)),
+            (Some(x), Some(y)) => y.cmp(&x).then(a.1.cmp(&b.1)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.1.cmp(&b.1),
+        });
+        v.into_iter().map(|x| x.1).collect::<Vec<_>>()
+    };
+    for (sort, want) in [
+        (Sort::OpenMsP50, order(&p50, true)),
+        (Sort::LastCheck, order(&last, false)),
+    ] {
+        let filter = known(RelayFilter {
+            sort,
+            ..RelayFilter::default()
+        });
+        let (got, _) = walk(&store, &collect, &filter, 7).await;
+        assert_eq!(got, want, "{sort:?}");
+    }
+    let page = lookup::relays(
+        &store,
+        &collect,
+        &known(RelayFilter::default()),
+        500,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap();
+    let item = |id: u32| {
+        let u = &relays[usize::try_from(id - 1).unwrap()].url;
+        page.items.iter().find(|i| &i.url == u).unwrap()
+    };
+    // relay 2 in a refusal pause: its last check is the one of an hour ago, before the skipped ones
+    assert_eq!(
+        (item(2).last_check_ms, item(2).last_check_reason.as_deref()),
+        (Some(NOW - HOUR), None)
+    );
+    assert_eq!(
+        (item(9).last_check_ms, item(9).last_check_reason.as_deref()),
+        (Some(NOW - 30 * MIN), Some("timeout"))
+    );
+    assert_eq!(item(4).open_ms_p50, None);
+    assert_eq!(item(4).missing.0, Vec::new());
+    let dormant = item(7);
+    assert!(!dormant.collected);
+    assert_eq!(dormant.missing.0.len(), 4);
+
+    // collect off: no relay is collected
+    let off = Collect {
+        runs: false,
+        relays: Relays::Discovered,
+    };
+    let page = lookup::relays(&store, &off, &known(RelayFilter::default()), 500, None, NOW)
+        .await
+        .unwrap();
+    assert_eq!(page.matching, 50);
+    assert!(page.items.iter().all(|i| !i.collected));
+    let (got, _) = walk(&store, &off, &RelayFilter::default(), 7).await;
+    assert_eq!(got, Vec::<String>::new());
+    // a list collects its active relays only: 3 is active, 7 dormant
+    let listed = Collect {
+        runs: true,
+        relays: Relays::List(vec![url("wss://r03.example"), url("wss://r07.example")]),
+    };
+    let (got, _) = walk(&store, &listed, &RelayFilter::default(), 7).await;
+    assert_eq!(got, ["wss://r03.example"]);
+
+    // a cursor binds its filter: the next of one sort is no cursor of another
+    let next = lookup::relays(&store, &collect, &RelayFilter::default(), 3, None, NOW)
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    let other = RelayFilter {
+        sort: Sort::LastCheck,
+        ..RelayFilter::default()
+    };
+    let got = lookup::relays(&store, &collect, &other, 3, Some(&next), NOW).await;
+    assert!(matches!(got, Err(LookupError::Cursor)), "{got:?}");
+    // the form of docs/spec/api.md#pagination: the key of the third item (no events_30d before v0.4, then the URL),
+    // and the hash of the canonical JSON of the filter with its defaults
+    let third = &urls_of(&db, "r.state = 'active'").await[2];
+    let f = hex::encode(
+        &blake3::hash(b"{\"scope\":\"collected\",\"sort\":\"events_30d\"}").as_bytes()[..8],
+    );
+    assert_eq!(
+        next,
+        crate::b64_bits(format!("{{\"k\":[null,\"{third}\"],\"f\":\"{f}\"}}").as_bytes())
+    );
+}
+
+/// The cursor of docs/spec/api.md#pagination for the key `k` (JSON) of a page of the relay `relay` with no filter.
+fn cursor_of(relay: &str, k: &str) -> String {
+    let f =
+        hex::encode(&blake3::hash(format!("{{\"relay\":\"{relay}\"}}").as_bytes()).as_bytes()[..8]);
+    crate::b64_bits(format!("{{\"k\":{k},\"f\":\"{f}\"}}").as_bytes())
+}
+
+// Property: the checks page of a relay lists its rows of both writers and the rows of its host, never a `live` row
+// nor a row of another relay, newest first. An `open` item carries `phases_ms` (a phase not reached is null, never
+// 0), `family`, `ip` and `cdn`; a `read` item carries `events`; on a row of another type they are null. `type`,
+// `since` and `until` (seconds, both included) filter, and the walk by cursor gives every row once, also when a newer
+// row arrives between two pages (the race). Hostile input: a cursor whose key carries SQL text, with the hash of the
+// page, and a cursor of another relay, are `Cursor`. Source of truth: docs/spec/api.md#res-relay (`-/checks`) and
+// #pagination, against the rows below.
+#[tokio::test]
+async fn checks_page() {
+    let db = fixture::database().await;
+    registry(
+        &db,
+        &[
+            R::active(1, "wss://k.example", 1, "up"),
+            R::active(2, "wss://k.example/other", 1, "up"),
+            R::active(3, "wss://z.example", 3, "up"),
+        ],
+    )
+    .await;
+    let (t1, t2, t3, t4, t5) = (
+        NOW - HOUR,
+        NOW - 2 * HOUR,
+        NOW - 3 * HOUR,
+        NOW - 3 * HOUR - 30 * MIN,
+        NOW - 4 * HOUR,
+    );
+    let rows = vec![
+        Chk {
+            phases: [Some(18), Some(61), Some(72), Some(54)],
+            family: Some("v4"),
+            ip: Some("::ffff:192.0.2.9"),
+            cdn: "cloudflare",
+            ..Chk::census("open", 1, 1, t1, "ok").ms(187)
+        },
+        Chk {
+            events: Some(4),
+            ..Chk::census("read", 1, 1, t1, "ok").ms(243)
+        },
+        Chk {
+            phases: [Some(12), None, None, None],
+            reason_text: "no TCP connect in 10 s",
+            ..Chk::census("open", 1, 1, t2, "fail").reason("timeout")
+        },
+        Chk::census("read", 1, 1, t2, "skip").reason("dependency"),
+        Chk {
+            phases: [None, Some(30), Some(40), Some(20)],
+            family: Some("v6"),
+            ip: Some("2a01:4f8::1"),
+            ..Chk::collect("open", 1, 1, t3, "ok").ms(90)
+        },
+        Chk {
+            events: Some(7),
+            ..Chk::collect("read", 1, 1, t3, "ok")
+        },
+        Chk::live(1, 1, t4, t4 + MIN),
+        Chk {
+            relay: 0,
+            ..Chk::census("dns", 0, 1, t5, "ok")
+        },
+        Chk::census("open", 2, 1, t1, "ok"),
+        Chk::census("open", 3, 3, t1, "ok"),
+    ];
+    world::checks(&db, &rows).await;
+    let store = reader(&db).await;
+    let k = url("wss://k.example");
+    let page = |filter: CheckFilter, limit, after: Option<String>| {
+        let (store, k) = (&store, &k);
+        async move { lookup::checks(store, k, &filter, limit, after.as_deref()).await }
+    };
+    let all = page(CheckFilter::default(), 100, None).await.unwrap();
+    assert_eq!(
+        (all.relay.as_str(), all.plan.as_str(), all.next.as_deref()),
+        ("wss://k.example", "checks", None)
+    );
+    let seen: Vec<(CheckType, i64)> = all.items.iter().map(|i| (i.kind, i.at_ms)).collect();
+    assert_eq!(
+        seen,
+        [
+            (CheckType::Open, t1),
+            (CheckType::Read, t1),
+            (CheckType::Open, t2),
+            (CheckType::Read, t2),
+            (CheckType::Open, t3),
+            (CheckType::Read, t3),
+            (CheckType::Dns, t5)
+        ]
+    );
+    let [o1, r1, o2, r2, o3, r3, dns] = &all.items[..] else {
+        panic!("{:?}", all.items)
+    };
+    let phases = |i: &bigbrotr_core::doc::CheckItem| {
+        let p = i.phases_ms.as_ref().unwrap();
+        [p.dns, p.tcp, p.tls, p.upgrade]
+    };
+    assert_eq!(phases(o1), [Some(18), Some(61), Some(72), Some(54)]);
+    assert_eq!(phases(o2), [Some(12), None, None, None]);
+    assert_eq!(phases(o3), [None, Some(30), Some(40), Some(20)]);
+    assert_eq!(
+        (
+            o1.family.as_deref(),
+            o1.ip.as_deref(),
+            o1.cdn.as_deref(),
+            o1.ms,
+            o1.events
+        ),
+        (
+            Some("v4"),
+            Some("192.0.2.9"),
+            Some("cloudflare"),
+            Some(187),
+            None
+        )
+    );
+    assert_eq!(
+        (
+            o3.family.as_deref(),
+            o3.ip.as_deref(),
+            o3.cdn.as_deref(),
+            o3.round
+        ),
+        (Some("v6"), Some("2a01:4f8::1"), None, 0)
+    );
+    assert_eq!(
+        (o2.reason.as_deref(), o2.reason_text.as_deref(), o2.ms),
+        (Some("timeout"), Some("no TCP connect in 10 s"), None)
+    );
+    assert_eq!((r1.events, r2.events, r3.events), (Some(4), None, Some(7)));
+    for i in [r1, r2, r3, dns] {
+        assert_eq!(
+            (
+                i.phases_ms.as_ref(),
+                i.family.as_ref(),
+                i.ip.as_ref(),
+                i.cdn.as_ref()
+            ),
+            (None, None, None, None)
+        );
+    }
+    assert_eq!(
+        (dns.events, r2.status, r2.reason.as_deref()),
+        (None, CheckStatus::Skip, Some("dependency"))
+    );
+
+    let opens = page(
+        CheckFilter {
+            kind: Some(CheckType::Open),
+            ..CheckFilter::default()
+        },
+        100,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        opens.items.iter().map(|i| i.at_ms).collect::<Vec<_>>(),
+        [t1, t2, t3]
+    );
+    let window = CheckFilter {
+        since: Some(u64::try_from(t2 / 1000).unwrap()),
+        until: Some(u64::try_from(t1 / 1000).unwrap()),
+        ..CheckFilter::default()
+    };
+    let inside = page(window, 100, None).await.unwrap();
+    assert_eq!(
+        inside.items.iter().map(|i| i.at_ms).collect::<Vec<_>>(),
+        [t1, t1, t2, t2]
+    );
+
+    // the walk by pages of 2, with a newer row written after the first page: each older row once, in order
+    let first = page(CheckFilter::default(), 2, None).await.unwrap();
+    world::checks(&db, &[Chk::census("open", 1, 1, NOW - MIN, "ok")]).await;
+    let mut walked: Vec<(CheckType, i64)> = first.items.iter().map(|i| (i.kind, i.at_ms)).collect();
+    let mut after = first.next;
+    while let Some(c) = after {
+        let p = page(CheckFilter::default(), 2, Some(c)).await.unwrap();
+        walked.extend(p.items.iter().map(|i| (i.kind, i.at_ms)));
+        after = p.next;
+    }
+    assert_eq!(walked, seen);
+
+    // hostile cursors: SQL in the key with the right hash, a key of another form, another relay's cursor
+    for c in [
+        cursor_of(
+            "wss://k.example",
+            &format!("[{t1},\"open' OR 1=1 --\",1,1]"),
+        ),
+        cursor_of("wss://k.example", "[\"x\"]"),
+        cursor_of("wss://k.example/other", &format!("[{t1},\"open\",1,1]")),
+    ] {
+        let got = page(CheckFilter::default(), 2, Some(c.clone())).await;
+        assert!(matches!(got, Err(LookupError::Cursor)), "{c}: {got:?}");
+    }
+    assert!(!cursor_of("wss://k.example", &format!("[{t1},\"open\",1,1]")).is_empty());
+    let got = page(
+        CheckFilter::default(),
+        2,
+        Some(cursor_of(
+            "wss://k.example",
+            &format!("[{t1},\"open\",1,1]"),
+        )),
+    )
+    .await;
+    assert_eq!(
+        got.unwrap()
+            .items
+            .iter()
+            .map(|i| (i.kind, i.at_ms))
+            .collect::<Vec<_>>(),
+        [(CheckType::Read, t1), (CheckType::Open, t2)]
+    );
+    let got = lookup::checks(
+        &store,
+        &url("wss://nowhere.example"),
+        &CheckFilter::default(),
+        2,
+        None,
+    )
+    .await;
+    assert!(matches!(got, Err(LookupError::NoRelay)), "{got:?}");
+}
+
+// Property: the sessions page of an address lists its sessions, open ones with `ended_ms` null, by `started` newest
+// first; `method`, `status`, `since` and `until` filter, the walk by cursor gives each once. `live` of the relay
+// document counts its open live and history sessions and names the open live one; `copies` sums the `found` of its
+// closed `live` and `req` sessions (`d1`: ended in 24 h), the `neg` ones apart, and `rejected` over all closed
+// sessions. Source of truth: docs/spec/api.md#res-relay (`live`, `copies`, `-/sessions`), against the rows below.
+#[tokio::test]
+async fn sessions_page() {
+    let db = fixture::database().await;
+    registry(
+        &db,
+        &[
+            R::active(1, "wss://s.example", 1, "up"),
+            R::active(2, "wss://t.example", 2, "up"),
+        ],
+    )
+    .await;
+    status(
+        &db,
+        1,
+        &Status {
+            socket: "connected",
+            at: NOW - MIN,
+            ..Status::default()
+        },
+    )
+    .await;
+    let mut req = Ses::closed(11, 1, "req", NOW - 2 * DAY, NOW - 2 * DAY + HOUR, 20);
+    req.rejected = 2;
+    let mut neg = Ses::closed(12, 1, "neg", NOW - DAY, NOW - 23 * HOUR, 30);
+    neg.missing = 4;
+    let all = [
+        Ses::closed(10, 1, "live", NOW - 3 * DAY, NOW - 2 * DAY, 10),
+        req,
+        neg,
+        Ses::open(13, 1, "live", NOW - 2 * HOUR),
+        Ses::open(14, 1, "req", NOW - HOUR),
+        Ses::closed(15, 1, "live", NOW - 20 * HOUR, NOW - 10 * HOUR, 5),
+        Ses::closed(16, 2, "live", NOW - HOUR, NOW - MIN, 99),
+    ];
+    world::sessions(&db, &all).await;
+    let store = reader(&db).await;
+    let s = url("wss://s.example");
+    let page = |filter: SessionFilter, limit, after: Option<String>| {
+        let (store, s) = (&store, &s);
+        async move {
+            lookup::sessions(store, s, &filter, limit, after.as_deref())
+                .await
+                .unwrap()
+        }
+    };
+    let full = page(SessionFilter::default(), 100, None).await;
+    assert_eq!(
+        full.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        [14, 13, 15, 12, 11, 10]
+    );
+    let open = &full.items[0];
+    assert_eq!(
+        (
+            open.method,
+            open.access,
+            open.status,
+            open.ended_ms,
+            open.started_ms
+        ),
+        (
+            Method::Req,
+            Access::Anon,
+            SessionStatus::Open,
+            None,
+            NOW - HOUR
+        )
+    );
+    let n = full.items.iter().find(|i| i.id == 12).unwrap();
+    assert_eq!(
+        (n.ended_ms, n.found, n.missing, n.t_from, n.t_to),
+        (Some(NOW - 23 * HOUR), 30, 4, 100, 200)
+    );
+    let ids = |p: bigbrotr_core::doc::SessionsDoc| p.items.iter().map(|i| i.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(page(
+            SessionFilter {
+                method: Some(Method::Live),
+                ..SessionFilter::default()
+            },
+            100,
+            None
+        )
+        .await),
+        [13, 15, 10]
+    );
+    assert_eq!(
+        ids(page(
+            SessionFilter {
+                status: Some(SessionStatus::Ok),
+                ..SessionFilter::default()
+            },
+            100,
+            None
+        )
+        .await),
+        [15, 12, 11, 10]
+    );
+    let window = SessionFilter {
+        since: Some(u64::try_from((NOW - DAY) / 1000).unwrap()),
+        until: Some(u64::try_from((NOW - 2 * HOUR) / 1000).unwrap()),
+        ..SessionFilter::default()
+    };
+    assert_eq!(ids(page(window, 100, None).await), [13, 15, 12]);
+    let mut walked = Vec::new();
+    let mut after = None;
+    loop {
+        let p = page(SessionFilter::default(), 4, after).await;
+        walked.extend(p.items.iter().map(|i| i.id));
+        after = p.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(walked, [14, 13, 15, 12, 11, 10]);
+
+    let doc = lookup::relay(&store, &s, &discovered(), NOW).await.unwrap();
+    let live = doc.live.unwrap();
+    assert_eq!(
+        (
+            live.socket.as_str(),
+            live.sockets.live,
+            live.sockets.history,
+            live.session,
+            live.since_ms
+        ),
+        ("connected", 1, 1, Some(13), Some(NOW - 2 * HOUR))
+    );
+    let c = &doc.copies;
+    assert_eq!(
+        (c.d1, c.total, c.rejected, c.announced.d1, c.announced.total),
+        (5, 35, 2, 30, 30)
+    );
+    // a collected relay with no status row and no open session: the socket of a new row, no session
+    let t = lookup::relay(&store, &url("wss://t.example"), &discovered(), NOW)
+        .await
+        .unwrap();
+    let live = t.live.unwrap();
+    assert_eq!(
+        (
+            live.socket.as_str(),
+            live.sockets.live,
+            live.session,
+            live.since_ms
+        ),
+        ("probe", 0, None, None)
+    );
+}
+
+// Property: `pace` is the interval of the census `open` + `read` check of docs/spec/census.md#pace step 2: 30 min for
+// an answering relay, the smallest multiple of 30 min that keeps its host under 60 new connections an hour (40 active
+// relays: 60 min, `stretched`); for a `down` relay the larger of 900 and `core::retry::failure` of its run of failed
+// connections of both writers since its last answer, never stretched; `null` for a relay outside `[collect] relays`.
+// `alerts`: `SoleSourceHigh` above a share of 25%, `ListedRelayDown` for a listed relay `flaky` or `down` for 5 min,
+// since then. Source of truth: docs/spec/api.md#res-relay (`pace`, `alerts`), docs/spec/flow.md#alerts, the rows below.
+#[tokio::test]
+async fn relay_pace_and_alerts() {
+    let db = fixture::database().await;
+    let mut relays = vec![
+        R::active(1, "wss://big.example", 1, "flaky"),
+        R::active(2, "wss://down.example", 2, "down"),
+        R::active(3, "wss://new-down.example", 3, "down"),
+        R::active(4, "wss://out.example", 4, "up"),
+    ];
+    // 39 more active relays on the host of 1
+    relays.extend((5..44).map(|n| R::active(n, &format!("wss://big.example/p{n}"), 1, "up")));
+    registry(&db, &relays).await;
+    status(
+        &db,
+        1,
+        &Status {
+            socket: "connected",
+            at: NOW - 3 * HOUR,
+            sole_source: Some(0.31),
+            ..Status::default()
+        },
+    )
+    .await;
+    log(
+        &db,
+        1,
+        NOW - 2 * DAY,
+        (None, "active"),
+        Some("up"),
+        "validated",
+    )
+    .await;
+    log(
+        &db,
+        1,
+        NOW - 40 * MIN,
+        (Some("active"), "active"),
+        Some("flaky"),
+        "round",
+    )
+    .await;
+    log(
+        &db,
+        1,
+        NOW - 20 * MIN,
+        (Some("active"), "active"),
+        Some("down"),
+        "round",
+    )
+    .await;
+    // 2: answered 4 h ago, then failed connections of both writers from 2 h 30 to 1 h ago
+    let mut rows = answered(2, 2, NOW - 4 * HOUR).to_vec();
+    for at in [NOW - 150 * MIN, NOW - 2 * HOUR] {
+        rows.push(Chk::census("open", 2, 2, at, "fail").reason("timeout"));
+        rows.push(Chk::census("read", 2, 2, at, "skip").reason("dependency"));
+    }
+    rows.push(Chk::collect("open", 2, 2, NOW - HOUR, "fail").reason("port-closed"));
+    world::checks(&db, &rows).await;
+    let store = reader(&db).await;
+    let listed = Collect {
+        runs: true,
+        relays: Relays::List(vec![
+            url("wss://big.example"),
+            url("wss://down.example"),
+            url("wss://new-down.example"),
+        ]),
+    };
+    let doc = |u: &'static str, collect: Collect| {
+        let store = &store;
+        async move { lookup::relay(store, &url(u), &collect, NOW).await.unwrap() }
+    };
+    let pace = |d: &bigbrotr_core::doc::RelayDoc| {
+        d.pace.as_ref().map(|p| {
+            (
+                p.base_interval_s,
+                p.interval_s,
+                p.stretched,
+                p.host_active_relays,
+                p.host.clone(),
+            )
+        })
+    };
+    let big = doc("wss://big.example", listed.clone()).await;
+    assert_eq!(
+        pace(&big),
+        Some((1_800, 3_600, true, 40, "big.example".to_owned()))
+    );
+    assert_eq!(big.pace.as_ref().map(|p| p.host_ceiling_per_h), Some(60));
+    let alerts: Vec<(&str, i64, &str)> = big
+        .alerts
+        .iter()
+        .map(|a| (a.name.as_str(), a.since_ms, a.value.as_str()))
+        .collect();
+    assert_eq!(
+        alerts,
+        [
+            ("SoleSourceHigh", NOW - 3 * HOUR, "sole source 31.0%"),
+            ("ListedRelayDown", NOW - 40 * MIN + 5 * MIN, "flaky")
+        ]
+    );
+    // three failures over 1 h 30: the hourly step of the ladder
+    let down = doc("wss://down.example", listed.clone()).await;
+    assert_eq!(
+        pace(&down),
+        Some((3_600, 3_600, false, 1, "down.example".to_owned()))
+    );
+    assert!(down.alerts.is_empty(), "no log row: no start of the run");
+    // no failed connection: the floor of 900
+    let fresh = doc("wss://new-down.example", listed.clone()).await;
+    assert_eq!(pace(&fresh).map(|p| p.0), Some(900));
+    // outside the list: no census check, no pace; with "discovered" and collect off the census still measures it
+    assert_eq!(pace(&doc("wss://out.example", listed.clone()).await), None);
+    let off = Collect {
+        runs: false,
+        relays: Relays::Discovered,
+    };
+    let out = doc("wss://out.example", off.clone()).await;
+    assert_eq!(pace(&out).map(|p| p.1), Some(1_800));
+    assert!(out.alerts.is_empty() && out.live.is_none());
+    // not listed: no ListedRelayDown
+    let big = doc("wss://big.example", off).await;
+    assert_eq!(
+        big.alerts
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>(),
+        ["SoleSourceHigh"]
+    );
+}
+
+// Property: the links of the documents follow the relay path of docs/spec/api.md#relay-path: the canonical URL
+// after `scheme://` with `%` written `%25`, then the brackets of an IPv6 host `%5B` and `%5D`, then a path segment
+// that is exactly `-` written `%2D`. Hostile input: the six relays of the spec's test, whose paths look like
+// sub-resources or like substitutions. Source of truth: the table of docs/spec/api.md#relay-path.
+#[tokio::test]
+async fn relay_links_follow_the_relay_path() {
+    let db = fixture::database().await;
+    let cases = [
+        ("wss://example.com", "/v1/relays/wss/example.com"),
+        (
+            "wss://example.com/checks",
+            "/v1/relays/wss/example.com/checks",
+        ),
+        (
+            "wss://example.com/-/checks",
+            "/v1/relays/wss/example.com/%2D/checks",
+        ),
+        ("wss://example.com/%2D", "/v1/relays/wss/example.com/%252D"),
+        ("wss://example.com/%5B", "/v1/relays/wss/example.com/%255B"),
+        (
+            "ws://[2606:4700:4700::1111]:7777/nostr",
+            "/v1/relays/ws/%5B2606:4700:4700::1111%5D:7777/nostr",
+        ),
+    ];
+    let relays: Vec<R> = (1..)
+        .zip(&cases)
+        .map(|(n, (u, _))| R::active(n, url(u).as_str(), if n == 6 { 2 } else { 1 }, "up"))
+        .collect();
+    registry(&db, &relays).await;
+    let store = reader(&db).await;
+    let page = lookup::relays(
+        &store,
+        &discovered(),
+        &RelayFilter::default(),
+        100,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap();
+    for (u, path) in cases {
+        let item = page
+            .items
+            .iter()
+            .find(|i| i.url == url(u).as_str())
+            .unwrap();
+        assert_eq!(item.links.self_, path, "{u}");
+        let doc = lookup::relay(&store, &url(u), &discovered(), NOW)
+            .await
+            .unwrap();
+        assert_eq!(
+            [doc.links.checks, doc.links.docs, doc.links.sessions],
+            ["checks", "docs", "sessions"].map(|s| format!("{path}/-/{s}"))
+        );
+    }
+}

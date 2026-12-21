@@ -12,7 +12,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, EventId, Method};
 use serde::{Deserialize, Serialize};
 
-use super::{Body, LookupError, Reads};
+use super::{Body, LookupError, Reads, cursor};
 use crate::{Error, ch_error};
 
 /// The items of a page: by default the relays that served or announced the event, else the absent or the unknown
@@ -42,13 +42,6 @@ pub(super) struct Filter {
     at_ms: Option<i64>,
 }
 
-/// The cursor of docs/spec/api.md#pagination: the sort key of the last item given and the hash of the filter.
-#[derive(Serialize, Deserialize)]
-struct Cursor {
-    k: Key,
-    f: String,
-}
-
 /// The sort key of an item: (first time seen, relay, method, source) for `served` and `announced`, the relay for the
 /// others. One page holds one of the two forms.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -67,83 +60,29 @@ impl Filter {
         }
     }
 
-    /// The first 8 bytes of BLAKE3 over the canonical JSON of the filter (keys in their order, no space), as 16
-    /// lower-case hex characters. The values are hex, a word and a number: none needs an escape.
     fn hash(&self) -> String {
-        let at = self
-            .at_ms
-            .map_or(String::new(), |t| format!("\"at_ms\":{t},"));
-        let json = format!(
-            "{{{at}\"id\":\"{}\",\"presence\":\"{}\"}}",
-            self.id,
-            self.word.name()
-        );
-        hex::encode(
-            blake3::hash(json.as_bytes())
-                .as_bytes()
-                .get(..8)
-                .unwrap_or_default(),
-        )
-    }
-
-    /// `next`: base64url with no padding of `{"k", "f"}`, in this order.
-    fn cursor(&self, k: Key) -> String {
-        let c = Cursor { k, f: self.hash() };
-        // numbers and strings: serde_json has no error to give for them
-        b64url(&serde_json::to_vec(&c).unwrap_or_default())
+        let mut f = cursor::Fields::new();
+        f.insert("id", self.id.clone().into());
+        f.insert("presence", self.word.name().into());
+        if let Some(t) = self.at_ms {
+            f.insert("at_ms", t.into());
+        }
+        cursor::hash(&f)
     }
 
     /// The key of a cursor of a page of this filter; `Cursor` for any other text.
-    fn key(&self, cursor: &str) -> Result<Key, LookupError> {
-        let c: Cursor = from_b64url(cursor)
-            .and_then(|json| serde_json::from_slice(&json).ok())
-            .ok_or(LookupError::Cursor)?;
+    fn key(&self, text: &str) -> Result<Key, LookupError> {
+        let k: Key = cursor::key(text, &self.hash()).ok_or(LookupError::Cursor)?;
         let form = matches!(
-            (self.word, &c.k),
+            (self.word, &k),
             (Word::Seen, Key::Seen(..)) | (Word::Absent | Word::Unknown, Key::Other(_))
         );
-        if c.f == self.hash() && form {
-            Ok(c.k)
+        if form {
+            Ok(k)
         } else {
             Err(LookupError::Cursor)
         }
     }
-}
-
-const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-/// base64url with no padding (RFC 4648, section 5).
-fn b64url(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .zip([16u32, 8, 0])
-            .fold(0u32, |n, (b, shift)| n | (u32::from(*b) << shift));
-        for shift in [18u32, 12, 6, 0].into_iter().take(chunk.len() + 1) {
-            let six = usize::try_from((n >> shift) & 63).unwrap_or_default();
-            out.extend(B64URL.get(six).map(|c| char::from(*c)));
-        }
-    }
-    out
-}
-
-/// The bytes of a base64url text with no padding, as `b64url` writes it; `None` for any other text.
-fn from_b64url(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in text.bytes() {
-        let six = u32::try_from(B64URL.iter().position(|b| *b == c)?).ok()?;
-        // acc keeps at most 13 bits that count: fewer than 8 left, and 6 new
-        acc = ((acc << 6) | six) & 0x3fff;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
-        }
-    }
-    // a text of 4n + 1 characters leaves 6 bits; the encoder leaves fewer, all zero
-    (bits < 6 && acc & ((1 << bits) - 1) == 0).then_some(out)
 }
 
 /// One row of `bb.sightings_of`: a canonical relay, method, access and source.
@@ -532,7 +471,10 @@ pub(super) async fn sightings(
     }
     all.truncate(limit.saturating_add(1));
     let next = (all.len() > limit)
-        .then(|| all.get(limit - 1).map(|last| filter.cursor(key(last))))
+        .then(|| {
+            all.get(limit - 1)
+                .map(|last| cursor::next(key(last), &filter.hash()))
+        })
         .flatten();
     all.truncate(limit);
     let mut doc = empty(Provenance::All, Some(presence), Vec::new());

@@ -1,0 +1,209 @@
+//! The registry as the relay documents read it: PostgreSQL holds the identity, the state words and the status row
+//! of collect (docs/spec/data.md#relays, docs/spec/cli.md#relay), ClickHouse only copies of them. One statement gives
+//! every row, so the counts and the items of a list come from one state of the registry.
+
+use std::time::SystemTime;
+
+use bigbrotr_core::Class;
+use bigbrotr_core::doc::{Health, Network, RelayState};
+use bigbrotr_core::relay_state::{self, Relay, Words};
+use bigbrotr_core::url::RelayUrl;
+use tokio_postgres::Row as PgRow;
+
+use crate::census_reads::{Word, get};
+use crate::coverage::unix_ms;
+use crate::pg::Again;
+use crate::pg::rows::relay_status::Socket;
+use crate::{Error, Store, pg_error};
+
+/// What `[collect]` says of the relays (docs/spec/api.md#res-relays, `collected`; docs/spec/census.md#scope): whether
+/// the collect role runs, and which relays `[collect] relays` holds. The census follows the same key, so it also says
+/// which relays the census measures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Collect {
+    pub runs: bool,
+    pub relays: Relays,
+}
+
+/// The value of `[collect] relays`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Relays {
+    /// `"discovered"`: every `active` relay of the registry.
+    Discovered,
+    /// The relays that the list names.
+    List(Vec<RelayUrl>),
+}
+
+impl Collect {
+    /// `[collect] relays` holds the relay: the census measures it when it is `active` or `dormant`.
+    pub(super) fn holds(&self, url: &str) -> bool {
+        match &self.relays {
+            Relays::Discovered => true,
+            Relays::List(list) => list.iter().any(|u| u.as_str() == url),
+        }
+    }
+
+    /// Collect reads the relay now: the role runs, the relay is `active` and `[collect] relays` holds it.
+    pub(super) fn collects(&self, r: &Registered) -> bool {
+        self.runs && r.state == RelayState::Active && self.holds(&r.url)
+    }
+}
+
+/// One relay of the registry, with its status row of collect.
+#[derive(Clone, Debug)]
+pub(super) struct Registered {
+    pub(super) id: u32,
+    pub(super) url: String,
+    pub(super) network: Network,
+    pub(super) state: RelayState,
+    pub(super) health: Health,
+    /// The reason of the newest row of `relay_state_log` that changed the state; `""` with none.
+    pub(super) state_reason: String,
+    /// The URL of the target, for a relay in state `alias`.
+    pub(super) alias_of: Option<String>,
+    /// The id and the name of the host.
+    pub(super) host: (u32, String),
+    pub(super) discovered_ms: i64,
+    pub(super) discovered_source: String,
+    /// The status row of collect: none before collect wrote one.
+    pub(super) socket: Option<Socket>,
+    pub(super) class: Option<Class>,
+    pub(super) status_at_ms: Option<i64>,
+    pub(super) refused_until_ms: Option<i64>,
+    pub(super) refused_since_ms: Option<i64>,
+    pub(super) sole_source: Option<f32>,
+}
+
+impl Registered {
+    /// The words of the run of refusals that the census wrote (`refused_since`), with the facts of its refused
+    /// answers: `relay_state::words`, the one rule.
+    pub(super) fn words(
+        &self,
+        refused_403_only: bool,
+        cf_mitigated: bool,
+        now_ms: i64,
+    ) -> Option<Words> {
+        let run = Relay {
+            refused_since_ms: self.refused_since_ms,
+            refused_403_only,
+            cf_mitigated,
+            ..Relay::validated(now_ms)
+        };
+        relay_state::words(&run, now_ms)
+    }
+}
+
+const COLUMNS: &str = "r.id, r.url, r.network, r.state, r.health, coalesce(l.reason, ''), a.url, h.id, h.name, \
+     r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, s.sole_source \
+     FROM relay r \
+     JOIN host h ON h.id = r.host \
+     LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' \
+     LEFT JOIN relay_status s ON s.relay = r.id \
+     LEFT JOIN LATERAL (SELECT g.reason FROM relay_state_log g \
+                        WHERE g.relay = r.id AND g.from_state IS DISTINCT FROM g.to_state \
+                        ORDER BY g.at DESC LIMIT 1) l ON true";
+
+/// Every relay of the registry, the pseudo relays of the imports left out (they have no host), in id order.
+pub(super) async fn all(store: &Store) -> Result<Vec<Registered>, Error> {
+    let at = "read the registry";
+    let rows = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query(&format!("SELECT {COLUMNS} ORDER BY r.id"), &[])
+                .await
+                .map_err(pg_error(at))
+        })
+        .await?;
+    rows.iter().map(|r| registered(r, at)).collect()
+}
+
+/// The relay of `url`; `None` when the registry has no such relay.
+pub(super) async fn one(store: &Store, url: &str) -> Result<Option<Registered>, Error> {
+    let at = "read a relay of the registry";
+    let row = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query_opt(&format!("SELECT {COLUMNS} WHERE r.url = $1"), &[&url])
+                .await
+                .map_err(pg_error(at))
+        })
+        .await?;
+    row.map(|r| registered(&r, at)).transpose()
+}
+
+/// The rows of the candidate queue.
+pub(super) async fn candidates(store: &Store) -> Result<u64, Error> {
+    let at = "count the candidates";
+    let n: i64 = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query_one("SELECT count(*) FROM candidate", &[])
+                .await
+                .map_err(pg_error(at))
+        })
+        .await
+        .and_then(|r| get(&r, 0, at))?;
+    Ok(u64::try_from(n).unwrap_or(0))
+}
+
+/// Since when the `active` relay `id` has been `flaky` or `down` without a break, from `relay_state_log`: the first
+/// row of its newest run of such rows. `None` when no row puts it there.
+pub(super) async fn unwell_since(store: &Store, id: u32) -> Result<Option<i64>, Error> {
+    let at = "read the start of the flaky or down run of a relay";
+    let id = i32::try_from(id).unwrap_or(i32::MAX);
+    let since: Option<SystemTime> = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query_one(
+                "SELECT min(g.at) FROM relay_state_log g \
+                 WHERE g.relay = $1 AND g.health IN ('flaky', 'down') \
+                   AND g.at > coalesce((SELECT max(x.at) FROM relay_state_log x \
+                                        WHERE x.relay = $1 AND (x.health IS NULL OR x.health NOT IN ('flaky', 'down'))), \
+                                       '-infinity')",
+                &[&id],
+            )
+            .await
+            .map_err(pg_error(at))
+        })
+        .await
+        .and_then(|r| get(&r, 0, at))?;
+    Ok(since.map(unix_ms))
+}
+
+fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
+    let id: i32 = get(r, 0, at)?;
+    let host: i32 = get(r, 7, at)?;
+    let ms = |i| get::<Option<SystemTime>>(r, i, at).map(|t| t.map(unix_ms));
+    Ok(Registered {
+        id: u32::try_from(id).unwrap_or_default(),
+        url: get(r, 1, at)?,
+        network: get::<Word<Network>>(r, 2, at)?.0,
+        state: get::<Word<RelayState>>(r, 3, at)?.0,
+        health: get::<Word<Health>>(r, 4, at)?.0,
+        state_reason: get(r, 5, at)?,
+        alias_of: get(r, 6, at)?,
+        host: (u32::try_from(host).unwrap_or_default(), get(r, 8, at)?),
+        discovered_ms: unix_ms(get(r, 9, at)?),
+        discovered_source: get(r, 10, at)?,
+        socket: get(r, 11, at)?,
+        class: get::<Option<Word<Class>>>(r, 12, at)?.map(|w| w.0),
+        status_at_ms: ms(13)?,
+        refused_until_ms: ms(14)?,
+        refused_since_ms: ms(15)?,
+        sole_source: get(r, 16, at)?,
+    })
+}
+
+/// The `active` relays of the host `host`: the relays whose census connections its hourly ceiling holds.
+pub(super) async fn active_on(store: &Store, host: u32) -> Result<u64, Error> {
+    let at = "count the active relays of a host";
+    let host = i32::try_from(host).unwrap_or(i32::MAX);
+    let n: i64 = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query_one(
+                "SELECT count(*) FROM relay WHERE host = $1 AND state = 'active'",
+                &[&host],
+            )
+            .await
+            .map_err(pg_error(at))
+        })
+        .await
+        .and_then(|r| get(&r, 0, at))?;
+    Ok(u64::try_from(n).unwrap_or(0))
+}
