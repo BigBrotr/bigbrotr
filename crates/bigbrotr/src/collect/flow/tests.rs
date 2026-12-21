@@ -1481,13 +1481,13 @@ async fn lost_schema_lock_seen_at_once() {
 // Property: a schema lock lost with its connection is taken again at once on a new connection, with no ask. When the
 // hold cannot be proven again, the role is asked to end with no clean stop, never to pause: (1) a `migrate` applied
 // while no hold was there (the schema is newer than the binary): it took the lock in exclusive mode before the take of
-// the role, which waits behind it, and wrote its ledger row; (2) a session holds the lock in exclusive mode, as `migrate` does while it applies,
-// so no hold comes within `RETAKE`. (3) A `migrate` that waits with its live announcement: the new hold is kept
-// through the announcement and the role is asked to pause, which it makes with that hold; `migrate` applies only after
-// the role released it. Hostile: the backend of the lock ended by `pg_terminate_backend`. Race: the apply, the hold
-// and the announcement in the gap between two ticks. Sources of truth: pg_locks and pg_stat_activity; the ledger row
-// of a later migration and the `migrate` of the store; the key of the schema lock as #624 names it,
-// 0x6262736368656d61 ("bbschema").
+// the role, which waits behind it, and wrote its ledger row; (2) a session holds the lock in exclusive mode, as
+// `migrate` does while it applies, so no hold comes within `RETAKE`. (3) A `migrate` that waits with its live
+// announcement: the new hold is kept through the announcement and the role is asked to pause, which it makes with that
+// hold; `migrate` applies only after the role released it. Hostile: the backend of the lock ended by
+// `pg_terminate_backend`. Race: the apply, the hold and the announcement in the gap between two ticks. Sources of
+// truth: pg_locks and pg_stat_activity; the ledger row of a later migration and the `migrate` of the store; the key of
+// the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_taken_again() {
     let db = TempDb::new().await;

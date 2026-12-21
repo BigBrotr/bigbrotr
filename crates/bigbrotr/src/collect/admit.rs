@@ -1144,8 +1144,6 @@ impl Stage {
         items
     }
 
-    /// Sends `item`; a sighting that it holds then reaches the Tallies of its relay: the final row of a session
-    /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`).
     /// The evidence state and the registry host of `relay`, when collect writes `checks` rows and the relay has a host.
     fn host(&mut self, relay: RelayId) -> Option<(&mut Evidence, u32)> {
         let host = self.board.host(relay)?;
@@ -1160,6 +1158,8 @@ impl Stage {
         }
     }
 
+    /// Sends `item`; a sighting that it holds then reaches the Tallies of its relay: the final row of a session
+    /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`).
     async fn send(&self, item: Item) -> Result<(), Closed> {
         let sighting = match &item {
             Item::Copy(a, ..) => Some((a.relay(), a.event().id)),

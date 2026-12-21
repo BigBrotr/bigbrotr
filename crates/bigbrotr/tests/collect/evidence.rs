@@ -26,8 +26,8 @@ fn forms(text: &str) -> Vec<String> {
     ]
 }
 
-// evidence::logs_hold_no_relay_bytes. Property: the text of a `CLOSED` that answers a live `REQ` and the kept headers of
-// a refused upgrade reach the `checks` rows of collect (`reason_text`, `server`, `cf_mitigated`, `via`), and no log
+// evidence::logs_hold_no_relay_bytes. Property: the text of a `CLOSED` that answers a live `REQ` and the kept headers
+// of a refused upgrade reach the `checks` rows of collect (`reason_text`, `server`, `cf_mitigated`, `via`), and no log
 // line of collect at its most verbose level holds them, raw, JSON-escaped or hex-encoded. Source of truth: the markers
 // made here; docs/spec/census.md#check-result (the kept headers, `reason_text`); docs/spec/code.md#logs. Hostile: relay
 // 0 never sends `EOSE` and answers its live `REQ` with `CLOSED`; relay 1 answers each upgrade 403 with three marked

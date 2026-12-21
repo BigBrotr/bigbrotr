@@ -93,10 +93,10 @@ async fn no_tls(ip: Ipv4Addr) -> (u16, tokio::task::JoinHandle<()>) {
 // row `ok`, each new live connection one `read` row at the `at` of its `open` row, and each dial that the relay never
 // saw an `open` row `fail`; every row has `method` 128 (`collect-v1`), `round` 0 and the registry host of its relay.
 // Source of truth: the upgrades that each replay relay counted (`Counters::upgrades`), the live subscriptions it held;
-// docs/spec/collect.md#backoff ("collect's evidence for the census"). Race: relay 0 stops while its live session runs and
-// starts again, so its actor dials while nothing listens and then reconnects: a second live connection, whose `read`
-// row is its own. Restricted: a relay row with no host (`Board::add` with host 0) gives no row, and no refused row
-// stops the chain.
+// docs/spec/collect.md#backoff ("collect's evidence for the census"). Race: relay 0 stops while its live session runs
+// and starts again, so its actor dials while nothing listens and then reconnects: a second live connection, whose
+// `read` row is its own. Restricted: a relay row with no host (`Board::add` with host 0) gives no row, and no refused
+// row stops the chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn collect_rows_are_checks() {
     let db = TempDb::new().await;
@@ -187,11 +187,11 @@ async fn collect_rows_are_checks() {
 // evidence::open_row_fields. Property: the `open` row of each dial outcome holds the fields that
 // docs/spec/census.md#check-result names for it: `ok` with the phases, the address and its family, and `cdn` for an
 // address inside a range of the CDN list; `fail` `timeout` after the open limit with the TCP phase only; `tls` when the
-// answer to the `ClientHello` is no TLS; `port-closed`; `http` 503 with no `Retry-After`; `http` 429 with
-// `retry_after` kept; `http` 403 with `cf_mitigated`, `server` and `via` kept; `host_sockets` the sockets of collect to
-// the host when the dial started. Source of truth: the case table (each listener and mode made here, the CDN range of
-// the fixture); docs/spec/collect.md#backoff; dial::OPEN_TIMEOUT (10 s). Hostile: the refusals, the silent listener,
-// the HTTP answer to TLS. Race: the second relay of host h0 dials once the first holds its live socket.
+// answer to the `ClientHello` is no TLS; `port-closed`; `http` 503 with no `Retry-After`; `http` 429 with `retry_after`
+// kept; `http` 403 with `cf_mitigated`, `server` and `via` kept; `host_sockets` the sockets of collect to the host when
+// the dial started. Source of truth: the case table (each listener and mode made here, the CDN range of the fixture);
+// docs/spec/collect.md#backoff; dial::OPEN_TIMEOUT (10 s). Hostile: the refusals, the silent listener, the HTTP answer
+// to TLS. Race: the second relay of host h0 dials once the first holds its live socket.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn open_row_fields() {
     let db = TempDb::new().await;
