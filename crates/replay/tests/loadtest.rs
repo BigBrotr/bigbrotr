@@ -4511,7 +4511,7 @@ mod image {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
 
-    use super::{TempStack, fresh_name, stack};
+    use super::{TempStack, docker, fresh_name, stack};
 
     /// A source tree in the layout that tests/load/Dockerfile copies: the crate `bigbrotr-net` with the feature
     /// `test-dial` and the constant `MARK`, and the binary `bigbrotr`, which prints it. Every file has the time
@@ -4590,22 +4590,28 @@ mod image {
             self.0.stack.run(&["build", "collect"]).unwrap();
         }
 
-        /// What the binary of the service `collect` prints.
-        fn output(&self) -> String {
-            self.0
-                .stack
-                .run(&["run", "--rm", "--no-deps", "-T", "collect"])
+        /// The image of the service `collect` as the compose file names it for this project.
+        fn image(&self) -> String {
+            let doc: serde_json::Value =
+                serde_json::from_str(&self.0.stack.run(&["config", "--format", "json"]).unwrap())
+                    .unwrap();
+            doc["services"]["collect"]["image"]
+                .as_str()
                 .unwrap()
-                .trim()
                 .to_owned()
+        }
+
+        /// What the binary of that image prints. `docker run`, not `compose run`: the start of a service creates the
+        /// network of the project, and a busy host can have no address pool left for it.
+        fn output(&self) -> String {
+            docker(&["run", "--rm", &self.image()])
         }
     }
 
     impl Drop for TreeStack {
         fn drop(&mut self) {
-            let image = format!("bigbrotr-loadtest/bigbrotr:{}", self.0.stack.project());
             let _ = std::process::Command::new("docker")
-                .args(["rmi", "-f", &image])
+                .args(["rmi", "-f", &self.image()])
                 .output();
         }
     }
@@ -4649,5 +4655,121 @@ mod image {
         assert_eq!(stacks[3].output(), marks[3]);
         drop(stacks);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// The ClickHouse data volume of load test row 7: tests/load/row7.yaml over tests/load/compose.yaml
+/// (docs/spec/code.md#load-row7).
+mod volume {
+    use std::path::{Path, PathBuf};
+
+    use bigbrotr_replay::loadtest::ch::Ch;
+
+    use super::{TempStack, docker, fresh_name, stack};
+
+    /// The size of the volume file of the test. The entry point does not depend on it, and a small file starts fast.
+    const BYTES: u64 = 512 << 20;
+
+    /// The service `clickhouse` of tests/load/compose.yaml with the overlay of row 7, then the files `overrides`, in
+    /// a project and a folder of the test, on a new sparse volume file of `BYTES` in that folder.
+    fn volume_stack(overrides: &[&str]) -> TempStack {
+        let name = fresh_name();
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
+        let volume = dir.join("volume");
+        std::fs::create_dir_all(&volume).unwrap();
+        std::fs::File::create(volume.join("volume.img"))
+            .unwrap()
+            .set_len(BYTES)
+            .unwrap();
+        let load = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/load");
+        let mut stack =
+            stack::Stack::prepare(&load.join("compose.yaml"), &dir, &[], &[], "24GB", 0.0)
+                .unwrap()
+                .in_project(&name)
+                .and_file(&load.join("row7.yaml"));
+        for (i, text) in overrides.iter().enumerate() {
+            let file = dir.join(format!("override-{i}.yaml"));
+            std::fs::write(&file, text).unwrap();
+            stack = stack.and_file(&file);
+        }
+        stack.set_env("BB_LOAD_VOLUME_DIR", volume.display().to_string());
+        TempStack { stack, dir }
+    }
+
+    /// The output of the shell command `cmd` in the ClickHouse container of `t`.
+    fn sh(t: &TempStack, cmd: &str) -> String {
+        t.stack
+            .run(&["exec", "-T", "clickhouse", "sh", "-c", cmd])
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    // Property: the overlay of row 7 puts the data folder of ClickHouse on a file system of its own in the volume file,
+    // on a loop device of the size of the file, with no blocks kept for root, and ClickHouse takes that file system as
+    // its disk `default`: the free disk of the guards is that of the volume. Restricted:
+    // with no `privileged` the start fails, and the log of ClickHouse names the cause. Race: two stacks start at the
+    // same time, and each gets a loop device of its own: the device that `losetup -f` names can be taken by the other
+    // before the mount, and the entry point then tries the next one.
+    // Hostile: the file already holds the file system and the data of a start before, and a start again mounts them
+    // as they are, with no new file system over them. Source of truth: the block device and the file system that the
+    // kernel reports in each container (`df`, `blockdev`, `stat -f`), the superblock (`tune2fs -l`), `system.disks` of
+    // ClickHouse, and a row written before the restart.
+    #[test]
+    fn the_volume_of_row7_is_the_disk_of_clickhouse() {
+        let denied = volume_stack(&["services:\n  clickhouse:\n    privileged: false\n"]);
+        let err = denied.stack.start(&["clickhouse"]).unwrap_err().to_string();
+        let log = denied
+            .stack
+            .run(&["logs", "--no-color", "clickhouse"])
+            .unwrap();
+        assert!(
+            log.contains("the container needs privileged"),
+            "{err}\n{log}"
+        );
+        drop(denied);
+
+        let (a, b) = (volume_stack(&[]), volume_stack(&[]));
+        std::thread::scope(|s| {
+            let started = s.spawn(|| b.stack.start(&["clickhouse"]));
+            a.stack.start(&["clickhouse"]).unwrap();
+            started.join().unwrap().unwrap();
+        });
+        let device = "df --output=source /var/lib/clickhouse | tail -n 1";
+        let (dev_a, dev_b) = (sh(&a, device), sh(&b, device));
+        assert!(dev_a.starts_with("/dev/loop"), "{dev_a}");
+        assert!(dev_b.starts_with("/dev/loop"), "{dev_b}");
+        assert_ne!(dev_a, dev_b);
+        assert_eq!(
+            sh(&a, &format!("blockdev --getsize64 {dev_a}")),
+            BYTES.to_string()
+        );
+        assert_eq!(
+            sh(
+                &a,
+                &format!("tune2fs -l {dev_a} | grep '^Reserved block count:'")
+            ),
+            "Reserved block count:     0"
+        );
+        // The blocks of the file system and their size.
+        let fs = sh(&a, "stat -f -c '%b %S' /var/lib/clickhouse");
+        let n: Vec<u64> = fs.split(' ').map(|v| v.parse().unwrap()).collect();
+        let ch = Ch::parse(&a.stack.ch_url()).unwrap();
+        let total: u64 = ch
+            .query("SELECT total_space FROM system.disks WHERE name = 'default'")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(total, n[0] * n[1], "{fs}");
+
+        ch.query("CREATE TABLE default.kept (n UInt8) ENGINE = MergeTree ORDER BY n")
+            .unwrap();
+        ch.query("INSERT INTO default.kept VALUES (7)").unwrap();
+        let id = a.stack.run(&["ps", "-q", "clickhouse"]).unwrap();
+        docker(&["restart", id.trim()]);
+        a.stack.start(&["clickhouse"]).unwrap();
+        assert!(sh(&a, device).starts_with("/dev/loop"));
+        assert_eq!(ch.query("SELECT n FROM default.kept").unwrap().trim(), "7");
     }
 }
