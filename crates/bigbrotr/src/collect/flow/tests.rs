@@ -691,6 +691,8 @@ struct Role {
     map: admit::SharedMap,
     /// The tally of the stage summary, as the stage and the flow feed it.
     tally: Tally,
+    /// The governor's `neg`, as the flow gives it to the history runner.
+    neg: watch::Receiver<governor::Neg>,
     stopping: oneshot::Sender<()>,
     forward: tokio::task::JoinHandle<()>,
     stage: tokio::task::JoinHandle<()>,
@@ -794,11 +796,12 @@ impl Role {
             out.cold.clone(),
         )
         .await;
+        let (neg_tx, neg) = watch::channel(governor::State::START.neg);
         let flow = super::super::governed_flow(
             limits,
             Arc::clone(&actors),
             shares,
-            (out, epoch),
+            (out, epoch, neg_tx),
             (rows, refused_rx, Schema::new(schema, ask)),
             &StoreMetrics::default(),
             Summary {
@@ -833,6 +836,7 @@ impl Role {
             acks,
             map,
             tally,
+            neg,
             stopping,
             forward,
             stage,
@@ -1067,9 +1071,12 @@ fn from_row(t: &relay_status::Tick) -> Vec<String> {
 
 // Property: the governor of collect closes every live subscription at the collection guard, reading the engines as
 // the SQL user `collect`; after PostgreSQL ends its connections and takes no new one for two ticks, the first tick
-// after writes the row again. Source of truth: docs/spec/flow.md#governor (the collection guard closes every live
-// subscription; the row every tick); the guard of a free space below `disk_free_min` = 1 EiB by hand. Hostile:
-// PostgreSQL ends the connections of the governor; restricted: the user `collect`.
+// after writes the row again. The history runner gets the governor's `neg` of each tick: `hold` before the first,
+// `may_start` with no `wanted` row, `hold` at a tick that cannot read PostgreSQL, `may_start` again after it. Source of
+// truth: docs/spec/flow.md#governor (the collection guard closes every live subscription; the row every tick),
+// docs/spec/flow.md#neg (`hold` after a start until the first read and after a tick that cannot read the engines);
+// the guard of a free space below `disk_free_min` = 1 EiB by hand. Hostile: PostgreSQL ends the connections of the
+// governor; restricted: the user `collect`.
 #[tokio::test]
 async fn governor_closes_live_and_survives_a_postgres_restart() {
     let db = TempDb::new().await;
@@ -1103,8 +1110,14 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
     let base = wall_s();
     let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
 
+    assert_eq!(
+        *role.neg.borrow(),
+        governor::Neg::Hold,
+        "before the first tick"
+    );
     role.tick(at(0)).await;
     assert_eq!(row_at().await, Some((at(0), Live::Closed)));
+    assert_eq!(*role.neg.borrow(), governor::Neg::MayStart);
     role.live(*relay, Status::Interrupted).await;
 
     // PostgreSQL ends every connection of the database but the test's, and takes no new one for two ticks.
@@ -1118,6 +1131,7 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
         .await
         .unwrap();
     role.tick(at(10)).await;
+    assert_eq!(*role.neg.borrow(), governor::Neg::Hold, "no read of wanted");
     role.tick(at(20)).await;
     db.allow_connections(true).await;
     assert_eq!(
@@ -1127,6 +1141,7 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
     );
     role.tick(at(30)).await;
     assert_eq!(row_at().await, Some((at(30), Live::Closed)));
+    assert_eq!(*role.neg.borrow(), governor::Neg::MayStart);
     role.stop().await;
 }
 

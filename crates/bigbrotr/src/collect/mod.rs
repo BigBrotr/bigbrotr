@@ -332,6 +332,9 @@ impl Inputs<'_> {
             acks: acks_rx.clone(),
             running: writer.chain_running(),
         };
+        let keys = writer.wanted_keys();
+        // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
+        let (neg, neg_rx) = watch::channel(governor::State::START.neg);
         let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
         // No endpoint serves this registry: the admission metrics count on it until the served registry registers
         // them (#1329, then #1396).
@@ -396,7 +399,7 @@ impl Inputs<'_> {
                 governed,
                 Arc::clone(&actors),
                 shares,
-                (chain_out, epoch),
+                (chain_out, epoch, neg),
                 (rows, refused_rx, flow::Schema::new(schema, ask)),
                 &handles.store,
                 summary,
@@ -426,6 +429,8 @@ impl Inputs<'_> {
                 unserved,
                 hot,
                 tally,
+                neg: neg_rx,
+                keys,
             },
             self.setup.clone(),
         );
@@ -612,7 +617,8 @@ pub(super) fn shared<R>(
 }
 
 /// The governor of the role over the credit of the pool of `summary`, with its inputs: the cold bytes, the
-/// acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits).
+/// acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits),
+/// and its `neg` goes to the history runner on `neg` at each tick (docs/spec/flow.md#neg).
 /// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names, and reads `schema`
 /// at its tick. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row
 /// at each tick from `summary` (docs/spec/flow.md#status).
@@ -620,7 +626,11 @@ fn governed_flow(
     limits: governor::Limits,
     actors: flow::Actors,
     shares: flow::Shares,
-    (chain, epoch): (flow::ChainOut, watch::Sender<Duration>),
+    (chain, epoch, neg): (
+        flow::ChainOut,
+        watch::Sender<Duration>,
+        watch::Sender<governor::Neg>,
+    ),
     (rows, refused, schema): (rows::Rows, mpsc::UnboundedReceiver<RelayId>, flow::Schema),
     metrics: &StoreMetrics,
     summary: flow::Summary,
@@ -651,6 +661,7 @@ fn governed_flow(
         schema,
         summary,
         collect,
+        neg,
     }
 }
 
