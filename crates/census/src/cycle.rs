@@ -15,8 +15,16 @@
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
 //! waits for. Beside the rounds it validates the due candidates (`validate::pass`): at its start and after each
 //! stored epoch, so one pass a round, each one after the pass before has ended.
+//!
+//! Two versions never write at the same time (docs/spec/deploy.md#upgrade): a run holds the schema lock in shared mode
+//! on a connection named `bigbrotr census`, and reads the announcement of a `migrate` on it at each `TICK`. A live
+//! announcement pauses the run: it stops as at a stop, the chain commits the last closed round, the lock goes, and
+//! the census writes nothing until the announcement is gone; then it takes the lock again as at its start and goes on
+//! with its rounds.
 
 use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::url::RelayUrl;
@@ -24,9 +32,11 @@ use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain::{self, Clock};
+use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::writer::{CensusEpoch, CheckRow, Round, RoundRow};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
 
 use crate::Error;
 use crate::checks::{Checked, Checks, Net, system_time};
@@ -37,6 +47,11 @@ use crate::validate;
 pub const SLICE_MS: i64 = 300_000;
 /// The vantage id of this census: one census per database (docs/spec/data.md#census-tables, `rounds.monitor`).
 pub const MONITOR: u16 = 1;
+/// The tick of the census role, as of every role (docs/spec/code.md#roles): it reads the announcement of a `migrate`
+/// (docs/spec/deploy.md#upgrade).
+pub const TICK: Duration = Duration::from_secs(10);
+/// The census on the connection of its schema lock: `bigbrotr census`, the name a `migrate` that gives up prints.
+const ROLE: &str = "census";
 
 /// The end of the slice that holds `at_ms`: the next multiple of `SLICE_MS` after it.
 pub fn slice_end(at_ms: i64) -> i64 {
@@ -59,7 +74,7 @@ pub fn next_start(finished: i64, now_ms: i64) -> i64 {
 /// `clock` is set once the checks of the open round have ended. The first round starts at the time of the call. The
 /// round open at the stop is not stored, nor any of its checks, nor a closed round whose send the stop ends. A round
 /// whose registry, statuses or copies cannot be read is not stored either: its time is a gap, as at a stop, the next
-/// round takes its number, and the `dormant` relays it checked stay due (`Checks::stored`). `Err(ChainEnded)` when
+/// round takes its number, and the relays it checked stay due as before it (`Checks::stored`). `Err(ChainEnded)` when
 /// the chain no longer takes rows.
 pub async fn rounds<R: Resolve + Sync>(
     store: &Store,
@@ -78,9 +93,7 @@ pub async fn rounds<R: Resolve + Sync>(
         let finished = slice_end(started);
         let closed = async {
             let epoch = match checks.round(store, clock, started, finished).await {
-                Ok(Checked { rows, dormant }) => {
-                    held.epoch(&round, rows).await.map(|e| (e, dormant))
-                }
+                Ok(Checked { rows, seen }) => held.epoch(&round, rows).await.map(|e| (e, seen)),
                 Err(e) => Err(e),
             };
             clock.until(finished).await;
@@ -90,7 +103,7 @@ pub async fn rounds<R: Resolve + Sync>(
             () = &mut stop => return Ok(()),
             epoch = closed => epoch,
         };
-        let (mut epoch, dormant) = match closed {
+        let (mut epoch, seen) = match closed {
             Ok(closed) => closed,
             Err(e) => {
                 tracing::warn!(round = number, error = %e, "a round whose checks are not read is not stored");
@@ -115,8 +128,8 @@ pub async fn rounds<R: Resolve + Sync>(
             () = &mut stop => return Ok(()),
             sent = rows.send(epoch) => sent.map_err(|_| Error::ChainEnded)?,
         }
-        // The chain holds the round: it commits it, or the run ends. Only now are its dormant checks done.
-        checks.stored(dormant);
+        // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
+        checks.stored(seen);
         metrics.round_closed(finished, true);
         // u32 rounds of 5 min last 40,000 years.
         number = number.saturating_add(1);
@@ -124,9 +137,11 @@ pub async fn rounds<R: Resolve + Sync>(
     }
 }
 
-/// The census lock of a database and the number of the first round of the run that holds it.
+/// The census lock of a database, the schema lock in shared mode, and the number of the first round of the run that
+/// holds them.
 pub struct Held {
     lock: CensusLock,
+    schema: SchemaLock,
     first: u32,
 }
 
@@ -172,21 +187,62 @@ impl Held {
     }
 }
 
-/// Takes the census lock of the database of `store`, then reads the number of its last round. `Err(CensusLocked)`
-/// when another census holds the lock: the census exits 1.
+/// Takes the census lock of the database of `store`, which stops every insert of an earlier census
+/// (`Store::census_lock`), then the schema lock in shared mode (`schema`), then reads the number of its last round.
+/// `Err(CensusLocked)` when another census holds the lock: the census exits 1, and it waits for no `migrate`.
+/// `Err(Newer)` or `Err(Changed)` on a schema that this binary does not know: exit 2.
 pub async fn start(store: &Store) -> Result<Held, bigbrotr_store::Error> {
     let lock = store.census_lock().await?;
-    // After the take: no other census of this database holds the lock. That does not end an insert of an earlier
-    // census: ClickHouse finishes an INSERT that it took, also after its client was killed or lost the lock
-    // (docs/spec/data.md#writer-stopped). So a start right after a crash or a lost lock, also of the same Compose
-    // service, can read the last round before that row lands and use its number again. The store has no wait for
-    // such an insert yet (#1912).
+    let schema = schema(store).await?;
     let last = store.last_round().await?;
     Ok(Held {
         lock,
+        schema,
         // u32 rounds of 5 min last 40,000 years.
         first: last.saturating_add(1),
     })
+}
+
+/// The start step of every role (docs/spec/deploy.md#upgrade, the start table): the schema lock in shared mode, kept
+/// when no migration is announced and both ledgers are those of this binary. The ledgers are read under the lock, so
+/// no `migrate` applies between the read and the run. A migration announced or an older database: the lock goes, and
+/// the census waits for `migrate`, trying again each `TICK`; a newer database or a changed migration is the error.
+async fn schema(store: &Store) -> Result<SchemaLock, bigbrotr_store::Error> {
+    let mut said = None;
+    loop {
+        let why = match SchemaLock::shared(store, ROLE).await? {
+            None => "a migration is announced",
+            Some(lock) => {
+                if migrations::migrate(store, Mode::Check).await?.is_empty() {
+                    return Ok(lock);
+                }
+                lock.release().await?;
+                "the schema is older than this binary"
+            }
+        };
+        if said != Some(why) {
+            tracing::warn!(why, "the census waits for migrate");
+            said = Some(why);
+        }
+        tokio::time::sleep(TICK).await;
+    }
+}
+
+/// Paused for a migration (docs/spec/deploy.md#upgrade, step 2): the census holds no schema lock and writes nothing.
+/// At each `TICK` it reads the announcement on a connection with no lock, so a `migrate` that gives up never names
+/// it; once the announcement is gone it takes the schema lock again as at its start (`schema`). A `migrate` that
+/// applied leaves a newer schema: the error, and the census exits 2 until its new binary replaces it.
+async fn resumed(store: &Store) -> Result<SchemaLock, bigbrotr_store::Error> {
+    loop {
+        tokio::time::sleep(TICK).await;
+        match migrations::announcement(store).await {
+            Ok(None) => return schema(store).await,
+            Ok(Some(_)) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "the announcement of migrate is not read; read again at the next tick");
+            }
+        }
+    }
 }
 
 /// Runs the rounds of `held` on `clock` until `stop` resolves, with the checks of each round on `net`, through a census
@@ -196,9 +252,16 @@ pub async fn start(store: &Store) -> Result<Held, bigbrotr_store::Error> {
 /// docs/spec/census.md#scope) a validation pass on `net` runs beside them too, at the start and after each stored
 /// epoch once the pass before has ended; with a list of relays the candidates wait. After the stop the chain commits
 /// the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock ends, whatever the run
-/// waits for then: an open round or its checks, a held chain, a read of the registry counts, a validation pass, or
-/// the chain that sends an epoch again. The chain is stopped first, so the run sends no insert after the loss; an
-/// insert that the server took before it still lands (docs/spec/data.md#writer-stopped).
+/// waits for then: an open round or its checks, a held chain, a read of the registry counts, a validation pass, the
+/// chain that sends an epoch again, or a pause. The chain is stopped first, so the run sends no insert after the loss;
+/// an insert that the server took before it still lands (docs/spec/data.md#writer-stopped).
+///
+/// At each `TICK` the run reads the announcement of a `migrate` on the connection of its schema lock. A live one
+/// pauses it (docs/spec/deploy.md#upgrade, step 2): the run stops as at a stop (the open round is not stored, the
+/// chain commits the last closed round), releases the schema lock and writes nothing until the announcement is gone
+/// (`resumed`); then its rounds go on, numbered on from the last stored round. `Err(SchemaLost)` when the hold cannot
+/// be read: the run ends at once with no clean stop, as at a lost lock. A schema that this binary does not know after
+/// the pause is `Err(Store)`.
 pub async fn run<R: Resolve + Sync>(
     store: &Store,
     held: Held,
@@ -208,13 +271,68 @@ pub async fn run<R: Resolve + Sync>(
     metrics: &CensusMetrics,
     stop: impl Future<Output = ()>,
 ) -> Result<(), Error> {
+    tokio::pin!(stop);
+    let mut checks = Checks::new(net);
+    let mut held = held;
+    loop {
+        let paused = stretch(
+            store,
+            &held,
+            net,
+            &mut checks,
+            (validate, clock, metrics),
+            stop.as_mut(),
+        )
+        .await?;
+        if !paused {
+            return Ok(());
+        }
+        let Held { lock, schema, .. } = held;
+        if let Err(e) = schema.release().await {
+            tracing::warn!(error = %e, "the schema lock ended with its connection");
+        }
+        tracing::warn!(
+            "the census pauses for a migration: its last closed round is committed, and it writes nothing until the \
+             announcement is gone"
+        );
+        let schema = tokio::select! {
+            () = &mut stop => return Ok(()),
+            () = lock.lost() => return Err(Error::LockLost),
+            resumed = resumed(store) => resumed.map_err(Error::Store)?,
+        };
+        // The chain committed every round it took: the last one stored is the last of the database.
+        let last = store.last_round().await.map_err(Error::Store)?;
+        held = Held {
+            lock,
+            schema,
+            first: last.saturating_add(1),
+        };
+        tracing::info!(
+            round = held.first,
+            "the census goes on after the migration announcement"
+        );
+    }
+}
+
+/// The run of `held` from its start, or from the end of a pause, to a stop or a pause (`run`), on a census chain of its
+/// own. Returns whether a live announcement ended it, once the chain has committed what it took.
+async fn stretch<R: Resolve + Sync>(
+    store: &Store,
+    held: &Held,
+    net: &Net<R>,
+    checks: &mut Checks<'_, R>,
+    (validate, clock, metrics): (bool, &dyn Clock, &CensusMetrics),
+    stop: Pin<&mut impl Future<Output = ()>>,
+) -> Result<bool, Error> {
+    let schema = &held.schema;
     let writer = store.writer().await.map_err(Error::Store)?;
     let (acks, mut acked) = watch::channel(None);
     let (rows, rows_rx) = mpsc::channel(1);
     let mut chain = Chain(tokio::spawn(chain::census::run(rows_rx, writer, acks)));
-    let until_stop = async {
-        let mut checks = Checks::new(net);
-        let looped = rounds(store, &held, &mut checks, clock, &rows, metrics, stop);
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let until_end = async {
+        let looped = rounds(store, held, checks, clock, &rows, metrics, stop);
         let read = counts(store, metrics);
         let pass = validated(net, store, &held.lock, clock);
         tokio::pin!(looped, read, pass);
@@ -222,7 +340,7 @@ pub async fn run<R: Resolve + Sync>(
         let mut passing = validate;
         loop {
             tokio::select! {
-                ended = &mut looped => return ended,
+                ended = &mut looped => return ended.map(|()| false),
                 () = &mut read, if reading => reading = false,
                 () = &mut pass, if passing => passing = false,
                 Ok(()) = acked.changed() => {
@@ -233,20 +351,40 @@ pub async fn run<R: Resolve + Sync>(
                         passing = true;
                     }
                 }
+                _ = tick.tick() => match schema.announced().await {
+                    Ok(None) => {}
+                    Ok(Some(_)) => return Ok(true),
+                    Err(e) => {
+                        tracing::error!(error = %e, "the schema lock is not read: the census ends with no clean stop");
+                        return Err(Error::SchemaLost);
+                    }
+                },
+                () = schema.lost() => return Err(Error::SchemaLost),
             }
         }
     };
-    tokio::select! {
-        ended = until_stop => ended?,
+    let paused = tokio::select! {
+        ended = until_end => match ended {
+            Ok(paused) => paused,
+            Err(e) => {
+                chain.stop().await;
+                return Err(e);
+            }
+        },
         () = held.lock.lost() => return Err(chain.lost().await),
-    }
-    // The clean stop: the chain commits what it holds once the sender is gone.
+    };
+    // The clean stop, and the pause: the chain commits what it holds once the sender is gone.
     drop(rows);
     let committed = tokio::select! {
         ended = &mut chain.0 => ended,
         () = held.lock.lost() => return Err(chain.lost().await),
+        () = schema.lost() => {
+            chain.stop().await;
+            return Err(Error::SchemaLost);
+        }
     };
-    committed.map_err(|_| Error::ChainEnded)
+    committed.map_err(|_| Error::ChainEnded)?;
+    Ok(paused)
 }
 
 /// The task of the census chain of a run. It never outlives the run: a run that ends another way stops it.
@@ -256,9 +394,14 @@ impl Chain {
     /// Stops the chain and waits until it has stopped, so it sends no insert after the lock is lost. This does not
     /// stop an insert that the server already took.
     async fn lost(&mut self) -> Error {
+        self.stop().await;
+        Error::LockLost
+    }
+
+    /// Stops the chain and waits until it has stopped: the run ends with no clean stop.
+    async fn stop(&mut self) {
         self.0.abort();
         let _ = (&mut self.0).await;
-        Error::LockLost
     }
 }
 

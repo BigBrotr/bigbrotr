@@ -787,12 +787,14 @@ Not every fact changes at the same speed. Latency changes from minute to minute;
 
 | Check | Level | `active` · up / flaky | `active` · down | `dormant` | candidate | From |
 |---|---|---|---|---|---|---|
-| `open` + `read` | relay | every 30 min, on a fresh connection | the retry ladder of [collect.md#backoff](collect.md#backoff) (doubling from 2 s to 15 min in the first hour of failure, then 1 h, then 6 h), only for relays that collect does not read; for the others, collect's connection rows are the rounds | once a day | the attempt ladder of [validation](#validation) | v0.3 |
+| `open` + `read` | relay | every 30 min, on a fresh connection | the stages of the retry ladder of [collect.md#backoff](collect.md#backoff) at their largest wait (below), only for relays that collect does not read; for the others, collect's connection rows are the rounds | once a day | the attempt ladder of [validation](#validation) | v0.3 |
 | `nip11` | relay | 1 h (a `docs` row only on change) | at the first answered round | with the dormant re-check | at validation | v0.5 |
 | `http` | relay | 6 h (from the `open` of that round) | 6 h | with the dormant re-check | at validation | v0.5 |
 | `dns`, `ssl` | host | 6 h | 6 h | with the dormant re-check | at validation | v0.5 |
 | `net`, `geo` | address | on a new address or a new database edition | same | same | — | v0.5 |
 | `write` + `stored` + `retained` | relay | the `h` slot every 6 h, the `d` slot once a day, if on ([write probe](#write-probe)) | — | — | — | v0.5 |
+
+**An `active` · `down` relay.** Its interval is the largest wait of the stage of the retry ladder at its age: 15 min in the first hour, 1 h up to 24 h, then 6 h, at its fixed offset ([pace](#pace), rule 1). The age is the time since the newest row of its state log, the change into `down` or a later one; its failures are at least that old, so its stage is never a later one than collect's ladder. Why not the doubling of the first hour (2 s to 15 min): checks start at the start of a round, 5 min apart, so a wait under a round is not possible; and the census's own checks need about 1 h of failures for `down` ([life cycle](#health-evidence)), so that hour has mostly passed when the relay becomes `down`.
 
 All intervals are start values; the 7-day run of v1.0 sets the `open` + `read` interval from the run lengths of failures. A host-level check runs at the fastest cadence any relay of that host needs. A relay whose host is paused after a `refused` answer gets `skip` with reason `monitor` until the pause ends. A relay that refuses this installation with HTTP 403 for 7 days ([refusals](#refusals)) is checked once a day, like a `dormant` relay.
 

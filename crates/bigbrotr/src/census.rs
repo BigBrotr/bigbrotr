@@ -155,7 +155,7 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
     use bigbrotr_census::Error as E;
     match e {
         E::Store(e) => out.problem(&crate::store_problem(e), crate::store_exit(e)),
-        E::LockLost => Failure::unavailable(
+        E::LockLost | E::SchemaLost => Failure::unavailable(
             "census-lock-lost",
             "the census lost its lock".into(),
             e.to_string(),

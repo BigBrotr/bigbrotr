@@ -4,12 +4,13 @@
 //! The checks are SQL and replay counters read here, never values read from the census.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::checks::Net;
@@ -20,8 +21,10 @@ use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Handle, Hostile, Refusal, Server, fixtures};
 use bigbrotr_store::census::CensusLock;
+use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
+use tokio::time::Instant as Tick;
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary.
 const T0: i64 = 1_796_853_600_000;
@@ -108,12 +111,12 @@ impl Census {
             .unwrap();
     }
 
-    /// One validation pass at `ms`.
-    async fn pass_at(&self, ms: i64) {
+    /// One validation pass at `ms`, and its tally.
+    async fn pass_at(&self, ms: i64) -> validate::Tally {
         self.clock.set(ms);
         validate::pass(&self.net, &self.store, &self.lock, &self.clock)
             .await
-            .unwrap();
+            .unwrap()
     }
 }
 
@@ -462,12 +465,75 @@ async fn blocked_meanwhile() {
         // The answer that passes step 2 comes after the block.
         net.closed(0, "auth-required: members only");
     };
-    tokio::join!(census.pass_at(T0), block);
+    let (tally, ()) = tokio::join!(census.pass_at(T0), block);
     assert_eq!(
         relay(&db, &url).await,
         Some(("blocked".into(), "unknown".into(), 0))
     );
     assert_eq!(candidate(&db, &url).await, None);
+    assert_eq!(
+        tally,
+        validate::Tally {
+            taken: 1,
+            ..validate::Tally::default()
+        }
+    );
+}
+
+// Property: a census failure made on the count of a candidate that a `relay add` attempt changed meanwhile is written
+// by neither writer: the candidate keeps the one failure of `relay add` (its count, its reason, its next attempt), and
+// the tally of the pass counts the census attempt as `taken`, in no other column. Source of truth:
+// docs/spec/census.md#registry-writes (each writer of a URL takes its lock and reads its rows only then) and the
+// ladder of docs/spec/census.md#validation; the write of `relay add` through `Coordination::relay_added`, the rows
+// read here with SQL.
+#[tokio::test]
+async fn failure_overlapped_by_relay_add() {
+    let db = TempDb::new().await;
+    let net = Server::spawn(config(0, vec![Hostile::NoEose]))
+        .await
+        .unwrap();
+    let mut hosts = Fixed::default();
+    let url = named(&net, 0, "overlap", &mut hosts);
+    let census = Census::new(&db, hosts).await;
+    census
+        .candidates(std::slice::from_ref(&url), "test", T0)
+        .await;
+    let add = async {
+        req_reached(&net, 0).await;
+        // The failure of an attempt of `relay add` on the same count 0, written while the census attempt runs.
+        let failure = bigbrotr_net::validate::Failure {
+            reason: bigbrotr_core::relay_state::CheckReason::Http,
+            http_status: Some(502),
+        };
+        let v = validate::written(0, &validate::Outcome::Failed(failure), T0 + 1).unwrap();
+        assert!(
+            Coordination::connect(&db.postgres_url())
+                .await
+                .unwrap()
+                .relay_added(&url, &Manual::new(T0 + 1), &v)
+                .await
+                .unwrap()
+        );
+        // The census attempt fails after it: the socket ends before an answer.
+        net.kill(0).await;
+    };
+    let (tally, ()) = tokio::join!(census.pass_at(T0), add);
+    assert_eq!(
+        candidate(&db, &url).await,
+        Some((
+            1,
+            Some(T0 + 1 + 10 * MIN),
+            Some("http 502".into()),
+            "waiting".into()
+        ))
+    );
+    assert_eq!(
+        tally,
+        validate::Tally {
+            taken: 1,
+            ..validate::Tally::default()
+        }
+    );
 }
 
 // Property: the attempts of the census count in the budget it shares with collect: a candidate on a host that has a
@@ -583,4 +649,187 @@ async fn lock_lost_mid_attempt() {
         candidate(&db, &url).await,
         Some((0, Some(T0), None, "waiting".into()))
     );
+}
+
+/// The time of a pass and of its table on tokio's paused clock, from `start`, at `base_ms` of the wall clock. Each sleep
+/// of the table keeps its deadline in `waits` until it ends or drops, so the test knows the next turn of the pace.
+struct Turns {
+    start: Tick,
+    base_ms: i64,
+    waits: Arc<Mutex<BTreeMap<Tick, usize>>>,
+}
+
+impl Turns {
+    fn ms(&self) -> i64 {
+        self.base_ms + i64::try_from(self.start.elapsed().as_millis()).unwrap()
+    }
+
+    /// The wall time of a tokio instant of the pass, in Unix ms.
+    fn unix_ms(&self, at: Tick) -> i64 {
+        self.base_ms + i64::try_from((at - self.start).as_millis()).unwrap()
+    }
+
+    /// The sleeps that run now and the earliest deadline among them.
+    fn waiting(&self) -> (usize, Option<Tick>) {
+        let waits = self.waits.lock().unwrap();
+        (waits.values().sum(), waits.keys().next().copied())
+    }
+}
+
+/// A sleep of the table, counted in `waits` while it runs.
+struct Wait {
+    sleep: Pin<Box<tokio::time::Sleep>>,
+    deadline: Tick,
+    waits: Arc<Mutex<BTreeMap<Tick, usize>>>,
+}
+
+impl Future for Wait {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.sleep.as_mut().poll(cx)
+    }
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        let mut waits = self.waits.lock().unwrap();
+        if let Some(n) = waits.get_mut(&self.deadline) {
+            *n -= 1;
+            if *n == 0 {
+                waits.remove(&self.deadline);
+            }
+        }
+    }
+}
+
+impl Clock for Turns {
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        self.ms()
+    }
+
+    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let deadline = Tick::now() + wait;
+        *self.waits.lock().unwrap().entry(deadline).or_default() += 1;
+        Box::pin(Wait {
+            sleep: Box::pin(tokio::time::sleep_until(deadline)),
+            deadline,
+            waits: Arc::clone(&self.waits),
+        })
+    }
+}
+
+impl chain::Clock for Turns {
+    fn now_ms(&self) -> i64 {
+        self.ms()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let after = Duration::from_millis(u64::try_from(at_ms - self.base_ms).unwrap_or(0));
+        Box::pin(tokio::time::sleep_until(self.start + after))
+    }
+}
+
+// Property: at the census gap of 200 ms (the key 20), a validation pass over the seed list of a release, 6 candidates
+// each on a host and an address of its own, opens them at least 200 ms apart, and each passes: the parallel attempts of
+// a pass (up to 200 hosts at once) never open together. The paused clock moves to the next turn only while every
+// attempt in flight waits for one or has its answer, so no timeout of an attempt runs while it moves. Source of truth:
+// docs/spec/census.md#pace, rule 6 ("Every open of the census, for a check or for a validation attempt, waits for its
+// turn ... 200 ms at the default 20"); the instants of the upgrades that the replay relays counted, on the test clock;
+// the rows read with SQL.
+#[tokio::test]
+async fn seeds_paced() {
+    const SEEDS: usize = 6;
+    let gap = Duration::from_millis(200);
+    let db = TempDb::new().await;
+    let mut hosts = Fixed::default();
+    let mut nets = Vec::new();
+    let mut urls = Vec::new();
+    for i in 0..SEEDS {
+        let ip = Ipv4Addr::new(127, 1, 7, u8::try_from(i + 1).unwrap());
+        let net = Server::spawn_on(ip, config(1, Vec::new())).await.unwrap();
+        urls.push(named(&net, 0, &format!("seed{i}"), &mut hosts));
+        nets.push(net);
+    }
+    let store = db.store_as("census").await;
+    let lock = store.census_lock().await.unwrap();
+    lock.seed(&validate::seeds(&urls, T0), "0.3.0", at(T0))
+        .await
+        .unwrap();
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    // From here the clock is tokio's, paused, and moves only by `advance`: a blocking task that runs keeps the runtime
+    // from moving it by itself (tokio::time::pause, "Preventing auto-advance").
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let blocker = tokio::task::spawn_blocking(move || {
+        let _ = held.recv();
+    });
+    tokio::time::pause();
+    let turns = Arc::new(Turns {
+        start: Tick::now(),
+        base_ms: T0,
+        waits: Arc::default(),
+    });
+    let clock: Arc<dyn Clock> = turns.clone();
+    let net = Net::new(
+        Guard::default(),
+        hosts,
+        Table::new(Arc::clone(&clock), &NetMetrics::default()),
+        clock,
+        coordination,
+        gap,
+    );
+    let first = Instant::now();
+    let drive = async {
+        loop {
+            tokio::task::yield_now().await;
+            assert!(first.elapsed() < DEADLINE, "the paced pass did not end");
+            let (sleeping, next) = turns.waiting();
+            let Some(next) = next else { continue };
+            let (upgraded, eoses) = nets.iter().fold((0, 0), |(u, e), n| {
+                let c = n.counters(0);
+                (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
+            });
+            if upgraded == eoses && sleeping + upgraded >= SEEDS {
+                // tokio fires a timer at the end of the ms of its deadline: a deadline reached that has not fired yet
+                // takes one ms more.
+                let wait = next.saturating_duration_since(Tick::now());
+                tokio::time::advance(wait.max(Duration::from_millis(1))).await;
+            }
+        }
+    };
+    let tally = tokio::select! {
+        tally = validate::pass(&net, &store, &lock, turns.as_ref()) => tally.unwrap(),
+        () = drive => unreachable!(),
+    };
+    let mut upgrades: Vec<i64> = nets
+        .iter()
+        .flat_map(|n| n.counters(0).upgrades)
+        .map(|at| turns.unix_ms(at))
+        .collect();
+    upgrades.sort_unstable();
+    tokio::time::resume();
+    drop(hold);
+    blocker.await.unwrap();
+
+    assert_eq!(upgrades.len(), SEEDS);
+    for pair in upgrades.windows(2) {
+        assert!(pair[1] - pair[0] >= 200, "{upgrades:?}");
+    }
+    assert_eq!(
+        tally,
+        validate::Tally {
+            passed: 6,
+            ..validate::Tally::default()
+        }
+    );
+    for url in &urls {
+        assert_eq!(
+            relay(&db, url).await,
+            Some(("active".into(), "unknown".into(), 1)),
+            "{url}"
+        );
+    }
 }
