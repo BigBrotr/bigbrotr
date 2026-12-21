@@ -18,8 +18,14 @@ pub(crate) enum Again {
     Always,
     /// A write that counts: only when its statement did not take effect. That is so when PostgreSQL answered it with
     /// the end of the session (it sends that answer instead of the answer of a statement that it did not commit), and
-    /// when the request never went out (`Ended::idle`). A connection that ended with the request sent and no answer
-    /// can have ended after the commit: the call returns its error, and the next call opens a new connection.
+    /// when the session ended while no request waited for an answer (`Ended::idle`): then the request never went out.
+    /// A request that waits makes `idle` false, also one that no call reads: the Close that `tokio-postgres` sends with
+    /// no wait when a prepared statement drops. So such a call starts with no request of an earlier call waiting
+    /// (`Connection::run`), and a count that is the first request of its call (`Coordination::count_connection`) runs
+    /// again whenever it did not go out. In a call of more statements (`Coordination::count_url`, a transaction) the
+    /// Close of an earlier one can still wait: a session that ends then is not `idle`, and the call returns its error.
+    /// A connection that ended with a request sent and no answer can have ended after the commit: the call returns its
+    /// error, and the next call opens a new connection.
     Unless,
 }
 
@@ -153,7 +159,9 @@ impl Shared {
     }
 
     /// Runs `call` on the newest connection, or on a new one when it is closed; after an end of the connection in the
-    /// call, runs it once more on a new connection when `again` allows it.
+    /// call, runs it once more on a new connection when `again` allows it. A count (`Again::Unless`) runs on a
+    /// `Connection` of its own: here the requests of other calls wait on the connection, so `Ended::idle` is seldom
+    /// true.
     /// `call` borrows a client for the life of `self`, as every client of the chain lives: no higher-ranked lifetime,
     /// so the future of the caller stays `Send`.
     pub(crate) async fn run<'s, T, F, Fut>(&'s self, again: Again, call: F) -> Result<T, Error>

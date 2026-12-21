@@ -755,17 +755,32 @@ impl Connection {
         F: Fn(Client) -> Fut,
         Fut: Future<Output = (Client, Result<T, Error>)>,
     {
-        let (client, done) = call(self.take_client(seen).await?).await;
+        let (client, done) = call(self.take_quiet(again, seen).await?).await;
         self.put_client(client);
         match done {
             Err(e) if self.again(again, &e).await => {
                 self.reset();
-                let (client, done) = call(self.take_client(seen).await?).await;
+                let (client, done) = call(self.take_quiet(again, seen).await?).await;
                 self.put_client(client);
                 done
             }
             done => done,
         }
+    }
+
+    /// The client for a call: for `Again::Unless`, one on which no request of an earlier call waits for its answer.
+    /// Every statement sent as text is a prepared statement whose Close `tokio-postgres` sends with no wait when it
+    /// drops, so each call leaves one; a session that ends while it waits is not `Ended::idle`, and a count that failed
+    /// with "closed" there would not run again though it never went out (#2014). One Sync reads every earlier answer,
+    /// as PostgreSQL answers in order: one round trip more for each call that counts. A Sync that fails ends that
+    /// connection before the call sent anything, so the call takes a new one.
+    async fn take_quiet(&mut self, again: Again, seen: u64) -> Result<Client, Error> {
+        let client = self.take_client(seen).await?;
+        if again == Again::Always || client.check_connection().await.is_ok() {
+            return Ok(client);
+        }
+        drop(client);
+        self.open(seen).await
     }
 
     /// Whether a call that failed with `e` on the last connection runs again on a new one (`Again::after`).
