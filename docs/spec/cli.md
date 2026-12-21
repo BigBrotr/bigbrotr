@@ -169,7 +169,7 @@ Release: per row
 |---|---|---|
 | 0 | done, possibly with warnings | `doctor` with a warning; `status` with active warnings; a role stopped with SIGTERM after its last epoch |
 | 1 | environment error during the run: a retry later can succeed | ClickHouse or PostgreSQL unreachable; not enough disk for an import; id index being rebuilt; no network; `migrate` waited 300 s for the schema lock |
-| 2 | usage or configuration: a retry without a change fails again | unknown option; invalid `bigbrotr.toml`; `--confirm` missing outside a terminal; schema newer than the binary; `init` without a terminal and without `--yes`; `query` over budget (`query-too-broad`); `prune` refused because the file still collects the data; `upgrade` that skips a release; `migrate` without the pre-upgrade backup; a backup target on the data file system |
+| 2 | usage or configuration: a retry without a change fails again | unknown option; invalid `bigbrotr.toml`; `--confirm` missing outside a terminal; schema newer than the binary; `init` without a terminal and without `--yes`; `query` over budget (`query-too-broad`); `prune` refused because the file still collects the data; `upgrade` that skips a release; `migrate` without the pre-upgrade backup; a backup target on the data file system; a command that this build does not run yet (`unbuilt`: only a newer build changes the answer) |
 | 3 | the check completed and found a problem | `doctor` with an invariant above 0 or a broken detached part (also the alert `RecordPartBroken`); `scrub` with wrong rows; `scrub` or `reconcile` on a schema older than the binary; `backup verify` with different counts; `upgrade` with a checksum that does not match; `relay add` or `import` with rejected rows; `config check --strict` with a warning |
 | 4 | not found | `event`, `author`, `relay show`, `relay alias`, `restore` with an id or URL that does not exist |
 | 130 | interrupted with Ctrl-C | the command says what it already wrote |
@@ -493,11 +493,12 @@ notify    on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off
 | wanted | ids announced by NIP-77 whose body is still missing |
 | disk | the data folder's file system; the free space where history stops, and the days left at the growth of the last 7 days |
 | keep removes | on the maintain line from v0.4: the month that `keep` removes next, when, and the value that chose it, announced 24 h before ([config.md#keep](config.md#keep)); no text while none is announced |
+| migration | a heavy migration whose rewrite waits for `bigbrotr migrate --confirm=<migration>`, with its partitions and bytes; while maintain runs it, the partitions done ([migrate](#migrate)); no line when none is queued |
 | backup | the target kind, the last good backup, the verify cycle ([deploy.md#backup-verify](deploy.md#backup-verify)) |
 | alerts | each firing alert with its fix and docs link |
 | notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert and heartbeat sent; `off` is a setup gap, never a warning |
 
-Variants: `--watch` redraws every 2 s; `--why credit` explains which governor input keeps the credit low, or that the total cold quota holds history ([flow.md#cold-quota](flow.md#cold-quota)); `--why disk` gives thresholds, growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)); `--why relays` lists the relays without a live socket (beyond the live budget or the per-address cap, read by the daily `req` revisit), the hosts paused for a refusal, and the relays in backoff, each with its reason; `--why backup` gives the target, the last backup and its error, the verify cycle and the last failure, and the commands to go on; `--stages` shows each stage of the flow and names the bottleneck ([flow.md#status](flow.md#status)); `status relay <url>` shows what the sockets of one relay do now: sockets and address, live rate, history credit, the host line (requests and new connections against the per-relay and per-host budget, refusals today, the pause) and the checks line (spot checks today, broad filters) (example in [flow.md#status](flow.md#status)); `--json` prints `bigbrotr.status/1`.
+Variants: `--watch` redraws every 2 s until Ctrl-C (exit 130); outside a terminal it prints each read after the one before, with no screen control code; `--why credit` explains which governor input keeps the credit low, or that the total cold quota holds history ([flow.md#cold-quota](flow.md#cold-quota)); `--why disk` gives thresholds, growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)); `--why relays` lists the relays without a live socket (beyond the live budget or the per-address cap, read by the daily `req` revisit), the hosts paused for a refusal, and the relays in backoff, each with its reason; `--why backup` gives the target, the last backup and its error, the verify cycle and the last failure, and the commands to go on; `--stages` shows each stage of the flow and names the bottleneck ([flow.md#status](flow.md#status)); `status relay <url>` shows what the sockets of one relay do now: sockets and address, live rate, history credit, the host line (requests and new connections against the per-relay and per-host budget, refusals today, the pause) and the checks line (spot checks today, broad filters) (example in [flow.md#status](flow.md#status)); `--json` prints `bigbrotr.status/1`.
 
 ```
 $ ./bigbrotr status --why credit
@@ -1210,13 +1211,13 @@ cursors    3,604 rebuilt from sessions · newest acknowledged 2027-05-16T09:11:0
 scrub      sample of 100,000 events: id ✓ signature ✓
 orphans    1,204 events without a restored sighting removed (written after sightings was copied); collect fetches them again
 config     wrote bigbrotr.toml.restored (the file of the backup); compare, then: mv bigbrotr.toml.restored bigbrotr.toml
-derived    locators: maintain rebuilds them after start
+derived    locators and statistics tables: maintain rebuilds them after start
 ✓ restored in 3 h 27 min · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor
 Events after 2027-05-16 09:11 are fetched again from the relays; their first_seen will be the new arrival time.
 NIP-66 publishing stays off until you turn it on again.
 ```
 
-With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line. `restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). While `BIGBROTR_BACKUP_URL` is not set, `--from` takes an `s3://` URL (a `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`); once it is set, `--from` names that target or is refused with exit 2 before any write: that is the target of the host, which maintain backs up to and writes into the one collection `bb_backup` of the host before each backup. Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
+With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line. From v0.4 the key `statistics_queued` names the statistics tables whose rebuild it queued: one `queued` job row `rebuild:<table>` for each table of the restored `derived` rows but the locators and `rank_runs` ([statistics.md#rebuild](statistics.md#rebuild)). `restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). While `BIGBROTR_BACKUP_URL` is not set, `--from` takes an `s3://` URL (a `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`); once it is set, `--from` names that target or is refused with exit 2 before any write: that is the target of the host, which maintain backs up to and writes into the one collection `bb_backup` of the host before each backup. Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
 
 Release: v0.3
 
@@ -1406,6 +1407,10 @@ bigbrotr 0.4.0 knows up to clickhouse 0012 and postgres 0008, and never runs on 
 $ echo $?
 2
 ```
+
+When `migrate` applies the schema part of a heavy migration it writes the `job` row of its rewrite, `migrate:clickhouse/<migration>` in state `queued`, with `args` `confirmed` false and the partitions and bytes that `--plan` prints; `--confirm=<migration>` sets `confirmed`. maintain runs only a confirmed row, as one of its heavy jobs: one partition after each go-ahead of the governor, the last partition done in the checkpoint of the row, then `done`, or `failed` with the error. `status` reads the row from PostgreSQL ([status](#status), the line `migration`).
+
+The line `config` names the keys and tables of `bigbrotr.toml` that the release of this binary adds and the file does not write (new keys, at their defaults), and the keys of the file that this binary does not read (removed keys: each is an error of `config check` that names its new form, [deploy.md#upgrade](deploy.md#upgrade)). An upgrade goes to the next release only ([upgrade](#upgrade)), so the keys of this release are the new ones.
 
 Migration names, numbers and versions in these examples are made up and fix nothing: each file takes the next free number of its engine when its pull request merges ([data.md#migrations](data.md#migrations)), and `--confirm` takes the full name that `--plan` prints. A test finds a migration by its name part (`tags_codec`), never by its number.
 

@@ -206,9 +206,12 @@ services:
   cli:                              # v0.3
     <<: *bb
     profiles: [cli]                 # only for: docker compose run --rm cli ...
-    volumes: [".:/work", "./bigbrotr.toml:/etc/bigbrotr/bigbrotr.toml:ro"]
+    volumes:
+      - ".:/work"
+      - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}   # a missing file stops the run, never a folder of root
     working_dir: /work              # writes deploy/, .env block, secrets/, compose.yaml, *.restored
-    environment: {<<: *bbenv, BIGBROTR_SECRETS_DIR: /work/secrets}   # every engine password, from secrets/ (#secrets)
+    environment: {<<: *bbenv, BIGBROTR_SECRETS_DIR: /work/secrets,   # every engine password, from secrets/ (#secrets)
+                  LANG: "${LANG:-}", LC_ALL: "${LC_ALL:-}", LC_CTYPE: "${LC_CTYPE:-}", TERM: "${TERM:-}"}   # the host terminal: cli.md#output
     restart: "no"
     depends_on: {}                  # works with the roles stopped, for restore
   prometheus:                       # v0.3, optional
@@ -617,7 +620,7 @@ Release: v0.3 (the daily step, proven on a small data set); v1.0 (a whole cycle 
 6. `bigbrotr restore --list`, then `bigbrotr restore <id>`. `restore` writes the named collection `bb_backup` for an `s3://` target once it holds the job lock `backup`; `restore --list` reads the target through its own process ([Backup](#backup)). `restore` holds the job lock `backup`, checks that both engines are empty and that this binary knows the backup's schema (equal or older), runs the migrations of this binary up to the backup's schema (the tables, users, grants, profiles, views and seeded rows that each migration makes; engines that only `migrate` filled count as empty), runs the user step of `migrate` (the SQL users created with the new passwords), loads the PostgreSQL files in one transaction, restores each partition from its piece and chain, reconciles (cursors rebuilt from sessions, relays and hosts copied between the engines where missing ([data.md#write-chain](data.md#write-chain)), relay and session ids moved above the maximum, so no id is reused), checks ids and signatures on a sample, and writes `bigbrotr.toml.restored`.
    Then it removes the events that the backup order leaves without a sighting: for each insert day at and after the insert day of the cut, the events with no row in the restored `sightings` ([Backup](#backup), [data.md#write-chain](data.md#write-chain)). It prints their count ("events without a restored sighting: 1,204 removed; collect fetches them again"). They were written while the backup ran, after `sightings` was copied; collect fetches them again from the relays, with their new arrival time, like the rest of the gap.
 7. `mv bigbrotr.toml.restored bigbrotr.toml`, `bigbrotr config check`, `bigbrotr config env`.
-8. `docker compose up -d`. A backup of an older version is migrated now by `migrate`. maintain rebuilds the locators; until then a search by id answers "index incomplete", never "not found".
+8. `docker compose up -d`. A backup of an older version is migrated now by `migrate`. maintain rebuilds the locators; until then a search by id answers "index incomplete", never "not found". From v0.4 it also rebuilds every statistics table but `rank_runs`, from the job rows that `restore` queued; until then a read says "rebuilding" ([statistics.md#rebuild](statistics.md#rebuild)).
 9. `bigbrotr doctor` exits 0: every invariant 0, counts equal to the manifest less the removed events.
 
 The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back. After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: `bigbrotr.toml.restored` holds `[census.publish] enabled = false` and, from v0.10, `[rank.publish] enabled = false`, each with a comment line that names the restore ([security.md#secrets](security.md#secrets)).
@@ -760,7 +763,7 @@ setup     backup none · notify off · heartbeat off
 | Endpoint | Meaning |
 |---|---|
 | `/healthz` | the process is alive: 200 while it answers |
-| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s); else 503 with the reason |
+| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s; maintain: a tick ended in the last 30 s with both engines answering); else 503 with the reason |
 | `/metrics` | Prometheus metrics, names `bb_<crate>_…`, no per-relay label |
 | `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
 

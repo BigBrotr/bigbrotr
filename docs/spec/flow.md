@@ -511,9 +511,9 @@ Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no 
 |---|---|---|---|---|---|
 | record | received → epoch confirmed | p95 about 3 s | `bb_bigbrotr_live_lag_seconds` | gauge | seconds |
 | read indexes | confirmed → the locators `id_index`, `tags`, `by_time`, `by_author` (a marked day counts until rebuilt) | as the record | `bb_store_derived_lag_seconds` | gauge | seconds |
-| statistics | insert day closed → its job done | minutes | `bb_jobs_lag_seconds{job="stats"}` | gauge | seconds |
-| compaction | partition received rows → compacted | hours | `bb_jobs_lag_seconds{job="compact"}` | gauge | seconds |
-| backup | rows received → in a successful backup | < 24 h | `bb_jobs_lag_seconds{job="backup"}` | gauge | seconds |
+| statistics | insert day closed → its job done in every statistics table (the oldest closed insert day above the lowest `done_ins` of `derived`) | minutes | `bb_bigbrotr_job_lag_seconds{job="stats"}` | gauge | seconds |
+| compaction | a run of compaction leaves a partition that meets a harm rule ([data.md#compaction](data.md#compaction)) → compacted (the end of the oldest such run, which the checkpoint of the job row `compact` keeps) | hours | `bb_bigbrotr_job_lag_seconds{job="compact"}` | gauge | seconds |
+| backup | rows received → in a successful backup (the start of the newest complete backup; no series without a target) | < 24 h | `bb_bigbrotr_job_lag_seconds{job="backup"}` | gauge | seconds |
 
 Metrics per stage:
 
@@ -558,11 +558,11 @@ Metrics per stage:
 | | `bb_census_canary_ok` (v0.3) | gauge | state | |
 | | `bb_census_discover_capped_total` (v0.5) | counter | count | |
 | | `bb_census_discover_host_capped_total` (v0.5) | counter | count | |
-| alerts | `bb_jobs_alerts_firing{alert}` (1 while the alert fires) | gauge | state | what fires, and does the notification reach its target? |
-| | `bb_jobs_notify_failed_total` | counter | count | |
-| | `bb_jobs_heartbeat_sent_total` | counter | count | |
+| alerts | `bb_bigbrotr_alerts_firing{alert}` (1 while the alert fires) | gauge | state | what fires, and does the notification reach its target? |
+| | `bb_bigbrotr_notify_failed_total` | counter | count | |
+| | `bb_bigbrotr_heartbeat_sent_total` | counter | count | |
 
-The memory and the CPU of the cgroup, which the machine question also reads, have no row yet: a metric of them gets its row first.
+The alert and job lag metrics are measured by maintain, in the crate `bigbrotr`, so they carry its prefix ([code.md#metrics](code.md#metrics)); maintain serves them on its own port from v0.3, the `stats` series from v0.4. The memory and the CPU of the cgroup, which the machine question also reads, have no row yet: a metric of them gets its row first.
 
 Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.5 (discovery metrics).
 
