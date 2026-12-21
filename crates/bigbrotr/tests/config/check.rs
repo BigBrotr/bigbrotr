@@ -1554,9 +1554,9 @@ fn errors_v03() {
 
 /// Property: a kind list keeps current state honest only with kinds 5 and 62 at `lean` or richer, a `skip` inside an
 /// open default warns and proposes `meta`, the filters list the kept kinds only with `default = "skip"` and at most
-/// 64 of them, and no note says that encrypted content is not stored while collect of this build stores it (#1410):
-/// the `encrypted` row says so. Source of truth: the bullets and the example warning of docs/spec/config.md#filters,
-/// and the note of #config-check.
+/// 64 of them, and with `encrypted` below `full` the note says that encrypted content is not stored, in `--json` and in
+/// the text, with no mark on the `encrypted` row. Source of truth: the bullets and the example warning of
+/// docs/spec/config.md#filters, and the note of #config-check.
 #[test]
 fn level_warnings_and_filters() {
     let file = |name: &str, collect: &str, kinds: &str| {
@@ -1595,14 +1595,15 @@ fn level_warnings_and_filters() {
         doc["filters"]["history_kinds"],
         serde_json::json!([0, 3, 10002])
     );
-    assert_eq!(doc["notes"], serde_json::json!([]), "{doc}");
+    let note =
+        "encrypted content is not stored; to keep it: encrypted = \"full\" in [collect.kinds]";
+    assert_eq!(doc["notes"], serde_json::json!([note]), "{doc}");
     assert!(
-        row(&doc, "collect.kinds.encrypted")["not_applied"]
-            .as_str()
-            .unwrap()
-            .contains("#644"),
+        row(&doc, "collect.kinds.encrypted")["not_applied"].is_null(),
         "{doc}"
     );
+    let (_, text) = shown(&list, &[]);
+    assert!(text.contains(note), "{text}");
     // The two lines that `init --kinds` writes end the warning.
     let honest = file(
         "kind-list-honest",
@@ -1748,321 +1749,68 @@ fn alert_target_in_any_table_is_never_printed() {
     }
 }
 
-/// The keys that collect of this build reads but does not apply, and the value that it does apply of each, read from
-/// the collect role (`crates/bigbrotr/src/collect/mod.rs`: the actors get `KindPolicy::all(Level::Full)`, one socket
-/// per listed relay, live only, a sighting of every copy, no governor, no global pace of new connections; no census
-/// role) and measured in #1410 (92% of
-/// the ephemeral events and the content of the encrypted kinds stored). `None`: no value of the key is applied.
-const NOT_APPLIED: &[(&str, Option<&str>)] = &[
-    ("collect.since", Some("\"none\"")),
-    ("collect.provenance", Some("\"all\"")),
-    ("collect.default", Some("\"full\"")),
-    ("collect.kinds.encrypted", Some("\"full\"")),
-    ("collect.kinds.\"7\"", Some("\"full\"")),
-    ("ephemeral kinds", None),
-    ("census.canary", None),
-    ("resources.connections", None),
-    ("resources.disk_free_min", None),
-    ("resources.bandwidth", None),
-    ("resources.transfer_per_month", None),
-    ("resources.new_connections_per_second", None),
-];
-
-/// Property: each key that collect of this build does not apply is printed as not applied in this build, in the JSON
-/// (`not_applied`) and in the text (its origin column), and only those; written with the value that collect applies,
-/// a key is applied; the note "encrypted content is not stored" never prints, as collect stores it. Source of truth:
-/// `NOT_APPLIED`, read from the collect role, and the acceptance of #1410.
+/// Property: `--kind` gives one line per kind asked, in the order asked and a kind asked twice twice, at each end of 0
+/// to 65535 and of the ephemeral range, with the level of the most specific rule; a kind past 65535 is a usage error
+/// (exit 2); a rule written twice is refused by the TOML reader (exit 2); the same path rewritten between two checks
+/// gives the level of the file at each check. Source of truth: the rules of each file by hand and the precedence of
+/// docs/spec/config.md#kinds (a number, the narrowest range, the encrypted group, a class, the ephemeral rule,
+/// `default`).
 #[test]
-fn not_applied_in_this_build() {
-    let applied: Vec<&str> = vec![
-        "collect.relays",
-        "collect.networks",
-        "collect.max_event_size",
-        "resources.memory",
-    ];
-    let other = |value: &str| match value {
-        "\"none\"" => "\"30 days\"",
-        "\"all\"" => "\"off\"",
-        _ => "\"lean\"",
-    };
-    let write = |name: &str, pick: &dyn Fn(&str) -> String| {
-        let value = |key: &str| {
-            let (_, v) = NOT_APPLIED.iter().find(|(k, _)| *k == key).unwrap();
-            pick(v.unwrap())
-        };
-        named(
-            name,
-            &format!(
-                "[collect]\nrelays = [\"wss://relay.example.com\"]\nsince = {}\nprovenance = {}\ndefault = {}\n\
-                 [collect.kinds]\nencrypted = {}\n\"7\" = {}\n[census]\ncanary = [\"wss://canary.example.com\"]\n\
-                 [resources]\nmemory = \"6GB\"\nconnections = 30\ndisk_free_min = \"20GB\"\nbandwidth = \"2MB/s\"\n\
-                 transfer_per_month = \"500GB\"\n",
-                value("collect.since"),
-                value("collect.provenance"),
-                value("collect.default"),
-                value("collect.kinds.encrypted"),
-                value("collect.kinds.\"7\""),
-            ),
-        )
-    };
-    let unapplied = write("not-applied", &|v| other(v).to_owned());
-    let applied_values = write("applied-values", &|v| v.to_owned());
-    for (path, values_applied) in [(&unapplied, false), (&applied_values, true)] {
-        let (code, doc) = check(path, &[]);
-        assert_eq!(code, 0, "{doc}");
-        let (_, text) = shown(path, &[]);
-        for (key, value) in NOT_APPLIED {
-            let expected = !(values_applied && value.is_some());
-            let why = &row(&doc, key)["not_applied"];
-            assert_eq!(why.is_string(), expected, "{key} {why}: {doc}");
-            let line = text
-                .lines()
-                .find(|l| l.starts_with(&format!("{key}\t")))
-                .unwrap_or_else(|| panic!("no line {key}: {text}"));
-            assert_eq!(
-                line.contains("· not applied in this build: "),
-                expected,
-                "{line}"
-            );
-            if let Some(why) = why.as_str() {
-                assert!(line.ends_with(why), "{line}");
-            }
-        }
-        for key in &applied {
-            assert!(row(&doc, key)["not_applied"].is_null(), "{key}: {doc}");
-        }
-        assert_eq!(doc["notes"], serde_json::json!([]), "{doc}");
-        assert!(!text.contains("encrypted content is not stored"), "{text}");
-    }
-}
-
-/// The level at which collect of this build stores `kind`: every kind `full`, every ephemeral kind (20000 to 29999)
-/// `skip` (`crates/bigbrotr/src/collect/mod.rs`, #1291; docs/spec/collect.md#verification).
-fn collect_level(kind: u32) -> &'static str {
-    if (20000..=29999).contains(&kind) {
-        "skip"
-    } else {
-        "full"
-    }
-}
-
-/// `config check` of `path` in JSON and in text: one exit code. It reads no engine URL, so it needs no database user.
-fn check_alone(path: &Path, extra: &[&str]) -> (u8, Value, String) {
-    let (code, json) = run(path, extra, true, &PLAIN);
-    let (text_code, text) = shown(path, extra);
-    assert_eq!(code, text_code);
-    let doc = serde_json::from_str(&json).unwrap_or(Value::Null);
-    (code, doc, text)
-}
-
-/// Property: a rule of `[collect.kinds]` is marked not applied in this build exactly when collect of this build does
-/// not store each of its kinds at its level, in `--json` and in the text; a rule that names an ephemeral kind at
-/// `full` or `meta` (one kind, a range, a range that crosses either end of 20000-29999, a range nested in another, a
-/// kind at each end) has the reason "collect of this build skips ephemeral kinds", a rule wholly outside keeps the
-/// mark it had, `--kind 24133` says that kind is not stored at `full` in this build, and `--kind` marks each kind
-/// outside 20000-29999 that the file gives a level other than `full` (the encrypted group with its own reason). The
-/// check reads only the file:
-/// with no engine URL, and the same path rewritten between two checks gives the verdict of the file at each check.
-/// Source of truth: `collect_level`, the policy that collect gives its actors (#1291), and the acceptance of #1509.
-#[test]
-fn ephemeral_rules_not_applied() {
-    const SKIPS: &str = "collect of this build skips ephemeral kinds";
-    const SKIPS_FULL: &str =
-        "collect of this build skips ephemeral kinds and stores every other kind at full";
-    const FULL: &str = "collect of this build stores every kind at full";
-    let head = "[resources]\nmemory = \"6GB\"\n[collect]\nrelays = [\"wss://relay.example.com\"]\n[collect.kinds]\n";
-    let cases: [(&str, &str, Option<&str>); 16] = [
-        ("24133", "full", Some(SKIPS)),
-        ("20000", "full", Some(SKIPS)),
-        ("29999", "meta", Some(SKIPS)),
-        ("19999", "meta", Some(FULL)),
-        ("19999", "full", None),
-        ("30000", "full", None),
-        ("20000-29999", "meta", Some(SKIPS)),
-        ("20000-29999", "full", Some(SKIPS)),
-        ("19999-20000", "full", Some(SKIPS)),
-        ("29999-30000", "meta", Some(SKIPS_FULL)),
-        ("0-65535", "meta", Some(SKIPS_FULL)),
-        ("20000-29999", "skip", None),
-        ("24133-24133", "skip", None),
-        ("19000-21000", "skip", Some(FULL)),
-        ("10000-19999", "meta", Some(FULL)),
-        ("30000-39999", "skip", Some(FULL)),
-    ];
-    for (i, (kinds, level, why)) in cases.into_iter().enumerate() {
-        let (a, b) = kinds
-            .split_once('-')
-            .map_or((kinds, kinds), |(a, b)| (a, b));
-        let (a, b): (u32, u32) = (a.parse().unwrap(), b.parse().unwrap());
-        assert_eq!(
-            why.is_none(),
-            (a..=b).all(|k| collect_level(k) == level),
-            "the table disagrees with collect: {kinds}"
-        );
-        let path = named(
-            &format!("ephemeral-rule-{i}"),
-            &format!("{head}\"{kinds}\" = \"{level}\"\n"),
-        );
-        let (code, doc, text) = check_alone(&path, &[]);
-        assert_eq!(code, 0, "{kinds}: {doc}");
-        let key = format!("collect.kinds.\"{kinds}\"");
-        assert_eq!(row(&doc, &key)["not_applied"].as_str(), why, "{key}");
-        let line = text
-            .lines()
-            .find(|l| l.starts_with(&format!("{key}\t")))
-            .unwrap_or_else(|| panic!("no line {key}: {text}"));
-        let origin = "bigbrotr.toml:6";
-        match why {
-            Some(why) => assert!(
-                line.ends_with(&format!("{origin} · not applied in this build: {why}")),
-                "{line}"
-            ),
-            None => assert!(line.ends_with(&format!("\t{origin}")), "{line}"),
-        }
-    }
-
-    // A kind inside a range: each rule names ephemeral kinds, so both are marked.
-    let nested = named(
-        "ephemeral-nested",
-        &format!("{head}\"20000-29999\" = \"meta\"\n\"24133\" = \"full\"\n"),
+fn kind_lines_at_the_edges() {
+    let head = "[resources]\nmemory = \"6GB\"\n[collect]\nrelays = [\"wss://relay.example.com\"]\n\
+                default = \"meta\"\n[collect.kinds]\n";
+    let path = named(
+        "kind-edges",
+        &format!(
+            "{head}\"19000-21000\" = \"skip\"\n\"29999-30000\" = \"full\"\n\"13\" = \"lean\"\n"
+        ),
     );
-    let (code, doc, _) = check_alone(&nested, &["--kind", "24133", "--kind", "24134"]);
+    // 4 by the encrypted group at its default `lean`, 13 by its number, 24133 by the ephemeral rule.
+    let asked: [(u16, &str); 9] = [
+        (0, "meta"),
+        (65535, "meta"),
+        (19999, "skip"),
+        (20000, "skip"),
+        (24133, "skip"),
+        (29999, "full"),
+        (4, "lean"),
+        (13, "lean"),
+        (0, "meta"),
+    ];
+    let args: Vec<String> = asked
+        .iter()
+        .flat_map(|(k, _)| ["--kind".to_owned(), k.to_string()])
+        .collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, doc) = check(&path, &args);
     assert_eq!(code, 0, "{doc}");
-    for key in ["collect.kinds.\"20000-29999\"", "collect.kinds.\"24133\""] {
-        assert_eq!(row(&doc, key)["not_applied"], SKIPS, "{key}");
-    }
-    for (k, level) in [(0, "full"), (1, "meta")] {
-        assert_eq!(doc["kinds"][k]["level"], level, "{doc}");
-        assert_eq!(doc["kinds"][k]["not_applied"], SKIPS, "{doc}");
-    }
+    let got: Vec<(u64, &str)> = doc["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| (k["kind"].as_u64().unwrap(), k["level"].as_str().unwrap()))
+        .collect();
+    let want: Vec<(u64, &str)> = asked.iter().map(|&(k, l)| (u64::from(k), l)).collect();
+    assert_eq!(got, want, "{doc}");
+    let (code, _) = run(&path, &["--kind", "65536"], true, &PLAIN);
+    assert_eq!(code, 2, "a kind past 65535");
 
-    // The same key twice is refused by the TOML reader, so nothing is marked.
     let twice = named(
-        "ephemeral-twice",
+        "kind-twice",
         &format!("{head}\"24133\" = \"full\"\n\"24133\" = \"meta\"\n"),
     );
-    let (code, doc, _) = check_alone(&twice, &[]);
+    let (code, doc) = check(&twice, &[]);
     assert_eq!(code, 2, "{doc}");
     assert_eq!(doc["errors"][0]["rule"], "toml", "{doc}");
 
-    // `--kind` on the file of #1509: the kind at `full` by the file is skipped by collect; an ephemeral kind that no
-    // rule names and a kind outside are stored at the level they print.
-    let path = named("ephemeral-kind", &format!("{head}\"24133\" = \"full\"\n"));
-    let asked = ["--kind", "24133", "--kind", "24134", "--kind", "1"];
-    let (code, doc, text) = check_alone(&path, &asked);
-    assert_eq!(code, 0, "{doc}");
-    let expected = [
-        ("24133", "full", Some(SKIPS)),
-        ("24134", "skip", None),
-        ("1", "full", None),
-    ];
-    for (i, (kind, level, why)) in expected.into_iter().enumerate() {
-        let line = &doc["kinds"][i];
-        assert_eq!(line["kind"].to_string(), kind, "{doc}");
-        assert_eq!(line["level"], level, "{doc}");
-        assert_eq!(line["not_applied"].as_str(), why, "{doc}");
-        let row = text
-            .lines()
-            .find(|l| l.starts_with(&format!("{kind}\t")))
-            .unwrap_or_else(|| panic!("no line {kind}: {text}"));
-        assert_eq!(
-            row.ends_with(&format!("ephemeral · not applied in this build: {SKIPS}")),
-            why.is_some(),
-            "{row}"
-        );
-    }
-
-    // `--kind` outside 20000-29999: collect stores the kind at `full` whatever level the file gives it (the review's
-    // file of #1526), so each kind at another level is marked; a kind of the encrypted group by that group gets the
-    // group's reason. Edge kinds, a kind asked twice, and a kind past 65535 (refused, exit 2).
-    const GROUP: &str =
-        "collect of this build stores every kind at full (the encrypted group: #644)";
-    let outside = named(
-        "ephemeral-kind-outside",
-        "[resources]\nmemory = \"6GB\"\n[collect]\nrelays = [\"wss://relay.example.com\"]\n\
-         default = \"meta\"\n[collect.kinds]\n\"7\" = \"lean\"\n\"19000-21000\" = \"skip\"\n\
-         \"30000\" = \"full\"\n\"13\" = \"meta\"\n",
-    );
-    // (kind, level by the file, reason): 4 and 30024 by the encrypted group (default `lean`), 13 named by a number,
-    // 24133 by the ephemeral default `skip`.
-    let expected: [(u32, &str, Option<&str>); 12] = [
-        (7, "lean", Some(FULL)),
-        (1, "meta", Some(FULL)),
-        (0, "meta", Some(FULL)),
-        (65535, "meta", Some(FULL)),
-        (19500, "skip", Some(FULL)),
-        (20500, "skip", None),
-        (30000, "full", None),
-        (4, "lean", Some(GROUP)),
-        (30024, "lean", Some(GROUP)),
-        (13, "meta", Some(FULL)),
-        (24133, "skip", None),
-        (7, "lean", Some(FULL)),
-    ];
-    let asked: Vec<String> = expected
-        .iter()
-        .flat_map(|(k, _, _)| ["--kind".to_owned(), k.to_string()])
-        .collect();
-    let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
-    let (code, doc, text) = check_alone(&outside, &asked);
-    assert_eq!(code, 0, "{doc}");
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|l| {
-            l.split('\t')
-                .next()
-                .is_some_and(|k| k.parse::<u32>().is_ok())
-        })
-        .collect();
-    assert_eq!(
-        doc["kinds"].as_array().unwrap().len(),
-        expected.len(),
-        "{doc}"
-    );
-    for (i, (kind, level, why)) in expected.into_iter().enumerate() {
-        assert_eq!(
-            why.is_none(),
-            collect_level(kind) == level,
-            "the table disagrees with collect: {kind}"
-        );
-        let line = &doc["kinds"][i];
-        assert_eq!(line["kind"], kind, "{doc}");
-        assert_eq!(line["level"], level, "{doc}");
-        assert_eq!(line["not_applied"].as_str(), why, "{kind}: {doc}");
-        let row = lines
-            .iter()
-            .find(|l| l.starts_with(&format!("{kind}\t")))
-            .unwrap_or_else(|| panic!("no line {kind}: {text}"));
-        match why {
-            Some(why) => assert!(
-                row.ends_with(&format!(" · not applied in this build: {why}")),
-                "{row}"
-            ),
-            None => assert!(!row.contains("not applied"), "{row}"),
-        }
-    }
-    let (code, _, _) = check_alone(&outside, &["--kind", "65536"]);
-    assert_eq!(code, 2, "a kind past 65535");
-
-    // The file changes under a running collect: each check reads the file as it is then.
-    for (text, why) in [
-        (format!("{head}\"30000\" = \"full\"\n"), None),
-        (format!("{head}\"24133\" = \"full\"\n"), Some(SKIPS)),
-        (format!("{head}\"30000\" = \"full\"\n"), None),
+    for (rules, level) in [
+        ("\"30000\" = \"lean\"\n", "lean"),
+        ("\"30000\" = \"skip\"\n", "skip"),
+        ("", "meta"),
     ] {
-        std::fs::write(&path, &text).unwrap();
-        let (code, doc, _) = check_alone(&path, &[]);
-        assert_eq!(code, 0, "{doc}");
-        let marked: Vec<&str> = doc["values"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|v| {
-                v["key"].as_str().unwrap().starts_with("collect.kinds.\"")
-                    && v["not_applied"].is_string()
-            })
-            .map(|v| v["not_applied"].as_str().unwrap())
-            .collect();
-        assert_eq!(marked, why.into_iter().collect::<Vec<_>>(), "{text}");
+        std::fs::write(&path, format!("{head}{rules}")).unwrap();
+        let (code, doc) = check(&path, &["--kind", "30000"]);
+        assert_eq!(code, 0, "{rules}: {doc}");
+        assert_eq!(doc["kinds"][0]["level"], level, "{rules}: {doc}");
     }
 }

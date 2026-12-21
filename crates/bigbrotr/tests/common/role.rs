@@ -5,7 +5,7 @@
 //! ends fails the test at its deadline.
 
 use std::io::{BufRead, BufReader};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,9 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_replay::{Config, Paths, Rate};
 use bigbrotr_store::testkit::TempDb;
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
@@ -346,4 +349,43 @@ pub(crate) async fn live_open(db: &TempDb, c: &Collect, relays: u64) {
             == relays
     })
     .await;
+}
+
+/// One GET; `None` when the connection is refused or closed with no answer. A whole answer only: the body has
+/// exactly the bytes of its `Content-Length`.
+pub(crate) async fn get(addr: SocketAddr, path: &str) -> Option<(u16, String)> {
+    let mut s = TcpStream::connect(addr).await.ok()?;
+    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: collect\r\n\r\n").as_bytes())
+        .await
+        .ok()?;
+    let mut raw = Vec::new();
+    let _ = s.read_to_end(&mut raw).await;
+    if raw.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8(raw).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let length: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(body.len(), length, "a cut answer: {text}");
+    Some((head[9..12].parse().unwrap(), body.to_owned()))
+}
+
+/// The address of the endpoints, from the log line of the role.
+pub(crate) async fn listening(c: &Collect) -> SocketAddr {
+    wait_until("the endpoints listen", c, || async {
+        c.count("metrics endpoints listen") > 0
+    })
+    .await;
+    let log = c.log();
+    let line = log
+        .lines()
+        .find(|l| l.contains("metrics endpoints listen"))
+        .unwrap();
+    let json: Value = serde_json::from_str(line).unwrap();
+    json["addr"].as_str().unwrap().parse().unwrap()
 }
