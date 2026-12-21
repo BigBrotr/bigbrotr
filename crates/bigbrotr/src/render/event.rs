@@ -252,6 +252,20 @@ fn proof_text(proof: &Proof) -> String {
                 word(&c).replace('_', " ")
             ))
         ),
+        Proof::Retention {
+            retention: r,
+            served_before,
+        } => format!(
+            "{}below the horizon {} of session {} ({})",
+            served_before.map_or_else(String::new, |s| format!(
+                "served {} {}, ",
+                word(&s.method),
+                milli(s.first_seen_ms)
+            )),
+            day(secs_ms(r.t_min)),
+            r.session,
+            word(&r.cause)
+        ),
     }
 }
 

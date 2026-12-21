@@ -1,12 +1,13 @@
-//! The statistics documents of v0.4 (docs/spec/api.md#res-stats), one per question: `bigbrotr.stats.<question>/1`.
-//! Each carries the keys of [`Answer`] (how complete its tables are, the cut and the `cite` line); a document whose
-//! numbers depend on what was asked carries its coverage, one item per month (docs/spec/api.md#denominators).
-//! `stats.delay` and the parts of `stats.relay` that read the second set come in v0.5.
+//! The statistics documents of v0.4 and v0.5 (docs/spec/api.md#res-stats), one per question:
+//! `bigbrotr.stats.<question>/1`. Each carries the keys of [`Answer`] (how complete its tables are, the cut and the
+//! `cite` line); a document whose numbers depend on what was asked carries its coverage, one item per month
+//! (docs/spec/api.md#denominators).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod active_authors;
+mod delay;
 mod deletions;
 mod events;
 mod overlap;
@@ -14,6 +15,7 @@ mod relay;
 mod replication;
 
 pub use active_authors::{ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat};
+pub use delay::{DelayBucket, DelayFields, Late, StatsDelayDoc, StatsDelayFormat};
 pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, Marked, Targets};
 pub use events::{EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
 pub use overlap::{

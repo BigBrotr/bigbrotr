@@ -60,9 +60,9 @@ pub use cut::{Answer, Cited, CountBy, Cut, Denominator, Question, Rebuilding};
 
 pub use event::{
     AbsentWord, ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks,
-    Proof, ProofSession, References, RemovalCause, SeenWord, ServedBefore, Sighting,
-    SightingCounts, SightingsDoc, SightingsFormat, Stored, Transition, TransitionState,
-    UnknownReason, UnknownWord, Verified, VerifiedAt,
+    Proof, ProofSession, References, RemovalCause, RetentionCause, RetentionProof, SeenWord,
+    ServedBefore, Sighting, SightingCounts, SightingsDoc, SightingsFormat, Stored, Transition,
+    TransitionState, UnknownReason, UnknownWord, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use page::Page;
@@ -74,19 +74,21 @@ pub use presence::{
 pub use problem::{Budget, Estimate, ProblemDoc, ProblemFormat};
 pub use relay::{
     AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, Copies,
-    DayEvents, Discovered, DnsCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
-    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, Nip11Check, OpenCheck, OpenSuccess,
-    Pace, PaceFields, Phases, Reach, ReadCheck, Refused, RefusedAnswer, RegistryCounts, RelayAlert,
-    RelayDoc, RelayFormat, RelayItem, RelayLinks, RelaysDoc, RelaysFormat, Removals,
-    RetentionEntry, RuleError, SeenOnlyHere, SelfLink, SessionItem, SessionsDoc, SessionsFormat,
-    Sockets, SslCheck, Vantage, YesNoUnknown,
+    DayEvents, Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency,
+    Latest, Limitation, Limited, LimitedAnswer, LimitedRounds, Live, NetCheck, Nip11Check,
+    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck,
+    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
+    RelayLinks, RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError,
+    SeenOnlyHere, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
+    WriteProbe, YesNoUnknown,
 };
 pub use stats::{
-    ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat, ArrivalDelay, ContentGroups, Deletions,
-    DeletionsDoc, DeletionsFormat, EventsPerPeriod, Form, KindMonth, Marked, MonthCoverage,
-    MonthGroups, MonthKindCoverage, NotStored, OverlapDoc, OverlapFormat, OverlapPair, Period,
-    RelayOverlap, Replication, ReplicationDoc, ReplicationFormat, StatsEventsDoc,
-    StatsEventsFormat, StatsRelayDoc, StatsRelayFormat, Targets,
+    ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat, ArrivalDelay, ContentGroups, DelayBucket,
+    DelayFields, Deletions, DeletionsDoc, DeletionsFormat, EventsPerPeriod, Form, KindMonth, Late,
+    Marked, MonthCoverage, MonthGroups, MonthKindCoverage, NotStored, OverlapDoc, OverlapFormat,
+    OverlapPair, Period, RelayOverlap, Replication, ReplicationDoc, ReplicationFormat,
+    StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat, StatsRelayDoc,
+    StatsRelayFormat, Targets,
 };
 pub use status::{
     AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,
@@ -182,6 +184,11 @@ pub const DOCUMENTS: &[Document] = &[
         name: "stats.active_authors",
         major: 1,
         schema: schema_of::<ActiveAuthorsDoc>,
+    },
+    Document {
+        name: "stats.delay",
+        major: 1,
+        schema: schema_of::<StatsDelayDoc>,
     },
     Document {
         name: "stats.deletions",

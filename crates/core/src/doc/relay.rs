@@ -6,9 +6,9 @@ use std::fmt;
 use std::ops::Deref;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{CheckStatus, Health, Later, Missing, Network, RelayState};
+use super::{CheckStatus, Health, Missing, Network, RelayState, StoppedByCause};
 use crate::relay_state::{CheckReason, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
@@ -120,9 +120,10 @@ pub struct YesNoUnknown {
     pub unknown: u64,
 }
 
-/// The copies that the relay stopped serving in the last complete month, by removal cause.
+/// The removals of a relay in one month as given; `Removals::try_from` checks them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Removals {
+pub struct RemovalFields {
+    /// `YYYY-MM` of the audit.
     pub month: String,
     pub retention: u64,
     pub superseded: u64,
@@ -130,11 +131,78 @@ pub struct Removals {
     pub expired: u64,
     pub not_classifiable: u64,
     pub unexplained: u64,
+    /// The `back` transitions.
     pub back: u64,
-    /// The ids that the audit compared on the relay in that month.
+    /// The ids that the audit compared on the relay in that month, one pass per window.
     pub audited: u64,
-    /// `unexplained / audited`; null with `audited` 0.
+    /// `unexplained / audited`, the only share; null with `audited` 0, which the surfaces print "not audited".
     pub unexplained_share: Option<f64>,
+}
+
+/// The copies that the relay stopped serving in a month, by removal cause, with the `back` transitions and the ids
+/// audited (`relay_removal_month`, docs/spec/statistics.md#relay-removal-month): one object in `relays/1`, `relay/1`
+/// and `stats.relay/1`. [`Removals::new`] computes the share. A document read keeps the share it holds (the examples
+/// of docs/spec/api.md print it rounded); a share with `audited` 0, or none with `audited` above 0, is never built and
+/// never read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "RemovalFields", into = "RemovalFields")]
+pub struct Removals(RemovalFields);
+
+impl Removals {
+    /// The removals of `month`: the copies gone by cause, the `back` transitions and the ids audited, with
+    /// `unexplained_share` = `unexplained / audited`, null when `audited` is 0.
+    pub fn new(month: String, gone: &StoppedByCause, back: u64, audited: u64) -> Removals {
+        Removals(RemovalFields {
+            month,
+            retention: gone.retention,
+            superseded: gone.superseded,
+            deleted: gone.deleted,
+            expired: gone.expired,
+            not_classifiable: gone.not_classifiable,
+            unexplained: gone.unexplained,
+            back,
+            audited,
+            unexplained_share: (audited > 0).then(|| float(gone.unexplained) / float(audited)),
+        })
+    }
+}
+
+/// A count as a float for a share: every count of a document is below 2^53 (docs/spec/api.md#conventions), where the
+/// conversion is exact.
+#[allow(clippy::as_conversions)]
+fn float(n: u64) -> f64 {
+    n as f64
+}
+
+impl Deref for Removals {
+    type Target = RemovalFields;
+
+    fn deref(&self) -> &RemovalFields {
+        &self.0
+    }
+}
+
+impl From<Removals> for RemovalFields {
+    fn from(r: Removals) -> RemovalFields {
+        r.0
+    }
+}
+
+impl TryFrom<RemovalFields> for Removals {
+    type Error = RuleError;
+
+    fn try_from(r: RemovalFields) -> Result<Removals, RuleError> {
+        let holds = match r.unexplained_share {
+            None => r.audited == 0,
+            Some(share) => r.audited > 0 && share >= 0.0,
+        };
+        if !holds {
+            return Err(RuleError(
+                "removals: a share of 0 or more exactly when audited is above 0",
+            ));
+        }
+        Ok(Removals(r))
+    }
 }
 
 /// The relay's `req` and `neg` sessions in short.
@@ -420,19 +488,20 @@ pub struct RelayAlert {
     pub value: String,
 }
 
-/// The latest result of each check type; null when it never ran (`net` and `geo` without a database).
+/// The latest result of each check type (docs/spec/census.md#reading); null when it never ran (`write` with the probe
+/// off, `net` and `geo` without a database). A check that is not `ok` carries its `reason` and `reason_text`, both
+/// absent after an `ok` (a write `ok` after AUTH keeps the reason `after-auth`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Latest {
     pub open: Option<OpenCheck>,
     pub read: Option<ReadCheck>,
-    /// The write probe (`retained`, `accepted`, `stored`), when it is on.
-    pub write: Option<Later>,
+    pub write: Option<WriteProbe>,
     pub nip11: Option<Nip11Check>,
     pub ssl: Option<SslCheck>,
     pub dns: Option<DnsCheck>,
     pub http: Option<HttpCheck>,
-    pub net: Option<Later>,
-    pub geo: Option<Later>,
+    pub net: Option<NetCheck>,
+    pub geo: Option<GeoCheck>,
 }
 
 /// TCP connect to upgrade, from this installation; a phase not reached is null, never 0.
@@ -484,11 +553,57 @@ pub struct ReadCheck {
     pub events: Option<u32>,
 }
 
+/// The three facts of the write probe (docs/spec/census.md#write-probe), each the latest row of its check type; null
+/// when that check has no row yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WriteProbe {
+    /// `retained`: the previous probe event of the slot is still served, with its age.
+    pub retained: Option<ProbeCheck>,
+    /// `write`: the relay's answer to the new probe event.
+    pub accepted: Option<ProbeCheck>,
+    /// `stored`: the new probe event read back on a second connection.
+    pub stored: Option<ProbeCheck>,
+}
+
+/// One row of the write probe: `write`, `stored` or `retained`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProbeCheck {
+    pub at_ms: i64,
+    pub status: CheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason_text: Option<String>,
+    /// `write`: EVENT sent to `OK`; null when not reached.
+    pub ms: Option<u64>,
+    /// The id of the probe event, lower-case hex.
+    pub probe_event: Option<String>,
+    pub probe_slot: Option<ProbeSlot>,
+    /// `retained`: the age of the event found; null for the other two.
+    pub probe_age_s: Option<u32>,
+}
+
+/// The slot of a probe event: `h` is read about 1 h after its write, `d` about 24 h after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ProbeSlot {
+    H,
+    D,
+}
+
 /// The NIP-11 fields as the relay states them, and the conformance errors of the rules (v0.5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Nip11Check {
     pub at_ms: i64,
     pub status: CheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason_text: Option<String>,
     pub software: Option<String>,
     pub version: Option<String>,
     pub declared_nips: Option<Vec<u16>>,
@@ -498,28 +613,125 @@ pub struct Nip11Check {
     pub rule_version: u32,
 }
 
-/// `limitation` of NIP-11: null where the relay states nothing.
+/// `limitation` of NIP-11 with the keys that the relay states and no other: the fields of
+/// docs/spec/census.md#checks that the census extracts; a field with a conformance error is absent, never guessed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Limitation {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u64")]
     pub max_limit: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u64")]
     pub max_message_length: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u64")]
+    pub max_subscriptions: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u64")]
+    pub max_event_tags: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u64")]
+    pub max_content_length: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u64")]
+    pub min_pow_difficulty: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
     pub auth_required: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
     pub payment_required: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
     pub restricted_writes: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u64")]
+    pub created_at_lower_limit: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u64")]
+    pub created_at_upper_limit: Option<u64>,
 }
 
-/// One `retention` entry of NIP-11, with the keys the relay states and no other.
+/// One `retention` entry of NIP-11, with the keys the relay states and no other. A stated `null` for `time` or `count`
+/// (no limit, valid by docs/spec/census.md#nip11-rules) stays `null`, and an absent key stays absent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RetentionEntry {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     #[schemars(with = "Vec<KindRange>")]
     pub kinds: Option<Vec<KindRange>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "u64")]
-    pub time: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "u64")]
-    pub count: Option<u64>,
+    /// Seconds.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "stated"
+    )]
+    #[schemars(with = "Option<u64>")]
+    pub time: Option<Option<u64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "stated"
+    )]
+    #[schemars(with = "Option<u64>")]
+    pub count: Option<Option<u64>>,
+}
+
+/// A key that is present: `Some` of its value, `null` included; an absent key is the `default`, `None`.
+fn stated<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<u64>>, D::Error> {
+    Option::<u64>::deserialize(d).map(Some)
+}
+
+/// A key that is present holds a value, never `null`; an absent key is the `default`, `None`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// A kind, or a closed range of kinds `[from, to]`.
@@ -535,6 +747,12 @@ pub enum KindRange {
 pub struct SslCheck {
     pub at_ms: i64,
     pub status: CheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason_text: Option<String>,
     pub verify: String,
     pub not_after_ms: Option<i64>,
     pub issuer: Option<String>,
@@ -544,6 +762,12 @@ pub struct SslCheck {
 pub struct DnsCheck {
     pub at_ms: i64,
     pub status: CheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason_text: Option<String>,
     pub a: Vec<String>,
     pub aaaa: Vec<String>,
 }
@@ -553,8 +777,54 @@ pub struct DnsCheck {
 pub struct HttpCheck {
     pub at_ms: i64,
     pub status: CheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason_text: Option<String>,
     pub http_status: Option<u16>,
     pub server: Option<String>,
+}
+
+/// The address that `open` used in the user's ASN database (`asn_database`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetCheck {
+    pub at_ms: i64,
+    pub status: CheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason_text: Option<String>,
+    pub ip: Option<String>,
+    pub asn: Option<u32>,
+    /// The AS organisation.
+    pub as_org: Option<String>,
+    /// The announced prefix, CIDR.
+    pub prefix: Option<String>,
+    /// The address is in the CDN ranges: the ASN and the prefix are those of the edge network, not of the relay's
+    /// host (docs/spec/census.md#geo).
+    pub edge: bool,
+}
+
+/// The address that `open` used in the user's geo database (`geo_database`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GeoCheck {
+    pub at_ms: i64,
+    pub status: CheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub reason_text: Option<String>,
+    pub ip: Option<String>,
+    /// ISO 3166 alpha-2; null when not measured and for an address in the CDN ranges.
+    pub country: Option<String>,
+    /// The provider when the address is in the CDN ranges: the place is that of the edge ("behind CDN <provider>").
+    pub cdn: Option<String>,
 }
 
 /// The medians of the census checks of the window, from this installation.
@@ -666,8 +936,8 @@ pub struct ChecksDoc {
     pub as_of_ms: i64,
 }
 
-/// One `checks` row. The fields of one check type have the names of `OpenCheck` and `ReadCheck` and are null on a row
-/// of another type.
+/// One `checks` row. The fields of one check type have the names of its entry in [`Latest`] and are null on a row of
+/// another type; `ip` is the address of `open`, `net` and `geo`, `cdn` the provider of `open` and `geo`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckItem {
     #[serde(rename = "type")]
@@ -686,13 +956,42 @@ pub struct CheckItem {
     /// `open`: `v4` or `v6`, the family of the address used; null when it reached no address.
     pub family: Option<String>,
     pub ip: Option<String>,
-    /// `open`: the provider when the address is in the CDN ranges.
+    /// `open`, `geo`: the provider when the address is in the CDN ranges.
     pub cdn: Option<String>,
     /// `open`: a phase not reached is null, never 0.
     pub phases_ms: Option<Phases>,
     /// `read`: the events before `EOSE` as the row keeps them (`UInt32`): the census also counts a relay that sends
     /// more than the `limit` of 1.
     pub events: Option<u32>,
+    /// `write`, `stored`, `retained`: the facts of [`ProbeCheck`].
+    pub probe_event: Option<String>,
+    pub probe_slot: Option<ProbeSlot>,
+    pub probe_age_s: Option<u32>,
+    /// `nip11`: the facts of [`Nip11Check`].
+    pub software: Option<String>,
+    pub version: Option<String>,
+    pub declared_nips: Option<Vec<u16>>,
+    pub limitation: Option<Limitation>,
+    pub retention: Option<Vec<RetentionEntry>>,
+    pub conformance_errors: Option<Vec<String>>,
+    pub rule_version: Option<u32>,
+    /// `http`: the status and `Server` header of the upgrade response.
+    pub http_status: Option<u16>,
+    pub server: Option<String>,
+    /// `dns`: the sorted answers.
+    pub a: Option<Vec<String>>,
+    pub aaaa: Option<Vec<String>>,
+    /// `ssl`: the facts of [`SslCheck`].
+    pub verify: Option<String>,
+    pub not_after_ms: Option<i64>,
+    pub issuer: Option<String>,
+    /// `net`: the facts of [`NetCheck`].
+    pub asn: Option<u32>,
+    pub as_org: Option<String>,
+    pub prefix: Option<String>,
+    pub edge: Option<bool>,
+    /// `geo`: the facts of [`GeoCheck`].
+    pub country: Option<String>,
     pub at_ms: i64,
 }
 
