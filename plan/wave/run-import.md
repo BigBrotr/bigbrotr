@@ -9,13 +9,13 @@ Replaces: #946
 
 **Goal.** The size data set of v1.0 is made as soon as the 7-day run ends (its record topped up to at least 1 G events by the event generator), exported as one folder, imported into an empty installation, and `v1.0-import.sh` passes (`docs/EXIT.md#v1.0` row 18).
 
-**Context.** `docs/spec/flow.md#size-data-set`: part 1 is the record of staging after row 2 (#run-7d), part 2 generated events. `docs/EXIT.md#v1.0` row 18 holds the pass values; `docs/spec/api.md#reference-analyses`. `docs/EXIT.md#early-proofs`: the import counts while no file of its paths (build, stack, `crates/replay/`) changed since `RUN_COMMIT` and its part 1 is the record of the run of row 2 that counts; else it runs again on a newer 7-day record. `docs/EXIT.md`, "Runs": the empty installation takes the place of the staging stack.
+**Context.** `docs/spec/flow.md#size-data-set`: part 1 is the record of staging after row 2 (#run-7d), part 2 generated events. `docs/EXIT.md#v1.0` row 18 holds the pass values. `docs/EXIT.md#early-proofs`: the import counts while no file of its paths (build, stack, `crates/replay/`) changed since `RUN_COMMIT` and its part 1 is the record of the run of row 2 that counts; else it runs again.
 
-**Design.** After the restore drill and the audit.
+**Design.** After the restore drill and the audit. While a `multimonth` job is queued or runs (`tools/longrun status`), the two can fill `/work`: comment `Check after: <now + 24 h>`, label `needs-time`, end.
 1. On staging: generate `1 G − part 1` events with a recorded seed, `bigbrotr import jsonl <file> --source generator`, then `bigbrotr export`.
-2. `docker compose -p bigbrotr-staging stop`. The empty installation in `/work/staging/import`: `init --yes`, `COMPOSE_PROJECT_NAME=bigbrotr-import` in its `.env`, the `cpuset` of the staging stack for every service in its `compose.override.yaml`, at most the `memory` of staging, collect not started; the export folder moves to its `size-export`.
-3. `sh tests/acceptance/v1.0-import.sh start` under `tmux` or `systemd-run`; comment `Check after: <now + 12 h, UTC, as 2027-01-05T14:00Z> run=/work/staging/run-import project=bigbrotr-import`, label `needs-time`, end.
-4. At the `due` line (still running: a newer `Check after:` line, end): the check with `COMMIT=<RUN_COMMIT>`. Then `docker compose -p bigbrotr-import down -v` and `docker compose -p bigbrotr-staging start`; the folder and the generated file go; the seed stays in the comment. A failure: the same two commands, `needs-time` removed and one `correctness` issue per defect.
+2. `docker compose -p bigbrotr-staging stop` (`docs/EXIT.md`, "Runs"). The empty installation in `/work/staging/import`: `init --yes`, `COMPOSE_PROJECT_NAME=bigbrotr-import` in its `.env`, the `cpuset` of the staging stack for every service in its `compose.override.yaml`, at most the `memory` of staging, collect not started; the export folder moves to its `size-export`.
+3. `sh tests/acceptance/v1.0-import.sh start` under `tmux`; comment `Check after: <now + 12 h, UTC, as 2027-01-05T14:00Z> run=/work/staging/run-import project=bigbrotr-import`, label `needs-time`, end.
+4. At the `due` line (still running: a newer `Check after:` line, end): the check with `COMMIT=<RUN_COMMIT>`. Then `docker compose -p bigbrotr-import down -v`, `docker compose -p bigbrotr-staging start`; the folder and the generated file go. A failure: the same two commands, `needs-time` removed and one `correctness` issue per defect.
 
 **Acceptance**
 - [ ] The folder's `sha256sum -c SHA256SUMS` passes and its `MANIFEST.json` event count is at least 1,000,000,000, with part 1 and part 2 counted apart
