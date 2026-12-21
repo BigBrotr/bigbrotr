@@ -110,8 +110,9 @@ pub struct Judged {
     pub collection: Option<(u64, u64)>,
     /// The first governor tick after the history guard started that shows credit 0.
     pub credit_zero_tick: Option<u64>,
-    /// The governor ticks after the history guard started, up to and with `credit_zero_tick`; with no such tick,
-    /// one more than the ticks read (credit 0 came later, if at all). `None` with no history guard.
+    /// The governor ticks after the history guard started, up to and with `credit_zero_tick`. `None` with no history
+    /// guard, and with no such tick: a count of the ticks read would be a lower bound, which passes "at most 2" when
+    /// the governor wrote fewer than 2 ticks after the guard started, so the row gets no measure and does not pass.
     pub credit_zero_ticks: Option<u64>,
     /// The most relays that a guard closes and that held a live subscription at one reading, from `GRACE_MS` after
     /// the guard started to its end: under the collection guard every relay, under the history guard the relays
@@ -178,12 +179,9 @@ pub fn judge(readings: &[Reading], g: &Guards) -> Judged {
                 break;
             }
         }
-        let n = u64::try_from(ticks.len()).unwrap_or(u64::MAX);
-        judged.credit_zero_ticks = Some(if judged.credit_zero_tick.is_some() {
-            n
-        } else {
-            n + 1
-        });
+        judged.credit_zero_ticks = judged
+            .credit_zero_tick
+            .map(|_| u64::try_from(ticks.len()).unwrap_or(u64::MAX));
     }
     let inside = |spans: &[(u64, u64)], ms: u64| {
         spans
@@ -865,6 +863,7 @@ pub fn report_line(ran: &Ran) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use super::super::pass;
     use super::*;
 
     // Property: the thresholds of `disk_free_min` are those of docs/spec/flow.md#disk (× 5/3, × 4/3, resume 1/15
@@ -904,7 +903,8 @@ mod tests {
 
     // Property: the readings give each guard its first reading under it; credit 0 at the first governor tick after
     // the history guard started that shows it, each tick counted once, a tick of before the guard not at all, and
-    // one tick more than read when credit 0 never came; a guard ends only above its value plus 1/15; a relay counts
+    // no count when credit 0 never came, so row 7 does not pass, also with 0 or 1 tick read after the guard (a
+    // governor that stops writing its row); a guard ends only above its value plus 1/15; a relay counts
     // as held only after the grace of 2 ticks, and only for the guard in force: the sole-source relays under the
     // history guard (one that opens again counts), every relay under the collection guard. Source of truth: the
     // readings written here, with `disk_free_min` 3 GB, and the thresholds of docs/spec/flow.md#disk.
@@ -943,14 +943,55 @@ mod tests {
                 live_before: 10,
             }
         );
-        // Credit 0 never came in two ticks: at least three.
-        let never: Vec<Reading> = readings[..5]
+        // Credit 0 never came: in no tick (the governor row stopped at a tick of before the guard), in 1, in 2.
+        let two: Vec<Reading> = readings[..5]
             .iter()
             .chain([&r(15_000, 4_900_000_000, 14_000, 7, 10, 1)])
             .copied()
             .collect();
-        let j = judge(&never, &g);
-        assert_eq!((j.credit_zero_tick, j.credit_zero_ticks), (None, Some(3)));
+        let none = [
+            r(0, 6_000_000_000, 500, 7, 10, 1),
+            r(1_000, 4_900_000_000, 500, 7, 10, 1),
+            r(30_000, 4_900_000_000, 500, 7, 0, 0),
+        ];
+        let one = [
+            none.as_slice(),
+            &[r(40_000, 4_900_000_000, 35_000, 7, 0, 0)],
+        ]
+        .concat();
+        let row = pass::ROWS.iter().find(|r| r.row == 7).unwrap();
+        let verdict = |j: Judged| {
+            let facts = Facts {
+                volume_bytes: VOLUME_BYTES,
+                judged: Judged {
+                    collection: Some((2_000, 3_900_000_000)),
+                    live_held_at_guard: Some(0),
+                    ..j
+                },
+                inserts_rejected: 0,
+                prune_freed_bytes: 1,
+                resume_s: 1.0,
+                gaps_not_req: 0,
+            };
+            let m: Vec<Measure> = measures(&facts)
+                .into_iter()
+                .map(|(name, v)| Measure::new(7, None, name, json!(v)))
+                .collect();
+            pass::judge(row, &m, None)
+        };
+        for never in [none.as_slice(), &one, &two] {
+            let j = judge(never, &g);
+            assert!(j.history.is_some());
+            assert_eq!((j.credit_zero_tick, j.credit_zero_ticks), (None, None));
+            assert_eq!(
+                verdict(j),
+                pass::Verdict::NotRun("no measure credit_zero_ticks".to_owned())
+            );
+        }
+        // The same facts with credit 0 at the second tick pass: only the missing count fails the row.
+        let mut seen = judge(&two, &g);
+        (seen.credit_zero_tick, seen.credit_zero_ticks) = (Some(14_000), Some(2));
+        assert_eq!(verdict(seen), pass::Verdict::Pass);
         // No guard: nothing to judge.
         assert_eq!(judge(&readings[..2], &g), Judged::default());
         // A guard that flaps: two spans, the first reading of the first one.
