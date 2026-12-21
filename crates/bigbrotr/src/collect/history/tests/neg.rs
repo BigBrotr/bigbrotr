@@ -97,6 +97,45 @@ fn wanted_rows(db: &TempDb, relay: RelayId) -> impl std::future::Future<Output =
     pg_count(db, "SELECT count(*) FROM wanted WHERE relay = $1", relay)
 }
 
+/// Writes `rows` `wanted` rows of `relay`, each of an id that no relay holds.
+async fn want_made_up(db: &TempDb, relay: RelayId, rows: i64) {
+    db.postgres()
+        .execute(
+            "INSERT INTO wanted (id, relay, at) SELECT decode(md5(i::text) || md5((-i)::text), 'hex'), $1, now() \
+             FROM generate_series(1, $2::bigint) i",
+            &[&i32::try_from(relay.0).unwrap(), &rows],
+        )
+        .await
+        .unwrap();
+}
+
+/// The passes of the sweep in `Tapped::pages`, each as (its first step, its last step, the ids it gave the fetch): a
+/// page shorter than `SWEEP_PAGE` ends its pass.
+fn passes(pages: &[(u64, u64, u64)]) -> Vec<(u64, u64, u64)> {
+    let page = u64::try_from(SWEEP_PAGE).unwrap();
+    let mut passes: Vec<(u64, u64, u64)> = Vec::new();
+    let mut open = true;
+    for &(step, rows, given) in pages {
+        if open {
+            passes.push((step, step, 0));
+        }
+        let pass = passes.last_mut().unwrap();
+        pass.1 = step;
+        pass.2 += given;
+        open = rows < page;
+    }
+    passes
+}
+
+/// The pages of the sweep by plan step.
+fn pages_by_step(pages: &[(u64, u64, u64)]) -> BTreeMap<u64, usize> {
+    let mut by_step = BTreeMap::new();
+    for (step, _, _) in pages {
+        *by_step.entry(*step).or_default() += 1;
+    }
+    by_step
+}
+
 // neg::unserved_race_end_to_end. Property: a body that comes on another relay while the third failure of its id waits,
 // and whose epoch commits after that failure, finds no announcer: the announcer has no sighting of the id, its `ok` row
 // counts it in `missing` and `unserved`, and `bb.presence` does not call the id absent there. R announces E and serves
@@ -661,7 +700,8 @@ async fn dropped_wanted_keys_leave() {
 // plan time after its end. A relay with no actor has 600,000 `wanted` rows (75 pages, 5 steps), which every pass
 // leaves. A NIP-77 replay relay C announces 2,000 made-up ids that it never serves, so its NEG session sends fetch
 // reports that bring no body, and no `wanted` key waits in the writer for them: on such a report the sweep could read.
-// A step lasts 2 s, so C's session runs inside the first pass; the plan moves 300 s a step, so the rest is 2 steps.
+// The tap holds the reports of C from its need list on, and the test releases them when a pass is at its first step:
+// C's fetch runs while that pass has 4 more steps of 2 s. The plan moves 300 s a step, so the rest is 2 steps.
 // Hostile: C announces what it never serves; rows that no pass can ask, in every page. Race: the fetch reports of C's
 // session during a pass. Restricted: a relay with no actor is asked nothing. Oracles: the `sweep page` events of the
 // runner, each with the plan step then; the fetch ends that the tap passed; `wanted` read with SQL of this test;
@@ -691,31 +731,28 @@ async fn sweep_reads_at_steps() {
         .relay_id(&canonical("ws://gone.replay.test").unwrap(), "operator")
         .await
         .unwrap();
-    db.postgres()
-        .execute(
-            "INSERT INTO wanted (id, relay, at) SELECT decode(md5(i::text) || md5((-i)::text), 'hex'), $1, now() \
-             FROM generate_series(1, $2::bigint) i",
-            &[&i32::try_from(gone.0).unwrap(), &LEFT],
-        )
-        .await
-        .unwrap();
+    want_made_up(&db, gone, LEFT).await;
     let wiring = Wiring {
         step_s: STEP,
         every: Duration::from_secs(2),
+        hold_from: vec![(c, Trigger::Need)],
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let tapped = Arc::clone(&role.tapped);
-    let page = u64::try_from(SWEEP_PAGE).unwrap();
+    let steps = Arc::clone(&role.steps);
+    role.until(
+        "the need list of C held, and a pass at its first step",
+        || async {
+            let t = tapped.lock().unwrap();
+            let began = passes(&t.pages).last().map(|p| p.0);
+            !t.held_from.is_empty() && began == Some(steps.load(Ordering::SeqCst))
+        },
+    )
+    .await;
+    role.release(c);
     role.until("a page of the third pass", || async {
-        let t = tapped.lock().unwrap();
-        let second_end = t
-            .pages
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.1 < page)
-            .nth(1);
-        second_end.is_some_and(|(i, _)| t.pages.len() > i + 1)
+        passes(&tapped.lock().unwrap().pages).len() >= 3
     })
     .await;
     role.stop().await;
@@ -730,26 +767,12 @@ async fn sweep_reads_at_steps() {
             .collect();
         (t.pages.clone(), fetched)
     };
-    let mut by_step: BTreeMap<u64, usize> = BTreeMap::new();
-    for (step, _, _) in &pages {
-        *by_step.entry(*step).or_default() += 1;
-    }
+    let by_step = pages_by_step(&pages);
     assert!(
         by_step.values().all(|n| *n <= SWEEP_READS),
         "more than {SWEEP_READS} pages from one step to the next: {by_step:?}"
     );
-    // The passes, each as (its first step, its last step, the ids it asked).
-    let mut passes: Vec<(u64, u64, u64)> = Vec::new();
-    let mut open = true;
-    for &(step, rows, asked) in &pages {
-        if open {
-            passes.push((step, step, 0));
-        }
-        let pass = passes.last_mut().unwrap();
-        pass.1 = step;
-        pass.2 += asked;
-        open = rows < page;
-    }
+    let passes = passes(&pages);
     assert!(
         fetched
             .iter()
@@ -768,4 +791,207 @@ async fn sweep_reads_at_steps() {
         "a pass less than {rest} steps after a pass that asked nothing: {passes:?}"
     );
     assert_eq!(wanted_rows(&db, gone).await, LEFT);
+}
+
+// neg::sweep_waits_for_credit (review of PR #1924, round 2, must-fix 1). Property: while the history credit is 0, the
+// sweep reads no page of `wanted` and no request of it reaches a relay; a request that credit 0 stops reads no page and
+// counts no attempt; and with the credit back the pass goes on, and each row leaves by the fetch rules. A paged replay
+// relay A has 16,500 `wanted` rows of ids that it does not hold, each at 2 failed attempts, so the next failure of an
+// id deletes its row: 3 pages, of which a call reads 2 (the open rows of the first are below a page by the id that its
+// cut leaves). Restricted: the role starts at credit 0 and stays there for 4 plan steps. Race: the credit comes back
+// and the first 2 pages are read; the tap holds the end of the first request, so the pass stands in its middle with
+// one request out; the test sets the credit to 0 and releases that end, so the next request meets credit 0 in the
+// actor and comes back unsent (`budget`). After 4 more plan steps the credit comes back in the middle of the pass.
+// Hostile: every id is one that the relay never serves. The host table runs on the plan clock, so its request
+// ceiling does not hold the 33 requests back. Oracles: the `sweep page` events of the runner; the request log of A
+// (one request while the credit is 0, the one sent before; at the end each id once); the fetch ends that the tap saw;
+// `wanted` and its `attempts` read with SQL of this test; docs/spec/collect.md#sweep, docs/spec/collect.md#scheduler
+// ("Budget").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sweep_waits_for_credit() {
+    const ROWS: i64 = 16_500;
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(10),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let a = relays[0].0;
+    want_made_up(&db, a, ROWS).await;
+    db.postgres()
+        .execute("UPDATE wanted SET attempts = 2", &[])
+        .await
+        .unwrap();
+    let first: Vec<u8> = db
+        .postgres()
+        .query_one("SELECT id FROM wanted ORDER BY id LIMIT 1", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let first = EventId(first.try_into().unwrap());
+    let wiring = Wiring {
+        credit: 0,
+        hold_fetched: Some((first, 1)),
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    let pages = || tapped.lock().unwrap().pages.len();
+    let ends = || {
+        let t = tapped.lock().unwrap();
+        t.fetched.iter().filter(|(r, _)| *r == a).count()
+    };
+    let steps = Arc::clone(&role.steps);
+    let after = |n: u64| {
+        let (steps, from) = (Arc::clone(&steps), steps.load(Ordering::SeqCst));
+        move || {
+            let steps = Arc::clone(&steps);
+            async move { steps.load(Ordering::SeqCst) >= from + n }
+        }
+    };
+    role.until("4 plan steps at credit 0 from the start", after(4))
+        .await;
+    assert_eq!(pages(), 0);
+    assert!(asked_by_id(&net, 0).is_empty());
+
+    role.credit.set(CREDIT);
+    role.until("the end of the first request held", || async {
+        !tapped.lock().unwrap().held_fetched.is_empty()
+    })
+    .await;
+    assert_eq!((pages(), ends()), (2, 1));
+    role.credit.set(0);
+    role.release(a);
+    role.until("the request that credit 0 stops", || async { ends() == 2 })
+        .await;
+    role.until("4 plan steps at credit 0 in the pass", after(4))
+        .await;
+    assert_eq!((pages(), ends()), (2, 2), "a page or a request at credit 0");
+    assert_eq!(asked_by_id(&net, 0).len(), 1);
+    // The third failure of the ids of the first request deleted their rows; the unsent request counted nothing.
+    let left = ROWS - i64::try_from(fetch::IDS_PER_REQUEST).unwrap();
+    assert_eq!(wanted_rows(&db, a).await, left);
+    let counted = pg_count(
+        &db,
+        "SELECT count(*) FROM wanted WHERE relay = $1 AND attempts <> 2",
+        a,
+    );
+    assert_eq!(counted.await, 0);
+
+    role.credit.set(CREDIT);
+    role.until("no wanted row of A", || async {
+        wanted_rows(&db, a).await == 0
+    })
+    .await;
+    role.stop().await;
+    let mut asked: HashMap<EventId, usize> = HashMap::new();
+    for id in asked_by_id(&net, 0).into_iter().flatten() {
+        *asked.entry(id).or_default() += 1;
+    }
+    assert_eq!(asked.len(), usize::try_from(ROWS).unwrap());
+    assert!(asked.values().all(|n| *n == 1));
+}
+
+// neg::sweep_rests_after_unsent (review of PR #1924, round 2, must-fix 1). Property: a request of the sweep that does
+// not go out reads no page and does not count as asked: the pass goes on at the next plan step, and a pass of which no
+// id went out is followed by the next one `SWEEP_REST` of plan time or more after its end. Hostile: every row of the
+// table is one whose request comes back unsent: 20,000 `wanted` rows (3 pages, of which a call reads 2) of a relay
+// with an actor whose name does not resolve, so each request of it ends at the dial. Restricted: the relay takes no
+// request. Race: the end of an unsent request comes between two plan steps: the tap holds the first one, so the pass
+// stands at 2 pages, and the test reads the plan step before it releases that end: the third page must come at a later
+// step. The credit is above 0, so only the end of the request can stop the reads. The plan moves 300 s a step, so the
+// rest is 2 steps. Oracles: the `sweep page` events of the runner, each with the plan step then; the held end of the
+// request; the request log of the replay relay; `wanted` and its `attempts` read with SQL of this test;
+// docs/spec/collect.md#sweep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sweep_rests_after_unsent() {
+    const ROWS: i64 = 20_000;
+    const STEP: u64 = 300;
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(10),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let down = relays[0].0;
+    want_made_up(&db, down, ROWS).await;
+    let wiring = Wiring {
+        step_s: STEP,
+        down: BTreeSet::from([relays[0].1.host().to_owned()]),
+        hold_from: vec![(down, Trigger::Fetched)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("the end of the first request held", || async {
+        !tapped.lock().unwrap().held_from.is_empty()
+    })
+    .await;
+    {
+        let t = tapped.lock().unwrap();
+        assert_eq!(t.pages.len(), 2);
+        // The held ends as (missed, unsent, refused, budget): one request, none of its ids sent, by no refusal and
+        // not by the credit.
+        let ends: Vec<(usize, usize, bool, bool)> = t
+            .held_from
+            .iter()
+            .filter_map(|(_, r)| match r {
+                Report::Fetched {
+                    missed,
+                    unsent,
+                    refused,
+                    budget,
+                    ..
+                } => Some((missed.len(), unsent.len(), *refused, *budget)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [(0, fetch::IDS_PER_REQUEST, false, false)]);
+    }
+    let released_at = role.steps();
+    role.release(down);
+    role.until("a page of the fourth pass", || async {
+        passes(&tapped.lock().unwrap().pages).len() >= 4
+    })
+    .await;
+    role.stop().await;
+
+    let pages = tapped.lock().unwrap().pages.clone();
+    assert!(
+        pages[2].0 > released_at,
+        "a page at the end of a request that did not go out, in step {released_at}: {pages:?}"
+    );
+    let by_step = pages_by_step(&pages);
+    assert!(
+        by_step.values().all(|n| *n <= 2),
+        "more pages in a step than fill the open rows: {by_step:?}"
+    );
+    let passes = passes(&pages);
+    assert!(passes.iter().all(|p| p.2 > 0), "{passes:?}");
+    let rest = SWEEP_REST.as_secs().div_ceil(STEP);
+    assert!(
+        passes.windows(2).all(|w| w[1].0 - w[0].1 >= rest),
+        "a pass less than {rest} steps after a pass of which no id went out: {passes:?}"
+    );
+    assert!(asked_by_id(&net, 0).is_empty());
+    assert_eq!(wanted_rows(&db, down).await, ROWS);
+    let counted = pg_count(
+        &db,
+        "SELECT count(*) FROM wanted WHERE relay = $1 AND attempts > 0",
+        down,
+    );
+    assert_eq!(counted.await, 0);
 }

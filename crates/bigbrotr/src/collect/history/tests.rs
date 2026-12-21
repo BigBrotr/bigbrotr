@@ -52,6 +52,8 @@ const START_S: u64 = DEC_1 + 4 * 86_400;
 const STEP_S: u64 = 601;
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(120);
+/// The history credit of the harness: the whole pool, so it never stops history.
+const CREDIT: u64 = 64 << 20;
 
 /// The step of `OneStatement`: past the 1.5 s after which an epoch transaction sends no further `wanted` delete
 /// statement (docs/spec/flow.md#wanted-delete).
@@ -170,6 +172,8 @@ struct Wiring {
     /// At most this many `wanted` keys wait in the writer (`Writer::with_wanted_limit`), and its chain runs on
     /// `OneStatement`.
     wanted_limit: Option<usize>,
+    /// The history credit from before the runner starts, in bytes (`Role::credit` changes it later).
+    credit: u64,
 }
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
@@ -179,6 +183,8 @@ enum Trigger {
     Need,
     /// A copy of this id.
     Copy(EventId),
+    /// The end of a body request.
+    Fetched,
 }
 
 impl Default for Wiring {
@@ -193,6 +199,7 @@ impl Default for Wiring {
             first_step: 0,
             wanted_max: None,
             wanted_limit: None,
+            credit: CREDIT,
         }
     }
 }
@@ -251,14 +258,14 @@ struct Pages {
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Pages {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        /// The message and the `rows` and `asked` fields of an event.
+        /// The message and the `rows` and `given` fields of an event.
         #[derive(Default)]
         struct Fields(bool, u64, u64);
         impl tracing::field::Visit for Fields {
             fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
                 match field.name() {
                     "rows" => self.1 = value,
-                    "asked" => self.2 = value,
+                    "given" => self.2 = value,
                     _ => {}
                 }
             }
@@ -293,6 +300,7 @@ impl Tapped {
                 && match (trigger, r) {
                     (Trigger::Need, Report::Need { .. }) => true,
                     (Trigger::Copy(id), Report::Copy { copy, .. }) => copy.event().id == id,
+                    (Trigger::Fetched, Report::Fetched { .. }) => true,
                     _ => false,
                 }
         });
@@ -566,7 +574,7 @@ impl Role {
             shared.clock = clock(false);
         }
         let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
-        pool.credit().set(64 << 20);
+        pool.credit().set(wiring.credit);
         let actors: Actors = Arc::new(RwLock::new(
             relays
                 .iter()
