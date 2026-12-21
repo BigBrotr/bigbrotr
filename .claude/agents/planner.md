@@ -56,6 +56,16 @@ plan." One "Close <milestone>" issue per planned milestone, from
 or area (`ROADMAP.md`) gets the label `critical` and the boxes of the stakes
 row.
 
+**Build phase** (`AGENTS.md`; not in the phase `harden`). A new feature
+issue has only build-phase boxes. Its boxes of the move-out list go
+straight into H, the parked issue "Hardening <stage>: <lane>" of its stage
+and lane, under the heading `### Planned with "<its title>", build first`:
+`gh issue view <H> --json body --jq .body`, the new body in a file outside
+the checkout, `gh issue edit <H> --body-file <file>`, read it again. No
+new "Hardening", "Close", `Run:` or `Study:` issue: an open question is
+`blocked` and answered now. A new issue for a format freeze or the proof
+of an edge case has `Labels: harden`.
+
 **A study** (a `Study:` issue, claimed for you). Measure on real data and
 audit the code first; then compare the simplest option with the best-known
 production one; read literature only for a question it names. Output:

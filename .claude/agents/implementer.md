@@ -56,6 +56,29 @@ one: merge it in), or a PR number and a reason. Nothing else.
    on the `Depends on:` line of that issue, a new one or one not started
    (label `critical` when its lane is critical). Else one finding
    line, as in step 2. An idea beyond the wave: a `later` issue.
+5. Build phase (`AGENTS.md`; not in the phase `harden`): build the feature
+   for normal use, with its main tests. A box of your issue #N that is on
+   the move-out list is not built now: move it to H, the parked issue
+   "Hardening <stage>: <lane>" of the milestone and first lane of #N
+   (`gh issue list --search "Hardening <stage> <lane> in:title" --json number,title`;
+   none open: the "Close" issue of that milestone).
+   - `gh issue view <H> --json body --jq .body`; write it to a file outside
+     the checkout, and at its end the heading
+     `### Moved from #<N>, build first (<date>)` and each moved box, word
+     for word; `gh issue edit <H> --body-file <file>`. Read the body again:
+     your lines are there (two agents can write at once), else write again.
+   - The same way, the body of #N with the plain line
+     `Hardening boxes moved to #<H> (build first, <date>).` in place of
+     those boxes: `gh issue edit <N> --body-file <file>`.
+   - The PR body lists the moved boxes under "Moved to hardening", each
+     line with #H.
+
+   In doubt, the box is the feature: build it. A move that the review calls
+   wrong: put the box back, and build it.
+   The Design or Context of #N names an artefact of a parked issue (a
+   pinned schema, a settled list or manifest, a held-out script, an exit
+   row): build the feature without it; no wait and no spec conflict for
+   it. The PR body names it under "Left for the harden phase".
 
 **A fix** (a PR number and the reason: the end of the gate log, "conflict",
 the must-fix list of the reviewer, "box names no open issue", or "spec

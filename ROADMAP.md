@@ -26,11 +26,12 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## How the work is ordered
 
-- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. It starts when its place is the start stage, the earliest with work that waits for neither time nor the owner, `critical` first, or on a free worker the next stage, never later. A Hardening issue starts only at the end of its stage (`DECISIONS.md`, "Plan ahead").
+- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Two phases (`phase` of `tools/project.json`; `DECISIONS.md`, "Build first, harden after").
+- **Build**: every feature of every stage up to v0.10 starts when it is ready and its lanes and locks are free, the earlier stage first, then `critical`. No stage waits for a close. A feature is done when it works in normal use and its main tests pass. The "Hardening", "Close", `Run:` and `Study:` issues and the label `harden` are parked: open, not started.
+- **Harden**, after the last feature: the reviews per lane, the long proofs, the edge cases, the format freezes, the exit tables, the tags. An issue starts when its place is the start stage, the earliest with work that waits for neither time nor the owner, `critical` first, or on a free worker the next stage, never later; a Hardening issue only at the end of its stage (`DECISIONS.md`, "Plan ahead"). A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
 - The planner writes the issues of each decided stage; the coordinator publishes them.
-- A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
-- A longer proof is a v1.0 row, run once its code is in `dev` ([early proofs](docs/EXIT.md#early-proofs)).
+- A longer proof is a v1.0 row, run in the harden phase ([early proofs](docs/EXIT.md#early-proofs)).
 
 ## Later, each with its trigger
 
@@ -53,7 +54,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## Studies
 
-Each study is a `Study:` issue of the stage it informs, with no lane, run by the planner in [that order](#how-the-work-is-ordered) (a long measurement: `tools/longrun` or staging); a next-stage planner run holds its worker (`DECISIONS.md`, "A study"). Its stage closes after it; a result that changes a decision is a plan PR.
+Each study is a `Study:` issue of the stage it informs, with no lane, run by the planner in the harden phase, in [that order](#how-the-work-is-ordered) (a long measurement: `tools/longrun` or staging); a next-stage planner run holds its worker (`DECISIONS.md`, "A study"). Its stage closes after it; a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|

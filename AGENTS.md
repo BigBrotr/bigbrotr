@@ -6,7 +6,7 @@ Plan, locks and lanes: `ROADMAP.md`. Exit tables: `docs/EXIT.md`. Decisions: `DE
 
 ## Order of work
 
-Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered".
+Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered". Two phases (`phase` of `tools/project.json`): `build`, every feature first ([Build phase](#build-phase)), then `harden`.
 
 ## Commands
 
@@ -42,11 +42,21 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 - One path to each result; no dead code or one-user layer; a comment says why. Nothing generated is committed but `migrations/clickhouse/SCHEMA.md` and the schema of each settled or frozen document (`crates/<lane>/schemas/<name>-<n>.json`).
 - A test names its property and an independent source of truth. Real engines of `compose.yaml`, never a mock; one database `t_UNIXSECONDS_RANDOM` per test; no sleep or wall-clock assertion in the gate.
 
+## Build phase
+
+Only in the phase `build` (`DECISIONS.md`, "Build first, harden after").
+
+- Parked for the harden phase: the "Hardening", "Close", `Run:` and `Study:` issues and the label `harden`. Start none, open none.
+- A feature is done when it works in normal use: one test per behaviour; its documented errors (wrong input, a relay that is down or refuses, a missing file, a plain restart after a clean stop); the security rules of `docs/spec/security.md`; a table, a view or a document equals its direct or reference answer on a fixture.
+- The move-out list, not built now: crash, kill, power loss, cache drop; a race that needs a held step or a rare interleaving; load, scale, a memory or time bound; property tests, fuzz, mutants; exactness after a replay, a retry or a rebuild, idempotence beyond the plain repeat; hostile relay behaviour beyond the rejection of bad input, unless the issue is about it and in flight; rows of `docs/EXIT.md`, of the load test, of a held-out script or of a long run; "the schema is committed and only gains keys", "pinned to its settled form".
+- A box of that list moves, word for word, into the parked "Hardening <stage>: <lane>" issue of its stage and lane, never reworded or dropped: the one edit of an issue after work starts (`.claude/agents/implementer.md`). In doubt, the box is the feature: build it.
+- A case of that list found on the way: one unticked box in that issue, never a new issue. Never parked: a defect in normal use, a flaky test, a red gate, a security rule.
+
 ## Project rules
 
 | Rule | Replaces in the playbook |
 |---|---|
-| One PR = a bundle of up to 12 issues and 16 boxes in the lanes of its first, of the start stage or the next, no line limit | rule 7: under 400 lines |
+| One PR = a bundle of up to 12 issues and 16 boxes in the lanes of its first, of one stage (harden phase: the start stage or the next), no line limit | rule 7: under 400 lines |
 | A fresh reviewer reads every PR and every commit after the last "Review:"; escalation: the rule in `DECISIONS.md` | rule 14: by risk; round 4 goes to the plan |
 | Stages v0.1 to v0.10, then v1.0 "validate"; no patch release but a serious security or data-loss fix from v1.0 | rule 19: any version |
 | A close consolidates: dogfood, simplify, tests and mutants, CI, then the run's report; the owner tags | rule 16: the `medium` close pass |

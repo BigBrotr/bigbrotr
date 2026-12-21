@@ -37,6 +37,10 @@ Optional keys (BigBrotr: DECISIONS.md, the process rows):
   worker_ceiling  the worker ceiling of this project, a positive integer, over the "Worker ceiling" row of the budget
   worker_start    the start count, a positive integer (default 3): S = min(C, worker_start)
   worker_full_after  a non-negative integer: W rises to C after this many merged PRs with no drop (default: slow ramp)
+  phase        {"name": "build", "through": "vX.Y"} or {"name": "harden"}: the phase of the build (DECISIONS.md, "Build
+               first, harden after"). build: tools/next parks the Hardening, Close, Run: and Study: issues and the
+               label harden, and starts every other issue with a place up to the stage "through" (it needs one; --check
+               wants a row of the release train). harden, or no key: the stage order of starts.
 Workers (W): C = min(lanes, the worker ceiling, the worker builds that fit in memory), S = min(C, worker_start); the
 ceiling is worker_ceiling, else the "Worker ceiling" row of the budget. Gate slots do not bound C: they bound only how
 many full gates tools/gate runs at once (the train runs them). A usage limit changes nothing: the run stops and goes
@@ -79,7 +83,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAGING_FILE = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the size of staging, per release
 VALUES = {"scale": ("small", "medium", "large"), "budget": ("low", "mid", "high"), "stakes": ("normal", "high")}
 KEYS = {"scale", "budget", "stakes", "host_slots", "open_issues", "project", "owner"}
-OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling", "worker_start", "worker_full_after", "lane_cap"}
+OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling", "worker_start", "worker_full_after", "lane_cap", "phase"}
 GATE_MARGIN = 1.25    # gate = the measured peak of one full gate x this (start value)
 SAMPLE_S = 0.2        # the sampling interval of the gate's memory
 # The memory of one worker build over its time, KB: measured on the development host on 2026-12-21, dev 8dded1f9. One
@@ -135,15 +139,26 @@ PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"]
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
 # Every file an agent reads at each start has a cap: it protects the attention and cost of every session start.
 # docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone (DECISIONS.md, word caps).
-WORDS = {"AGENTS.md": 900, "docs/LOOP.md": 1300, "ROADMAP.md": 1900, "docs/ARCHITECTURE.md": 2600}
+# 2026-12-21: 900, 1300, 1900 and 900 before; each file was at its cap, and the rules of the phase build came on top.
+WORDS = {"AGENTS.md": 1200, "docs/LOOP.md": 1500, "ROADMAP.md": 2000, "docs/ARCHITECTURE.md": 2600}
 OPTIONAL_FILES = ("docs/ARCHITECTURE.md",)  # a missing one is allowed
-AGENT_WORDS = 900     # each file of .claude/agents/
+AGENT_WORDS = 1200    # each file of .claude/agents/
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
 STAMP = re.compile(r"^--- (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) (.*)")
+PHASES = ("build", "harden")
+STAGE = re.compile(r"v\d+\.\d+")  # a stage of the release train, as the key "through" of the phase names it
 
 
 def cell(param, row, value):
     return MATRIX[param][row][VALUES[param].index(value)]
+
+
+def phase_ok(phase):
+    """The key phase: {"name": "build", "through": "vX.Y"}, or {"name": "harden"}, which may keep its "through"."""
+    if not isinstance(phase, dict) or not set(phase) <= {"name", "through"} or phase.get("name") not in PHASES:
+        return False
+    last = phase.get("through")
+    return last is None and phase["name"] == "harden" or isinstance(last, str) and bool(STAGE.fullmatch(last))
 
 
 def load(root):
@@ -178,6 +193,7 @@ def load(root):
     cap = own.get("lane_cap", 1)
     caps = cap.values() if isinstance(cap, dict) and all(isinstance(k, str) for k in cap) else [cap]
     bad += ["lane_cap=%r" % cap] if not caps or any(type(v) is not int or v < 1 for v in caps) else []
+    bad += ["phase=%r" % (own["phase"],)] if "phase" in own and not phase_ok(own["phase"]) else []
     if bad:
         sys.exit("tools/profile: tools/project.json: bad value: " + ", ".join(bad))
     return own
@@ -300,6 +316,11 @@ def report(p):
         shown = lambda r: p["models"][IN_FORCE[r]] + (" (matrix %s)" % cell(param, r, p[param])) * (p["models"][IN_FORCE[r]] != cell(param, r, p[param])) \
             if r in IN_FORCE else cell(param, r, p[param])
         rows.append("%-8s %s" % (param, "; ".join("%s: %s" % (r, shown(r)) for r in MATRIX[param])))
+    phase = p.get("phase")
+    if phase and phase["name"] == "build":
+        rows.append("phase    build, through %s  (tools/next: every feature first; Hardening, Close, Run:, Study: and the label harden are parked)" % phase["through"])
+    elif phase:
+        rows.append("phase    harden  (tools/next: the stage order of starts)")
     rows.append("models   " + ", ".join("%s %s" % kv for kv in sorted(p["models"].items())) + "; review " + p["review"] + "; close " + ", ".join(p["close"]))
     rows.append("lanes    cap " + ", ".join("%s %d" % kv for kv in sorted(p["lane_cap"].items())) + " (issues per lane at once; a lock holds one)")
     reason = "lanes %d, ceiling %d, memory %s%s (gate slots %d of host_slots %d bound only tools/gate); signals: %s" % (
@@ -381,6 +402,9 @@ def check(root, p, offline):
         rows.append((".claude/agents/%s.md" % name, got, value))
     settings = json.load(open(os.path.join(root, ".claude", "settings.json"), encoding="utf-8"))
     rows.append((".claude/settings.json", "%s/%s" % (settings.get("model"), settings.get("effortLevel")), p["models"]["coordinator"]))
+    phase, train = p.get("phase") or {}, [c.split()[0].strip("`*") for c in lanes(root, "Release train")]
+    if phase.get("name") == "build" and train:  # the stage "through" is a row of the release train of ROADMAP.md
+        rows.append(("phase build, through", phase["through"] if phase["through"] in train else "no row of the release train", phase["through"]))
     rows += memory(root, p["host_slots"], workers=p.get("builds", 0)) or []
     kb, source = gate_memory(root)
     if kb is not None:
@@ -712,8 +736,8 @@ def self_test():
         own = {"scale": "small", "budget": "mid", "stakes": "high", "host_slots": 2, "open_issues": 0, "project": 0, "owner": "o"}
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(own))
         open(os.path.join(root, "ROADMAP.md"), "w").write("## Lanes\n| Lane | Paths |\n|---|---|\n| a | x |\n| b | y |\n| <lane> | z |\n")
-        open(os.path.join(root, "AGENTS.md"), "w").write("word " * 901)
-        os.makedirs(os.path.join(root, "docs")); open(os.path.join(root, "docs", "LOOP.md"), "w").write("word " * 1300)
+        open(os.path.join(root, "AGENTS.md"), "w").write("word " * (WORDS["AGENTS.md"] + 1))
+        os.makedirs(os.path.join(root, "docs")); open(os.path.join(root, "docs", "LOOP.md"), "w").write("word " * WORDS["docs/LOOP.md"])
         open(os.path.join(root, "docs", "EXIT.md"), "w").write("word " * 5000)  # no cap: a reference file
         for name in ROLE:
             open(os.path.join(root, ".claude", "agents", name + ".md"), "w").write("---\nname: %s\nmodel: opus\neffort: high\n---\nBody.\n" % name)
@@ -747,8 +771,12 @@ def self_test():
         apply(root, p)
         assert "model: sonnet\neffort: high" in open(os.path.join(root, ".claude", "agents", "sweeper.md")).read()
         assert json.load(open(os.path.join(root, ".claude", "settings.json"))) == {"model": "opus", "effortLevel": "high"}
-        open(os.path.join(root, "AGENTS.md"), "w").write("word " * 900); open(os.path.join(root, "ROADMAP.md"), "a").write("x\n")
+        open(os.path.join(root, "AGENTS.md"), "w").write("word " * WORDS["AGENTS.md"]); open(os.path.join(root, "ROADMAP.md"), "a").write("x\n")
         print("--- check after --apply"); assert check(root, p, offline=True) == 0
+        print("--- the phase build: its stage through is a row of the release train")
+        assert check(root, dict(p, phase={"name": "build", "through": "v0.2"}), offline=True) == 0
+        assert check(root, dict(p, phase={"name": "build", "through": "v0.9"}), offline=True) == 1, "v0.9 is no row of this train"
+        assert check(root, dict(p, phase={"name": "harden"}), offline=True) == 0, "harden names no stage"
         git("add", "-A", cwd=root); git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "x", cwd=root)
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, budget="high")))
         try:
@@ -787,7 +815,7 @@ def self_test():
         if hosted is not None:
             os.environ["GITHUB_ACTIONS"] = hosted
     with tempfile.TemporaryDirectory() as root:
-        print("--- optional keys: models over the matrix, review, close; a bad value is refused")
+        print("--- optional keys: models over the matrix, review, close, phase; a bad value is refused")
         os.makedirs(os.path.join(root, "tools"))
         own = {"scale": "medium", "budget": "high", "stakes": "high", "host_slots": 3, "open_issues": 0, "project": 0, "owner": "o",
                "models": {"workers": "opus/medium", "deep": "opus/high", "review": "opus/high", "escalation": "fable/high"},
@@ -809,7 +837,18 @@ def self_test():
         assert p["worker_rule"] == "S = min(C, 6), C after n >= 10, n merged since the last drop" and p["S"] == p["C"] == 1, "no lanes: C = 1"
         assert profile(root, log="", now=now)["ceiling"] == 12 and profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["ceiling"] == 12, \
             "worker_ceiling replaces the budget row (6); a usage limit does not lower it"
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(own))
+        assert "phase" not in profile(root, log="", now=now) and "\nphase " not in report(profile(root, log="", now=now)), "no key: no phase"
+        for phase, line in (({"name": "build", "through": "v0.10"}, "phase    build, through v0.10  (tools/next: every feature first"),
+                            ({"name": "harden"}, "phase    harden  (tools/next: the stage order of starts)"),
+                            ({"name": "harden", "through": "v0.10"}, "phase    harden  (tools/next: the stage order of starts)")):
+            open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, phase=phase)))
+            p = profile(root, log="", now=now)
+            assert p["phase"] == phase and line in report(p), report(p)
+        bad_phases = ("build", {}, {"name": "build"}, {"name": "build", "through": "0.10"}, {"name": "build", "through": 10}, {"name": "built", "through": "v0.10"},
+                      {"name": ["build"], "through": "v0.10"}, {"name": "build", "through": "v0.10", "to": "v1.0"}, {"name": "harden", "through": "x"})
         for key, value in (("models", {"workers": "opus/huge"}), ("models", {"boss": "opus/high"}), ("review", "some"), ("close", ["audit"]), ("extra", 1),
+                           *(("phase", bad) for bad in bad_phases),
                            ("gate_kb", 0), ("gate_kb", "6GB"), ("worker_ceiling", 0), ("worker_ceiling", True),
                            ("worker_start", 0), ("worker_start", 2.5), ("worker_full_after", -1), ("worker_full_after", "10"),
                            ("lane_cap", 0), ("lane_cap", True), ("lane_cap", {}), ("lane_cap", {"a": 0}), ("lane_cap", "2"), ("models", {"coordinator_fallback": "x"})):

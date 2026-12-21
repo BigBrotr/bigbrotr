@@ -7,7 +7,8 @@ usage: tools/publish-issues [--dry-run] DIR [--milestone TITLE] [--project NUMBE
 One file per issue, <slug>.md. The header lines come first, then an empty line, then the body:
     Title: A file of one word prints one line
     Type: Task                      optional: Bug, Feature or Task
-    Labels: critical                optional: needs-owner, blocked, critical, correctness, later
+    Labels: critical                optional: needs-owner, blocked, critical, correctness, later, harden (work for the
+                                    phase harden: tools/next parks it in the phase build)
     Milestone: v0.2                 optional; the default is --milestone
     Lane: storage                   optional: a lane of ROADMAP.md; several for a change that must land in one PR
     Locks: format                   optional
@@ -37,7 +38,7 @@ Tested: --self-test, with a fake gh. Not tested: the calls against GitHub.
 import argparse, contextlib, datetime, io, json, os, pathlib, re, subprocess, sys, tempfile
 
 HEADER = ("Title", "Type", "Labels", "Milestone", "Lane", "Locks", "Depends on")
-TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "correctness", "later")
+TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "correctness", "later", "harden")
 SLUG = re.compile(r"(?<![\w/.#&`])#([a-z][\w-]*)")  # "#slug" in a body; not a path anchor (docs/x.md#a), code (`#a`) or "#12"
 
 def stage(title):  # "v0.10" -> (0, 10); a title with no number after every stage (as tools/next orders them)
@@ -259,6 +260,8 @@ def self_test():
             raise AssertionError("no refusal")
         except SystemExit as error:
             assert all(w in str(error) for w in ("Epic", "big", "moon", "0 boxes; this issue has 3 to 6", "y: 1 boxes", "z: lane 'io' is critical", "w: a later issue has no box")), error
+        # the label harden is a label of an issue file: work for the phase harden (tools/next parks it in the phase build)
+        check([{"slug": "freeze", "head": {"Title": "migrate refuses the database of the stage before", "Labels": "harden", "Lane": "ui"}, "body": boxes}], ["ui"])
     print("--- a title match never stops a run: an open one is skipped, a closed one is a new issue with a line, one published")
     print("    from this file (created after its commit) is skipped, open or closed")
     listed[:] = [{"number": 7, "title": "Old one", "state": "OPEN", "createdAt": "2026-01-01T00:00:00Z"},

@@ -8,7 +8,8 @@ main   its commit, how many commits dev is ahead, and the state of the newest ho
 loop   the stop file (.git/loop.stop; empty: "by hand"), or the supervisor of tools/tick and its coordinator session, or
        "no supervisor"; a warning when the pre-push hook is off.
 run    the milestones of the handoff (.git/loop.run). "complete": the current milestone is not one of them.
-profile the values of tools/project.json and the workers now (tools/profile).
+profile the values of tools/project.json, its phase when it names one (build or harden: docs/LOOP.md, Phases) and the
+       workers now (tools/profile).
 pace   no date: issues closed of all and closed per day, for the current milestone (since it opened) and for every
        milestone, open or closed (since the first opened).
 PR     one line per open PR: its step (tools/merge-train defines them), the reason of a fix or an owner step, the
@@ -83,8 +84,10 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
              "loop   " + loop]
     lines += [] if hooks == "tools/hooks" or hooks == os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "tools", "hooks") else ["loop   WARNING: the pre-push hook is off: git config core.hooksPath tools/hooks"]
     if prof:
-        lines.append("profile %s/%s/%s  workers %d (%d while READY issues wait); signals: %s" % (
-            prof["scale"], prof["budget"], prof["stakes"], prof["workers"], prof["workers_raised"], ", ".join(prof["signals"]) or "none"))
+        phase = prof.get("phase") or {}
+        said = "phase %s%s  " % (phase["name"], " through " + phase["through"] if phase["name"] == "build" else "") if phase else ""
+        lines.append("profile %s/%s/%s  %sworkers %d (%d while READY issues wait); signals: %s" % (
+            prof["scale"], prof["budget"], prof["stakes"], said, prof["workers"], prof["workers_raised"], ", ".join(prof["signals"]) or "none"))
     current = wave.split(":")[0]
     if milestones and today:
         lines.append(pace(current, milestones, today))
@@ -169,6 +172,10 @@ def self_test():
                     "idle", "tools/hooks", ["v0.1"], wave, every)
     assert rounds[6].endswith("(gate failure, round 3) agent=implementer") and rounds[7].endswith("(gate failure, round 4) agent=implementer model=fable/high"), "\n".join(rounds)
     assert rounds[8].endswith("Plan the wave v0.2 mode=plan model=opus/high"), "the escalate role of the row names the model; none: no model"
+    phased = lambda phase: screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1"], wave, dict(prof, phase=phase))[3]
+    assert phased({"name": "build", "through": "v0.10"}) == "profile medium/mid/normal  phase build through v0.10  workers 2 (3 while READY issues wait); signals: none"
+    assert phased({"name": "harden", "through": "v0.10"}) == "profile medium/mid/normal  phase harden  workers 2 (3 while READY issues wait); signals: none", \
+        "the phase of tools/project.json is on the screen: the coordinator reads no other file"
     closing = screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1", "v0.2"], wave + "\n  close   v0.1 #2  <- tests")
     assert not any(l.startswith("plan") for l in closing), "no plan line while the close pass runs"
     closed = screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1"], "none: 0 ready, 0 held, 0 in flight, 0 blocked, 0 loose")
