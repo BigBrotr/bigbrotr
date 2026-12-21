@@ -2302,7 +2302,8 @@ async fn waits_for_a_running_chain_insert() {
 
 // Property: a query of `reader` with the public start of a chain id (`chain:<database>:events`), or with the id of a
 // wrong token, is no insert of the chain: with the lock free and a body with no sighting, doctor as `collect` returns
-// its document with that body counted while both queries still run. Source of truth:
+// its document with that body counted while both queries still run. The queries run as the reader of the test
+// (`TempDb::reader`: the grants of `reader`, and query slots of its own). Source of truth:
 // docs/spec/security.md#hostile-reader, the ids built here, `system.processes` as the admin user, and `truth`.
 #[tokio::test]
 async fn foreign_query_is_no_chain_insert() {
@@ -2317,9 +2318,10 @@ async fn foreign_query_is_no_chain_insert() {
         .unwrap()
         .get(0);
     let wrong = chain_id(&db, "events", &wrong);
+    let reader = db.reader().await;
     let held = [
-        hold(db.clickhouse_as("reader"), &public),
-        hold(db.clickhouse_as("reader"), &wrong),
+        hold(db.clickhouse_as(&reader), &public),
+        hold(db.clickhouse_as(&reader), &wrong),
     ];
     until_running(&db, &public).await;
     until_running(&db, &wrong).await;

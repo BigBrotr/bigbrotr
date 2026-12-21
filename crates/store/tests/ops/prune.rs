@@ -49,7 +49,11 @@ pub(crate) fn events() -> Vec<Event> {
 
 /// A record of `events()` as collect writes it, and two `samples` rows asked in each month of 2024-11 to 2025-02.
 pub(crate) async fn setup() -> (TempDb, Vec<Event>, Vec<RelayId>) {
-    let db = TempDb::new().await;
+    setup_in(TempDb::new().await).await
+}
+
+/// The record of `setup` in the migrated pair `db`.
+pub(crate) async fn setup_in(db: TempDb) -> (TempDb, Vec<Event>, Vec<RelayId>) {
     let events = events();
     let (relays, _) = record(&db, &events).await;
     for (i, m) in ["2024-11", "2024-12", "2025-01", "2025-02"]
@@ -376,13 +380,14 @@ async fn canon_loader(db: &TempDb) {
     }
 }
 
-/// The URL and the answer of every relay that collect read up to `at` ms, from `bb.presence_of`, as `reader`.
+/// The URL and the answer of every relay that collect read up to `at` ms, from `bb.presence_of`, as the reader of the
+/// test (`TempDb::reader`: the grants of `reader`, and query slots of its own).
 async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
     let target = Target {
         database: db.name().to_owned(),
         reads_threads: 1,
     };
-    db.clickhouse_as("reader")
+    db.clickhouse_as(&db.reader().await)
         .query(&target.statement(&format!(
             "SELECT relay_url, presence, reason FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay_url",
             hex::encode(e.id.0)

@@ -14,7 +14,7 @@ pub const MAX_CHAIN: usize = 30;
 /// Every backup of the last 35 days is kept (start value).
 pub const KEEP_DAYS: i64 = 35;
 
-/// The manifest of one backup. Written last: a backup with it is complete.
+/// `bigbrotr.backup/1`, `BACKUP.json`: the manifest of one backup. Written last: a backup with it is complete.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Manifest {
     pub format: ManifestFormat,

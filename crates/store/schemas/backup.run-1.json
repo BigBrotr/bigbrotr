@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RunDoc",
+  "description": "`bigbrotr.backup.run/1`: what one `backup run` wrote and removed.",
+  "type": "object",
+  "properties": {
+    "config": {
+      "description": "The config files, paths under the backup's folder.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "elapsed_s": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "expiry_after": {
+      "$ref": "#/$defs/Expired"
+    },
+    "expiry_before": {
+      "$ref": "#/$defs/Expired"
+    },
+    "format": {
+      "$ref": "#/$defs/RunFormat"
+    },
+    "id": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "pieces": {
+      "description": "The pieces that the manifest names, and how many of them earlier backups wrote.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "pieces_shared": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "postgres": {
+      "$ref": "#/$defs/PostgresDone"
+    },
+    "tables": {
+      "description": "The record tables in the order they were copied.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TableDone"
+      }
+    },
+    "tag": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target": {
+      "description": "The target without credentials or query.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "ok",
+    "id",
+    "target",
+    "expiry_before",
+    "postgres",
+    "tables",
+    "config",
+    "pieces",
+    "pieces_shared",
+    "expiry_after",
+    "elapsed_s"
+  ],
+  "$defs": {
+    "Expired": {
+      "description": "What one expiry step removed.",
+      "type": "object",
+      "properties": {
+        "backups": {
+          "description": "Complete backups outside the kept set.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "incomplete": {
+          "description": "Folders of backups that never wrote their manifest.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pieces": {
+          "description": "Pieces that no kept manifest names.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "backups",
+        "incomplete",
+        "pieces"
+      ]
+    },
+    "PostgresDone": {
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "Compressed bytes written.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tables": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tables",
+        "rows",
+        "bytes"
+      ]
+    },
+    "RunFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.backup.run/1"
+      ]
+    },
+    "TableDone": {
+      "type": "object",
+      "properties": {
+        "bases": {
+          "description": "The partitions copied whole, and as an increment on the piece of the newest complete manifest.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "increments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "partitions": {
+          "description": "The partitions that the manifest names for the table.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "partitions",
+        "bases",
+        "increments"
+      ]
+    }
+  }
+}
