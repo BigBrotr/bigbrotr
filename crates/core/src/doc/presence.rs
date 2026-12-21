@@ -160,7 +160,8 @@ fn words_add_up(total: &'static str, want: u64, words: [u64; 4]) -> Result<(), C
     add_up("the four words", total, want, &words)
 }
 
-fn add_up(
+/// `counts` add up to `want`, the value of `total`; else the error names both.
+pub(super) fn add_up(
     parts: &'static str,
     total: &'static str,
     want: u64,

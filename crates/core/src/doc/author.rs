@@ -1,0 +1,220 @@
+//! `bigbrotr.author/1` (docs/spec/api.md#res-author): one author's profile, counts, declared relays with the outbox
+//! check, and the relays where its events are found. The rank, the measured counts and the follows gained and lost
+//! come with their source in v0.10 and are `null` until then.
+
+use std::fmt;
+use std::num::NonZeroU64;
+use std::ops::Deref;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{Later, Missing, Stored};
+
+format_word!(AuthorFormat, "bigbrotr.author/1");
+
+/// One author: profile, counts per kind, follows, declared relays with the outbox check, where its events are
+/// found, events per month.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorDoc {
+    pub format: AuthorFormat,
+    /// Hex, lower case.
+    pub pubkey: String,
+    /// The current kind 0 (the winner of `current`); null when no kind 0 is stored.
+    pub profile: Option<Profile>,
+    pub events: AuthorEvents,
+    /// The stored events per kind (`author_kind`).
+    pub kinds: Vec<KindEvents>,
+    /// The follow count of the current kind 3; null when no kind 3 is stored at `full` or `lean`.
+    pub follows: Option<u64>,
+    /// Every stored event of the key is a kind 1059 gift wrap: no author, and in no author statistic.
+    pub gift_wrap_key: bool,
+    /// The relays of the current kind 10002, each with the outbox check; null when no kind 10002 is stored at `full`
+    /// or `lean`.
+    pub relay_list: Option<Vec<DeclaredRelay>>,
+    /// The relays where the author's events are found (`author_relay`); null without provenance `all`.
+    pub found_on: Option<Vec<FoundOn>>,
+    /// The author's events per `created_at` month (`by_author`).
+    pub months: Vec<MonthEvents>,
+    /// v0.10.
+    pub rank: Option<Later>,
+    /// v0.10.
+    pub counts: Option<Later>,
+    /// v0.10.
+    pub follows_change: Option<Later>,
+    pub missing: Missing,
+    pub as_of_ms: i64,
+}
+
+/// The current kind 0; `content` is null at `lean` and `meta`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Profile {
+    pub id: String,
+    pub created_at: u64,
+    /// The stored versions of the kind 0, the current one included, so never 0.
+    pub versions: NonZeroU64,
+    pub content: Option<String>,
+    pub level: Stored,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorEvents {
+    pub total: u64,
+    pub first_created_at: u64,
+    pub last_created_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KindEvents {
+    pub kind: u16,
+    pub events: u64,
+    pub level: Stored,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MonthEvents {
+    /// `YYYY-MM`.
+    pub month: String,
+    pub events: u64,
+}
+
+/// A relay where the author's events are found.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FoundOn {
+    pub url: String,
+    pub events: u64,
+    /// The current `relay_list` holds the relay.
+    pub declared: bool,
+    /// The share of the relay's (event, relay) pairs that come from authors who list it (`relay_declared`); null
+    /// when the relay has no such pair.
+    pub declared_share: Option<f64>,
+}
+
+/// The marker of a relay in a kind 10002 (NIP-65); `""` is no marker: read and write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Marker {
+    #[serde(rename = "")]
+    None,
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "write")]
+    Write,
+}
+
+/// Why `share_90d` is null, in the order of the outbox check: the first that holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutboxReason {
+    /// A `read` relay; the counts are null.
+    NotDeclaredForWrites,
+    /// No session of the relay in the 90 days, and no check of collect; the counts are null.
+    NotCollected,
+    /// No event of the window has the relay as a declared write relay; the counts are 0.
+    NoEvents,
+    /// Such events exist, and none is in a covered window of the relay; the counts are 0.
+    NotCovered,
+    /// Covered events exist, and all are below a retention horizon of the relay; the counts are 0.
+    BelowRetention,
+}
+
+/// One relay of the current `relay_list` as given; `DeclaredRelay::try_from` checks the outbox check against its
+/// reason.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeclaredRelayFields {
+    pub url: String,
+    pub marker: Marker,
+    /// The events of `expected_90d` with a sighting on the relay before the cut.
+    pub seen_90d: Option<u64>,
+    /// The author's events of the last 90 days that the relay was expected to hold.
+    pub expected_90d: Option<u64>,
+    /// `seen_90d / expected_90d`; null with a `reason`.
+    pub share_90d: Option<f64>,
+    pub reason: Option<OutboxReason>,
+}
+
+/// One relay of the current `relay_list` whose counts are never a bare 0 or a bare null: a null count, a count of 0
+/// and a null share each come with the reason of the table of docs/spec/api.md#res-author.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "DeclaredRelayFields", into = "DeclaredRelayFields")]
+pub struct DeclaredRelay(DeclaredRelayFields);
+
+impl Deref for DeclaredRelay {
+    type Target = DeclaredRelayFields;
+
+    fn deref(&self) -> &DeclaredRelayFields {
+        &self.0
+    }
+}
+
+impl From<DeclaredRelay> for DeclaredRelayFields {
+    fn from(d: DeclaredRelay) -> DeclaredRelayFields {
+        d.0
+    }
+}
+
+impl TryFrom<DeclaredRelayFields> for DeclaredRelay {
+    type Error = OutboxError;
+
+    fn try_from(f: DeclaredRelayFields) -> Result<DeclaredRelay, OutboxError> {
+        let bad = |why: &'static str| {
+            Err(OutboxError {
+                url: f.url.clone(),
+                reason: f.reason,
+                why,
+            })
+        };
+        // Order 1: a `read` relay is never counted, and only a `read` relay has this reason.
+        if (f.marker == Marker::Read) != (f.reason == Some(OutboxReason::NotDeclaredForWrites)) {
+            return bad(
+                "the reason not_declared_for_writes goes with the marker read, and only with it",
+            );
+        }
+        match f.reason {
+            Some(OutboxReason::NotDeclaredForWrites | OutboxReason::NotCollected) => {
+                if f.seen_90d.is_some() || f.expected_90d.is_some() || f.share_90d.is_some() {
+                    return bad("the counts and the share are null");
+                }
+            }
+            Some(
+                OutboxReason::NoEvents | OutboxReason::NotCovered | OutboxReason::BelowRetention,
+            ) => {
+                if f.seen_90d != Some(0) || f.expected_90d != Some(0) || f.share_90d.is_some() {
+                    return bad("the counts are 0 and the share is null");
+                }
+            }
+            None => match (f.seen_90d, f.expected_90d, f.share_90d) {
+                (Some(seen), Some(expected), Some(_)) if expected > 0 && seen <= expected => {}
+                _ => {
+                    return bad(
+                        "expected_90d is above 0, seen_90d at most it, and the share a number",
+                    );
+                }
+            },
+        }
+        Ok(DeclaredRelay(f))
+    }
+}
+
+/// An outbox check whose counts do not fit its reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboxError {
+    pub url: String,
+    pub reason: Option<OutboxReason>,
+    pub why: &'static str,
+}
+
+impl fmt::Display for OutboxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reason = match self.reason {
+            None => "null",
+            Some(OutboxReason::NotDeclaredForWrites) => "not_declared_for_writes",
+            Some(OutboxReason::NotCollected) => "not_collected",
+            Some(OutboxReason::NoEvents) => "no_events",
+            Some(OutboxReason::NotCovered) => "not_covered",
+            Some(OutboxReason::BelowRetention) => "below_retention",
+        };
+        write!(f, "{}: with the reason {reason}, {}", self.url, self.why)
+    }
+}
+
+impl std::error::Error for OutboxError {}

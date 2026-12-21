@@ -135,7 +135,7 @@ Release: v0.4 (operator values, core and CLI); v0.6 (`reader_public`, the queues
 | Denominators | A count that depends on what was asked carries what it was counted among ([Denominators](#denominators)). |
 | Delay | `delay_ms` = first seen minus `created_at`, only for `live` sightings. For `req`, `neg` and `import` it is `null`: the time says when BigBrotr asked, not when a client sent the event. `created_at` has whole seconds and client clocks differ by seconds, so the CLI and web print a delay under 2 s as "< 2 s"; the documents keep the value. |
 | Unknown is not zero | A value that was not measured is `null`, never `0` and never absent. |
-| Missing words | Every document that can hold a missing value has the field `missing`: an object from the path of each `null` field that is missing for a known cause to one word of a closed list, `not recorded` (provenance off), `not collected` (the kind is `skip`, the relay is outside the collected set, or the installation runs only the census), `not audited` (no `ok` audit covers it), `not measured` (the census or the job that measures it is off, or an input kind is stored at `meta`, which keeps no tags). Example: `"missing": {"sightings": "not recorded", "presence": "not recorded"}`. An empty object when nothing is missing. The CLI and web text print the word from this field and never work it out again ([web.md#states](web.md#states)). |
+| Missing words | Every document that can hold a missing value has the field `missing`: an object from the path of each `null` field that is missing for a known cause to one word of a closed list, `not recorded` (provenance off), `not collected` (the kind is `skip`, the relay is outside the collected set, or the installation runs only the census), `not audited` (no `ok` audit covers it), `not measured` (the census or the job that measures it is off, or an input kind is stored at `meta`, which keeps no tags), `not kept per insert day` (an answer with `as_of` of a part whose table keeps only its last state, [Citing a number](#cut)). Example: `"missing": {"sightings": "not recorded", "presence": "not recorded"}`. An empty object when nothing is missing. The CLI and web text print the word from this field and never work it out again ([web.md#states](web.md#states)). |
 | Content types | `application/json`; errors `application/problem+json`; the relay NIP-11 document `application/nostr+json`; the relay list as CSV `text/csv; charset=utf-8`; HTML `text/html; charset=utf-8`. |
 | Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-bigbrotr-as-of-ms`, `x-content-type-options: nosniff`. Every resource: `etag`, the BLAKE3 of the body without `as_of_ms`; a request with a matching `if-none-match` gets `304`. Operator resources and token requests: `cache-control: no-store`. Anonymous responses in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache them. |
 
@@ -218,9 +218,9 @@ A statistic changes as late rows arrive. That is correct, and a researcher must 
 
 - `ins_max` is the last insert day included. A request with `as_of=<insert day>` gets the rows as they were with that day as the last one included (`ins ≤ as_of`).
 - **Where `as_of` is exact.** The per-period tables keep `ins` in their key: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month` (the roll-up list of [statistics.md#roll-up](statistics.md#roll-up)). For them the answer is exact for every insert day of the insert months that are not rolled up (at least the last 90 days) and for the last day of each rolled-up insert month, also after a rebuild ([statistics.md#reads](statistics.md#reads)). Another `as_of` gets `422 invalid-filter` naming the days that can be asked. The denominators at an earlier cut (replication and the `coverage` of `events`) are computed again from `sessions` with `ended` before the cut, because sessions are never pruned ([statistics.md#coverage](statistics.md#coverage)).
-- **Where it is not.** `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `deletion`, `current`, the coverage tables, the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`), `relay_reach` (one row per relay and day, no insert day) and `rank` keep only their last state. A request to `/v1/stats/active-authors`, `/v1/stats/overlap`, `/v1/stats/deletion-compliance`, `/v1/stats/no-holder-left`, `/v1/stats/selective-absence`, `/v1/stats/relay-reach` or `/v1/rank`, or to `/v1/stats/replication` with `count_by` other than `seen_at_any_time`, with `as_of` gets `422 invalid-filter` ("not kept per insert day"). The problem links what can answer instead: for `active-authors` and `overlap`, the SQL recipe that gives the number at a cut from the record ([Recipes](#sql-recipes), recipes 12 and 13); for every other resource of this list, which has no such recipe, the section of its table in [statistics.md](statistics.md) (for example `statistics.md#deletion-compliance`), so the problem never points to a recipe that answers another question. In the documents of `deletions` and `relays/{relay}`, the parts that read such a table (`targets`, `marked`, `overlap`, `seen_only_here`) are `null` in an answer with `as_of`; the parts from per-period tables are exact.
+- **Where it is not.** `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `deletion`, `current`, the coverage tables, the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`), `relay_reach` (one row per relay and day, no insert day) and `rank` keep only their last state. A request to `/v1/stats/active-authors`, `/v1/stats/overlap`, `/v1/stats/deletion-compliance`, `/v1/stats/no-holder-left`, `/v1/stats/selective-absence`, `/v1/stats/relay-reach` or `/v1/rank`, or to `/v1/stats/replication` with `count_by` other than `seen_at_any_time`, with `as_of` gets `422 invalid-filter` ("not kept per insert day"). The problem links what can answer instead: for `active-authors` and `overlap`, the SQL recipe that gives the number at a cut from the record ([Recipes](#sql-recipes), recipes 12 and 13); for every other resource of this list, which has no such recipe, the section of its table in [statistics.md](statistics.md) (for example `statistics.md#deletion-compliance`), so the problem never points to a recipe that answers another question. In the documents of `deletions` and `relays/{relay}`, the parts that read such a table (`targets`, `marked`, `overlap`, `seen_only_here`) are `null` in an answer with `as_of`, and `missing` names each of them with `not kept per insert day` ([Missing words](#conventions)); the parts from per-period tables are exact.
 - `canon` is the version of the relay map the tables were built with ([data.md#canonical](data.md#canonical)). `canon_removed` is the map version of the rows of removed months that a rebuild carried over ([statistics.md#rebuild](statistics.md#rebuild)), `null` when no removed month is kept. `imports` lists the import runs (`imports.id`, the `src` values) whose rows are in the counts ([data.md#import](data.md#import)). A map reload or a removed import changes the cut, so the same `as_of` with another cut is a different number, and `cite` says so.
-- **One `cite` format**, defined here: `bigbrotr <version> · <question> <filter> · cut ins ≤ <ins_max> · map <canon>[ (removed months <canon_removed>)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI command that repeats the answer>`. The command is written `bigbrotr stats …`, the form of every surface ([cli.md#grammar](cli.md#grammar)). For a question kept per insert day it carries `--as-of <ins_max>`, so a reader who runs it gets the same number. For a question that keeps only its last state (the list under "Where it is not" above) it has no `--as-of`, because the flag would get `422`; the number at an earlier cut is the SQL recipe or the section that the list names. `cite` is a field: the CLI prints it unchanged under every `stats` answer, and the web prints it under every chart.
+- **One `cite` format**, defined here: `bigbrotr <version> · <question> <filter> · cut ins ≤ <ins_max> · map <canon>[ (removed months <canon_removed>)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI command that repeats the answer>`. The command is written `bigbrotr stats …`, the form of every surface ([cli.md#grammar](cli.md#grammar)). For a question kept per insert day it carries `--as-of <ins_max>`, so a reader who runs it gets the same number. For a question that keeps only its last state (the list under "Where it is not" above) it has no `--as-of`, because the flag would get `422`; the number at an earlier cut is the SQL recipe or the section that the list names. `<list>` is the import ids joined by `, ` (`imports 1, 3`), so it never reads as one number with a thousands separator; the counts of the denominator have `,` between thousands (`1,301`). `cite` is a field: the CLI prints it unchanged under every `stats` answer, and the web prints it under every chart.
 - **The denominator slot** of `cite`, per question:
 
   | Question | Denominator slot |
@@ -337,9 +337,9 @@ History sync writes old events every day. A client that polls by `since=<last cr
 
 ```text
 $ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=2'
-{ "format": "bigbrotr.events/1", "items": [ … ], "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "as_of_ms": 1796812937104 }
+{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "missing": {}, "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "as_of_ms": 1796812937104 }
 $ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=500&cursor=eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9'
-{ "format": "bigbrotr.events/1", "items": [], "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "as_of_ms": 1796812939104 }
+{ "format": "bigbrotr.events/1", "items": [], "skipped_kinds": [], "missing": {}, "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "as_of_ms": 1796812939104 }
 ```
 
 - The sort key is (insert epoch, id), oldest first. The cursor holds the last epoch and id returned. The locator `by_arrival` is written in the same step of the chain as the body rows and is never skipped: an epoch is not acknowledged without its `by_arrival` rows ([data.md#locators](data.md#locators)). An epoch is read only after it is acknowledged, so a row never appears after a cursor that has passed its epoch: a client that keeps the last `next` gets every new row once, also across a day on which the other locators were skipped and rebuilt.
@@ -360,10 +360,10 @@ Every count is exact. `GET /v1/count` counts distinct ids on the key range of th
 
 ```text
 $ curl -s 'http://localhost:7070/v1/count?kinds=7&%23e=9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'
-{ "format": "bigbrotr.count/1", "count": 409, "basis": "distinct ids, tags path", "as_of_ms": 1796812937104 }
+{ "format": "bigbrotr.count/1", "count": 409, "basis": "distinct ids, tags path", "skipped_kinds": [], "missing": {}, "as_of_ms": 1796812937104 }
 ```
 
-A count from a statistics table says up to which insert day it is complete and carries the cut: `"basis": "stats.events", "cut": {…}` ([Citing a number](#cut)).
+A count from a statistics table says up to which insert day it is complete and carries the cut: `"basis": "stats.events", "complete_to": "2026-12-09", "cut": {…}` ([Citing a number](#cut)); a count on a key range has neither key.
 
 Why: ClickHouse does not remove duplicate rows in useful time (15 minutes after a replay, 74% of duplicate sightings and 99.8% of duplicate events were still there (measured)). A fast count of rows is wrong after any replay.
 
@@ -512,10 +512,14 @@ $ curl -s 'http://localhost:7070/v1/events?authors=npub1wj67tmnqhygm8eejcpd66ns3
   "format": "bigbrotr.events/1",
   "items": [
     { "id": "c25bcd77…ea93", "pubkey": "74b5e5ee…9742", "created_at": 1796724012, "kind": 1,
-      "tags": [], "content": "gm. backfill of 2023 done on my box", "sig": "…", "level": "full" },
+      "tags": [], "content": "gm. backfill of 2023 done on my box", "sig": "…", "level": "full",
+      "marks": { "deleted": false, "expired": false, "vanished": false, "replaced": false } },
     { "id": "9d2dc522…f06b", "pubkey": "74b5e5ee…9742", "created_at": 1795874591, "kind": 1,
-      "tags": [["t","nostr"],["t","relays"]], "content": "Ran the relay overlap numbers…", "sig": "…", "level": "full" }
+      "tags": [["t","nostr"],["t","relays"]], "content": "Ran the relay overlap numbers…", "sig": "…", "level": "full",
+      "marks": { "deleted": false, "expired": false, "vanished": false, "replaced": false } }
   ],
+  "skipped_kinds": [],
+  "missing": {},
   "next": "eyJrIjpbMTc5NTg3NDU5MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiNDRlMGMxZjlhMmI3ZDM1NiJ9",
   "plan": "events_key",
   "as_of_ms": 1796812937104
@@ -527,13 +531,14 @@ Ids and signatures are shortened here; the API always returns them in full.
 ```text
 $ curl -s http://localhost:7070/v1/events/query -H 'content-type: application/json' \
   -d '{ "filter": { "kinds": [1], "#t": ["relays"], "since": 1796083200, "limit": 2 }, "relay": "wss://relay.nostr.bg" }'
-{ "format": "bigbrotr.events/1", "items": [ … ], "next": null, "plan": "tags", "as_of_ms": 1796812937104 }
+{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "missing": {}, "next": null, "plan": "tags", "as_of_ms": 1796812937104 }
 ```
 
 The body is `{"filter": <NIP-01 filter>, "relay": <URL>?, "order": "created" | "arrival"?, "cursor": <cursor>?}`, at most 64 KiB. One filter per request: a union of filters is the job of the archive relay.
 
 - Each item carries `level` and `marks`, the four marks of the event document ([Event](#res-event)), from the same tables (`current`, `deletion`; `null` before v0.4). A marked event stays in the list. In `public` mode an anonymous request gets `content`, `tags` and `sig` set to `null` for an item with `marks.deleted`, `marks.vanished` or `marks.expired` true, as on the event resource.
 - `skipped_kinds` lists the kinds of the filter that `[collect.kinds]` stores at `skip` (`[]` when none, and for a filter with no `kinds`). When every kind of the filter is at `skip`, `items` is `null`, `next` is `null` and `missing` is `{"items": "not collected"}`: the installation never asked for these kinds, so an empty list would read as "none exist". `/v1/count` answers the same way, with `count` `null`.
+- An item of a page by arrival carries `arrived_ms` after `marks` ([Following new data](#arrival)).
 - A search answer (`search`, v0.9) adds `matching` to the page and `match` to each item ([Text search](#search)).
 
 Release: v0.4 (core, CLI `query`, `marks`, `skipped_kinds`); v0.6 (HTTP); v0.9 (`matching`, `match`).
@@ -741,6 +746,7 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
   "counts": { "as_of": "2026-12-09", "followers": 1873, "muted_by": 12, "reports_recd": 3, "reports_sent": 0,
               "posts": 1102, "replies": 101, "reactions_recd": 4210, "first_created_at": 1672531201 },
   "follows_change": { "since": "2026-11-09", "gained": 41, "lost": 9 },
+  "missing": {},
   "as_of_ms": 1796812937104
 }
 ```
@@ -748,7 +754,7 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
 - `rank` (v0.10) is the scaled rank (0 to 100), the score and the position of the newest converged run ([statistics.md#rank](statistics.md#rank)); the run is always printed with the number: its cut, its seeds, and the coverage of the graph (`nodes`, `listed`, `dangling`, `edges`). It is `null` with a `rank_state` of `"no seeds"` (no `[rank] seeds`), `"no converged run"`, `"over the memory bound"`, or `"not in the graph"` (the key follows no one and no one follows it). A run that does not converge changes nothing here: `rank` stays the one of the newest converged run, and with no converged run at all the state is `"no converged run"` ([statistics.md#rank](statistics.md#rank)). The example run is the run of the 10 test seeds of [statistics.md#rank-seeds](statistics.md#rank-seeds) on the test corpus graph.
 - `counts` (v0.10) are measured, at the cut of the same run: `followers` (in-edges of the run's graph), `muted_by` (current public kind 10000 lists, `mutes`), reports received and sent, posts, replies, reactions received and the first `created_at` (`author_counts`, [statistics.md#author-counts](statistics.md#author-counts)). They exist with no seeds, and with seeds and no converged run, too: then their cut is the last closed day and `followers` comes from `follows`.
 - `follows_change` (v0.10): follows gained and lost in the last 30 days (start value), from `follow_span` ([statistics.md#follow-span](statistics.md#follow-span)); only the kind 3 versions this installation stored count.
-- `profile` is `null` when no kind 0 is stored; `follows` and `relay_list` are `null` when no kind 3 or kind 10002 is stored at `full` or `lean`.
+- `profile` is `null` when no kind 0 is stored; `follows` and `relay_list` are `null` when no kind 3 or kind 10002 is stored at `full` or `lean`. `missing` ([Missing words](#conventions)) names them `not collected` when the kind is at `skip` and `not measured` when it is stored only at `meta`, and names `found_on` `not recorded` without provenance `all`.
 - `gift_wrap_key` is true when every stored event of the key is a kind 1059 gift wrap: such a key is not an author, and it is in no author statistic ([statistics.md#author-kind](statistics.md#author-kind)). The document still shows its kinds.
 - **The outbox check** (`seen_90d`, `expected_90d`, `share_90d`), for each relay R of the current `relay_list` with no marker or `write`, computed directly for this one author: `expected_90d` counts the author's events with `created_at` in the last 90 days (`by_author`) whose kind is not in the `restricted` set, for which R was a declared write relay at `created_at` (the list version of that time, [statistics.md#write-relay-span](statistics.md#write-relay-span)), whose `created_at` lies inside a covered window of R (`coverage_span`) and not below a retention horizon of R (`retention`). `seen_90d` counts those of them with a sighting on R (the `sightings` key). `share_90d = seen_90d / expected_90d`. When `expected_90d` is 0 the share is `null` and `reason` says why: `not_collected` (also a write relay known only from an import: no session of this installation reads it), `not_covered` (no covered window holds the events: a refused or live-only relay, AUTH to read), `below_retention`, `no_events` (the author published nothing there in 90 days), or `not_declared_for_writes` (a `read` relay). Why each condition: a relay the installation did not cover, or that keeps less than 90 days, would read as a low share for reasons that are not the author's client.
 - `found_on` comes from `author_relay` and needs provenance `all`. `declared` says whether the current `relay_list` holds the relay; `declared_share` is the share of the relay's (event, relay) pairs that come from authors who list it (`relay_declared`, [statistics.md#relay-declared](statistics.md#relay-declared)). The web page lists a relay that the author does not declare and that holds 90% or more of the author's events only when its `declared_share` is at least 0.5 (start value): an aggregator, or an inbox relay that other clients write replies to (NIP-65), holds an author's events because other people's clients send them there.
@@ -912,7 +918,7 @@ Statistics resources are named by the question, with readable columns. The stora
 
 Parameters, with the words of [Conventions](#conventions): `since`, `until` (days or months of `created_at`), `month` (one month: `month=2026-11` equals `since=2026-11&until=2026-11`), `kinds`, `relay`, `period` (`day`, `week`, `month` where the question has periods), `count_by` (replication only: `seen_at_any_time`, `held_at_last_audit`, `content_groups`), `a` and `b` (overlap only, below), `sort` (id-checks only: `not_served_rate`, the default, highest first; `served_rate`, highest first; `relay`; a rate that is `null` sorts last, then `relay`), `as_of` (an insert day, [Citing a number](#cut)), `limit`, `cursor`. A parameter of a question that does not take it is `400 invalid-filter`. The CLI flags are the same words.
 
-`/v1/stats/overlap` adds two read parameters (start values, the rule of [statistics.md#overlap](statistics.md#overlap)): `group_containment` (default 0.99) and `group_min_shared` (default 10,000 events). A pair of relays of one month joins one group when both containments (`a_in_b` and `b_in_a`) are at least `group_containment` and it shares at least `group_min_shared` events. The groups are the connected components of the graph of these pairs; a relay in no such pair is a group of one. `groups` lists them with `distinct_content_groups` (the number of groups) and the parameters used. One-way containment joins no group: a pair with only `a_in_b` at least `group_containment` reads "the events of relay_a are also on relay_b". Why: a small relay whose users' clients also write to a large relay is contained in it with no copy between the two, and one aggregator would join every relay it contains into one group. The thresholds are read parameters, never stored facts. An overlap item says `"form": "table"` when it comes from the stored pairs and `"form": "direct"` when the relay is outside the stored set and the pair count ran for that one relay. `a` and `b`, two relay URLs (both or neither), ask for one pair: the answer is the stored item of that pair for each month of the filter, with `events_a` and `events_b`, read from the rows the `overlap` table already has; no count runs for it. A month in which `a` or `b` is outside the stored set has no item, and `not_stored` lists it with the SQL recipe that counts the pair from the record ([Recipes](#sql-recipes), recipe 13); the surfaces print "not in the stored set".
+`/v1/stats/overlap` adds two read parameters (start values, the rule of [statistics.md#overlap](statistics.md#overlap)): `group_containment` (default 0.99) and `group_min_shared` (default 10,000 events). A pair of relays of one month joins one group when both containments (`a_in_b` and `b_in_a`) are at least `group_containment` and it shares at least `group_min_shared` events. The groups are the connected components of the graph of these pairs; a relay in no such pair is a group of one. `groups` holds the parameters used (`group_containment`, `group_min_shared`) and, for each month of the answer, `distinct_content_groups` (the number of groups) and `joined`, the groups of two or more relays, each its relay URLs; every other relay of the stored set is a group of one. One-way containment joins no group: a pair with only `a_in_b` at least `group_containment` reads "the events of relay_a are also on relay_b". Why: a small relay whose users' clients also write to a large relay is contained in it with no copy between the two, and one aggregator would join every relay it contains into one group. The thresholds are read parameters, never stored facts. An overlap item says `"form": "table"` when it comes from the stored pairs and `"form": "direct"` when the relay is outside the stored set and the pair count ran for that one relay. `a` and `b`, two relay URLs (both or neither), ask for one pair: the answer is the stored item of that pair for each month of the filter, with `events_a` and `events_b`, read from the rows the `overlap` table already has; no count runs for it. A month in which `a` or `b` is outside the stored set has no item, and `not_stored` lists it with the SQL recipe that counts the pair from the record, `{"month", "recipe": 13}` ([Recipes](#sql-recipes), recipe 13; `[]` when every month has its item, and without `a` and `b`); the surfaces print "not in the stored set".
 
 Read parameters of v0.8 and v0.10, with their start values ([statistics.md#v08](statistics.md#v08)): `id-checks` `min_answers` (20); `selective-absence` `author_share` (0.9), `relay_share` (0.1); `relay-reach` `days` (30), `min_checks` (5), `network` (latency is compared only inside one network). Every v0.8 and v0.10 document carries, beside its numbers, the words of its section: `selective-absence` lists the other explanations and never prints "censorship" or "evidence"; `no-holder-left` says "no audited holder still has it", never "lost from Nostr"; `zaps` says "unverified".
 
@@ -937,7 +943,8 @@ $ curl -s 'http://localhost:7070/v1/stats/relays/wss/relay.example.com?since=202
   "removals": [ { "month": "2026-11", "retention": 0, "superseded": 2611, "deleted": 340, "expired": 41, "not_classifiable": 0,
                   "unexplained": 112, "back": 12, "audited": 1220400, "unexplained_share": 0.000092 }, … ],
   "overlap":  [ { "month": "2026-11", "relay": "wss://relay.example.net", "shared": 30881204, "jaccard": 0.71, "a_in_b": 0.81, "b_in_a": 0.85, "form": "table" }, … ],
-  "complete_to": "2026-12-09", "cut": { … }, "cite": "…", "as_of_ms": 1796812937104 }
+  "reach": null, "missing": {},
+  "complete_to": "2026-12-09", "rebuilding": null, "cut": { … }, "cite": "…", "as_of_ms": 1796812937104 }
 ```
 
 - `since` is the oldest month that the entity table `relay_span` still covers after a rebuild with removed months ([statistics.md#rebuild](statistics.md#rebuild)); the other parts follow the filter.
@@ -951,7 +958,7 @@ $ curl -s 'http://localhost:7070/v1/stats/replication?month=2026-11&kinds=1&limi
              { "month": "2026-11", "kind": 1, "relays_from": 3, "relays_to": 5, "events": 3108771 } ],
   "count_by": "seen_at_any_time",
   "coverage": [ { "month": "2026-11", "kind": 1, "relays_covered": 1301, "relays_collected": 1482, "weighted_ratio": 0.93, "low_coverage": false } ],
-  "complete_to": "2026-12-09",
+  "complete_to": "2026-12-09", "rebuilding": null,
   "cut": { "ins_max": "2026-12-09", "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.4.0" },
   "cite": "bigbrotr 0.4.0 · replication 2026-11, kinds 1 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09",
   "next": "eyJrIjpb…", "plan": "stats.replication", "as_of_ms": 1796812937104 }
@@ -961,7 +968,29 @@ $ curl -s 'http://localhost:7070/v1/stats/active-authors?period=month&since=2026
   "gift_wrap_keys": 2940117,
   "coverage": [ { "month": "2026-10", "relays_covered": 1316, "relays_collected": 1508, "weighted_ratio": 0.92, "low_coverage": false },
                 { "month": "2026-11", "relays_covered": 1294, "relays_collected": 1482, "weighted_ratio": 0.91, "low_coverage": false } ],
-  "complete_to": "2026-12-09", "cut": { … }, "cite": "…", "next": null, "plan": "stats.active_authors", "as_of_ms": 1796812937104 }
+  "complete_to": "2026-12-09", "rebuilding": null, "cut": { … }, "cite": "…", "next": null, "plan": "stats.active_authors", "as_of_ms": 1796812937104 }
+$ curl -s 'http://localhost:7070/v1/stats/deletions?month=2026-11'
+{ "format": "bigbrotr.stats.deletions/1",
+  "items": [ { "month": "2026-11", "kind": 5, "requests": 210388 }, { "month": "2026-11", "kind": 62, "requests": 41 } ],
+  "targets": { "id": 301442, "id_not_stored": 18230, "address": 52004, "vanish": 39 },
+  "marked": { "deleted_by_id": 6120, "deleted_by_address": 51877, "vanished": 1204 },
+  "missing": {},
+  "complete_to": "2026-12-09", "rebuilding": null,
+  "cut": { "ins_max": "2026-12-09", "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.4.0" },
+  "cite": "bigbrotr 0.4.0 · deletions 2026-11 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats deletions --month 2026-11 --as-of 2026-12-09",
+  "next": null, "plan": "stats.deletions", "as_of_ms": 1796812937104 }
+$ curl -s 'http://localhost:7070/v1/stats/overlap?month=2026-11&limit=1'
+{ "format": "bigbrotr.stats.overlap/1",
+  "items": [ { "month": "2026-11", "relay_a": "wss://relay.example.com", "relay_b": "wss://relay.example.net", "shared": 30881204,
+               "events_a": 38124449, "events_b": 36330828, "jaccard": 0.71, "a_in_b": 0.81, "b_in_a": 0.85, "form": "table" } ],
+  "groups": { "group_containment": 0.99, "group_min_shared": 10000,
+              "months": [ { "month": "2026-11", "distinct_content_groups": 912,
+                            "joined": [ ["wss://a.relay.example.org", "wss://b.relay.example.org"] ] } ] },
+  "not_stored": [],
+  "complete_to": "2026-12-09", "rebuilding": null,
+  "cut": { "ins_max": "2026-12-09", "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.4.0" },
+  "cite": "bigbrotr 0.4.0 · overlap 2026-11 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats overlap --month 2026-11",
+  "next": "eyJrIjpbIjIwMjYtMTEiLCJ3c3M6Ly9yZWxheS5leGFtcGxlLmNvbSIsIndzczovL3JlbGF5LmV4YW1wbGUubmV0Il0sImYiOiI1YTBlOWMyN2QxYjRmNjM4In0", "plan": "stats.overlap", "as_of_ms": 1796812937104 }
 ```
 
 - `active-authors` counts authors: keys with a stored event that is not a kind 1059 gift wrap, active in a period when they have such an event with `created_at` in it ([statistics.md#author-day](statistics.md#author-day)). `gift_wrap_keys` is the number of keys whose every stored event is kind 1059, as of the cut, from `author_kind`; it is in no item.
@@ -1002,7 +1031,7 @@ $ curl -s 'http://localhost:7070/v1/coverage?network=clearnet&limit=1'
                "windows": [ { "t_from": 1704067200, "t_to": 1796083200, "status": "ok" },
                             { "t_from": 1688169600, "t_to": 1704067200, "status": "interrupted" } ],
                "refused": 0, "next_window": { "t_from": 1577836800, "t_to": 1688169600, "queue_position": 212 } } ],
-  "next": "eyJrIjpb…", "plan": "coverage", "as_of_ms": 1796812937104 }
+  "complete_to": "2026-12-09", "next": "eyJrIjpb…", "plan": "coverage", "as_of_ms": 1796812937104 }
 $ curl -s 'http://localhost:7070/v1/coverage?by=month&month=2026-11'
 { "format": "bigbrotr.coverage/1", "items": [ { "month": "2026-11", "relays_collected": 1482, "relays_covered": 1294, "partial": 92,
                "refused": 40, "paused": 12, "not_asked": 44, "weighted_ratio": 0.91, "low_coverage": false, "events": 58200000 } ],
@@ -1011,6 +1040,7 @@ $ curl -s 'http://localhost:7070/v1/coverage?by=month&month=2026-11'
 
 - `by=relay`: one item per relay and method. `windows` lists the covered and failed windows on the `created_at` axis, merged when adjacent with the same status; a gap between windows was never asked and is unknown. `refused` counts the sessions of the relay that ended `refused_auth`, `refused_size` or `refused_age`. `next_window` is `null` when the scheduler has nothing queued for the relay.
 - `by=month`: one item per `created_at` month. Each relay of `relays_collected` ([Denominators](#denominators)) is counted once, in the first of these that holds for it, with the kind-less form: `relays_covered` (its sessions cover at least 90% of the month's window for every kind not skipped, and it could have held events of the month: its oldest event is not younger than the month and no retention horizon cuts the month, [statistics.md#coverage](statistics.md#coverage)); `partial` (covered, but less); `refused` (no covering session, and a session over the month ended `refused_auth`, `refused_size` or `refused_age`: the presence reason `refused`); `paused` (no covering session, and a session over the month ended `refused` at a host pause, which covers up to the point reached, [data.md#sessions](data.md#sessions)); `not_asked` (no session over the month yet: the presence reason `not_asked`). So `relays_covered + partial + refused + paused + not_asked = relays_collected` (a relay that could not have held the month counts as `partial`). `weighted_ratio` and `low_coverage` follow [Denominators](#denominators). `events` is the exact count of stored events of the month (`kind_day`).
+- `complete_to` is the last insert day that the job of the coverage tables finished, on both forms. The items of one page are all of one form.
 - The words are those of [Presence](#presence): one word, one meaning, on both resources.
 - `bigbrotr coverage` prints this document.
 
@@ -1072,7 +1102,7 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
     "serve": { "state": "running", "since_ms": 1810111863000, "heartbeat_age_s": 0,
       "listen": "127.0.0.1:7070", "access": "private", "requests": 0 },
     "maintain": { "state": "idle", "since_ms": 1810111862000, "heartbeat_age_s": 9,
-      "next": [ { "job": "backup", "at_ms": 1810198260000 } ], "text_index": null, "rank": null } },
+      "next": [ { "job": "backup", "at_ms": 1810198260000 } ], "keep": null, "text_index": null, "rank": null } },
   "lag": { "admit_s": 0.03, "epoch_s": 2.0, "chain_s": 0.07, "derived_s": 0.9, "live_p95_s": 1.8 },
   "disk": { "used_bytes": 312004118, "free_bytes": 212118002176, "refuse_bytes": 10000000000,
             "collection_stop_bytes": 13300000000, "history_stop_bytes": 16700000000, "days_to_history_stop": null },
