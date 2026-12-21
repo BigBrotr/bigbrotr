@@ -310,7 +310,7 @@ impl Inputs<'_> {
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
-        let map_of_runner = Arc::clone(&map);
+        let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
         let shared = shared(
             Arc::clone(&self.resolver),
             Guard::default().with_engines(engines),
@@ -371,6 +371,8 @@ impl Inputs<'_> {
             tally: tally.clone(),
             evidence: Some(evidence::Evidence::new(shared.table.clone())),
             provenance,
+            clock: Arc::new(chain::Wall),
+            cold: chain_out.cold.clone(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let tls: HashMap<_, _> = relays.iter().map(|(id, url, _)| (*id, url.tls())).collect();
@@ -409,6 +411,7 @@ impl Inputs<'_> {
             tally: tally.clone(),
             pool: pool.clone(),
             net: handles.net.clone(),
+            map: map_of_flow,
         };
         let flow = tokio::spawn(
             governed_flow(
@@ -713,6 +716,8 @@ fn governed_flow(
         refused,
         schema,
         summary,
+        dedupe_entries: metrics.dedupe_entries.clone(),
+        map_entries: None,
         collect,
         neg,
     }
