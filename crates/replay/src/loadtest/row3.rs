@@ -302,7 +302,10 @@ SET temp_directory = '{spill}';",
     );
     // `ev`: per event its relays (ranks), its JSON and its least bytes. A cut: the day, then the second, then the
     // event at which a running sum, newest first, reaches its threshold (`cut_sql`). `hours` gives the days and the
-    // parts in one pass over `ev`; `t // 3600 // 24 = t // 86400`, and both rise with `t`.
+    // parts in one pass over `ev`; `t // 3600 // 24 = t // 86400`, and both rise with `t`. Each other read of `ev`
+    // names its `t` as a range: DuckDB moves only a range on `t` into the Parquet scan, so the JSON is built only for
+    // the events in it. Without one, each cut built the JSON of every event of the files: the second of a cut took
+    // 68 s on one corpus file, 4 s with its range (#2022).
     let sql = format!(
         "{settings}
 CREATE TEMP VIEW src AS SELECT * FROM {files} WHERE created_at IS NOT NULL AND NOT (kind BETWEEN 20000 AND 29999);
@@ -335,12 +338,12 @@ SELECT CASE WHEN getvariable('totals').b < getvariable('goal') THEN error(format
 CREATE TEMP TABLE parts AS SELECT h, (dense_rank() OVER (ORDER BY before // {part_bytes}) - 1)::BIGINT AS k FROM
   (SELECT h, sum(s) OVER (ORDER BY h) - s AS before FROM hours
     WHERE h BETWEEN getvariable('cut').t // 3600 AND getvariable('live').t // 3600);
-COPY (SELECT concat(rs, chr(9), event) FROM ev WHERE t > getvariable('live').t
-  OR (t = getvariable('live').t AND id >= getvariable('live').id))
+COPY (SELECT concat(rs, chr(9), event) FROM ev WHERE t >= getvariable('live').t
+  AND (t > getvariable('live').t OR id >= getvariable('live').id))
   TO '{live_out}' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\\x01');
 COPY (SELECT p.k AS k, e.t AS t, e.id AS id, concat(e.rs, chr(9), e.event) AS line FROM ev e JOIN parts p
-  ON e.t // 3600 = p.h WHERE (e.t < getvariable('live').t OR (e.t = getvariable('live').t AND e.id < getvariable('live').id))
-  AND (e.t > getvariable('cut').t OR (e.t = getvariable('cut').t AND e.id >= getvariable('cut').id)))
+  ON e.t // 3600 = p.h WHERE e.t BETWEEN getvariable('cut').t AND getvariable('live').t
+  AND (e.t < getvariable('live').t OR e.id < getvariable('live').id) AND (e.t > getvariable('cut').t OR e.id >= getvariable('cut').id))
   TO '{stage_out}' (FORMAT parquet, ROW_GROUP_SIZE {STAGE_ROW_GROUP});
 COPY (SELECT getvariable('cut').b - getvariable('live').b, (SELECT count(DISTINCT k) FROM parts) AS parts)
   TO '{numbers_out}' (FORMAT csv, HEADER false);",
@@ -424,7 +427,9 @@ fn duckdb(sql: &str, dir: &Path) -> io::Result<()> {
 
 /// DuckDB statements that set the variable `name` to `{t, id, n, b}`: the event, newest first, at which the running
 /// sum of `metric` (`n` the events, `b` the least bytes) over `ev` reaches `threshold`, with both sums up to it. Per
-/// day (the table `days`), then per second of that day, then per event of that second.
+/// day (the table `days`), then per second of that day, then per event of that second. The range on `t` holds the
+/// day `d` at any sign (`//` rounds toward 0, so day 0 also holds the 86,399 seconds before 0) and goes into the
+/// Parquet scan.
 fn cut_sql(name: &str, metric: &str, threshold: &str) -> String {
     format!(
         "SET VARIABLE {name}_d = (SELECT {{'d': d, 'n': cn - n, 'b': cb - b}} FROM (SELECT d, n, b,
@@ -432,7 +437,8 @@ fn cut_sql(name: &str, metric: &str, threshold: &str) -> String {
   WHERE c{metric} >= {threshold} ORDER BY d DESC LIMIT 1);
 SET VARIABLE {name}_s = (SELECT {{'t': t, 'n': getvariable('{name}_d').n + cn - n, 'b': getvariable('{name}_d').b + cb - b}}
   FROM (SELECT t, n, b, sum(n) OVER w AS cn, sum(b) OVER w AS cb FROM
-    (SELECT t, count(*) AS n, sum(lb)::HUGEINT AS b FROM ev WHERE t // 86400 = getvariable('{name}_d').d GROUP BY 1)
+    (SELECT t, count(*) AS n, sum(lb)::HUGEINT AS b FROM ev WHERE t // 86400 = getvariable('{name}_d').d
+      AND t BETWEEN getvariable('{name}_d').d * 86400 - 86399 AND getvariable('{name}_d').d * 86400 + 86399 GROUP BY 1)
     WINDOW w AS (ORDER BY t DESC))
   WHERE getvariable('{name}_d').{metric} + c{metric} >= {threshold} ORDER BY t DESC LIMIT 1);
 SET VARIABLE {name} = (SELECT {{'t': t, 'id': id, 'n': getvariable('{name}_s').n + cn, 'b': getvariable('{name}_s').b + cb}}
