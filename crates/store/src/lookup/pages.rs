@@ -47,23 +47,29 @@ async fn subject(
     Ok((r, cursor::hash(&fields)))
 }
 
-/// `since` and `until` in seconds as a condition on the column `at` of milliseconds.
+/// `since` and `until` in seconds as a condition on a column of milliseconds.
 fn window(column: &str, since: Option<u64>, until: Option<u64>) -> String {
     let mut out = String::new();
     if let Some(s) = since {
         out.push_str(&format!(
             " AND {column} >= fromUnixTimestamp64Milli({})",
-            s.saturating_mul(1000)
+            millis(s)
         ));
     }
     if let Some(u) = until {
         // the whole second `until` is included
         out.push_str(&format!(
             " AND {column} < fromUnixTimestamp64Milli({})",
-            u.saturating_add(1).saturating_mul(1000)
+            millis(u.saturating_add(1))
         ));
     }
     out
+}
+
+/// Seconds as milliseconds, held to `i64::MAX`: ClickHouse reads a larger literal as a
+/// negative time, and up to `i64::MAX` it holds the time at 9999-12-31.
+fn millis(s: u64) -> i64 {
+    i64::try_from(s).unwrap_or(i64::MAX).saturating_mul(1000)
 }
 
 fn window_fields(f: &mut cursor::Fields, since: Option<u64>, until: Option<u64>) {

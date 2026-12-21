@@ -28,6 +28,9 @@ fn ids(set: &[u32]) -> Vec<RelayId> {
     set.iter().copied().map(RelayId).collect()
 }
 
+/// The last second whose milliseconds fit in an i64: `i64::MAX / 1000`.
+const FAR_S: u64 = 9_223_372_036_854_775;
+
 // Property: `twin` of wss://h is ws://h while ws://h is a relay of the registry that is not an alias; `twin` of
 // wss://a is null when ws://a is an alias of it, and ws://a is then in `aliases` beside every other address that the
 // relay map counts under wss://a; the alias address gives its own document with `alias_of` and no measurements. The
@@ -894,7 +897,8 @@ fn cursor_of(relay: &str, k: &str) -> String {
 // 0), `family`, `ip` and `cdn`; a `read` item carries `events`; on a row of another type they are null. `type`,
 // `since` and `until` (seconds, both included) filter, and the walk by cursor gives every row once, also when a newer
 // row arrives between two pages (the race). Hostile input: a cursor whose key carries SQL text, with the hash of the
-// page, and a cursor of another relay, are `Cursor`. Source of truth: docs/spec/api.md#res-relay (`-/checks`) and
+// page, and a cursor of another relay, are `Cursor`; a `since` or `until` whose milliseconds pass `i64::MAX` is the
+// end of time (no row after it, every row before it). Source of truth: docs/spec/api.md#res-relay (`-/checks`) and
 // #pagination, against the rows below.
 #[tokio::test]
 async fn checks_page() {
@@ -1056,6 +1060,23 @@ async fn checks_page() {
         inside.items.iter().map(|i| i.at_ms).collect::<Vec<_>>(),
         [t1, t1, t2, t2]
     );
+    // hostile bounds: a second past the range of i64 milliseconds is the end of time, never a time before 1970
+    for (since, until, want) in [
+        (Some(u64::MAX), None, &[][..]),
+        (Some(FAR_S + 1), None, &[]),
+        (None, Some(u64::MAX), &seen[..]),
+        (None, Some(FAR_S), &seen[..]),
+        (Some(0), Some(u64::MAX), &seen[..]),
+    ] {
+        let filter = CheckFilter {
+            since,
+            until,
+            ..CheckFilter::default()
+        };
+        let got = page(filter, 100, None).await.unwrap();
+        let got: Vec<(CheckType, i64)> = got.items.iter().map(|i| (i.kind, i.at_ms)).collect();
+        assert_eq!(got, want, "since {since:?} until {until:?}");
+    }
 
     // the walk by pages of 2, with a newer row written after the first page: each older row once, in order
     let first = page(CheckFilter::default(), 2, None).await.unwrap();
@@ -1111,10 +1132,11 @@ async fn checks_page() {
 }
 
 // Property: the sessions page of an address lists its sessions, open ones with `ended_ms` null, by `started` newest
-// first; `method`, `status`, `since` and `until` filter, the walk by cursor gives each once. `live` of the relay
-// document counts its open live and history sessions and names the open live one; `copies` sums the `found` of its
-// closed `live` and `req` sessions (`d1`: ended in 24 h), the `neg` ones apart, and `rejected` over all closed
-// sessions. Source of truth: docs/spec/api.md#res-relay (`live`, `copies`, `-/sessions`), against the rows below.
+// first; `method`, `status`, `since` and `until` filter (a bound whose milliseconds pass `i64::MAX` is the end of
+// time), the walk by cursor gives each once. `live` of the relay document counts its open live and history sessions
+// and names the open live one; `copies` sums the `found` of its closed `live` and `req` sessions (`d1`: ended in
+// 24 h), the `neg` ones apart, and `rejected` over all closed sessions. Source of truth: docs/spec/api.md#res-relay
+// (`live`, `copies`, `-/sessions`), against the rows below.
 #[tokio::test]
 async fn sessions_page() {
     let db = fixture::database().await;
@@ -1218,6 +1240,24 @@ async fn sessions_page() {
         ..SessionFilter::default()
     };
     assert_eq!(ids(page(window, 100, None).await), [13, 15, 12]);
+    // hostile bounds: a second past the range of i64 milliseconds is the end of time, never a time before 1970
+    for (since, until, want) in [
+        (Some(u64::MAX), None, &[][..]),
+        (Some(FAR_S + 1), None, &[]),
+        (None, Some(u64::MAX), &[14, 13, 15, 12, 11, 10]),
+        (None, Some(FAR_S), &[14, 13, 15, 12, 11, 10]),
+    ] {
+        let filter = SessionFilter {
+            since,
+            until,
+            ..SessionFilter::default()
+        };
+        assert_eq!(
+            ids(page(filter, 100, None).await),
+            want,
+            "since {since:?} until {until:?}"
+        );
+    }
     let mut walked = Vec::new();
     let mut after = None;
     loop {
