@@ -21,7 +21,7 @@
     "coordinator_fallback": "fable/high",
     "deep": "opus/xhigh",
     "review": "opus/xhigh",
-    "workers": "opus/high",
+    "workers": "opus/xhigh",
     "light": "opus/medium",
     "critical": "opus/xhigh",
     "sweeper": "opus/high",
