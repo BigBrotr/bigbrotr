@@ -115,8 +115,19 @@ fn role(global: &Global, out: &Out) -> u8 {
             );
             let mut how = None;
             let stop = async { how = Some(signals.next().await) };
-            let ended =
-                cycle::run(&store, held, &net, validate, &Wall, &handles.census, stop).await;
+            let ended = cycle::run(
+                &store,
+                held,
+                &net,
+                match &config.relays {
+                    Relays::Discovered => None,
+                    Relays::Listed(list) => Some(list.as_slice()),
+                },
+                &Wall,
+                &handles.census,
+                stop,
+            )
+            .await;
             match (ended, how) {
                 (Ok(()), Some(Stopped::Interrupt)) => 130,
                 (Ok(()), _) => {

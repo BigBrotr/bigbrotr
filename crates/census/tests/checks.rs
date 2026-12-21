@@ -235,7 +235,7 @@ mod monitor {
         }
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer);
+        let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
 
         let close = async {
@@ -429,7 +429,7 @@ mod counters {
         }
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer);
+        let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
 
         let close = async {
@@ -540,7 +540,7 @@ mod cadence {
         let later = quiet(own + SLICE);
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer);
+        let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
         let round = async |census: &mut Checks<'_, Fixed>, started: i64| {
             clock.set(started);
@@ -606,7 +606,7 @@ mod cadence {
         .unwrap();
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer);
+        let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
         let step = 15 * MIN;
         let mut checked: Vec<i64> = Vec::new();
@@ -660,7 +660,7 @@ mod dial {
         relay(&db, &format!("ws://{host}:{}", v4.port()), "active", "up").await;
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer);
+        let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
         let mut opens = Vec::new();
         for k in 0..3 {
@@ -743,7 +743,7 @@ mod host {
         let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer);
+        let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
         let held = bigbrotr_census::cycle::start(&store).await.unwrap();
 
@@ -897,7 +897,7 @@ async fn pause_rounds() {
         .unwrap();
     let clock = Manual::new(T0);
     let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-    let mut census = Checks::new(&dialer);
+    let mut census = Checks::new(&dialer, None);
     let store = db.store_as("census").await;
     let paused = [
         (
@@ -1001,7 +1001,7 @@ mod cycle {
         let cdn = CdnRanges::parse("127.0.0.3/32 testcdn https://cdn.example/ranges\n").unwrap();
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, cdn).await;
-        let mut census = Checks::new(&dialer);
+        let mut census = Checks::new(&dialer, None);
         let store = db.store_as("census").await;
         let checked = census.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
         let opens: Vec<&CheckRow> = checked
@@ -1021,5 +1021,116 @@ mod cycle {
         assert_eq!(doc.registry.relays, 9);
         assert_eq!((doc.active.addresses, doc.active.addresses_cdn), (2, 1));
         assert_eq!((doc.dormant.addresses, doc.dormant.addresses_cdn), (0, 0));
+    }
+}
+
+mod scope {
+    use bigbrotr_core::url::{RelayUrl, canonical};
+
+    use super::*;
+
+    /// One interval of 30 min of a census on three replay relays, each on a host of its own: 0 and 1 `active`, 2
+    /// `dormant` with its re-check 10 min into the interval. `listed` names the relays of the list of `[collect]
+    /// relays`; `None` is `"discovered"`. The 6 rounds of 5 min of the interval are stored as the loop of rounds stores
+    /// them. Returns, for each relay, its stored `open` rows, its stored `read` rows and the upgrades that its replay
+    /// relay counted.
+    async fn interval(listed: Option<&[usize]>) -> Vec<(u64, u64, usize)> {
+        let db = TempDb::new().await;
+        let net = Server::spawn(config(3, Vec::new())).await.unwrap();
+        let mut hosts = Fixed::default();
+        let mut ids = Vec::new();
+        let mut urls: Vec<RelayUrl> = Vec::new();
+        for (i, (state, health)) in [("active", "up"), ("active", "up"), ("dormant", "down")]
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("s{i}.test");
+            hosts
+                .0
+                .insert(name.clone(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+            let url = format!("ws://{name}:{}", net.addr(i).port());
+            ids.push(relay(&db, &url, state, health).await);
+            urls.push(canonical(&url).unwrap());
+        }
+        db.postgres()
+            .execute(
+                "UPDATE relay SET recheck_at = $1 WHERE id = $2",
+                &[&at(T0 + 10 * MIN), &i32::try_from(ids[2].0).unwrap()],
+            )
+            .await
+            .unwrap();
+        let list: Option<Vec<RelayUrl>> =
+            listed.map(|l| l.iter().map(|i| urls[*i].clone()).collect());
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let mut census = Checks::new(&dialer, list.as_deref());
+        let store = db.store_as("census").await;
+        let held = bigbrotr_census::cycle::start(&store).await.unwrap();
+        let slice = 5 * MIN;
+        for k in 0..6 {
+            let started = T0 + k * slice;
+            clock.set(started);
+            let mut checked = census
+                .round(&store, &clock, started, started + slice)
+                .await
+                .unwrap();
+            let seen = std::mem::take(&mut checked.seen);
+            let number = u32::try_from(k + 1).unwrap();
+            commit(&db, &held, checked, number, started, started + slice).await;
+            census.stored(seen);
+        }
+        let rows: Vec<(u32, u64, u64)> = db
+            .clickhouse()
+            .query(
+                "SELECT relay, countIf(type = 'open'), countIf(type = 'read') FROM checks WHERE method < 128 \
+                 GROUP BY relay",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        ids.iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let (open, read) = rows
+                    .iter()
+                    .find(|r| r.0 == id.0)
+                    .map_or((0, 0), |r| (r.1, r.2));
+                (open, read, net.counters(i).upgrades.len())
+            })
+            .collect()
+    }
+
+    // Property: with `relays = [list]` the rounds of one interval of 30 min check only the listed relays: the listed
+    // `active` relay has one `open` and one `read` row and its replay relay one upgrade; the `active` relay and the
+    // `dormant` relay that the list does not name, both due in that interval, have no row and no upgrade. Source of
+    // truth: docs/spec/census.md#scope ("the census measures only the listed relays"), #cadence (every 30 min, the
+    // dormant re-check at its `recheck_at`), #pace rule 1; the rows counted with SQL and the upgrades that the replay
+    // relays counted.
+    #[tokio::test]
+    async fn a_list_checks_only_its_relays() {
+        assert_eq!(
+            interval(Some(&[0])).await,
+            [(1, 1, 1), (0, 0, 0), (0, 0, 0)]
+        );
+    }
+
+    // Property: a listed `dormant` relay gets its re-check under a list, and the `active` relays that the list does not
+    // name get no check. Source of truth: docs/spec/census.md#scope (the listed relays are measured), #cadence (the
+    // dormant re-check at its `recheck_at`); the rows counted with SQL and the upgrades that the replay relays counted.
+    #[tokio::test]
+    async fn a_listed_dormant_relay_is_checked_again() {
+        assert_eq!(
+            interval(Some(&[2])).await,
+            [(0, 0, 0), (0, 0, 0), (1, 1, 1)]
+        );
+    }
+
+    // Property: with `relays = "discovered"` the same rounds check every `active` relay once and the `dormant` relay
+    // once, at its re-check. Source of truth: docs/spec/census.md#scope ("measures every active relay of the registry,
+    // and runs the dormant re-check on dormant relays"), #cadence; the rows counted with SQL and the upgrades that the
+    // replay relays counted.
+    #[tokio::test]
+    async fn discovered_checks_every_relay() {
+        assert_eq!(interval(None).await, [(1, 1, 1), (1, 1, 1), (1, 1, 1)]);
     }
 }

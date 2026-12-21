@@ -13,8 +13,9 @@
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
-//! waits for. Beside the rounds it validates the due candidates (`validate::pass`): at its start and after each
-//! stored epoch, so one pass a round, each one after the pass before has ended.
+//! waits for. With `relays = "discovered"` it validates the due candidates beside the rounds (`validate::pass`): at
+//! its start and after each stored epoch, so one pass a round, each one after the pass before has ended. With a list
+//! its rounds check only the listed relays, and the candidates wait (docs/spec/census.md#scope).
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): a run holds the schema lock in shared mode
 //! on a connection named `bigbrotr census`, and reads the announcement of a `migrate` on it at each `TICK`. A live
@@ -248,9 +249,10 @@ async fn resumed(store: &Store) -> Result<SchemaLock, bigbrotr_store::Error> {
 /// Runs the rounds of `held` on `clock` until `stop` resolves, with the checks of each round on `net`, through a census
 /// chain on the writer of `store`, and sets the census metrics: the registry counts from a read at the start and one
 /// after each stored epoch. A read runs beside the rounds, which never wait for it, and it has no timer: an epoch
-/// stored while a read still runs drops that read for a new one. With `validate` (`relays = "discovered"`,
-/// docs/spec/census.md#scope) a validation pass on `net` runs beside them too, at the start and after each stored
-/// epoch once the pass before has ended; with a list of relays the candidates wait. After the stop the chain commits
+/// stored while a read still runs drops that read for a new one. `listed` is the list of `[collect] relays`, read at
+/// the start of the run (docs/spec/census.md#scope): the rounds check only its relays, and the candidates wait. With
+/// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass on `net` runs
+/// beside them, at the start and after each stored epoch once the pass before has ended. After the stop the chain commits
 /// the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock ends, whatever the run
 /// waits for then: an open round or its checks, a held chain, a read of the registry counts, a validation pass, the
 /// chain that sends an epoch again, or a pause. The chain is stopped first, so the run sends no insert after the loss;
@@ -266,13 +268,14 @@ pub async fn run<R: Resolve + Sync>(
     store: &Store,
     held: Held,
     net: &Net<R>,
-    validate: bool,
+    listed: Option<&[RelayUrl]>,
     clock: &dyn Clock,
     metrics: &CensusMetrics,
     stop: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     tokio::pin!(stop);
-    let mut checks = Checks::new(net);
+    let validate = listed.is_none();
+    let mut checks = Checks::new(net, listed);
     let mut held = held;
     loop {
         let paused = stretch(
