@@ -658,7 +658,8 @@ HAVING window_s > 0;    -- no row: M is outside the configured time window, so i
     FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, access, method,
                  greatest(t_from, m_from) AS a, least(t_to, m_to) AS b,    -- the written window, cut to M
                  JSONHas(filter, 'kept') AS kept,
-                 JSONExtract(filter, if(kept, 'kept', 'skipped'), 'Array(UInt16)') AS skipped,
+                 arrayFlatten(arrayMap(run -> arrayMap(k -> toUInt16(k), range(run[1], run[2] + 1)),  -- the closed runs
+                     JSONExtract(filter, if(kept, 'kept', 'skipped'), 'Array(Array(UInt32))'))) AS skipped,  -- as kinds
                  max(b) OVER (PARTITION BY r, access, method ORDER BY a, b
                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_b
           FROM bigbrotr.sessions FINAL
@@ -668,6 +669,8 @@ HAVING window_s > 0;    -- no row: M is outside the configured time window, so i
 ```
 
 What the SQL fixes, where the words above leave a choice:
+
+- **The note holds closed runs.** A session row writes its skipped or kept kinds as closed runs `[[first,last],...]` ([collect.md#sessions](collect.md#sessions), `filter`). The query reads them as runs and expands each into its kinds; read as `Array(UInt16)`, ClickHouse gives `[]` for every row, so no kind would ever be skipped. The step of the job that writes `spans` reads the note the same way.
 
 - **One row passes alone.** The relay is covered when one of its (access, method) rows passes both tests: `covered_s ≥ 0.9 × window_s` (start value) and the kind test. Rows are not added. A relay that covered half of M by `req` and the other half by `neg` is not covered.
 - **"Could have held events of M" reads `relay_day`.** The relay has a pair whose `created_at` day is before the first day after M, with `ins ≤ T` and `n > 0`. At the current cut this is the same fact as `relay_span.first_ca` at or before the end of M: both tables read the pairs with `readded = 0`, and a month ends at a day boundary. At an earlier cut only `relay_day` has the insert day; `relay_span` has none. After a removal of whole months, `relay_day` keeps the months and `relay_span` does not ([#rules](#rules), rule 10).
