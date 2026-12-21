@@ -184,6 +184,7 @@ async fn guard_closes_subscriptions() {
         refused: None,
         board: Board::default(),
         tally: Tally::default(),
+        provenance: true,
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -765,6 +766,7 @@ impl Role {
             refused: Some(refused),
             board: board.clone(),
             tally: tally.clone(),
+            provenance: true,
         };
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();

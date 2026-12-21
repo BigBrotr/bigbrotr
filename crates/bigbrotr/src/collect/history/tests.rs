@@ -429,6 +429,7 @@ impl Role {
             refused: None,
             board: Board::default(),
             tally: crate::collect::stages::Tally::default(),
+            provenance: true,
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);
