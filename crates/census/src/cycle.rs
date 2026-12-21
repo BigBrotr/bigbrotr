@@ -13,8 +13,9 @@
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
-//! waits for. Beside the rounds it validates the due candidates (`validate::pass`): at its start and after each
-//! stored epoch, so one pass a round, each one after the pass before has ended.
+//! waits for. With `relays = "discovered"` it validates the due candidates beside the rounds (`validate::pass`): at
+//! its start and after each stored epoch, so one pass a round, each one after the pass before has ended. With a list
+//! its rounds check only the listed relays, and the candidates wait (docs/spec/census.md#scope).
 
 use std::future::Future;
 
@@ -192,9 +193,10 @@ pub async fn start(store: &Store) -> Result<Held, bigbrotr_store::Error> {
 /// Runs the rounds of `held` on `clock` until `stop` resolves, with the checks of each round on `net`, through a census
 /// chain on the writer of `store`, and sets the census metrics: the registry counts from a read at the start and one
 /// after each stored epoch. A read runs beside the rounds, which never wait for it, and it has no timer: an epoch
-/// stored while a read still runs drops that read for a new one. With `validate` (`relays = "discovered"`,
-/// docs/spec/census.md#scope) a validation pass on `net` runs beside them too, at the start and after each stored
-/// epoch once the pass before has ended; with a list of relays the candidates wait. After the stop the chain commits
+/// stored while a read still runs drops that read for a new one. `listed` is the list of `[collect] relays`, read at
+/// the start of the run (docs/spec/census.md#scope): the rounds check only its relays, and the candidates wait. With
+/// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass on `net` runs
+/// beside them, at the start and after each stored epoch once the pass before has ended. After the stop the chain commits
 /// the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock ends, whatever the run
 /// waits for then: an open round or its checks, a held chain, a read of the registry counts, a validation pass, or
 /// the chain that sends an epoch again. The chain is stopped first, so the run sends no insert after the loss; an
@@ -203,17 +205,18 @@ pub async fn run<R: Resolve + Sync>(
     store: &Store,
     held: Held,
     net: &Net<R>,
-    validate: bool,
+    listed: Option<&[RelayUrl]>,
     clock: &dyn Clock,
     metrics: &CensusMetrics,
     stop: impl Future<Output = ()>,
 ) -> Result<(), Error> {
+    let validate = listed.is_none();
     let writer = store.writer().await.map_err(Error::Store)?;
     let (acks, mut acked) = watch::channel(None);
     let (rows, rows_rx) = mpsc::channel(1);
     let mut chain = Chain(tokio::spawn(chain::census::run(rows_rx, writer, acks)));
     let until_stop = async {
-        let mut checks = Checks::new(net);
+        let mut checks = Checks::new(net, listed);
         let looped = rounds(store, &held, &mut checks, clock, &rows, metrics, stop);
         let read = counts(store, metrics);
         let pass = validated(net, store, &held.lock, clock);

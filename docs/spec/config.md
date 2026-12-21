@@ -860,7 +860,7 @@ changes against the running configuration
   collect.kinds."30078"  meta → lean                               bigbrotr.toml:22
       new and imported events of kind 30078 are stored with tags and signature
       rows already stored stay meta until bigbrotr refetch --kind 30078 has run
-      then maintain rebuilds current: about 10 min at 1.4 G stored events (estimate: 70.1 s on the test corpus × 8.4)
+      then maintain rebuilds current: about 55 min at 1.4 G stored events (estimate: 389 s on the test corpus × 8.4, one pass; the sliced form is not measured)
   collect.kinds.encrypted  full → lean                             line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234 are stored without content
       rows already stored stay full; the file never deletes. To free about 9.8 GB (estimate):
