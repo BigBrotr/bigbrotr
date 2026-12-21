@@ -3756,9 +3756,8 @@ services:
     // row": after an unpause Docker counts each failed check of the start period. A budget of 2 retries ends the
     // start of the same engine from its second failed check on, before its fifth check passes (restricted: the budget
     // holds), and an engine that exits ends it at once (hostile: no wait of the whole budget for a dead engine).
-    // Source of truth: the tries that the
-    // check counts in its container, the failing streak and state that `docker inspect` reports, and Docker's own
-    // count of failed checks for the span of the pause.
+    // Source of truth: the tries that the check counts in its container, the failing streak and state that `docker
+    // inspect` reports, and Docker's own count of failed checks for the span of the pause.
     #[test]
     fn a_slow_first_start_of_an_engine_holds_through_a_pause() {
         let mut slow = load_stack(&[SLOW_ENGINE]);
