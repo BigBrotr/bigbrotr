@@ -345,7 +345,7 @@ impl Runner {
             if state == bigbrotr_core::doc::RelayState::Active
                 && let Some(url) = url
             {
-                start.push((r.id, url));
+                start.push((r.id, url, r.host));
             }
         }
         let running: Vec<registry::Actor> = read_actors(&self.parts.actors)
@@ -364,7 +364,7 @@ impl Runner {
         for stop in registry::stops(&running, &states, at_u) {
             self.stop_relay(stop).await;
         }
-        for (relay, url) in start {
+        for (relay, url, host) in start {
             let mut actors = self
                 .parts
                 .actors
@@ -373,7 +373,7 @@ impl Runner {
             if let std::collections::btree_map::Entry::Vacant(free) = actors.entry(relay) {
                 tracing::info!(relay = relay.0, url = %url, "relay active: its actor starts");
                 // The URL first: a refusal of the new actor finds the host of its pause.
-                self.parts.board.add(relay, url.clone());
+                self.parts.board.add(relay, url.clone(), host);
                 free.insert((self.parts.spawn)(relay, url));
             }
         }

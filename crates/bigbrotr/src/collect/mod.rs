@@ -13,6 +13,7 @@
 //! (docs/spec/collect.md#prune-pause), and the kind policy of `default` and `[collect.kinds]`.
 
 mod admit;
+mod evidence;
 mod flow;
 mod health;
 mod history;
@@ -215,7 +216,8 @@ struct Started {
     store: Store,
     writer: Writer,
     schema: SchemaLock,
-    relays: Vec<(bigbrotr_core::RelayId, RelayUrl)>,
+    /// Each listed relay with its id and the id of its host (0: its row has none).
+    relays: Vec<(bigbrotr_core::RelayId, RelayUrl, u32)>,
     gaps: HashMap<bigbrotr_core::RelayId, i64>,
     map: Map,
 }
@@ -365,13 +367,14 @@ impl Inputs<'_> {
             refused: Some(refused),
             board: board.clone(),
             tally: tally.clone(),
+            evidence: Some(evidence::Evidence::new(shared.table.clone())),
             provenance,
         };
         let unserved = admission.metrics.unserved_ids.clone();
-        let tls: HashMap<_, _> = relays.iter().map(|(id, url)| (*id, url.tls())).collect();
+        let tls: HashMap<_, _> = relays.iter().map(|(id, url, _)| (*id, url.tls())).collect();
         tracing::info!(relays = relays.len(), "collect starts");
-        for (id, url) in &relays {
-            board.add(*id, url.clone());
+        for (id, url, host) in &relays {
+            board.add(*id, url.clone(), *host);
         }
         let actors: flow::Actors = Arc::default();
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
@@ -386,7 +389,7 @@ impl Inputs<'_> {
         .await;
         *actors.write().unwrap_or_else(PoisonError::into_inner) = relays
             .into_iter()
-            .map(|(id, url)| {
+            .map(|(id, url, _)| {
                 let a = actor::spawn(
                     id,
                     url,
@@ -487,14 +490,15 @@ impl Inputs<'_> {
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
             Err(_) => (None, None),
         };
-        // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
-        let _ = runner_stop.send(());
-        joined(runner).await;
-        let actors = std::mem::take(&mut *actors.write().unwrap_or_else(PoisonError::into_inner));
-        for a in actors.values() {
-            a.stop(actor::Stop::Clean);
-        }
         let stopped = async {
+            // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
+            let _ = runner_stop.send(());
+            joined(runner).await;
+            let actors =
+                std::mem::take(&mut *actors.write().unwrap_or_else(PoisonError::into_inner));
+            for a in actors.values() {
+                a.stop(actor::Stop::Clean);
+            }
             let mut last = Vec::with_capacity(actors.len());
             for (relay, a) in actors {
                 last.push((relay, a.join().await));
@@ -502,7 +506,7 @@ impl Inputs<'_> {
             joined(stage).await;
             last
         };
-        stop_end(how, stopped, chain, rows, schema).await
+        stop_end(how, stopped, chain, rows, schema.map(|s| (s, &*store))).await
     }
 }
 
@@ -511,21 +515,39 @@ impl Inputs<'_> {
 /// epoch after the stage. The chain ends `Ok` once the stage has dropped its sender of items, which can be before
 /// `stopped` has joined each handle: each join takes from the cooperative budget of tokio, so `stopped` yields between
 /// them. So only an error of the chain ends the stop before the joins: it wrote no last epoch then
-/// (docs/spec/collect.md#role, #collect-fence).
+/// (docs/spec/collect.md#role, #collect-fence). So does a hold of the schema lock that cannot be proven again before
+/// the chain ends (`schema`: the lock of the role and the store on which a lost hold is taken again): the chain is
+/// stopped with no last epoch (docs/spec/collect.md#start-stop-crash, "An upgrade").
 async fn stop_end(
     how: Result<Stopped, flow::Pause>,
     stopped: impl Future<Output = Vec<(RelayId, net_status::Status)>>,
     mut chain: JoinHandle<Result<(), Error>>,
     rows: Option<rows::Rows>,
-    schema: Option<flow::Schema>,
+    mut schema: Option<(flow::Schema, &Store)>,
 ) -> Result<Outcome, Ended> {
     let mut stopped = std::pin::pin!(stopped);
-    let (last, ended) = tokio::select! {
-        last = &mut stopped => (last, chain.await),
-        ended = &mut chain => match ended {
-            Ok(Ok(())) => (stopped.await, ended),
-            ended => return Err(lost(ended)),
-        },
+    // The hold stays proven until the chain has ended, after the last epoch: a connection of the lock that ends
+    // meanwhile is taken again at once, and a hold that cannot be proven again ends the role with no clean stop
+    // (docs/spec/deploy.md#upgrade).
+    let (last, ended) = {
+        let kept = async {
+            match schema.as_mut() {
+                Some((s, store)) => s.kept(store).await,
+                None => std::future::pending().await,
+            }
+        };
+        let mut kept = std::pin::pin!(kept);
+        tokio::select! {
+            last = &mut stopped => tokio::select! {
+                ended = &mut chain => (last, ended),
+                why = &mut kept => return Err(schema_lost(chain, why).await),
+            },
+            ended = &mut chain => match ended {
+                Ok(Ok(())) => (stopped.await, ended),
+                ended => return Err(lost(ended)),
+            },
+            why = &mut kept => return Err(schema_lost(chain, why).await),
+        }
     };
     // The row of each relay shows how its actor ended.
     if let Some(rows) = &rows {
@@ -544,7 +566,7 @@ async fn stop_end(
     };
     // After the last epoch: `migrate` takes the lock in exclusive mode only once no row of this run can come. A release
     // that fails had lost its connection, and the lock with it.
-    if let Some(schema) = schema
+    if let Some((schema, _)) = schema
         && let Err(e) = schema.release().await
     {
         tracing::warn!(error = %e, "the schema lock ended with its connection");
@@ -640,7 +662,7 @@ pub(super) fn shared<R>(
         fingerprints,
         verify: bigbrotr_net::verify::Verify::per_core(),
         samples: false,
-        evidence: false,
+        evidence: true,
     }
 }
 
@@ -739,12 +761,13 @@ async fn start(
     let mut relays = Vec::with_capacity(urls.len());
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
-        relays.push((store.relay_id(&url, "operator").await?, url));
+        let (id, host) = store.relay_host(&url, "operator").await?;
+        relays.push((id, url, host));
     }
     // After the repair, which closes the open sessions at this W, and before the first epoch. No `batch` row of
     // collect, or a W of 0, is a first start: an epoch sealed before the admission stage sent a W has `w` 0
     // (`chain::run`), so no live row was ever confirmed, and a gap from 0 would ask every relay for its whole history.
-    let ids: Vec<_> = relays.iter().map(|(id, _)| *id).collect();
+    let ids: Vec<_> = relays.iter().map(|(id, ..)| *id).collect();
     let gaps = writer.live_gaps(&ids).await?;
     Ok(Started {
         store,

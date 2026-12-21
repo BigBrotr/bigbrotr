@@ -1,8 +1,8 @@
 //! The flow control of collect (docs/spec/flow.md#permits, docs/spec/flow.md#governor,
 //! docs/spec/flow.md#cold-quota): the byte pools that `Derived` sizes, the governor loop on a store of its own, and the
 //! steering of the actors by what it decides and by the cold bytes of the writer. The relay status rows (`rows`) are
-//! written at the tick of the governor, and the schema lock and the lock `prune_pause` are read at that tick
-//! (`Schema`). Three rules meet here:
+//! written at the tick of the governor, and the schema lock and the lock `prune_pause` are read at that tick, the schema
+//! lock also at the end of its connection (`Schema`). Three rules meet here:
 //!
 //! - the history pool gives a permit only up to the governor's credit, and to none while the cold total holds; the
 //!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
@@ -424,10 +424,10 @@ impl Schema {
         self.lock.release().await
     }
 
-    /// Reads the announcement on the connection of the lock, then `prune_pause` on `store`, at a governor tick. A
-    /// live announcement or a held `prune_pause` asks for the pause, and a hold that cannot be proven asks the role to
-    /// end. The epochs between the end of the connection and this tick are #1898. A read of `prune_pause` that fails
-    /// asks nothing: the next tick reads it again, and the prune waits for the writer of collect meanwhile.
+    /// Reads the announcement on the connection of the lock, then `prune_pause` on `store`, at a governor tick and at
+    /// the end of that connection (`ended`). A live announcement or a held `prune_pause` asks for the pause, and a hold
+    /// that cannot be proven asks the role to end. A read of `prune_pause` that fails asks nothing: the next tick reads
+    /// it again, and the prune waits for the writer of collect meanwhile.
     async fn read(&mut self, store: &Store) {
         let asked = match self.held(store).await {
             Ok(true) => Asked::Pause(Pause::Migration),
@@ -454,6 +454,31 @@ impl Schema {
                 Asked::Lost(_) => {}
             }
             let _ = ask.send(asked);
+        }
+    }
+
+    /// Settles when the connection of the lock has ended while the hold could still be proven; never after a hold that
+    /// cannot be, since the role ends then. So the flow takes the lock again at once (`read`), and the span with no
+    /// hold is the time to see the end of the socket and the take, not up to one tick (#1898).
+    async fn ended(&self) {
+        if self.lost.is_some() {
+            std::future::pending::<()>().await;
+        }
+        self.lock.lost().await;
+    }
+
+    /// Settles only when the hold is lost and cannot be proven again: each end of the connection takes the lock again
+    /// (`held`). The clean stop and the pause wait on it until their last epoch is acknowledged, so a hold that ends
+    /// while they close the sessions and write that epoch ends the role with no clean stop (#1898).
+    pub(super) async fn kept(&mut self, store: &Store) -> &'static str {
+        loop {
+            if let Some(why) = self.lost {
+                return why;
+            }
+            self.lock.lost().await;
+            if let Err(why) = self.held(store).await {
+                return why;
+            }
         }
     }
 
@@ -509,7 +534,8 @@ impl Flow {
     /// Runs until `clock` ends, then gives back the rows for the last write of the stop and the schema lock, which the
     /// role releases after its last epoch; or why its hold cannot be proven, and then the role writes no last epoch.
     /// The hold is proven once more at that end: a signal stops the role between two ticks, or during the tick that
-    /// found the hold lost. The cold bytes act at once, never at the tick: the quota protects memory
+    /// found the hold lost. The end of the connection of the lock acts at once, never at the tick: the lock is taken
+    /// again on a new connection (`Schema::ended`). The cold bytes act at once too: the quota protects memory
     /// (docs/spec/flow.md#cold-quota); so does a refusal, whose host pause goes into the rows at once
     /// (docs/spec/collect.md#backoff, rule 1). The store opens its PostgreSQL
     /// connection again after it ended, so a tick whose row was not written is followed by one that writes it.
@@ -530,6 +556,9 @@ impl Flow {
                         return (self.rows, held.map(|_| self.schema));
                     };
                     self.tick(&store, at).await;
+                }
+                () = self.schema.ended() => {
+                    self.schema.read(&store).await;
                 }
                 changed = self.cold.changed(), if cold_open => match changed {
                     Ok(()) => self.on_cold(),
@@ -569,7 +598,7 @@ impl Flow {
     }
 
     /// One tick at `at`: the relay status rows, the stage summary of the same instant, then the governor row with it
-    /// and the read of the schema lock.
+    /// and the read of the schema lock. An end of its connection between two ticks is read at once (`Schema::ended`).
     async fn tick(&mut self, store: &Store, at: SystemTime) {
         let seen = self.rows.tick(at).await;
         let part = self.summary.tally.collect(unix_ms(at), &self.reading(seen));

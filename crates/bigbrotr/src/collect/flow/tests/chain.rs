@@ -167,6 +167,7 @@ async fn cold_total_holds_history() {
         cold_quota: QUOTA,
         clock: Arc::new(clock.clone()),
         checks: true,
+        table: None,
     };
     let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
     let (seen, watcher) = watch_cold(&role);
@@ -344,6 +345,7 @@ async fn cold_relay_quota_ends_only_its_live() {
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(clock.clone()),
         checks: false,
+        table: None,
     };
     let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
     let (seen, watcher) = watch_cold(&role);

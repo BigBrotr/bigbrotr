@@ -21,6 +21,8 @@ mod admit;
 #[path = "collect/chain.rs"]
 mod chain;
 mod common;
+#[path = "collect/evidence.rs"]
+mod evidence;
 #[path = "collect/flow.rs"]
 mod flow;
 #[path = "collect/history.rs"]

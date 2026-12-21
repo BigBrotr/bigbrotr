@@ -8,7 +8,7 @@ use crate::fixture::{self, AT, C1, E1, E2, E4, E5, E7, E8, F1, HOUR, INS, S0};
 type Answer = (String, String, String, Option<i64>, String);
 
 async fn presence_of(db: &TempDb, id: &str, at: i64) -> Vec<Answer> {
-    db.clickhouse_as("reader")
+    db.clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             db,
             &format!(
@@ -22,7 +22,7 @@ async fn presence_of(db: &TempDb, id: &str, at: i64) -> Vec<Answer> {
 }
 
 async fn presence(db: &TempDb, relay: &str, id: &str, at: i64) -> Vec<Answer> {
-    db.clickhouse_as("reader")
+    db.clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             db,
             &format!(
@@ -280,11 +280,14 @@ async fn presence_view_cases() {
     );
 }
 
-/// The client of `presence` and `presence_of` is the user reader, with its grants and its profile bb_reader: it logs
-/// in as reader, and the profile holds its limits (docs/spec/api.md#sql-limits).
+/// The client of `presence` and `presence_of` is the reader of the test (`TempDb::reader`), with the grants and the
+/// profile bb_reader of the user reader: it logs in as that user, and the profile holds its limits
+/// (docs/spec/api.md#sql-limits). Its query slots are its own, so a read never fails with code 202 because other tests
+/// read at the same time (#1928).
 async fn reader_with_its_profile(db: &TempDb) {
+    let reader = db.reader().await;
     let got: (String, u64, u64, String) = db
-        .clickhouse_as("reader")
+        .clickhouse_as(&reader)
         .query(
             "SELECT currentUser(), toUInt64(getSetting('readonly')), toUInt64(getSetting('max_threads')), \
              toString(getSetting('workload'))",
@@ -292,10 +295,7 @@ async fn reader_with_its_profile(db: &TempDb) {
         .fetch_one()
         .await
         .unwrap();
-    assert_eq!(
-        got,
-        ("reader".to_owned(), 2, 4, "reads_operator".to_owned())
-    );
+    assert_eq!(got, (reader, 2, 4, "reads_operator".to_owned()));
 }
 
 /// A relay of its own, with no sighting and no alias: its canonical relay is itself.

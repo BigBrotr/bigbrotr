@@ -712,6 +712,21 @@ async fn scratch_schema(
     {
         pg.batch_execute(mig.parts().0).await.map_err(at())?;
     }
+    // A scratch copy is no live table: no trigger of the migrations acts on it. The fence of `batch`
+    // (0011_batch_fence.sql) takes the schema lock of the live database, so beside a `migrate` it would refuse the
+    // copy, and before one it would hold that `migrate` off until the proof ends.
+    let fired = pg
+        .query(
+            "SELECT DISTINCT format('ALTER TABLE %I DISABLE TRIGGER USER', c.relname) FROM pg_trigger t \
+             JOIN pg_class c ON c.oid = t.tgrelid \
+             WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal",
+            &[],
+        )
+        .await
+        .map_err(at())?;
+    for row in fired {
+        pg.batch_execute(row.get(0)).await.map_err(at())?;
+    }
     Ok(live)
 }
 

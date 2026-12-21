@@ -429,6 +429,7 @@ impl Role {
             refused: None,
             board: Board::default(),
             tally: crate::collect::stages::Tally::default(),
+            evidence: None,
             provenance: true,
         };
         let unserved = admission.metrics.unserved_ids.clone();
@@ -693,7 +694,7 @@ impl Role {
                 board: {
                     let board = Board::default();
                     for (id, url) in relays {
-                        board.add(*id, url.clone());
+                        board.add(*id, url.clone(), 0);
                     }
                     board
                 },
