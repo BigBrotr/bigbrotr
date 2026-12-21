@@ -76,7 +76,9 @@ impl Store {
     /// The registry id of `url` and the id of its host: the `host` and `relay` rows are inserted when missing, with
     /// `source` as the discovery source (docs/spec/data.md#postgresql). A candidate of the URL, `waiting` or `expired`,
     /// gives way to the relay, which takes its discovery columns: one URL has one row (docs/spec/census.md#registry-writes).
-    /// One transaction on the store's transaction connection: the URL lock, then the relay, so a writer of the same URL
+    /// The URL is one of a `[collect] relays` list: a new relay enters `active` with a `relay_state_log` row of the
+    /// reason `listed`, in the same transaction (docs/spec/census.md#scope). One transaction on the store's transaction
+    /// connection: the URL lock, then the relay, so a writer of the same URL
     /// at once (the census, `relay add`, `relay block`, a seed) waits or is waited for, and never leaves a second row.
     /// The writer copies the row into `relays` in the first step of the first epoch that cites the id, so the copy is in
     /// ClickHouse before any row of the relay. Collect writes the host into each `checks` row of its own connections
@@ -743,8 +745,9 @@ impl Connection {
     /// more on a new connection when `again` allows it (`Again`). `seen`: the count of `Timeouts` before the call waited
     /// for this connection; a connect that timed out since then is the answer of the call. `call` takes the client and
     /// gives it back with its result, so it can hold a transaction and its future stays `Send`. A call dropped before
-    /// its end drops the client: its connection closes, PostgreSQL rolls back what it left open, and the next call
-    /// opens a new one.
+    /// its end drops the client, and the next call opens a new connection. The old one does not close at once:
+    /// `tokio-postgres` first reads the answers of the queries already sent, so a query that runs goes on to its end;
+    /// then the connection closes, and PostgreSQL rolls back what the call left open.
     pub(crate) async fn run<T, F, Fut>(
         &mut self,
         again: Again,

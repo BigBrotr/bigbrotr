@@ -72,6 +72,8 @@ pub(super) struct Registered {
     pub(super) refused_until_ms: Option<i64>,
     pub(super) refused_since_ms: Option<i64>,
     pub(super) sole_source: Option<f32>,
+    /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
+    pub(super) auth_required: bool,
 }
 
 impl Registered {
@@ -94,7 +96,8 @@ impl Registered {
 }
 
 const COLUMNS: &str = "r.id, r.url, r.network, r.state, r.health, coalesce(l.reason, ''), a.url, h.id, h.name, \
-     r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, s.sole_source \
+     r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, s.sole_source, \
+     s.auth_required \
      FROM relay r \
      JOIN host h ON h.id = r.host \
      LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' \
@@ -187,6 +190,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         refused_until_ms: ms(14)?,
         refused_since_ms: ms(15)?,
         sole_source: get(r, 16, at)?,
+        auth_required: get::<Option<bool>>(r, 17, at)? == Some(true),
     })
 }
 

@@ -167,8 +167,10 @@ impl Map {
         self.entries.get(id).is_some_and(|e| e.skipped)
     }
 
-    /// A copy whose key the fallback read found in `events`: a known copy. Its signature passed the full check,
-    /// because the map had no fingerprint for it; the id holds 1 h from `now_ms`.
+    /// A copy whose key the fallback read found in `events`: a known copy; the id holds 1 h from `now_ms`. Its
+    /// signature passed the full check, because the map had no fingerprint for it, or it matched the fingerprint of a
+    /// signature that passed it: an actor read that fingerprint, and the entry left the map before the copy reached
+    /// the stage, whose `lookup` then called it `Unsure`.
     pub fn stray(&mut self, a: &Admitted, now_ms: i64) -> Seen {
         let until_s = second(now_ms).saturating_add(STRAY_S);
         let new = Entry {

@@ -10,8 +10,9 @@
 //! (`pg::Timeouts`), so no call waits for more than one connect timeout of other calls.
 //!
 //! A read of more than one statement runs in one REPEATABLE READ READ ONLY transaction: its rows come from one
-//! committed state, and it writes nothing. A call cancelled in flight leaves no transaction open: it drops the client,
-//! so the connection closes and the next call opens a new one (`pg::Connection::run`).
+//! committed state, and it writes nothing. A call cancelled in flight drops the client, and the next call opens a new
+//! connection; the old one closes once PostgreSQL has answered the queries already sent, and its open transaction is
+//! rolled back then (`pg::Connection::run`).
 
 use std::future::Future;
 use std::time::SystemTime;

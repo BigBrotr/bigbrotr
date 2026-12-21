@@ -49,6 +49,7 @@ pub(super) async fn relay(
     let collected = collect.collects(&r);
     let sessions = Sessions::read(&reads, r.id, now_ms).await?;
     let vantage = vantage(store.newest_round().await?);
+    let host_active = registry::active_on(store, r.host.0).await?;
     let mut missing = Vec::new();
     if !collected {
         missing.push(("live".to_owned(), MissingWord::NotCollected));
@@ -57,7 +58,7 @@ pub(super) async fn relay(
     let measured = if r.state == RelayState::Alias {
         Measured::none(vantage)?
     } else {
-        Measured::read(store, &reads, &r, collect, vantage, now_ms).await?
+        Measured::read(store, &reads, &r, collect, vantage, host_active, now_ms).await?
     };
     Ok(RelayDoc {
         format: RelayFormat::V1,
@@ -65,7 +66,7 @@ pub(super) async fn relay(
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
-        health: r.health,
+        health: health(&r, measured.last_check_ms, host_active, now_ms),
         collected,
         class: r.class,
         aliases: aliases(&reads, &r.url).await?,
@@ -127,6 +128,8 @@ struct Measured {
     tested_nips: Vec<u16>,
     latency: Latency,
     open_success: OpenSuccess,
+    /// The latest census check of the relay that ran.
+    last_check_ms: Option<i64>,
 }
 
 impl Measured {
@@ -160,6 +163,7 @@ impl Measured {
                 refused: 0,
                 unknown: 0,
             },
+            last_check_ms: None,
         })
     }
 
@@ -169,6 +173,7 @@ impl Measured {
         r: &Registered,
         collect: &Collect,
         vantage: Vantage,
+        host_active: u64,
         now_ms: i64,
     ) -> Result<Measured, LookupError> {
         let key = (r.id, r.host.0);
@@ -185,7 +190,6 @@ impl Measured {
             now_ms,
         );
         let (count, last_ms, answer) = evidence::refused(&lines, now_ms);
-        let host_active = registry::active_on(store, r.host.0).await?;
         let pace = pace(r, collect, &judged, words, &lines, host_active)?;
         Ok(Measured {
             refused: Refused {
@@ -206,6 +210,7 @@ impl Measured {
             tested_nips: evidence::tested_nips(facts.as_ref(), r.class),
             latency: latency(facts.as_ref(), vantage),
             open_success: judged.open_success,
+            last_check_ms: facts.and_then(|f| f.last_ms),
         })
     }
 }
@@ -264,6 +269,45 @@ fn vantage(newest: Option<StoredRound>) -> Vantage {
     }
 }
 
+/// The `open` + `read` interval of a relay that answers, on a host with `host_active` active relays: the smallest
+/// multiple of 30 min that keeps the census connections of the host (2 an hour per relay) under its ceiling
+/// (docs/spec/census.md#pace, step 2).
+fn host_interval_s(host_active: u64) -> u32 {
+    let per_hour = u64::from(3_600 / OPEN_READ_S);
+    let k = host_active
+        .saturating_mul(per_hour)
+        .div_ceil(u64::from(HOST_CEILING_PER_H))
+        .max(1);
+    u32::try_from(u64::from(OPEN_READ_S).saturating_mul(k)).unwrap_or(u32::MAX)
+}
+
+/// The health that a surface shows at `now_ms` (docs/spec/api.md, Relay words): the word of the census, or `unknown`
+/// for an `active` relay whose latest census check that ran (`last_check_ms`, none: never) is older than 3 times the
+/// longest interval of its checks. That is the interval of its host with `host_active` active relays for a relay
+/// that answers, a day for one that refuses, and the last step of the failure ladder for a `down` one, so a word
+/// that the census still renews stays. The relay list and the relay show it alike.
+pub(super) fn health(
+    r: &Registered,
+    last_check_ms: Option<i64>,
+    host_active: u64,
+    now_ms: i64,
+) -> Health {
+    if r.state != RelayState::Active {
+        return r.health;
+    }
+    let longest_s = if r.refused_since_ms.is_some() {
+        DAILY_S
+    } else if r.health == Health::Down {
+        u32::try_from(retry::LATE_S).unwrap_or(u32::MAX)
+    } else {
+        host_interval_s(host_active)
+    };
+    match last_check_ms {
+        Some(at) if now_ms - at <= 3 * i64::from(longest_s) * 1_000 => r.health,
+        _ => Health::Unknown,
+    }
+}
+
 /// The pace of the `open` + `read` check (docs/spec/api.md#res-relay, `pace`; docs/spec/census.md#pace, step 2).
 fn pace(
     r: &Registered,
@@ -288,15 +332,9 @@ fn pace(
         _ if refuses_403 => DAILY_S,
         _ => OPEN_READ_S,
     };
-    // the host ceiling lengthens only the interval of an answering relay: the smallest multiple of 30 min that keeps
-    // the census connections of the host (2 an hour per relay) under it
+    // the host ceiling lengthens only the interval of an answering relay
     let interval = if base == OPEN_READ_S {
-        let per_hour = u64::from(3_600 / OPEN_READ_S);
-        let k = host_active
-            .saturating_mul(per_hour)
-            .div_ceil(u64::from(HOST_CEILING_PER_H))
-            .max(1);
-        u32::try_from(u64::from(OPEN_READ_S).saturating_mul(k)).unwrap_or(u32::MAX)
+        host_interval_s(host_active)
     } else {
         base
     };

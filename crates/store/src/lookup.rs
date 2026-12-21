@@ -37,7 +37,7 @@ pub use event::{Found, Plan};
 pub use page::Word;
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays};
-pub use relays::{RelayFilter, Scope, Sort};
+pub use relays::{RelayFilter, Requires, Scope, Sort};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.
 #[derive(Debug)]
@@ -104,7 +104,8 @@ impl std::error::Error for LookupError {
     }
 }
 
-/// One event with its presence summary at `at_ms` (default: `as_of`, the W of the newest `batch` row of collect).
+/// One event with its presence summary at `at_ms` (default: `as_of`, the W of the newest `batch` row of collect; the
+/// time now before the first epoch of collect).
 /// An id goes through `bb.event_by_id`; an address gives the current version of its coordinate
 /// (docs/spec/data.md#current-state, future rule included).
 pub async fn event(store: &Store, input: &Input, at_ms: Option<i64>) -> Result<Found, LookupError> {
@@ -303,11 +304,17 @@ impl<'s> Reads<'s> {
         self.store.clickhouse().query(&self.sql(text))
     }
 
-    /// `at_ms`, else `as_of`: W of the newest `batch` row of collect, 0 before the first epoch.
+    /// `at_ms`, else `as_of`: W of the newest `batch` row of collect. Before the first epoch of collect with a W (a
+    /// record of imports alone) it is the time now, the default of docs/spec/cli.md#event, never 1970.
     async fn at(&self, at_ms: Option<i64>) -> Result<i64, Error> {
         match at_ms {
             Some(at) => Ok(at),
-            None => self.as_of().await,
+            None => Ok(self
+                .store
+                .w_ms()
+                .await?
+                .filter(|w| *w > 0)
+                .unwrap_or_else(crate::chain::now_ms)),
         }
     }
 

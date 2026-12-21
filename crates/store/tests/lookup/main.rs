@@ -303,6 +303,68 @@ async fn miss_is_index_incomplete() {
     );
 }
 
+/// The wall clock in Unix milliseconds.
+fn now_ms() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+// Property: with no instant, the presence of an event is read at W, the `w` of the newest `batch` row of collect;
+// before collect gave a W (a record of imports alone, or only a `batch` row of `w` 0) at the time now, never at 1970.
+// Source of truth: docs/spec/cli.md#event (`--at`: "the default is now"), docs/spec/api.md#res-event (`at`, default
+// `as_of`), and the wall clock read by the test before and after each lookup.
+#[tokio::test]
+async fn presence_defaults_to_now_before_collect() {
+    let db = fixture::database().await;
+    let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    let rec = Rec {
+        relays: vec![relay(1)],
+        events: vec![e.clone()],
+        sightings: vec![Sg::of(&e, 1, "live", S0)],
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let store = db.store_as(&db.reader().await).await;
+    let at = async || {
+        lookup::event(&store, &Input::Event(id(&e.id)), None)
+            .await
+            .unwrap()
+            .doc
+            .presence
+            .unwrap()
+            .at_ms
+    };
+    let batch = async |epoch: i64, w_ms: i64| {
+        db.postgres()
+            .execute(
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                 VALUES ($1, 'collect', to_timestamp($2::bigint / 1000.0), $3, 1, 1)",
+                &[&epoch, &w_ms, &i32::from(INS + 1)],
+            )
+            .await
+            .unwrap();
+    };
+    for step in ["no batch row", "a batch row of w 0"] {
+        if step != "no batch row" {
+            batch(1, 0).await;
+        }
+        let before = now_ms();
+        let got = at().await;
+        let after = now_ms();
+        assert!(
+            (before..=after).contains(&got),
+            "{step}: {got} not in [{before}, {after}]"
+        );
+    }
+    batch(2, S0 + DAY).await;
+    assert_eq!(at().await, S0 + DAY);
+}
+
 // Property: with no id_index row, the id lookup misses, and event_scan(id, since) finds an event stored at or after
 // since by reading events from there on, with the plan scan and null sections that need the index; an event whose
 // created_at is before since is not found. Source of truth: docs/spec/cli.md#event (`--scan --since`).

@@ -35,9 +35,6 @@ use url::ClickHouseUrl;
 
 pub use migrations::MigrateDoc;
 
-// The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
-use blake3 as _;
-
 /// The two engines. The name is the folder of its migrations and the word of every message about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
@@ -140,10 +137,16 @@ pub enum Error {
         table: &'static str,
         rows: u64,
     },
-    /// ClickHouse answered a statement of `bigbrotr sql` with an error, or the rows could not be written to the file of
-    /// `--out`: `detail` is the engine's text as it gave it (docs/spec/cli.md#sql), which can hold bytes of the record,
-    /// so a terminal shows it inert. `fix` is the way on: for a timeout, the hint of docs/spec/api.md#sql-limits.
+    /// ClickHouse answered a statement of `bigbrotr sql` with an error, or with an answer of another form than asked:
+    /// `detail` is the engine's text as it gave it (docs/spec/cli.md#sql), which can hold bytes of the record, so a
+    /// terminal shows it inert. `fix` is the way on: for a timeout, the hint of docs/spec/api.md#sql-limits.
     SqlFailed { detail: String, fix: String },
+    /// The rows of `bigbrotr sql` could not be written to the file of `--out` for a cause that can pass later (a full
+    /// disk, an I/O error): `reason` names the file and the cause. The file is written whole or not at all, so nothing
+    /// was written there. `fix` is the way on.
+    SqlOutFailed { reason: String, fix: String },
+    /// Ctrl-C stopped the command (docs/spec/cli.md#exit-codes, exit 130): `done` says what it had already written.
+    Interrupted { done: String },
     /// `bigbrotr sql` cannot run as asked: the secret file `ch_reader` breaks a file rule, ClickHouse refused the login
     /// of `reader`, the statement chooses the form of its own answer or has no result set for `--out`, or no ClickHouse
     /// client is on `PATH`. `fix` is the way on.
@@ -152,7 +155,7 @@ pub enum Error {
 
 impl Error {
     /// The exit code of docs/spec/cli.md#exit-codes: 2 for configuration and schema, 1 for an engine, 3 for a schema
-    /// behind this binary, as `doctor` exits on it.
+    /// behind this binary, as `doctor` exits on it, 130 for Ctrl-C.
     pub fn exit_code(&self) -> u8 {
         match self {
             Error::Url { .. }
@@ -175,8 +178,10 @@ impl Error {
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
             | Error::ProvenanceOffRow { .. }
-            | Error::SqlFailed { .. } => 1,
+            | Error::SqlFailed { .. }
+            | Error::SqlOutFailed { .. } => 1,
             Error::Behind { .. } => 3,
+            Error::Interrupted { .. } => 130,
         }
     }
 }
@@ -202,7 +207,9 @@ impl fmt::Display for Error {
                 known,
             } => write!(
                 f,
-                "schema is newer than this binary: {engine} {ledger:04}; this binary knows up to {engine} {known:04}"
+                "schema is newer than this binary: {engine} {ledger:04}; this binary knows up to {engine} {known:04}; \
+                 use bigbrotr {} or newer, or restore the backup tagged before the upgrade",
+                next_release()
             ),
             Error::CollectLocked => f.write_str("another collect holds this database"),
             Error::CollectFenced => f.write_str(
@@ -237,9 +244,22 @@ impl fmt::Display for Error {
                 "epoch {epoch} holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
             ),
             Error::SqlFailed { detail, .. } => f.write_str(detail),
+            Error::SqlOutFailed { reason, .. } => write!(f, "{reason}; nothing was written to it"),
             Error::SqlRefused { reason, .. } => f.write_str(reason),
+            Error::Interrupted { done } => f.write_str(done),
         }
     }
+}
+
+/// The first release after this binary, `MAJOR.(MINOR + 1).0`: a newer schema comes from a later release, and before
+/// v1.0 no patch release changes the schema (docs/spec/deploy.md#upgrade).
+fn next_release() -> String {
+    let minor = env!("CARGO_PKG_VERSION_MINOR").parse::<u32>().unwrap_or(0);
+    format!(
+        "{}.{}.0",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        minor.saturating_add(1)
+    )
 }
 
 impl std::error::Error for Error {
@@ -266,7 +286,9 @@ impl std::error::Error for Error {
             | Error::MigrateRefused { .. }
             | Error::ProvenanceOffRow { .. }
             | Error::SqlFailed { .. }
-            | Error::SqlRefused { .. } => None,
+            | Error::SqlOutFailed { .. }
+            | Error::SqlRefused { .. }
+            | Error::Interrupted { .. } => None,
         }
     }
 }
@@ -541,6 +563,33 @@ impl StoreCmd {
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
+
+    // Property: a schema newer than the binary names both versions and the fix of docs/spec/deploy.md#upgrade: a
+    // release after this one, or the backup tagged before the upgrade. Source of truth: the table of
+    // docs/spec/deploy.md#upgrade ("use bigbrotr 0.N.0 or newer, or restore the backup tagged before the upgrade"), and
+    // the version of this crate, read here from its text.
+    #[test]
+    fn newer_schema_names_its_fix() {
+        let version: Vec<u32> = env!("CARGO_PKG_VERSION")
+            .split('.')
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let e = super::Error::Newer {
+            engine: super::Engine::Postgres,
+            ledger: 42,
+            known: 41,
+        };
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "schema is newer than this binary: postgres 0042; this binary knows up to postgres 0041; use bigbrotr \
+                 {}.{}.0 or newer, or restore the backup tagged before the upgrade",
+                version[0],
+                version[1] + 1
+            )
+        );
+        assert_eq!(e.exit_code(), 2);
+    }
 
     #[derive(Parser)]
     struct Cli {

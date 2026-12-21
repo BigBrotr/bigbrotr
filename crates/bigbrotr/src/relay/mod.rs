@@ -109,9 +109,11 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         scope,
         state,
         health: args.health.iter().map(|h| health(*h)).collect(),
+        socket: Vec::new(),
         network: args.network.iter().map(|n| network(*n)).collect(),
         nip: args.nip,
         software: args.software.clone(),
+        requires: None,
         q: None,
         sort: match args.sort {
             Some(Sort::Events30d) | None => lookup::Sort::Events30d,

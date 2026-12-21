@@ -10,8 +10,10 @@ use bigbrotr_core::session::Status as SessionStatus;
 use bigbrotr_core::{Access, Method};
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{
-    self, CheckFilter, Collect, LookupError, RelayFilter, Relays, Scope, SessionFilter, Sort,
+    self, CheckFilter, Collect, LookupError, RelayFilter, Relays, Requires, Scope, SessionFilter,
+    Sort,
 };
+use bigbrotr_store::pg::rows::relay_status::Socket;
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
@@ -522,6 +524,87 @@ async fn open_success_counts() {
     assert_eq!(f.attempted - (f.ok + f.limited + f.unknown + f.refused), 2);
 }
 
+// Property: the list and the relay show the census word of an `active` relay while its latest census check that ran
+// is at most 3 intervals old, and `unknown` once it is older or when it has none: 30 min for a relay that answers,
+// 60 min on a host of 40 active relays (the host ceiling), 6 h for a `down` relay, 24 h for one that refuses; a row of
+// collect and a `skip` of the census renew nothing. Boundary: exactly 3 intervals keeps the word, 1 ms more does not.
+// Source of truth: docs/spec/api.md (Relay words) and docs/spec/census.md#pace (2 checks an hour per relay under 60
+// connections an hour per host), with the times below stated by hand.
+#[tokio::test]
+async fn health_unknown_when_checks_stop() {
+    let db = fixture::database().await;
+    // (id, host, health, refusing, the age of its latest census check that ran, the word shown)
+    type Case = (u32, u32, &'static str, bool, Option<i64>, Health);
+    let cases: [Case; 10] = [
+        (1, 1, "up", false, Some(90 * MIN), Health::Up),
+        (2, 2, "up", false, Some(90 * MIN + 1), Health::Unknown),
+        (3, 3, "flaky", false, None, Health::Unknown),
+        (4, 4, "down", false, Some(18 * HOUR), Health::Down),
+        (5, 5, "down", false, Some(18 * HOUR + 1), Health::Unknown),
+        (6, 6, "up", true, Some(3 * DAY), Health::Up),
+        (7, 7, "up", true, Some(3 * DAY + 1), Health::Unknown),
+        (8, 40, "up", false, Some(180 * MIN), Health::Up),
+        (9, 40, "flaky", false, Some(180 * MIN + 1), Health::Unknown),
+        (10, 10, "up", false, Some(2 * HOUR), Health::Unknown),
+    ];
+    let mut relays: Vec<R> = cases
+        .iter()
+        .map(|(id, host, health, ..)| {
+            R::active(*id, &format!("wss://h{id:02}.example"), *host, health)
+        })
+        .collect();
+    // 38 more active relays on host 40, checked a minute ago: 40 there with 8 and 9
+    relays.extend((11..=48).map(|id| R::active(id, &format!("wss://h{id:02}.example"), 40, "up")));
+    registry(&db, &relays).await;
+    let mut rows = Vec::new();
+    for (id, host, _, refusing, age, _) in cases {
+        if refusing {
+            let since = Some(NOW - 8 * DAY);
+            let s = Status {
+                socket: "connected",
+                refused_since: since,
+                at: NOW - MIN,
+                ..Status::default()
+            };
+            status(&db, id, &s).await;
+        }
+        if let Some(age) = age {
+            rows.extend(answered(id, host, NOW - age));
+        }
+    }
+    // relay 10: a collect row and a skip of the census a minute ago renew nothing
+    rows.push(Chk::collect("open", 10, 10, NOW - MIN, "ok"));
+    rows.push(Chk::census("open", 10, 10, NOW - MIN, "skip").reason("monitor"));
+    for id in 11..=48 {
+        rows.extend(answered(id, 40, NOW - MIN));
+    }
+    world::checks(&db, &rows).await;
+    let store = reader(&db).await;
+    let collect = discovered();
+    let filter = RelayFilter {
+        scope: Scope::Known,
+        ..RelayFilter::default()
+    };
+    let list = lookup::relays(&store, &collect, &filter, 100, None, NOW)
+        .await
+        .unwrap();
+    for (id, .., want) in cases {
+        let u = format!("wss://h{id:02}.example");
+        let item = list.items.iter().find(|i| i.url == u).unwrap();
+        assert_eq!(item.health, want, "list {u}");
+        let doc = lookup::relay(&store, &url(&u), &collect, NOW)
+            .await
+            .unwrap();
+        assert_eq!(doc.health, want, "show {u}");
+    }
+    assert!(
+        list.items
+            .iter()
+            .filter(|i| i.url.as_str() > "wss://h10.example")
+            .all(|i| i.health == Health::Up)
+    );
+}
+
 const ONION: &str = "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion";
 
 /// The 50 relays of the list: clearnet `wss://rNN.example` on a host each, every tenth a tor relay on one onion host;
@@ -636,9 +719,11 @@ async fn id_list(db: &TempDb, sql: &str) -> String {
 // Property: every filter and every sort of the list gives the rows of the test's own SQL over the registry and the
 // checks, in that order, page by page, and `matching` is their number on every page. With collect off no relay is
 // collected; a list in `[collect] relays` collects only its `active` relays. A relay in a refusal pause, whose checks
-// are `skip`, keeps the `last_check_ms` of its last check before the pause. Hostile input: a `q` of SQL quotes
-// matches no URL and is no error; a cursor of another sort is `Cursor`. Source of truth: docs/spec/api.md#res-relays
-// (filters, `matching`, `collected`, `last_check_ms`, `open_ms_p50`), as SQL below.
+// are `skip`, keeps the `last_check_ms` of its last check before the pause. `socket` reads the status row of collect
+// (none: `probe`), `requires auth` its `auth_required`. Hostile input: a `q` of SQL quotes matches no URL and is no
+// error; a socket set with a repeated word is the set; a cursor of another sort is `Cursor`. Source of truth:
+// docs/spec/api.md#res-relays (filters, `matching`, `collected`, `last_check_ms`, `open_ms_p50`), docs/spec/cli.md
+// (`relay list --socket`), as SQL below.
 #[tokio::test]
 async fn relay_list_filters() {
     let db = fixture::database().await;
@@ -658,6 +743,12 @@ async fn relay_list_filters() {
         )
         .await;
     }
+    world::pg(
+        &db,
+        "UPDATE relay_status SET socket = 'backoff' WHERE relay % 5 = 0; \
+         UPDATE relay_status SET auth_required = (relay % 4 = 0)",
+    )
+    .await;
     let rows = fifty_rows(&relays);
     world::checks(&db, &rows).await;
     let store = reader(&db).await;
@@ -675,6 +766,15 @@ async fn relay_list_filters() {
         ),
     )
     .await;
+    let fresh_since = |age: i64| {
+        format!(
+            "SELECT relay FROM checks WHERE type IN ('open', 'read') AND status != 'skip' AND method < 128 \
+             GROUP BY relay HAVING max(at) >= fromUnixTimestamp64Milli({})",
+            NOW - age
+        )
+    };
+    let fresh = id_list(&db, &fresh_since(90 * MIN)).await;
+    let fresh_down = id_list(&db, &fresh_since(18 * HOUR)).await;
     let cases: Vec<(RelayFilter, Vec<String>)> = vec![
         (
             RelayFilter::default(),
@@ -688,12 +788,36 @@ async fn relay_list_filters() {
             }),
             urls_of(&db, "r.state IN ('dormant', 'blocked')").await,
         ),
+        // the shown health: a census word with a check older than 3 intervals is `unknown` (every host here has
+        // under 30 active relays: 30 min; a `down` relay: 6 h)
         (
             RelayFilter {
                 health: vec![Health::Flaky, Health::Down],
                 ..RelayFilter::default()
             },
-            urls_of(&db, "r.state = 'active' AND r.health IN ('flaky', 'down')").await,
+            urls_of(
+                &db,
+                &format!(
+                    "r.state = 'active' AND ((r.health = 'flaky' AND r.id IN ({fresh})) \
+                     OR (r.health = 'down' AND r.id IN ({fresh_down})))"
+                ),
+            )
+            .await,
+        ),
+        (
+            RelayFilter {
+                health: vec![Health::Unknown],
+                ..RelayFilter::default()
+            },
+            urls_of(
+                &db,
+                &format!(
+                    "r.state = 'active' AND (r.health = 'unknown' \
+                     OR (r.health IN ('up', 'flaky') AND r.id NOT IN ({fresh})) \
+                     OR (r.health = 'down' AND r.id NOT IN ({fresh_down})))"
+                ),
+            )
+            .await,
         ),
         (
             known(RelayFilter {
@@ -716,7 +840,43 @@ async fn relay_list_filters() {
             }),
             urls_of(&db, "s.class = 'nip77'").await,
         ),
-        // no NIP-11 before v0.5: a declared NIP and a software match no relay
+        // a relay with no status row of collect is `probe`, the state it starts in
+        (
+            known(RelayFilter {
+                socket: vec![Socket::Probe, Socket::Backoff, Socket::Probe],
+                ..RelayFilter::default()
+            }),
+            urls_of(&db, "s.socket IS NULL OR s.socket IN ('probe', 'backoff')").await,
+        ),
+        (
+            RelayFilter {
+                socket: vec![Socket::Connected],
+                ..RelayFilter::default()
+            },
+            urls_of(&db, "r.state = 'active' AND s.socket = 'connected'").await,
+        ),
+        (
+            known(RelayFilter {
+                socket: vec![Socket::Refused, Socket::Revisit],
+                ..RelayFilter::default()
+            }),
+            Vec::new(),
+        ),
+        (
+            known(RelayFilter {
+                requires: Some(Requires::Auth),
+                ..RelayFilter::default()
+            }),
+            urls_of(&db, "s.auth_required").await,
+        ),
+        // no NIP-11 before v0.5: a declared NIP, a software and a payment match no relay
+        (
+            known(RelayFilter {
+                requires: Some(Requires::Payment),
+                ..RelayFilter::default()
+            }),
+            Vec::new(),
+        ),
         (
             known(RelayFilter {
                 nip: Some(1),
