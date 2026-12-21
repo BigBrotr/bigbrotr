@@ -353,10 +353,10 @@ pub(super) struct Summary {
 }
 
 /// The bytes that the sockets of the actors received, into the monthly transfer of the governor
-/// (docs/spec/flow.md#transfer): at each tick, what the counters of net (`bb_net_received_bytes_total`) gained since the
-/// tick before. `live` takes the bytes of method `live`, `history` those of `req` and `neg`: history, audit, the body
-/// fetch, the probe, and the frames of a live recovery, which net counts as `req` on the live socket. So a recovery
-/// counts toward the quota of the day, as a request that asks the past does.
+/// (docs/spec/flow.md#transfer): at each tick, what the counters of net (`bb_net_received_bytes_total`) gained since
+/// the tick before. `live` takes the bytes of method `live`, `history` those of `req` and `neg`: history, audit, the
+/// body fetch, the probe, and the frames of a live recovery, which net counts as `req` on the live socket. So a
+/// recovery counts toward the quota of the day, as a request that asks the past does.
 pub(super) struct Transfer {
     received: Received,
     /// The counts of net at the tick before, live and history: the counters live as long as the process, so a run

@@ -60,8 +60,8 @@ fn field(t: &serde_json::Value, key: &str) -> u64 {
 // the month goes on from the stored row. Source of truth: docs/spec/flow.md#transfer, the formula worked by hand: a
 // new month with nothing used and no live bytes yesterday gives a quota of cap ÷ the days left, today included; the
 // history bytes read are at least the stored `req` sightings times the size of the smallest event of the corpus, as
-// each copy came whole on the socket. Hostile: the relay writes one 100 KB message a second, so the walk is cut in its middle.
-// Restricted: credit 0 for history while live still reads.
+// each copy came whole on the socket. Hostile: the relay writes one 100 KB message a second, so the walk is cut in
+// its middle. Restricted: credit 0 for history while live still reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn day_quota_counts_socket_bytes() {
     let db = TempDb::new().await;

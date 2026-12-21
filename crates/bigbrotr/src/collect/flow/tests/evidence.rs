@@ -701,8 +701,8 @@ async fn read_row_answers() {
 // two rows for one relay and bucket. The clock of the actors moves by the test, so the buckets pass with no wait.
 // Source of truth: the events published in each bucket by the test, the pings that each replay relay counted;
 // docs/spec/collect.md#backoff ("written when the bucket ends": the row of bucket 1 is in the record 10 s after its
-// end, before the stop), docs/spec/census.md#check-result (`at`, `last_at`, `events` of a `live` row). Hostile: a relay that never answers a ping. Race: the bucket of the pong ends while its
-// row waits for the clean stop.
+// end, before the stop), docs/spec/census.md#check-result (`at`, `last_at`, `events` of a `live` row). Hostile: a
+// relay that never answers a ping. Race: the bucket of the pong ends while its row waits for the clean stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_row_per_bucket() {
     let db = TempDb::new().await;

@@ -488,7 +488,8 @@ mod tests {
     // goes out when its bucket ends, not a millisecond before, or at `rest`; a report after the row of its bucket went
     // out gives no second row, also a day later; a late report of a bucket with no row gives its row; relays do not
     // mix. Source of truth: docs/spec/collect.md#backoff (one `live` row per relay and 5-min bucket, `at` the first,
-    // `last_at` the last, `events` the `EVENT` count), docs/spec/census.md#check-result; the buckets worked here by hand.
+    // `last_at` the last, `events` the `EVENT` count), docs/spec/census.md#check-result; the buckets worked here by
+    // hand.
     #[test]
     fn live_buckets_add_up() {
         // A bucket start: 2026-12-15T00:00:00Z.
