@@ -126,7 +126,7 @@ enum Cause {
     Closed(Closed),
     /// The 1% rule ended another session on the socket.
     Violation,
-    /// `Stop::Removed`, or the handle dropped.
+    /// `Stop::Removed`; the handle dropped too, with no line (`goodbye`).
     Stop,
     /// More than 10 s unread in 60 s (docs/spec/collect.md#live, rule 1).
     PauseLimit,
