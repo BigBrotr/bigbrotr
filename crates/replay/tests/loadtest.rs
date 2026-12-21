@@ -3394,7 +3394,7 @@ mod row3_kit {
     use std::process::{Command, Stdio};
 
     /// One event of a fixture: `(id, created_at, kind, relays)`.
-    pub(super) type Row<'a> = (u8, u64, u16, &'a [&'a str]);
+    pub(super) type Row<'a> = (u8, i64, u16, &'a [&'a str]);
 
     /// A corpus fixture made by DuckDB: `events/<file>.parquet` per entry of `files`, each row `(id, created_at,
     /// kind, relays)` with the corpus columns; `None` when DuckDB is missing on hosted CI, which has none.
@@ -3440,7 +3440,7 @@ TO '{}' (FORMAT parquet)",
     }
 
     /// The JSON of a fixture event as a frame carries it, written here, not by DuckDB.
-    pub(super) fn json(id: u8, at: u64, kind: u16) -> String {
+    pub(super) fn json(id: u8, at: i64, kind: u16) -> String {
         format!(
             "{{\"id\":\"{}{id:02x}\",\"pubkey\":\"{}\",\"created_at\":{at},\"kind\":{kind},\"tags\":[[\"t\",\"x\"]],\
              \"content\":\"c\",\"sig\":\"{}\"}}",
@@ -3462,8 +3462,8 @@ TO '{}' (FORMAT parquet)",
 #[test]
 fn history_export_least_bytes() {
     use bigbrotr_replay::loadtest::row3;
-    const DAY: u64 = 86_400;
-    const T: u64 = 1_700_000_000;
+    const DAY: i64 = 86_400;
+    const T: i64 = 1_700_000_000;
     let (a, b, c, d, e) = ("wss://a/", "wss://b/", "wss://c/", "wss://d/", "wss://e/");
     // Ranks: a 6 sightings (0), b and c 3 each (b by name: 1, c: 2), d and e 1 each (d: 3; e is out of the top 4).
     let rows: [row3_kit::Row; 10] = [
@@ -3587,6 +3587,80 @@ fn history_export_least_bytes() {
         err.contains("hold 8 events") && err.contains("needs 9"),
         "{err}"
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Property: each cut of the history export counts an event in the day of its `created_at` (`created_at // 86400`,
+// which rounds toward 0, so day 0 holds the seconds from -86,399 to 86,399), also at the first and the last second of
+// a day, at `created_at` 0 (the least of the test corpus) and below 0: the cuts read one day, then one second, as a
+// range on `created_at` (#2022). The history for the least bytes of the k newest history events is those events, and
+// the live events are the newest ones before them: one live event leaves the other event of its second to the
+// history, and three live events cross a day edge. Source of truth: the fixture below, one relay of rank 0 (64 B per
+// pair and the JSON once), counted by hand.
+#[test]
+fn history_export_cuts_at_day_edges() {
+    use bigbrotr_replay::loadtest::row3;
+    const DAY: i64 = 86_400;
+    let a: &[&str] = &["wss://a/"];
+    // Newest first: two events of the first second of day 2 (the higher id first), the edges of day 1, then day 0
+    // (its newest second, 0, -1 and its oldest second) and the edges of day -1.
+    let rows: [row3_kit::Row; 10] = [
+        (10, 2 * DAY, 1, a),
+        (1, 2 * DAY, 1, a),
+        (2, 2 * DAY - 1, 1, a),
+        (3, DAY, 1, a),
+        (4, DAY - 1, 1, a),
+        (5, 0, 1, a),
+        (6, -1, 1, a),
+        (7, 1 - DAY, 1, a),
+        (8, -DAY, 1, a),
+        (9, 1 - 2 * DAY, 1, a),
+    ];
+    let Some(dir) = row3_kit::corpus(&[("a", &rows[..5]), ("b", &rows[5..])]) else {
+        return;
+    };
+    // The JSON length follows the digits of `created_at`, so each event counts its own least bytes.
+    let least = |r: &row3_kit::Row| 64 + u64::try_from(row3_kit::json(r.0, r.1, 1).len()).unwrap();
+    let line = |r: &row3_kit::Row| format!("0\t{}", row3_kit::json(r.0, r.1, 1));
+    let lines = |p: &Path| -> Vec<String> {
+        std::fs::read_to_string(p)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    for (live, k) in (1..=9)
+        .map(|k| (1, k))
+        .chain([(2, 1), (2, 8), (3, 1), (3, 7)])
+    {
+        let history = &rows[live..live + k];
+        let target: u64 = history.iter().map(least).sum();
+        let work = dir.join(format!("live{live}-k{k}"));
+        std::fs::create_dir_all(&work).unwrap();
+        let got = row3::export(
+            &dir,
+            &work,
+            u64::try_from(live).unwrap(),
+            target,
+            4,
+            524_288,
+            2,
+            row3::HISTORY_PART_BYTES,
+        )
+        .unwrap();
+        let got_history: Vec<String> = got.history.iter().flat_map(|p| lines(p)).collect();
+        let want: Vec<String> = history.iter().rev().map(line).collect();
+        assert_eq!(got_history, want, "live {live}, {k} events of history");
+        let mut got_live = lines(&got.live);
+        got_live.sort();
+        let mut want_live: Vec<String> = rows[..live].iter().map(line).collect();
+        want_live.sort();
+        assert_eq!(got_live, want_live, "live {live}, {k} events of history");
+        assert_eq!(
+            got.least_bytes, target,
+            "live {live}, {k} events of history"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
