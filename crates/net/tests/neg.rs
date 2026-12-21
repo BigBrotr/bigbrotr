@@ -1476,6 +1476,67 @@ async fn set_grown_after_its_count_is_no_age() {
     assert_eq!(refused_and_reconciled(&tap).0, [w, newer]);
 }
 
+/// Property (case table): a refused piece whose count its newer piece and the set that the relay served prove to be
+/// no size refusal asks one more `COUNT` for proof of its age; when that `COUNT` gets `CLOSED` or silence, nothing
+/// proves the age: the piece is cut as one refused for its size, the session goes on without `COUNT`, and it never
+/// ends `refused_age` (docs/spec/collect.md#nip77, "Windows"). The relay holds 1,000 events over 8 days and serves
+/// any set; the tap refuses the `NEG-OPEN` of the whole window and of its older half with `NEG-ERR blocked: too old`
+/// and a maximum of 500, then passes every request; it answers the second `COUNT` of the older half with `CLOSED`, or
+/// drops it. Source of truth: the corpus spread evenly; the tap's log of the windows.
+#[tokio::test(start_paused = true)]
+async fn second_count_unanswered_is_no_age() {
+    let w = eight_days();
+    let mid = w.t_from + 4 * DAY;
+    let older = Window {
+        t_from: w.t_from,
+        t_to: mid,
+    };
+    let newer = Window {
+        t_from: mid,
+        t_to: w.t_to,
+    };
+    for silent in [false, true] {
+        let (counted, refused) = (AtomicU64::new(0), AtomicU64::new(0));
+        let play = Play {
+            up: Box::new(move |text| {
+                let sub = text.split('"').nth(3).unwrap_or_default();
+                if text.starts_with(r#"["COUNT""#) && counted.fetch_add(1, Ordering::SeqCst) == 3 {
+                    if silent {
+                        return Up::Later(Vec::new());
+                    }
+                    return Up::Answer(format!(r#"["CLOSED","{sub}","error: try later"]"#));
+                }
+                if text.starts_with(r#"["NEG-OPEN""#)
+                    && number(text, "since") < mid
+                    && refused.fetch_add(1, Ordering::SeqCst) < 2
+                {
+                    return Up::Answer(format!(r#"["NEG-ERR","{sub}","blocked: too old",500]"#));
+                }
+                Up::Pass(text.to_owned())
+            }),
+            ..Play::pass()
+        };
+        let (got, tap) = blocked_row(w, 1_000_000, play).await;
+        assert_eq!(
+            (got.end.status, got.end.window),
+            (Status::Ok, w),
+            "silent {silent}"
+        );
+        assert_eq!(got.end.remote_ids, 1_000);
+        assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), 1_000);
+        // The whole window, its newer half, its older half, and the older half again: no answer to the last.
+        let counted: Vec<Window> = frames(&tap, "COUNT", true).iter().map(asked).collect();
+        assert_eq!(counted, [w, newer, older, older], "silent {silent}");
+        assert_eq!(counts(&tap), [1_000, 500, 500]);
+        let opens: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+        let quarter = |i: u64| Window {
+            t_from: w.t_from + 2 * i * DAY,
+            t_to: w.t_from + 2 * (i + 1) * DAY,
+        };
+        assert_eq!(opens, [w, newer, older, quarter(1), quarter(0)]);
+    }
+}
+
 /// Property: `stop` between the pieces of a refused window ends the session `interrupted` at that instant, covering
 /// nothing: the lists of the piece that completed were reported, no piece is asked after the stop, and every permit
 /// returns. The relay refuses the window and its newer half, serves the newest quarter, and never answers the `COUNT`
