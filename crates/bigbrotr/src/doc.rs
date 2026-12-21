@@ -128,8 +128,6 @@ pub(crate) struct KindLine {
     pub(crate) origin: String,
     /// The NIP-01 class: `regular`, `replaceable`, `ephemeral`, `addressable` or `(none)`.
     pub(crate) class: String,
-    /// Why collect of this build does not store the kind at `level`; `null` when it does.
-    pub(crate) not_applied: Option<String>,
 }
 
 /// The filters of docs/spec/config.md#filters.
@@ -270,8 +268,6 @@ impl ConfigCheckDoc {
                                 .line
                                 .map_or_else(|| "default".into(), |l| format!("{name}:{l}")),
                             class: kinds::class_name(bigbrotr_core::Kind(k).class()).into(),
-                            not_applied: config::build::kind_not_applied(k, d.level, d.group)
-                                .map(str::to_owned),
                         }
                     })
                     .collect()

@@ -108,7 +108,8 @@ pub struct SeenOnlyHere {
     pub declared: YesNoUnknown,
     pub relays_covered: u64,
     pub relays_collected: u64,
-    pub weighted_ratio: f64,
+    /// Null when the collected relays have no events in the 3 months before (docs/spec/statistics.md#coverage).
+    pub weighted_ratio: Option<f64>,
     pub low_coverage: bool,
 }
 

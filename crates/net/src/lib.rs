@@ -20,13 +20,24 @@ use std::fmt;
 
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+/// The documentation site, the one source of each of its URLs (docs/spec/product.md, "The documentation site URL"):
+/// the operators page of `USER_AGENT` is built from it. A macro, so that `concat!` builds constants from it.
+#[macro_export]
+macro_rules! site {
+    () => {
+        "https://bigbrotr.com"
+    };
+}
+
 /// The `User-Agent` of every upgrade and every HTTP request of the installation (docs/spec/collect.md#user-agent):
-/// the software, its version and the operators page, the one place of that URL. It names no person: an operator
-/// contact comes only from `[identity] contact` (`user_agent`).
+/// the software, its version and the operators page. It names no person: an operator contact comes only from
+/// `[identity] contact` (`user_agent`).
 pub const USER_AGENT: &str = concat!(
     "bigbrotr/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://bigbrotr.com/operators)"
+    " (+",
+    site!(),
+    "/operators)"
 );
 
 /// The `User-Agent` with `; <contact>` after the operators page when `[identity] contact` is set, else `USER_AGENT`

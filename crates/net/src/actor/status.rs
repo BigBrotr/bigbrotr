@@ -9,6 +9,10 @@ use std::time::Duration;
 
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::CheckReason;
+use prometheus_client::metrics::family::Family;
+use prometheus_client::metrics::gauge::Gauge;
+
+use crate::metrics::StateLabel;
 
 /// A UTC day in milliseconds: the day counters start again at 0 at its change.
 const DAY_MS: i64 = 86_400_000;
@@ -39,6 +43,44 @@ impl Socket {
             Socket::Revisit => "revisit",
         }
     }
+}
+
+/// The place of one live part in `bb_net_sockets{state}`: one in the series of its socket state, from the start of
+/// the part to its end.
+pub(super) struct Counted {
+    family: Family<StateLabel, Gauge>,
+    state: Socket,
+}
+
+impl Counted {
+    /// A live part that starts in `state`.
+    pub(super) fn new(family: Family<StateLabel, Gauge>, state: Socket) -> Self {
+        series(&family, state).inc();
+        Self { family, state }
+    }
+
+    /// The part is in `state` now.
+    pub(super) fn set(&mut self, state: Socket) {
+        if state != self.state {
+            series(&self.family, self.state).dec();
+            series(&self.family, state).inc();
+            self.state = state;
+        }
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        series(&self.family, self.state).dec();
+    }
+}
+
+fn series(family: &Family<StateLabel, Gauge>, state: Socket) -> Gauge {
+    family
+        .get_or_create(&StateLabel {
+            state: state.as_str().to_owned(),
+        })
+        .clone()
 }
 
 /// The outcome of the last new connection of the actor, either part (`relay_status.outcome`): the upgrade answered,

@@ -8,52 +8,11 @@ use std::process::Command;
 
 use bigbrotr_replay::Rate;
 use bigbrotr_store::testkit::TempDb;
-use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod common;
 
-use common::role::{Collect, replay, urls, wait_until};
-
-/// One GET; `None` when the connection is refused or closed with no answer. A whole answer only: the body has
-/// exactly the bytes of its `Content-Length`.
-async fn get(addr: SocketAddr, path: &str) -> Option<(u16, String)> {
-    let mut s = TcpStream::connect(addr).await.ok()?;
-    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: collect\r\n\r\n").as_bytes())
-        .await
-        .ok()?;
-    let mut raw = Vec::new();
-    let _ = s.read_to_end(&mut raw).await;
-    if raw.is_empty() {
-        return None;
-    }
-    let text = String::from_utf8(raw).unwrap();
-    let (head, body) = text.split_once("\r\n\r\n").expect("a head");
-    let length: usize = head
-        .lines()
-        .find_map(|l| l.strip_prefix("Content-Length: "))
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(body.len(), length, "a cut answer: {text}");
-    Some((head[9..12].parse().unwrap(), body.to_owned()))
-}
-
-/// The address of the endpoints, from the log line of the role.
-async fn listening(c: &Collect) -> SocketAddr {
-    wait_until("the endpoints listen", c, || async {
-        c.count("metrics endpoints listen") > 0
-    })
-    .await;
-    let log = c.log();
-    let line = log
-        .lines()
-        .find(|l| l.contains("metrics endpoints listen"))
-        .unwrap();
-    let json: Value = serde_json::from_str(line).unwrap();
-    json["addr"].as_str().unwrap().parse().unwrap()
-}
+use common::role::{Collect, get, listening, replay, urls, wait_until};
 
 // Property: during a collect run against two replay relays, as the SQL users of the role, the endpoints answer from
 // the start: `/metrics` lists the `bb_bigbrotr_*` series of the app (the admission names come with #1329), `/healthz`

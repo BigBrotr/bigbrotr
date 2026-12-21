@@ -23,6 +23,7 @@ mod status {
     use bigbrotr_core::{Class, Method, SessionId, Window};
     use bigbrotr_net::actor::status::{Outcome, Socket};
     use bigbrotr_net::actor::{Report, Stop};
+    use bigbrotr_net::metrics::{NetMetrics, StateLabel};
     use bigbrotr_replay::Hostile;
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
     use tokio::time::Instant;
@@ -160,6 +161,117 @@ mod status {
         settle().await;
         let s = run.actor.status();
         assert_eq!((s.socket, s.next_attempt_ms), (Socket::Connected, None));
+    }
+
+    /// A live dial that starts in the refusal pause of its host: `refused`, and the next attempt is the end of the
+    /// pause, when the table lets the dial out (`Table::admit`); before, the snapshot kept the time of the ladder wait
+    /// that had passed. Source of truth: the pause that the test writes into the table; the replay relay's upgrades.
+    #[tokio::test(start_paused = true)]
+    async fn dial_in_a_pause() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        net.kill(0).await;
+        until(
+            &mut run,
+            |r| matches!(r, Report::SessionEnd(e) if e.method == Method::Live),
+        )
+        .await;
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!(s.socket, Socket::Backoff);
+        let retry_ms = s.next_attempt_ms.unwrap();
+        let pause = run
+            .table
+            .refused(&run.url, Refusal::Http(429), Some(300), 0);
+        assert!(pause.until_ms > retry_ms + 200_000);
+        tokio::time::sleep_until(instant_of(&run, retry_ms)).await;
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!(
+            (s.socket, s.next_attempt_ms),
+            (Socket::Refused, Some(pause.until_ms))
+        );
+        net.restart(0).await.unwrap();
+        until(
+            &mut run,
+            |r| matches!(r, Report::SessionOpen(o) if o.method == Method::Live),
+        )
+        .await;
+        let upgrades = net.counters(0).upgrades;
+        assert_eq!(upgrades.len(), 2);
+        assert_eq!(run.clock.unix_ms_at(upgrades[1]), pause.until_ms);
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.next_attempt_ms), (Socket::Connected, None));
+    }
+
+    /// The series of `bb_net_sockets{state}` that the actors fill: one per actor with a live part.
+    fn sockets(metrics: &NetMetrics) -> Vec<(Socket, i64)> {
+        [
+            Socket::Probe,
+            Socket::Connected,
+            Socket::Backoff,
+            Socket::Refused,
+            Socket::Revisit,
+        ]
+        .into_iter()
+        .map(|state| {
+            let label = StateLabel {
+                state: state.as_str().to_owned(),
+            };
+            (state, metrics.sockets.get_or_create(&label).get())
+        })
+        .filter(|&(_, n)| n != 0)
+        .collect()
+    }
+
+    /// `bb_net_sockets{state}` counts each actor with a live part once, in the socket state of its snapshot: `probe`
+    /// at its start, `connected`, `backoff` when the relay is gone, `refused` in the pause of the host, `connected`
+    /// again; a second actor beside it counts too, and each leaves the gauge at its end. Source of truth: the status
+    /// snapshot of each actor, read at the same instant; the count of actors.
+    #[tokio::test(start_paused = true)]
+    async fn sockets_by_state() {
+        let net = replay(config(Vec::new(), 2, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(sockets(&run.metrics), [(Socket::Probe, 1)]);
+        assert_eq!(run.open().await.method, Method::Live);
+        settle().await;
+        assert_eq!(sockets(&run.metrics), [(Socket::Connected, 1)]);
+        let mut beside = run.beside(net.addr(1), bigbrotr_core::RelayId(8));
+        assert_eq!(beside.open().await.method, Method::Live);
+        settle().await;
+        assert_eq!(sockets(&run.metrics), [(Socket::Connected, 2)]);
+        let rest = beside.stop(Stop::Clean).await;
+        assert!(!rest.is_empty());
+        assert_eq!(sockets(&run.metrics), [(Socket::Connected, 1)]);
+
+        net.kill(0).await;
+        until(
+            &mut run,
+            |r| matches!(r, Report::SessionEnd(e) if e.method == Method::Live),
+        )
+        .await;
+        settle().await;
+        assert_eq!(run.actor.status().socket, Socket::Backoff);
+        assert_eq!(sockets(&run.metrics), [(Socket::Backoff, 1)]);
+        let retry_ms = run.actor.status().next_attempt_ms.unwrap();
+        run.table
+            .refused(&run.url, Refusal::Http(429), Some(300), 0);
+        tokio::time::sleep_until(instant_of(&run, retry_ms)).await;
+        settle().await;
+        assert_eq!(sockets(&run.metrics), [(Socket::Refused, 1)]);
+        net.restart(0).await.unwrap();
+        until(
+            &mut run,
+            |r| matches!(r, Report::SessionOpen(o) if o.method == Method::Live),
+        )
+        .await;
+        settle().await;
+        assert_eq!(sockets(&run.metrics), [(Socket::Connected, 1)]);
+        let metrics = run.metrics.clone();
+        run.stop(Stop::Clean).await;
+        assert_eq!(sockets(&metrics), []);
     }
 
     /// A relay that stays silent on a history request: the walk ends after 30 s, one silence close. The oracle: the

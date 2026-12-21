@@ -2,12 +2,21 @@
 //! each reads (docs/spec/config.md#config-check). Every other check of a file runs in process: `tests/config/check.rs`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::{Event, EventId, Kind};
+use bigbrotr_replay::Rate;
+use bigbrotr_replay::fixtures::{keys, signed};
+use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
 mod common;
+
+use common::role::{Collect, count, get, listening, live_open, replay, urls, wait_until};
 
 /// The binary with the seed list fixture at 3.0 M events a day and no setup variable of the host.
 fn bin() -> Command {
@@ -200,19 +209,19 @@ fn check_and_collect_agree() {
         "{problem}"
     );
 
-    // A rule that the check marks not applied in this build (an ephemeral kind at `full`) passes both.
-    let ephemeral = named(
-        "agree-ephemeral-full",
-        &format!("[resources]\nmemory = \"6GB\"\n{relays}[collect.kinds]\n\"24133\" = \"full\"\n"),
+    // A value that the check marks not applied in this build (a monthly transfer limit, #2149) passes both.
+    let unapplied = named(
+        "agree-transfer-limit",
+        &format!("{relays}[resources]\nmemory = \"6GB\"\ntransfer_per_month = \"500GB\"\n"),
     );
-    let (out, doc) = check(&ephemeral, &[]);
+    let (out, doc) = check(&unapplied, &[]);
     assert_eq!(out.status.code(), Some(0), "{doc}");
     let values = doc["values"].as_array().unwrap();
     let marked = values
         .iter()
-        .any(|v| v["key"] == "collect.kinds.\"24133\"" && v["not_applied"].is_string());
+        .any(|v| v["key"] == "resources.transfer_per_month" && v["not_applied"].is_string());
     assert!(marked, "{doc}");
-    let (code, problem) = collect_verdict(&ephemeral);
+    let (code, problem) = collect_verdict(&unapplied);
     assert_eq!(
         (code, &problem["type"]),
         (Some(2), &"/docs/problems#engine-url".into()),
@@ -311,5 +320,283 @@ fn maintain_stops_on_a_broken_alert_file() {
             }
             assert!(!text.contains("alert-marker"), "{text}");
         }
+    }
+}
+
+/// The kinds that each run of `not_applied_in_this_build` sends, one event each: 1 (the `default`), 7 (a kind rule), 4
+/// (the encrypted group), 24133 (an ephemeral kind that no rule names) and 24134 (one that a rule may name).
+const SENT: [u16; 5] = [1, 7, 4, 24133, 24134];
+
+/// What one collect run did with a file, read from what it wrote and served: the level of the body of each kind of
+/// `SENT` (`skip`: no body), the sightings of those bodies, `bb_store_disk_free_min_bytes` of its `/metrics`, and the
+/// bytes of the month in its `governor` row at a tick after the events came (`None`: not read).
+struct Done {
+    levels: BTreeMap<u16, String>,
+    sightings: u64,
+    disk_free_min: u64,
+    month_bytes: Option<i64>,
+}
+
+/// The row `key` of a `config check` document.
+fn row<'a>(doc: &'a Value, key: &str) -> &'a Value {
+    doc["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["key"] == key)
+        .unwrap_or_else(|| panic!("no row {key}: {doc}"))
+}
+
+/// The level that `--kind` gives `kind` in `doc`.
+fn kind_level(doc: &Value, kind: u16) -> &str {
+    doc["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["kind"] == kind)
+        .and_then(|k| k["level"].as_str())
+        .unwrap_or_else(|| panic!("no kind {kind}: {doc}"))
+}
+
+/// `(kind, level)` of each body row of `ids`.
+async fn levels(db: &TempDb, ids: &[EventId]) -> Vec<(u16, String)> {
+    let list: Vec<String> = ids
+        .iter()
+        .map(|id| format!("unhex('{}')", hex::encode(id.0)))
+        .collect();
+    db.clickhouse()
+        .query(&format!(
+            "SELECT kind, toString(level) FROM events FINAL WHERE id IN ({})",
+            list.join(", ")
+        ))
+        .fetch_all::<(u16, String)>()
+        .await
+        .unwrap()
+}
+
+/// `bb_store_disk_free_min_bytes` on the endpoints at `addr`; 0 before the governor sets it.
+async fn disk_gauge(addr: SocketAddr) -> u64 {
+    let (_, body) = get(addr, "/metrics").await.unwrap();
+    body.lines()
+        .find_map(|l| l.strip_prefix("bb_store_disk_free_min_bytes "))
+        .map_or(0, |v| v.parse().unwrap())
+}
+
+/// Runs collect on the file `path`, whose check is `doc`, against the replay relay of `net` until it stores what the
+/// check says, then stops it cleanly. Each run sends its own events (`round` is in their content). `tick`: wait for a
+/// governor tick after the events and read the bytes of the month.
+async fn collect_with(
+    db: &TempDb,
+    net: &bigbrotr_replay::Handle,
+    path: &Path,
+    doc: &Value,
+    round: usize,
+    tick: bool,
+) -> Done {
+    let mut env = common::role::env(db, &urls(net));
+    for (key, value) in &mut env {
+        if *key == "BIGBROTR_CONFIG" {
+            *value = path.display().to_string();
+        }
+    }
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    let addr = listening(&c).await;
+    live_open(db, &c, 1).await;
+    let sent_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let events: Vec<Event> = SENT
+        .iter()
+        .map(|&k| {
+            let content = format!("round {round}, kind {k}");
+            signed(&keys()[0], sent_at.as_secs(), Kind(k), Vec::new(), content)
+        })
+        .collect();
+    for e in &events {
+        net.publish(0, e.clone());
+    }
+    // The bodies that the check says collect stores; one that it does not store fails the wait.
+    let stored: Vec<EventId> = events
+        .iter()
+        .filter(|e| kind_level(doc, e.kind.0) != "skip")
+        .map(|e| e.id)
+        .collect();
+    wait_until("a body for each kind that the check stores", &c, || async {
+        levels(db, &stored).await.len() == stored.len()
+    })
+    .await;
+    wait_until("the governor sets its disk threshold", &c, || async {
+        disk_gauge(addr).await > 0
+    })
+    .await;
+    let disk_free_min = disk_gauge(addr).await;
+    let month = "SELECT (stages -> 'transfer' ->> 'used')::bigint FROM governor WHERE at > to_timestamp($1)";
+    let after = sent_at.as_secs_f64();
+    let month_bytes = if tick {
+        wait_until("a governor tick after the events", &c, || async {
+            db.postgres()
+                .query_opt(month, &[&after])
+                .await
+                .unwrap()
+                .is_some()
+        })
+        .await;
+        let row = db.postgres().query_one(month, &[&after]).await.unwrap();
+        Some(row.get::<_, Option<i64>>(0).unwrap_or(0))
+    } else {
+        None
+    };
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
+    let mut levels: BTreeMap<u16, String> = SENT.iter().map(|&k| (k, "skip".into())).collect();
+    levels.extend(self::levels(db, &ids).await);
+    let list: Vec<String> = ids
+        .iter()
+        .map(|id| format!("unhex('{}')", hex::encode(id.0)))
+        .collect();
+    let sightings = count(
+        db,
+        &format!(
+            "SELECT count() FROM sightings WHERE id IN ({})",
+            list.join(", ")
+        ),
+    )
+    .await;
+    Done {
+        levels,
+        sightings,
+        disk_free_min,
+        month_bytes,
+    }
+}
+
+// Property: `config check`, in `--json` and in the text, marks a row "not applied in this build" exactly when collect
+// of this build does not do what the row says, and `--kind` names the level at which collect stores each kind; with
+// `encrypted` below `full` the note "encrypted content is not stored" prints. Two files: every key at its default (the
+// relays and `memory` aside), and other values of `since`, `provenance`, `default`, `encrypted`, two kind rules (one of
+// an ephemeral kind), `disk_free_min`, `bandwidth` and `transfer_per_month`. The table of the test is what a collect
+// process does with the same file: the level of the body of one event of each kind of `SENT` (`skip`: none), the
+// sightings, its disk threshold on `/metrics`, and the bytes that its governor counts in the month. A mark that stays
+// names the open issue that removes it. `since` and `bandwidth` show their effect only on history, after a plan step
+// of 30 s, and as a rate: their rows carry no mark, and the collect tests
+// `collect::scheduler::plan::tests::overflow_edges` (the window from `since`) and
+// `collect::flow::tests::bandwidth_caps_history` are their sources. Hostile: an ephemeral kind that no rule names comes
+// on the live socket. Source of truth: the rows of the collect process by SQL and its `/metrics`; the events signed
+// here; docs/spec/config.md#config-check (the note) and #kinds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn not_applied_in_this_build() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let relays = format!("[collect]\nrelays = [\"{}\"]\n", urls(&net)[0]);
+    let files = [
+        (
+            "defaults",
+            format!("{relays}[resources]\nmemory = \"8GB\"\n"),
+        ),
+        (
+            "other",
+            format!(
+                "{relays}since = \"30 days\"\nprovenance = \"off\"\ndefault = \"meta\"\n[collect.kinds]\n\
+                 encrypted = \"meta\"\n\"7\" = \"lean\"\n\"24134\" = \"full\"\n[resources]\nmemory = \"8GB\"\n\
+                 disk_free_min = \"1GB\"\nbandwidth = \"2MB/s\"\ntransfer_per_month = \"500GB\"\n"
+            ),
+        ),
+    ];
+    let asked: Vec<String> = SENT
+        .iter()
+        .flat_map(|k| ["--kind".to_owned(), k.to_string()])
+        .collect();
+    let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+    for (round, (name, text)) in files.iter().enumerate() {
+        let path = named(&format!("applied-{name}"), text);
+        let (out, doc) = check(&path, &asked);
+        assert_eq!(out.status.code(), Some(0), "{name}: {doc}");
+        let value = |key: &str| row(&doc, key)["value"].clone();
+        let limit = value("resources.transfer_per_month") != 0;
+        let done = collect_with(&db, &net, &path, &doc, round, limit).await;
+
+        let level = |k: u16| done.levels[&k].clone();
+        let mut applied: Vec<(String, bool)> = vec![
+            (
+                "collect.default".into(),
+                value("collect.default") == level(1),
+            ),
+            (
+                "collect.kinds.encrypted".into(),
+                value("collect.kinds.encrypted") == level(4),
+            ),
+            (
+                "ephemeral kinds".into(),
+                value("ephemeral kinds") == level(24133),
+            ),
+            (
+                "collect.provenance".into(),
+                (value("collect.provenance") == "all") == (done.sightings > 0),
+            ),
+            (
+                "resources.disk_free_min".into(),
+                value("resources.disk_free_min") == done.disk_free_min,
+            ),
+            (
+                "resources.transfer_per_month".into(),
+                !limit || done.month_bytes.is_some_and(|b| b > 0),
+            ),
+        ];
+        for k in [7, 24134] {
+            let key = format!("collect.kinds.\"{k}\"");
+            if doc["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["key"] == key)
+            {
+                applied.push((key.clone(), value(&key) == level(k)));
+            }
+        }
+        let shown = String::from_utf8(
+            bin()
+                .args(["config", "check"])
+                .arg(&path)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        for (key, applied) in &applied {
+            let why = &row(&doc, key)["not_applied"];
+            assert_eq!(why.is_null(), *applied, "{name}: {key}: {why}");
+            let line = shown
+                .lines()
+                .find(|l| l.starts_with(&format!("{key}\t")))
+                .unwrap_or_else(|| panic!("no line {key}: {shown}"));
+            assert_eq!(
+                line.contains(" · not applied in this build: "),
+                !applied,
+                "{name}: {line}"
+            );
+        }
+        for k in SENT {
+            assert_eq!(kind_level(&doc, k), level(k), "{name}: --kind {k}: {doc}");
+        }
+        for key in ["collect.since", "resources.bandwidth"] {
+            assert!(row(&doc, key)["not_applied"].is_null(), "{name}: {key}");
+        }
+        for why in doc["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["not_applied"].as_str())
+        {
+            let issue = why.rsplit_once("(#").map(|(_, n)| n.trim_end_matches(')'));
+            assert!(
+                issue.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+                "{name}: a mark names no issue: {why}"
+            );
+        }
+        let note =
+            "encrypted content is not stored; to keep it: encrypted = \"full\" in [collect.kinds]";
+        let lower = value("collect.kinds.encrypted") != "full";
+        let notes = doc["notes"].as_array().unwrap();
+        assert_eq!(notes.iter().any(|n| n == note), lower, "{name}: {doc}");
+        assert_eq!(shown.contains(note), lower, "{name}: {shown}");
     }
 }

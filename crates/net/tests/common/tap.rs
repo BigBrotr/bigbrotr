@@ -1,14 +1,17 @@
 //! A WebSocket tap between an actor and a replay relay, on real loopback sockets. It logs every text frame in both
 //! directions, in the order it forwards them, and it can play a relay that cuts its pages: it lowers the `limit` of
-//! each `REQ` to its cut, as a relay with a maximum page answers (docs/spec/collect.md#req-walk, rule 4). The replay
-//! server has neither (a finding on its lane's Hardening issue), and the tap reads the wire with no code of the
-//! actor, so its log is an independent count of the requests and subscriptions that were open at once.
+//! each `REQ` to its cut, as a relay with a maximum page answers (docs/spec/collect.md#req-walk, rule 4). The tap
+//! reads the wire with no code of the actor, so its log is an independent count of the requests and subscriptions
+//! that were open at once. The replay server has a page cut of its own (`Hostile::PageCap`), but that is a hostile
+//! mode, and a replay relay plays one mode at a time. The cut of the tap goes with any mode of the relay
+//! (`Hostile::SameSecond` in `walk::against_replay`, `Hostile::Refuse` in `walk::host_ceiling`) and with the hooks of
+//! `Play`, so the tests of `net` cut their pages here only.
 //!
-//! `Tap::play` gives the other answers of real relays that the replay server does not play (findings on the same
-//! issue): each frame of the actor goes through `Play::up`, which can pass it, answer it in place of the relay, or
-//! close the connection; each frame of the relay goes through `Play::down`, which can change or drop it. `Tap.reset`
-//! ends the open connections with a TCP reset, as a host that drops a connection: the next write of the actor on it
-//! fails.
+//! `Tap::play` gives the other answers of real relays that the replay server does not play (findings on the
+//! Hardening issue of lane `measure`): each frame of the actor goes through `Play::up`, which can pass it, answer it
+//! in place of the relay, or close the connection; each frame of the relay goes through `Play::down`, which can change
+//! or drop it. `Tap.reset` ends the open connections with a TCP reset, as a host that drops a connection: the next
+//! write of the actor on it fails.
 
 // Test code: clippy.toml allows these in #[test] functions only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -330,7 +333,8 @@ async fn forward(
     }
 }
 
-/// The `REQ` with its `"limit":N` lowered to at most `cut`; any other text as it is.
+/// The `REQ` with its `"limit":N` lowered to at most `cut`; any other text as it is. The page cut of the tap, also in
+/// a hook of `Play` (see the header for why not `Hostile::PageCap`).
 pub(crate) fn lower_limit(text: &str, cut: u64) -> String {
     const KEY: &str = r#""limit":"#;
     let Some(at) = text.find(KEY).filter(|_| text.starts_with(r#"["REQ""#)) else {

@@ -4,6 +4,8 @@
 //! - `over_at` is the first millisecond at which the unread time of the last 60 s passes 10 s while reading stays
 //!   stopped, and `passed` says so there and not one millisecond before.
 //! - Past the cap of kept spans, the sum only grows: a session can end earlier, never cover more unread time.
+//! - A pass is the relay's (`Pass::bucket`) exactly when a stop that the token bucket held has unread time in its
+//!   window, against the spans written here.
 //! - The kind note of a live session row is short: the skipped kinds as runs, at most `RUNS_MAX`, and every skipped
 //!   kind inside one, against runs written here by hand from the rules of the policy.
 
@@ -17,7 +19,7 @@ use proptest::test_runner::RngSeed;
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::{Kind, KindPolicy, Level};
 
-use super::{Kinds, PAUSE_LIMIT, PAUSE_WINDOW, Pauses, RUNS_MAX, SPANS};
+use super::{Kinds, PAUSE_LIMIT, PAUSE_WINDOW, Pass, Pauses, RUNS_MAX, SPANS};
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -74,7 +76,12 @@ fn first_pass(gaps: &[(u64, u64)]) -> Result<(), TestCaseError> {
         .find(|&&span| counted(&[span], over_ms) > 0)
         .unwrap()
         .0;
-    prop_assert_eq!(p.passed(over), Some(i64::try_from(first).unwrap()));
+    // No stop of the play was the token bucket's: the pass is collect's alone.
+    let pass = Pass {
+        first_ms: i64::try_from(first).unwrap(),
+        bucket: false,
+    };
+    prop_assert_eq!(p.passed(over), Some(pass));
     // The sum starts again with the next stop: the rest of this one counts no more.
     prop_assert_eq!(p.unread(over + PAUSE_WINDOW), Duration::ZERO);
     prop_assert_eq!(p.over_at(over), None);
@@ -165,6 +172,75 @@ fn merged_spans_only_add() {
     // Each merge adds the shortest read between two spans: 2 ms, of the SPANS merges.
     assert!(kept <= truth + 2 * cap, "kept {kept} ms");
     assert!(p.unread(now) < PAUSE_WINDOW);
+}
+
+/// A pass is the relay's only when the token bucket held some of the unread time of its window
+/// (docs/spec/collect.md#live, rule 3): a hold of collect alone is not; a stop of the bucket 30 s earlier is; one that
+/// left the window is not; a mark while reading runs, or after the pass of the stop, marks nothing; a merge past the
+/// cap keeps the mark.
+#[test]
+fn the_bucket_marks_its_passes() {
+    let s = Duration::from_secs;
+    // Collect holds the reads 11 s from 1 s: its pass.
+    let mut p = Pauses::new(Duration::ZERO);
+    p.bucket_holds();
+    p.stop(s(1), 1_000);
+    let ours = Pass {
+        first_ms: 1_000,
+        bucket: false,
+    };
+    assert_eq!(p.passed(s(12)), Some(ours));
+    // The bucket holds the rest of that stop, after its pass: no mark, and the next hold of collect is collect's.
+    p.bucket_holds();
+    p.resume(s(13));
+    p.stop(s(20), 20_000);
+    assert_eq!(p.passed(s(31)).map(|p| p.bucket), Some(false));
+
+    // A stop of the bucket of 1 s at 100 s, then a hold of collect of 10 s at 130 s: both in the window.
+    let mut p = Pauses::new(Duration::ZERO);
+    p.stop(s(100), 100_000);
+    p.bucket_holds();
+    p.resume(s(101));
+    p.stop(s(130), 130_000);
+    let both = Pass {
+        first_ms: 100_000,
+        bucket: true,
+    };
+    assert_eq!(p.passed(s(140) + MS), Some(both));
+    // The same stop of the bucket, then a hold of collect at 151 s: when the hold passes 10 s, the stop of the
+    // bucket has left the window, and the pass is collect's.
+    let mut p = Pauses::new(Duration::ZERO);
+    p.stop(s(100), 100_000);
+    p.bucket_holds();
+    p.resume(s(101));
+    p.stop(s(151), 151_000);
+    assert_eq!(p.passed(s(161)), None);
+    let ours = Pass {
+        first_ms: 151_000,
+        bucket: false,
+    };
+    assert_eq!(p.passed(s(161) + MS), Some(ours));
+
+    // The bucket holds the stop that runs when the limit passes.
+    let mut p = Pauses::new(Duration::ZERO);
+    p.stop(s(5), 5_000);
+    p.bucket_holds();
+    assert_eq!(p.passed(s(16)).map(|p| p.bucket), Some(true));
+
+    // One stop of the bucket among twice the cap of short stops of collect: the first merge takes it into the span
+    // before it, which keeps its mark.
+    let mut p = Pauses::new(Duration::ZERO);
+    let cap = u32::try_from(SPANS).unwrap();
+    for i in 0..2 * cap {
+        p.stop(MS * (3 * i), 0);
+        if i == 1 {
+            p.bucket_holds();
+        }
+        p.resume(MS * (3 * i + 1));
+    }
+    p.stop(MS * (6 * cap), 0);
+    let over = p.over_at(MS * (6 * cap)).unwrap();
+    assert_eq!(p.passed(over).map(|p| p.bucket), Some(true));
 }
 
 /// The policy of collect (`KindPolicy::new(&[], Level::Full)`: the ephemeral kinds 20000 to 29999 at `skip`) gives
