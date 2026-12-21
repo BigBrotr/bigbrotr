@@ -11,6 +11,7 @@ pub mod target;
 pub mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -234,33 +235,44 @@ fn read_env(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 
 /// The bytes of a config file that `backup run` copies, `None` when `path` does not exist. Only a regular file: a
 /// pipe (`-c /dev/stdin`, `-c <(…)`), a FIFO or a device gives its bytes to the first read, so a second read copies
-/// none or other bytes, and the open of a FIFO waits for a writer that has ended (review of #1845). A file of another
-/// type is refused with `<path> is not a regular file, so <why>` and `fix`. The type is read on the path, so such a file there
-/// is never opened, and again on the opened file: opened with `O_NONBLOCK`, a FIFO put in place of the file between
-/// the two returns at once and is refused, before the job lock (review of #1882).
+/// none or other bytes, and the open of a FIFO waits for a writer that has ended (review of #1845). The type is read on
+/// the path, so such a file there is never opened, and again on the opened file (`read_checked`).
 fn read_regular(path: &Path, why: &str, fix: &str) -> Result<Option<Vec<u8>>, Error> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unreadable(path, e.kind())),
+        Ok(checked) => read_checked(path, &checked, why, fix).map(Some),
+    }
+}
+
+/// `read_regular` once `checked`, the facts of the path, is read. A file of another type is refused with `<path> is
+/// not a regular file, so <why>` and `fix`, before the job lock. The file is opened with `O_NONBLOCK`
+/// (`open_nonblocking`) and its type read again on the opened file: a FIFO put in place of the checked file after
+/// `checked` was read opens at once, with no writer too, and is refused (review of #1882).
+fn read_checked(path: &Path, checked: &Metadata, why: &str, fix: &str) -> Result<Vec<u8>, Error> {
     let cannot = |e: std::io::Error| unreadable(path, e.kind());
     let not_regular = || Error::BackupRefused {
         reason: format!("{} is not a regular file, so {why}", path.display()),
         fix: fix.to_owned(),
     };
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(cannot(e)),
-        Ok(meta) if !meta.is_file() => return Err(not_regular()),
-        Ok(_) => {}
+    if !checked.is_file() {
+        return Err(not_regular());
     }
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(path)
-        .map_err(cannot)?;
+    let mut file = open_nonblocking(path).map_err(cannot)?;
     if !file.metadata().map_err(cannot)?.is_file() {
         return Err(not_regular());
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(cannot)?;
-    Ok(Some(bytes))
+    Ok(bytes)
+}
+
+/// `path` opened for reading with `O_NONBLOCK`: the open of a FIFO returns at once instead of waiting for a writer.
+fn open_nonblocking(path: &Path) -> std::io::Result<File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
 }
 
 /// The refusal of a config file that `backup run` copies and cannot read.
@@ -1347,14 +1359,15 @@ async fn backup_piece(
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
-    use std::io::{Read, Write};
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{
-        O_NONBLOCK, SAME_FS_SLACK, Target, credentials_in, env_lines, one_file_system, read_again,
-        read_env,
+        O_NONBLOCK, SAME_FS_SLACK, Target, credentials_in, env_lines, one_file_system,
+        open_nonblocking, read_checked, read_env,
     };
     use crate::Error;
 
@@ -1552,65 +1565,45 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // Property (race; review of #1882, finding on #607): another thread puts, again and again, a regular file and a
-    // FIFO at the path of the checked configuration file, each by the atomic rename of a hard link, and after each
-    // turn opens the FIFO for writing and writes a marker, which only a reader that has it open lets it do. Every read
-    // gives the bytes of the regular file, or the refusal of a path that is not a regular file: no open waits for a
-    // writer, and the marker is never copied. Before the fix the type was read on the path only, so a FIFO put in
-    // place between that read and the open made the open wait for a writer, and the copy then held the marker. The
-    // reads go on until 1,000 are done and both outcomes were seen: no time decides it. Source of truth: the two files
-    // made here, rename(2), and fifo(7): an open for writing with O_NONBLOCK fails with ENXIO while no reader has the
-    // FIFO open.
+    // Property (hostile and race; review of #1882, finding on #607): a FIFO with no writer, or a device, put in place
+    // of the checked file after its type was read on the path is refused with exit 2 and the text that names the path,
+    // and its open never waits: `read_checked` gets the facts of a regular file, as the path gave them before the
+    // swap, while the FIFO, then the device, is at the path. The open sets O_NONBLOCK: the `flags:` line of
+    // /proc/self/fdinfo of the opened file holds the bit 04000. Before the fix the open of the FIFO waited for a writer
+    // with no bound; with the check of the opened file removed, the empty read of the FIFO, or of the device, is
+    // copied. Source of truth: fifo(7) (an open for reading with O_NONBLOCK returns at once), proc(5) (`flags`, in
+    // octal), and the files made here.
     #[test]
-    fn config_swapped_for_a_fifo_while_read() {
-        let dir = folder("config-swap");
+    fn fifo_after_the_check_is_refused_at_once() {
+        let dir = folder("swapped");
         let right = b"[collect]\n";
-        let regular = file(&dir, "regular", right, 0o600);
+        let regular = file(&dir, "bigbrotr.toml", right, 0o600);
+        let checked = std::fs::metadata(&regular).unwrap();
+        let opened = open_nonblocking(&regular).unwrap();
+        let fdinfo =
+            std::fs::read_to_string(format!("/proc/self/fdinfo/{}", opened.as_raw_fd())).unwrap();
+        let flags = fdinfo
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:"))
+            .and_then(|octal| i32::from_str_radix(octal.trim(), 8).ok())
+            .unwrap_or_else(|| panic!("no flags line: {fdinfo}"));
+        assert_eq!(flags & O_NONBLOCK, O_NONBLOCK, "flags {flags:o}");
+        drop(opened);
+        let (why, fix) = ("why", "fix");
+        assert!(read_checked(&regular, &checked, why, fix).unwrap() == right);
         let fifo = dir.join("fifo");
         mkfifo(&fifo);
-        let path = dir.join("bigbrotr.toml");
-        std::fs::hard_link(&regular, &path).unwrap();
-        let refusal = format!(
-            "{} is not a regular file, so a copy of it is not the bytes that the check read; nothing was written",
-            path.display()
-        );
-        let done = AtomicBool::new(false);
-        std::thread::scope(|s| {
-            let swapper = s.spawn(|| {
-                let next = dir.join("next");
-                while !done.load(Ordering::Relaxed) {
-                    for from in [&fifo, &regular] {
-                        std::fs::hard_link(from, &next).unwrap();
-                        std::fs::rename(&next, &path).unwrap();
-                    }
-                    let writer = std::fs::OpenOptions::new()
-                        .write(true)
-                        .custom_flags(O_NONBLOCK)
-                        .open(&fifo);
-                    if let Ok(mut w) = writer {
-                        // The reader may close the FIFO first: the write then fails (EPIPE), and nothing reads it.
-                        let _ = w.write_all(b"# the marker of the FIFO\n");
-                    }
-                }
-            });
-            let _stop = Stop(&done);
-            let (mut reads, mut used, mut refused) = (0, 0, 0);
-            while reads < 1_000 || used == 0 || refused == 0 {
-                assert!(!swapper.is_finished(), "the swapper ended");
-                reads += 1;
-                match read_again(&path) {
-                    Ok(bytes) => {
-                        assert!(bytes == right, "copied {bytes:?}, not the regular file");
-                        used += 1;
-                    }
-                    Err(e) => {
-                        assert_eq!(e.exit_code(), 2, "{e}");
-                        assert_eq!(e.to_string(), refusal);
-                        refused += 1;
-                    }
-                }
-            }
-        });
+        for swapped in [fifo.as_path(), Path::new("/dev/null")] {
+            let e = read_checked(swapped, &checked, why, fix).unwrap_err();
+            assert_eq!(e.exit_code(), 2, "{e}");
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "{} is not a regular file, so why; nothing was written",
+                    swapped.display()
+                )
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
