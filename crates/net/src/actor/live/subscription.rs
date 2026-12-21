@@ -16,6 +16,7 @@ use crate::actor::status::Socket as SocketState;
 use crate::actor::unix_s;
 use crate::addr::RequestSlot;
 use crate::dial::Resolve;
+use crate::live::Pass;
 use crate::msg::Filter;
 
 impl<R: Resolve + Send + Sync + 'static> Actor<R> {
@@ -66,22 +67,22 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.pauses.may_start()
     }
 
-    /// The pause limit passed at `now`: the live session ends `interrupted` at `first_ms`, the instant reading first
-    /// stopped in the window, and the next waits for the 60 s restart. The no-thrash rule counts the pass when it
-    /// ended a session, or when the token bucket held the reads: a relay above the bucket never reads 60 s without a
-    /// pause, so it ends one session only. A wait on this side (a permit, the cold quota, the channel) is no fault of
-    /// the relay. The third count within the hour closes the subscription for the no-thrash hour
-    /// (docs/spec/collect.md#live, rules 1 to 3).
-    pub(super) async fn pause_passed(&mut self, c: &mut Conn, now: Duration, first_ms: i64) {
+    /// The pause limit passed at `now`: the live session ends `interrupted` at `pass.first_ms`, the instant reading
+    /// first stopped in the window, and the next waits for the 60 s restart. The no-thrash rule counts the pass only
+    /// when the token bucket held some of its unread time, whether it ended a session or came in the wait of the
+    /// restart: a relay above the bucket never reads 60 s without a pause, so it ends one session only. A wait on this
+    /// side alone (a permit, the message pool, the cold quota, the channel) is no fault of the relay: it ends the
+    /// session and counts nothing. The third count within the hour closes the subscription for the no-thrash
+    /// hour (docs/spec/collect.md#live, rules 1 to 3).
+    pub(super) async fn pause_passed(&mut self, c: &mut Conn, now: Duration, pass: Pass) {
         if !c.live.subscribed {
             return;
         }
-        let counts = c.live.session.is_some() || c.bucket_brakes;
         if let Some(live) = c.live.session.take() {
             self.ctx.shared.table.metrics().live_pause_ends.inc();
             // A renewal that waits for its slot has no session to end: the restart opens the next one.
             unwant_live(c);
-            let at = first_ms.max(live.started_ms);
+            let at = pass.first_ms.max(live.started_ms);
             self.stage_next_live(c, at).await;
             // The subscription was answered: only the 60 s restart starts the next session, also on a relay that
             // never sends `EOSE` (no first event after 30 s starts one).
@@ -90,7 +91,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.end_live(c, Some(live), Status::Interrupted, at, Cause::PauseLimit)
                 .await;
         }
-        if !counts {
+        if !pass.bucket {
             return;
         }
         while self

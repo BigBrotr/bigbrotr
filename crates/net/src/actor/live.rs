@@ -288,7 +288,7 @@ struct Conn {
     pooled: Vec<Permit>,
     /// The clock time of the 24 h renewal of the live session that runs.
     renew_at: Option<Duration>,
-    /// The token bucket held the reads at the last `tick`.
+    /// The token bucket held the reads at the last check of the brakes (`braked`).
     bucket_brakes: bool,
 }
 
@@ -641,11 +641,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let now = loop {
             let now = self.ctx.shared.clock.now();
             let now_ms = self.ctx.shared.clock.unix_ms();
-            if let Some(first_ms) = c.pauses.passed(now) {
-                self.pause_passed(c, now, first_ms).await;
+            if let Some(pass) = c.pauses.passed(now) {
+                self.pause_passed(c, now, pass).await;
             }
             if self.braked(c, now) {
                 stop_reading(c, now, now_ms);
+                if c.bucket_brakes {
+                    c.pauses.bucket_holds();
+                }
             }
             self.live_state(c, now).await?;
             // After every report of this turn: a stop that `emit` set at a full channel ends here, when the report

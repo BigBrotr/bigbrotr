@@ -193,6 +193,20 @@ struct Unread {
     to: Duration,
     /// Unix milliseconds of `from`: the instant that a session ended by the limit writes.
     from_ms: i64,
+    /// The token bucket of the relay held the reads in this span (`Pass::bucket`).
+    bucket: bool,
+}
+
+/// A pass of the live pause limit (`Pauses::passed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pass {
+    /// The Unix milliseconds at which reading first stopped in the window: where the live session ends.
+    pub first_ms: i64,
+    /// The token bucket of the relay held the reads in some of the unread time of the window, so the relay's own rate
+    /// passed the limit: the pass counts for the no-thrash rule. Without it only waits on collect's side passed it (a
+    /// permit, the message pool, a hold, the channel), which are no fault of the relay and close nothing
+    /// (docs/spec/collect.md#live, rule 3).
+    pub bucket: bool,
 }
 
 impl Unread {
@@ -214,6 +228,8 @@ pub struct Pauses {
     /// The part of that stop that counts: all of it until a pass of the limit, none after. So a long stop passes
     /// the limit once, and a relay above the bucket, whose reads stop again after each token, passes it every 10 s.
     counts: Option<(Duration, i64)>,
+    /// The token bucket held the stop that runs in its part that counts (`bucket_holds`).
+    bucket: bool,
     /// The start of the reading that runs; meaningful while no stop runs.
     read_since: Duration,
 }
@@ -225,6 +241,7 @@ impl Pauses {
             spans: VecDeque::new(),
             stop: None,
             counts: None,
+            bucket: false,
             read_since: now,
         }
     }
@@ -236,13 +253,21 @@ impl Pauses {
         }
         self.stop = Some((now, now_ms));
         self.counts = self.stop;
+        self.bucket = false;
         true
+    }
+
+    /// The token bucket of the relay holds the stop that runs: a pass of the limit with this stop in its window is
+    /// the relay's (`Pass::bucket`). Nothing while reading runs, or after the pass of this stop.
+    pub fn bucket_holds(&mut self) {
+        self.bucket |= self.counts.is_some();
     }
 
     /// Reading resumes at `now`. The length of the stop that ends, `None` when reading ran.
     pub fn resume(&mut self, now: Duration) -> Option<Duration> {
         let (from, _) = self.stop.take()?;
         let counted = self.counts.take();
+        let bucket = std::mem::take(&mut self.bucket);
         let to = now.max(from);
         // A stop that freed at the instant it began read nothing less: it is no pause, and no restart waits for it.
         if to > from {
@@ -251,7 +276,13 @@ impl Pauses {
         if let Some((from, from_ms)) = counted
             && to > from
         {
-            self.keep(Unread { from, to, from_ms }, now);
+            let span = Unread {
+                from,
+                to,
+                from_ms,
+                bucket,
+            };
+            self.keep(span, now);
         }
         Some(to - from)
     }
@@ -272,6 +303,7 @@ impl Pauses {
             let later = self.spans.remove(closest);
             if let (Some(later), Some(earlier)) = (later, self.spans.get_mut(closest - 1)) {
                 earlier.to = later.to;
+                earlier.bucket |= later.bucket;
             }
         }
     }
@@ -284,6 +316,7 @@ impl Pauses {
                 from,
                 to: now,
                 from_ms,
+                bucket: self.bucket,
             }
             .within(now)
         });
@@ -316,22 +349,21 @@ impl Pauses {
         Some(t + need.saturating_sub(total))
     }
 
-    /// The pause limit passed at `now`: the Unix milliseconds at which reading first stopped in the window, which is
-    /// where the live session ends. The sum starts again with the next stop, so each pass counts once (the no-thrash
-    /// rule counts them).
-    pub fn passed(&mut self, now: Duration) -> Option<i64> {
+    /// The pause limit passed at `now`: the instant at which reading first stopped in the window, which is where the
+    /// live session ends, and whether the token bucket held some of that unread time. The sum starts again with the
+    /// next stop, so each pass counts once (the no-thrash rule counts those of the bucket).
+    pub fn passed(&mut self, now: Duration) -> Option<Pass> {
         if self.unread(now) <= PAUSE_LIMIT {
             return None;
         }
-        let first = self
-            .spans
-            .iter()
-            .find(|s| !s.within(now).is_zero())
-            .map(|s| s.from_ms)
-            .or(self.counts.map(|(_, ms)| ms));
+        let mut inside = self.spans.iter().filter(|s| !s.within(now).is_zero());
+        let first = inside.clone().next().map(|s| s.from_ms);
+        let bucket = inside.any(|s| s.bucket) || (self.counts.is_some() && self.bucket);
+        let first = first.or(self.counts.map(|(_, ms)| ms));
         self.spans.clear();
         self.counts = None;
-        first
+        self.bucket = false;
+        first.map(|first_ms| Pass { first_ms, bucket })
     }
 
     /// While reading runs: the instant at which it has run `RESTART` without a pause.
