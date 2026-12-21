@@ -308,7 +308,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }
         let host_sockets = collect_sockets
             .saturating_add(u16::try_from(self.net.table.host_sockets(&r.url)).unwrap_or(u16::MAX));
-        let (open, read) = self.open_read(&r.url, host_sockets).await;
+        let (open, read) = self.net.open_read(&r.url, host_sockets).await;
         if let Some((refusal, own)) = monitor::refusal(&open, read.as_ref(), at_ms) {
             let spread = rand::random_range(
                 -bigbrotr_core::refusal::SPREAD_PERMILLE..=bigbrotr_core::refusal::SPREAD_PERMILLE,
@@ -332,10 +332,17 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             Check::Read(read).row(s),
         ]))
     }
+}
 
-    /// The `open` on a fresh connection and, when it opened, the `read` on its socket.
-    async fn open_read(&self, url: &RelayUrl, host_sockets: u16) -> (Open, Option<Read>) {
-        let net = &self.net;
+impl<R: Resolve + Sync> Net<R> {
+    /// The `open` on a fresh connection to `url` and, when it opened, the `read` on its socket: the check of a relay,
+    /// and the random path of step 1 of the alias test (`catch_all`). `host_sockets` goes into the `open` row only.
+    pub(crate) async fn open_read(
+        &self,
+        url: &RelayUrl,
+        host_sockets: u16,
+    ) -> (Open, Option<Read>) {
+        let net = self;
         match dial::dial(
             url,
             &net.guard,
@@ -466,7 +473,7 @@ pub(crate) fn system_time(ms: i64) -> SystemTime {
     }
 }
 
-fn unix_ms(t: SystemTime) -> i64 {
+pub(crate) fn unix_ms(t: SystemTime) -> i64 {
     match t.duration_since(UNIX_EPOCH) {
         Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
         Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),

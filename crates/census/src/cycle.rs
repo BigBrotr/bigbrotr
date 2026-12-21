@@ -13,9 +13,11 @@
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
-//! waits for. With `relays = "discovered"` it validates the due candidates beside the rounds (`validate::pass`): at
-//! its start and after each stored epoch, so one pass a round, each one after the pass before has ended. With a list
-//! its rounds check only the listed relays, and the candidates wait (docs/spec/census.md#scope).
+//! waits for. With `relays = "discovered"` it validates the due candidates beside the rounds (`validate::pass`), and
+//! runs step 1 of the alias test on the due endpoints (`catch_all`): each at its start and after each stored epoch,
+//! so one pass a round, each one after its pass before has ended. With a list its rounds check only the listed
+//! relays, the candidates wait, and no endpoint is tested: a random path is no listed relay
+//! (docs/spec/census.md#scope).
 
 use std::future::Future;
 
@@ -30,6 +32,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::Error;
+use crate::catch_all::Tester;
 use crate::checks::{Checked, Checks, Net, system_time};
 use crate::metrics::CensusMetrics;
 use crate::validate;
@@ -195,12 +198,13 @@ pub async fn start(store: &Store) -> Result<Held, bigbrotr_store::Error> {
 /// after each stored epoch. A read runs beside the rounds, which never wait for it, and it has no timer: an epoch
 /// stored while a read still runs drops that read for a new one. `listed` is the list of `[collect] relays`, read at
 /// the start of the run (docs/spec/census.md#scope): the rounds check only its relays, and the candidates wait. With
-/// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass on `net` runs
-/// beside them, at the start and after each stored epoch once the pass before has ended. After the stop the chain commits
-/// the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock ends, whatever the run
-/// waits for then: an open round or its checks, a held chain, a read of the registry counts, a validation pass, or
-/// the chain that sends an epoch again. The chain is stopped first, so the run sends no insert after the loss; an
-/// insert that the server took before it still lands (docs/spec/data.md#writer-stopped).
+/// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass and a pass of
+/// step 1 of the alias test (`catch_all::Tester::pass`) on `net` run beside them, each at the start and after each
+/// stored epoch once its pass before has ended. After the stop the chain commits the last closed round, then the run
+/// ends. `Err(LockLost)` as soon as the session of the lock ends, whatever the run waits for then: an open round or its
+/// checks, a held chain, a read of the registry counts, a validation pass or a pass of step 1, or the chain that sends
+/// an epoch again. The chain is stopped first, so the run sends no insert after the loss; an insert that the server
+/// took before it still lands (docs/spec/data.md#writer-stopped).
 pub async fn run<R: Resolve + Sync>(
     store: &Store,
     held: Held,
@@ -220,20 +224,28 @@ pub async fn run<R: Resolve + Sync>(
         let looped = rounds(store, &held, &mut checks, clock, &rows, metrics, stop);
         let read = counts(store, metrics);
         let pass = validated(net, store, &held.lock, clock);
-        tokio::pin!(looped, read, pass);
+        let tester = Tester::new(net);
+        let step1 = tested(&tester, store, clock);
+        tokio::pin!(looped, read, pass, step1);
         let mut reading = true;
         let mut passing = validate;
+        let mut testing = validate;
         loop {
             tokio::select! {
                 ended = &mut looped => return ended,
                 () = &mut read, if reading => reading = false,
                 () = &mut pass, if passing => passing = false,
+                () = &mut step1, if testing => testing = false,
                 Ok(()) = acked.changed() => {
                     read.set(counts(store, metrics));
                     reading = true;
                     if validate && !passing {
                         pass.set(validated(net, store, &held.lock, clock));
                         passing = true;
+                    }
+                    if validate && !testing {
+                        step1.set(tested(&tester, store, clock));
+                        testing = true;
                     }
                 }
             }
@@ -280,6 +292,14 @@ async fn validated<R: Resolve + Sync>(
 ) {
     if let Err(e) = validate::pass(net, store, lock, clock).await {
         tracing::warn!(error = %e, "a validation pass ended early");
+    }
+}
+
+/// One pass of step 1 of the alias test. A pass that fails is said in the log: the next one comes after the next stored
+/// epoch.
+async fn tested<R: Resolve + Sync>(tester: &Tester<'_, R>, store: &Store, clock: &dyn Clock) {
+    if let Err(e) = tester.pass(store, clock).await {
+        tracing::warn!(error = %e, "a pass of step 1 of the alias test ended early");
     }
 }
 

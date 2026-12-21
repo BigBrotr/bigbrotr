@@ -1,0 +1,675 @@
+//! Step 1 of the alias test by the census (docs/spec/census.md#alias-test, #alias-retest; docs/spec/collect.md#one-walk)
+//! on replay relays and the engines of compose.yaml: one database per test, the census user, the relays on loopback
+//! reached by names of a fixed resolver, the time of the census on a clock that the test moves. The checks are SQL on
+//! `endpoint` and `relay_status` and replay counters read here, never values read from the census.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_census::catch_all::Tester;
+use bigbrotr_census::checks::Net;
+use bigbrotr_census::cycle;
+use bigbrotr_census::metrics::CensusMetrics;
+use bigbrotr_core::RelayId;
+use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_net::addr::{Clock, Table};
+use bigbrotr_net::dial::{Dns, Guard, Resolve};
+use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_replay::{At, Config, Handle, Hostile, Rate, Refusal, Server, fixtures};
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::testkit::{Manual, TempDb};
+use tokio::sync::oneshot;
+
+/// 2026-12-09 22:00:00 UTC: an hour boundary.
+const T0: i64 = 1_796_853_600_000;
+const MIN: i64 = 60_000;
+const DAY: i64 = 86_400_000;
+/// A wait on an event that never comes fails the test here: a hang guard, never a measure.
+const DEADLINE: Duration = Duration::from_secs(120);
+
+/// The resolver of the test: each host name to its loopback addresses.
+#[derive(Default)]
+struct Fixed(HashMap<String, Vec<IpAddr>>);
+
+impl Resolve for Fixed {
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        self.0.get(host).cloned().ok_or(Dns::NoName)
+    }
+}
+
+impl Fixed {
+    fn name(&mut self, name: &str) {
+        self.0
+            .insert(name.to_owned(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    }
+}
+
+/// The clock of the table: the time of the census clock plus each wait of the table and of the pass, which ends at
+/// once. So the waits of a pass (the pace, the gap between two starts on a host) pass with no sleep, and the pause of
+/// a refused answer ends when the census clock passes it.
+struct Virtual {
+    census: Manual,
+    waited_ms: AtomicU64,
+}
+
+impl Clock for Virtual {
+    fn now(&self) -> Duration {
+        let ms =
+            u64::try_from(self.census.now() - T0).unwrap() + self.waited_ms.load(Ordering::SeqCst);
+        Duration::from_millis(ms)
+    }
+
+    fn unix_ms(&self) -> i64 {
+        self.census.now() + i64::try_from(self.waited_ms.load(Ordering::SeqCst)).unwrap()
+    }
+
+    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
+        self.waited_ms.fetch_add(ms, Ordering::SeqCst);
+        Box::pin(async {})
+    }
+}
+
+/// The dialer of a census on `db` at the clock `census`, with `hosts` as its resolver, paced at the census gap of the
+/// default key (200 ms, docs/spec/census.md#pace, rule 6).
+async fn dialer(db: &TempDb, census: &Manual, hosts: Fixed) -> Net<Fixed> {
+    let clock: Arc<dyn Clock> = Arc::new(Virtual {
+        census: census.clone(),
+        waited_ms: AtomicU64::new(0),
+    });
+    Net::new(
+        Guard::default(),
+        hosts,
+        Table::new(Arc::clone(&clock), &NetMetrics::default()),
+        clock,
+        Coordination::connect(&db.postgres_url()).await.unwrap(),
+        Duration::from_millis(200),
+    )
+}
+
+/// One pass of `tester` at `ms`, as the user `census`.
+async fn pass_at(
+    tester: &Tester<'_, Fixed>,
+    store: &bigbrotr_store::Store,
+    clock: &Manual,
+    ms: i64,
+) {
+    clock.set(ms);
+    tester.pass(store, clock).await.unwrap();
+}
+
+fn config(relays: usize, hostile: Vec<Hostile>) -> Config {
+    Config {
+        corpus: Vec::new(),
+        relays,
+        rate: Rate::off(),
+        hostile,
+        classes: Vec::new(),
+        served_log: None,
+    }
+}
+
+fn upgrade(status: u16, retry_after_s: Option<u32>) -> Hostile {
+    Hostile::Refuse(Refusal::Upgrade {
+        status,
+        retry_after_s,
+        headers: Vec::new(),
+    })
+}
+
+fn at(ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
+}
+
+/// Registers `url` as a relay of its host in `state`; returns its id.
+async fn relay(db: &TempDb, url: &str, state: &str) -> RelayId {
+    let host = canonical(url).unwrap().host().to_owned();
+    let pg = db.postgres();
+    pg.execute(
+        "INSERT INTO host (name, network) VALUES ($1, 'clearnet') ON CONFLICT (name) DO NOTHING",
+        &[&host],
+    )
+    .await
+    .unwrap();
+    let id: i32 = pg
+        .query_one(
+            "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) \
+             VALUES ($1, 1, (SELECT id FROM host WHERE name = $2), 'clearnet', $3, 'up', now(), now(), 'seed') \
+             RETURNING id",
+            &[&url, &host, &state],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    RelayId(u32::try_from(id).unwrap())
+}
+
+/// The two `active` relays `/a` and `/b` of the root of `ws://<name>:<port>`.
+async fn pair(db: &TempDb, name: &str, port: u16) -> [RelayId; 2] {
+    [
+        relay(db, &format!("ws://{name}:{port}/a"), "active").await,
+        relay(db, &format!("ws://{name}:{port}/b"), "active").await,
+    ]
+}
+
+/// The columns of an `endpoint` row after its key: `catch_all`, `catch_all_at` in Unix ms, `random_access`,
+/// `random_event`, `random_doc_norm`.
+type Row = (
+    Option<bool>,
+    Option<i64>,
+    Option<String>,
+    Option<bool>,
+    Option<Vec<u8>>,
+);
+
+/// The `endpoint` row of the host `name`, scheme `ws`, `port` and `parent`, as SQL reads it.
+async fn endpoint(db: &TempDb, name: &str, port: u16, parent: &str) -> Option<Row> {
+    db.postgres()
+        .query_opt(
+            "SELECT e.catch_all, (extract(epoch FROM e.catch_all_at) * 1000)::bigint, e.random_access, \
+               e.random_event, e.random_doc_norm \
+             FROM endpoint e JOIN host h ON h.id = e.host \
+             WHERE h.name = $1 AND e.scheme = 'ws' AND e.port = $2 AND e.parent = $3",
+            &[&name, &i32::from(port), &parent],
+        )
+        .await
+        .unwrap()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+}
+
+/// Writes the `endpoint` row of the root of `ws://<name>:<port>`: `catch_all` and its time.
+async fn put_endpoint(
+    db: &TempDb,
+    name: &str,
+    port: u16,
+    catch_all: Option<bool>,
+    at_ms: Option<i64>,
+) {
+    let (access, event) = match catch_all {
+        Some(true) => (Some(""), Some(false)),
+        _ => (None, None),
+    };
+    db.postgres()
+        .execute(
+            "INSERT INTO endpoint (host, scheme, port, parent, catch_all, catch_all_at, random_access, random_event) \
+             VALUES ((SELECT id FROM host WHERE name = $1), 'ws', $2, '', $3, $4, $5, $6)",
+            &[&name, &i32::from(port), &catch_all, &at_ms.map(at), &access, &event],
+        )
+        .await
+        .unwrap();
+}
+
+/// Over the `relay_status` rows of the relays of the host `name`: the latest `hour_start` in Unix ms, and the sum of
+/// `conns_hour` of the rows of that hour, as the budget of the host counts it.
+async fn host_hour(db: &TempDb, name: &str) -> (Option<i64>, i64) {
+    let r = db
+        .postgres()
+        .query_one(
+            "WITH s AS (SELECT s.hour_start, s.conns_hour FROM relay_status s JOIN relay r ON r.id = s.relay \
+               JOIN host h ON h.id = r.host WHERE h.name = $1) \
+             SELECT (extract(epoch FROM max(hour_start)) * 1000)::bigint, \
+               coalesce(sum(conns_hour) FILTER (WHERE hour_start = (SELECT max(hour_start) FROM s)), 0)::bigint \
+             FROM s",
+            &[&name],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1))
+}
+
+/// `refused_until` of the `relay_status` row of `relay` in Unix ms, as SQL reads it.
+async fn refused_until(db: &TempDb, relay: RelayId) -> Option<i64> {
+    db.postgres()
+        .query_opt(
+            "SELECT (extract(epoch FROM refused_until) * 1000)::bigint FROM relay_status WHERE relay = $1",
+            &[&i32::try_from(relay.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .and_then(|r| r.get(0))
+}
+
+/// A host of `step1_reading`: the replay relay that serves it, if one does, its name and its port.
+type Named<'a> = (Option<(&'a Handle, usize)>, &'a str, u16);
+
+/// The path of each HTTP request that relay `i` of `net` received, the upgrades too.
+fn paths(net: &Handle, i: usize) -> Vec<String> {
+    net.counters(i).http.into_iter().map(|r| r.path).collect()
+}
+
+/// Whether `path` is `<parent>/bb-` and 16 lower-case hex digits.
+fn random_below(path: &str, parent: &str) -> bool {
+    path.strip_prefix(parent)
+        .and_then(|p| p.strip_prefix("/bb-"))
+        .is_some_and(|hex| {
+            hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+// Property: the random path of each endpoint gets one upgrade at `/bb-<16 hex>`: a replay `CatchAll` relay that
+// answers `EOSE` with an event gives `catch_all = true` with access `""` and an event; an `AUTH` challenge and `EOSE`
+// gives access `auth`, and a challenge with `CLOSED auth-required:` the access `auth-required`; HTTP 404 (a listener that
+// routes by path) and HTTP 403 give `false`; HTTP 429, HTTP 502, `CLOSED rate-limited:`, a silent upgrade and a failed
+// connection (no address) give no row. Each refused answer (403, 429, rate-limited) pauses its host in PostgreSQL, the
+// 429 for at least its 120 s. A test with no result is made again 1 day later, not a minute before; a result is not.
+// Source of truth: the step 1 row of docs/spec/census.md#alias-test, the 1 day of docs/spec/census.md#alias-retest,
+// the columns of `endpoint` in docs/spec/data.md#postgresql, docs/spec/collect.md#backoff; the rows read with SQL and
+// the requests that the replay relays counted.
+#[tokio::test]
+async fn step1_reading() {
+    let db = TempDb::new().await;
+    let answers = Server::spawn(Config {
+        corpus: fixtures::synthetic(3),
+        ..config(
+            0,
+            vec![
+                Hostile::CatchAll {
+                    nip11_root_only: false,
+                    volatile_limit: false,
+                },
+                Hostile::WriteAuth { challenge: true },
+                Hostile::AuthRead,
+            ],
+        )
+    })
+    .await
+    .unwrap();
+    let refusals = Server::spawn(config(
+        0,
+        vec![
+            upgrade(403, None),
+            upgrade(429, Some(120)),
+            upgrade(502, None),
+            Hostile::NoEose,
+            Hostile::Refuse(Refusal::RateLimited { per_minute: 0 }),
+        ],
+    ))
+    .await
+    .unwrap();
+    let routed = vec![(At::Exact("/a".into()), 0), (At::Exact("/b".into()), 1)];
+    let by_path = Server::spawn_with_paths(config(2, Vec::new()), vec![routed])
+        .await
+        .unwrap();
+    let mut hosts = Fixed::default();
+    // Each host: its replay relay (`None` for the shared listener), its name, its port; `gone.test` has no address.
+    let mut named: Vec<Named> = Vec::new();
+    for (i, name) in ["catch.test", "auth.test", "members.test"]
+        .into_iter()
+        .enumerate()
+    {
+        named.push((Some((&answers, i)), name, answers.addr(i).port()));
+    }
+    for (i, name) in [
+        "forbidden.test",
+        "busy.test",
+        "broken.test",
+        "silent.test",
+        "limited.test",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        named.push((Some((&refusals, i)), name, refusals.addr(i).port()));
+    }
+    named.push((None, "path.test", by_path.addr(0).port()));
+    let mut ids = HashMap::new();
+    for (_, name, port) in &named {
+        hosts.name(name);
+        ids.insert(*name, pair(&db, name, *port).await);
+    }
+    ids.insert("gone.test", pair(&db, "gone.test", 7).await);
+    let clock = Manual::new(T0);
+    let net = dialer(&db, &clock, hosts).await;
+    let tester = Tester::new(&net);
+    let store = db.store_as("census").await;
+    let requests = || -> Vec<(String, Vec<String>)> {
+        named
+            .iter()
+            .filter_map(|(relay, name, _)| relay.map(|(n, i)| ((*name).to_owned(), paths(n, i))))
+            .collect()
+    };
+
+    pass_at(&tester, &store, &clock, T0).await;
+    let first = requests();
+    for (name, p) in &first {
+        assert!(p.len() == 1 && random_below(&p[0], ""), "{name}: {p:?}");
+    }
+    // The relays of the shared listener: the random path reached neither.
+    assert_eq!(
+        (paths(&by_path, 0), paths(&by_path, 1)),
+        (Vec::new(), Vec::new())
+    );
+    let row = |catch_all, access: Option<&str>, event| {
+        Some((
+            Some(catch_all),
+            Some(T0),
+            access.map(str::to_owned),
+            event,
+            None,
+        ))
+    };
+    let port = |name: &str| named.iter().find(|n| n.1 == name).map_or(7, |n| n.2);
+    for (name, want) in [
+        ("catch.test", row(true, Some(""), Some(true))),
+        ("auth.test", row(true, Some("auth"), Some(false))),
+        (
+            "members.test",
+            row(true, Some("auth-required"), Some(false)),
+        ),
+        ("path.test", row(false, None, None)),
+        ("forbidden.test", row(false, None, None)),
+        ("busy.test", None),
+        ("broken.test", None),
+        ("silent.test", None),
+        ("limited.test", None),
+        ("gone.test", None),
+    ] {
+        assert_eq!(endpoint(&db, name, port(name), "").await, want, "{name}");
+    }
+    // The pause of each refused answer, in the rows of its host; none for the others.
+    for name in ["forbidden.test", "busy.test", "limited.test"] {
+        let [a, b] = ids[name];
+        let until = refused_until(&db, a).await;
+        assert!(until.is_some_and(|u| u > T0), "{name}: {until:?}");
+        assert_eq!(refused_until(&db, b).await, until, "{name}");
+    }
+    let busy = refused_until(&db, ids["busy.test"][0]).await.unwrap();
+    assert!(busy >= T0 + 120_000, "{busy}");
+    for name in ["catch.test", "broken.test", "silent.test", "gone.test"] {
+        assert_eq!(refused_until(&db, ids[name][0]).await, None, "{name}");
+    }
+    // The failed connection counted in the budget of its host.
+    assert_eq!(host_hour(&db, "gone.test").await, (Some(T0), 1));
+
+    // A minute before the day ends: nothing is tested again.
+    pass_at(&tester, &store, &clock, T0 + DAY - MIN).await;
+    assert_eq!(requests(), first);
+    assert_eq!(host_hour(&db, "gone.test").await, (Some(T0), 1));
+
+    // At the day: each endpoint with no result, once more; still no row.
+    pass_at(&tester, &store, &clock, T0 + DAY).await;
+    let again = ["busy.test", "broken.test", "silent.test", "limited.test"];
+    for (name, p) in requests() {
+        let want = if again.contains(&name.as_str()) { 2 } else { 1 };
+        assert_eq!(p.len(), want, "{name}: {p:?}");
+        assert!(p.iter().all(|p| random_below(p, "")), "{name}: {p:?}");
+    }
+    let busy_paths = paths(&refusals, 1);
+    assert_ne!(busy_paths[0], busy_paths[1], "a new random path");
+    assert_eq!(host_hour(&db, "gone.test").await, (Some(T0 + DAY), 1));
+    for name in again.into_iter().chain(["gone.test"]) {
+        assert_eq!(endpoint(&db, name, port(name), "").await, None, "{name}");
+    }
+}
+
+// Property: an endpoint with one `active` relay (its second `dormant`) gets no test; a host with two `active` relays at
+// the root and two in `/v1` gets one test in each, at `/bb-…` and `/v1/bb-…`, and none in `/w`, which holds one, nor
+// on its `wss` endpoint; a parent path whose random path the URL rules refuse gets no connection and no row; a row
+// with `catch_all` NULL is tested; a row 31 days old is tested again and one 29 days old
+// is not, until it is 31 days old two days later; and a key whose second relay becomes `dormant` before that pass gets
+// no test. Source of truth: the Design of #2132 (two or more `active` relays, 30 days), the parent path of
+// docs/spec/census.md#alias-test, the endpoint of docs/spec/census.md#scheme-pair, R1 of docs/spec/census.md#url-rules;
+// the rows read with SQL and the requests that the replay relays counted.
+#[tokio::test]
+async fn round_scope() {
+    let db = TempDb::new().await;
+    let net = Server::spawn(config(6, Vec::new())).await.unwrap();
+    let names = [
+        "one.test",
+        "two.test",
+        "old.test",
+        "fresh.test",
+        "shrink.test",
+        "null.test",
+    ];
+    let mut hosts = Fixed::default();
+    for name in names {
+        hosts.name(name);
+    }
+    let port = |i: usize| net.addr(i).port();
+    relay(&db, &format!("ws://one.test:{}/a", port(0)), "active").await;
+    relay(&db, &format!("ws://one.test:{}/b", port(0)), "dormant").await;
+    for path in ["/a", "/b", "/v1/x", "/v1/y", "/w/z"] {
+        relay(&db, &format!("ws://two.test:{}{path}", port(1)), "active").await;
+    }
+    relay(&db, "wss://two.test/c", "active").await;
+    // A parent path that leaves a relay URL inside the 2,048 characters of R1, but not its random path.
+    let long = format!("/{}", "p".repeat(2_019));
+    hosts.name("long.test");
+    for last in ["x", "y"] {
+        relay(
+            &db,
+            &format!("ws://long.test:{}{long}/{last}", port(0)),
+            "active",
+        )
+        .await;
+    }
+    for (i, name) in names.into_iter().enumerate().skip(2) {
+        pair(&db, name, port(i)).await;
+    }
+    put_endpoint(&db, "old.test", port(2), Some(false), Some(T0 - 31 * DAY)).await;
+    put_endpoint(&db, "fresh.test", port(3), Some(true), Some(T0 - 29 * DAY)).await;
+    put_endpoint(&db, "shrink.test", port(4), Some(true), Some(T0 - 29 * DAY)).await;
+    put_endpoint(&db, "null.test", port(5), None, None).await;
+    let clock = Manual::new(T0);
+    let dialer = dialer(&db, &clock, hosts).await;
+    let tester = Tester::new(&dialer);
+    let store = db.store_as("census").await;
+    let counts = || (0..6).map(|i| paths(&net, i).len()).collect::<Vec<_>>();
+
+    pass_at(&tester, &store, &clock, T0).await;
+    assert_eq!(counts(), [0, 2, 1, 0, 0, 1]);
+    let two = paths(&net, 1);
+    assert!(two.iter().any(|p| random_below(p, "")), "{two:?}");
+    assert!(two.iter().any(|p| random_below(p, "/v1")), "{two:?}");
+    let tested = |catch_all: bool| {
+        Some((
+            Some(catch_all),
+            Some(T0),
+            Some(String::new()),
+            Some(false),
+            None,
+        ))
+    };
+    assert_eq!(endpoint(&db, "two.test", port(1), "").await, tested(true));
+    assert_eq!(
+        endpoint(&db, "two.test", port(1), "/v1").await,
+        tested(true)
+    );
+    assert_eq!(endpoint(&db, "two.test", port(1), "/w").await, None);
+    assert_eq!(endpoint(&db, "one.test", port(0), "").await, None);
+    assert_eq!(endpoint(&db, "long.test", port(0), &long).await, None);
+    assert_eq!(endpoint(&db, "old.test", port(2), "").await, tested(true));
+    assert_eq!(endpoint(&db, "null.test", port(5), "").await, tested(true));
+    let untouched = Some((
+        Some(true),
+        Some(T0 - 29 * DAY),
+        Some(String::new()),
+        Some(false),
+        None,
+    ));
+    assert_eq!(endpoint(&db, "fresh.test", port(3), "").await, untouched);
+    let wss: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM endpoint WHERE scheme = 'wss'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(wss, 0);
+
+    // Two days later both 29-day rows are 31 days old; `shrink.test` has one `active` relay left.
+    db.postgres()
+        .execute(
+            "UPDATE relay SET state = 'dormant' WHERE url = $1",
+            &[&format!("ws://shrink.test:{}/b", port(4))],
+        )
+        .await
+        .unwrap();
+    pass_at(&tester, &store, &clock, T0 + 2 * DAY).await;
+    assert_eq!(counts(), [0, 2, 1, 1, 0, 1]);
+    let fresh = Some((
+        Some(true),
+        Some(T0 + 2 * DAY),
+        Some(String::new()),
+        Some(false),
+        None,
+    ));
+    assert_eq!(endpoint(&db, "fresh.test", port(3), "").await, fresh);
+    assert_eq!(endpoint(&db, "shrink.test", port(4), "").await, untouched);
+}
+
+// Property: a test connection counts in `relay_status.conns_hour` of its host, one per test, and a host whose pause
+// runs (written as collect writes it) or that is at its hourly ceiling of 60 gets no connection and no row; each is
+// tested once its pause has ended, or in the next hour. Source of truth: docs/spec/collect.md#limits (the per-host
+// ceiling of 60 an hour, shared by both roles) and #backoff ("collect and census both obey"); the counts read with SQL
+// and the requests that the replay relays counted.
+#[tokio::test]
+async fn in_budget() {
+    let db = TempDb::new().await;
+    let net = Server::spawn(config(3, Vec::new())).await.unwrap();
+    let names = ["count.test", "paused.test", "full.test"];
+    let mut hosts = Fixed::default();
+    let mut ids = Vec::new();
+    for (i, name) in names.into_iter().enumerate() {
+        hosts.name(name);
+        ids.push(pair(&db, name, net.addr(i).port()).await);
+    }
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    coordination
+        .pause_host(ids[1][0], at(T0), at(T0 + 10 * MIN), 600)
+        .await
+        .unwrap();
+    for _ in 0..60 {
+        coordination
+            .count_connection(ids[2][1], at(T0))
+            .await
+            .unwrap();
+    }
+    let clock = Manual::new(T0);
+    let dialer = dialer(&db, &clock, hosts).await;
+    let tester = Tester::new(&dialer);
+    let store = db.store_as("census").await;
+    let counts = || (0..3).map(|i| paths(&net, i).len()).collect::<Vec<_>>();
+    let row = |i: usize| endpoint(&db, names[i], net.addr(i).port(), "");
+
+    pass_at(&tester, &store, &clock, T0).await;
+    assert_eq!(counts(), [1, 0, 0]);
+    assert_eq!(host_hour(&db, "count.test").await, (Some(T0), 1));
+    assert_eq!(host_hour(&db, "paused.test").await, (None, 0));
+    assert_eq!(host_hour(&db, "full.test").await, (Some(T0), 60));
+    assert!(row(0).await.is_some());
+    assert_eq!((row(1).await, row(2).await), (None, None));
+
+    // The pause has ended; the hour has not.
+    pass_at(&tester, &store, &clock, T0 + 10 * MIN).await;
+    assert_eq!(counts(), [1, 1, 0]);
+    assert_eq!(host_hour(&db, "paused.test").await, (Some(T0), 1));
+    assert_eq!(row(2).await, None);
+
+    pass_at(&tester, &store, &clock, T0 + 60 * MIN).await;
+    assert_eq!(counts(), [1, 1, 1]);
+    assert_eq!(host_hour(&db, "full.test").await, (Some(T0 + 60 * MIN), 1));
+    assert_eq!(host_hour(&db, "count.test").await, (Some(T0), 1));
+}
+
+// Property: a pass whose write of a result PostgreSQL refuses ends with an error and keeps nothing of that test: the
+// next pass, a minute later, tests the endpoint again and writes its row. Source of truth: docs/spec/census.md#alias-test
+// (no row, so the endpoint is due); the trigger of `TempDb::refuse_insert_postgres`, the row read with SQL and the
+// requests that the replay relay counted.
+#[tokio::test]
+async fn a_refused_write_is_tested_again() {
+    let db = TempDb::new().await;
+    let net = Server::spawn(config(1, Vec::new())).await.unwrap();
+    let port = net.addr(0).port();
+    let mut hosts = Fixed::default();
+    hosts.name("write.test");
+    pair(&db, "write.test", port).await;
+    let clock = Manual::new(T0);
+    let dialer = dialer(&db, &clock, hosts).await;
+    let tester = Tester::new(&dialer);
+    let store = db.store_as("census").await;
+
+    db.refuse_insert_postgres("endpoint").await;
+    assert!(tester.pass(&store, &clock).await.is_err());
+    assert_eq!(paths(&net, 0).len(), 1);
+    assert_eq!(endpoint(&db, "write.test", port, "").await, None);
+
+    db.allow_insert_postgres("endpoint").await;
+    pass_at(&tester, &store, &clock, T0 + MIN).await;
+    assert_eq!(paths(&net, 0).len(), 2);
+    assert_eq!(
+        endpoint(&db, "write.test", port, "").await,
+        Some((
+            Some(true),
+            Some(T0 + MIN),
+            Some(String::new()),
+            Some(false),
+            None
+        ))
+    );
+}
+
+// Property: a census run with `relays = "discovered"` tests an endpoint with two `active` relays from its start, and a
+// run with a list of relays tests none: a random path is no listed relay. Source of truth: docs/spec/census.md#scope
+// (with a list the census measures only the listed relays), docs/spec/collect.md#one-walk (the census runs step 1);
+// the rows read with SQL and the requests that the replay relay counted.
+#[tokio::test]
+async fn in_the_run() {
+    for listed in [false, true] {
+        let db = TempDb::new().await;
+        let net = Server::spawn(config(1, Vec::new())).await.unwrap();
+        let port = net.addr(0).port();
+        let mut hosts = Fixed::default();
+        hosts.name("run.test");
+        pair(&db, "run.test", port).await;
+        let list: Vec<RelayUrl> = ["a", "b"]
+            .iter()
+            .map(|p| canonical(&format!("ws://run.test:{port}/{p}")).unwrap())
+            .collect();
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts).await;
+        let store = db.store_as("census").await;
+        let held = cycle::start(&store).await.unwrap();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let run = {
+            let clock = clock.clone();
+            tokio::spawn(async move {
+                let metrics = CensusMetrics::default();
+                let listed = listed.then_some(&list[..]);
+                cycle::run(&store, held, &dialer, listed, &clock, &metrics, async {
+                    let _ = stopped.await;
+                })
+                .await
+            })
+        };
+        let first = Instant::now();
+        if listed {
+            // The checks of the first round have ended once its deadline is set; a run with a list starts no pass of
+            // step 1 at all.
+            while clock.deadline().borrow().is_none() {
+                assert!(first.elapsed() < DEADLINE, "the first round did not end");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } else {
+            while endpoint(&db, "run.test", port, "").await.is_none() {
+                assert!(first.elapsed() < DEADLINE, "no endpoint row");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        stop.send(()).unwrap();
+        run.await.unwrap().unwrap();
+        let random = paths(&net, 0)
+            .iter()
+            .filter(|p| random_below(p, ""))
+            .count();
+        assert_eq!(random, usize::from(!listed), "listed: {listed}");
+        assert_eq!(endpoint(&db, "run.test", port, "").await.is_some(), !listed);
+    }
+}
