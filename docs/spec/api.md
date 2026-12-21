@@ -685,15 +685,17 @@ $ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/checks?type=op
   "format": "bigbrotr.checks/1",
   "relay": "wss://relay.primal.net",
   "items": [
-    { "type": "open", "round": 1748, "status": "ok", "ms": 71, "at_ms": 1796812803000 },
+    { "type": "open", "round": 1748, "status": "ok", "ms": 71, "family": "v4", "ip": "203.0.113.45", "cdn": null,
+      "phases_ms": { "dns": 3, "tcp": 20, "tls": 29, "upgrade": 22 }, "events": null, "at_ms": 1796812803000 },
     { "type": "open", "round": 1746, "status": "fail", "reason": "timeout", "reason_text": "no TCP connect in 10 s",
-      "ms": null, "at_ms": 1796809203000 }
+      "ms": null, "family": null, "ip": null, "cdn": null,
+      "phases_ms": { "dns": 12, "tcp": null, "tls": null, "upgrade": null }, "events": null, "at_ms": 1796809203000 }
   ],
   "next": "eyJrIjpbMTc5NjgxMjQwMzAwMF0sImYiOiI3ZDNlMmE5MGM0YjFmNjU4In0", "plan": "checks", "as_of_ms": 1796812937104
 }
 ```
 
-`…/-/checks?type=&since=&until=` lists checks; `bigbrotr relay show <url> --checks --since 30d` prints the same page, and it is the source of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). `…/-/docs` lists the NIP-11 versions (sha256, first and last time fetched). `…/-/docs/{sha256}` returns `{"sha256", "fetched_ms", "document": <parsed JSON>}`, or `"raw": "<string>"` when the stored body is not valid JSON. `…/-/sessions?method=&status=&since=&until=` lists sessions with `id`, `method`, `access`, `t_from`, `t_to`, `started_ms`, `ended_ms` (`null` while the session is open), `found`, `missing`, `status` (the statuses of [collect.md#sessions](collect.md#sessions), `inconsistent` and `refused` included).
+`…/-/checks?type=&since=&until=` lists checks. An item carries the fields of its check type with the names of `latest`: an `open` row `family`, `ip`, `cdn` and `phases_ms` (a phase not reached is `null`, never `0 ms`), a `read` row `events`; on a row of another type they are `null`. `bigbrotr relay show <url> --checks --since 30d` prints the same page, and it is the source of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). `…/-/docs` lists the NIP-11 versions (sha256, first and last time fetched). `…/-/docs/{sha256}` returns `{"sha256", "fetched_ms", "document": <parsed JSON>}`, or `"raw": "<string>"` when the stored body is not valid JSON. `…/-/sessions?method=&status=&since=&until=` lists sessions with `id`, `method`, `access`, `t_from`, `t_to`, `started_ms`, `ended_ms` (`null` while the session is open), `found`, `missing`, `status` (the statuses of [collect.md#sessions](collect.md#sessions), `inconsistent` and `refused` included).
 
 ```text
 $ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/sessions?limit=2'

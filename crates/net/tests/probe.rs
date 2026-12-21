@@ -1483,6 +1483,66 @@ async fn answer_at_credit_0() {
     assert_eq!(pool.in_use(PoolKind::History), 0);
 }
 
+/// Step 1 (`limit` 0) reserves 0 B, so at credit 0 no byte of its answer is read. With every request slot of the host
+/// taken for the minute, step 1 waits for its slot with the history socket open, and the credit falls to 0 during
+/// that wait: when the slot comes, the step does not go out (docs/spec/flow.md#permits, item 3: a request without its
+/// reservation does not go out at credit 0), and the probe gives no result, with no pause of the host and every byte
+/// back in the pool. Before the fix the step went out and its `EOSE` was past the reservation (the finding of #606
+/// from round 2 of the review of PR #1920). The socket stays: with credit again the next probe gives the class on it,
+/// with no second dial. Race: the credit falls to 0 and comes back before the slot: the step goes out, and the probe
+/// gives the class. Source of truth: the tap log, the replay's count of upgrades, the pool's count of bytes in use.
+#[tokio::test(start_paused = true)]
+async fn credit_0_while_waiting_for_a_slot() {
+    for back in [false, true] {
+        let net = replay(config(old_events(3), 1, Vec::new())).await;
+        let pool = roomy_pool();
+        let tap = Tap::play(net.addr(0), Play::pass()).await;
+        let mut run = spawn_with(tap.addr, pool.clone(), Arc::new(Counter::default()));
+        assert_eq!(run.open().await.method, Method::Live);
+        while run.table.try_request(&run.url).is_ok() {}
+        let result = run.actor.probe(Vec::new());
+        for _ in 0..10_000 {
+            if run.table.holding(&run.url) {
+                break;
+            }
+            turn().await;
+        }
+        assert!(
+            run.table.holding(&run.url),
+            "back {back}: step 1 waits for no slot"
+        );
+        assert_eq!(
+            net.counters(0).upgrades.len(),
+            2,
+            "back {back}: the history socket is open"
+        );
+        pool.credit().set(0);
+        if back {
+            pool.credit().set(POOL_BYTES);
+        }
+        let got = tokio::time::timeout(LOST, result).await.unwrap().ok();
+        assert!(run.table.paused(&run.url).is_none(), "back {back}");
+        assert_eq!(pool.in_use(PoolKind::History), 0, "back {back}");
+        if back {
+            assert_eq!(got.unwrap().probe.class, Class::Nip77);
+            assert_eq!(steps_sent(&tap), [1, 2, 3]);
+            continue;
+        }
+        assert!(got.is_none(), "a result at credit 0");
+        assert!(steps_sent(&tap).is_empty(), "a step went out at credit 0");
+        pool.credit().set(POOL_BYTES);
+        let again = probe(&run, Vec::new()).await.unwrap();
+        assert_eq!(again.class, Class::Nip77);
+        assert_eq!(steps_sent(&tap), [1, 2, 3]);
+        assert_eq!(
+            net.counters(0).upgrades.len(),
+            2,
+            "the socket that stayed is dialled again"
+        );
+        assert_eq!(pool.in_use(PoolKind::History), 0);
+    }
+}
+
 /// `stop`, or a pause of the host, while step 3 waits for its answer with its reservation of 2,500 B held: the probe
 /// gives no result, sends no step after it, and the reservation goes back. A pause that begins during the step makes
 /// its answer no measurement, also when it is the last step. Source of truth: the pool's count and the tap log.

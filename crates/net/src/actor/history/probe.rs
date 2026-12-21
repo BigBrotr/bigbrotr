@@ -173,8 +173,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         self.unsubscribe(&sub).await;
         let end = match answer {
-            // At credit 0 an answer past the reservation is not read (`Budget`): no history credit keeps the step
-            // from being read, as a refusal or a pause does. `NoPermit` does not come: the socket of `ready` is open.
+            // At credit 0 an answer past the reservation is not read (`Budget`), and a step with no reservation whose
+            // slot came at credit 0 does not go out (`NoPermit`): no history credit keeps the step from going out or
+            // from being read, as a refusal or a pause does.
             Answer::Refused { .. } | Answer::Paused | Answer::Budget | Answer::NoPermit => {
                 return Err(NoResult);
             }
