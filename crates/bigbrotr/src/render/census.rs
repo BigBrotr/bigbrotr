@@ -8,7 +8,7 @@ use std::fmt::Write;
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{Health, RelayState};
 
-use super::form::{DASH, DOT, between, count, minute, span};
+use super::form::{DASH, DOT, between, count, minute, on_addresses, span};
 use super::inert::inert_line;
 use crate::cli::Style;
 
@@ -56,10 +56,9 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     row(
         "active",
         &[format!(
-            "{} relays on {} addresses and {} CDN addresses",
+            "{} relays {}",
             first(relays(RelayState::Active, None)),
-            n(a.addresses),
-            n(a.addresses_cdn)
+            on_addresses(style, a.addresses, a.addresses_cdn)
         )],
     );
     let health = |h: Health| n(relays(RelayState::Active, Some(h)));
@@ -90,10 +89,9 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
         "dormant",
         &[
             format!(
-                "{} relays on {} addresses and {} CDN addresses",
+                "{} relays {}",
                 first(dormant),
-                n(d.addresses),
-                n(d.addresses_cdn)
+                on_addresses(style, d.addresses, d.addresses_cdn)
             ),
             "re-checked daily".to_owned(),
         ],

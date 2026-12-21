@@ -695,14 +695,29 @@ async fn exit_codes() {
     );
 }
 
-/// One run of a v0.3 command whose work another issue builds: it read its arguments, so it says with an `unbuilt`
-/// problem (exit 1) that this build does not run it, never a usage error (exit 2).
+/// One run of a v0.3 command with no engine URL and no file of `-c`: it read its arguments, so it prints one JSON
+/// document, never a usage error of its arguments (exit 2 with no document): its result (exit 0, or 3 for a refused
+/// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 1) for work
+/// that another issue builds.
 fn reads_its_arguments(args: &[&str]) {
     let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
-    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["type"], "/docs/problems#unbuilt", "{args:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{args:?}: no document ({e}): {stderr}"));
+    match doc["type"].as_str() {
+        Some(kind) => assert!(
+            matches!(
+                (kind, out.status.code()),
+                ("/docs/problems#unbuilt", Some(1))
+                    | (
+                        "/docs/problems#engine-url" | "/docs/problems#config",
+                        Some(2)
+                    )
+            ),
+            "{args:?}: {doc}"
+        ),
+        None => assert!(matches!(out.status.code(), Some(0 | 3)), "{args:?}: {doc}"),
+    }
 }
 
 /// Property: each v0.3 row of the command tree in lanes app and deploy parses with every flag it names; a flag or a
@@ -876,8 +891,9 @@ fn problem_on_stdout() {
                 "event",
                 "a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18",
             ][..],
-            1,
+            2,
         ),
+        (&["relay", "list", "--socket", "refused"], 1),
         (&["relay", "block", "wss://relay.example.com"], 2),
         (&["relay", "show", "https://relay.example.com"], 2),
         (&["event", nsec], 2),

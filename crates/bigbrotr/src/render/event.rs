@@ -22,7 +22,6 @@ const LABEL: usize = 9;
 
 /// The text of `event`: the event block, the write relays and the presence line, the relays that served or announced
 /// it, then what `absent` and `unknown` mean.
-#[cfg_attr(not(test), expect(dead_code, reason = "event (#636) prints it"))]
 pub(crate) fn event(doc: &EventDoc, page: &SightingsDoc, style: &Style) -> String {
     let mut s = String::new();
     let sep = if style.tty { DOT } else { "\t" };
@@ -177,10 +176,6 @@ fn legend(s: &mut String, p: &Presence, created_at: u64) {
 }
 
 /// `event --absence`: each relay of the page with its word, the time its absence holds from, and its proof.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "event --absence (#636) prints it")
-)]
 pub(crate) fn absence(page: &SightingsDoc, style: &Style) -> String {
     let mut s = String::new();
     if page.provenance == Provenance::Off {

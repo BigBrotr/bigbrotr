@@ -5,15 +5,15 @@
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{
-    CheckStatus, ChecksDoc, Health, OpenCheck, ReadCheck, Refused, RelayDoc, RelayState, RelaysDoc,
-    SessionsDoc,
+    CheckStatus, ChecksDoc, Health, Limited, OpenCheck, Pace, ReadCheck, Refused, RelayDoc,
+    RelayState, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
 
 use super::form::thousands;
 use super::form::{
-    DOT, between, count, day, hour_minute, labelled, minute, or_dash, percent, second, secs_ms,
-    table, window, word,
+    DOT, between, count, day, hour_minute, labelled, minute, on_addresses, or_dash, percent,
+    second, secs_ms, table, window, word,
 };
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
 use crate::cli::Style;
@@ -35,7 +35,6 @@ fn url(style: &Style, url: &str) -> String {
 
 /// `relay list`: one row per relay, then `… N more`, the footer of `matching` and `counts`, and what the two columns
 /// of the statistics mean once they hold values. `-q`: the URLs; in a pipe: the rows alone.
-#[cfg_attr(not(test), expect(dead_code, reason = "relay list (#636) prints it"))]
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = String::new();
     if style.quiet {
@@ -97,12 +96,11 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let c = &doc.counts;
     let _ = writeln!(
         s,
-        "{} matching · collected {} on {} addresses and {} CDN addresses · known {} · paused (rate limit) {} · \
-         refuse this installation {} · candidates {} (--candidates) · aliases {} (--aliases)",
+        "{} matching · collected {} {} · known {} · paused (rate limit) {} · refuse this installation {} · \
+         candidates {} (--candidates) · aliases {} (--aliases)",
         thousands(doc.matching),
         thousands(c.collected),
-        thousands(c.addresses.collected),
-        thousands(c.addresses.collected_cdn),
+        on_addresses(style, c.addresses.collected, c.addresses.collected_cdn),
         thousands(c.known),
         thousands(c.paused),
         thousands(c.refusing),
@@ -130,7 +128,6 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
 
 /// `relay show`: the header, then one labelled line per fact of `bigbrotr.relay/1` that v0.3 fills
 /// (docs/spec/cli.md#relay, the table of lines).
-#[cfg_attr(not(test), expect(dead_code, reason = "relay show (#636) prints it"))]
 pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     let mut s = String::new();
     let sep = if style.tty { DOT } else { "\t" };
@@ -169,6 +166,12 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     }
     if let Some(text) = refused(&doc.refused) {
         line(&mut s, "refused", &[text]);
+    }
+    if let Some(text) = limited(&doc.limited, style) {
+        line(&mut s, "limited", &[text]);
+    }
+    if let Some(text) = doc.pace.as_ref().and_then(|p| pace(p, style)) {
+        line(&mut s, "pace", &[text]);
     }
     line(
         &mut s,
@@ -304,6 +307,40 @@ fn header(doc: &RelayDoc) -> Vec<String> {
     parts
 }
 
+/// The `limited` line of docs/spec/census.md#reading, in its exact text: the limited rounds of the window and the
+/// answer of the last one; `None` with no limited round.
+fn limited(l: &Limited, style: &Style) -> Option<String> {
+    let answer = l.answer.as_ref()?;
+    let said = match (answer.http_status, answer.retry_after.as_deref()) {
+        (Some(status), Some(retry)) => {
+            format!("HTTP {status} with Retry-After {}", inert_line(retry))
+        }
+        (Some(status), None) => format!("HTTP {status} without Retry-After"),
+        (None, _) => word(&answer.reason),
+    };
+    let rounds = if l.count == 1 { "round" } else { "rounds" };
+    Some(format!(
+        "{} {rounds} in {}: new connections fail while the sockets of this installation get answers ({said})",
+        count(style, l.count),
+        window(&l.window)
+    ))
+}
+
+/// The `pace` line of docs/spec/census.md#reading, in its exact text: only when the host ceiling lengthened the
+/// interval of the census check.
+fn pace(p: &Pace, style: &Style) -> Option<String> {
+    p.stretched.then(|| {
+        format!(
+            "checked every {} min, not {}: host {} has {} active relays (host ceiling {} new connections an hour)",
+            p.interval_s / 60,
+            p.base_interval_s / 60,
+            inert_line(&p.host),
+            count(style, p.host_active_relays),
+            p.host_ceiling_per_h
+        )
+    })
+}
+
 /// The refusal line of docs/spec/census.md#reading, in its exact text: paused, refusing, refusing with HTTP 403
 /// only, or blocked by the bot protection of a CDN; `None` with no run of refusals.
 fn refused(r: &Refused) -> Option<String> {
@@ -435,10 +472,6 @@ fn next(s: &mut String, style: &Style, next: Option<&String>) {
 }
 
 /// `relay show --sessions`: one row per session, newest first, then the cursor of the next page.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "relay show --sessions (#636) prints it")
-)]
 pub(crate) fn sessions(doc: &SessionsDoc, style: &Style) -> String {
     let mut s = String::new();
     let rows: Vec<Vec<String>> = doc
@@ -486,10 +519,6 @@ fn created(secs: u64) -> String {
 }
 
 /// `relay show --checks`: one row per check, newest first, then the cursor of the next page.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "relay show --checks (#636) prints it")
-)]
 pub(crate) fn checks(doc: &ChecksDoc, style: &Style) -> String {
     let mut s = String::new();
     let rows: Vec<Vec<String>> = doc
@@ -581,5 +610,86 @@ mod tests {
         // A header of the relay holds no control byte.
         let hostile = run(Words::Paused, 429, Some("6\u{1b}[2J00"), None);
         assert!(refused(&hostile).unwrap().contains("6\\u{001b}[2J00"));
+    }
+
+    // Property: the `limited` and `pace` lines have the exact text of docs/spec/census.md#reading, with "round" for
+    // one round and the reason word for an answer with no HTTP status; no limited round and a pace that the host
+    // ceiling did not lengthen give no line. Source of truth: the two lines of docs/spec/census.md#reading, copied.
+    #[test]
+    fn limited_and_pace_lines() {
+        use bigbrotr_core::doc::{Limited, LimitedAnswer, LimitedRounds, Pace, PaceFields};
+        use bigbrotr_core::relay_state::CheckReason;
+
+        let style = crate::cli::Style {
+            tty: true,
+            color: false,
+            quiet: false,
+        };
+        let rounds = |count: u64, answer: Option<LimitedAnswer>| {
+            Limited::try_from(LimitedRounds {
+                window: "24h".into(),
+                count,
+                answer,
+            })
+            .unwrap()
+        };
+        let http = |status: u16, retry: Option<&str>| LimitedAnswer {
+            reason: CheckReason::Http,
+            http_status: Some(status),
+            retry_after: retry.map(str::to_owned),
+        };
+        let cases = [
+            (
+                rounds(12, Some(http(503, None))),
+                Some(
+                    "12 rounds in 24 h: new connections fail while the sockets of this installation get answers \
+                     (HTTP 503 without Retry-After)",
+                ),
+            ),
+            (
+                rounds(1, Some(http(503, Some("30")))),
+                Some(
+                    "1 round in 24 h: new connections fail while the sockets of this installation get answers \
+                     (HTTP 503 with Retry-After 30)",
+                ),
+            ),
+            (
+                rounds(
+                    2,
+                    Some(LimitedAnswer {
+                        reason: CheckReason::Timeout,
+                        http_status: None,
+                        retry_after: None,
+                    }),
+                ),
+                Some(
+                    "2 rounds in 24 h: new connections fail while the sockets of this installation get answers \
+                     (timeout)",
+                ),
+            ),
+            (rounds(0, None), None),
+        ];
+        for (l, text) in cases {
+            assert_eq!(super::limited(&l, &style).as_deref(), text);
+        }
+        let paced = |interval_s: u32, stretched: bool| {
+            Pace::try_from(PaceFields {
+                interval_s,
+                base_interval_s: 1_800,
+                stretched,
+                host: "relay.example.com".into(),
+                host_active_relays: 40,
+                host_ceiling_per_h: 60,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            super::pace(&paced(3_600, true), &style).as_deref(),
+            Some(
+                "checked every 60 min, not 30: host relay.example.com has 40 active relays (host ceiling 60 new \
+                 connections an hour)"
+            )
+        );
+        assert_eq!(super::pace(&paced(1_800, false), &style), None);
     }
 }
