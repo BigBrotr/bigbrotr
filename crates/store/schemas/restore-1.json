@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RestoreDoc",
+  "description": "`bigbrotr.restore/1`.",
+  "type": "object",
+  "properties": {
+    "config": {
+      "description": "The path of `bigbrotr.toml.restored`; `null` when the backup holds no `bigbrotr.toml`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "days_marked": {
+      "description": "The insert days at and after the cut marked for the locators.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "format": {
+      "$ref": "#/$defs/RestoreFormat"
+    },
+    "id": {
+      "type": "string"
+    },
+    "ok": {
+      "description": "The sample check found no bad row.",
+      "type": "boolean"
+    },
+    "orphans_removed": {
+      "description": "The rows of `events` removed for want of a restored sighting (docs/spec/data.md#write-chain).",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "postgres_rows": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "postgres_tables": {
+      "description": "The PostgreSQL tables loaded and their rows.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "reconcile": {
+      "$ref": "#/$defs/ReconcileDoc"
+    },
+    "schema_clickhouse": {
+      "description": "The schema of the backup, which the restored ledgers hold; `migrate` at the next start brings it to this binary.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "schema_postgres": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "scrub": {
+      "$ref": "#/$defs/ScrubDoc"
+    },
+    "tables": {
+      "description": "Per record table, in the order of the restore: its partitions and the rows of the manifest.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TableRestored"
+      }
+    },
+    "tag": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "format",
+    "ok",
+    "id",
+    "schema_clickhouse",
+    "schema_postgres",
+    "postgres_tables",
+    "postgres_rows",
+    "tables",
+    "reconcile",
+    "scrub",
+    "orphans_removed",
+    "days_marked"
+  ],
+  "$defs": {
+    "Copied": {
+      "description": "The relay rows copied between the engines.",
+      "type": "object",
+      "properties": {
+        "conflicts": {
+          "description": "The ids of copies not inserted into PostgreSQL: their URL or their host has another id there. No relay row is\nwritten for them.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "to_clickhouse": {
+          "description": "Registry rows of PostgreSQL that had no copy in the ClickHouse table `relays`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "to_postgres": {
+          "description": "Copies in `relays` that had no registry row in PostgreSQL, inserted with their `id`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "to_clickhouse",
+        "to_postgres",
+        "conflicts"
+      ]
+    },
+    "CursorsDone": {
+      "type": "object",
+      "properties": {
+        "checked": {
+          "description": "The cursors with a position.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "moved_back": {
+          "description": "The cursors moved back to what the sessions and W prove.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "checked",
+        "moved_back"
+      ]
+    },
+    "ReconcileDoc": {
+      "description": "`bigbrotr.reconcile/1`: what one `reconcile` changed (docs/spec/cli.md#short-commands).",
+      "type": "object",
+      "properties": {
+        "cursors": {
+          "$ref": "#/$defs/CursorsDone"
+        },
+        "format": {
+          "$ref": "#/$defs/ReconcileFormat"
+        },
+        "ok": {
+          "description": "True when every step ran: reconcile repairs what the record proves and reports the rest.",
+          "type": "boolean"
+        },
+        "relays": {
+          "$ref": "#/$defs/Copied"
+        },
+        "sequences": {
+          "description": "The sequences that moved; empty when each was above the record.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SequenceMove"
+          }
+        }
+      },
+      "required": [
+        "format",
+        "ok",
+        "cursors",
+        "relays",
+        "sequences"
+      ]
+    },
+    "ReconcileFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.reconcile/1"
+      ]
+    },
+    "RestoreFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.restore/1"
+      ]
+    },
+    "ScrubDoc": {
+      "description": "`bigbrotr.scrub/1` (docs/spec/api.md#documents).",
+      "type": "object",
+      "properties": {
+        "bad": {
+          "description": "The bad rows: `bad_id` + `bad_sig`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "bad_id": {
+          "description": "Rows whose id is not the SHA-256 of their NIP-01 serialization.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "bad_ids": {
+          "description": "The first 100 bad ids, lower-case hex, in the order read.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bad_sig": {
+          "description": "Rows whose id is right and whose signature fails the Schnorr check.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "checked": {
+          "description": "The rows checked.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "format": {
+          "$ref": "#/$defs/ScrubFormat"
+        },
+        "ok": {
+          "description": "No bad row.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "format",
+        "ok",
+        "checked",
+        "bad",
+        "bad_id",
+        "bad_sig",
+        "bad_ids"
+      ]
+    },
+    "ScrubFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.scrub/1"
+      ]
+    },
+    "SequenceMove": {
+      "description": "A PostgreSQL sequence moved: the next value it gives, before and after.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "name": {
+          "description": "`relay`, `host` or `session`.",
+          "type": "string"
+        },
+        "to": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "name",
+        "from",
+        "to"
+      ]
+    },
+    "TableRestored": {
+      "type": "object",
+      "properties": {
+        "partitions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "partitions",
+        "rows"
+      ]
+    }
+  }
+}

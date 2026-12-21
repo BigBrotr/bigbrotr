@@ -10,9 +10,15 @@ use crate::pg::lock::{self, Key};
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
 use crate::{Error, Store, ch_error, pg_error};
 
-/// The most memory of a check of insert days (docs/spec/data.md#write-chain): above the 4 GB of a reader, for the set
-/// of one day's keys (about 0.4 GB at 10 G events) and the read of the other table by those keys.
+/// The most memory of a check of insert days (docs/spec/data.md#write-chain): above the 4 GB of a reader; a part of the
+/// keys has at most this / `KEY_BYTES` rows.
 const DAY_MEMORY: u64 = 8_000_000_000;
+
+/// The memory of one key in a read of a check: the most measured and 20 % above it, rounded up
+/// (docs/spec/data.md#write-chain). Measured on the engines of `compose.yaml` from 1.05 M to 6.3 M keys: at most 808
+/// B per key of `sightings_without_event` (1.59 GiB at 2.11 M keys) and 528 B of `events_without_sighting`. It moves
+/// with the hash tables of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
+const KEY_BYTES: u64 = 1_000;
 
 /// The memory limit of each read of a check of insert days, of `maintain` and of `doctor`
 /// (docs/spec/data.md#write-chain): min(8 GB, `share` / 2), where `share` is the ClickHouse share of `[resources]
@@ -46,12 +52,14 @@ pub(super) fn today() -> Day {
 }
 
 /// The insert days that one read covers: after `after` (from the first when `None`) up to `to` (no end when `None`),
-/// in the `created_at` partition `partition` or in all.
+/// in the `created_at` partition `partition` or in all, and of the keys in the part `keys` or of all.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Days {
     pub(super) after: Option<Day>,
     pub(super) to: Option<Day>,
     pub(super) partition: Option<u32>,
+    /// The ids whose first 8 bytes, read as a little-endian `u64` (`reinterpretAsUInt64(id)`), are in `[lo, hi]`.
+    pub(super) keys: Option<(u64, u64)>,
 }
 
 impl Days {
@@ -60,12 +68,16 @@ impl Days {
             after: Some(d - 1),
             to: Some(d),
             partition: None,
+            keys: None,
         }
     }
 
-    /// The rows of these days: `ins` in the range and the partition.
+    /// The rows of these days: `ins` in the range, the partition and the part of the keys.
     fn rows(self) -> String {
-        format!("1{}{}", self.on("ins"), self.partition())
+        let keys = self.keys.map_or(String::new(), |(lo, hi)| {
+            format!(" AND reinterpretAsUInt64(id) BETWEEN {lo} AND {hi}")
+        });
+        format!("1{}{}{keys}", self.on("ins"), self.partition())
     }
 
     /// `column` in the range of days.
@@ -83,6 +95,103 @@ impl Days {
         self.partition
             .map_or(String::new(), |p| format!(" AND _partition_id = '{p}'"))
     }
+}
+
+/// A span of the ids, by their first 8 bytes as `u64`: from `lo`, 2^(`shift` + 16) values, read in 2^16 buckets of
+/// 2^`shift` values each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    lo: u64,
+    shift: u32,
+}
+
+impl Span {
+    /// Every id.
+    const ALL: Span = Span { lo: 0, shift: 48 };
+
+    fn hi(self) -> u64 {
+        self.lo | (u64::MAX >> (48 - self.shift))
+    }
+}
+
+/// The parts of the span `span`, from its buckets (`(id >> shift, rows)`, in order, a bucket with no row absent): the
+/// ranges `[lo, hi]` of the ids that one read takes, each with at most `most` rows, and the buckets over `most` rows to
+/// count again by smaller buckets. Together they cover the span, each id once, so a key that comes after the count is
+/// read too. A bucket of one value over `most` rows (`shift` 0) is a part of its own.
+fn pack(span: Span, buckets: &[(u64, u64)], most: u64) -> (Vec<(u64, u64)>, Vec<Span>) {
+    let (mut parts, mut deeper) = (Vec::new(), Vec::new());
+    // The start of the open part (`None` after the last id) and its rows.
+    let (mut start, mut rows) = (Some(span.lo), 0);
+    for &(bucket, n) in buckets {
+        let Some(from) = start else { break };
+        let lo = bucket << span.shift;
+        if n > most && span.shift > 0 {
+            if lo > from {
+                parts.push((from, lo - 1));
+            }
+            deeper.push(Span {
+                lo,
+                shift: span.shift - 16,
+            });
+            (start, rows) = ((lo | ((1 << span.shift) - 1)).checked_add(1), 0);
+        } else if rows > 0 && rows + n > most {
+            parts.push((from, lo - 1));
+            (start, rows) = (Some(lo), n);
+        } else {
+            rows += n;
+        }
+    }
+    if let Some(from) = start.filter(|s| *s <= span.hi()) {
+        parts.push((from, span.hi()));
+    }
+    (parts, deeper)
+}
+
+/// The parts of `days` that `check` reads one at a time, each with at most `memory` / `KEY_BYTES` rows of the table
+/// whose keys it reads, so each read stays under its limit at any number of open days (docs/spec/data.md#write-chain).
+/// A key has one part, and each fault belongs to one key, so the parts give the same keys as one read. The rows are
+/// counted per bucket of the first 8 bytes of the id with the limit `memory`; a bucket over the parts' rows is counted
+/// again by smaller buckets. `[days]` when all its rows fit in one part. `at`: what the read is called in an error.
+pub(super) async fn parts(
+    ch: &clickhouse::Client,
+    check: Invariant,
+    days: Days,
+    memory: u64,
+    at: &str,
+) -> Result<Vec<Days>, Error> {
+    let most = (memory / KEY_BYTES).max(1);
+    let table = match check {
+        Invariant::SightingsWithoutEvent => "sightings",
+        Invariant::EventsWithoutSighting => "events",
+    };
+    let mut parts = Vec::new();
+    let mut todo = vec![Span::ALL];
+    while let Some(span) = todo.pop() {
+        let keys = (span != Span::ALL).then(|| (span.lo, span.hi()));
+        let buckets: Vec<(u64, u64)> = ch
+            .query(&limited(
+                &format!(
+                    "SELECT bitShiftRight(reinterpretAsUInt64(id), {}) AS b, count() FROM {table} WHERE {} \
+                     GROUP BY b ORDER BY b",
+                    span.shift,
+                    Days { keys, ..days }.rows()
+                ),
+                memory,
+            ))
+            .fetch_all()
+            .await
+            .map_err(ch_error(at))?;
+        if span == Span::ALL && buckets.iter().map(|b| b.1).sum::<u64>() <= most {
+            return Ok(vec![days]);
+        }
+        let (whole, deeper) = pack(span, &buckets, most);
+        parts.extend(whole.into_iter().map(|k| Days {
+            keys: Some(k),
+            ..days
+        }));
+        todo.extend(deeper);
+    }
+    Ok(parts)
 }
 
 /// The keys `(created_at, id)` that break `check` on the days of `days`. Each fault belongs to one day, so the days
@@ -206,10 +315,11 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
 
 /// Runs the two checks of the closed day `d` and writes one `invariant_day` row each, with the time it took; a check
 /// run again replaces its row. The caller gives a closed day (`closed_days`): no epoch of it is in flight, so one
-/// read is the count. Each read has the memory limit of `memory(Some(share))`, with `share` the ClickHouse share of
-/// the file of the caller; a read over it is the error of the call, and no row is written. `None`, and no row, while
-/// a `prune` or `keep` action is `running` before or after the reads: between its steps the two checks can count what
-/// the action removes in part (docs/spec/data.md#prune-restart), and a stored count is never read again.
+/// read of each part (`parts`) is the count. Each read has the memory limit of `memory(Some(share))`, with `share`
+/// the ClickHouse share of the file of the caller; a read over it is the error of the call, and no row is written.
+/// `None`, and no row, while a `prune` or `keep` action is `running` before or after the reads: between its steps the
+/// two checks can count what the action removes in part (docs/spec/data.md#prune-restart), and a stored count is never
+/// read again.
 pub async fn check_day(
     store: &Store,
     d: Day,
@@ -221,21 +331,25 @@ pub async fn check_day(
     }
     let memory = memory(Some(share));
     let mut checks = Vec::with_capacity(CHECKS.len());
+    let ch = store.clickhouse();
     for name in CHECKS {
         let start = Instant::now();
-        let value: u64 = store
-            .clickhouse()
-            .query(&limited(
-                &format!("SELECT count() FROM ({})", keys_sql(name, Days::one(d))),
-                memory,
-            ))
-            .fetch_one()
-            .await
-            .map_err(ch_error(format!(
-                "check {} of {} with a memory limit of {memory} B",
-                name.as_str(),
-                date(d)
-            )))?;
+        let read = format!(
+            "check {} of {} with a memory limit of {memory} B",
+            name.as_str(),
+            date(d)
+        );
+        let mut value = 0;
+        for part in parts(ch, name, Days::one(d), memory, &read).await? {
+            value += ch
+                .query(&limited(
+                    &format!("SELECT count() FROM ({})", keys_sql(name, part)),
+                    memory,
+                ))
+                .fetch_one::<u64>()
+                .await
+                .map_err(ch_error(&read))?;
+        }
         checks.push(Check {
             ins: d,
             name,
@@ -285,7 +399,83 @@ pub(super) fn date(d: Day) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{date, memory};
+    use std::collections::BTreeMap;
+
+    use proptest::prelude::*;
+
+    use super::{Span, date, memory, pack};
+
+    /// Ranges `[lo, hi]` cover `[from, to]`, each value once.
+    fn covers(mut ranges: Vec<(u64, u64)>, from: u64, to: u64) {
+        ranges.sort_unstable();
+        let mut next = Some(from);
+        for (lo, hi) in ranges {
+            assert_eq!(Some(lo), next, "a gap or an overlap before {lo}");
+            assert!(lo <= hi);
+            next = hi.checked_add(1);
+        }
+        assert_eq!(next, to.checked_add(1), "the end is not covered");
+    }
+
+    /// The first 8 bytes of an id of the group `group`, as `u64`: spread over all values, under one prefix of 16 bits,
+    /// under one of 48 bits, or one value, so that the split goes to each depth.
+    fn value(group: u8, bits: u64) -> u64 {
+        match group {
+            0 => bits,
+            1 => 0xabcd << 48 | bits >> 16,
+            2 => 0x0123_4567_89ab << 16 | bits >> 48,
+            _ => 0x1234_5678_9abc_def0,
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        // Property (hostile input: ids whose first 8 bytes share their top 16 or 48 bits, or all): the split of the ids into parts,
+        // followed from all ids down to buckets of one value, gives parts that cover every u64 value once, so a key
+        // that comes after the count is read too; at each step the parts and the spans counted again cover the span;
+        // a span counted again holds more than `most` rows; and each part holds at most `most` rows, or rows of one
+        // id value only, which no smaller bucket can split. Source of truth: the rows of each range counted here
+        // from the ids one by one, not from the buckets.
+        #[test]
+        fn parts_cover_every_id_once(
+            ids in prop::collection::vec((0u8..4, any::<u64>(), 1u64..5), 0..400),
+            most in 1u64..60,
+        ) {
+            let ids: Vec<(u64, u64)> = ids.into_iter().map(|(g, b, n)| (value(g, b), n)).collect();
+            let rows = |lo: u64, hi: u64| -> u64 {
+                ids.iter().filter(|(v, _)| (lo..=hi).contains(v)).map(|(_, n)| n).sum()
+            };
+            let mut parts = Vec::new();
+            let mut todo = vec![Span::ALL];
+            while let Some(span) = todo.pop() {
+                let mut buckets = BTreeMap::new();
+                for (v, n) in ids.iter().filter(|(v, _)| (span.lo..=span.hi()).contains(v)) {
+                    *buckets.entry(v >> span.shift).or_insert(0) += n;
+                }
+                let (whole, deeper) = pack(span, &buckets.into_iter().collect::<Vec<_>>(), most);
+                covers(
+                    whole.iter().copied().chain(deeper.iter().map(|d| (d.lo, d.hi()))).collect(),
+                    span.lo,
+                    span.hi(),
+                );
+                for d in &deeper {
+                    prop_assert!(rows(d.lo, d.hi()) > most, "{d:?}");
+                }
+                parts.extend(whole);
+                todo.extend(deeper);
+            }
+            covers(parts.clone(), 0, u64::MAX);
+            for (lo, hi) in parts {
+                let values: Vec<u64> = ids.iter().map(|(v, _)| *v).filter(|v| (lo..=hi).contains(v)).collect();
+                prop_assert!(
+                    rows(lo, hi) <= most || values.iter().all(|v| *v == values[0]),
+                    "part [{lo}, {hi}]: {} rows",
+                    rows(lo, hi)
+                );
+            }
+        }
+    }
 
     // Property: the memory limit of a check is min(8 GB, share / 2), 8 GB with no share, and never 0, which ClickHouse
     // reads as no limit. Source of truth: the rule of docs/spec/data.md#write-chain; the share of `"6GB"` of
