@@ -1,0 +1,52 @@
+{
+  "source": "Computed apart from the Rust code with Python 3.13.5 and its package cryptography 43.0.0 (OpenSSL): HKDF-SHA256 of RFC 5869 with salt, nip85_key and info, 32 bytes; the BIP-340 x-only public key of the secret by derive_private_key on SECP256K1. Checked with HKDF written on the hmac and hashlib modules of Python. seeds_hash, the info of the first row and service_key equal the table of docs/spec/nip85.md#service-key. Every row takes counter 0x00, the last byte of info.",
+  "salt": "bigbrotr/nip85/1",
+  "rows": [
+    {
+      "nip85_key": "0000000000000000000000000000000000000000000000000000000000000001",
+      "seeds": [
+        "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
+      ],
+      "seeds_hash": "1093b285866046e42dc0893228ccffb4ab8f5162148ca3c20f34eff99bdb6d96",
+      "version": 1,
+      "info": "0100011093b285866046e42dc0893228ccffb4ab8f5162148ca3c20f34eff99bdb6d9600",
+      "secret": "03eb542ca5a319804dc753463d1f81f8c7e6f2735237eb606b065f6c263e55e1",
+      "service_key": "204fb6d361dbe668b200d63a5083f4d7b87f95221d0c785a5b6396d669cb06dc"
+    },
+    {
+      "nip85_key": "0000000000000000000000000000000000000000000000000000000000000001",
+      "seeds": [
+        "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
+      ],
+      "seeds_hash": "1093b285866046e42dc0893228ccffb4ab8f5162148ca3c20f34eff99bdb6d96",
+      "version": 2,
+      "info": "0100021093b285866046e42dc0893228ccffb4ab8f5162148ca3c20f34eff99bdb6d9600",
+      "secret": "bec692183ee9fef64429025afde66d28ec721ecc3155cc2888a022aa66340e44",
+      "service_key": "82f3ddbcd07eaa378a0285c3cd8ae901ca8c22c056d8cdd4ab6ef74a5d09d642"
+    },
+    {
+      "nip85_key": "0000000000000000000000000000000000000000000000000000000000000001",
+      "seeds": [
+        "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+        "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2"
+      ],
+      "seeds_hash": "d15fb12ca128dadeef556b7b9781762af9e45f167b577cbe56e6bd03dea9e536",
+      "version": 1,
+      "info": "010001d15fb12ca128dadeef556b7b9781762af9e45f167b577cbe56e6bd03dea9e53600",
+      "secret": "0a082f7be1a1443220b15bd612a2f7632f98601dfcfa353da28b04abc0ba75f5",
+      "service_key": "e9b568f65de3a3e34f688b6d5b349afd51b55dd69f29ef59fe7bc9f232a4ee6e"
+    },
+    {
+      "nip85_key": "7f4c11e9a0b5d2c3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b",
+      "seeds": [
+        "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+        "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2"
+      ],
+      "seeds_hash": "d15fb12ca128dadeef556b7b9781762af9e45f167b577cbe56e6bd03dea9e536",
+      "version": 1,
+      "info": "010001d15fb12ca128dadeef556b7b9781762af9e45f167b577cbe56e6bd03dea9e53600",
+      "secret": "1a864ac1fb8a41ef33d9412b32d07abeb06a96b748553bff248c3de56221f570",
+      "service_key": "f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004"
+    }
+  ]
+}
