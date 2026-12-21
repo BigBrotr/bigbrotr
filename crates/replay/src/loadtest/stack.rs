@@ -76,12 +76,15 @@ pub struct Stack {
     _claims: Arc<[Claim]>,
 }
 
-/// The ports of the stacks (its ClickHouse, its PostgreSQL and the metrics of collect): below the ephemeral range of
-/// Linux (`net.ipv4.ip_local_port_range`, 32768 to 60999 by default), from which the kernel takes the local port of
-/// every outgoing connection and of every bind to port 0. A port of that range that was free when a run started was
-/// the local port of a connection on 127.0.0.1 when collect bound it minutes later (#2024); a port below it is taken
-/// only by a bind that names it. A port of `PORTS` inside the ephemeral range of the host is never taken.
-const PORTS: RangeInclusive<u16> = 30_000..=32_767;
+/// The ports of the stacks (its ClickHouse, its PostgreSQL and the metrics of collect), in the order of the take: every
+/// port from 1024 that is outside the ephemeral range of Linux (`net.ipv4.ip_local_port_range`, 32768 to 60999 by
+/// default), from which the kernel takes the local port of every outgoing connection and of every bind to port 0. A
+/// port of that range that was free when a run started was the local port of a connection on 127.0.0.1 when collect
+/// bound it minutes later (#2024); a port outside it is taken only by a bind that names it. From 30000 up first, so on
+/// the default range the ports are 30000 to 32767, then 61000 to 65535, and the fixed ports below 30000 of the
+/// development engines (15432, 18123) and of staging (25432, 28123) come last; a wider ephemeral range moves the take
+/// to the ports that are left, and only one that covers 1024 to 65535 leaves none.
+const PORTS: [RangeInclusive<u16>; 2] = [30_000..=65_535, 1_024..=29_999];
 /// The prefix of the abstract socket name (unix(7)) of a claim on a port of `PORTS`: `<CLAIM><port>`.
 const CLAIM: &str = "bigbrotr-loadtest-port-";
 /// The ephemeral range of the host.
@@ -105,15 +108,16 @@ fn ephemeral(text: &str) -> Option<RangeInclusive<u16>> {
     }
 }
 
-/// `n` ports of `range` outside `ephemeral`, the lowest that this process can claim and that no socket of
+/// The first `n` ports of `ranges`, in order, outside `ephemeral`, that this process can claim and that no socket of
 /// 127.0.0.1 holds now (another process can hold a port that it names: a server, an older harness), each claimed.
 fn take_ports(
-    range: RangeInclusive<u16>,
+    ranges: &[RangeInclusive<u16>],
     ephemeral: &RangeInclusive<u16>,
     n: usize,
 ) -> io::Result<Vec<Claim>> {
     let mut claims = Vec::with_capacity(n);
-    for port in range.clone().filter(|p| !ephemeral.contains(p)) {
+    let ports = ranges.iter().flat_map(Clone::clone);
+    for port in ports.filter(|p| !ephemeral.contains(p)) {
         if claims.len() == n {
             break;
         }
@@ -134,10 +138,13 @@ fn take_ports(
         return Err(failed(
             "the ports of the stack",
             format!(
-                "{n} free ports of {}-{} below the ephemeral range {}-{} ({EPHEMERAL}) are needed, found {}: \
+                "{n} free ports of {} outside the ephemeral range {}-{} ({EPHEMERAL}) are needed, found {}: \
                  the others are held by another stack or process, or in the ephemeral range",
-                range.start(),
-                range.end(),
+                ranges
+                    .iter()
+                    .map(|r| format!("{}-{}", r.start(), r.end()))
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 ephemeral.start(),
                 ephemeral.end(),
                 claims.len()
@@ -218,7 +225,7 @@ impl Stack {
         std::fs::create_dir_all(dir)?;
         let range = std::fs::read_to_string(EPHEMERAL)?;
         let range = ephemeral(&range).ok_or_else(|| failed(EPHEMERAL, range.trim()))?;
-        let claims = take_ports(PORTS, &range, 3)?;
+        let claims = take_ports(&PORTS, &range, 3)?;
         let [ch_port, pg_port, metrics_port] = [0, 1, 2].map(|i| claims[i].port);
         let mut toml = String::from("[collect]\nrelays = [\n");
         for u in urls {
@@ -774,6 +781,32 @@ mod tests {
         ephemeral(&std::fs::read_to_string(EPHEMERAL).unwrap()).unwrap()
     }
 
+    /// `take_ports` on the one range `range`.
+    fn take_in(
+        range: RangeInclusive<u16>,
+        ephemeral: &RangeInclusive<u16>,
+        n: usize,
+    ) -> io::Result<Vec<Claim>> {
+        take_ports(std::slice::from_ref(&range), ephemeral, n)
+    }
+
+    /// The test ranges of `take_ports`, 29000 to 29083, for the caller alone until the file drops: an exclusive lock on
+    /// a lock file of the host (flock(2), which waits, no clock), so a run of these tests in another process (the
+    /// gate of the train, the tests of another worktree) neither takes the port that a test expects free again nor
+    /// holds the ports that a test needs. A stack reaches these ports only after the 7,304 ports of 30000 to 32767 and
+    /// 61000 to 65535 on the default ephemeral range.
+    fn test_ranges() -> std::fs::File {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open("/run/lock/bigbrotr-replay-take-ports.lock")
+            .unwrap();
+        file.lock().unwrap();
+        file
+    }
+
     // Property: each stack gets three ports outside the ephemeral range of the host, so no outgoing connection can
     // hold one of them when collect or Docker binds it (#2024: 127.0.0.1:33229, a port of 32768-60999, was in use
     // when collect started); two stacks prepared at once, each held, never share a port; the ports are those of the
@@ -781,7 +814,7 @@ mod tests {
     // port 0, so inside the ephemeral range. Race: two prepares that start at once on two threads. Source of truth:
     // `ip_local_port_range` of the host, and the files and variables of the stack.
     #[test]
-    fn stacks_take_ports_below_the_ephemeral_range() {
+    fn stacks_take_ports_outside_the_ephemeral_range() {
         let range = host_ephemeral();
         let compose = Path::new("compose.yaml");
         let start = std::sync::Barrier::new(2);
@@ -826,7 +859,7 @@ mod tests {
         assert!(
             ports
                 .iter()
-                .all(|p| PORTS.contains(p) && !range.contains(p)),
+                .all(|p| PORTS.iter().any(|r| r.contains(p)) && !range.contains(p)),
             "ports {ports:?}, ephemeral range {range:?}"
         );
         let mut distinct = ports.clone();
@@ -840,17 +873,17 @@ mod tests {
     // claim is dropped. Source of truth: a listener of the test on the port, and the claimed sets.
     #[test]
     fn a_held_port_is_skipped_and_two_takes_never_share_one() {
+        let _ranges = test_ranges();
         let range = host_ephemeral();
-        // A range of the test of its own, below `PORTS`, so the stacks of other tests do not claim in it.
         let stranger = (29_000..29_020)
             .find_map(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, p)).ok())
             .unwrap();
         let held = stranger.local_addr().unwrap().port();
-        let first = take_ports(held..=29_039, &range, 1).unwrap();
+        let first = take_in(held..=29_039, &range, 1).unwrap();
         assert_ne!(first[0].port, held);
         let again = first[0].port;
         drop(first);
-        assert_eq!(take_ports(held..=29_039, &range, 1).unwrap()[0].port, again);
+        assert_eq!(take_in(held..=29_039, &range, 1).unwrap()[0].port, again);
 
         for _ in 0..50 {
             let start = std::sync::Barrier::new(2);
@@ -860,7 +893,7 @@ mod tests {
                         let (start, range) = (&start, &range);
                         s.spawn(move || {
                             start.wait();
-                            take_ports(29_040..=29_079, range, 5).unwrap()
+                            take_in(29_040..=29_079, range, 5).unwrap()
                         })
                     })
                     .collect();
@@ -873,29 +906,45 @@ mod tests {
         }
     }
 
-    // Property: with no free port in the range the take fails and names the range, the ephemeral range and the count
-    // it found (restricted): a range wholly inside the ephemeral range, and a range whose every port is claimed.
+    // Property: with no free port in the ranges the take fails and names the ranges, the ephemeral range and the count
+    // it found (restricted): ranges wholly inside the ephemeral range, and a range whose every port is claimed.
     // Source of truth: the ranges written here.
     #[test]
     fn no_free_port_is_a_named_error() {
-        let err = take_ports(40_000..=40_009, &(32_768..=60_999), 1)
+        let _ranges = test_ranges();
+        let err = take_ports(&[40_000..=40_009, 50_000..=50_001], &(32_768..=60_999), 1)
             .err()
             .unwrap()
             .to_string();
-        assert!(err.contains("40000-40009"), "{err}");
+        assert!(err.contains("40000-40009, 50000-50001"), "{err}");
         assert!(err.contains("32768-60999"), "{err}");
         assert!(err.contains("needed, found 0"), "{err}");
 
         let range = host_ephemeral();
         let mut all = Vec::new();
         let err = loop {
-            match take_ports(29_080..=29_083, &range, 1) {
+            match take_in(29_080..=29_083, &range, 1) {
                 Ok(c) => all.extend(c),
                 Err(e) => break e.to_string(),
             }
         };
         assert!(all.len() <= 4);
         assert!(err.contains("29080-29083"), "{err}");
+    }
+
+    // Property: an ephemeral range wider than the default (10000 to 65000, past 30000 to 32767 and 61000 to 65535)
+    // leaves the stacks the ports of `PORTS` outside it: the take still gets its three ports, each outside the range,
+    // the first from 65001 up. Source of truth: the range written here.
+    #[test]
+    fn a_wide_ephemeral_range_leaves_the_other_ports() {
+        let wide = 10_000..=65_000;
+        let ports: Vec<u16> = take_ports(&PORTS, &wide, 3)
+            .unwrap()
+            .iter()
+            .map(|c| c.port)
+            .collect();
+        assert!(ports.iter().all(|p| !wide.contains(p)), "{ports:?}");
+        assert!(ports[0] > 65_000, "{ports:?}");
     }
 
     fn at(service: &'static str, id: &str, started_at: &str) -> Container {
