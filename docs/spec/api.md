@@ -878,7 +878,7 @@ SELECT a.relay AS relay, a.events AS events, round(a.events / total, 4) AS held_
                    WHERE l.pubkey = {P}) AS declared,
        if(d.events = 0, NULL, round(d.declared / d.events, 4)) AS declared_share,
        declared OR held_share < 0.9 OR ifNull(declared_share, 0) >= 0.5 AS listed_on_web  -- 0.9, 0.5: start values
-FROM (SELECT relay, sum(n) AS events FROM bigbrotr.author_relay
+FROM (SELECT relay, sum(n) AS events FROM bigbrotr.author_relay FINAL
       WHERE pk8 = toFixedString(substring({P}, 1, 8), 8) GROUP BY relay) AS a
 LEFT JOIN bigbrotr.relay_declared AS d ON d.relay = a.relay
 ORDER BY events DESC, relay;
