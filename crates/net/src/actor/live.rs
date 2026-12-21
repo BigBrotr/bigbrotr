@@ -19,7 +19,7 @@ use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::status::{Rate, Socket as SocketState};
+use super::status::{Counted, Rate, Socket as SocketState};
 use super::{
     Control, Ctx, Deliveries, FirstAnswer, Report, Running, SlotWait, Stop, request, spread,
     stop_signal, write,
@@ -85,6 +85,8 @@ pub(super) struct Actor<R> {
     rate: Rate,
     /// What the live socket received in the bucket that runs (`Report::Delivered`).
     delivered: Deliveries,
+    /// The place of this part in `bb_net_sockets{state}`, which follows `Status::socket` (`socket`).
+    counted: Counted,
 }
 
 /// What woke the read loop: a frame, the live permit of the message that waits, or the bytes of the message pool
@@ -312,6 +314,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         control: watch::Receiver<Control>,
         gap_from_ms: Option<i64>,
     ) -> Self {
+        // The status of an actor starts at `probe` (`Status::new`).
+        let counted = Counted::new(
+            ctx.shared.table.metrics().sockets.clone(),
+            SocketState::Probe,
+        );
         Self {
             bucket: Bucket::new(
                 ctx.shared.limits.live_per_s,
@@ -319,6 +326,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 ctx.shared.clock.now(),
             ),
             ctx,
+            counted,
             stopped,
             control,
             passes: VecDeque::new(),
@@ -368,15 +376,22 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             };
             let next_ms = (state != SocketState::Probe)
                 .then(|| self.ctx.shared.clock.unix_ms().saturating_add(millis(wait)));
-            self.ctx.note(|s| {
-                s.socket = state;
-                s.next_attempt_ms = next_ms;
-            });
+            self.socket(state, next_ms);
             tokio::select! {
                 () = self.ctx.shared.clock.sleep(wait) => {}
                 () = stop_signal(&mut self.stopped) => return,
             }
         }
+    }
+
+    /// The socket state of the live part, in the status snapshot and in `bb_net_sockets{state}`, with the time of its
+    /// next attempt while it waits.
+    fn socket(&mut self, state: SocketState, next_attempt_ms: Option<i64>) {
+        self.counted.set(state);
+        self.ctx.note(|s| {
+            s.socket = state;
+            s.next_attempt_ms = next_attempt_ms;
+        });
     }
 
     /// The next wait on the failure ladder.
@@ -403,11 +418,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         self.ctx.note(|s| {
             s.bucket = bucket;
             s.attempts = s.attempts.saturating_add(1);
-            if let Some(pause) = paused {
-                s.socket = SocketState::Refused;
-                s.next_attempt_ms = Some(pause.until_ms);
-            }
         });
+        if let Some(pause) = paused {
+            self.socket(SocketState::Refused, Some(pause.until_ms));
+        }
         let max = self.ctx.shared.limits.message_max;
         let Some(dialled) = self.ctx.dial(Kind::Live, max, &mut self.stopped).await else {
             return After::Stopped;
@@ -415,10 +429,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         match dialled {
             Ok(open) => {
                 self.ctx.dialled(None);
-                self.ctx.note(|s| {
-                    s.socket = SocketState::Connected;
-                    s.next_attempt_ms = None;
-                });
+                self.socket(SocketState::Connected, None);
                 self.read(open.socket).await
             }
             Err(e) => {

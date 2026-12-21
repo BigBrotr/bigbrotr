@@ -37,10 +37,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if !paused {
             let resumed = c.resubscribe_at.take().is_some();
             if resumed {
-                self.ctx.note(|s| {
-                    s.socket = SocketState::Connected;
-                    s.next_attempt_ms = None;
-                });
+                self.socket(SocketState::Connected, None);
             }
             if resumed || (!c.live.subscribed && c.want_live.is_none()) {
                 self.subscribe(c);
@@ -328,13 +325,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
 
     /// The pause of the host holds the live requests: they go out at its end (`resubscribe_at`), and until then the
     /// socket state is `refused`.
-    pub(super) fn hold_for_pause(&self, c: &mut Conn) {
+    pub(super) fn hold_for_pause(&mut self, c: &mut Conn) {
         let left = self.ctx.pause_left();
         c.resubscribe_at = Some(self.ctx.shared.clock.now() + left);
         let next_ms = self.ctx.shared.clock.unix_ms().saturating_add(millis(left));
-        self.ctx.note(|s| {
-            s.socket = SocketState::Refused;
-            s.next_attempt_ms = Some(next_ms);
-        });
+        self.socket(SocketState::Refused, Some(next_ms));
     }
 }
