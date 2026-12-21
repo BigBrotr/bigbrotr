@@ -1,6 +1,7 @@
 //! `bigbrotr.status/1` as `bigbrotr status --json` prints it (docs/spec/api.md#res-status, docs/spec/cli.md#status):
 //! the keys of v0.2, and the keys of v0.3 added to them (`verdict`, `setup`, the other roles, `backup`, `notify`,
-//! `heartbeat`). `maintain.text_index` (v0.9) and `maintain.rank` (v0.10) are `null` until their source exists.
+//! `heartbeat`), and `maintain.keep` of v0.4. `maintain.text_index` (v0.9) and `maintain.rank` (v0.10) are `null` until
+//! their source exists.
 //!
 //! A value that `status` did not read is `null` and its key stays, never 0, `false`, `""` or `[]`: each `Option`
 //! below that has no other comment is that "not read" (docs/spec/api.md#res-status).
@@ -209,10 +210,23 @@ pub struct MaintainStatus {
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
     pub next: Vec<NextJob>,
+    /// The removal that `keep` has announced (docs/spec/config.md#keep); null while none is announced.
+    pub keep: Option<KeepNext>,
     /// Null while search is `disabled` with no stop recorded, and before v0.9.
     pub text_index: Option<TextIndex>,
     /// Null with no seeds, and before v0.10.
     pub rank: Option<RankRun>,
+}
+
+/// The month that `keep` removes next: `status` prints "keep removes 2025-06 in 23 h (keep = 18 months)".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeepNext {
+    /// The `created_at` month that goes, `YYYY-MM`.
+    pub month: String,
+    /// The time from which maintain removes it, 24 h after the announcement.
+    pub at_ms: i64,
+    /// The value of the key `keep` that chose it, as the file writes it: `18 months`, `390GB`.
+    pub keep: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
