@@ -132,8 +132,8 @@ async fn list_all_pages() {
     std::fs::remove_file(&key).unwrap();
 }
 
-// Property: with no backup target, `BIGBROTR_BACKUP_URL` unset or empty, `backup list` and `restore <id>` exit 2 with the
-// problem `no-backup-target`, the text of the specification and the two steps that set a target. Source of truth:
+// Property: with no backup target, `BIGBROTR_BACKUP_URL` unset or empty, `backup list` and `restore <id>` exit 2 with
+// the problem `no-backup-target`, the text of the specification and the two steps that set a target. Source of truth:
 // docs/spec/cli.md#backup, docs/spec/api.md#errors.
 #[tokio::test]
 async fn list_without_target() {

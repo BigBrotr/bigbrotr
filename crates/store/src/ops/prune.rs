@@ -1,12 +1,12 @@
 //! `bigbrotr prune` (docs/spec/cli.md#prune, docs/spec/config.md#prune, docs/spec/data.md#prune): each form runs the
 //! steps of docs/spec/data.md#prune-restart under the advisory lock `prune`. `--before YYYY-MM` drops the whole
 //! `created_at` months before a month from `sightings` and `events`, and the `asked_at` months before it from `samples`
-//! (this module); `--provenance --before` drops the months of `sightings` only (`provenance`); `--kinds`, `--author` and
-//! `--id` delete the events that they find by their keys, with their sightings (`keys`); `--kinds --to lean|meta`
+//! (this module); `--provenance --before` drops the months of `sightings` only (`provenance`); `--kinds`, `--author`
+//! and `--id` delete the events that they find by their keys, with their sightings (`keys`); `--kinds --to lean|meta`
 //! writes the rows of each kind again at a poorer level (`level`). A list of kinds is one action per kind, in the order
 //! typed, under one plan and one question. `keep` drops one whole month by the same steps, for the key `keep` of the
-//! file (docs/spec/config.md#keep). The `prune_log` row is written first, so a removed window answers `unknown` with the
-//! reason `removed` from step 0 on. A drop waits for no go-ahead of the governor: it is the way out of a full disk
+//! file (docs/spec/config.md#keep). The `prune_log` row is written first, so a removed window answers `unknown` with
+//! the reason `removed` from step 0 on. A drop waits for no go-ahead of the governor: it is the way out of a full disk
 //! (docs/spec/flow.md#disk). Every form that removes events runs its steps inside the pause of collect
 //! (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a new token of the collect fence, and a writer
 //! of collect that has stopped.
@@ -521,10 +521,10 @@ pub struct Kept {
 /// How many of the newest months `keep` never removes (docs/spec/config.md#keep).
 const NEWEST: usize = 3;
 
-/// Removes the whole `created_at` month `month` for the key `keep` of the file (docs/spec/config.md#keep): its events and
-/// sightings, and the `samples` asked in it, by the steps and inside the pause of `--before`, as one `prune_log` row with
-/// `what = 'keep'` that `finish_running` finishes after a stop. The caller chooses the month. A month among the 3 newest
-/// and the partitions before 2020 and from 2040 are refused before anything is written.
+/// Removes the whole `created_at` month `month` for the key `keep` of the file (docs/spec/config.md#keep): its events
+/// and sightings, and the `samples` asked in it, by the steps and inside the pause of `--before`, as one `prune_log`
+/// row with `what = 'keep'` that `finish_running` finishes after a stop. The caller chooses the month. A month among
+/// the 3 newest and the partitions before 2020 and from 2040 are refused before anything is written.
 pub async fn keep(store: &Store, month: Month) -> Result<Kept, Error> {
     keep_hooked(store, month, Hooks::default()).await
 }
@@ -598,10 +598,10 @@ fn first_form(plans: &[Plan]) -> Option<(usize, &Form)> {
 }
 
 /// Runs `plans` one after the other under `lock`, each as one action with its row, and writes into each what its run
-/// did. The forms that remove events share one pause of collect, from the first to the last of them. Before the step 0 of
-/// each, and before its row, the room of a rewrite is read (docs/spec/flow.md#disk); a prune that gives up in the wait
-/// for collect has written nothing either (docs/spec/collect.md#prune-pause). `Some`: an action stopped for room; the
-/// plans before it are done, and it and the ones after it are not.
+/// did. The forms that remove events share one pause of collect, from the first to the last of them. Before the step 0
+/// of each, and before its row, the room of a rewrite is read (docs/spec/flow.md#disk); a prune that gives up in the
+/// wait for collect has written nothing either (docs/spec/collect.md#prune-pause). `Some`: an action stopped for room;
+/// the plans before it are done, and it and the ones after it are not.
 async fn carry_out(
     store: &Store,
     lock: &Lock,
@@ -2286,9 +2286,9 @@ mod tests {
 
     // Property: `--provenance --before M` refuses while `provenance = "all"` (or unread) and since asks history for
     // months before M, and passes with provenance off; `--kinds` refuses while the file stores a kind of it richer than
-    // the target (skip for a removal), at the boundary of equal levels it passes; the confirmation is the list as typed,
-    // the npub or the hex id. Source of truth: docs/spec/config.md#prune (the three stops), docs/spec/cli.md#prune
-    // (name).
+    // the target (skip for a removal), at the boundary of equal levels it passes; the confirmation is the list as
+    // typed, the npub or the hex id. Source of truth: docs/spec/config.md#prune (the three stops),
+    // docs/spec/cli.md#prune (name).
     #[test]
     fn refusals_of_the_v05_forms() {
         let m = Month::parse("2025-01").unwrap();
@@ -2356,9 +2356,9 @@ mod tests {
 
     // Property: the refusal of a list names each kind that the file stores richer than the target, with its level,
     // consecutive ones as a range, and gives the rule of each; a kind at the target is not named; another order or
-    // another spelling of the list confirms nothing. Source of truth: docs/spec/config.md#prune (the stop of `--kinds`),
-    // docs/spec/config.md#kinds (the left side of a rule: a number or a range), docs/spec/cli.md#prune ("the kinds as
-    // typed").
+    // another spelling of the list confirms nothing. Source of truth: docs/spec/config.md#prune (the stop of
+    // `--kinds`), docs/spec/config.md#kinds (the left side of a rule: a number or a range), docs/spec/cli.md#prune
+    // ("the kinds as typed").
     #[test]
     fn list_refusals_name_each_kind() {
         let list = |stores: Vec<Level>| Action::Kinds {

@@ -33,7 +33,7 @@ use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
 use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
+use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan, restore};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
@@ -287,6 +287,9 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
     // Every error of the command is a `UserError::Engine`; only the user step gives a `UserError::Secret`.
     let report = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
+        if users {
+            restore::whole(&store).await.map_err(UserError::Engine)?;
+        }
         let report = match cmd {
             StoreCmd::Ops(cmd) => {
                 let begin = &mut |plan: &Plan| out.step(|style| render::plan::begin(plan, style));

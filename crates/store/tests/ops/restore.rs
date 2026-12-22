@@ -1061,15 +1061,16 @@ async fn tables(db: &TempDb) -> (u64, i64) {
 }
 
 // Property (#1691, docs/spec/deploy.md#restore step 6, on a new host): through the command as the binary parses and
-// runs it, `backup list --from URL` on empty engines prints the document that `backup list` prints on A; a restore without
-// `--confirm`, with the tag or another id as the confirmation, with an id or a URL that names no backup, with bytes
-// that are no id or tag, with no target, or with a `--from` that is no target or is `file://` fails and writes nothing into the engines: exit 4 and the command that lists the backups where the
-// id, the tag or the URL names no backup (docs/spec/cli.md#exit-codes), else exit 2, with the flag `--confirm=<id>`
-// where the confirmation is missing or wrong (docs/spec/cli.md#backup: the id also when the command names the backup by
-// its tag); then `restore <tag> --confirm=<id>` restores that backup, prints `bigbrotr.restore/1` with the keys of its
-// schema, and a second restore by BIGBROTR_BACKUP_URL into the filled engines is refused, exit 2. Source of truth: the
-// manifest at the target, `backup list` of A, the tables and rows of B read with SQL after each command, and the schema
-// of `bigbrotr schema json restore` (`OpsCmd::DOCUMENTS`).
+// runs it, `backup list --from URL` on empty engines prints the document that `backup list` prints on A; a restore
+// without `--confirm`, with the tag or another id as the confirmation, with an id or a URL that names no backup, with
+// bytes that are no id or tag, with no target, or with a `--from` that is no target or is `file://` fails and writes
+// nothing into the engines: exit 4 and the command that lists the backups where the id, the tag or the URL names no
+// backup (docs/spec/cli.md#exit-codes), else exit 2, with the flag `--confirm=<id>` where the confirmation is missing
+// or wrong (docs/spec/cli.md#backup: the id also when the command names the backup by its tag); then `restore <tag>
+// --confirm=<id>` restores that backup, prints `bigbrotr.restore/1` with the keys of its schema, and a second restore
+// by BIGBROTR_BACKUP_URL into the filled engines is refused, exit 2. Source of truth: the manifest at the target,
+// `backup list` of A, the tables and rows of B read with SQL after each command, and the schema of `bigbrotr schema
+// json restore` (`OpsCmd::DOCUMENTS`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restore_command_on_a_new_host() {
     let a = seeded().await;
@@ -1448,11 +1449,11 @@ async fn collections(db: &TempDb, part: &str) -> Vec<String> {
         .unwrap()
 }
 
-// Property: `restore <tag> --dry-run` on the empty engines of a new host names the backup, its partitions and bytes, its
-// PostgreSQL tables, both engines and that a restore is not to be stopped, needs no `--confirm`, and writes nothing: no
-// table in either engine, no named collection and no `bigbrotr.toml.restored`. It refuses what the restore refuses, with
-// the same exit code and text: a backup that is not there (4), and engines that hold a row (2). Source of truth: the
-// manifest at the target, the versions that the engines answer, and the catalogs of both engines.
+// Property: `restore <tag> --dry-run` on the empty engines of a new host names the backup, its partitions and bytes,
+// its PostgreSQL tables, both engines and that a restore is not to be stopped, needs no `--confirm`, and writes
+// nothing: no table in either engine, no named collection and no `bigbrotr.toml.restored`. It refuses what the restore
+// refuses, with the same exit code and text: a backup that is not there (4), and engines that hold a row (2). Source of
+// truth: the manifest at the target, the versions that the engines answer, and the catalogs of both engines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dry_run_writes_nothing() {
     let a = seeded().await;
@@ -1532,13 +1533,14 @@ async fn hide(target: &Target, m: &Manifest, table: &str) -> Vec<(String, Vec<u8
     hidden
 }
 
-// Property: a restore that fails after its first table (the pieces of `events`, the last one, are gone) leaves a part of
-// the backup, and no command takes it for a record: the same restore, once the pieces are back, and its `--dry-run` exit
-// 2 with `a restore of <id> stopped here` and the steps to start again; `doctor` exits 3 with that problem, and
-// `backup run` exits 2 and writes nothing at the target. While the job lock `backup` is held, as by a restore that runs,
-// the dry run says that it runs, and `doctor` gives a warning. A new pair of engines restores the backup whole and
-// leaves no mark: `doctor` there finds no problem. Source of truth: docs/spec/cli.md#backup, the rows of B by SQL, the
-// files at the target, the lock taken here with the SQL of docs/spec/data.md#postgresql.
+// Property: a restore that fails after its first table (the pieces of `events`, the last one, are gone) leaves a part
+// of the backup, and no command takes it for a record: the same restore, once the pieces are back, and its `--dry-run`
+// exit 2 with `a restore of <id> stopped here` and the steps to start again; `doctor` exits 3 with that problem, and
+// `backup run` and `whole`, the check of `migrate`, exit 2, and nothing is written at the target. While the job lock
+// `backup` is held, as by a restore that runs, the dry run says that it runs, and `doctor` gives a warning. A new pair
+// of engines restores the backup whole and leaves no mark: `doctor` there finds no problem. Source of truth:
+// docs/spec/cli.md#backup, the rows of B by SQL, the files at the target, the lock taken here with the SQL of
+// docs/spec/data.md#postgresql.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopped_restore_is_named() {
     let a = seeded().await;
@@ -1596,6 +1598,11 @@ async fn stopped_restore_is_named() {
             .find(|f| f.key == "data")
             .map(|f| (f.severity, f.detail))
     };
+    let e = restore::whole(b.store()).await.unwrap_err();
+    assert!(
+        e.exit_code() == 2 && e.to_string().starts_with(&stopped),
+        "{e}"
+    );
     let (severity, detail) = checked().await.unwrap();
     assert_eq!(severity, doctor::Severity::Problem);
     assert!(detail.starts_with(&stopped), "{detail}");
@@ -1617,6 +1624,8 @@ async fn stopped_restore_is_named() {
         .await
         .unwrap_err();
     assert!(e.to_string().contains("runs here now"), "{e}");
+    let e = restore::whole(b.store()).await.unwrap_err();
+    assert!(e.to_string().contains("runs here now"), "{e}");
     let (severity, detail) = checked().await.unwrap();
     assert_eq!(severity, doctor::Severity::Warning);
     assert!(detail.contains("runs here now"), "{detail}");
@@ -1627,11 +1636,12 @@ async fn stopped_restore_is_named() {
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&c, &m).await, want(&m));
     assert!(!pg_rows(&c).await.iter().any(|(t, _)| t == "restore_mark"));
+    restore::whole(c.store()).await.unwrap();
     clean(&target).await;
 }
 
-// Property: Ctrl-C ends a restore with exit 130 and says what is left. Before its first row the engines are still empty,
-// and the same command restores the backup whole; once rows of the backup are there the text is that of the next
+// Property: Ctrl-C ends a restore with exit 130 and says what is left. Before its first row the engines are still
+// empty, and the same command restores the backup whole; once rows of the backup are there the text is that of the next
 // restore: `a restore of <id> stopped here`. The plan comes first, before any table exists. Source of truth:
 // docs/spec/cli.md#output and #exit-codes, the rows and tables of B by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

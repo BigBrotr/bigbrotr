@@ -1,7 +1,8 @@
 //! `prune` (docs/spec/cli.md#prune, docs/spec/data.md#prune): the months `--before` drops, the refusals, the restart
 //! after a kill, the `removed` marker as `bb.presence` reads it, a second prune and collect beside it, and the SQL
-//! users that may not drop; then the forms of v0.5 (`--provenance`, `--kinds [--to]`, `--author`, `--id`). The record is planted through the writer and with SQL written here; the checks read the
-//! engine (`system.parts`, the tables, `prune_log`, `job`) with SQL written here.
+//! users that may not drop; then the forms of v0.5 (`--provenance`, `--kinds [--to]`, `--author`, `--id`). The record
+//! is planted through the writer and with SQL written here; the checks read the engine (`system.parts`, the tables,
+//! `prune_log`, `job`) with SQL written here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -2481,13 +2482,13 @@ async fn id_while_index_incomplete() {
     assert_eq!(forms_logged(&db).await.len(), 1);
 }
 
-// Property: the `--kinds` part of `prune::restart_after_crash` (v0.5): a `prune --kinds 4` killed after step 0, 1, 2 or 3
-// leaves a `running` row; `doctor` then exits 0 with the warning `prune in progress: kind 4, step <n> of 3` and does
+// Property: the `--kinds` part of `prune::restart_after_crash` (v0.5): a `prune --kinds 4` killed after step 0, 1, 2 or
+// 3 leaves a `running` row; `doctor` then exits 0 with the warning `prune in progress: kind 4, step <n> of 3` and does
 // not count the two invariants (after step 2 the events of kind 4 have no sighting); the start of maintain
-// (`finish_running`), on a store whose PostgreSQL session ended, finishes it: the row is `done`, both invariants are
-// 0, `prune_keys` holds no row, and the record and the row equal those of the same prune without a kill on a twin
-// record. Source of truth: docs/spec/data.md#prune-restart (the test `prune::restart_after_crash` with `--kinds`), the
-// twin pruned here without a kill.
+// (`finish_running`), on a store whose PostgreSQL session ended, finishes it: the row is `done`, both invariants are 0,
+// `prune_keys` holds no row, and the record and the row equal those of the same prune without a kill on a twin record.
+// Source of truth: docs/spec/data.md#prune-restart (the test `prune::restart_after_crash` with `--kinds`), the twin
+// pruned here without a kill.
 #[tokio::test]
 async fn restart_after_crash_kind() {
     let action = kinds("4", None, None, Level::Skip);

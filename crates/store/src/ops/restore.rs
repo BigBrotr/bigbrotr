@@ -93,8 +93,8 @@ impl Args {
 pub const SAMPLE: u64 = 100_000;
 
 /// The PostgreSQL tables that `migrate` itself fills, each with its one row, and the mark of a restore; with the ledger
-/// they are no sign of a running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when a
-/// migration seeds another table.
+/// they are no sign of a running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled
+/// restores) fails when a migration seeds another table.
 const SEEDED: [&str; 5] = [
     "schema_migrations",
     "chain_token",
@@ -194,8 +194,8 @@ pub fn stop() -> Stop {
     Stop::not_safe("a restore starts again at zero: run it in tmux")
 }
 
-/// The plan of a restore of the backup `id`: each check up to the question, and nothing written, the named collection of
-/// the target neither.
+/// The plan of a restore of the backup `id`: each check up to the question, and nothing written, the named collection
+/// of the target neither.
 pub async fn plan(store: &Store, target: &Target, id: &str) -> Result<PlanDoc, Error> {
     let (all, _) = manifests(target).await?;
     let m = named(&all, id, target)?;
@@ -293,6 +293,24 @@ pub(crate) async fn marked(pg: &tokio_postgres::Client) -> Result<Option<String>
     Ok(id.map(|r| r.get(0)))
 }
 
+/// Refuses engines whose record is a part of a backup: its restore stopped, or runs now. `migrate` of the binary asks
+/// this first, and every role waits for `migrate`, so none writes into such a record.
+pub async fn whole(store: &Store) -> Result<(), Error> {
+    let pg = store.postgres();
+    let Some(id) = marked(pg).await? else {
+        return Ok(());
+    };
+    let (reason, fix) = if lock::held(pg, Key::BACKUP).await? {
+        (running(&id), WAIT)
+    } else {
+        (stopped(&id), AGAIN)
+    };
+    Err(Error::MigrateRefused {
+        reason,
+        fix: fix.to_owned(),
+    })
+}
+
 /// What a command says of a restore that stopped, and `AGAIN`, the way on.
 pub(crate) fn stopped(id: &str) -> String {
     format!("a restore of {id} stopped here. A restore does not continue")
@@ -301,10 +319,12 @@ pub(crate) fn stopped(id: &str) -> String {
 pub(crate) const AGAIN: &str = "docker compose down, delete the data folder (BIGBROTR_DATA in .env, ./data by default), \
                                 run bigbrotr config env, start the engines and run the restore again";
 
-/// What a command says of a restore that runs now.
+/// What a command says of a restore that runs now, and `WAIT`, the way on.
 pub(crate) fn running(id: &str) -> String {
     format!("a restore of {id} runs here now: the record is not whole until it ends")
 }
+
+const WAIT: &str = "wait for its end";
 
 /// What a stop left, by the check of the next restore: engines with no row, or a part of the backup.
 async fn interrupted(store: &Store, m: &Manifest) -> Error {
@@ -458,7 +478,7 @@ const NOT_EMPTY_FIX: &str = "on a new host: docs/spec/deploy.md#restore; to roll
 async fn not_empty(store: &Store, runs: bool, what: String) -> Error {
     let (reason, fix) = match marked(store.postgres()).await {
         Err(e) => return e,
-        Ok(Some(id)) if runs => (running(&id), "wait for its end"),
+        Ok(Some(id)) if runs => (running(&id), WAIT),
         Ok(Some(id)) => (stopped(&id), AGAIN),
         Ok(None) => (
             format!(

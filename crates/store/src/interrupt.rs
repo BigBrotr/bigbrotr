@@ -10,8 +10,8 @@ pub async fn ctrl_c() {
     }
 }
 
-/// What `work` gives, or `None` when `stop` ends first: `work` is then dropped. `stop` is polled first, so the handler of
-/// Ctrl-C is ready before the first step of `work`; before that Ctrl-C ends the process.
+/// What `work` gives, or `None` when `stop` ends first: `work` is then dropped. `stop` is polled first, so the handler
+/// of Ctrl-C is ready before the first step of `work`; before that Ctrl-C ends the process.
 pub async fn until<T>(stop: impl Future<Output = ()>, work: impl Future<Output = T>) -> Option<T> {
     tokio::select! {
         biased;

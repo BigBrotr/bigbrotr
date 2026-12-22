@@ -108,8 +108,8 @@ pub enum Error {
     Behind { details: Vec<String> },
     /// `BIGBROTR_BACKUP_URL` names no backup target (docs/spec/cli.md#backup).
     NoBackupTarget,
-    /// `backup run` refused before it wrote anything: credentials that cannot be read, or a `file://` target on the file
-    /// system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
+    /// `backup run` refused before it wrote anything: credentials that cannot be read, or a `file://` target on the
+    /// file system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
     BackupRefused { reason: String, fix: String },
     /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
     BackupFailed { detail: String, fix: String },

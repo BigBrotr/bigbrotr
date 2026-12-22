@@ -323,6 +323,30 @@ async fn migrate_applies_once() {
     let doc: Value = serde_json::from_slice(&third.stdout).unwrap();
     assert_eq!(doc["applied"], serde_json::json!([]));
     assert_eq!(doc["ok"], true);
+
+    // The mark of a restore that stopped (docs/spec/cli.md#backup): every role waits for `migrate`, so none starts.
+    db.postgres()
+        .batch_execute(
+            "CREATE TABLE restore_mark (id text); INSERT INTO restore_mark VALUES ('2027-05-16T0911Z')",
+        )
+        .await
+        .unwrap();
+    let refused = bigbrotr(&["migrate", "--json"], &env);
+    assert_eq!(refused.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#migrate-refused");
+    let detail = doc["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("a restore of 2027-05-16T0911Z stopped here"),
+        "{doc}"
+    );
+    assert!(
+        doc["fix"][0]
+            .as_str()
+            .unwrap()
+            .contains("delete the data folder"),
+        "{doc}"
+    );
 }
 
 /// The users that the migration files of this checkout give a password with `ALTER USER <user> IDENTIFIED`, one entry

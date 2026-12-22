@@ -3016,10 +3016,11 @@ fn schemas_hold_the_read_keys() {
     );
 }
 
-// Property: before `.env` names a target (`BIGBROTR_BACKUP_URL` unset, or empty as Compose gives a line that `.env` does
-// not have), `backup list --from s3://...` lists the backups at that target, on engines with no table too; with a target
-// set, a `--from` that names another one exits 2 and one that names the same lists it, by the rule of `restore --from`.
-// `restore --list` is no command: exit 2. Source of truth: docs/spec/cli.md#backup, the id of the backup made here.
+// Property: before `.env` names a target (`BIGBROTR_BACKUP_URL` unset, or empty as Compose gives a line that `.env`
+// does not have), `backup list --from s3://...` lists the backups at that target, on engines with no table too; with a
+// target set, a `--from` that names another one exits 2 and one that names the same lists it, by the rule of `restore
+// --from`. `restore --list` is no command: exit 2. Source of truth: docs/spec/cli.md#backup, the id of the backup made
+// here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_from_before_env() {
     use super::restore::command;

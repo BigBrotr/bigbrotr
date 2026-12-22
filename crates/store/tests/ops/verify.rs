@@ -981,11 +981,12 @@ async fn backup_facts_of_real_runs() {
     clean(&target).await;
 }
 
-// Property (test `backup::verify_all_goes_on`): `backup verify <id> --all` stopped after 2 of 5 partitions ends with exit
-// 130, says 2 and that their proofs stay, and leaves those two rows of `backup_proof`; the same command then proves the 3
-// others first, then those 2 again, the older proof first, and is whole. The step that was stopped in the middle
-// (its partition restored, not yet counted) leaves no proof and no table once the next run has ended. Source of truth:
-// docs/spec/deploy.md#backup-verify (step 2, the order), docs/spec/cli.md#output (`stop`), the rows of `backup_proof`.
+// Property (test `backup::verify_all_goes_on`): `backup verify <id> --all` stopped after 2 of 5 partitions ends with
+// exit 130, says 2 and that their proofs stay, and leaves those two rows of `backup_proof`; the same command then
+// proves the 3 others first, then those 2 again, the older proof first, and is whole. The step that was stopped in the
+// middle (its partition restored, not yet counted) leaves no proof and no table once the next run has ended. Source of
+// truth: docs/spec/deploy.md#backup-verify (step 2, the order), docs/spec/cli.md#output (`stop`), the rows of
+// `backup_proof`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_all_goes_on() {
     let db = TempDb::new().await;

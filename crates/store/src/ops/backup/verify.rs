@@ -188,8 +188,8 @@ pub enum Point {
     Proven(usize),
 }
 
-/// The `stop` of `backup verify <id> --all`: each proof is a row of `backup_proof`, and `order` puts the partitions with
-/// none first, then the oldest proof.
+/// The `stop` of `backup verify <id> --all`: each proof is a row of `backup_proof`, and `order` puts the partitions
+/// with none first, then the oldest proof.
 pub fn stop() -> Stop {
     Stop::safe("the proofs of the partitions done stay; run again, it proves the others first")
 }

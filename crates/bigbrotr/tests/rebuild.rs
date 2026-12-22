@@ -410,10 +410,10 @@ async fn command_at_the_top_level() {
     assert_eq!(schema.status.code(), Some(0));
 }
 
-// Property: SIGINT after the first month of `rebuild id_index` ends it with exit 130 and the text of what it wrote. While
-// it runs and after the stop, a read finds the event of that month, and the state of the table is `rebuilding`: the sign
-// that a miss proves nothing. The same command then rebuilds the whole table. The governor holds the second month:
-// the test plays its row with a view that gives the go-ahead to the first ask alone. Source of truth:
+// Property: SIGINT after the first month of `rebuild id_index` ends it with exit 130 and the text of what it wrote.
+// While it runs and after the stop, a read finds the event of that month, and the state of the table is `rebuilding`:
+// the sign that a miss proves nothing. The same command then rebuilds the whole table. The governor holds the second
+// month: the test plays its row with a view that gives the go-ahead to the first ask alone. Source of truth:
 // docs/spec/cli.md#output (`stop`), #exit-codes and #rebuild, the rows of the locator built here with SQL.
 #[tokio::test]
 async fn interrupted_then_again() {
