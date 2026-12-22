@@ -15,7 +15,7 @@ Depends on: #712, v04-io-manifest-dataset, v04-io-folder-views-stats
 - no row of `events`, `sightings`, `samples` or `transitions` names an event of a withheld kind, and `sessions.unserved` is `[]`;
 - `stats/` holds, of a withheld kind, only the rows over all relays of a day or a month that has ended at the cut (`kind_day`, `replication`): `relay_kind_month` has no such row, `relay_day` is not written, and with fewer than three collected relays no such row is written.
 
-The manifest has `"access_mode": "public"` and `left_out {secret_paths, marked_events, withheld_kinds, withheld_events}`; without the flag every count is 0 and the plan prints the line of `data.md#export`. Ordinary cases: no secret path; a filter whose kinds are all withheld. Out of scope: the import of such a folder (#v04-io-import-folder-forms); the mark `protected` (#v06-serve-protected-public); serving a folder over HTTP.
+The manifest has `"access_mode": "public"` and `left_out {secret_paths, marked_events, withheld_kinds, withheld_events}`; without the flag every count is 0 and the plan prints the line of `data.md#export`. Ordinary cases: no secret path; a filter whose kinds are all withheld. Out of scope: the import of such a folder (#v04-io-import-folder-forms); the mark `protected` (#2308); serving a folder over HTTP.
 
 **Acceptance**
 - [ ] `export::public_leaves_out` (real engines): a public export of a fixture with a secret path (also as `--relay`), a deleted event, and events of kinds 4, 30078 and 1234 (one with a spot check) holds none of the five as text in any file, `left_out` counts each, and two such exports of one cut are byte-identical
