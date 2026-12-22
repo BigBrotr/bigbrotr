@@ -1,9 +1,9 @@
-//! The `checks` rows of one relay as the relay documents read them (docs/spec/api.md#res-relay): the facts of the
-//! census rows per relay (the latest check that ran, the medians of 24 h, the tested NIPs), and the rounds of the
-//! relay judged by `core::relay_state`, the rule the census runs, from the rows of both writers and the `rounds`
-//! slices. The rounds give `open_success`, `limited` and the run of refusals with its words; the rows give the
-//! refused answers of `refused` and the run of failed connections of the pace of a `down` relay. No rule of a round
-//! is here: each outcome is the one `relay_state::judge` gives.
+//! The `checks` rows of one relay as the relay documents read them (docs/spec/api.md#res-relay): the facts of each
+//! relay (the latest census check that ran, the medians of 24 h, the tested NIPs, the times of both writers that the
+//! health word reads), and the rounds of the relay judged by `core::relay_state`, the rule the census runs, from the
+//! rows of both writers and the `rounds` slices. The rounds give `open_success`, `limited` and the run of refusals with
+//! its words; the rows give the refused answers of `refused` and the run of failed connections of the pace of a `down`
+//! relay. No rule of a round is here: each outcome is the one `relay_state::judge` gives.
 
 use std::net::Ipv6Addr;
 use std::time::Duration;
@@ -260,7 +260,7 @@ pub(super) async fn latest(
     Ok((of("open"), of("read")))
 }
 
-/// What the census rows of one relay say, from one read of `checks` (`facts`).
+/// What the rows of both writers say of one relay, from one read of `checks` (`facts`).
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
 pub(super) struct Facts {
     pub(super) relay: u32,

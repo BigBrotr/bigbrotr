@@ -58,8 +58,9 @@ fn file(
     )
 }
 
-/// `relay list`: one page of `bigbrotr.relays/1` (docs/spec/api.md#res-relays). The filters that the lookup of this
-/// build does not read (`--socket`, `--requires`, `--candidates`) refuse, so no list says less than it was asked.
+/// `relay list`: one page of `bigbrotr.relays/1` (docs/spec/api.md#res-relays). The flags that this command
+/// does not map to the lookup yet (`--socket`, `--requires`, `--candidates`) refuse, so no list says less than it was
+/// asked.
 pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     let unread = [
         (!args.socket.is_empty(), "relay list --socket"),

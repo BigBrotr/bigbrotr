@@ -403,7 +403,15 @@ mod tests {
                 .await
                 .unwrap();
             let alive = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1";
-            while pg.query_one(alive, &[&pid]).await.unwrap().get::<_, i64>(0) > 0 {}
+            loop {
+                // The statistics of the open transaction are a snapshot: clear it, so each round reads them again.
+                pg.query_one("SELECT pg_stat_clear_snapshot()", &[])
+                    .await
+                    .unwrap();
+                if pg.query_one(alive, &[&pid]).await.unwrap().get::<_, i64>(0) == 0 {
+                    break;
+                }
+            }
             pg.batch_execute("ROLLBACK").await.unwrap();
         };
         let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);

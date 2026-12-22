@@ -1255,7 +1255,9 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `backup-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
 | `backup-failed` | 503 | 1 | a backup that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
+| `prune-no-room` | 507 | 1 | the disk has no room for the next partition of a prune |
 | `sql-failed` | 422 | 1 | ClickHouse refused the statement |
+| `sql-out-failed` | 507 | 1 | the file of `sql --out` could not be written |
 | `internal` | 500 | 1 | a fault of this process or its host; the fix is the logs |
 
 Release: v0.3 (the CLI problems of `event` and `relay`); v0.6 (HTTP).
