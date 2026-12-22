@@ -545,7 +545,8 @@ mod tests {
     }
 
     // Property: at a clock in December 2026 the hot months are 2026-12, 2026-11 and the newest four history months
-    // that are neither, or all of them when fewer are given; `Every` holds every month. Source of truth: docs/spec/flow.md#epoch, "Hot and cold months".
+    // that are neither, or all of them when at most four are given; `Every` holds every month. Source of truth:
+    // docs/spec/flow.md#epoch, "Hot and cold months".
     #[test]
     fn hot_months_case_table() {
         // 2026-12-10 00:00:00 UTC.
