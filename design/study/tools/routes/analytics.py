@@ -61,11 +61,6 @@ def month_links(route, extra=""):
                               ("2026-09", "month=2026-09" + extra, False)], "month")
 
 
-def withheld(kind):
-    """An anonymous reader in public mode sees no count of a withheld kind per relay (web.md#withheld)."""
-    return kind in S.WITHHELD_KINDS
-
-
 def pct_or(served, not_served, rate, min_answers=20):
     """A rate of spot checks: printed only with at least 20 classified answers; else the words, never a zero."""
     if served + not_served < min_answers or rate is None:
@@ -261,7 +256,7 @@ IDC_SQL = ("SELECT relay_url, claim, countIf(outcome = 'served') AS served,\n"
 
 
 def sort_key(r):
-    """sort=not_served_rate, the default: highest first; a rate that is null sorts last, then relay (api.md#res-stats)."""
+    """sort=not_served_share, the default: highest first; a rate that is null sorts last, then relay (api.md#res-stats)."""
     return (r[3] is None, -(r[3] or 0), r[0])
 
 
@@ -289,12 +284,12 @@ CLAIMED = '<span class="nowrap">claimed absent: served by id</span>'     # a lin
 
 def idc_table(rows):
     out = [[host(u), *idc_cells(an, ca)] for u, an, ca, _, _ in rows]
-    sort = (f'Order <code>sort</code>: <b>announced: not served</b> <code>not_served_rate</code>, highest first, '
+    sort = (f'Order <code>sort</code>: <b>announced: not served</b> <code>not_served_share</code>, highest first, '
             f'“fewer than 20 answers” last, then relay{SEP}'
-            f'{a("/stats/spot-checks?month=2026-11&sort=served_rate", CLAIMED)} <code>served_rate</code>{SEP}'
+            f'{a("/stats/spot-checks?month=2026-11&sort=served_share", CLAIMED)} <code>served_share</code>{SEP}'
             f'{a("/stats/spot-checks?month=2026-11&sort=relay", "relay")} <code>relay</code>')
     last = rows[-1]
-    nxt = f"/stats/spot-checks?month=2026-11&cursor={W.cursor([last[3], last[0]], 'month=2026-11&sort=not_served_rate')}"
+    nxt = f"/stats/spot-checks?month=2026-11&cursor={W.cursor([last[3], last[0]], 'month=2026-11&sort=not_served_share')}"
     return (W.say(sort)
             + W.table(idc_cols(C("Relay", "key")), out, size="wide", dense=True)
             + W.pager(f"relays {d(1)} to {d(len(rows))} of {n(IDC_RELAYS)} with spot checks in {d(S.MONTH)}", nxt))
@@ -363,15 +358,8 @@ def dc_cols(first):
             C("Still announced", "num", k="still announced"), C("Removed", "num"), C("Unknown", "num")]
 
 
-def dc_rows(rows, public=False):
-    """public: an anonymous reader gets no count of a withheld kind per relay: the words stand in their place."""
-    out = []
-    for u, k, told, ss, sa, rm, unk in rows:
-        if public and withheld(k):
-            out.append([host(u), d(k), W.unknown(S.WITHHELD_WORDS), "", "", "", ""])
-        else:
-            out.append([host(u), d(k), n(told), n(ss), n(sa), n(rm), n(unk)])
-    return out
+def dc_rows(rows):
+    return [[host(u), d(k), n(told), n(ss), n(sa), n(rm), n(unk)] for u, k, told, ss, sa, rm, unk in rows]
 
 
 def dc_form():
@@ -395,8 +383,7 @@ DC_HOW = [
     "relay's NIP-77 set; on a NIP-77 relay without a spot check the answer is “still announced”, never “still "
     "served”. Removed: the check was not served, or an audit found the event gone, or the relay's horizon is above "
     "it. Unknown: nothing seen.",
-    f"Every target of a restricted kind stays unknown: no audit asks for it. A count of a withheld kind on one relay is "
-    f"{S.WITHHELD_WORDS}.",
+    "Every target of a restricted kind stays unknown: no audit asks for it.",
     LAST_STATE,
     "The relays are those that this installation collects from, as it saw them.",
 ]
@@ -415,7 +402,7 @@ def dc_answer():
 def dc_page():
     table = W.block(
         "relays", f"By relay and kind, targets of {d(S.MONTH)}",
-        W.table(dc_cols(C("Relay", "key")), dc_rows(DC, public=True), size="mid", dense=True),
+        W.table(dc_cols(C("Relay", "key")), dc_rows(DC), size="mid", dense=True),
         aside=f"{n(len(DC))} rows", span=12,
         source=W.src(["bb.deletion_compliance"], json=DC_JSON, sql=DC_SQL))
     form = ST.change_block("/stats/deletion-compliance", dc_form(), month_links("/stats/deletion-compliance"), span=12,
@@ -867,7 +854,7 @@ def relay_page():
             + R.figures() + R.tabs("collection")
             # the Collection tab of relay-collection.html; the three blocks of v0.8 come after Removals
             + W.grid(R.removals_block(), relay_idc_block(), relay_dc_block(), relay_sa_block(), R.delay_block(), R.history_block()))
-    return page("relay-analytics.html", f"{R.BASE}?view=collection", "Collection of relay.damus.io", body, place="Relays",
+    return page("relay-analytics.html", f"{R.BASE}?view=collection", "Collection of relay.damus.io", body, place="Relays", share_title=R.share_title(S.RELAY, "collection"),
                 json="/v1/stats/relays/wss/relay.damus.io",
                 cli="bigbrotr stats relay wss://relay.damus.io", state="the tab Collection at v0.8, with its three new blocks")
 

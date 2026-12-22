@@ -51,7 +51,7 @@ ALIASES = 27
 COVERAGE_MONTH = {"month": MONTH, "relays_collected": 1482, "relays_covered": 1294, "partial": 92, "refused": 40,
                   "paused": 12, "not_asked": 44, "weighted_ratio": 0.91, "low_coverage": False, "events": 58212004}
 assert sum(COVERAGE_MONTH[k] for k in ("relays_covered", "partial", "refused", "paused", "not_asked")) == 1482
-RELAYS_COVERED = 1294        # relays_covered of the month for the kind-less form of seen_only_here
+RELAYS_COVERED = 1294        # relays_covered of the month for the kind-less form of seen_on_no_other
 KIND1_COVERED = (1301, 0.93)  # relays_covered(2026-11, kind 1) and its weighted ratio (api.md#res-stats, web.md#stats)
 
 # ---------------------------------------------------------------- the example event
@@ -60,8 +60,8 @@ NOTE = "note1n5ku2g4lx5m8twwn5sx9cwfzsmsyg4pfdyel6tkej994tj5t7p4sp9yzg7"
 SIG = ("1a26f3c041b7a011147fba838553109abe0a91ed7c90ba3374454e60f3d34d70"
        "9403798fd869f4d46ed28e05c176e5c9c1de94e302e8d83086d0e638faeb2107")
 CREATED_AT = 1795874591                                      # 2026-11-28 14:03:11 UTC
-PRESENCE = {"relays": 1482, "served": 24, "announced": 2, "absent": 1204, "stopped": 1, "unknown": 252,
-            "stopped_by_cause": {"retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "not_classifiable": 0,
+PRESENCE = {"relays": 1482, "served": 24, "announced": 2, "absent": 1204, "gone": 1, "unknown": 252,
+            "gone_by_cause": {"retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "not_classifiable": 0,
                                  "unexplained": 1},
             "unknown_by_reason": {"not_asked": 230, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0}}
 assert PRESENCE["served"] + PRESENCE["announced"] + PRESENCE["absent"] + PRESENCE["unknown"] == PRESENCE["relays"]
@@ -99,7 +99,6 @@ DRAWN = {
     "/stats": "stats.html",
     "/stats/events": "stats-events.html",
     "/stats/replication": "stats-replication.html",
-    "/stats/active-authors": "stats-active-authors.html",
     "/stats/deletions": "stats-deletions.html",
     "/stats/overlap": "stats-overlap.html",
     "/stats/delay": "stats-delay.html",
@@ -259,7 +258,6 @@ DRAWN.update({
 # analytics: the routes of the analytics pages of v0.8 (tools/routes/analytics.py)
 DRAWN.update({
     "/stats/arrival-spread": "stats-arrival-spread.html",
-    "/stats/id-checks": "stats-id-checks.html",
     "/stats/deletion-compliance": "stats-deletion-compliance.html",
     "/stats/no-holder-left": "stats-no-holder-left.html",
     "/stats/selective-absence": "stats-selective-absence.html",
@@ -309,14 +307,9 @@ KIND_NAME = {0: "profile", 1: "text note", 3: "follow list", 5: "deletion reques
 MEMORY_GB = 11
 
 
-# ---------------------------------------------------------------- the withheld kinds
-# The encrypted and the restricted kinds together (README.md#vocabulary): 14 kinds. In `public` mode an anonymous
-# reader gets their counts and the words "listed for the operator only", never a list of such events.
+# ---------------------------------------------------------------- the encrypted kinds
+# README.md#vocabulary. They are stored `lean`: the ciphertext is not kept. Every reader sees them as any other kind.
 ENCRYPTED_KINDS = (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234)
-RESTRICTED_KINDS = (4, 78, 1059, 30078)
-WITHHELD_KINDS = tuple(sorted(set(ENCRYPTED_KINDS) | set(RESTRICTED_KINDS)))
-assert len(WITHHELD_KINDS) == 14
-WITHHELD_WORDS = "listed for the operator only"
 KIND_NAME.update({4: "encrypted direct message", 16: "generic repost", 78: "application data",
                   30078: "application data"})
 
@@ -324,16 +317,14 @@ KIND_NAME.update({4: "encrypted direct message", 16: "generic repost", 78: "appl
 # Each group adds its shared facts and its DRAWN.update({...}) between its two lines.
 # group event: the event page and the event list
 # The events that a list or a page links by id open their drawn state: a coordinate and its older version, a kind
-# stored lean, an event that a deletion request marks, an event of a withheld kind (the forms of an anonymous reader).
+# stored lean, an event that a deletion request marks, an event of an encrypted kind.
 import hashlib as _hashlib
 DRAWN.update({
     "/events/c7e14b0a5d93f2e861b4a07c3d9e52f18a6b0c4d7e29f3a15b8c6d0e4f7a9b21": "event-address.html",
     "/events/5a0e9c3b7d14f2a68e1b5c07d9f3a2e4b6c8d0f1a3e5c7b9d2f4a6c8e0b1d3f5": "event-replaced.html",
     "/events/c49f2e07b81d4a63f5e09c2b7d18a4e6f30b9c5d2e7a14f8b6c03d9e5a2f40d5": "event-lean.html",
-    "/events/e83b5d1f0a7c92e4b6d8f1a3c5e7b9d0f2a4c6e8b1d3f5a7c9e0b2d4f6a8c1e3": "event-deleted-public.html",
-    "/events/" + _hashlib.sha256(b"an encrypted direct message").hexdigest(): "event-withheld.html",
-    "/events?kinds=4": "events-withheld.html",
-    "/events?authors=" + NPUB + "&kinds=4": "events-withheld-author.html",
+    "/events/e83b5d1f0a7c92e4b6d8f1a3c5e7b9d0f2a4c6e8b1d3f5a7c9e0b2d4f6a8c1e3": "event-deletion-requested.html",
+    "/events/" + _hashlib.sha256(b"an encrypted direct message").hexdigest(): "event-encrypted.html",
 })
 # end of group event
 # group author: the author page
@@ -342,8 +333,6 @@ DRAWN.update({
 # the questions and the themes of the index of /stats at this release: the home prints both (routes/stats.py checks them)
 STATS_INDEX = (21, 8)
 # the routes of the statistics pages that changed their name, and the new ones
-DRAWN.pop("/stats/active-authors", None)
-DRAWN.pop("/stats/id-checks", None)
 DRAWN.update({"/stats/authors": "stats-authors.html", "/stats/summary": "stats-summary.html",
               "/stats/spot-checks": "stats-spot-checks.html"})
 # end of group stats
@@ -366,7 +355,6 @@ DRAWN.update({
     "/relays/compare": "relays-compare.html",
     "/kinds": "kinds.html",
     "/kinds/30023": "kind.html",
-    "/kinds/4": "kind-withheld.html",
     "/kinds/20001": "kind-skip.html",
     "/kinds/39701": "kind-unnamed.html",
 })

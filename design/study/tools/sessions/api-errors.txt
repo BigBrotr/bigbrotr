@@ -45,8 +45,8 @@ x-request-id: 01MQJ7848MV37E3S3E28JT97KB
   "status": 400,
   "detail": "2 of 2 parameters are invalid. Nothing was read.",
   "errors": [
-    { "parameter": "presence", "value": "gone", "rule": "absent or unknown" },
-    { "parameter": "limit", "value": "1000", "rule": "an integer from 1 to 500" }
+    { "field": "presence", "reason": "absent or unknown" },
+    { "field": "limit", "reason": "an integer from 1 to 500" }
   ],
   "fix": ["presence=absent", "limit=500"],
   "request_id": "01MQJ7848MV37E3S3E28JT97KB"

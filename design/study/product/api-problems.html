@@ -104,7 +104,7 @@
   <p class="say"><span class="d">400</span>: unknown parameter, invalid id, too many values, a parameter the question does not take; <span class="d">422</span>: an <code>as_of</code> outside the days that can be asked, or on a question kept only in its last state; <code>errors[]</code> lists each field.</p>
   <dl class="facts">
     <dt>Title</dt><dd>The request has invalid parameters</dd>
-    <dt>What to do</dt><dd>Fix the fields shown; for an earlier cut of <code>active-authors</code> or <code>overlap</code>, the SQL recipe.</dd>
+    <dt>What to do</dt><dd>Fix the fields shown; for an earlier cut of <code>authors</code> or <code>overlap</code>, the SQL recipe.</dd>
   </dl>
 <figure class="code"><figcaption><span>invalid-filter</span><span class="lang">JSON&nbsp;· the body of a 400</span></figcaption>
 <pre class="code" tabindex="0">{
@@ -116,8 +116,8 @@
   "fix": ["presence=absent", "limit=500"],
   "request_id": "01MQJ7848MV37E3S3E28JT97KB",
   "errors": [
-    { "parameter": "presence", "value": "gone", "rule": "absent or unknown" },
-    { "parameter": "limit", "value": "1000", "rule": "an integer from 1 to 500" }
+    { "field": "presence", "reason": "absent or unknown" },
+    { "field": "limit", "reason": "an integer from 1 to 500" }
   ]
 }</pre>
 </figure>

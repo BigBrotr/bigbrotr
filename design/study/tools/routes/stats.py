@@ -15,6 +15,7 @@ that answers), stats-delay-provenance.html (provenance off, then on), stats-repl
 place of the registry), stats-replication-rebuilding.html (a table that is being rebuilt), stats-overlap-pair.html
 (one pair), stats-monitor-only.html (monitor only), stats-first-start.html (no complete insert day yet).
 """
+import random
 from datetime import date, datetime, timezone
 
 import sample as S
@@ -180,7 +181,7 @@ def as_of_field(value="", hint=None, complete=S.COMPLETE_TO):
 
 
 def covered_slot(month, cov=None):
-    """The denominator slot of events and active-authors: the kind-less coverage of the last month of the answer."""
+    """The denominator slot of events and authors: the kind-less coverage of the last month of the answer."""
     collected, covered, _ = (cov or COV)[month]
     return f"relays covered {covered:,} of {collected:,}"
 
@@ -345,10 +346,8 @@ def events_answer(then=None):
 
 
 def events_kinds(span=6):
-    # a withheld kind has its count of an ended month over all relays, and no link: its events are listed for the
-    # operator only (web.md#withheld)
     rows = [[a(f"/kinds/{k}", d(k)), nm,
-             n(v) if k in S.WITHHELD_KINDS else a(f"/events?kinds={k}&since=2026-11-01&until=2026-11-30", n(v)),
+             a(f"/events?kinds={k}&since=2026-11-01&until=2026-11-30", n(v)),
              W.pct(v / CM["events"]), gb(b)] for k, nm, v, b in KINDS]
     rows.append(['<span class="words">other</span>', f"{n(OTHER_KINDS)} other kinds", n(OTHER), W.pct(OTHER / CM["events"]), gb(OTHER_BYTES)])
     return W.block(
@@ -356,7 +355,7 @@ def events_kinds(span=6):
         tbl([C("Kind", "key"), C("Name", "words", k="name"), C("Events", "num"), C("Share", "num"),
              C("Content", "num")], rows, dense=True,
             cap=f"{n(CM['events'])} events of {d(S.MONTH)}, {gb(TOTAL_BYTES)} of content. A kind leads to its page, a "
-                f"count to its events. The events of kind {d(1059)} are {S.WITHHELD_WORDS}."),
+                "count to its events."),
         span=span,
         source=W.src(["bb.kind_day"], json="/v1/stats/events?period=month&month=2026-11",
                      sql="SELECT kind, sum(events) AS events, sum(content_bytes) AS content_bytes\nFROM bb.kind_day\n"
@@ -738,8 +737,35 @@ def shared(i, j):
     return _I[(min(i, j), max(i, j))]
 
 
-OVERLAP = {"relays": TOP6, "sightings": EV6, "window": f"created {S.MONTH}",
-           "share": [[None if i == j else shared(i, j) / EV6[i] for j in range(6)] for i in range(6)]}
+# the 30 relays with the most events of the month: the six above, others, and the first of a fleet that copies its
+# events to each of its relays (one content group). The shares outside the six are made up, the same at every build.
+_OTHERS = ["relay.example.net", "inbox.example.com", "wot.example.net", "groups.example.com", "paid.example.org", "media.example.org",
+           "nordic.example.com", "offchain.pub", "asia.example.net", "archive.example.net", "local.example.org", "bridge.example.com",
+           "south.example.net", "games.example.org", "dev.example.com", "zap.example.net"]
+TOP30 = TOP6 + _OTHERS + [f"r{i:02d}.fleet.example" for i in range(1, 9)]
+EV30 = EV6 + [round(4_102_000 - k * 116_300 - (k * k * 731) % 9_000) for k in range(7)] + [2_904_118] + \
+    [round(2_871_000 - k * 78_400 - (k * k * 577) % 7_000) for k in range(8)] + [2_210_442 - 1_112 * k for k in range(8)]
+assert len(TOP30) == len(EV30) == 30 and EV30 == sorted(EV30, reverse=True)
+_ALONE = {"bridge.example.com": .04, "groups.example.com": .09, "games.example.org": .13}      # little of it is elsewhere
+
+
+def _shares30():
+    rnd = random.Random(30)
+    pull = [1.0 if h.endswith("fleet.example") else _ALONE.get(h, .35 + .6 * rnd.random()) for h in TOP30]
+    out = [[None] * 30 for _ in TOP30]
+    for i in range(30):
+        for j in range(i + 1, 30):
+            if j < 6:
+                both = shared(i, j)
+            elif i >= 22:
+                both = EV30[j] * .997
+            else:          # j has fewer events: how much of it is also on i falls with the size of i
+                both = EV30[j] * min(pull[i], pull[j]) * (.42 + .5 * EV30[i] / EV30[0]) * (.85 + .3 * rnd.random())
+            out[i][j], out[j][i] = both / EV30[i], both / EV30[j]
+    return out
+
+
+OVERLAP = {"relays": TOP30, "sightings": EV30, "window": f"created {S.MONTH}", "share": _shares30()}
 GROUPED = [("r01.fleet.example", 31, 2_210_442), ("a.relays.example.org", 6, 880_117),
            ("nostr-1.example.net", 2, 412_330), ("eu.relay.example.com", 2, 120_904)]
 STORED = 1000
@@ -801,8 +827,8 @@ def overlap_form(a_="", b_=""):
     return [W.field("month", "Created in", value="2026-11"),
             W.field("group_containment", "A group from", value="0.99", hint="containment both ways"),
             W.field("group_min_shared", "and at least", value="10000", hint="shared events"),
-            W.field("a", "One pair: relay", value=a_, hint="wss://…, with b", wide=True),
-            W.field("b", "and relay", value=b_, hint="wss://…, with a", wide=True)]
+            W.field("relay_a", "One pair: relay", value=a_, hint="wss://…, with relay_b", wide=True),
+            W.field("relay_b", "and relay", value=b_, hint="wss://…, with relay_a", wide=True)]
 
 
 def overlap_answer():
@@ -820,14 +846,14 @@ def contained_list(i=0):
     others = sorted((j for j in range(len(TOP6)) if j != i), key=lambda j: -shared(i, j))[:5]
     rows = [(W.relay("wss://" + TOP6[j]), n(shared(i, j)), shared(i, j) / EV6[i], "") for j in others]
     host = TOP6[i]
-    more = SEP.join(a(f"/stats/overlap?month=2026-11&a=wss://{h}", code_host(h)) for h in TOP6[1:4])
+    more = SEP.join(a(f"/stats/overlap?month=2026-11&relay_a=wss://{h}", code_host(h)) for h in TOP6[1:4])
     return W.block(
         "contained", f"Where the events of {code_host(host)} also are",
         W.ranked(("Relay", "Shared events", ""), rows)
         + W.cap(f"The share is of the {n(EV6[i])} events of {code_host(host)} in {d(S.MONTH)}: its five largest "
                 f"containments. The same list for {more}."),
         aside=f"by <code>created_at</code>, {d(S.MONTH)}", span=8,
-        source=W.src(["bb.overlap"], json=f"/v1/stats/overlap?month=2026-11&a=wss://{host}",
+        source=W.src(["bb.overlap"], json=f"/v1/stats/overlap?month=2026-11&relay_a=wss://{host}",
                      sql="SELECT relay_b, shared, a_in_b\nFROM bb.overlap\n"
                          f"WHERE month = '2026-11-01' AND relay_a = 'wss://{host}'\nORDER BY a_in_b DESC\nLIMIT 5;"))
 
@@ -836,7 +862,7 @@ def overlap_page():
     form = change_block("/stats/overlap", overlap_form(), periods("/stats/overlap", MONTH_LINKS, "month"),
                         note="No <code>as_of</code>: overlap keeps only its last state.")
     matrix = wide_only(W.block(
-        "matrix", f"The six relays with the most events, {d(S.MONTH)}",
+        "matrix", f"The {n(30)} relays with the most events, {d(S.MONTH)}",
         W.chart("stats-overlap"),
         aside=f"stored set: the {n(STORED)} relays with the most events of the month", span=12))
     pairs_of = [(TOP6[0], TOP6[1], shared(0, 1), EV6[0], EV6[1]),
@@ -874,12 +900,12 @@ def overlap_page():
 
 
 PAIR_A, PAIR_B = "relay.damus.io", "small.relay.example"
-PAIR_QS = f"a=wss://{PAIR_A}&b=wss://{PAIR_B}&since=2026-09&until=2026-11"
+PAIR_QS = f"relay_a=wss://{PAIR_A}&relay_b=wss://{PAIR_B}&since=2026-09&until=2026-11"
 PAIR_NOT_STORED = ["2026-09", "2026-10"]          # small.relay.example was outside the 1,000 relays with the most events
 
 
 def overlap_pair_page():
-    """Fields a and b: the stored item of one pair for each month of the filter, with events_a and events_b; a month
+    """Fields relay_a and relay_b: the stored item of one pair for each month of the filter, with events_a and events_b; a month
     where a relay is outside the stored set has no item, and not_stored names it with SQL recipe 13 (api.md#res-stats)."""
     json = f"/v1/stats/overlap?{PAIR_QS}"
     sh, ea, eb = 98_204, EV6[0], 98_812
@@ -906,14 +932,14 @@ def overlap_pair_page():
                                            *overlap_form(f"wss://{PAIR_A}", f"wss://{PAIR_B}")[3:]],
                         note="No <code>as_of</code>: overlap keeps only its last state.")
     return qpage("stats-overlap-pair.html", f"/stats/overlap?{PAIR_QS}", "Which relays hold the same events?", "spread",
-                 json=json, cli=f"bigbrotr stats overlap --since 2026-09 --until 2026-11 --a wss://{PAIR_A} --b wss://{PAIR_B}",
+                 json=json, cli=f"bigbrotr stats overlap --since 2026-09 --until 2026-11 --relay-a wss://{PAIR_A} --relay-b wss://{PAIR_B}",
                  facts=["one pair", f"{d('2026-09')} to {d(S.MONTH)}", "the last state"],
                  answer_=tiles, meaning_=OVERLAP_MEANING, main=[stored, form], details=[missing], how=OVERLAP_HOW,
-                 use_=use("overlap", f"2026-09..2026-11, a wss://{PAIR_A}, b wss://{PAIR_B}", "denominator none",
-                          f"overlap --since 2026-09 --until 2026-11 --a wss://{PAIR_A} --b wss://{PAIR_B}", json, as_of=False,
+                 use_=use("overlap", f"2026-09..2026-11, relay_a wss://{PAIR_A}, relay_b wss://{PAIR_B}", "denominator none",
+                          f"overlap --since 2026-09 --until 2026-11 --relay-a wss://{PAIR_A} --relay-b wss://{PAIR_B}", json, as_of=False,
                           sql_doc="api#sql-recipes"),
                  related_=OVERLAP_RELATED,
-                 state="one pair (a and b): the stored item, and the months not in the stored set",
+                 state="one pair (relay_a and relay_b): the stored item, and the months not in the stored set",
                  description=f"The events that {PAIR_A} and {PAIR_B} both held, {S.MONTH}. Data to {S.COMPLETE_TO}.")
 
 
@@ -936,6 +962,32 @@ def _bucket(p):
         cum += v
         if cum >= p * LIVE1:
             return label
+
+
+def _split(total, weights):
+    """A total in parts by weights, to the event."""
+    out = [int(total * w / sum(weights)) for w in weights]
+    out[0] += total - sum(out)
+    return out
+
+
+# The buckets of the document: they double to the longest delay of the month (38 days), each split by `late`. Under 2 s
+# is one column (client clocks have whole seconds). The bucket of 2,048 to 4,096 s holds the hour where late starts.
+_TO_HOUR = _split(DELAY[-2][1], [36, 22])
+_EDGES = [(2 ** i, 2 ** (i + 1)) for i in range(11, 22)]
+_W = {"sync": [4, 9, 14, 22, 31, 40, 38, 30, 22, 12, 4], "backdated": [6, 5, 5, 4, 5, 6, 5, 4, 3, 2, 1],
+      "unclassified": [22, 20, 16, 13, 11, 9, 8, 6, 5, 3, 1]}
+_LATE = {k: _split(LATE[k], w) for k, w in _W.items()}
+DELAY_BUCKETS = ([(None, 0, [DELAY[0][1], 0, 0, 0]), (0, 2, [DELAY[1][1], 0, 0, 0])]
+                 + [(2 ** i, 2 ** (i + 1), [v, 0, 0, 0]) for i, (_, v) in enumerate(DELAY[2:-2], 1)]
+                 + [(1024, 2048, [_TO_HOUR[0], 0, 0, 0])]
+                 + [(lo, hi, [_TO_HOUR[1] if lo == 2048 else 0, *[_LATE[k][i] for k in ("sync", "backdated", "unclassified")]])
+                    for i, (lo, hi) in enumerate(_EDGES)])
+assert sum(sum(v) for _, _, v in DELAY_BUCKETS) == LIVE1
+
+
+def delay_label(lo, hi):
+    return "before `created_at`" if lo is None else "< 2 s" if lo == 0 else f"{lo:,} to {hi:,} s"
 
 
 P50, P95 = _bucket(.5), _bucket(.95)
@@ -998,7 +1050,7 @@ def delay_kinds():
     rows = [[a(f"/kinds/{k}", d(k)), nm, n(v), a(f"/stats/delay?month=2026-11&kinds={k}", W.pct(u2 / v)), n(lt), n(bf)]
             for k, nm, v, u2, lt, bf in DELAY_KINDS]
     return W.block(
-        "kinds", f"By kind, {d(S.MONTH)}",
+        "by-kind", f"By kind, {d(S.MONTH)}",
         tbl([C("Kind", "key"), C("Name", "words", k="name"), C("First live arrivals", "num", k="live"),
              C("Under&nbsp;2&nbsp;s", "num", k="under 2 s"), C("Late", "num"), C("Before <code>created_at</code>", "num", k="before")], rows,
             size="mid", dense=True),
@@ -1397,13 +1449,14 @@ CHARTS = {
                                        "tip": "requests", "col_label": "Month", "col_value": "Kind 5",
                                        "more": [("Kind 62", [DEL62_THEN[m] for m in FULL])]}},
     "stats-overlap": {"form": "overlap", "src": ["bb.overlap"], "asof": S.AS_OF, "data": OVERLAP},
-    "stats-delay": {"form": "hbars", "src": ["bb.delay_first"], "asof": S.AS_OF, "src_line": False,
-                    "data": {"rows": [(lab, v, None, {P50: "half by here", P95: "95 % by here"}.get(lab))
-                                      for lab, v in DELAY],
+    "stats-delay": {"form": "doubling", "src": ["bb.delay_first"], "asof": S.AS_OF, "src_line": False,
+                    "data": {"buckets": DELAY_BUCKETS, "classes": ["under 1 h", "late: `sync`", "late: `backdated`", "late: `unclassified`"],
+                             "label": delay_label, "marks": [((0, 2), "half of the notes by here"), ((32, 64), "95 % by here")],
                              "what": "First live arrivals by delay after created_at",
-                             "above": "first live arrivals of kind 1; the buckets double up to 1,024 s",
-                             "below": "1,024 s = 17 min 4 s; 3,600 s = 1 h, where late starts",
-                             "tip": "events", "col_label": "Delay", "col_value": "Events"}},
+                             "above": "first live arrivals of kind 1, by the time after `created_at`",
+                             "below": "time after `created_at`, log scale: each column is twice as long as the one before; the column apart, "
+                                      "at the left: before `created_at`; a part is at least 2 px high",
+                             "tip": "events", "col_label": "Delay"}},
     "stats-behind-day": {"form": "columns", "src": ["bb.kind_day"], "api": "stats-behind-day", "asof": S.AS_OF,
                          "data": dict(BEHIND_DAYS, what="Events per created_at day, to the last day counted",
                                       above="events per day", below="`created_at` day (UTC), 2026; hatched: not counted "
@@ -1468,7 +1521,7 @@ API = {
     "stats-delay": ("/v1/stats/delay?month=2026-11&kinds=1",
                     "SELECT from_s, to_s, late, sum(events) AS events\nFROM bb.delay_first\n"
                     "WHERE month = '2026-11-01' AND kind = 1\nGROUP BY from_s, to_s, late\nORDER BY from_s, late;\n"
-                    "-- from_s NULL: before created_at; late makes 3,600 s or more"),
+                    "-- from_s NULL: before created_at; the page draws 0 to 1 s and 1 to 2 s as one column"),
     "stats-behind-day": ("/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                          "SELECT day, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
                          "GROUP BY day\nORDER BY day;"),

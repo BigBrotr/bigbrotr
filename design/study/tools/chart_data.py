@@ -490,10 +490,10 @@ FAMILIES = {"months": _FM, "low": (4,), "what": "Events per created_at month, by
 
 API = {
     "cover-curve": ("/v1/stats/relay-cover?month=2027-05", "SELECT pos, relay_url, events, share_cum\nFROM bb.relay_cover\nWHERE month = '2027-05-01'\nORDER BY pos;"),
-    "gone-causes": ("/v1/stats/removals?since=2026-06&until=2027-05", "SELECT month, retention, superseded, deleted, expired, not_classifiable, unexplained, audited\n"
+    "gone-causes": ("/v1/stats/gone?since=2026-06&until=2027-05", "SELECT month, retention, superseded, deleted, expired, not_classifiable, unexplained, audited\n"
                     "FROM bb.gone_month\nWHERE month >= '2026-06-01'\nORDER BY month;"),
     "families-months": ("/v1/stats/events?period=month&group=family&since=2026-05&until=2027-05",
-                        "SELECT toStartOfMonth(day) AS month, family, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-05-01'\n"
+                        "SELECT toStartOfMonth(day) AS month, family, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-05-01'\n"
                         "GROUP BY month, family\nORDER BY month, events DESC;"),
     "arrival-event": (f"/v1/events/{EID}/relays",
                       f"SELECT relay_url, method, first_seen, delay_ms\nFROM bb.sightings_of(id = '{EID}')\nORDER BY first_seen;"),
@@ -502,7 +502,7 @@ API = {
                         "  AND started >= now() - INTERVAL 7 DAY\nORDER BY relay_url, started;"),
     "meter-coverage": (f"/v1/events/{METER_EID}/relays", None),
     "health-relay": (f"/v1/relays/wss/relay.damus.io",
-                     f"SELECT day, rounds, answered, open_ok, read_ok, open_ms_p50, health\n"
+                     f"SELECT day, rounds, answered, open_ok, read_ok, open_p50_ms, health\n"
                      f"FROM bb.relay_health_day\nWHERE relay_url = '{DAMUS}' AND day >= today() - 29\nORDER BY day;"),
     "rounds": (f"/v1/relays/wss/relay.damus.io",
                f"SELECT type, at, status, reason, ms\nFROM bigbrotr.checks\nWHERE relay = (SELECT relay_id FROM bb.relay WHERE url = '{DAMUS}')\n  AND toDate(at) = '{{day}}'\nORDER BY at;"),

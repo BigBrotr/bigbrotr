@@ -4,8 +4,7 @@ plan: a read with a cap, the latest 20 requests of the key, their targets, and f
 after the request). The block says how many requests it counted.
 
 The words: "not returned when asked", never "deleted from the relay"; "still served", never "ignored the deletion":
-a relay may never have received the request. A target of a withheld kind is not named and not linked for an
-anonymous reader, and it is in no count of the page.
+a relay may never have received the request.
 
 File: author-deletions.html.
 """
@@ -24,7 +23,7 @@ ASKED, NOT_RETURNED, STILL_SERVED, UNKNOWN = 31, 22, 6, 3       # the events tha
 assert NOT_RETURNED + STILL_SERVED + UNKNOWN == ASKED
 DEL_ID = next(r[0] for r in E.ROWS if r[0].startswith("e83b5d1f"))     # the note of the event list that request 7a3e…9017 names
 LAST_DAY = datetime(2026, 12, 8)
-# the requests of the key, newest first: created_at, the number of targets (withheld kinds left out). The first eleven
+# the requests of the key, newest first: created_at, the number of targets. The first eleven
 # are of the last 90 days and name 31 events; the key has 14 kind 5 events in all.
 DAYS_90 = [("2026-12-04 10:12", 3), ("2026-11-28 19:40", 1), ("2026-11-19 08:03", 2), ("2026-11-02 21:15", 1),
            ("2026-10-27 06:50", 4), ("2026-10-21 17:22", 3), ("2026-10-13 12:05", 2), ("2026-10-02 09:31", 5),
@@ -34,7 +33,6 @@ assert sum(k for _, k in DAYS_90) == ASKED and len(DAYS_90) + len(DAYS_OLDER) ==
 SERVED_AT = {0, 2, 9, 14, 20, 27}          # the targets of the 90 days that a relay still served at the last check
 UNKNOWN_AT = {6, 17, 29}                   # those where no relay could be asked after the request
 assert len(SERVED_AT) == STILL_SERVED and len(UNKNOWN_AT) == UNKNOWN
-WITHHELD_IN = 1                            # the second request also names one event of kind 4: a withheld kind
 
 
 def _requests():
@@ -84,35 +82,31 @@ COLS = [C("Target", "key"), C("Not returned when asked", "val", k="not returned 
         C("Still served", "val", k="still served"), C("Unknown", "val", k="unknown")]
 
 
-def request_rows(requests, first=0, operator=False):
+def request_rows(requests):
     rows = []
-    for r, (req, at, targets) in enumerate(requests, first):
-        held = WITHHELD_IN if r == 1 else 0
-        k = len(targets) + held
+    for req, at, targets in requests:
+        k = len(targets)
         rows.append({"span": f"<b>Request</b> {E.short_link(req)} of {W.at(at)}{SEP}{n(k)} target{'s' if k != 1 else ''}",
                      "tdcls": "reqhead"})
         for eid, kind, (gone, gone_day), (served, served_day), unknown in targets:
             rows.append([f'{E.short_link(eid)} <span class="unit">kind</span> {a(f"/kinds/{kind}", d(kind))}',
                          relays_cell(gone, gone_day), relays_cell(served, served_day),
                          f'{n(unknown)} <span class="words">relays</span>'])
-        if held and not operator:           # not named, not linked, in no count
-            rows.append({"span": f"One more target, an event of a withheld kind: {S.WITHHELD_WORDS}.", "tdcls": "reqhead held"})
     return rows
 
 
-def deletions_block(operator=False):
+def deletions_block():
     earlier = len(REQUESTS) - SHOWN
     return W.provisional("q-143") + W.block(
         "deletions", "Deletion requests and what followed",
         W.say(f"The kind {d(5)} events of the author, and for each event that a request names: the relays that did not "
               "return it when they were asked after the request, the relays that still served it, and the relays where "
               "nothing is known. A relay may never have received the request.")
-        + W.table(COLS, request_rows(REQUESTS[:SHOWN], operator=operator), size="mid")
+        + W.table(COLS, request_rows(REQUESTS[:SHOWN]), size="mid")
         + W.fold(f"<span>The {n(earlier)} earlier requests</span>",
-                 W.table(COLS, request_rows(REQUESTS[SHOWN:], SHOWN, operator), size="mid"))
+                 W.table(COLS, request_rows(REQUESTS[SHOWN:]), size="mid"))
         + W.cap(f"Counted: all {n(len(REQUESTS))} deletion requests of this key; the read takes at most the latest "
-                f"{n(20)}. {n(len(DAYS_90))} of them are of the last {d(90)} days and name {n(ASKED)} events"
-                + ("" if operator else f", {AU.LEFT_OUT}") + "."),
+                f"{n(20)}. {n(len(DAYS_90))} of them are of the last {d(90)} days and name {n(ASKED)} events."),
         aside=f"newest first{SEP}to {W.day(S.COMPLETE_TO)}", span=12,
         source=W.src(["bb.events_of(author, kinds)", "bb.sightings_of(id)", "bb.transition", "bb.spot_check"], json=f"{AU.JSON}?last=90d",
                      sql=f"SELECT id, created_at, tags\nFROM bb.events_of(author = '{S.PUBKEY}', kinds = [5, 62])\n"

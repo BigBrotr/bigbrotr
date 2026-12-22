@@ -62,7 +62,7 @@ CHARTS["home-events-day-stale"] = dict(CHARTS["home-events-day"], asof=datetime(
                                       stale=True, api="home-events-day")
 API = {
     "home-events-day": ("/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
-                        "SELECT day, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
+                        "SELECT day, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
                         "GROUP BY day\nORDER BY day;"),
 }
 
@@ -135,7 +135,7 @@ def tiles(low=False, summary=True):
         dict(label=f"First live arrival of a note, {m}",
              num=a("/stats/delay?month=2026-11&kinds=1", f'<span class="unit">under&nbsp;</span>{q(2, "s")}'),
              lines=[f"for half of the notes{SEP}{W.pct(0.95, 0)} within {q(64, 's')}", f"of {n(14_204_118)} notes with a live arrival"]),
-        dict(label=f"Gone with no cause, {m}", num=a("/stats/removals?month=2026-11", W.pct(0.000011)),
+        dict(label=f"Gone with no cause, {m}", num=a("/stats/gone?month=2026-11", W.pct(0.000011)),
              spark="home-spark-gone",
              lines=[f"{n(3_410)} of {n(310_204_118)} ids asked again", f"on {n(1_204)} relays audited"]),
     ])
@@ -180,7 +180,7 @@ def changed(monitor=False):
     return W.provisional("q-108") + W.block("ov-changed", f"What changed since {since}", body,
                    aside=f'a line stands here when a change passes its <a href="{W.doc("statistics#thresholds")}">threshold</a>',
                    source=W.src(["bb.kind_day", "bb.relay"], json="/v1/stats/summary",
-                                sql="SELECT month, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-10-01' AND day < '2026-12-01'\n"
+                                sql="SELECT month, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-10-01' AND day < '2026-12-01'\n"
                                     "GROUP BY toYYYYMM(day) AS month\nORDER BY month;"))
 
 
@@ -196,8 +196,8 @@ def families():
     body = W.provisional("q-109") + W.ranked(("Family", "Events", f"Change on {d(PREV)}"), rows, rest=("others", W.big(OTHERS), OTHERS / total, ""))
     return W.block("ov-families", f"Events of {d(S.MONTH)} by family", body,
                    aside=f"by <code>created_at</code>{SEP}complete to {W.day(S.COMPLETE_TO)}", span=6,
-                   source=W.src(["bb.kind_day"], json="/v1/stats/events?period=month&month=2026-11&by=family",
-                                sql="SELECT kind, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-01' AND day < '2026-12-01'\n"
+                   source=W.src(["bb.kind_day"], json="/v1/stats/events?period=month&month=2026-11&group=family",
+                                sql="SELECT kind, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-01' AND day < '2026-12-01'\n"
                                     "GROUP BY kind\nORDER BY events DESC;\n-- the family of each kind: GET /v1/kinds"))
 
 
@@ -293,7 +293,7 @@ def pages():
                         f"{W.day('2026-12-09')} half an hour after midnight UTC. Until then no number of the network is "
                         "complete, so none is shown.")
              + "\n" + first_start_list())
-    out.append(W.Page("home-first-start.html", "/", "Home", first, home=True, as_of='<span class="words">—</span>',
+    out.append(W.Page("home-first-start.html", "/", "Home", first, home=True, as_of_words="no data yet",
                       disabled={"Events": "no event is stored yet", "Coverage": "no history session has ended yet",
                                 "Statistics": "the first complete insert day is 2026-12-09"},
                       state="a token holder, before the first complete insert day"))

@@ -313,7 +313,7 @@
 <span class="dim">…</span>
 <b>absent on 12 relays</b> <span class="dim">·</span> an ok history session covered 09:11:40 without it
 <span class="dim">…</span></pre><!-- /term -->
-<p><span class="tag mock">mockup</span> The presence lines of <code>bigbrotr event ID --absence</code>; the whole answer is on the <a href="terminal.html">terminal page</a>. 6 + 1 + 12 + <code>2,085</code> = <code>2,104</code>, the collected relays at that instant. A missing value for a known cause is one word of its own closed list, from the field <code>missing</code>: <code>not_recorded</code> (provenance off), <code>not_collected</code>, <code>not_audited</code>, <code>not_measured</code>, <code>not_kept_per_insert_day</code>, <code>over_budget</code>, <code>token_required</code>. For people it is the token with spaces: "not recorded".</p>
+<p><span class="tag mock">mockup</span> The presence lines of <code>bigbrotr event ID --absence</code>; the whole answer is on the <a href="terminal.html">terminal page</a>. 6 + 1 + 12 + <code>2,085</code> = <code>2,104</code>, the collected relays at that instant. A missing value for a known cause is one word of its own closed list, from the field <code>missing</code>: <code>not_recorded</code> (provenance off), <code>not_collected</code>, <code>not_audited</code>, <code>not_measured</code>, <code>not_kept_per_insert_day</code>, <code>over_budget</code>. For people it is the token with spaces: "not recorded".</p>
 
 <h3>Roles, status, alerts, admission, networks</h3>
 <table class="k2 v3">
@@ -409,7 +409,7 @@
 <tr><td><code>author NPUB</code></td><td data-label="What it does">An author's summary.</td><td data-label="Release">v0.4</td><td data-label="--json format"><code>bigbrotr.author/1</code></td></tr>
 <tr><td><code>coverage [--by relay|month]</code></td><td data-label="What it does">What was collected per relay and month, and what is unknown.</td><td data-label="Release">v0.4</td><td data-label="--json format"><code>bigbrotr.coverage/1</code></td></tr>
 <tr><td><code>query FILTER [--order created|arrival] [--count]</code></td><td data-label="What it does">Run a NIP-01 filter through the query core, as the API does.</td><td data-label="Release">v0.4</td><td data-label="--json format"><code>bigbrotr.events/1</code></td></tr>
-<tr><td><code>stats QUESTION</code></td><td data-label="What it does">The statistics, by the question: <code>events</code>, <code>replication</code>, <code>active-authors</code>, <code>delay</code>, <code>deletions</code>, <code>overlap</code>, <code>relay URL</code>.</td><td data-label="Release">v0.4</td><td data-label="--json format"><code>bigbrotr.stats.&lt;question&gt;/1</code></td></tr>
+<tr><td><code>stats QUESTION</code></td><td data-label="What it does">The statistics, by the question: <code>events</code>, <code>replication</code>, <code>authors</code>, <code>delay</code>, <code>deletions</code>, <code>overlap</code>, <code>relay URL</code>.</td><td data-label="Release">v0.4</td><td data-label="--json format"><code>bigbrotr.stats.&lt;question&gt;/1</code></td></tr>
 <tr><td><code>rank [PUBKEY] [--from KEY]</code></td><td data-label="What it does">The newest converged ranking run, one key in it, or the estimate from one key.</td><td data-label="Release">v0.10</td><td data-label="--json format"><code>bigbrotr.rank/1</code></td></tr>
 <tr><th scope="rowgroup" colspan="4">Data in and out</th></tr>
 <tr><td><code>import export DIR&nbsp;· import jsonl FILE --source NAME</code></td><td data-label="What it does">Import a folder written by <code>export</code>, or a JSONL file of signed events.</td><td data-label="Release">v0.4</td><td data-label="--json format"><code>bigbrotr.import/1</code></td></tr>
@@ -785,14 +785,14 @@ Nothing was started.
 <tr><td><code>GET /v1/events/{id}/relays</code></td><td data-label="Returns">every collected relay with its presence word and proof; <code>presence=absent</code> or <code>unknown</code> lists the others</td><td data-label="Data from">v0.3</td></tr>
 <tr><td><code>GET /v1/events?…</code></td><td data-label="Returns">a page of events, newest first, or by arrival</td><td data-label="Data from">v0.4</td></tr>
 <tr><td><code>POST /v1/events/query</code></td><td data-label="Returns">the same, with a NIP-01 filter in the body</td><td data-label="Data from">v0.4</td></tr>
-<tr><td><code>GET /v1/count?…</code></td><td data-label="Returns">an exact count and its basis</td><td data-label="Data from">v0.4</td></tr>
+<tr><td><code>GET /v1/events/count?…</code></td><td data-label="Returns">an exact count and its basis</td><td data-label="Data from">v0.4</td></tr>
 <tr><td><code>GET /v1/relays?…</code></td><td data-label="Returns">a page of relays with filters, and the counts of the registry</td><td data-label="Data from">v0.3</td></tr>
 <tr><td><code>GET /v1/relays/counts?by=…</code></td><td data-label="Returns">the number of relays per state, health, network or country</td><td data-label="Data from">v0.3</td></tr>
 <tr><td><code>GET /v1/relays/{relay}</code></td><td data-label="Returns">one relay; <code>{relay}</code> is the scheme, then the URL after <code>://</code></td><td data-label="Data from">v0.3</td></tr>
-<tr><td><code>GET /v1/relays/{relay}/-/sessions</code>, <code>…/-/checks</code>, <code>…/-/docs</code></td><td data-label="Returns">the sessions, the checks over time, the NIP-11 document versions of one relay</td><td data-label="Data from">v0.3; docs v0.5</td></tr>
+<tr><td><code>GET /v1/relays/{relay}/-/sessions</code>, <code>…/-/checks</code>, <code>…/-/nip11</code></td><td data-label="Returns">the sessions, the checks over time, the NIP-11 document versions of one relay</td><td data-label="Data from">v0.3; nip11 v0.5</td></tr>
 <tr><td><code>GET /v1/coverage?…</code></td><td data-label="Returns">history coverage of the collected relays, per relay or per month</td><td data-label="Data from">v0.4</td></tr>
 <tr><td><code>GET /v1/authors/{pubkey}</code></td><td data-label="Returns">profile, counts per kind, follows, declared relays with the outbox check, where events are found</td><td data-label="Data from">v0.4</td></tr>
-<tr><td><code>GET /v1/stats/{question}</code></td><td data-label="Returns">one statistics question: <code>events</code>, <code>replication</code>, <code>active-authors</code>, <code>delay</code>, <code>deletions</code>, <code>overlap</code>, <code>relays/{relay}</code>; more from v0.8 and v0.10</td><td data-label="Data from">v0.4</td></tr>
+<tr><td><code>GET /v1/stats/{question}</code></td><td data-label="Returns">one statistics question: <code>events</code>, <code>replication</code>, <code>authors</code>, <code>delay</code>, <code>deletions</code>, <code>overlap</code>, <code>relays/{relay}</code>; more from v0.8 and v0.10</td><td data-label="Data from">v0.4</td></tr>
 <tr><td><code>GET /v1/rank?…</code></td><td data-label="Returns">the keys of the newest converged ranking run</td><td data-label="Data from">v0.10</td></tr>
 <tr><td><code>GET /v1/status</code>, <code>GET /v1/config</code></td><td data-label="Returns">the verdict and the roles; the loaded configuration without secrets. Operator only; read PostgreSQL, so they answer with ClickHouse down.</td><td data-label="Data from">v0.3</td></tr>
 <tr><td><code>GET /openapi.json</code>, <code>/docs</code>, <code>/docs/problems</code></td><td data-label="Returns">OpenAPI 3.1 generated from the code; the reference; the error types</td><td data-label="Data from">v0.6</td></tr>
@@ -864,10 +864,11 @@ x-bigbrotr-as-of-ms: 1812014043104
   "sightings": { "rows": 7, "first_seen_ms": 1812013900418, "first_live_ms": 1812013900418,
                  "by_method": { "live": 5, "req": 1, "neg": 1 } },
   "presence": { "at_ms": 1812014043104, "relays": 2104,
-                "served": 6, "announced": 1, "absent": 12, "stopped": null, "unknown": 2085,
-                "stopped_by_cause": null,
+                "served": 6, "announced": 1, "absent": 12, "gone": null, "unknown": 2085,
+                "gone_by_cause": null,
                 "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5, "restricted_kind": 0, "removed": 0 } },
-  "marks": { "deleted": false, "expired": false, "vanished": false, "replaced": false },
+  "marks": { "deletion_requested": false, "vanish_requested": false,
+             "expired": false, "replaced": false },
   "missing": {},
   "links": { "relays": "/v1/events/5c8e04b7…6071/relays" },
   "as_of_ms": 1812014043104
@@ -886,8 +887,8 @@ x-bigbrotr-as-of-ms: 1812014043104
       "first_seen_ms": 1812013901030, "delay_ms": 1030, "session": 9100402, "transitions": [] }
   ],
   "provenance": "all",
-  "presence": { "relays": 2104, "served": 6, "announced": 1, "absent": 12, "stopped": null, "unknown": 2085,
-                "stopped_by_cause": null,
+  "presence": { "relays": 2104, "served": 6, "announced": 1, "absent": 12, "gone": null, "unknown": 2085,
+                "gone_by_cause": null,
                 "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5, "restricted_kind": 0, "removed": 0 } },
   "next": "eyJrIjpbMTgxMjAxMzkwMTAzMCwid3NzOi8vbm9zLmxvbCJdLCJmIjoiN2MxYSJ9",
   "plan": "id_index",
@@ -961,7 +962,7 @@ GET /v1/events/5c8e04b7…6071/relays?presence=unknown&amp;limit=1</pre>
 <thead><tr><th>Field</th><th><code>0</code> means</th><th><code>null</code> means</th></tr></thead>
 <tbody>
 <tr><td><code>presence.absent</code></td><td data-label="0 means">no closed session proves that a relay lacked it</td><td data-label="null means"><code>presence</code> itself is <code>null</code> when provenance was off (<code>missing</code>: <code>not_recorded</code>)</td></tr>
-<tr><td><code>presence.stopped</code></td><td data-label="0 means">no relay that served it stopped serving it</td><td data-label="null means">no audit has run yet (before v0.5)</td></tr>
+<tr><td><code>presence.gone</code></td><td data-label="0 means">no relay that served it stopped serving it</td><td data-label="null means">no audit has run yet (before v0.5)</td></tr>
 <tr><td><code>delay_ms</code></td><td data-label="0 means">first seen in the same millisecond as <code>created_at</code></td><td data-label="null means">the sighting is not <code>live</code></td></tr>
 <tr><td><code>events_30d</code></td><td data-label="0 means">sessions were open and saw nothing</td><td data-label="null means">the statistics do not exist yet (before v0.4)</td></tr>
 <tr><td><code>latest.write</code></td><td data-label="0 means">–</td><td data-label="null means">the check did not run</td></tr>

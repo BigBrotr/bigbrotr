@@ -67,7 +67,11 @@ def keys_block(stale=False, public=False):
     edited = {"census.publish.enabled": ("<code>true</code>", "bigbrotr.toml:34")} if stale else {}
     if public:                      # one key opens the installation to anonymous readers: the file has its own hash
         edited["serve.access"] = ("<code>\"public\"</code>", "bigbrotr.toml:38")
+        edited["census.asn_database"] = ("<code>\"/geo/asn.mmdb\"</code>", "bigbrotr.toml:32")     # /about names the AS
     keys = list(KEYS)
+    if public:                      # /about says that the write probe is on
+        i = next(j for j, k in enumerate(keys) if k[0] == "census.geo_database")
+        keys.insert(i, ("census.write_probe", "<code>true</code>", "bigbrotr.toml:30"))
     if stale:                       # publish on needs its relays (config.md#census): the edit wrote both lines
         i = next(j for j, k in enumerate(keys) if k[0] == "census.publish.enabled") + 1
         keys.insert(i, ("census.publish.relays", "<code>[\"wss://relay.damus.io\", \"wss://nos.lol\"]</code>", "bigbrotr.toml:35"))
@@ -149,8 +153,7 @@ def change_block():
 
 
 PUBLIC_PAGES = ("the home, the relay list and each relay page, the comparison of relays, an event and the event list, an author, "
-                "the kinds, coverage, the statistics, the relays by country and network, About")
-WITHHELD = ", ".join(d(k) for k in S.WITHHELD_KINDS)
+                "the kinds, coverage, the statistics, the relays by country and network, About; the ranking from v0.10")
 
 
 def anon_block(public=False):
@@ -158,14 +161,13 @@ def anon_block(public=False):
     of one anonymous request and the quota per address, the relay interface, the contact. An operator reads it before
     the installation is opened: in private mode the block says "Nothing", then what `access = "public"` would open."""
     rows = [
-        ("pages", PUBLIC_PAGES, "never: status, configuration, the ranking, the login of another reader"),
-        ("resources", "<code>/v1/meta</code>, <code>/v1/events</code>, <code>/v1/count</code>, <code>/v1/relays</code>, "
-                      "<code>/v1/coverage</code>, <code>/v1/authors</code>, <code>/v1/stats</code>",
-         "never: <code>/v1/status</code>, <code>/v1/config</code>, <code>/v1/rank</code>, <code>/metrics</code>, SQL"),
-        ("withheld kinds", f"counts only, for the {n(len(S.WITHHELD_KINDS))} encrypted and restricted kinds: {WITHHELD}",
-         f"no list of such events and none per author: they are “{S.WITHHELD_WORDS}”"),
-        ("marked events", "an event that its author asked to delete or to vanish, or that expired: its metadata and the mark",
-         "never its content, tags or signature"),
+        ("pages", PUBLIC_PAGES, "never: status and configuration"),
+        ("resources", "<code>/v1/meta</code>, <code>/v1/events</code>, <code>/v1/events/count</code>, <code>/v1/relays</code>, "
+                      "<code>/v1/coverage</code>, <code>/v1/authors</code>, <code>/v1/stats</code>; <code>/v1/rank</code> from v0.10",
+         "never: <code>/v1/status</code>, <code>/v1/config</code>, <code>/metrics</code>, SQL, a token or another credential"),
+        ("the record", "as it is stored: every kind at its level, and an event that its author asked to delete or to vanish, or "
+                       "that expired, with its mark",
+         f"a kind at level <code>lean</code> has no content for any reader: the encrypted kinds, and kind {d(7)}"),
         ("one request", f"at most {q(20, 'M')} rows read{SEP}{q(5, 's')}{SEP}{q(1, 'GB')} of memory",
          f"{n(8)} anonymous queries at once; a wider question answers <code>422</code>, a full queue <code>503 busy</code>"),
         ("one address", f"{q(200, 'M')} rows read a minute{SEP}{n(4)} requests at once",

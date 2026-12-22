@@ -6,8 +6,7 @@ documents of two accepted questions of the statistics plan: the kind registry (q
 family) and the authors per kind (q-110). Fields provisional for both.
 
 Files: kinds.html (the list), kind.html (kind 30023), kind-skip.html (a kind at level `skip`: not collected),
-kind-unnamed.html (a number with no name in the registry), kind-withheld.html (a withheld kind, an anonymous
-reader: its counts, and "listed for the operator only" in place of the link to its events).
+kind-unnamed.html (a number with no name in the registry).
 """
 import sample as S
 import web as W
@@ -138,7 +137,7 @@ def list_page():
                               title="What the columns count"),
                       aside=f"{n(S.COVERAGE_MONTH['relays_covered'])} of {n(S.COVERAGE_MONTH['relays_collected'])} collected relays covered {d(S.MONTH)}",
                       source=W.src(["bb.kind_day"], json=LIST_JSON,
-                                   sql="SELECT kind, name, nip, family, sum(n) AS events\nFROM bb.kind_day\n"
+                                   sql="SELECT kind, name, nip, family, sum(events) AS events\nFROM bb.kind_day\n"
                                        "WHERE day >= '2026-11-01' AND day < '2026-12-01'\nGROUP BY kind, name, nip, family\nORDER BY events DESC;")))
     return W.Page("kinds.html", "/kinds", "Kinds", body, place=None, json=LIST_JSON, operator=False, public=True,
                   cli=f"bigbrotr stats events --period month --month {S.MONTH} --group kind",
@@ -175,10 +174,19 @@ CHARTS["kind-30023-months"] = {
     "form": "hbars", "src": ["bb.kind_day", "bb.coverage_month"], "api": "kind-30023-months", "asof": S.AS_OF,
     "data": {"rows": month_rows(), "what": "Events of kind 30023 per created_at month",
              "above": "events per `created_at` month; hatched: low coverage; outlined: the month so far",
-             "tip": "events", "col_label": "Month", "col_value": "Events",
-             "more": [("Keys", [K_KEYS[m] or round(K[7] * 0.6) for m in MONTHS] + [3_310])]}}
+             "tip": "events", "col_label": "Month", "col_value": "Events"}}
+CHARTS["kind-30023-keys"] = {
+    "form": "hbars", "src": ["bb.author_volume_month", "bb.coverage_month"], "api": "kind-30023-keys", "asof": S.AS_OF,
+    "data": {"rows": [(m, K_KEYS[m] or round(v * 0.24), mark, note) for m, v, mark, note in month_rows()[:-1]]
+             + [(S.MONTH_OPEN, 3_310, "open", f"so far, to {S.COMPLETE_TO}")],
+             "what": "Keys that signed an event of kind 30023 per created_at month",
+             "above": "keys with an event of the kind in the month; hatched: low coverage; outlined: the month so far",
+             "tip": "keys", "col_label": "Month", "col_value": "Keys"}}
+API["kind-30023-keys"] = (f"/v1/stats/authors-per-kind?kinds=30023&since=2025-12&until={S.MONTH_OPEN}",
+                          "SELECT month, authors\nFROM bb.author_volume_month\n"
+                          "WHERE scope = 'kind' AND kind = 30023 AND month >= '2025-12-01'\nORDER BY month;")
 API["kind-30023-months"] = (f"/v1/stats/events?period=month&kinds=30023&since=2025-12&until={S.MONTH_OPEN}",
-                            "SELECT toStartOfMonth(day) AS month, sum(n) AS events\nFROM bb.kind_day\n"
+                            "SELECT toStartOfMonth(day) AS month, sum(events) AS events\nFROM bb.kind_day\n"
                             "WHERE kind = 30023 AND day >= '2025-12-01'\nGROUP BY month\nORDER BY month;")
 CHARTS["kind-spark-events"] = {"form": "spark", "data": series(K[5], K[6], 30023)}
 CHARTS["kind-spark-keys"] = {"form": "spark", "data": [None, None] + [K_KEYS[m] for m in MONTHS[1:]]}
@@ -199,7 +207,7 @@ def held_block(kind, rows, total, span=6):
                            "in the month; one event can be on many relays."),
                    aside="events seen on each relay", span=span,
                    source=W.src(["bb.relay_kind_month"], json=f"/v1/stats/relays?kinds={kind}&month={S.MONTH}",
-                                sql=f"SELECT relay_url, n AS events\nFROM bb.relay_kind_month\nWHERE kind = {kind} AND month = 202611\n"
+                                sql=f"SELECT relay_url, events\nFROM bb.relay_kind_month\nWHERE kind = {kind} AND month = 202611\n"
                                     "ORDER BY events DESC\nLIMIT 10;"))
 
 
@@ -230,17 +238,19 @@ def kind_page():
     ], "The kind in four numbers")
     months = W.block("months", "Events per month", W.chart("kind-30023-months"),
                      aside=f"by <code>created_at</code>{SEP}complete to {W.day(S.COMPLETE_TO)}", span=6)
+    keys_month = W.provisional("q-110") + W.block("keys", "Keys per month", W.chart("kind-30023-keys"),
+                                                  aside=f"by <code>created_at</code>{SEP}complete to {W.day(S.COMPLETE_TO)}", span=6)
     latest = W.block("latest", "The events", W.say(
         f"{a(f'/events?kinds={kind}', f'The latest events of kind {kind}')}, newest first, with the count of the filter. "
         f"The events of the month: {a(f'/events?kinds={kind}&since=2026-11-01&until=2026-11-30', n(ev))}."),
         source=W.src(["bb.event"], json=f"/v1/events?kinds={kind}",
                      sql=f"SELECT id, pubkey, created_at\nFROM bb.event\nWHERE kind = {kind} AND created_at >= 1796083200\n"
-                         "ORDER BY created_at DESC\nLIMIT 50;"))
+                         "ORDER BY created_at DESC\nLIMIT 50;"), span=6)
     body = (kind_head(kind, name, nip, [f"family {a('/kinds?family=long-form', 'Long-form')}", f"class {d('addressable')}",
                                         f"level {level_cell(level)}"], json)
-            + tiles + W.grid(months, held_block(kind, HELD, ev)) + latest + how_block(kind))
+            + tiles + W.grid(months, keys_month, held_block(kind, HELD, ev), latest) + how_block(kind))
     return W.Page("kind.html", f"/kinds/{kind}", f"Kind {kind} · {name}", body, json=[json, f"/v1/stats/replication?kinds={kind}",
-                                                                                   f"/v1/stats/delay?kinds={kind}"],
+                                                                                   f"/v1/stats/delay?kinds={kind}", f"/v1/stats/authors-per-kind?kinds={kind}"],
                   operator=False, public=True, cli=f"bigbrotr stats events --period month --kinds {kind}",
                   description=f"{ev:,} events and {keys:,} keys in {S.MONTH}. Data to {S.COMPLETE_TO}.",
                   state="one kind: events and keys per month, where it is held")
@@ -276,38 +286,12 @@ def unnamed_page():
                     "and the family are not known. The class follows from the number alone (NIP-01).")
             + W.block("latest", "The events", W.say(a(f"/events?kinds={kind}", f"The latest events of kind {kind}") + ", newest first."),
                       source=W.src(["bb.kind_day"], json=json,
-                                   sql=f"SELECT toStartOfMonth(day) AS month, sum(n) AS events\nFROM bb.kind_day\nWHERE kind = {kind}\nGROUP BY month\nORDER BY month;"))
+                                   sql=f"SELECT toStartOfMonth(day) AS month, sum(events) AS events\nFROM bb.kind_day\nWHERE kind = {kind}\nGROUP BY month\nORDER BY month;"))
             + how_block(kind))
     return W.Page("kind-unnamed.html", f"/kinds/{kind}", f"Kind {kind}", body, json=json, operator=False, public=True,
                   description=f"{ev:,} events and {keys:,} keys in {S.MONTH}. Data to {S.COMPLETE_TO}.",
                   state="a number with no name in the kind registry: the counts, no name")
 
 
-def withheld_page():
-    kind, name, nip, family, level, ev, prev, keys = next(k for k in KINDS if k[0] == 4)
-    json = f"/v1/stats/events?period=month&kinds={kind}"
-    figs = W.provisional("q-110") + W.figs([
-        (f"Events seen, {d(S.MONTH)}", n(ev), W.change(ev / prev - 1, d(PREV), n(prev))),
-        (f"Keys that signed it, {d(S.MONTH)}", n(keys), "the count of a month; no key is listed"),
-        (f"Relays seen holding one, {d(S.MONTH)}", W.unknown("restricted kind"), "relays serve it only to the keys it names"),
-    ], "The kind in numbers")
-    body = (kind_head(kind, name, nip, [f"family Direct messages", f"class {d('regular')}", f"level {level_cell(level)}",
-                                        "encrypted kind", "restricted kind"], json)
-            + figs
-            + W.notice("note", f"The events of kind {kind}: {S.WITHHELD_WORDS}",
-                       f"Kind {d(kind)} is one of the {n(len(S.WITHHELD_KINDS))} withheld kinds: the encrypted and the "
-                       "restricted kinds. An anonymous reader gets their counts over all collected relays together, for a "
-                       "day or a month that has ended. Per relay, per author, by id or tag, and for the running month the "
-                       "page says these words in place of a count. No page lists such events.",
-                       "The ciphertext is not kept (level <code>lean</code>): the id, the time, the tags and the signature "
-                       "are. BigBrotr never decrypts.",
-                       f"Why: {a('/about', 'About')}.")
-            + how_block(kind, ["A restricted kind is in no replication, removal or presence statistic: relays serve it only "
-                               "to the keys it names, so its absence cannot be shown."]))
-    return W.Page("kind-withheld.html", f"/kinds/{kind}", f"Kind {kind} · {name}", body, json=json, operator=False, public=True,
-                  description=f"{ev:,} events and {keys:,} keys in {S.MONTH}. Data to {S.COMPLETE_TO}.",
-                  state="a withheld kind, an anonymous reader: the counts; its events are listed for the operator only")
-
-
 def pages():
-    return [list_page(), kind_page(), skip_page(), unnamed_page(), withheld_page()]
+    return [list_page(), kind_page(), skip_page(), unnamed_page()]

@@ -34,7 +34,7 @@ GROUP BY health;</pre></details></span></div>
 <!-- fields provisional: q-108 --><section class="block" id="ov-changed" aria-labelledby="h-ov-changed">
   <div class="head"><h2 id="h-ov-changed">What changed since <span class="d nowrap">2026-12-01</span></h2><span class="aside">a line stands here when a change passes its <a href="https://bigbrotr.com/docs/0.6/statistics#thresholds">threshold</a></span></div>
   <ul class="changes"><li><a class="url" href="/relays/wss/nostr.oxtr.dev"><span>wss://</span><span class="h">nostr.oxtr.dev</span></a> has not answered for <span class="q">3<span class="unit"> d</span></span></li></ul>
-  <div class="src"><span>bb.kind_day</span><span>bb.relay</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/stats/summary">JSON</a><details><summary>SQL</summary><pre>SELECT month, sum(n) AS events
+  <div class="src"><span>bb.kind_day</span><span>bb.relay</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/stats/summary">JSON</a><details><summary>SQL</summary><pre>SELECT month, sum(events) AS events
 FROM bb.kind_day
 WHERE day &gt;= &#x27;2026-10-01&#x27; AND day &lt; &#x27;2026-12-01&#x27;
 GROUP BY toYYYYMM(day) AS month

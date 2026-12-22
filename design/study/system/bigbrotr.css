@@ -903,9 +903,17 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .q.q4 { background: var(--q4); color: var(--q4-ink); }
 .q.q5 { background: var(--q5); color: var(--q5-ink); }
 .ramp-key { margin: var(--s-2) 0 0; }
-.ramp-key > span:first-child { flex: 0 0 100%; }   /* the words on their own line (under the measure), the steps under them */
+.ramp-key > span:first-child { flex: 0 0 100%; box-sizing: border-box; padding-right: max(0px, 100% - var(--measure)); }   /* the words on their own line (under the measure), the steps under them */
 .ramp-key .q { display: inline-block; padding: 1px 8px; font-size: var(--text-xs); }
 @media (max-width: 560px) { .ch-matrix td { width: 44px; height: 30px; padding: 0 6px; } .ch-matrix td.ev { padding-left: var(--s-3); } } /* the cells keep room between the numbers; the table scrolls sideways */
+
+/* the matrix of many relays: squares of the same ramp, with no number in them; one size, so a narrow box scrolls it */
+.ch-mx { display: block; }
+.ch-mx .q1 { fill: var(--q1); }
+.ch-mx .q2 { fill: var(--q2); }
+.ch-mx .q3 { fill: var(--q3); }
+.ch-mx .q4 { fill: var(--q4); }
+.ch-mx .q5 { fill: var(--q5); }
 
 /* ---------- the forms of the reader's pages ---------- */
 /* the parts of a stack: the data colours in their order; the name of each part stands beside it (a colour never works
@@ -916,6 +924,11 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .ch .cp-4 { --c: var(--d4); }
 .ch .cp-5 { --c: var(--d5); }
 .ch .cp-6 { --c: var(--d6); }
+/* the classes of a delay column: on time in ink, the three classes of a late arrival in the data colours */
+.ch .dc-1 { --c: var(--ink-2); }
+.ch .dc-2 { --c: var(--d1); }
+.ch .dc-3 { --c: var(--d2); }
+.ch .dc-4 { --c: var(--d3); }
 /* small multiples: a grid of small charts on one x axis, each with its own y from 0 */
 .ch-mults { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--s-4) var(--s-5); }
 .mult { min-width: 0; }

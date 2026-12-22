@@ -2,22 +2,15 @@
 link with the cursor, and the count with its basis (web.md#events, api.md#res-events, api.md#query-encoding).
 
 A column that would hold one value on every row is not drawn: Author with one author in the filter, Kind with one
-kind. The folded filter line prints `since` and `until` as dates. A marked event stays in the list with its mark
-beside its level; an anonymous reader sees it without content. A filter that selects a withheld kind, from an
-anonymous reader, draws no row of that kind and says "listed for the operator only"; the count stands only for all
-collected relays together and a day or a month that has ended.
+kind. The folded filter line prints `since` and `until` as dates. A marked event stays in the list as it is stored,
+with its content and with its mark beside its level, for every reader.
 
 Files: events.html (an anonymous reader: an author's notes and articles, newest first), events-arrival.html (by
 arrival, the last page: "check for new events"), events-too-broad.html (422 query-too-broad: the fields to add, as
-links), events-skip-kind.html (a kind that this installation does not collect), events-cursor-mismatch.html (400),
-events-withheld.html (an anonymous reader, a withheld kind over a month that has ended, over all relays: the words and
-the count), events-withheld-author.html (the same kind with an author in the filter: the words, no count),
-events-withheld-mixed.html (a withheld kind and another kind in a filter that names a relay: the rows of the other
-kind, the words, no count).
+links), events-skip-kind.html (a kind that this installation does not collect), events-cursor-mismatch.html (400).
 """
 import hashlib
 from datetime import datetime, timezone
-from urllib.parse import quote
 
 import sample as S
 import web as W
@@ -69,10 +62,7 @@ FHASH = "44e0c1f9a2b7d356"       # the filter hash of this filter (api.md#res-ev
 CURSOR = W.cursor([ROWS[9][1], ROWS[9][0]], FHASH)      # the last row of the page (created_at, full id) and the filter hash
 
 
-def content_cell(text, level, hidden=None):
-    """hidden: the words of a mark that holds the content back from an anonymous reader (web.md#events)."""
-    if hidden:
-        return f'<span class="muted">not shown: {hidden}</span>'
+def content_cell(text, level):
     if level != "full":
         return W.unknown("content not kept")        # the Level column says which level
     if not text:                                   # a relay list or a deletion request: the data is in the tags
@@ -90,15 +80,11 @@ def kind_cell(kind):
 
 # The marks of an item, beside its level, in the words of the vocabulary (marks of the item, api.md#res-events).
 MARKS = {DEL_ID: "deletion requested", OLD_ID: "replaced"}
-# a mark that holds the content, the tags and the signature back from an anonymous reader in public mode
-HELD_BACK = {"deletion requested": "the author asked to delete it", "vanish requested": "the author asked to vanish",
-             "expired": "expired"}
 
 
-def events_table(rows, with_author=True, with_kind=True, public=False):
+def events_table(rows, with_author=True, with_kind=True):
     """The rows of an event list. with_author, with_kind: a column that would hold one value on every row is not
-    drawn (one author in the filter, one kind). public: an anonymous reader in public mode sees an item marked
-    deletion requested, vanish requested or expired without its content."""
+    drawn (one author in the filter, one kind)."""
     cols = [C("<code>created_at</code>", "time", k="created_at")]
     if with_kind:
         cols.append(C("Kind", "val", r=True))
@@ -111,8 +97,7 @@ def events_table(rows, with_author=True, with_kind=True, public=False):
         if with_author:
             cells.append(author_cell())
         mark = MARKS.get(eid)
-        hidden = HELD_BACK.get(mark) if public else None
-        cells += [content_cell(text, level, hidden), d(level) + (f'{SEP}<span class="words">{mark}</span>' if mark else ""),
+        cells += [content_cell(text, level), d(level) + (f'{SEP}<span class="words">{mark}</span>' if mark else ""),
                   short_link(eid)]
         out.append(cells)
     return W.table(cols, out, size="wide")
@@ -160,7 +145,7 @@ def filter_form(values, order="created"):
 def count_line(count, basis, extra="", count_qs=None, words="events match"):
     """The count of the filter, exact. Its basis is a word for a researcher: it is in the title of the count and in
     the JSON, not in the line."""
-    js = f"{SEP}<a href=\"/v1/count?{W.esc(count_qs)}\"><span class=\"nowrap\">count as JSON</span></a>" if count_qs else ""
+    js = f"{SEP}<a href=\"/v1/events/count?{W.esc(count_qs)}\"><span class=\"nowrap\">count as JSON</span></a>" if count_qs else ""
     return W.say(f'<span title="basis: {W.esc(basis)}">{n(count)} {words}</span>{SEP}exact{extra}{js}')
 
 
@@ -179,7 +164,7 @@ def events_page():
            "WHERE created_at >= 1793491200\nORDER BY created_at DESC, id ASC\nLIMIT 10;")
     blk = W.block("list", "Events",
                   count_line(21, "distinct ids, events key", count_qs=f"authors={S.NPUB}&kinds=1,30023&since=1793491200")
-                  + events_table(ROWS[:10], with_author=False, public=True)      # one author in the filter: no Author column
+                  + events_table(ROWS[:10], with_author=False)      # one author in the filter: no Author column
                   + W.pager(f"events {d(1)} to {d(10)} of {n(21)}", f"/events?{QS}&cursor={CURSOR}", sizes=sizes(QS)),
                   aside=f"newest first{SEP}{d('created_at')} DESC, id ASC",
                   source=src_events(QS, sql))
@@ -227,7 +212,7 @@ def arrival_page():
                   # a count of every kind-1 event is over the budget as distinct ids: it reads the statistics table (api.md#counts)
                   + W.say(f'<span title="basis: the statistics table, stats.events">{n(418_204_117)} events of kind {d(1)} seen</span>'
                           f"{SEP}complete to {W.day(S.COMPLETE_TO)}{SEP}"
-                          f"<a href=\"/v1/count?kinds=1\"><span class=\"nowrap\">count as JSON</span></a>")
+                          f"<a href=\"/v1/events/count?kinds=1\"><span class=\"nowrap\">count as JSON</span></a>")
                   + rows_html + check
                   + W.cap(f"The next page is empty until new events arrive; it keeps the same cursor. Asking more often than "
                           f"the write epoch ({q(2, 's')}) gets nothing new. No SQL view walks by arrival: the API reads "
@@ -281,7 +266,7 @@ def skip_kind_page():
                   W.say(W.unknown("not collected") + f": no count, no table. Kind {d(20001)} is not in the counts and in no "
                         "statistic by kind. The document says so: <code>skipped_kinds</code> is <code>[20001]</code>, "
                         "<code>items</code> is <code>null</code> and <code>missing</code> names it “not collected”; "
-                        "<code>/v1/count</code> answers a <code>count</code> of <code>null</code> the same way.")
+                        "<code>/v1/events/count</code> answers a <code>count</code> of <code>null</code> the same way.")
                   + W.say(f"A filter with other kinds too lists them, and this line stands above the list for kind "
                           f"{d(20001)}, from <code>skipped_kinds</code>."),
                   source=W.src([], json=f"/v1/events?{qs}", words="the level rule of <code>/v1/meta</code>", pg=True))
@@ -311,126 +296,5 @@ def cursor_mismatch_page():
                   state="400 cursor-filter-mismatch: a cursor sent with another filter")
 
 
-# ---------------------------------------------------------------- a withheld kind, an anonymous reader in public mode
-# An anonymous reader sees a count of a withheld kind only over all collected relays together, for a UTC day or month
-# that has ended. Never per relay, never per author, id, coordinate or tag, never for the running period. A filter
-# that names one of them gets the words and no count (web.md#withheld). A token holder sees the detail.
-WITHHELD_MONTH = 402_118          # events of kind 4 seen in the last complete month: the number of the kind page
-SUB = ["order: newest first", "the fields of a NIP-01 filter", "the URL is the filter"]
-# the field and the missing word of the rule are not in api.md yet (web.md#words): the mark of a provisional part
-WITHHELD_MARK = W.provisional("anonymous.withheld_kinds", "missing token_required")
-
-
-def withheld_line(kind, count_words=None):
-    """The line of a withheld kind in an event list: the kind and the words, and the count where the rule gives one.
-    No row of the kind is drawn."""
-    name = KIND_NAME.get(kind, "")
-    return W.say(f"{a(f'/kinds/{kind}', f'kind {d(kind)}')}{f' ({name})' if name else ''}: <b>{S.WITHHELD_WORDS}</b>"
-                 + (f"{SEP}{count_words}" if count_words else ""))
-
-
-WITHHELD_WHY = {
-    None: "This filter names no relay, author, id, coordinate or tag, and its period has ended, so the count is given.",
-    "author": "This filter names an author, so no count is given: a count per author would say who wrote to whom and when, "
-              "one request at a time.",
-    "relay": "This filter names a relay, so no count is given: the count of a withheld kind is given only over all "
-             "collected relays together.",
-}
-
-
-def withheld_words(kinds, names=None):
-    """Why a withheld kind has no rows, and why this filter gets a count or none: two paragraphs. names: what the
-    filter names that holds the count back (an author, a relay), or None."""
-    listed = ", ".join(str(k) for k in kinds)
-    return [f"The encrypted and the restricted kinds are withheld, {n(len(S.WITHHELD_KINDS))} kinds "
-            "(<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>). An anonymous reader gets their count over "
-            "all collected relays together, for a day or a month that has ended; never per relay, and never per author, "
-            f"id, coordinate or tag. No page lists such events. {WITHHELD_WHY[names]}",
-            f"The document says so: <code>missing</code> names the part <code>token_required</code>; here the kinds "
-            f"held back are <code>[{listed}]</code>. A token holder sees all: {a('/login', 'operator login')}."]
-
-
-def withheld_note(kinds, names=None):
-    return "".join(W.say(x) for x in withheld_words(kinds, names))
-
-
-def withheld_page():
-    """`kinds=4` over a month that has ended, from an anonymous reader: the words and the count of the month, no row,
-    and never an empty list."""
-    qs = f"kinds=4&since={S.MONTH}-01&until={S.MONTH}-30"
-    blk = WITHHELD_MARK + W.block("list", "Events",
-                  withheld_line(4, f'<span title="basis: the statistics table, stats.events">{n(WITHHELD_MONTH)} events seen in '
-                                   f"{d(S.MONTH)}</span>{SEP}"
-                                   f'<a href="/v1/count?{qs}"><span class="nowrap">count as JSON</span></a>')
-                  + withheld_note([4])
-                  + W.say(f"How much of kind {d(4)} there is, month by month: {a('/kinds/4', 'the page of the kind')}."),
-                  source=W.src([], json=f"/v1/events?{qs}", words="<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>", pg=True))
-    body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=SUB)
-            + "\n" + filter_form({"kinds": "4", "since": f"{S.MONTH}-01", "until": f"{S.MONTH}-30"}) + "\n" + blk)
-    return W.Page("events-withheld.html", f"/events?{qs}", "Events: listed for the operator only", body, place="Events",
-                  json=f"/v1/events?{qs}", operator=False, public=True,
-                  description=f"Kind 4: {WITHHELD_MONTH:,} events seen in {S.MONTH}, {S.WITHHELD_WORDS}.",
-                  state="an anonymous reader, public mode: a withheld kind (kind 4) over a month that has ended: the words and the count, no row")
-
-
-def withheld_author_page():
-    """`authors=<npub>&kinds=4` from an anonymous reader: the same words, with no count and no row."""
-    qs = f"authors={S.NPUB}&kinds=4"
-    blk = WITHHELD_MARK + W.block("list", "Events",
-                  withheld_line(4) + withheld_note([4], "author"),
-                  source=W.src([], json=f"/v1/events?{qs}", words="<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>", pg=True))
-    body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=SUB)
-            + "\n" + filter_form({"authors": S.NPUB, "kinds": "4"}) + "\n" + blk)
-    return W.Page("events-withheld-author.html", f"/events?{qs}", "Events: listed for the operator only", body, place="Events",
-                  json=f"/v1/events?{qs}", operator=False, public=True,
-                  description=f"Kind 4 of one author: {S.WITHHELD_WORDS}.",
-                  state="an anonymous reader, public mode: a withheld kind with an author in the filter: the words, no count, no row")
-
-
-BAND = "wss://relay.nostr.band"
-MIXED_QS = f"kinds=1,4&relay={quote(BAND, safe='')}&since={S.DAY}&until={S.DAY}&limit=10"
-MIXED_NOTES = 38_412              # events of kind 1 seen on the relay, created on the last complete day
-MIXED = [
-    (hid("m1"), 1796771510, 1, "The census round of this morning took 11 minutes. That is new.", "full"),
-    (hid("m2"), 1796770903, 1, "gm from the night shift", "full"),
-    (hid("m3"), 1796770112, 1, "Anyone else see relay lists with 40 entries? What client writes those?", "full"),
-    (hid("m4"), 1796769480, 1, "Reading the NIP-77 notes again. Negentropy is a nice piece of work.", "full"),
-    (hid("m5"), 1796768015, 1, "Third relay this week that asks for AUTH on reads. Fine by me.", "full"),
-]
-MIXED_HASH = "e07a3c5d91b2f468"
-assert all(datetime.fromtimestamp(r[1], UTC).strftime("%Y-%m-%d") == S.DAY for r in MIXED)
-
-
-def withheld_mixed_page():
-    """`kinds=1,4` on one relay, from an anonymous reader: the rows of kind 1 stay; kind 4 is one line with the words
-    and no count, because the filter names a relay."""
-    rows = [[when(ts), kind_cell(k), author_cell(npub1(hid("author " + eid)), None), content_cell(text, lv), d(lv), short_link(eid)]
-            for eid, ts, k, text, lv in MIXED]
-    tbl = W.table([C("<code>created_at</code>", "time", k="created_at"), C("Kind", "val", r=True), C("Author", "val"),
-                   C("Content", "words", br=True, k=""), C("Level", "val"), C("Id", "val")], rows, size="wide")
-    cur = W.cursor([MIXED[-1][1], MIXED[-1][0]], MIXED_HASH)
-    sql = (f"SELECT id, created_at, kind\nFROM bb.sighting\nWHERE relay_url = '{BAND}' AND kind = 1\n"
-           "  AND created_at >= 1796688000 AND created_at < 1796774400\nORDER BY created_at DESC, id ASC\nLIMIT 10;")
-    blk = WITHHELD_MARK + W.block("list", "Events",
-                  count_line(MIXED_NOTES, "distinct ids, sightings key",
-                             count_qs=f"kinds=1&relay={quote(BAND, safe='')}&since={S.DAY}&until={S.DAY}",
-                             words=f"events of kind {d(1)} match")
-                  + withheld_line(4)
-                  + tbl
-                  + W.pager(f"events {d(1)} to {d(len(MIXED))} of {n(MIXED_NOTES)}", f"/events?{MIXED_QS}&cursor={cur}", sizes=sizes(MIXED_QS))
-                  # the rows are the page: why kind 4 has none, and no count, is one click away
-                  + W.how(withheld_words([4], "relay"), title=f"Why no event of kind {d(4)} is listed"),
-                  aside=f"newest first{SEP}{d('created_at')} DESC, id ASC",
-                  source=W.src(["bb.sighting"], json=f"/v1/events?{MIXED_QS}", sql=sql))
-    body = (W.title("Events", None, json=f"/v1/events?{MIXED_QS}", sub=SUB)
-            + "\n" + filter_form({"kinds": "1, 4", "relay": BAND, "since": S.DAY, "until": S.DAY, "limit": "10"}) + "\n" + blk)
-    return W.Page("events-withheld-mixed.html", f"/events?{MIXED_QS}", "Events", body, place="Events",
-                  json=f"/v1/events?{MIXED_QS}", operator=False, public=True,
-                  description=f"{MIXED_NOTES:,} events of kind 1 seen on relay.nostr.band, created on {S.DAY}; kind 4 is {S.WITHHELD_WORDS}.",
-                  state="an anonymous reader, public mode: a withheld kind and another kind in one filter that names a relay: "
-                        "the rows of kind 1, and the line of kind 4 with no count")
-
-
 def pages():
-    return [events_page(), arrival_page(), too_broad_page(), skip_kind_page(), cursor_mismatch_page(), withheld_page(),
-            withheld_author_page(), withheld_mixed_page()]
+    return [events_page(), arrival_page(), too_broad_page(), skip_kind_page(), cursor_mismatch_page()]

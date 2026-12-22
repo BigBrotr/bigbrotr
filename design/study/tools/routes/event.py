@@ -8,11 +8,10 @@ the provenance and the signed event.
 Files: event.html (an anonymous reader in public mode), event-absent.html and event-unknown.html (the two lists
 behind the presence counts), event-address.html (a coordinate, naddr1 or kind:pubkey:d: the current version),
 event-replaced.html (an older version opened by its id), event-lean.html (a kind stored lean),
-event-unrecorded.html (provenance off for the insert period), event-deletion-requested.html (a token holder: an
-event that a deletion request marks), event-deleted-public.html (the same event for an anonymous reader: metadata
-and the mark), event-encrypted.html (a token holder: an encrypted and restricted kind), event-withheld.html (the same
-event for an anonymous reader: a withheld kind is listed for the operator only), event-index-incomplete.html (503
-index-incomplete), event-not-found.html (404 not-found), event-imported.html (imported data only).
+event-unrecorded.html (provenance off for the insert period), event-deletion-requested.html (an anonymous reader: an
+event that a deletion request marks, as it is stored, with its mark), event-encrypted.html (an anonymous reader: an
+encrypted and restricted kind), event-index-incomplete.html (503 index-incomplete), event-not-found.html (404
+not-found), event-imported.html (imported data only).
 """
 import pathlib
 import hashlib
@@ -76,7 +75,7 @@ NEG = [("nostr.oxtr.dev", "2026-11-30 18:01:44.530", 81402118),
 STOPPED = "relay.snort.social"                 # the one relay of presence.gone: it served the event, then an audit did not get it
 GONE_AT = "2026-12-02 15:10:00.000"
 GONE_SESSION = 81630044
-GONE = P["stopped"]                            # presence.gone of the event document
+GONE = P["gone"]                            # presence.gone of the event document
 assert len(LIVE) - 1 + len(REQ) == P["served"] and len(NEG) == P["announced"]
 assert len(LIVE) + len(REQ) + len(NEG) == 27          # sightings.rows of the event document
 
@@ -233,7 +232,7 @@ def author_line(name=S.NAME, npub=S.NPUB, nip05=S.NIP05, pubkey=S.PUBKEY):
 
 def gone_of(p):
     """presence.gone of a presence summary: the relays that served the event and did not return it to a later audit."""
-    return p.get("gone", p.get("stopped", 0))
+    return p.get("gone", 0)
 
 
 def presence_line(p, at_words, path=EV_PATH):
@@ -959,8 +958,10 @@ def deletion_block(span=12):
                                     "  AND at >= '2026-12-04 10:12:40'\nORDER BY at;"))
 
 
-def deleted_parts():
-    """The parts that the two forms of the marked event share: the answer and the provenance."""
+def deletion_requested_page():
+    """A marked event, for an anonymous reader: every reader sees it as it is stored, with its content, its tags, its
+    signature and its mark. The block of the request stands under the answer."""
+    created = int(DEL_CREATED.timestamp())
     absent = [W.relay("wss://nos.lol"), W.relay("wss://relay.primal.net"), W.relay("wss://nostr.example.org")]
     ans = answer([write_line(1, 4, "2026-10-01", f"{SEP}{W.lens('presence', 'absent', 'absent', True)} as of "
                                                  f"{W.day('2026-12-05')} on {n(3)}: " + ", ".join(absent)),
@@ -975,16 +976,8 @@ def deleted_parts():
                       pager=W.pager(f"relays {d(1)} to {d(len(DEL_GONE))} of {n(DEL_P['gone'])}{SEP}ordered by the time of the audit",
                                     f"/events/{DEL_ID}?presence=absent&cursor={cur}", next_text="More relays"))
     prov = small_provenance(DEL_ID, DEL_P, DEL_SEEN, "deleted-timeline", DEL_CREATED, gone=gone)
-    return ans, prov
-
-
-def deletion_requested_page():
-    """A token holder: the event stays in the record with every field, and the block of the request stands under the
-    answer."""
-    created = int(DEL_CREATED.timestamp())
     ev = {"id": DEL_ID, "pubkey": S.PUBKEY, "created_at": created, "kind": 1, "tags": [["t", "test"]], "content": DEL_TEXT,
           "sig": sig_of(DEL_ID)}
-    ans, prov = deleted_parts()
     facts = event_facts(eid=DEL_ID, created=created, ins="2026-11-26", note=None, marks_words="deletion requested")
     meta = (f'<p class="content-meta"><code>created_at</code> {d(created)}{SEP}{stamp(DEL_CREATED, ms=False)}'
             f"{SEP}{q(len(DEL_TEXT.encode()), 'B')}{SEP}tags: <code>t</code></p>" + tags_table(ev["tags"]))
@@ -994,55 +987,29 @@ def deletion_requested_page():
             + "\n" + prov + "\n" + W.grid(signed_block(ev, "exactly as stored")))
     return W.Page("event-deletion-requested.html", f"/events/{DEL_ID}", f"Event {short_text(DEL_ID)}", body, place="Events",
                   json=f"/v1/events/{DEL_ID}", cli=f"bigbrotr event {DEL_ID}", footer_lines=[at_line(DEL_ID)],
-                  state="a token holder: an event that a deletion request marks, with what followed the request")
+                  operator=False, public=True, share_title=f"Event {short_text(DEL_ID)} · kind 1",
+                  description=seen_description(DEL_P, DEL_SEEN),
+                  state="an anonymous reader: an event that a deletion request marks, as it is stored, with its mark and what "
+                        "followed the request")
 
 
-def deleted_public_page():
-    """An anonymous reader in public mode: the metadata and the mark, without content, tags and signature."""
-    created = int(DEL_CREATED.timestamp())
-    ans, prov = deleted_parts()
-    facts = event_facts(eid=DEL_ID, created=created, ins="2026-11-26", note=None, marks_words="deletion requested")
-    facts = [r for r in facts if r[0] not in ("signature",)]
-    facts.append(("content, tags, signature", "not shown: the author asked to delete the event", None, True))
-    # the Content block keeps its place, so the page has the layout of every event page
-    withheld = W.block("content", "Content",
-                       W.say("<b>Not shown</b>: the author asked to delete this event. In public mode the content, the tags "
-                             "and the signature of such an event are not served; its id, its marks and its sightings "
-                             "stay."), span=7,
-                       source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{DEL_ID}",
-                                    sql=f"SELECT deletion_requested FROM bb.event_by_id(id = '{DEL_ID}');"))
-    body = (title_of(kind_link(1, "text note"), DEL_ID, f"/v1/events/{DEL_ID}", checks=False,
-                     extra=["marked deletion requested"])
-            + "\n" + ans + "\n" + W.grid(deletion_block())
-            + "\n" + W.grid(withheld, facts_block(facts, DEL_ID, span=5)) + "\n" + prov)
-    return W.Page("event-deleted-public.html", f"/events/{DEL_ID}", f"Event {short_text(DEL_ID)}", body, place="Events",
-                  json=f"/v1/events/{DEL_ID}", operator=False, public=True, footer_lines=[at_line(DEL_ID)],
-                  share_title=f"Event {short_text(DEL_ID)} · kind 1", description=seen_description(DEL_P, DEL_SEEN),
-                  state="an anonymous reader, public mode: an event marked by a deletion request shows its metadata and the mark")
-
-
-# ---------------------------------------------------------------- an encrypted kind; a withheld kind for an anonymous reader
+# ---------------------------------------------------------------- an encrypted kind
 ENC_TO = hashlib.sha256(b"the receiver of the direct message").hexdigest()
 ENC_BYTES = 412
 
 
-def encrypted_parts():
-    asked = f"not asked again: no audit runs for a restricted kind"
+def encrypted_page():
+    """An encrypted kind, for an anonymous reader: every reader sees it as any other kind, at the level it is stored. The
+    ciphertext is not kept at level lean; the id, the time, the tags and the signature are. Kind 4 is also a restricted
+    kind: relays serve it only to the keys it names, so its absence is never claimed."""
+    created = int(ENC_CREATED.timestamp())
+    ev = {"id": ENC_ID, "pubkey": LEAN_PUB, "created_at": created, "kind": 4, "tags": [["p", ENC_TO]], "content": None,
+          "sig": sig_of(ENC_ID)}
+    asked = "not asked again: no audit runs for a restricted kind"
     delay = delay_words("live", t(ENC_SEEN[0][2]), ENC_CREATED)
     ans = answer([NO_LIST, presence_part(ENC_P, "/events/" + ENC_ID, restricted=True),
                   third_line(ENC_ID, delay, 0, (0, 0, 0, 0), asked=asked)], answer_src(ENC_ID))
     prov = small_provenance(ENC_ID, ENC_P, ENC_SEEN, "encrypted-timeline", ENC_CREATED)
-    return ans, prov
-
-
-def encrypted_page():
-    """A token holder: an encrypted kind. The ciphertext is not kept at level lean; the id, the time, the tags and the
-    signature are. Kind 4 is also a restricted kind: relays serve it only to the keys it names, so its absence is
-    never claimed."""
-    created = int(ENC_CREATED.timestamp())
-    ev = {"id": ENC_ID, "pubkey": LEAN_PUB, "created_at": created, "kind": 4, "tags": [["p", ENC_TO]], "content": None,
-          "sig": sig_of(ENC_ID)}
-    ans, prov = encrypted_parts()
     content = W.block("content", "Content",
                       author_line(name="sato", npub=LEAN_NPUB, nip05=None, pubkey=LEAN_PUB)
                       + W.say(f"<b>Encrypted kind.</b> The ciphertext is not kept (level <code>lean</code>). Kept: "
@@ -1062,45 +1029,10 @@ def encrypted_page():
                                          "ciphertext (level <code>lean</code>): the document gives <code>null</code>.")))
     return W.Page("event-encrypted.html", f"/events/{ENC_ID}", f"Event {short_text(ENC_ID)}", body, place="Events",
                   json=f"/v1/events/{ENC_ID}", cli=f"bigbrotr event {ENC_ID}", footer_lines=[at_line(ENC_ID)],
-                  state="a token holder: an encrypted and restricted kind (kind 4), the ciphertext not kept")
-
-
-def withheld_page():
-    """An anonymous reader in public mode opens an event of a withheld kind by its id: the marked form. Its metadata
-    and the words "listed for the operator only", without content, tags and signature (web.md#withheld). Which relays
-    had it is detail per relay of a withheld kind: a token holder sees it, an anonymous reader does not."""
-    created = int(ENC_CREATED.timestamp())
-    note = W.notice("note", f"Kind {d(4)} is a withheld kind: {S.WITHHELD_WORDS}",
-                    f"The encrypted and the restricted kinds are withheld, {n(len(S.WITHHELD_KINDS))} kinds "
-                    "(<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>). In public mode this page shows the "
-                    "metadata of such an event: not its content, tags or signature, and not the relays that had it. No "
-                    f"page lists such events. A token holder sees all: {a('/login', 'operator login')}.")
-    facts = event_facts(eid=ENC_ID, kind=4, created=created, level="lean", ins="2026-12-03", note=None, npub=LEAN_NPUB)
-    facts = [r for r in facts if r[0] not in ("signature", "provenance")]
-    facts.append(("content, tags, signature", f"not shown: {S.WITHHELD_WORDS}", None, True))
-    facts.append(("which relays had it", f"not shown: {S.WITHHELD_WORDS}", None, True))
-    withheld = W.block("content", "Content",
-                       W.say(f"<b>Not shown</b>: {S.WITHHELD_WORDS}. In public mode the content, the tags and the signature "
-                             "of an event of a withheld kind are not served; its id, its kind and its time stay."), span=7,
-                       source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{ENC_ID}",
-                                    sql=f"SELECT kind, level FROM bb.event_by_id(id = '{ENC_ID}');"))
-    prov = W.group("provenance", "Which relays had it", "",
-                   W.block("held", "Sightings", W.say(f"<b>Not shown</b>: {S.WITHHELD_WORDS}. The sightings of an event of a "
-                                                      "withheld kind are detail per relay. An anonymous reader gets the count "
-                                                      "of such a kind over all collected relays together, for a day or a month "
-                                                      f"that has ended: {a('/kinds/4', 'the page of the kind')}."),
-                           h=3, source=W.src([], json=f"/v1/events/{ENC_ID}/relays",
-                                             words="<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>", pg=True)))
-    body = (title_of(kind_link(4, "encrypted direct message"), ENC_ID, f"/v1/events/{ENC_ID}", level="lean", checks=False,
-                     extra=[S.WITHHELD_WORDS])
-            + "\n" + W.provisional("anonymous.withheld_kinds", "missing token_required")
-            + note + "\n" + W.grid(withheld, facts_block(facts, ENC_ID, span=5)) + "\n" + prov)
-    return W.Page("event-withheld.html", f"/events/{ENC_ID}", f"Event {short_text(ENC_ID)}", body, place="Events",
-                  json=f"/v1/events/{ENC_ID}", operator=False, public=True,
-                  share_title=f"Event {short_text(ENC_ID)} · kind 4",
-                  description=f"An event of kind 4, a withheld kind: {S.WITHHELD_WORDS}.",
-                  state="an anonymous reader, public mode: an event of a withheld kind opened by its id: its metadata, "
-                        "listed for the operator only")
+                  operator=False, public=True, share_title=f"Event {short_text(ENC_ID)} · kind 4",
+                  description=seen_description(ENC_P, ENC_SEEN),
+                  state="an anonymous reader: an event of an encrypted and restricted kind (kind 4), as it is stored: the "
+                        "ciphertext not kept")
 
 
 # ---------------------------------------------------------------- not found yet, and not found
@@ -1195,5 +1127,5 @@ def imported_page():
 
 def pages():
     return [event_page(), list_page("event-absent.html", "absent"), list_page("event-unknown.html", "unknown"),
-            address_page(), replaced_page(), lean_page(), unrecorded_page(), deletion_requested_page(), deleted_public_page(),
-            encrypted_page(), withheld_page(), index_incomplete_page(), not_found_page(), imported_page()]
+            address_page(), replaced_page(), lean_page(), unrecorded_page(), deletion_requested_page(),
+            encrypted_page(), index_incomplete_page(), not_found_page(), imported_page()]

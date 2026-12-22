@@ -227,10 +227,10 @@ def over_budget_page():
 def empty_query_page():
     # the field note is the error; its answer follows it, before the grammar (the form of login-refused: no JSON block)
     body = (head("", invalid="Type at least one word. An empty query is refused.",
-                 answer=http_line(422, "invalid-filter", "<code>errors[]</code> names <code>search</code>"))
+                 answer=http_line(422, "search-unavailable", "<code>errors[]</code> names <code>search</code>"))
             + index_line("ready"))
     return W.Page("search-empty-query.html", "/search?q=", "Search: empty query", body, json=api(""), status=422,
-                  state="422 invalid-filter: a query that gives no token, refused, with the field marked")
+                  state="422 search-unavailable: a query that gives no token, refused, with the field marked")
 
 
 def no_results_page():

@@ -51,13 +51,13 @@ def measured(r):
     return r[5] >= MIN_CHECKS
 
 
-def availability(r):
+def reachable_share(r):
     return r[1] / (r[1] + r[2])
 
 
 def reach_order(rows):
-    """The order of the items (api.md#res-stats): availability descending, then relay; a relay not measured comes last."""
-    return sorted(rows, key=lambda r: (not measured(r), -availability(r) if measured(r) else 0, r[0]))
+    """The order of the items (api.md#res-stats): reachable_share descending, then relay; a relay not measured comes last."""
+    return sorted(rows, key=lambda r: (not measured(r), -reachable_share(r) if measured(r) else 0, r[0]))
 
 
 def share(r):
@@ -65,7 +65,7 @@ def share(r):
     url, reach, unreach, unk, refused, checks = r[:6]
     if not measured(r):
         return W.unknown("not measured")
-    return W.pct(availability(r))
+    return W.pct(reachable_share(r))
 
 
 def latency(ms):
@@ -176,9 +176,9 @@ def reach_change(network="clearnet"):
 def reach_page():
     # the first page of the clearnet items in their order: the best shares. The sample relays below 99 % are further
     # down the list, on later pages (relays-reach.html shows them in the relay list).
-    rows = [r for r in reach_order(S.REACH) if measured(r) and availability(r) >= 0.99]
+    rows = [r for r in reach_order(S.REACH) if measured(r) and reachable_share(r) >= 0.99]
     last = rows[-1]
-    cursor = W.cursor([round(availability(last), 4), last[0]], "days=30&min_checks=5&network=clearnet")
+    cursor = W.cursor([round(reachable_share(last), 4), last[0]], "days=30&min_checks=5&network=clearnet")
     table = W.block("clearnet", f'Clearnet relays <span class="n">{n(CLEARNET)}</span>',
                     W.table(REACH_COLS, reach_rows(rows), size="wide", dense=True)
                     + W.pager(f"1–{len(rows)} of {n(CLEARNET)}{SEP}sorted by the reachable share, then relay; not measured last",
@@ -266,8 +266,9 @@ def zap_key(i):
 def zap_rows():
     rows = []
     for i, (name, rec, total, med, inv, rep, impl, self_, recv) in enumerate(ZAPS):
-        h = zap_key(i)
-        who = a(f"/authors/{h}", (f'<span class="d">{W.esc(name)}</span> ' if name else "") + W.short(h))
+        npub = S.npub_hex(zap_key(i))[0]
+        who = a(f"/authors/{npub}", (f'<span class="d">{W.esc(name)}</span> ' if name else "")
+                + f'<span class="d" title="{npub}">{npub[:9]}…{npub[-5:]}</span>')
         rows.append([who, n(rec), sats(total), sats(med), apart(self_), apart(recv), n(impl), n(inv), n(rep)])
     return rows
 
@@ -275,11 +276,11 @@ def zap_rows():
 # Read as a list, a row has fixed lines: the sum and its median; self; receiver-signed; implausible, invalid and
 # repeated (a br cell takes its own line: a class with its sats does not share a line at 390 px)
 ZAP_COLS = [C("Receiver", "key"), C("Receipts", "num", r=True), C("Sum", "num", k="sum"),
-            C("Median <code>msat_median</code>", "num", k="median"), C("Self", "num", k="self", br=True),
+            C("Median <code>msat_p50</code>", "num", k="median"), C("Self", "num", k="self", br=True),
             C("Receiver-signed", "num", k="receiver-signed", br=True),
             C("Implausible", "num", k="implausible"), C("Invalid", "num", k="invalid"),
             C("Repeated", "num", k="repeated")]
-ZAPS_SQL = ("SELECT target, receipts, msat, msat_median, self_n, self_msat, recv_n, recv_msat,\n"
+ZAPS_SQL = ("SELECT target, receipts, msat, msat_p50, self_n, self_msat, recv_n, recv_msat,\n"
             "       implausible, invalid, repeated\nFROM bb.zap_month\n"
             "WHERE month = '2026-11-01' AND target_type = 'p'\nORDER BY receipts DESC, target\nLIMIT 50;")
 
@@ -362,7 +363,7 @@ def zaps_skip_page():
 # The run, the scale, the figures of one key and the states come from routes/rank.py: one run 412 on every page.
 from routes import rank as RK  # noqa: E402
 
-COUNTS = {"followers": 1873, "muted_by": 12, "reports_recd": 3, "reports_sent": 0, "posts": 1101, "replies": 101,
+COUNTS = {"followers": 1873, "muted_by": 12, "reports_recd": 3, "reports_sent": 0, "notes": 1101, "replies": 101,
           "reactions_recd": 4210, "first_created_at": 1672531201}
 AUTHOR_SCORE, AUTHOR_POSITION = 3.1e-6, 20_518         # rank 25 by the scale of the run (statistics.md#rank)
 RANK_SQL = (f"SELECT position, rank, score, followers\nFROM bb.rank\nWHERE run = {RK.RUN['run']} "
@@ -382,7 +383,7 @@ def counts_part(cut):
     return (W.figs([("Followers", n(c["followers"]), "in-edges of the graph of the run" if cut == "run" else f"current kind {d(3)} lists"),
                     ("Muted by", n(c["muted_by"]), f"current public kind {d(10000)} lists"),
                     ("Reports received", n(c["reports_recd"]), f"{n(c['reports_sent'])} sent{SEP}kind {d(1984)}"),
-                    ("Notes", n(c["posts"]), f"kind {d(1)} with no <code>e</code> tag")], "Measured counts")
+                    ("Notes", n(c["notes"]), f"kind {d(1)} with no <code>e</code> tag")], "Measured counts")
             + W.facts([("replies", n(c["replies"]), f"kind {d(1)} with an <code>e</code> tag"),
                        ("reactions received", n(c["reactions_recd"]), f"kind {d(7)} of other authors"),
                        ("first <code>created_at</code>", AU.when(c["first_created_at"])),
@@ -435,9 +436,9 @@ def follows_block():
 
 
 def author_with(rank_html, cut, file, state):
-    """The author page from v0.10, for a token holder: "Rank and counts" and "Follows gained and lost" stand after the
-    profile, the last blocks of the page."""
-    return AU.page(file, state, operator=True,
+    """The author page from v0.10: "Rank and counts" and "Follows gained and lost" stand after the profile, the last
+    blocks of the page."""
+    return AU.page(file, state,
                    after_profile=W.grid(rank_block(rank_html, cut)) + "\n" + W.grid(follows_block()))
 
 

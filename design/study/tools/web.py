@@ -798,13 +798,13 @@ def key_cell(npub, name=False):
 
 
 # ---------------------------------------------------------------- the page
-# Every reader: Relays, Events, Statistics, Coverage, About. A token holder also: Rank (from v0.10), Status, Config.
+# Every reader: Relays, Events, Statistics, Coverage, About, and from v0.10 Rank. A token holder also: Status, Config.
 # About is the fixed place that says whose view a page is, so it is one click away from every page. "Relays by
 # country and network" (/map) is the second tab of Relays, not a place: the page is a ranked chart and two tables.
 PLACES = [("Relays", "/relays"), ("Events", "/events"), ("Statistics", "/stats"), ("Coverage", "/coverage"),
           ("About", "/about")]
 OPERATOR_PLACES = [("Status", "/status"), ("Config", "/config")]
-# /rank arrives at v0.10 (web.md:75) and is not a public page (web.md:51): from then on it is the first operator place
+# /rank arrives at v0.10: from then on a place of every reader, after About
 RANK_PLACE, RANK_FROM = ("Rank", "/rank"), (0, 10)
 # a monitor-only installation (web.md#states): the places of collected data are shown, not linked, on every page
 MONITOR = "not collected: this installation runs only the census"
@@ -849,8 +849,7 @@ def bar(p):
     open only /login, so the bar holds the brand alone."""
     anon_private = not p.operator and not p.public and not p.snapshot
     places = [] if anon_private else list(PLACES) + (OPERATOR_PLACES if p.operator else [])
-    if (places and p.version and tuple(int(x) for x in p.version.split(".")[:2]) >= RANK_FROM
-            and (p.operator or not p.public)):
+    if places and p.version and tuple(int(x) for x in p.version.split(".")[:2]) >= RANK_FROM:
         places.insert(places.index(("About", "/about")) + 1, RANK_PLACE)
     links = []
     for label, path in places:
@@ -902,7 +901,7 @@ def context(p):
 def wbr(url):
     """An address that may break only after ? and &: a value in it stays whole."""
     path, q_, rest = esc(url).partition("?")
-    # a path breaks after a slash, never at a hyphen inside a name (/v1/stats/active-authors)
+    # a path breaks after a slash, never at a hyphen inside a name (/v1/stats/authors-per-kind)
     path = "/".join(f'<span class="nowrap">{s}</span>' if "-" in s else s for s in path.split("/"))
     e = (path + q_ + rest).replace("?", "?<wbr>").replace("&amp;", "&amp;<wbr>")
     # a key=value pair never breaks inside its value (a month 2026-11 stays whole)

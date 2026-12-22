@@ -54,13 +54,13 @@
     <div>
       <p class="grp">Events</p>
       <ul>
-        <li><a href="#get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li><li><a href="#get-v1-events-id-relays"><span class="m">GET</span><span class="p">/v1/events/{id}/relays</span></a></li><li><a href="#get-v1-events"><span class="m">GET</span><span class="p">/v1/events?…</span></a></li><li><a href="#post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li><li><a href="#get-v1-count"><span class="m">GET</span><span class="p">/v1/count?…</span></a></li>
+        <li><a href="#get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li><li><a href="#get-v1-events-id-relays"><span class="m">GET</span><span class="p">/v1/events/{id}/relays</span></a></li><li><a href="#get-v1-events"><span class="m">GET</span><span class="p">/v1/events?…</span></a></li><li><a href="#post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li><li><a href="#get-v1-events-count"><span class="m">GET</span><span class="p">/v1/events/count?…</span></a></li>
       </ul>
     </div>
     <div>
       <p class="grp">Relays</p>
       <ul>
-        <li><a href="#get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays?…</span></a></li><li><a href="#get-v1-relays-counts-by"><span class="m">GET</span><span class="p">/v1/relays/counts?by=…</span></a></li><li><a href="#get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/{relay}</span></a></li><li><a href="#get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/sessions</span></a></li><li><a href="#get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/checks</span></a></li><li><a href="#get-v1-relays-relay-docs"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/docs</span></a></li>
+        <li><a href="#get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays?…</span></a></li><li><a href="#get-v1-relays-counts-by"><span class="m">GET</span><span class="p">/v1/relays/counts?by=…</span></a></li><li><a href="#get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/{relay}</span></a></li><li><a href="#get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/sessions</span></a></li><li><a href="#get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/checks</span></a></li><li><a href="#get-v1-relays-relay-nip11"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/nip11</span></a></li>
       </ul>
     </div>
     <div>
@@ -116,7 +116,7 @@
   <h2 id="g-events">Events <span class="n">5</span></h2>
   <div class="eps">
   <details class="ep" id="get-v1-events-id">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var></span></p><p class="say">Signed event, storage level, presence summary, the author's write relays, marks, references; <code>{id}</code> is an id or an address. <span class="muted">Data from v0.3 (marks v0.4).</span></p></summary>
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var></span></p><p class="say">Signed event, storage level, presence summary, the author's write relays, marks, references; <code>{id}</code> is an id or a coordinate. <span class="muted">Data from v0.3 (marks v0.4).</span></p></summary>
   </details>
   <details class="ep" id="get-v1-events-id-relays" open>
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var>/relays</span></p><p class="say">Every collected relay with its presence word and proof. By default the relays that served or announced it; <code>presence=absent</code> or <code>unknown</code> lists the others, each with its proof or its reason.</p></summary>
@@ -143,7 +143,7 @@
           <tr><td class="lead">at_ms</td><td class="ty">integer</td><td class="u br" data-k="form">ms</td><td class="w br"><span class="say">The instant of every presence word in this answer.</span></td></tr>
           <tr><td class="lead">items</td><td class="ty">array</td><td class="u br" data-k="form">one object per relay and method</td><td class="w br"><span class="say">By <code>first_seen</code>, then URL, for the default page; by URL for <code>absent</code> and <code>unknown</code>.</span></td></tr>
           <tr><td class="lead">provenance</td><td class="ty">string</td><td class="u br" data-k="form"><code>all</code>, <code>off</code></td><td class="w br"><span class="say">Whether sightings were written in the insert period of the event.</span><span class="why"><span class="d">off</span>: <code>items</code> is empty and <code>presence</code> is <code>null</code>.</span></td></tr>
-          <tr><td class="lead">presence</td><td class="ty">object | null</td><td class="u br" data-k="form">relays</td><td class="w br"><span class="say">Counts over every collected relay, for the whole event: <code>relays</code>, the four presence words, <code>stopped</code>, and the split of <code>stopped</code> by cause and of <code>unknown</code> by reason. The four words add up to <code>relays</code>.</span><span class="why"><span class="d">null</span>: provenance was off, so nobody can say which relays had it.</span></td></tr>
+          <tr><td class="lead">presence</td><td class="ty">object | null</td><td class="u br" data-k="form">relays</td><td class="w br"><span class="say">Counts over every collected relay, for the whole event: <code>relays</code>, the four presence words, <code>gone</code>, and the split of <code>gone</code> by cause and of <code>unknown</code> by reason. The four words add up to <code>relays</code>.</span><span class="why"><span class="d">null</span>: provenance was off, so nobody can say which relays had it.</span></td></tr>
           <tr><td class="lead">next</td><td class="ty">string | null</td><td class="u br" data-k="form">keyset cursor</td><td class="w br"><span class="say">The cursor of the next page.</span><span class="why"><span class="d">null</span>: this is the last page.</span></td></tr>
           <tr><td class="lead">plan</td><td class="ty">string</td><td class="u br" data-k="form"><code>id_index</code></td><td class="w br"><span class="say">The read path the query core chose.</span></td></tr>
           <tr><td class="lead">as_of_ms</td><td class="ty">integer</td><td class="u br" data-k="form">ms</td><td class="w br"><span class="say">Every row received before this time is in the answer.</span></td></tr>
@@ -157,7 +157,7 @@
           <tr><td class="lead"><span class="pre">items[].</span>first_seen_ms</td><td class="ty">integer</td><td class="u br" data-k="form">ms</td><td class="w br"><span class="say">The first time BigBrotr got the event from this relay by this method. It never changes.</span></td></tr>
           <tr><td class="lead"><span class="pre">items[].</span>delay_ms</td><td class="ty">integer | null</td><td class="u br" data-k="form">ms</td><td class="w br"><span class="say">First seen minus <code>created_at</code>, for <code>live</code> sightings only. A person reads "&lt;&nbsp;2&nbsp;s" under 2&nbsp;s, because <code>created_at</code> has whole seconds.</span><span class="why"><span class="d">null</span>: not a <code>live</code> sighting.</span></td></tr>
           <tr><td class="lead"><span class="pre">items[].</span>session</td><td class="ty">integer</td><td class="u br" data-k="form">session id</td><td class="w br"><span class="say">The session that recorded the sighting.</span></td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>transitions</td><td class="ty">array</td><td class="u br" data-k="form"><code>state</code>, <code>at_ms</code>, <code>session</code>, <code>cause</code></td><td class="w br"><span class="say">Later audits that found the event <code>gone</code> from this relay, or <code>back</code>. <code>[]</code> when no audit saw a change.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>transitions</td><td class="ty">array</td><td class="u br" data-k="form"><code>change</code>, <code>at_ms</code>, <code>session</code>, <code>cause</code></td><td class="w br"><span class="say">Later audits that found the event <code>gone</code> from this relay, or <code>back</code>. <code>[]</code> when no audit saw a change.</span></td></tr>
         </tbody>
         <tbody>
           <tr><th scope="rowgroup" colspan="4">Each item, <code>presence=absent</code> or <code>unknown</code></th></tr>
@@ -183,8 +183,8 @@
   ],
   "provenance": "all",
   "presence": { "relays": 2104, "served": 6, "announced": 1, "absent": 12,
-                "stopped": null, "unknown": 2085,
-                "stopped_by_cause": null,
+                "gone": null, "unknown": 2085,
+                "gone_by_cause": null,
                 "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5,
                                        "restricted_kind": 0, "removed": 0 } },
   "next": "eyJrIjpbMTgxMjAxMzkwMTAzMCwid3NzOi8vbm9zLmxvbCJdLCJmIjoiN2MxYSJ9",
@@ -192,7 +192,7 @@
   "as_of_ms": 1812014043104
 }</pre>
 </figure>
-      <p class="cap">The next page: the same request with <code>&amp;cursor=</code> and the value of <code>next</code>. <code>stopped</code> is <code>null</code> before the first audit.</p>
+      <p class="cap">The next page: the same request with <code>&amp;cursor=</code> and the value of <code>next</code>. <code>gone</code> is <code>null</code> before the first audit.</p>
 
       <h3>Example <span class="aside">relays that did not have it, and relays that nobody can speak for</span></h3>
 <!-- term:api-sightings-absent:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> curl -s \
@@ -221,7 +221,7 @@
         <tbody>
           <tr><td class="lead">presence</td><td class="w br kv hide-n" data-k="0:">–</td><td class="w br kv" data-k="null:">provenance was off when the event arrived</td></tr>
           <tr><td class="lead">presence.absent</td><td class="w br kv" data-k="0:">no closed session proves that a relay lacked it</td><td class="w br kv hide-n" data-k="null:">–</td></tr>
-          <tr><td class="lead">presence.stopped</td><td class="w br kv" data-k="0:">no relay that served it stopped serving it</td><td class="w br kv" data-k="null:">no audit has run yet</td></tr>
+          <tr><td class="lead">presence.gone</td><td class="w br kv" data-k="0:">no relay that served it stopped serving it</td><td class="w br kv" data-k="null:">no audit has run yet</td></tr>
           <tr><td class="lead"><span class="pre">items[].</span>delay_ms</td><td class="w br kv" data-k="0:">first seen in the millisecond of <code>created_at</code></td><td class="w br kv" data-k="null:">not a <code>live</code> sighting</td></tr>
           <tr><td class="lead">next</td><td class="w br kv hide-n" data-k="0:">–</td><td class="w br kv" data-k="null:">this is the last page</td></tr>
         </tbody>
@@ -256,8 +256,8 @@
   <details class="ep" id="post-v1-events-query">
     <summary><p class="pathline"><b class="verb">POST</b><span class="path">/v1/events/query</span></p><p class="say">The same, with a NIP-01 filter in the body. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-count">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/count?…</span></p><p class="say">Exact count and its basis. <span class="muted">Data from v0.4.</span></p></summary>
+  <details class="ep" id="get-v1-events-count">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/count?…</span></p><p class="say">Exact count and its basis. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
   </div>
 </section>
@@ -266,7 +266,7 @@
   <h2 id="g-relays">Relays <span class="n">6</span></h2>
   <div class="eps">
   <details class="ep" id="get-v1-relays">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays?…</span></p><p class="say">Page of relays with filters, and the counts of the registry. <span class="muted">Data from v0.3 (state, health, collection, <code>counts</code>); v0.4 (<code>events_30d</code>, <code>seen_only_here</code>); v0.5 (checks, <code>removals</code>, <code>sort=unexplained_share</code>).</span></p></summary>
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays?…</span></p><p class="say">Page of relays with filters, and the counts of the registry. <span class="muted">Data from v0.3 (state, health, collection, <code>counts</code>); v0.4 (<code>events_30d</code>, <code>seen_on_no_other</code>); v0.5 (checks, <code>removals</code>, <code>sort=unexplained_share</code>).</span></p></summary>
   </details>
   <details class="ep" id="get-v1-relays-counts-by">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/counts?by=…</span></p><p class="say">Number of relays per state, health, network or country. <span class="muted">Data from v0.3 (<code>state</code>, <code>health</code>, <code>network</code>); v0.5 (<code>country</code>).</span></p></summary>
@@ -280,8 +280,8 @@
   <details class="ep" id="get-v1-relays-relay-checks">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/-/checks</span></p><p class="say">Checks of the relay over time. <span class="muted">Data from v0.3 (<code>open</code>, <code>read</code>); v0.5 (every check).</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-relays-relay-docs">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/-/docs</span></p><p class="say">NIP-11 document versions, one version. Also: <code>GET /v1/relays/{relay}/-/docs</code>, <code>…/-/docs/{sha256}</code>. <span class="muted">Data from v0.5.</span></p></summary>
+  <details class="ep" id="get-v1-relays-relay-nip11">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/-/nip11</span></p><p class="say">NIP-11 document versions, one version. Also: <code>GET /v1/relays/{relay}/-/nip11</code>, <code>…/-/nip11/{sha256}</code>. <span class="muted">Data from v0.5.</span></p></summary>
   </details>
   </div>
 </section>
@@ -296,7 +296,7 @@
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/authors/<var>{pubkey}</var></span></p><p class="say">Current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
   <details class="ep" id="get-v1-stats-events">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/events</span></p><p class="say">One statistics question. Also: <code>GET /v1/stats/events</code>, <code>/replication</code>, <code>/active-authors</code>, <code>/delay</code>, <code>/deletions</code>, <code>/overlap</code>, <code>/relays/{relay}</code>. <span class="muted">Data from v0.4; <code>delay</code>, <code>arrival_delay</code> and <code>removals</code> v0.5.</span></p></summary>
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/events</span></p><p class="say">One statistics question. Also: <code>GET /v1/stats/events</code>, <code>/replication</code>, <code>/authors</code>, <code>/delay</code>, <code>/deletions</code>, <code>/overlap</code>, <code>/relays/{relay}</code>. <span class="muted">Data from v0.4; <code>delay</code>, <code>arrival_delay</code> and <code>removals</code> v0.5.</span></p></summary>
   </details>
   </div>
 </section>

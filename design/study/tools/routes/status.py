@@ -170,7 +170,10 @@ ENDED = f'{alert("LiveLagHigh")} {d("03:30")} → {d("03:36Z")}'
 
 def summary(rows, when=NOW, tail="", source=None, up=None):
     """The first block. The source line is the status rows: it is the same document as the command."""
-    body = (version_line(when=when) if up is None else version_line(up, when)) + screen(rows) + tail
+    # verdict, setup, version, then the roles (cli.md#status); with no gap there is no setup line
+    setup, rest = ([r for r in rows if r[0] == "setup"], [r for r in rows if r[0] != "setup"])
+    body = ((screen(setup) if setup else "") + (version_line(when=when) if up is None else version_line(up, when))
+            + screen(rest) + tail)
     return W.block("summary", "Summary", body, aside="the first screen of <code>bigbrotr status</code>", source=source or ROWS)
 
 
@@ -346,7 +349,7 @@ def governor_block(mode="ok"):
         rows = [["parts in the busiest partition", NK, n(300), n(600)], ["merge pool use", NK, d("0.9"), NO_POINT],
                 ["chain time per epoch", NK, q("50", "%"), NO_POINT],
                 ["delayed inserts in the last tick", n(0), above, NO_POINT],
-                ["ids waiting for a body", n(0), n(5_000_000), NO_POINT],
+                ["ids waiting for a body", n(0), NO_POINT, NO_POINT],
                 ["disk free", q("3.61", "TB"), NO_POINT, q("16.7", "GB")]]
         say = "History credit not computed yet: history has not started."
         cap = (f"“no point”: this input has none. The disk point is the history guard, from the floor of {q(10, 'GB')}: "
@@ -357,7 +360,7 @@ def governor_block(mode="ok"):
                 ["merge pool use", u, d("0.9"), NO_POINT],
                 ["chain time per epoch", u, q("50", "%"), NO_POINT],
                 ["delayed inserts in the last tick", u, above, NO_POINT],
-                ["ids waiting for a body", n(12408), n(5_000_000), NO_POINT],
+                ["ids waiting for a body", n(12408), NO_POINT, NO_POINT],
                 ["disk free", u, NO_POINT, q("51.7", "GB")]]
         say = (f"History credit {q('100', '%')}, last computed at {t(DOWN_LAST)}. The inputs read from ClickHouse are "
                f"unknown since {t(DOWN_SINCE)}.")
@@ -367,11 +370,12 @@ def governor_block(mode="ok"):
                 ["merge pool use", d("0.31"), d("0.9"), NO_POINT],
                 ["chain time per epoch", q("16", "%"), q("50", "%"), NO_POINT],
                 ["delayed inserts in the last tick", n(0), above, NO_POINT],
-                ["ids waiting for a body", n(12408), n(5_000_000), NO_POINT],
+                ["ids waiting for a body", n(12408), NO_POINT, NO_POINT],
                 ["disk free", q("3.19", "TB"), NO_POINT, q("51.7", "GB")]]
         say = (f"History credit {q('100', '%')}, steady for {q(6, 'h')}. The credit is the only knob the system turns by "
                "itself; it never slows live collection.")
         cap = f'“no point”: this input has none. Why the credit has this value: {a("#history", "history")}.'
+    cap += f" Above {n(5_000_000)} ids waiting for a body, new NIP-77 sessions wait; the credit does not change."
     tick = {"first": "10:41:30", "fail": STALE_AT}.get(mode, "10:42:10")
     body = (W.say(say) + W.table(GOV_COLS, rows, form="plain", dense=True) + W.cap(cap)
             + '<h4 id="chain">Write chain</h4>' + chain_facts(mode))
@@ -731,11 +735,11 @@ FIRST_OFF = {"Events": "no event is stored yet", "Coverage": "no history session
 def pages():
     common = dict(place="Status", json="/v1/status", cli="bigbrotr status")
     return [
-        W.Page("status.html", "/status", "Status", normal_body(), script=True, state="a healthy installation, one setup gap", **common),
+        W.Page("status.html", "/status", "Status", normal_body(), script=True, share_title="ok · Status", state="a healthy installation, one setup gap", **common),
         W.Page("status-paused.html", "/status?refresh=off", "Status", normal_body(paused=True),
-               state="the refresh is paused: the page loads no script", **common),
-        W.Page("status-first-start.html", "/status", "Status", first_body(), script=True, as_of='<span class="words">—</span>',
-               disabled=FIRST_OFF, state="the first minutes of a new installation", **common),
+               share_title="ok · Status", state="the refresh is paused: the page loads no script", **common),
+        W.Page("status-first-start.html", "/status", "Status", first_body(), script=True, as_of_words="no data yet",
+               share_title="ok · Status", disabled=FIRST_OFF, state="the first minutes of a new installation", **common),
         W.Page("status-store-down.html", "/status", "Status", store_down_body(), script=True, verdict="warn",
                verdict_reason="LiveLagHigh", share_title="warn · LiveLagHigh · Status",
                as_of_words=f"last data as of {W.at('2026-12-09 10:36:39Z')}{SEP}ClickHouse does not answer",

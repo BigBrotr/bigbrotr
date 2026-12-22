@@ -4,14 +4,14 @@
 <script src="../system/theme.js"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Collection of relay.damus.io · Example Observatory</title>
+<title>relay.damus.io&amp;nbsp;· relay&amp;nbsp;· collection&amp;nbsp;· Example Observatory</title>
 <link rel="icon" href="../system/mark/favicon.svg">
 <link rel="preload" href="../system/fonts/AtkinsonHyperlegibleNext.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../system/fonts/IosevkaFixed-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../system/bigbrotr.css">
 <link rel="canonical" href="https://observatory.example.org/relays/wss/relay.damus.io">
 <meta name="description" content="Collection of relay.damus.io, as Example Observatory sees it. Data as of 2026-12-09.">
-<meta property="og:title" content="Collection of relay.damus.io · Example Observatory">
+<meta property="og:title" content="relay.damus.io&amp;nbsp;· relay&amp;nbsp;· collection&amp;nbsp;· Example Observatory">
 <meta property="og:description" content="Collection of relay.damus.io, as Example Observatory sees it. Data as of 2026-12-09.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://observatory.example.org/relays/wss/relay.damus.io?view=collection">
@@ -44,10 +44,10 @@ ORDER BY at;</pre></details></span></div>
 <section class="block c-12" id="delay" aria-labelledby="h-delay">
   <div class="head"><h2 id="h-delay">Arrival delay</h2><span class="aside">measured from AS <span class="d">24940</span>, area <span class="d">u0</span>, IPv4 and IPv6</span></div>
   <p class="say">How long after the first live arrival anywhere the event first arrived live from this relay, for authors that declare the relay as a write relay. Another host sees other delays.</p><div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr><th>Month</th><th class="num">First, under 1 ms</th><th class="num">1 ms to 1.024 s</th><th class="num">1.024 s to 65.5 s</th><th class="num">65.5 s or more</th><th class="num">Events received</th></tr></thead><tbody><tr><td><span class="d">2026-09</span></td><td class="num"><span class="q">21.0<span class="unit"> %</span></span></td><td class="num"><span class="q">58.0<span class="unit"> %</span></span></td><td class="num"><span class="q">17.0<span class="unit"> %</span></span></td><td class="num"><span class="q">4.0<span class="unit"> %</span></span></td><td class="num"><span class="q" title="9,802,331">9.8<span class="unit">&nbsp;M</span></span></td></tr><tr><td><span class="d">2026-10</span></td><td class="num"><span class="q">22.0<span class="unit"> %</span></span></td><td class="num"><span class="q">57.0<span class="unit"> %</span></span></td><td class="num"><span class="q">17.0<span class="unit"> %</span></span></td><td class="num"><span class="q">4.0<span class="unit"> %</span></span></td><td class="num"><span class="q" title="10,204,118">10.2<span class="unit">&nbsp;M</span></span></td></tr><tr><td><span class="d">2026-11</span></td><td class="num"><span class="q">22.0<span class="unit"> %</span></span></td><td class="num"><span class="q">58.0<span class="unit"> %</span></span></td><td class="num"><span class="q">16.0<span class="unit"> %</span></span></td><td class="num"><span class="q">4.0<span class="unit"> %</span></span></td><td class="num"><span class="q" title="10,611,027">10.6<span class="unit">&nbsp;M</span></span></td></tr></tbody></table></div>
-  <div class="src"><span>bb.relay_lag</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/stats/relays/wss/relay.damus.io?since=2026-09&amp;until=2026-11">JSON</a><details><summary>SQL</summary><pre>SELECT month, b, n
+  <div class="src"><span>bb.relay_lag</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/stats/relays/wss/relay.damus.io?since=2026-09&amp;until=2026-11">JSON</a><details><summary>SQL</summary><pre>SELECT month, from_ms, to_ms, events
 FROM bb.relay_lag
-WHERE relay_url = &#x27;wss://relay.damus.io&#x27; AND month &gt;= 202609
-ORDER BY month, b;</pre></details></span></div>
+WHERE relay_url = &#x27;wss://relay.damus.io&#x27; AND month &gt;= &#x27;2026-09-01&#x27;
+ORDER BY month, from_ms;</pre></details></span></div>
 </section>
 <section class="block c-12" id="history" aria-labelledby="h-history">
   <div class="head"><h2 id="h-history">History coverage</h2><span class="aside">on <code>created_at</code>, <span class="d">2020</span> to now</span></div>

@@ -4,7 +4,7 @@ one row per fact, in the six groups of the fact sheet of the relay page; each nu
 table: the overlap of each pair in words, and the health of 30 days, one strip under the other on one time axis.
 
 The page has no document of its own: per relay it reads `/v1/relays/{relay}` and `/v1/stats/relays/{relay}` (the
-documents of `bigbrotr relay show` and `bigbrotr stats relay`), per pair `/v1/stats/overlap?a=&b=`.
+documents of `bigbrotr relay show` and `bigbrotr stats relay`), per pair `/v1/stats/overlap?relay_a=&relay_b=`.
 
 Files: relays-compare.html (three relays of one network), relays-compare-networks.html (two networks: a time is not
 compared across networks; one relay that is not in the registry; a pair outside the stored set),
@@ -156,9 +156,9 @@ def overlap_words(pairs):
                          f"({n(shared)} shared).")
     return W.block("overlap", f"The same events, {d(S.MONTH)}", '<ul class="changes">' + "".join(f"<li>{x}</li>" for x in items) + "</ul>",
                    aside="by <code>created_at</code>", span=12,
-                   source=W.src(["bb.overlap"], json=f"/v1/stats/overlap?month={S.MONTH}&a={pairs[0][0]}&b={pairs[0][1]}",
-                                sql="SELECT relay_url, r2_url, n AS shared, events_a, events_b, a_in_b, b_in_a\nFROM bb.overlap\n"
-                                    f"WHERE month = 202611 AND relay_url = '{pairs[0][0]}' AND r2_url = '{pairs[0][1]}';"))
+                   source=W.src(["bb.overlap"], json=f"/v1/stats/overlap?month={S.MONTH}&relay_a={pairs[0][0]}&relay_b={pairs[0][1]}",
+                                sql="SELECT relay_a, relay_b, shared, events_a, events_b, a_in_b, b_in_a\nFROM bb.overlap\n"
+                                    f"WHERE month = '2026-11-01' AND relay_a = '{pairs[0][0]}' AND relay_b = '{pairs[0][1]}';"))
 
 
 def head(urls, note=""):
@@ -188,7 +188,7 @@ def normal():
                                        + ", ".join(f"'{u}'" for u in urls) + ")\nORDER BY relay_url, type;"))
             + W.grid(overlap_words(pairs), strips_block(urls)))
     return W.Page("relays-compare.html", "/relays/compare", "Compare relays", body, place="Relays", operator=False, public=True,
-                  json=[json_of(u) for u in urls] + [f"/v1/stats/overlap?month={S.MONTH}&a={DAMUS}&b={NOS}"],
+                  json=[json_of(u) for u in urls] + [f"/v1/stats/overlap?month={S.MONTH}&relay_a={DAMUS}&relay_b={NOS}"],
                   description=f"relay.damus.io, nos.lol and relay.primal.net side by side: health, access, retention, events seen. As of {S.AS_OF:%Y-%m-%d}.",
                   state="three relays of one network, side by side")
 

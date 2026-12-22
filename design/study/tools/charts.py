@@ -1977,8 +1977,47 @@ def rtt_parts(d):
 # =====================================================================================
 # form 6: overlap of the top relays (an HTML table with the ramp)
 # =====================================================================================
+MX = 21           # a cell of the matrix with its gap, px
+MX_LAB = 184      # the names of the relays at its left
+MX_EV = 88        # their events at its right
+
+
+def ramp_key(words):
+    scale = "".join(f'<span class="q q{i}">{lo} to {lo + 19.9 if lo < 80 else 100:g}</span>' for i, lo in zip(range(1, 6), range(0, 100, 20)))
+    return f'<p class="chart-key ramp-key"><span>{words}</span> {scale}</p>'
+
+
+def overlap_dense(d):
+    """The matrix of more relays than a table with a number in each cell can hold: one square per pair in five steps
+    of the ramp, one path per row and step, so 870 pairs are 150 marks. It has one size: a narrow box scrolls it."""
+    rel, top = d["relays"], 20
+    N = len(rel)
+    side = MX * N
+    out = []
+    for c in range(N):
+        out.append(txt(num(MX_LAB + MX * (c + .5)), top - 7, f"{c + 1}", "tick", "middle"))
+    for r, name in enumerate(rel):
+        y = top + MX * r
+        out.append(T("text", span(f"{r + 1} ", "tick") + esc(name), x=num(MX_LAB - 8), y=num(y + 14), cls="lab sm", text_anchor="end"))
+        steps = {}
+        for c, s in enumerate(d["share"][r]):
+            if s is not None:
+                steps.setdefault(min(int(s * 5), 4) + 1, []).append(c)
+        for k, cols in sorted(steps.items()):
+            path = "".join(f"M{MX_LAB + MX * c} {y}h{MX - 2}v{MX - 2}h-{MX - 2}z" for c in cols)
+            out.append(f'<path d="{path}" class="q{k}"/>')
+        out.append(txt(num(MX_LAB + side + MX_EV - 2), y + 14, n(d["sightings"][r]), "val sm", "end"))
+    out.append(txt(num(MX_LAB + side + MX_EV - 2), top - 7, "events", "tick", "end"))
+    W_, H_ = MX_LAB + side + MX_EV, top + side
+    return (f'<div class="scroll-x" tabindex="0"><svg class="ch ch-mx" width="{W_}" height="{H_}" role="img" '
+            f'aria-label="Of the events of each of {N} relays, the share also seen on each of the others">{"".join(out)}</svg></div>'
+            + ramp_key(f'Of the events of the relay at the left, the share, in %, also seen on the relay of the column, {rich_html(d["window"])}:'))
+
+
 def overlap_html(d):
     rel = d["relays"]
+    if len(rel) > 12:
+        return overlap_dense(d)
     head = "".join(f'<th class="num" scope="col"><span class="d">{i + 1}</span></th>' for i in range(len(rel)))
     body = []
     for r, name in enumerate(rel):
@@ -1992,10 +2031,9 @@ def overlap_html(d):
             cells.append(f'<td class="q q{qn}" title="{esc(name)}: {s * 100:.1f} % of its events are also on {esc(rel[c])}">{s * 100:.1f}</td>')
         body.append(f'<tr><th scope="row"><span class="d muted">{r + 1}</span> <span class="d">{esc(name)}</span></th>{"".join(cells)}'
                     f'<td class="num ev">{n(d["sightings"][r])}</td></tr>')
-    scale = "".join(f'<span class="q q{i}">{lo} to {lo + 19.9 if lo < 80 else 100:g}</span>' for i, lo in zip(range(1, 6), range(0, 100, 20)))
     return (f'<div class="scroll-x" tabindex="0"><table class="ch-matrix"><thead><tr><th>Of the events of this relay …</th>{head}'
             f'<th class="num ev">Events, {rich_html(d["window"])}</th></tr></thead><tbody>{"".join(body)}</tbody></table></div>'
-            f'<p class="chart-key ramp-key"><span>… the share, in %, also seen on relay <span class="d">1</span> to <span class="d">6</span>, {rich_html(d["window"])}:</span> {scale}</p>')
+            + ramp_key(f'… the share, in %, also seen on relay <span class="d">1</span> to <span class="d">{len(rel)}</span>, {rich_html(d["window"])}:'))
 
 
 # =====================================================================================
@@ -2457,6 +2495,10 @@ def relay_health(d, uid, narrow):
         last = rounds[-1]
         out.append(T("text", span(f"{last['answered']}", "val") + span(f" of {sum(last.values())}", "word"), x="100%", dx="12", y=num(TOP + 12)))
         out.append(T("text", span("answered", "word"), x="100%", dx="12", y=num(TOP + 28)))
+    if not any(v is not None for s in ("open", "read") for v in d[s]):       # no time in the window: the strip has the axis
+        out.append(axis_time(day_ticks(days, pmin, 7 if not narrow else 14), base))
+        return svg("".join(out), base + 22, (PL, PR), "ch-rh" + (" n" if narrow else ""), f"Census rounds of {d['relay']} per day", uid + "a",
+                   above="census rounds per day, by outcome" if narrow else "", below=rich_html(d["below"]))
     strip = svg("".join(out), base + 4, (PL, PR), "ch-rh" + (" n" if narrow else ""), f"Census rounds of {d['relay']} per day", uid + "a",
                 above="census rounds per day, by outcome" if narrow else "")
 
@@ -2538,7 +2580,8 @@ def relay_health_parts(d, uid):
         return f'<svg class="ch ch-key" width="20" height="12" aria-hidden="true"><path d="M0 6H20" class="line {cls}"/></svg>'
     key = ('<p class="chart-key">' + "".join(f'<span class="kp">{sw(c)}{k}</span>' for k, c in OUTCOMES)
            + f'<span class="kp">{sw("hatch")}unknown</span>'
-           + f'<span class="kp">{ln("l-open")}<code>open</code></span><span class="kp">{ln("l-read")}<code>read</code></span></p>')
+           + (f'<span class="kp">{ln("l-open")}<code>open</code></span><span class="kp">{ln("l-read")}<code>read</code></span>'
+              if any(v is not None for v in d["open"]) else "") + "</p>")
     rows = []
     for day, r, o, rd in zip(d["days"], d["rounds"], d["open"], d["read"]):
         if r is None:
@@ -2794,6 +2837,73 @@ def stacked_parts(d, uid):
                            caption=rich_html(d["caption"]) if d.get("caption") else None)}
 
 
+def doubling(d, uid, narrow):
+    """Columns on buckets that double (web.md#charts, delay): x is log time, so each column is twice as long as the one
+    before it, and y is linear from zero. The parts of a column are the classes of the document, each with its colour
+    and its name in the key. The buckets of the median and of the 95th percentile are named. The first column, apart,
+    is what arrived before `created_at`: it has no place on the axis."""
+    bks, names = d["buckets"], d["classes"]        # (from_s or None, to_s, [value per class])
+    last = math.log2(bks[-1][1])
+    APART = 1.6                                    # the slots of the first column and the gap after it
+    N = APART + 1 + last                           # the bucket under 1 s has one slot, then one per power of two
+    fx = lambda t: (APART + (0 if t == 0 else 1 + math.log2(t))) / N
+    PL, PR = (44, 8) if not narrow else (40, 0)
+    pmin = plot(narrow, PL, PR)
+    TOP, PH = 12, 188 if not narrow else 148
+    totals = [sum(v) for _, _, v in bks]
+    top, step = nice_max(max(totals) * 1.04, 3)
+    scale, unit = (1e6, "M") if top >= 1e6 else ((1e3, "k") if top >= 3e3 else (1, ""))
+    sy = lambda v: TOP + PH - v / top * PH
+    out = []
+    for i in range(int(round(top / step)) + 1):
+        v = i * step
+        yy = math.floor(sy(v)) + .5
+        out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
+        lab = "0" if v == 0 else (qsvg(f"{v / scale:,.1f}".removesuffix(".0"), unit, None) if unit else f"{v:,.0f}")
+        out.append(T("text", lab, x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+    marks = []
+    for (lo, hi, vals), total in zip(bks, totals):
+        f0, f1 = (0, 1 / N) if lo is None else (fx(lo), fx(hi))
+        gap = .1 / N
+        label, y = d["label"](lo, hi), TOP + PH
+        for k, v in enumerate(vals):
+            if not v:
+                continue
+            h = max(v / top * PH, SEG_MIN)         # a part that is not zero shows
+            y -= h
+            tip = f"{label} · {v:,} {d.get('tip', 'events')}" + (f" · {names[k]}" if len([x for x in vals if x]) > 1 or k else "")
+            out.append(T("rect", title(tip.replace("`", "")), x=pc(f0 + gap), y=num(y), width=pc(f1 - f0 - 2 * gap), height=num(h), cls=f"band dc-{k + 1}"))
+        for at_, words in d["marks"]:
+            if at_ == (lo, hi):
+                marks.append((f0, f1, y, words))
+    for f0, f1, y, words in marks:
+        c = (f0 + f1) / 2
+        if TOP + PH - y > PH / 2:                  # a tall column has its words at its right side
+            out.append(plated(pc(f1), TOP + 16, words, "note", dx=10))
+        else:
+            y1 = TOP + PH - 56
+            out.append(vline(pc(c), y1 + 6, y - 2, "axis"))
+            out.append(plated(pc(c), y1, words, "note", "middle" if not narrow else None))
+    base = TOP + PH + .5
+    ticks = [(fx(t), lab, tick_anchor(fx(t), lab, pmin, PL, PR)) for t, lab in ((1, "1 s"), (60, "1 min"), (3600, "1 h"), (86400, "1 d"))]
+    out.append(axis_time(ticks, base))
+    return svg("".join(out), base + 22, (PL, PR), "ch-dbl" + (" n" if narrow else ""), d["what"], uid,
+               above=rich_html(d.get("above", "")), below=rich_html(d.get("below", "")))
+
+
+def doubling_parts(d, uid):
+    names = d["classes"]
+    key = '<p class="chart-key">' + "".join(
+        f'<span class="kp"><svg class="ch ch-key" width="12" height="12" aria-hidden="true"><rect width="12" height="12" class="band dc-{k + 1}"/></svg>'
+        f"{rich_html(name)}</span>" for k, name in enumerate(names)) + "</p>"
+    notes = dict(d["marks"])
+    rows = [[rich_html(d["label"](lo, hi)), *[n(v) for v in vals], n(sum(vals)), (rich_html(notes.get((lo, hi), "")), "w muted")]
+            for lo, hi, vals in d["buckets"]]
+    return {"key": key,
+            "table": table([d["col_label"], *[rich_html(x) for x in names], "All", "Note"], rows, num_cols=tuple(range(1, len(names) + 2)),
+                           caption=rich_html(d["caption"]) if d.get("caption") else None)}
+
+
 def multiples_html(d, uid):
     """Small multiples: one small column chart per series on one x axis. Each has its own y from 0, and its largest
     value is written beside its name: a stack would show only the trend of its lowest part. A month that the document
@@ -2856,6 +2966,7 @@ FORMS = {
     "hbars": (hbars, lambda d, uid: hbars_parts(d)),
     "cumulative": (cumulative, lambda d, uid: cumulative_parts(d)),
     "stacked": (stacked, stacked_parts),
+    "doubling": (doubling, doubling_parts),
 
     # forms of v0.8
 
