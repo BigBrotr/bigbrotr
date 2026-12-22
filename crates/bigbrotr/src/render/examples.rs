@@ -2,8 +2,35 @@
 //! and the documents of api.md as `crates/core/tests/golden/` holds them (the core tests check them equal to
 //! api.md).
 
+use bigbrotr_core::doc::{ChecksDoc, RelaysDoc, SessionsDoc, SightingsDoc};
+use bigbrotr_store::ops::backup::list::ListDoc;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+use super::form::Listing;
+use super::{backup, event, relay};
+use crate::cli::Style;
+
+// Each list as a command prints one page of it: a new table, with no `--all`.
+pub(super) fn relays(doc: &RelaysDoc, style: &Style) -> String {
+    relay::relays(doc, style, &mut Listing::default())
+}
+
+pub(super) fn sessions(doc: &SessionsDoc, style: &Style) -> String {
+    relay::sessions(doc, style, &mut Listing::default())
+}
+
+pub(super) fn checks(doc: &ChecksDoc, style: &Style) -> String {
+    relay::checks(doc, style, &mut Listing::default())
+}
+
+pub(super) fn absence(page: &SightingsDoc, style: &Style) -> String {
+    event::absence(page, style, &mut Listing::default())
+}
+
+pub(super) fn backups(doc: &ListDoc, style: &Style) -> String {
+    backup::list(doc, style, &mut Listing::default())
+}
 
 pub(super) fn spec(name: &str) -> String {
     let path = format!("{}/../../docs/spec/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -27,6 +54,16 @@ pub(super) fn output(file: &str, anchor: &str, command: &str) -> String {
         .take_while(|l| !l.starts_with("```") && !l.starts_with("$ "))
         .map(|l| format!("{l}\n"))
         .collect()
+}
+
+/// The document of `backup list --json` of docs/spec/cli.md#backup.
+pub(super) fn backup_list() -> Value {
+    serde_json::from_str(&output(
+        "cli.md",
+        "backup",
+        "$ ./bigbrotr backup list --json",
+    ))
+    .unwrap()
 }
 
 /// The document of api.md kept as `crates/core/tests/golden/<name>-1.json`.

@@ -11,19 +11,19 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::manifest::Manifest;
-use super::manifests;
+use super::manifest_of;
 use super::target::Target;
-use crate::ops::{Marks, gigabytes};
+use crate::lookup::cursor;
 use crate::{Error, Store, pg_error};
 
-/// `bigbrotr.backups/1`: a page of the list form (docs/spec/cli.md#json-contract), with every backup on one page.
+/// `bigbrotr.backups/1`: a page of the list form (docs/spec/cli.md#json-contract).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListDoc {
     pub format: ListFormat,
     pub ok: bool,
     /// The target without credentials or query.
     pub target: String,
-    /// No next page: the list is whole.
+    /// The `--cursor` of the next page; `null` on the last one.
     pub next: Option<String>,
     pub items: Vec<Item>,
 }
@@ -50,8 +50,76 @@ pub struct Item {
     pub partitions: u64,
 }
 
+/// The refusal of a `--cursor` that no page of this list printed: the binary gives it the problem type
+/// `cursor-filter-mismatch` (docs/spec/api.md#errors), as every list.
+pub const NOT_ITS_CURSOR: &str = "the cursor is not one of the backups at this target";
+
+/// Every complete backup on one page (`restore --list`).
 pub async fn run(store: &Store, target: &Target) -> Result<ListDoc, Error> {
-    let (all, _) = manifests(target).await?;
+    let ids = target.children("backups").await?;
+    Ok(read(store, target, &ids, usize::MAX).await?.0)
+}
+
+/// The page of `limit` backups older than the one of the cursor `after`, the `next` of an earlier page. It reads the
+/// manifests of the page and one more, so `next` is `null` on the last page. A backup that ends between two pages is
+/// newer than each backup of the first page, so no later page has it.
+pub async fn page(
+    store: &Store,
+    target: &Target,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<ListDoc, Error> {
+    let filter = cursor::Fields::from([("backups", target.shown().into())]);
+    let hash = cursor::hash(&filter);
+    let after: Option<String> = after
+        .map(|c| {
+            cursor::key(c, &hash).ok_or_else(|| Error::BackupRefused {
+                reason: NOT_ITS_CURSOR.to_owned(),
+                fix: "run the command again without --cursor".to_owned(),
+            })
+        })
+        .transpose()?;
+    let mut ids = target.children("backups").await?;
+    ids.retain(|id| after.as_ref().is_none_or(|a| id < a));
+    let (mut doc, more) = read(store, target, &ids, limit).await?;
+    doc.next = doc
+        .items
+        .last()
+        .filter(|_| more)
+        .map(|last| cursor::next(&last.id, &hash));
+    Ok(doc)
+}
+
+/// The newest `limit` complete backups of the folders `ids` (in their order, newest last), and whether an older one
+/// follows.
+async fn read(
+    store: &Store,
+    target: &Target,
+    ids: &[String],
+    limit: usize,
+) -> Result<(ListDoc, bool), Error> {
+    let ok_pieces = ok_pieces(store).await?;
+    let mut doc = ListDoc {
+        format: ListFormat::V1,
+        ok: true,
+        target: target.shown().to_owned(),
+        next: None,
+        items: Vec::new(),
+    };
+    for id in ids.iter().rev() {
+        let Some(m) = manifest_of(target, id).await? else {
+            continue;
+        };
+        if doc.items.len() == limit {
+            return Ok((doc, true));
+        }
+        doc.items.push(item(&m, &ok_pieces));
+    }
+    Ok((doc, false))
+}
+
+/// The piece of the last proof of each partition, where it passed.
+async fn ok_pieces(store: &Store) -> Result<BTreeMap<(String, String), String>, Error> {
     let pg = store.postgres();
     // `restore --list` on a new host runs on empty engines: no `backup_proof` table, so no proof
     // (docs/spec/deploy.md#restore, step 6).
@@ -60,26 +128,20 @@ pub async fn run(store: &Store, target: &Target) -> Result<ListDoc, Error> {
         .await
         .map_err(pg_error("look for backup_proof"))?
         .get(0);
-    let ok_pieces: BTreeMap<(String, String), String> = if proofs {
-        pg.query(
+    if !proofs {
+        return Ok(BTreeMap::new());
+    }
+    let rows = pg
+        .query(
             "SELECT tbl, partition, piece FROM backup_proof WHERE result = 'ok' AND tbl NOT LIKE 'pg:%'",
             &[],
         )
         .await
-        .map_err(pg_error("read backup_proof"))?
+        .map_err(pg_error("read backup_proof"))?;
+    Ok(rows
         .iter()
         .map(|r| ((r.get(0), r.get(1)), r.get(2)))
-        .collect()
-    } else {
-        BTreeMap::new()
-    };
-    Ok(ListDoc {
-        format: ListFormat::V1,
-        ok: true,
-        target: target.shown().to_owned(),
-        next: None,
-        items: all.iter().rev().map(|m| item(m, &ok_pieces)).collect(),
-    })
+        .collect())
 }
 
 fn item(m: &Manifest, ok_pieces: &BTreeMap<(String, String), String>) -> Item {
@@ -99,30 +161,5 @@ fn item(m: &Manifest, ok_pieces: &BTreeMap<(String, String), String>) -> Item {
         pieces_shared: count(named.iter().filter(|p| !p.ends_with(&own)).count()),
         verified_partitions: count(verified),
         partitions: count(m.tables.len()),
-    }
-}
-
-impl ListDoc {
-    /// One line per backup, newest first.
-    pub fn render(&self, marks: Marks) -> String {
-        let mut s = format!(
-            "backups at {} · {} complete\n",
-            self.target,
-            self.items.len()
-        );
-        for i in &self.items {
-            s.push_str(&format!(
-                "{} {}{} · {} written · {} pieces, {} from earlier backups · verified {} of {} partitions\n",
-                marks.ok,
-                i.id,
-                i.tag.as_deref().map_or_else(String::new, |t| format!(" ({t})")),
-                gigabytes(i.bytes_written),
-                i.pieces,
-                i.pieces_shared,
-                i.verified_partitions,
-                i.partitions
-            ));
-        }
-        s
     }
 }

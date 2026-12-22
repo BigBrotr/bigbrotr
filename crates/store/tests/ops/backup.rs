@@ -17,6 +17,7 @@ use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::{
     BackupCmd, ConfigFile, Expired, Point, Report, Run, run, run_with,
 };
+use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::{Checked, Facts, Hooks};
 use bigbrotr_store::testkit::TempDb;
 use bytes::Bytes;
@@ -512,37 +513,6 @@ async fn chains_on_manifest() {
         restored(&db, &entry(&m4, "events", "202412").piece, "r_dec2").await,
         9
     );
-    clean(&target).await;
-}
-
-// Property (docs/spec/deploy.md#backup: `rows` is `count()` of the piece): after a lightweight DELETE, whose rows
-// stay in the parts until a merge, the manifest names the rows that a query sees and that the restore of the piece
-// gives. Source of truth: the rows inserted and deleted here, count() of the table, and RESTORE of the piece.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rows_are_count_after_lightweight_delete() {
-    let db = TempDb::new().await;
-    let target = target(&db).await;
-    insert(&db, DEC, 10, 0).await;
-    db.clickhouse()
-        .query(&format!(
-            "DELETE FROM events WHERE created_at < {}",
-            DEC + 3
-        ))
-        .execute()
-        .await
-        .unwrap();
-    let parts: u64 = db
-        .clickhouse()
-        .query("SELECT sum(rows) FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(parts, 10, "the deleted rows are still in the parts");
-    let doc = run(db.store(), &target, plan(start())).await.unwrap();
-    let dec = entry(&manifest(&target, &doc.id).await, "events", "202412").clone();
-    assert_eq!(dec.rows, 7);
-    assert_eq!(rows(&db, "202412").await, 7);
-    assert_eq!(restored(&db, &dec.piece, "r_deleted").await, 7);
     clean(&target).await;
 }
 
@@ -1640,9 +1610,10 @@ async fn sightings(db: &TempDb, partition: &str) -> u64 {
 // the `count()` of its table and before its `BACKUP` are not in `rows`. A merge of repeat rows (`OPTIMIZE ... FINAL`,
 // as maintain runs it) and a lightweight `DELETE` (as `prune` runs it on `sightings`) run at that point of a base
 // and of an increment; every entry of each manifest then restores to exactly its `rows`: 5 of the 10 rows of
-// 202411, 0 of the 6 of 202412, and 3 of the 4 added to 202412. Source of truth: the rows inserted, merged and
-// deleted here, at a point of the run that the test holds (no clock), and ClickHouse's RESTORE of each piece with its
-// chain into a table whose merges are stopped.
+// 202411, 0 of the 6 of 202412, and 3 of the 4 added to 202412. The rows of a lightweight `DELETE` from `events` before
+// the run stay in the parts until a merge, and the manifest names the rows that a query sees: 4 of 6. Source of truth:
+// the rows inserted, merged and deleted here, at a point of the run that the test holds (no clock), `count()` of
+// `events`, and ClickHouse's RESTORE of each piece with its chain into a table whose merges are stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rows_are_the_rows_of_the_piece() {
     use bigbrotr_store::ops::Hooks;
@@ -1654,6 +1625,22 @@ async fn rows_are_the_rows_of_the_piece() {
     insert(&db, NOV, 5, 0).await;
     insert(&db, NOV, 5, 0).await;
     insert(&db, DEC, 6, 0).await;
+    let ch = db.clickhouse();
+    ch.query(&format!(
+        "DELETE FROM events WHERE created_at BETWEEN {DEC} AND {DEC} + 1"
+    ))
+    .execute()
+    .await
+    .unwrap();
+    let parts: u64 = ch
+        .query(
+            "SELECT sum(rows) FROM system.parts \
+             WHERE database = currentDatabase() AND table = 'events' AND active AND partition_id = '202412'",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(parts, 6, "the deleted rows are still in the parts");
     let other = super::another_store(&db).await;
     let t0 = start();
     let at = Point::Counted("sightings");
@@ -1676,6 +1663,8 @@ async fn rows_are_the_rows_of_the_piece() {
     let m1 = manifest(&target, &first.id).await;
     assert_eq!(entry(&m1, "sightings", "202411").rows, 5, "{m1:?}");
     assert_eq!(entry(&m1, "sightings", "202412").rows, 0, "{m1:?}");
+    assert_eq!(entry(&m1, "events", "202412").rows, 4, "{m1:?}");
+    assert_eq!(rows(&db, "202412").await, 4);
     restores_to_its_rows(&db, &m1, "a").await;
 
     insert(&db, DEC, 4, 100).await;
@@ -2571,6 +2560,7 @@ async fn credentials_refused(db: &TempDb, target: &Target, facts: &Facts, rule: 
         (
             "backup list",
             BackupCmd::List {
+                page: Page::default(),
                 facts: facts.clone(),
             },
         ),

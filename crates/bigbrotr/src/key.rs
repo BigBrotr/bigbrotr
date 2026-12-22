@@ -15,7 +15,7 @@ use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::{Failure, KeyCmd, Out, Style, confirmed};
+use crate::cli::{Action, Confirm, Failure, KeyCmd, Out, Style};
 use crate::date::{Date, unix_ms};
 use crate::render::form::DOT;
 
@@ -350,17 +350,21 @@ fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
 }
 
 fn new(path: &Path, given: Option<&str>, out: &Out) -> Result<u8, Failure> {
-    const COMMAND: &str = "key new identity";
-    const EFFECT: &str = "replaces the identity of this installation";
     let today = Date::today();
-    confirmed(
-        out,
-        (COMMAND, EFFECT),
-        "identity",
-        given,
-        |_| question(path, today),
-        "Type \"identity\" to confirm: ",
-    )?;
+    let action = Action {
+        title: "key new identity",
+        effect: "replaces the identity of this installation",
+        command: "bigbrotr key new identity",
+        name: "identity",
+        also: None,
+    };
+    if action.confirm(given)? == Confirm::Ask {
+        action.ask(
+            out,
+            |_| question(path, today),
+            "Type \"identity\" to confirm: ",
+        )?;
+    }
     let key = random_key().map_err(|e| {
         Failure::internal(
             "the random source of the kernel cannot be read".into(),

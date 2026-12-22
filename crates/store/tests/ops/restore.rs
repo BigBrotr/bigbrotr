@@ -24,6 +24,7 @@ use clap::Parser;
 use serde_json::Value;
 
 use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
+use super::cases::Cases;
 use super::governor::with_go_ahead;
 use super::record;
 
@@ -490,7 +491,7 @@ async fn backup_verify_restores_counts() {
                 clickhouse: &clickhouse,
                 postgres: POSTGRES,
             },
-            plan: true,
+            dry_run: true,
             backup: Some(&unread),
             ..Options::new()
         },
@@ -538,8 +539,9 @@ async fn backup_verify_restores_counts() {
 // Property (test `restore::refuses_non_empty`): ClickHouse with a row, or PostgreSQL with a row, is exit 2 and the
 // engines are as before; a backup of a newer schema than this binary (the files of this binary and one more) is exit
 // 2 and changes nothing. Engines that `migrate` alone has filled count as empty: a restore stopped after its
-// migrations runs again and passes. Source of truth: the rows and tables of B read before and after, and the
-// manifest rewritten here.
+// migrations runs again and passes. Restricted: the SQL user `collect` cannot restore into the empty B: its first DDL
+// is refused, nothing of the backup is written into B, and the error is no success. Source of truth: the rows and
+// tables of B read before and after, the manifest rewritten here, and the grants of migration 0001.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_non_empty() {
     let a = seeded().await;
@@ -554,7 +556,25 @@ async fn refuses_non_empty() {
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let mut t = Cases::default();
 
+    t.case("the SQL user collect restores");
+    let collect = b.store_as("collect").await;
+    let passed = restore::run(&collect, &target, &r).await.is_ok();
+    t.ok(!passed, "the restore passed");
+    let rows: u64 = b
+        .clickhouse()
+        .query(
+            "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
+             WHERE database = currentDatabase() AND name != 'schema_migrations'",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    t.eq(rows, 0);
+    t.ok(!user.logs_in(&user.password).await, "the user step ran");
+
+    t.case("ClickHouse holds a row");
     b.clickhouse()
         .query(&format!("INSERT INTO events (created_at) VALUES ({DEC})"))
         .execute()
@@ -575,6 +595,7 @@ async fn refuses_non_empty() {
         .await
         .unwrap();
 
+    t.case("PostgreSQL holds a row");
     b.postgres()
         .execute(
             "INSERT INTO host (name, network) VALUES ('x.example.com', 'clearnet')",
@@ -590,6 +611,7 @@ async fn refuses_non_empty() {
     );
     b.postgres().execute("DELETE FROM host", &[]).await.unwrap();
 
+    t.case("a backup of a newer schema");
     let mut newer = manifest(&target, &backup.id).await;
     let kept = newer.clone();
     // A newer build of the same files: one file more, after the files of this binary.
@@ -610,10 +632,12 @@ async fn refuses_non_empty() {
 
     // B holds the tables of every migration and the rows that migrate itself writes, as after a restore killed after
     // its migrations: it runs again and passes.
+    t.case("the engines hold what migrate wrote");
     let doc = restore::run(b.store(), &target, &r).await.unwrap();
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &kept).await, want(&kept));
     // Now B holds rows: a second run, as after a restore killed in the middle of its partitions, is refused.
+    t.case("a second restore");
     let e = restore::run(b.store(), &target, &r).await.unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
     assert!(e.to_string().contains("is not empty"), "{e}");
@@ -625,16 +649,25 @@ async fn refuses_non_empty() {
         "{fix}"
     );
     clean(&target).await;
+    t.end();
 }
 
-// Property (test `restore::removes_events_without_sighting`, docs/spec/data.md#write-chain "After a restore"): an
-// event written after `sightings` was copied and before `events` is in the backup with no sighting; restore removes
-// it, counts it in `orphans_removed`, and marks its insert day for each of the four locators; an event without a
-// sighting on a later insert day whose provenance was `off` stays, and `doctor` leaves that day out: it counts 0
-// `events_without_sighting` and exits 0. Source of truth: the two events planted here in the pause of the backup,
-// the `off` row planted with them, and the cut (`epoch.insert_day` of the manifest).
+// Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no sighting, as one written
+// after `sightings` was copied and before `events`: restore removes it, counts it in `orphans_removed`, and marks its
+// insert day for each of the four locators; an event without a sighting on a later insert day whose provenance was
+// `off` stays, and `doctor` leaves that day out: it counts 0 `events_without_sighting` and exits 0. Source of truth:
+// the two events planted here in the pause of the backup, the `off` row planted with them, and the cut
+// (`epoch.insert_day` of the manifest).
+//
+// Property: the PostgreSQL files are older than the ClickHouse pieces: a relay and a session written into ClickHouse
+// after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the next relay
+// id and the next block of session ids are above every id in ClickHouse, the next row of each table whose ids come from
+// a sequence (a host, a relay, a job) takes an id above those loaded, and `doctor` counts no cursor beyond acknowledged
+// and no sequence behind the data. Source of truth: the ids planted here in the pause of the backup, the catalog of B
+// for the tables with a sequence, and the ids that B then gives. Restricted: the PostgreSQL user that restores owns the
+// database and is no superuser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn removes_events_without_sighting() {
+async fn rows_written_during_the_backup() {
     let a = seeded().await;
     let target = target(&a).await;
     let cut: i32 = a
@@ -674,18 +707,24 @@ async fn removes_events_without_sighting() {
             .execute()
             .await
             .unwrap();
+        for sql in [
+            "INSERT INTO relays (id, url, network, host, norm_version, secret_path) \
+             VALUES (5000, 'wss://late.example.com', 'clearnet', 0, 1, 0)",
+            "INSERT INTO sessions (id, relay) VALUES (900000, 5000)",
+        ] {
+            a.clickhouse().query(sql).execute().await.unwrap();
+        }
     };
     let backup = run_with(
         a.store(),
         &target,
         plan(start()),
-        Hooks::awaiting(Point::Counted("events"), plant),
+        Hooks::awaiting(Point::Counted("sessions"), plant),
     )
     .await
     .unwrap();
     let m = manifest(&target, &backup.id).await;
     assert_eq!(m.epoch.insert_day, Some(cut));
-
     let b = TempDb::unmigrated().await;
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
@@ -695,8 +734,26 @@ async fn removes_events_without_sighting() {
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &secrets, &users, &toml);
-    let doc = restore_into(&b, &target, &r).await;
-    assert_eq!(doc.orphans_removed, 1, "{doc:?}");
+    let owner = format!("{}_own", b.name());
+    let pg = b.postgres();
+    pg.batch_execute(&format!(
+        "CREATE ROLE {owner} LOGIN NOSUPERUSER PASSWORD 'own'; ALTER DATABASE {} OWNER TO {owner}",
+        b.name()
+    ))
+    .await
+    .unwrap();
+    let doc = restore::run(&as_postgres_user(&b, &owner, "own").await, &target, &r).await;
+    pg.batch_execute(&format!(
+        "REASSIGN OWNED BY {owner} TO CURRENT_USER; DROP ROLE {owner}"
+    ))
+    .await
+    .unwrap();
+    assert!(doc.as_ref().is_ok_and(|d| d.ok), "{doc:?}");
+    let doc = doc.unwrap();
+    let mut t = Cases::default();
+
+    t.case("an event without sighting");
+    t.eq(doc.orphans_removed, 1);
     let left: Vec<String> = b
         .clickhouse()
         .query("SELECT lower(hex(id)) FROM events WHERE id IN (unhex(?), unhex(?))")
@@ -705,7 +762,7 @@ async fn removes_events_without_sighting() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(left, [hex::encode(later.id.0)]);
+    t.eq(left, [hex::encode(later.id.0)]);
     let marks: Vec<(String, i32)> = b
         .postgres()
         .query("SELECT tbl, ins FROM marked_day ORDER BY tbl, ins", &[])
@@ -715,22 +772,91 @@ async fn removes_events_without_sighting() {
         .map(|r| (r.get(0), r.get(1)))
         .collect();
     for locator in ["by_author", "by_time", "id_index", "tags"] {
-        assert!(marks.contains(&(locator.to_owned(), cut)), "{marks:?}");
-        assert!(!marks.contains(&(locator.to_owned(), cut + 1)), "{marks:?}");
+        let has = |ins| marks.contains(&(locator.to_owned(), ins));
+        t.ok(
+            has(cut) && !has(cut + 1),
+            format!("{locator} of {cut}: {marks:?}"),
+        );
     }
-    // `doctor` leaves out the day of provenance `off` (#2161): the event kept there is no fault, and the restore left
-    // no other, so it exits 0 on this record (docs/spec/deploy.md#restore, step 9).
-    let doc = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
+
+    // `doctor` leaves out the day of provenance `off`: the event kept there is no fault, and the restore left no other,
+    // so it exits 0 on this record (docs/spec/deploy.md#restore, step 9).
+    let doctor = async || {
+        doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
+            .await
+            .unwrap()
+    };
+    let after = doctor().await;
+    let report = OpsReport::Doctor(Box::new(after.clone()));
+    t.ok(report.exit_code() == 0, format!("{:?}", after.findings));
+    t.eq(after.invariants.unwrap().events_without_sighting, 0);
+
+    t.case("a relay and a session above the sequences");
+    let relay: i64 = pg
+        .query_one("SELECT nextval(pg_get_serial_sequence('relay', 'id'))", &[])
         .await
-        .unwrap();
-    assert_eq!(doc.invariants.unwrap().events_without_sighting, 0);
+        .unwrap()
+        .get(0);
+    let block: i64 = pg
+        .query_one("SELECT nextval('session_id')", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(relay > 5000, "next relay id {relay}");
+    assert!(block * 1_000 > 900_000, "next session block {block}");
+
+    // The writers that start after the restore: the next row of each table whose ids come from a sequence.
+    let next = [
+        (
+            "host",
+            "INSERT INTO host (name, network) VALUES ('next.example.com', 'clearnet') RETURNING id::bigint",
+        ),
+        (
+            "job",
+            "INSERT INTO job (name, state) VALUES ('next', 'queued') RETURNING id",
+        ),
+        (
+            "relay",
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             VALUES ('wss://next.example.com', 1, 'clearnet', 'active', now(), now(), 'seed') RETURNING id::bigint",
+        ),
+    ];
+    let with_sequence: Vec<String> = pg
+        .query(
+            "SELECT table_name::text FROM information_schema.columns WHERE table_schema = current_schema() \
+               AND (is_identity = 'YES' OR column_default LIKE 'nextval(%') ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
     assert_eq!(
-        OpsReport::Doctor(Box::new(doc.clone())).exit_code(),
-        0,
-        "{:?}",
-        doc.findings
+        with_sequence,
+        next.map(|(table, _)| table),
+        "a table with no next row here"
+    );
+    for (table, insert) in next {
+        let loaded: i64 = pg
+            .query_one(&format!("SELECT max(id)::bigint FROM {table}"), &[])
+            .await
+            .unwrap()
+            .get(0);
+        let id: i64 = pg.query_one(insert, &[]).await.unwrap().get(0);
+        assert!(id > loaded, "{table}: next id {id}, loaded up to {loaded}");
+    }
+    let inv = doctor().await.invariants.unwrap();
+    assert_eq!(
+        (
+            inv.cursors_beyond_acknowledged,
+            inv.identity_sequences_behind_data
+        ),
+        (0, 0),
+        "{inv:?}"
     );
     clean(&target).await;
+    t.end();
 }
 
 // Property: `doctor --json` writes the start of the newest backup, the newest failed proof and the snapshot of the parts
@@ -809,167 +935,15 @@ async fn times_and_days_of_the_vocabulary() {
     clean(&target).await;
 }
 
-// Property (test `restore::ids_above_stored`): the PostgreSQL files are older than the ClickHouse pieces: a relay and
-// a session written into ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never
-// gave. After the restore the next relay id and the next block of session ids are above every id in ClickHouse, the
-// next row of each table whose ids come from a sequence (a host, a relay, a job) takes an id above those loaded, and
-// `doctor` counts no cursor beyond acknowledged and no sequence behind the data. Source of truth: the ids planted here
-// in the pause of the backup, the catalog of B for the tables with a sequence, and the ids that B then gives.
-// Restricted: the PostgreSQL user that restores owns the database and is no superuser.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ids_above_stored() {
-    let a = seeded().await;
-    let target = target(&a).await;
-    let plant = async {
-        for sql in [
-            "INSERT INTO relays (id, url, network, host, norm_version, secret_path) \
-             VALUES (5000, 'wss://late.example.com', 'clearnet', 0, 1, 0)",
-            "INSERT INTO sessions (id, relay) VALUES (900000, 5000)",
-        ] {
-            a.clickhouse().query(sql).execute().await.unwrap();
-        }
-    };
-    let backup = run_with(
-        a.store(),
-        &target,
-        plan(start()),
-        Hooks::awaiting(Point::Counted("sessions"), plant),
-    )
-    .await
-    .unwrap();
-    let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
-    let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
-    let owner = format!("{}_own", b.name());
-    let pg = b.postgres();
-    pg.batch_execute(&format!(
-        "CREATE ROLE {owner} LOGIN NOSUPERUSER PASSWORD 'own'; ALTER DATABASE {} OWNER TO {owner}",
-        b.name()
-    ))
-    .await
-    .unwrap();
-    let doc = restore::run(&as_postgres_user(&b, &owner, "own").await, &target, &r).await;
-    pg.batch_execute(&format!(
-        "REASSIGN OWNED BY {owner} TO CURRENT_USER; DROP ROLE {owner}"
-    ))
-    .await
-    .unwrap();
-    assert!(doc.as_ref().is_ok_and(|d| d.ok), "{doc:?}");
-    let relay: i64 = pg
-        .query_one("SELECT nextval(pg_get_serial_sequence('relay', 'id'))", &[])
-        .await
-        .unwrap()
-        .get(0);
-    let block: i64 = pg
-        .query_one("SELECT nextval('session_id')", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(relay > 5000, "next relay id {relay}");
-    assert!(block * 1_000 > 900_000, "next session block {block}");
-
-    // The writers that start after the restore: the next row of each table whose ids come from a sequence.
-    let next = [
-        (
-            "host",
-            "INSERT INTO host (name, network) VALUES ('next.example.com', 'clearnet') RETURNING id::bigint",
-        ),
-        (
-            "job",
-            "INSERT INTO job (name, state) VALUES ('next', 'queued') RETURNING id",
-        ),
-        (
-            "relay",
-            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
-             VALUES ('wss://next.example.com', 1, 'clearnet', 'active', now(), now(), 'seed') RETURNING id::bigint",
-        ),
-    ];
-    let with_sequence: Vec<String> = pg
-        .query(
-            "SELECT table_name::text FROM information_schema.columns WHERE table_schema = current_schema() \
-               AND (is_identity = 'YES' OR column_default LIKE 'nextval(%') ORDER BY 1",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
-    assert_eq!(
-        with_sequence,
-        next.map(|(table, _)| table),
-        "a table with no next row here"
-    );
-    for (table, insert) in next {
-        let loaded: i64 = pg
-            .query_one(&format!("SELECT max(id)::bigint FROM {table}"), &[])
-            .await
-            .unwrap()
-            .get(0);
-        let id: i64 = pg.query_one(insert, &[]).await.unwrap().get(0);
-        assert!(id > loaded, "{table}: next id {id}, loaded up to {loaded}");
-    }
-    let doctor = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
-        .await
-        .unwrap();
-    let inv = doctor.invariants.unwrap();
-    assert_eq!(
-        (
-            inv.cursors_beyond_acknowledged,
-            inv.identity_sequences_behind_data
-        ),
-        (0, 0),
-        "{inv:?}"
-    );
-    clean(&target).await;
-}
-
-// Property (restricted): the SQL user `collect` cannot restore: its first DDL is refused, nothing of the backup is
-// written into B, and the error is no success. Source of truth: the grants of migration 0001 and the rows of B.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn role_user_cannot_restore() {
-    let a = seeded().await;
-    let target = target(&a).await;
-    let backup = run(a.store(), &target, plan(start())).await.unwrap();
-    let b = TempDb::new().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
-    let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
-    let collect = b.store_as("collect").await;
-    assert!(restore::run(&collect, &target, &r).await.is_err());
-    let rows: u64 = b
-        .clickhouse()
-        .query(
-            "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
-             WHERE database = currentDatabase() AND name != 'schema_migrations'",
-        )
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(rows, 0);
-    assert!(
-        !user.logs_in(&user.password).await,
-        "the user step did not run"
-    );
-    clean(&target).await;
-}
-
 // Property: a restore that cannot write `bigbrotr.toml.restored` stops while the engines are empty, so the same command
 // runs again. A folder that is not there and a folder without the write right for this user are exit 2, a full disk is
 // exit 1; each error names the file and its fix, and both engines have no table. With a folder that takes the file the
-// same restore passes and the file is the one of the backup. Source of truth: the tables of B read with SQL, the bytes
-// that the backup was given, and docs/spec/cli.md#exit-codes (1: a retry later can succeed; 2: it needs a change).
+// same restore passes and the file is the one of the backup. Restricted: before that, a secret file `ch_<user>` that
+// every user of the host may read stops the restore after the schema and before any row: exit 2, and the fix says all
+// that the file needs (one line, the owner, mode 0600), never a byte of the password; with that mode the same restore
+// passes and the user logs in. Source of truth: the tables and rows of B read with SQL, the bytes that the backup was
+// given, the file rules of docs/spec/security.md#secrets, the login, and docs/spec/cli.md#exit-codes (1: a retry later
+// can succeed; 2: it needs a change).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unwritable_config_stops_before_the_engines() {
     let a = seeded().await;
@@ -982,6 +956,7 @@ async fn unwritable_config_stops_before_the_engines() {
     );
     let user = User::new(&b, &secrets);
     let users = [user.name.as_str()];
+    let mut t = Cases::default();
     let locked = out.0.join("locked");
     std::fs::create_dir(&locked).unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -991,6 +966,7 @@ async fn unwritable_config_stops_before_the_engines() {
         // A write to this device is the answer of a full disk (ENOSPC).
         (PathBuf::from("/dev/full"), 1, "free space"),
     ] {
+        t.case(format!("the file of the configuration is {toml:?}"));
         let r = plan_of(&backup.id, &secrets, &users, &toml);
         let e = restore::run(b.store(), &target, &r).await.unwrap_err();
         assert_eq!(e.exit_code(), exit, "{toml:?}: {e}");
@@ -1003,10 +979,42 @@ async fn unwritable_config_stops_before_the_engines() {
     }
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &secrets, &users, &toml);
+
+    t.case("every user may read the secret file");
+    let file = secrets.0.join(format!("ch_{}", user.name));
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o644);
+    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
+    t.eq(e.exit_code(), 2);
+    let Error::BackupRefused { reason, fix } = &e else {
+        panic!("{e}")
+    };
+    t.ok(reason.contains(file.to_str().unwrap()), reason);
+    for word in [
+        "one line",
+        "owned by the user that runs bigbrotr",
+        "mode 0600",
+    ] {
+        t.ok(fix.contains(word), fix);
+    }
+    let shown = format!("{reason}{fix}").contains(&user.password);
+    t.ok(!shown, "the error holds the password");
+    let rows: u64 = b
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    t.eq(rows, 0);
+
+    t.case("both files are right");
+    mode(0o600);
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
+    t.ok(user.logs_in(&user.password).await, "the user has no login");
     clean(&target).await;
+    t.end();
 }
 
 // Property (hostile): a backup whose `config/bigbrotr.toml` is gone at the target restores all the same: `ok`, each
@@ -1076,57 +1084,6 @@ async fn lost_config_file_stops_no_restore() {
     clean(&target).await;
 }
 
-// Property (restricted): a secret file `ch_<user>` that every user of the host may read stops the restore after the
-// schema and before any row: exit 2, and the fix says all that the file needs (one line, the owner, mode 0600), never
-// a byte of the password. With that mode the same restore passes and the user logs in. Source of truth: the file rules
-// of docs/spec/security.md#secrets, the rows of B read with SQL, and the login.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn refused_secret_file_names_its_mode_and_owner() {
-    let a = seeded().await;
-    let target = target(&a).await;
-    let backup = run(a.store(), &target, plan(start())).await.unwrap();
-    let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
-    let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
-    let file = secrets.0.join(format!("ch_{}", user.name));
-    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
-
-    mode(0o644);
-    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "{e}");
-    let Error::BackupRefused { reason, fix } = &e else {
-        panic!("{e}")
-    };
-    assert!(reason.contains(file.to_str().unwrap()), "{reason}");
-    for word in [
-        "one line",
-        "owned by the user that runs bigbrotr",
-        "mode 0600",
-    ] {
-        assert!(fix.contains(word), "{fix}");
-    }
-    assert!(!format!("{reason}{fix}").contains(&user.password));
-    let rows: u64 = b
-        .clickhouse()
-        .query("SELECT count() FROM events")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(rows, 0);
-
-    mode(0o600);
-    let doc = restore_into(&b, &target, &r).await;
-    assert!(doc.ok, "{doc:?}");
-    assert!(user.logs_in(&user.password).await);
-    clean(&target).await;
-}
-
 /// The database commands as the binary parses them: `StoreCmd` is flattened into its tree.
 #[derive(Parser)]
 struct Cli {
@@ -1160,7 +1117,8 @@ async fn command(store: &Store, args: &[&str], facts: &Facts) -> Result<OpsRepor
     match &mut cmd {
         StoreCmd::Ops(OpsCmd::Restore(a)) => a.facts = facts.clone(),
         StoreCmd::Ops(
-            OpsCmd::Backup(backup::BackupCmd::List { facts: f }) | OpsCmd::Doctor { facts: f, .. },
+            OpsCmd::Backup(backup::BackupCmd::List { facts: f, .. })
+            | OpsCmd::Doctor { facts: f, .. },
         ) => *f = facts.clone(),
         _ => {}
     }

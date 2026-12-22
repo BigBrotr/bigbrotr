@@ -364,7 +364,7 @@ pub async fn reload(
 /// loaded with the newest written version that the checkpoint does not name: a load outside `reload` (ClickHouse loads
 /// the dictionary at its start, also a version whose reload failed or whose answer was lost). Then it computes the map
 /// and reloads it on trigger 1, the checkpoint at least `RELOAD_AGE` before `now` (or none yet), or on trigger 4, an
-/// alias decision of the user newer than the loaded version. Triggers 2 and 3 (an import, `maintain rebuild`) belong
+/// alias decision of the user newer than the loaded version. Triggers 2 and 3 (an import, `rebuild`) belong
 /// to their callers.
 pub async fn daily(store: &Store, now: SystemTime) -> Result<Daily, Error> {
     let now_ms = now

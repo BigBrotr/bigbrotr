@@ -1,4 +1,4 @@
-//! `bigbrotr relay probe <url>` (docs/spec/collect.md#class, docs/spec/cli.md#relay): the class probe of `net` on the
+//! `bigbrotr relay check <relay>` (docs/spec/collect.md#class, docs/spec/cli.md#relay): the class probe of `net` on the
 //! real socket of one relay, run by the history part of an actor of its own (`actor::spawn_probe`: one socket, no live
 //! subscription), and its `bigbrotr.relay.probe/1` document. The actor dials
 //! through the dial guard with the addresses of the engines refused, and through the per-relay and per-host budget
@@ -33,7 +33,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::cli::{Class as Exit, Failure, Out, Style};
+use crate::cli::{Class as Exit, Failure, Out, Style, shell_word};
 use crate::collect::{Resolver, engine_addresses, no_address};
 use crate::config::MESSAGE_POOL;
 use crate::date::unix_ms;
@@ -64,6 +64,8 @@ pub(crate) struct ProbeDoc {
     pub(crate) ok: bool,
     /// The canonical URL (URL rules v1).
     pub(crate) url: String,
+    /// The relay number; null for a URL that is no relay of the registry.
+    pub(crate) relay_id: Option<u32>,
     pub(crate) network: String,
     /// `nip77`, `paged` or `live` (no history served).
     pub(crate) class: Class,
@@ -113,9 +115,9 @@ pub(crate) enum NoClass {
 /// The command: exit 0 with a class; 2 for a URL that a retry cannot probe; 1 when the relay gave no class now, or the
 /// shared budget lets no connection go now; 130 after Ctrl-C (docs/spec/cli.md#exit-codes).
 pub(crate) fn command(input: &str, out: &Out) -> u8 {
-    let url = match crate::cli::relay_url(input) {
+    let url = match crate::cli::relay_reference(input, out) {
         Ok(url) => url,
-        Err(failure) => return crate::ended(Err(failure), out),
+        Err(code) => return code,
     };
     if url.network() != Network::Clearnet {
         return Failure::new(
@@ -153,6 +155,11 @@ pub(crate) fn command(input: &str, out: &Out) -> u8 {
             Ok(counted) => counted,
             Err(no) => return Ok((Err(no), false)),
         };
+        // The dial is counted in the row of the relay, so a relay of the registry has its row here.
+        let relay_id = match budget.relay(&url).await.map_err(Fail::Store)? {
+            RelayLookup::Row(row) => u32::try_from(row.tick.relay).ok(),
+            RelayLookup::NoRow | RelayLookup::NoRelay => None,
+        };
         let interrupted = async {
             // A handler that does not start leaves the probe to its deadline.
             if tokio::signal::ctrl_c().await.is_err() {
@@ -171,7 +178,7 @@ pub(crate) fn command(input: &str, out: &Out) -> u8 {
         if counted {
             count_more(&budget, &url, dials, SystemTime::now()).await;
         }
-        Ok((probed, counted))
+        Ok((probed.map(|doc| ProbeDoc { relay_id, ..doc }), counted))
     });
     match result {
         Ok((Ok(doc), _)) => out.document(&doc, |style| text(&doc, style)),
@@ -335,6 +342,8 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
                 format: ProbeFormat::V1,
                 ok: true,
                 url: url.to_string(),
+                // The probe knows no registry: the command fills it.
+                relay_id: None,
                 network: url.network().as_str().to_owned(),
                 class: probe.class,
                 auth_required: probe.auth_required,
@@ -394,7 +403,7 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
     } else {
         nothing.as_str()
     };
-    let again = format!("bigbrotr relay probe {url}");
+    let again = format!("bigbrotr relay check {}", shell_word(url.as_str()));
     let utc = |t: &SystemTime| format!("{} UTC", second(unix_ms(*t)));
     match no {
         NoClass::Blocked(ip) => ProblemDoc::new(
@@ -501,8 +510,11 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
         let frame = doc.frame_limit_bytes.map_or(String::new(), |b| {
             format!(" · frame {} B", thousands(b.into()))
         });
+        let relay = doc
+            .relay_id
+            .map_or(String::new(), |id| format!(" · relay {id}"));
         format!(
-            "{} · {}\n  class    {class} · access {access} · page {}{frame} · broad filters {broad}\n",
+            "{}{relay} · {}\n  class    {class} · access {access} · page {}{frame} · broad filters {broad}\n",
             doc.url, doc.network, doc.page
         )
     } else {
@@ -515,8 +527,9 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
             "-"
         };
         let access = if doc.auth_required { "auth" } else { "anon" };
+        let relay = doc.relay_id.map_or("-".to_owned(), |id| id.to_string());
         format!(
-            "{}\t{}\t{class}\t{access}\t{}\t{frame}\t{broad}\n",
+            "{}\t{relay}\t{}\t{class}\t{access}\t{}\t{frame}\t{broad}\n",
             doc.url, doc.network, doc.page
         )
     }
@@ -663,7 +676,7 @@ mod tests {
             assert_eq!(counters.requests.len(), 3, "{word}");
             assert!(counters.reqs.iter().all(|r| r.sub != "live"), "{word}");
             assert_eq!(counters.reqs[0].filters[0].limit, Some(0), "{word}");
-            assert_eq!(piped(&got).split('\t').nth(2), Some(word));
+            assert_eq!(piped(&got).split('\t').nth(3), Some(word));
         }
     }
 
@@ -941,9 +954,9 @@ mod tests {
     }
 
     // Property: the text is a rendering of the document: on a terminal the URL line and the class line of the
-    // example of docs/spec/collect.md#class (no step lines, no registry id); in a pipe tab-separated words and bare
-    // numbers, `-` for not measured; with `-q` the class only. Source of truth: the "Terminal", "Pipe" and `-q` rows
-    // of docs/spec/cli.md#output.
+    // example of docs/spec/collect.md#class (no step lines), with no number for a URL that is no relay; in a pipe
+    // tab-separated words and bare numbers, `-` for not measured; with `-q` the class only. Source of truth: the
+    // "Terminal", "Pipe" and `-q` rows of docs/spec/cli.md#output.
     #[test]
     fn text_on_terminal_pipe_and_quiet() {
         use crate::cli::Style;
@@ -951,6 +964,7 @@ mod tests {
             format: super::ProbeFormat::V1,
             ok: true,
             url: "wss://nos.lol".into(),
+            relay_id: Some(17),
             network: "clearnet".into(),
             class: Class::Nip77,
             auth_required: false,
@@ -965,15 +979,16 @@ mod tests {
         };
         assert_eq!(
             super::text(&doc, &style(true, false)),
-            "wss://nos.lol · clearnet\n  class    nip77 · access anon · page 500 · frame 125,184 B · broad filters \
+            "wss://nos.lol · relay 17 · clearnet\n  class    nip77 · access anon · page 500 · frame 125,184 B · broad filters \
              not checked\n"
         );
         assert_eq!(
             super::text(&doc, &style(false, false)),
-            "wss://nos.lol\tclearnet\tnip77\tanon\t500\t125184\t-\n"
+            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t500\t125184\t-\n"
         );
         assert_eq!(super::text(&doc, &style(false, true)), "nip77\n");
         let flagged = ProbeDoc {
+            relay_id: None,
             class: Class::Live,
             auth_required: true,
             frame_limit_bytes: None,
@@ -982,7 +997,10 @@ mod tests {
         };
         assert_eq!(
             super::text(&flagged, &style(false, false)),
-            "wss://nos.lol\tclearnet\tlive\tauth\t500\t-\trefused\n"
+            "wss://nos.lol\t-\tclearnet\tlive\tauth\t500\t-\trefused\n"
+        );
+        assert!(
+            super::text(&flagged, &style(true, false)).starts_with("wss://nos.lol · clearnet\n")
         );
     }
 

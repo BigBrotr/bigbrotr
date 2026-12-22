@@ -1,6 +1,7 @@
 //! A failed command: its class, which `main` maps to the exit code, and its `bigbrotr.problem/1` document
 //! (docs/spec/cli.md#exit-codes, docs/spec/code.md#errors).
 
+use std::borrow::Cow;
 use std::io::IsTerminal;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
@@ -104,6 +105,18 @@ impl Failure {
         }
     }
 
+    /// A `--cursor` that no page of this list printed.
+    pub(crate) fn cursor() -> Failure {
+        Failure::new(
+            Class::Usage,
+            ProblemType::CursorFilterMismatch,
+            "the cursor is not one of this list".into(),
+            "a cursor holds the filter of its list: give the filters of the page that printed it"
+                .into(),
+            vec!["run the command again without --cursor".into()],
+        )
+    }
+
     /// The object is not there and the index is complete (docs/spec/api.md#errors, `not-found`).
     pub(crate) fn not_found(
         what: Sought,
@@ -133,14 +146,37 @@ impl Failure {
 /// A relay URL under URL rules v1, or a usage failure that names the rule, never the input.
 pub(crate) fn relay_url(input: &str) -> Result<RelayUrl, Failure> {
     canonical(input).map_err(|e| {
-        Failure::new(
-            Class::Usage,
-            ProblemType::RelayUrl,
-            "the relay URL is not valid".into(),
-            format!("URL rules v1: {e}"),
-            vec!["write the URL as ws://host or wss://host of a public host".into()],
+        bad_url(
+            &e.to_string(),
+            "write the URL as ws://host or wss://host of a public host",
         )
     })
+}
+
+/// A text that the URL rules refuse: `why` names the rule, never the input.
+pub(super) fn bad_url(why: &str, fix: &str) -> Failure {
+    Failure::new(
+        Class::Usage,
+        ProblemType::RelayUrl,
+        "the relay URL is not valid".into(),
+        format!("URL rules v1: {why}"),
+        vec![fix.into()],
+    )
+}
+
+/// An action that deletes data, changes what is collected or changes the identity: it goes on only with the name of its
+/// object (docs/spec/cli.md#rules).
+pub(crate) struct Action<'a> {
+    /// The command in a sentence: `relay block`.
+    pub(crate) title: &'a str,
+    /// What it does, after its title: `changes what is collected`.
+    pub(crate) effect: &'a str,
+    /// The whole command without its confirmation: `bigbrotr relay block wss://nos.lol`.
+    pub(crate) command: &'a str,
+    /// The name of the object.
+    pub(crate) name: &'a str,
+    /// A second name that the object has: the URL of a relay beside its host.
+    pub(crate) also: Option<&'a str>,
 }
 
 /// What the confirmation of an action allows (docs/spec/cli.md#rules).
@@ -152,62 +188,62 @@ pub(crate) enum Confirm {
     Ask,
 }
 
-/// The confirmation of an action that deletes data, changes what is collected or changes the identity
-/// (docs/spec/cli.md#rules): `--confirm=<name>` must name the object. Without it, outside a terminal, the command
-/// stops and names the flag; on a terminal it is `Ask`, never a consent.
-pub(crate) fn confirm(
-    command: &str,
-    effect: &str,
-    name: &str,
-    given: Option<&str>,
-) -> Result<Confirm, Failure> {
-    confirm_on(command, effect, name, given, std::io::stdin().is_terminal())
-}
+impl Action<'_> {
+    /// The confirmation `given`: it must name the object. Without it, outside a terminal, the command stops and prints
+    /// the whole command that goes on; on a terminal it is `Ask`, never a consent.
+    pub(crate) fn confirm(&self, given: Option<&str>) -> Result<Confirm, Failure> {
+        self.confirm_on(given, std::io::stdin().is_terminal())
+    }
 
-/// `confirm` with stdin a terminal or not.
-fn confirm_on(
-    command: &str,
-    effect: &str,
-    name: &str,
-    given: Option<&str>,
-    terminal: bool,
-) -> Result<Confirm, Failure> {
-    match given {
-        Some(given) if given == name => Ok(Confirm::Given),
-        Some(_) => Err(Failure::usage(
-            format!("the confirmation of {command} does not name the object"),
-            format!("{command} {effect}; nothing was changed"),
-            vec![format!("--confirm={name}")],
-        )),
-        None if terminal => Ok(Confirm::Ask),
-        None => Err(Failure::usage(
-            format!("{command} {effect} and needs a confirmation"),
-            format!("not on a terminal, so add: --confirm={name}"),
-            vec![format!("--confirm={name}")],
-        )),
+    /// `confirm` with stdin a terminal or not.
+    fn confirm_on(&self, given: Option<&str>, terminal: bool) -> Result<Confirm, Failure> {
+        let Action { title, effect, .. } = self;
+        match given {
+            Some(given) if given == self.name || self.also == Some(given) => Ok(Confirm::Given),
+            Some(_) => Err(self.refused(
+                format!("the confirmation of {title} does not name the object"),
+                format!("{title} {effect}; nothing was changed"),
+            )),
+            None if terminal => Ok(Confirm::Ask),
+            None => Err(self.refused(
+                format!("{title} {effect} and needs a confirmation"),
+                "nothing was changed; not on a terminal, so run:".into(),
+            )),
+        }
+    }
+
+    /// Prints `question` on stderr and reads the name typed after `prompt`. An answer that is not a name of the
+    /// object, or the end of the input, refuses: nothing is changed.
+    pub(crate) fn ask(
+        &self,
+        out: &crate::cli::Out,
+        question: impl FnOnce(&crate::cli::Style) -> String,
+        prompt: &str,
+    ) -> Result<(), Failure> {
+        match out.ask(question, prompt) {
+            Some(answer) => self.confirm_on(Some(&answer), true).map(|_| ()),
+            None => Err(self.refused(
+                format!("{} needs the name to go on", self.title),
+                "the input ended before an answer; nothing was changed".into(),
+            )),
+        }
+    }
+
+    /// The way forward is the whole command, so that a person can copy it (docs/spec/cli.md#rules).
+    fn refused(&self, title: String, detail: String) -> Failure {
+        let command = format!("{} --confirm={}", self.command, shell_word(self.name));
+        Failure::usage(title, detail, vec![command])
     }
 }
 
-/// The confirmation of `command` on `name`: `Given` goes on; `Ask` prints `question` on stderr and reads the name
-/// typed after `prompt`. An answer that is not the name, or the end of the input, refuses: nothing is changed.
-pub(crate) fn confirmed(
-    out: &crate::cli::Out,
-    (command, effect): (&str, &str),
-    name: &str,
-    given: Option<&str>,
-    question: impl FnOnce(&crate::cli::Style) -> String,
-    prompt: &str,
-) -> Result<(), Failure> {
-    if confirm(command, effect, name, given)? == Confirm::Given {
-        return Ok(());
-    }
-    match out.ask(question, prompt) {
-        Some(answer) => confirm_on(command, effect, name, Some(&answer), true).map(|_| ()),
-        None => Err(Failure::usage(
-            format!("{command} needs the name to go on"),
-            "the input ended before an answer; nothing was changed".into(),
-            vec![format!("--confirm={name}")],
-        )),
+/// `text` as one word of a shell. A relay URL keeps `$`, `;`, `&` and `(` of its path, and a stranger can have chosen
+/// it: in a command that a person pastes it is only text.
+pub(crate) fn shell_word(text: &str) -> Cow<'_, str> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_./:@%+=,".contains(&b);
+    if !text.is_empty() && text.bytes().all(plain) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(format!("'{}'", text.replace('\'', r"'\''")))
     }
 }
 
@@ -215,34 +251,52 @@ pub(crate) fn confirmed(
 mod tests {
     use super::*;
 
-    // Property: a name given and equal goes on; a name given and different refuses on a terminal too; no name asks on
-    // a terminal and refuses elsewhere, naming the flag: no path gives consent without the name. Source of truth:
-    // docs/spec/cli.md#rules ("asks for the object name on a terminal and `--confirm=<name>` in a script") and the
-    // finding on #656 (an `Ok` for both "given" and "not asked yet" lets a handler act without asking).
+    // Property: a name given and equal goes on, the host or the URL; a name given and different refuses on a terminal
+    // too; no name asks on a terminal and refuses elsewhere; each refusal gives the whole command: no path gives
+    // consent without the name. Source of truth: docs/spec/cli.md#rules ("asks for the object name on a terminal and
+    // `--confirm=<name>` in a script", "a way forward is a whole command") and #relay ("`--confirm` takes the host or
+    // the canonical URL of the relay").
     #[test]
     fn confirm_never_consents_without_the_name() {
-        let c = |given, terminal| {
-            confirm_on(
-                "relay block",
-                "changes what is collected",
-                "h.example",
-                given,
-                terminal,
-            )
+        let action = Action {
+            title: "relay block",
+            effect: "changes what is collected",
+            command: "bigbrotr relay block wss://h.example",
+            name: "h.example",
+            also: Some("wss://h.example"),
         };
+        let whole = ["bigbrotr relay block wss://h.example --confirm=h.example"];
         for terminal in [false, true] {
-            assert_eq!(c(Some("h.example"), terminal).ok(), Some(Confirm::Given));
-            let wrong = c(Some("other.example"), terminal).unwrap_err();
-            assert_eq!(wrong.class, Class::Usage);
-            assert_eq!(wrong.problem.fix, ["--confirm=h.example"]);
+            for name in ["h.example", "wss://h.example"] {
+                let given = action.confirm_on(Some(name), terminal);
+                assert_eq!(given.ok(), Some(Confirm::Given));
+            }
+            for other in ["other.example", "", "h.example ", "ws://h.example"] {
+                let wrong = action.confirm_on(Some(other), terminal).unwrap_err();
+                assert_eq!(wrong.class, Class::Usage);
+                assert_eq!(wrong.problem.fix, whole);
+            }
         }
-        assert_eq!(c(None, true).ok(), Some(Confirm::Ask));
-        let script = c(None, false).unwrap_err();
+        assert_eq!(action.confirm_on(None, true).ok(), Some(Confirm::Ask));
+        let script = action.confirm_on(None, false).unwrap_err();
         assert_eq!(script.class, Class::Usage);
-        assert!(
-            script.problem.detail.contains("--confirm=h.example"),
-            "{:?}",
-            script.problem
-        );
+        assert_eq!(script.problem.fix, whole);
+    }
+
+    // Property: a word with a character that a shell reads is quoted, so that a pasted command holds the text as it
+    // is. Source of truth: POSIX.1-2024, Shell Command Language 2.2.2 (single quotes keep each character).
+    #[test]
+    fn shell_words() {
+        for plain in ["nos.lol", "wss://nos.lol:8080/in_box", "2025-01"] {
+            assert_eq!(shell_word(plain), plain);
+        }
+        for (text, word) in [
+            ("wss://h.example/$(id);x&y", "'wss://h.example/$(id);x&y'"),
+            ("wss://[2a01:4f8::1]", "'wss://[2a01:4f8::1]'"),
+            ("wss://h.example/it's", r"'wss://h.example/it'\''s'"),
+            ("", "''"),
+        ] {
+            assert_eq!(shell_word(text), word);
+        }
     }
 }

@@ -12,10 +12,10 @@ use bigbrotr_core::relay_state::Words;
 
 use super::form::thousands;
 use super::form::{
-    DOT, between, count, day, hour_minute, labelled, minute, on_addresses, or_dash, percent,
-    second, secs_ms, table, window, word,
+    DOT, Listing, between, count, day, hour_minute, labelled, minute, on_addresses, or_dash,
+    percent, second, secs_ms, window, word,
 };
-use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
+use super::inert::{inert, inert_cut, inert_line};
 use crate::cli::Style;
 
 /// The widest URL in the column of a table on a terminal; the view of one relay cuts it at `LINE_CHARS`.
@@ -35,7 +35,7 @@ fn url(style: &Style, url: &str) -> String {
 
 /// `relay list`: one row per relay, then `… N more`, the footer of `matching` and `counts`, and what the two columns
 /// of the statistics mean once they hold values. `-q`: the URLs; in a pipe: the rows alone.
-pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
+pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     if style.quiet {
         for r in &doc.items {
@@ -85,12 +85,12 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let header = [
         "URL", "STATE", "HEALTH", "CLASS", "OPEN P50", "SEEN 30D", &no_other,
     ];
-    table(&mut s, style, "", &header, &[5], &rows);
-    if !style.tty {
+    listing.rows(&mut s, style, &header, &[5], &rows);
+    if !style.tty || listing.more {
         return s;
     }
     let shown = u64::try_from(doc.items.len()).unwrap_or(u64::MAX);
-    if doc.matching > shown {
+    if !listing.all && doc.matching > shown {
         let _ = writeln!(s, "… {} more", thousands(doc.matching - shown));
     }
     let c = &doc.counts;
@@ -278,7 +278,11 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
 /// rounds is 7 days or more shows "refuses this installation" in place of its health word; `down` reads
 /// "unreachable from this installation"; a `dormant` relay shows its reason (docs/spec/cli.md#relay).
 fn header(doc: &RelayDoc) -> Vec<String> {
-    let mut parts = vec![inert_line(&doc.url), word(&doc.network)];
+    let mut parts = vec![
+        inert_line(&doc.url),
+        format!("relay {}", doc.relay_id),
+        word(&doc.network),
+    ];
     let refusing = matches!(
         doc.refused.words,
         Some(Words::Refuses | Words::BotProtection)
@@ -467,15 +471,8 @@ fn read_text(r: &ReadCheck) -> String {
     )
 }
 
-/// The cursor of the next page, as the argument that asks for it.
-fn next(s: &mut String, style: &Style, next: Option<&String>) {
-    if let (true, Some(cursor)) = (style.tty, next) {
-        let _ = writeln!(s, "next: --cursor {}", inert_cut(cursor, LINE_CHARS));
-    }
-}
-
 /// `relay show --sessions`: one row per session, newest first, then the cursor of the next page.
-pub(crate) fn sessions(doc: &SessionsDoc, style: &Style) -> String {
+pub(crate) fn sessions(doc: &SessionsDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     let rows: Vec<Vec<String>> = doc
         .items
@@ -506,8 +503,8 @@ pub(crate) fn sessions(doc: &SessionsDoc, style: &Style) -> String {
         "STATUS",
         "TOOK",
     ];
-    table(&mut s, style, "", &header, &[5, 6], &rows);
-    next(&mut s, style, doc.next.as_ref());
+    listing.rows(&mut s, style, &header, &[5, 6], &rows);
+    listing.next(&mut s, style, doc.next.as_ref());
     s
 }
 
@@ -522,7 +519,7 @@ fn created(secs: u64) -> String {
 }
 
 /// `relay show --checks`: one row per check, newest first, then the cursor of the next page.
-pub(crate) fn checks(doc: &ChecksDoc, style: &Style) -> String {
+pub(crate) fn checks(doc: &ChecksDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     let rows: Vec<Vec<String>> = doc
         .items
@@ -544,8 +541,8 @@ pub(crate) fn checks(doc: &ChecksDoc, style: &Style) -> String {
         })
         .collect();
     let header = ["TIME (UTC)", "TYPE", "ROUND", "STATUS", "MS", "REASON"];
-    table(&mut s, style, "", &header, &[], &rows);
-    next(&mut s, style, doc.next.as_ref());
+    listing.rows(&mut s, style, &header, &[], &rows);
+    listing.next(&mut s, style, doc.next.as_ref());
     s
 }
 

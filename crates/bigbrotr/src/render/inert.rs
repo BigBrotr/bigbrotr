@@ -222,10 +222,14 @@ mod tests {
         use bigbrotr_core::doc::{
             ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
         };
+        use bigbrotr_store::ops::backup::list::ListDoc;
         use serde_json::Value;
 
         use crate::cli::Style;
-        use crate::render::examples::{absent_items, cli_status, golden};
+        use crate::render::examples::{
+            absence, absent_items, backup_list, backups, checks, cli_status, golden, relays,
+            sessions,
+        };
         use crate::render::{event, relay, status};
 
         let styles = [true, false].map(|tty| Style {
@@ -298,10 +302,13 @@ mod tests {
                 ));
             }
         }
-        each!("relays", golden("relays"), RelaysDoc, relay::relays);
+        each!("relays", golden("relays"), RelaysDoc, relays);
         each!("relay", golden("relay"), RelayDoc, relay::relay);
-        each!("sessions", golden("sessions"), SessionsDoc, relay::sessions);
-        each!("checks", golden("checks"), ChecksDoc, relay::checks);
+        each!("sessions", golden("sessions"), SessionsDoc, sessions);
+        each!("checks", golden("checks"), ChecksDoc, checks);
+        let mut tagged = backup_list();
+        tagged["items"][0]["tag"] = "before-0.5.0".into();
+        each!("backups", tagged, ListDoc, backups);
         each!(
             "event",
             golden("event"),
@@ -313,7 +320,7 @@ mod tests {
             sightings,
             SightingsDoc,
             move |d: &SightingsDoc, st: &Style| {
-                event::event(&event_doc, d, st) + &event::absence(d, st)
+                event::event(&event_doc, d, st) + &absence(d, st)
             }
         );
         // The strings of strangers, each at least once: content and tags, a relay URL and its reasons, an alert.
