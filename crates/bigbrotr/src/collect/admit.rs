@@ -718,10 +718,6 @@ struct Stage {
     /// The bytes of the copies in `queue`, `asked` and `waiting`.
     held_bytes: u64,
     sessions: HashMap<SessionId, Open>,
-    /// Copies that the map was asked about, and those whose id it knew: `bb_bigbrotr_dedupe_hit_ratio`. Floats count
-    /// exactly up to 2^53 copies.
-    lookups: f64,
-    hits: f64,
     expired_ms: i64,
     shares: Shares,
     hub: Option<Hub>,
@@ -756,8 +752,6 @@ impl Stage {
             waiting: VecDeque::new(),
             held_bytes: 0,
             sessions: HashMap::new(),
-            lookups: 0.0,
-            hits: 0.0,
             expired_ms: admission.clock.now_ms(),
             shares: admission.shares,
             hub: admission.hub,
@@ -963,6 +957,9 @@ impl Stage {
         if let Some(walked) = open.walked.as_mut() {
             walked.push((copy.event().created_at, copy.event().id));
         }
+        if copy.method() == Method::Live {
+            self.tally.live(copy.recv_ms());
+        }
         let p = Pending {
             hold: open.hold(copy.method()),
             copy,
@@ -970,10 +967,8 @@ impl Stage {
         };
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
-        self.lookups += 1.0;
         let seen = read_map(&self.map).lookup(&p.copy.event().id);
         if let Seen::Known { .. } = seen {
-            self.hits += 1.0;
             return self.write(p, By::Map).await;
         }
         open.pending += 1;
@@ -1262,8 +1257,7 @@ impl Stage {
         );
         self.metrics.count(result, 1);
         // Before the copy goes: the W that covers it goes after it.
-        self.tally
-            .copy(now, p.copy.recv_ms(), p.copy.method(), by.decided(seen));
+        self.tally.copy(now, p.copy.recv_ms(), by.decided(seen));
         let (id, server, at_ms, session) = (
             p.copy.event().id,
             p.copy.relay(),
@@ -1413,9 +1407,6 @@ impl Stage {
     }
 
     async fn tick(&mut self, now: i64) -> Result<(), Closed> {
-        if self.lookups > 0.0 {
-            self.metrics.dedupe_hit_ratio.set(self.hits / self.lookups);
-        }
         if now - self.expired_ms >= EXPIRE_EVERY_MS {
             write_map(&self.map).expire(now);
             self.expired_ms = now;
