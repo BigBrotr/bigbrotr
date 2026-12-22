@@ -3,7 +3,9 @@
 
 use std::fmt;
 
-use bigbrotr_core::doc::{self, AvailableDays, ProblemDoc, ProblemField, ProblemType, Sought};
+use bigbrotr_core::doc::{
+    self, AvailableDays, Instead, ProblemDoc, ProblemField, ProblemType, Sought,
+};
 
 use crate::{Budget, Plan};
 
@@ -12,15 +14,6 @@ use crate::{Budget, Plan};
 pub struct Estimate {
     pub rows: u64,
     pub plan: Plan,
-}
-
-/// What gives the number at a cut that a question does not keep (docs/spec/api.md#cut, "Where it is not").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Instead {
-    /// The number of the SQL recipe that computes it from the record.
-    Recipe(u8),
-    /// No recipe: the section of the table, `statistics.md#<anchor>`.
-    Methods(&'static str),
 }
 
 #[derive(Debug)]
@@ -80,7 +73,13 @@ impl ReadError {
                 as_of,
                 available,
                 instead,
-            } => cut_not_kept(as_of, available.as_ref(), *instead),
+            } => {
+                let ask = match available {
+                    Some(days) => format!("ask with as_of {}, the newest day", days.to),
+                    None => "ask with no as_of: the answer names its cut".to_owned(),
+                };
+                ProblemDoc::cut_not_kept(as_of.clone(), available.clone(), ask, *instead)
+            }
             ReadError::SearchUnavailable => ProblemDoc::new(
                 ProblemType::SearchUnavailable,
                 "Search is off on this installation".to_owned(),
@@ -202,56 +201,6 @@ impl std::error::Error for ReadError {
             ReadError::Store(e) => Some(e),
             _ => None,
         }
-    }
-}
-
-/// The problem of a cut that is not kept; its first fix names the newest cut that can be asked.
-fn cut_not_kept(as_of: &str, available: Option<&AvailableDays>, instead: Instead) -> ProblemDoc {
-    let (detail, newest) = match available {
-        Some(days) => {
-            let ends = match days.month_ends.as_slice() {
-                [] => String::new(),
-                [end] => format!(", and {end}"),
-                [first, .., last] => {
-                    format!(", and the last day of each month from {first} to {last}")
-                }
-            };
-            (
-                format!(
-                    "as_of {as_of} is no insert day that this question keeps: it keeps {} to {}{ends}",
-                    days.from, days.to
-                ),
-                format!("ask with as_of {}, the newest day", days.to),
-            )
-        }
-        None => (
-            format!("this question keeps only its last state, so it has no answer as of {as_of}"),
-            "ask with no as_of: the answer names its cut".to_owned(),
-        ),
-    };
-    let (recipe, methods, other) = match instead {
-        Instead::Recipe(n) => (
-            Some(n),
-            None,
-            format!("SQL recipe {n} gives the number at a cut from the record"),
-        ),
-        Instead::Methods(section) => (
-            None,
-            Some(section.to_owned()),
-            format!("{section} says what the table keeps"),
-        ),
-    };
-    ProblemDoc {
-        as_of: Some(as_of.to_owned()),
-        available: Some(available.cloned()),
-        recipe,
-        methods,
-        ..ProblemDoc::new(
-            ProblemType::CutNotKept,
-            "This installation cannot answer at that cut".to_owned(),
-            detail,
-            vec![newest, other],
-        )
     }
 }
 

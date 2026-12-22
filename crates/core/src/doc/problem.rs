@@ -187,6 +187,68 @@ impl ProblemDoc {
             ..ProblemDoc::new(ProblemType::NotFound, title, detail, fix)
         }
     }
+
+    /// `cut-not-kept`: a well-formed request for the insert day `as_of`, at which this installation cannot answer.
+    /// `available` is `None` for a question that keeps only its last state; `ask` is the first fix, the request that
+    /// gets an answer in the words of the surface.
+    pub fn cut_not_kept(
+        as_of: String,
+        available: Option<AvailableDays>,
+        ask: String,
+        instead: Instead,
+    ) -> ProblemDoc {
+        let detail = match &available {
+            Some(days) => {
+                let ends = match days.month_ends.as_slice() {
+                    [] => String::new(),
+                    [end] => format!(", and {end}"),
+                    [first, .., last] => {
+                        format!(", and the last day of each month from {first} to {last}")
+                    }
+                };
+                format!(
+                    "as_of {as_of} is no insert day that this question keeps: it keeps {} to {}{ends}",
+                    days.from, days.to
+                )
+            }
+            None => format!(
+                "this question keeps only its last state, so it has no answer as of {as_of}"
+            ),
+        };
+        let (recipe, methods, other) = match instead {
+            Instead::Recipe(n) => (
+                Some(n),
+                None,
+                format!("SQL recipe {n} gives the number at a cut from the record"),
+            ),
+            Instead::Methods(section) => (
+                None,
+                Some(section.to_owned()),
+                format!("{section} says what the table keeps"),
+            ),
+        };
+        ProblemDoc {
+            as_of: Some(as_of),
+            available: Some(available),
+            recipe,
+            methods,
+            ..ProblemDoc::new(
+                ProblemType::CutNotKept,
+                "This installation cannot answer at that cut".to_owned(),
+                detail,
+                vec![ask, other],
+            )
+        }
+    }
+}
+
+/// What gives the number at a cut that a question does not keep (docs/spec/api.md#cut, "Where it is not").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instead {
+    /// The number of the SQL recipe that computes it from the record.
+    Recipe(u8),
+    /// No recipe: the section of the table, `statistics.md#<anchor>`.
+    Methods(&'static str),
 }
 
 /// What a request looked for and did not find.

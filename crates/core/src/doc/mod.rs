@@ -79,7 +79,8 @@ pub use presence::{
 };
 use presence::{add_up, sum};
 pub use problem::{
-    AvailableDays, Budget, Estimate, ProblemDoc, ProblemField, ProblemFormat, ProblemType, Sought,
+    AvailableDays, Budget, Estimate, Instead, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
+    Sought,
 };
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
