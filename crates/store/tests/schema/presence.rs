@@ -730,3 +730,50 @@ async fn presence_reads_large_prune_lists() {
         );
     }
 }
+
+// Property (hostile): an id that the record does not hold gives no row, also when its first 8 bytes are those of a
+// stored event: the id cut by one byte, one byte longer, with another last byte, and the 8 bytes alone. The whole id
+// keeps its answer. An event with the same 8 bytes whose body was removed is still found by its own locator row beside
+// the stored one, and is `removed` on every relay after the action by kind that removed it. Source of truth:
+// docs/spec/data.md#presence, the fixture, and the locator row written here.
+#[tokio::test]
+async fn presence_of_an_id_with_a_stored_prefix() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    let whole = presence_of(&db, E1, AT).await;
+    assert!(whole.len() > 5, "{whole:?}");
+    let none = Vec::<Answer>::new();
+    let tail = |byte: &str| format!("{}{byte}", &E1[..62]);
+    let other = tail(if E1.ends_with("00") { "01" } else { "00" });
+    for id in [&E1[..62], &format!("{E1}00"), &other, &E1[..16], ""] {
+        assert_eq!(presence_of(&db, id, AT).await, none, "{id:?}");
+        assert_eq!(
+            presence(&db, "wss://a.example", id, AT).await,
+            none,
+            "{id:?}"
+        );
+    }
+
+    let at = AT - HOUR;
+    prune_row(&db, 2, at, "kind", "'{\"kinds\":[7777]}'", "done").await;
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO id_index (id8, created_at, kind, pk4) VALUES (unhex('{}'), {C1}, 7777, 'abcd')",
+            &E1[..16]
+        ))
+        .execute()
+        .await
+        .unwrap();
+    let c = "wss://c.example";
+    assert_eq!(
+        presence(&db, c, &other, AT).await,
+        [answer(
+            c,
+            "unknown",
+            "removed",
+            None,
+            &removal(2, "kind", at)
+        )]
+    );
+    assert_eq!(presence_of(&db, E1, AT).await, whole);
+}

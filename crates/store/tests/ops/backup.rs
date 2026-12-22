@@ -1441,9 +1441,10 @@ async fn chain_bad(db: &TempDb, partition: &str) -> bool {
 // Property (docs/spec/deploy.md#backup: the manifest names "every partition that exists at backup time ... the piece
 // that holds its data"; race, hostile, restricted): a partition dropped after the `count()` of its table and before
 // its `BACKUP` leaves the manifest of that run, whatever the run chose for it: an increment (202411), the same piece
-// (202412, which also gets a row again after the drop), a new base for a bad chain (202501, whose mark stays). The
+// (202412, which also gets a row again after the drop), a new base for a bad chain (202501, whose mark ends). The
 // pieces the run wrote for them go in its own expiry, the partition that stayed (202502) restores to its `rows`,
-// and the next run names 202412 with the one row it has. A drop by `collect` at that point is refused and changes
+// and the next run names 202412 and 202501 with the one row that each got after the drop, as a new base: the bad
+// chain of 202501 does not grow, although its mark ended. A drop by `collect` at that point is refused and changes
 // nothing. Source of truth: the rows inserted and the partitions dropped here, at a point of the run that the test
 // holds (no clock), and ClickHouse's RESTORE of each piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1516,13 +1517,14 @@ async fn partition_dropped_under_the_run() {
     );
     // The increment of 202411 and the base of 202501: written by this run, named by no manifest.
     assert_eq!(second.expiry_after.pieces, 2, "{second:?}");
-    assert!(chain_bad(&db, "202501").await);
+    assert!(!chain_bad(&db, "202501").await);
     // `sightings` lost no partition: its four months stay named.
     assert_eq!(
         m2.tables.iter().filter(|t| t.table == "sightings").count(),
         4
     );
 
+    insert(&db, JAN, 1, 200).await;
     let third = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
     let m3 = manifest(&target, &third.id).await;
     let named: Vec<(&str, u64)> = m3
@@ -1531,10 +1533,17 @@ async fn partition_dropped_under_the_run() {
         .filter(|t| t.table == "events")
         .map(|t| (t.partition.as_str(), t.rows))
         .collect();
-    assert_eq!(named, [("202412", 1), ("202502", 7)], "{m3:?}");
-    let dec = entry(&m3, "events", "202412");
-    assert!(dec.chain.is_empty(), "{dec:?}");
-    assert_eq!(restored(&db, &dec.piece, "r_dec").await, 1);
+    assert_eq!(
+        named,
+        [("202412", 1), ("202501", 1), ("202502", 7)],
+        "{m3:?}"
+    );
+    for partition in ["202412", "202501"] {
+        let back = entry(&m3, "events", partition);
+        assert!(back.chain.is_empty(), "{back:?}");
+        let rows = restored(&db, &back.piece, &format!("r_{partition}")).await;
+        assert_eq!(rows, 1, "{partition}");
+    }
     clean(&target).await;
 }
 

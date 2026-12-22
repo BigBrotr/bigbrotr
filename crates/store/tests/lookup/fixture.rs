@@ -279,6 +279,7 @@ impl Rec {
                 rows.join(", ")
             ));
         }
+        let mut rows = Vec::new();
         for s in &self.sessions {
             // the row written at open, then the final row, which replaces it in the merge
             let unserved: Vec<String> =
@@ -299,21 +300,29 @@ impl Rec {
                     unserved.join(", ")
                 )
             };
-            let mut rows = vec![row(0, "open")];
+            rows.push(row(0, "open"));
             if s.status != "open" {
                 rows.push(row(s.ended, s.status));
             }
+        }
+        if !rows.is_empty() {
             out.push(format!(
                 "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, \
                  missing, unserved) VALUES {}",
                 rows.join(", ")
             ));
         }
-        for (relay, at) in &self.checks {
+        if !self.checks.is_empty() {
+            let rows: Vec<String> = self
+                .checks
+                .iter()
+                .map(|(relay, at)| {
+                    format!("('open', {relay}, {relay}, {}, 0, 1, 128, 'fail')", ms(*at))
+                })
+                .collect();
             out.push(format!(
-                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) VALUES \
-                 ('open', {relay}, {relay}, {}, 0, 1, 128, 'fail')",
-                ms(*at)
+                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) VALUES {}",
+                rows.join(", ")
             ));
         }
         for (id, at, months) in &self.prunes {

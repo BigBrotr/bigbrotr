@@ -1595,11 +1595,10 @@ ALTER SETTINGS PROFILE bb_reader_modes SETTINGS
     transfer_overflow_mode = 'throw' CONST;
 ALTER USER reader SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes';
 
--- the CPU share of every read: writes first, reads take at most half the cores,
--- and inside the reads the operator comes before anonymous requests
+-- the CPU share of every read: at most half the cores, and inside the reads the operator comes before
+-- anonymous requests; the writers have no workload, so no statement of theirs waits for a slot
 CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
 CREATE OR REPLACE WORKLOAD all;
-CREATE OR REPLACE WORKLOAD writes IN all SETTINGS priority = 0;
 CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = 14;   -- half the CPU slots (start value)
 CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
 CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = 7;  -- half of reads (start value)
@@ -1636,7 +1635,7 @@ GRANT SELECT ON bb.* TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every read applies (data.md#canonical)
 ```
 
-- `serve` connects as `reader` for token requests and as `reader_public` for anonymous ones, so every API read is inside the CPU share. The writer users (`collect`, `census`, `admin`) run in `writes`.
+- `serve` connects as `reader` for token requests and as `reader_public` for anonymous ones, so every API read is inside the CPU share. The writer users (`collect`, `census`, `admin`) have no workload: ClickHouse does not schedule a query with none, so a writer never waits for a CPU slot, and the share of the reads is their limit alone.
 - `readonly = 2` lets a query of `reader` set every setting that the profile does not constrain, so each setting that would pass a limit of [flow.md](flow.md#reader-limits) has a constraint. Without one, on ClickHouse 26.8: `max_concurrent_queries_for_user = 1000` in the query ran 20 of 20 queries at once; `use_concurrency_control = 0` took the query out of `reads` (no CPU slot granted, 6 threads at peak); `max_execution_time = 0` passed `MAX 3600` and meant no time limit (measured). Settings that pass no limit stay free: `max_final_threads`, `max_streams_to_max_threads_ratio`, `aggregation_memory_efficient_merge_threads` and `max_download_threads` left a query at 4 cores of CPU time (CPU time over wall time 3.6 to 3.9), and `max_untracked_memory` with `memory_profiler_step` at 100 GB left the 4 GB cap in force (measured, the same engine).
 - The file sets the password of `reader` also when the user is already there. `CREATE USER IF NOT EXISTS` leaves such a user as it is, and a `reader` with another password then refuses every login with the password that `migrate` knows (`AUTHENTICATION_FAILED`; met on the shared test engine, where a hand had made `reader` before the file ran). The statement is `ALTER USER reader IDENTIFIED …` alone: it sets one password in place of every older one and names no `SETTINGS`, so the profile list of `reader` stays as it is, and a login beside it is never refused (measured on 26.8.59: 600 logins beside 200 runs of the two statements). Tests (v0.3): `stale_reader_takes_the_url_password`, `reader_logs_in_while_the_file_runs`.
 - `reader_public` has `readonly = 1` and its whole budget in the profile with `CONST`, so `serve` sends no setting for an anonymous request and ClickHouse refuses a read over the budget even when the core's estimate is wrong or skipped. A view that sets a setting inside its own definition still runs for this user, and so does a parametric view: on ClickHouse 26.8.59 a `readonly = 1` user ran a view and a parametric view whose definitions carry `SETTINGS do_not_merge_across_partitions_select_final = 1`, a query over the `CONST` row limit failed with `TOO_MANY_ROWS`, a query-level `SETTINGS` clause failed with `READONLY`, and `EXPLAIN ESTIMATE` worked (measured). `EXPLAIN ESTIMATE` of a range over the `CONST` row limit fails with `TOO_MANY_ROWS` as the read does (measured on 26.8.59 with a profile of `max_rows_to_read = 100000 CONST`: 3.0 M counted) when the statement is a plain `SELECT` or has `FINAL`; one with `DISTINCT` or `ORDER BY` … `LIMIT` is estimated (3.1 M rows in 5 parts, the limit sent with the statement). So the core takes that error as an estimate that does not fit ([Read paths](#read-paths), "Slices").
@@ -1713,7 +1712,8 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Everything of one author; events with a tag | `bb.events_of(author, kinds)`, `bb.tagged(name, value)` | ms | v0.3 |
 | The current profile, follow list, relay list | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | ms | v0.4 |
 | Events in the record that requests mark; active authors or the overlap of two relays at an earlier cut | `bb.event`, `bb.sighting` (recipes 11 to 13) | slow: always with a kind and a `created_at` range | v0.4 |
-| Anything else over events, sightings, sessions | `bb.event`, `bb.sighting`, `bb.session` | slow: always with a kind and a `created_at` range | v0.3 |
+| Anything else over events and sightings | `bb.event`, `bb.sighting` | slow: always with a kind and a `created_at` range | v0.3 |
+| Anything else over sessions | `bb.session` | slow: always with a relay (`relay_id`, its registry number) | v0.3 |
 
 Release: v0.4 (the page); the rows from the release in the table.
 

@@ -149,7 +149,7 @@ def screen(rows):
 
 
 def version_line(up=f"{q(6, 'd')} {q(3, 'h')}", when=NOW, cfg=None):
-    return (f'<p class="say screen-v">bigbrotr {d(W.VERSION_MARK)}{SEP}up {up}{SEP}config {d(cfg or S.CONFIG)} applied'
+    return (f'<p class="say screen-v">bigbrotr {d(W.VERSION_MARK)}{SEP}up {up}{SEP}config {d(cfg or S.CONFIG)}'
             f'{SEP}{W.at(when[:16])}</p>')
 
 
@@ -286,7 +286,7 @@ def sockets_block(mode="ok"):
                       ("oldest open window", NK, f"history queued for {n(50)} relays"), ("hot partitions", NK, "no partition yet")])
         return part("sockets", "Sockets and sessions", body, mode, aside=COLLECT_ROW, h=3)
     ended = SEP.join(f"<code>{s}</code> {n(v)}" for s, v in
-                     [("ok", 1904), ("interrupted", 12 if mode != "down" else 12 + LIVE), ("saturated", 3), ("refused", 2), ("budget", 0)])
+                     [("ok", 1904), ("interrupted", 12 if mode != "down" else 12 + LIVE), ("saturated", 3), ("refused", 2), ("no_credit", 0)])
     down = mode == "down"
     body = facts([
         ("live sockets", n(LIVE), f"of {n(S.COLLECTED)} collected{SEP}{n(CONNECTING)} connecting{SEP}{n(BACKOFF)} in backoff" if not down

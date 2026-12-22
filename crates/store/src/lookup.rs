@@ -293,6 +293,30 @@ struct Body {
 const BODY: &str =
     "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, ins";
 
+/// The bytes of one list of texts in a statement, whose text the engine takes up to 262,144 bytes (`max_query_size`).
+const LIST_BYTES: usize = 196_608;
+
+/// `texts` as lists that each fit in one statement: a literal takes two quotes, a comma and at most two bytes for each
+/// byte of its text (an escape).
+fn lists<'t>(texts: impl IntoIterator<Item = &'t str>) -> Vec<Vec<&'t str>> {
+    let mut out: Vec<Vec<&str>> = Vec::new();
+    let mut bytes = 0;
+    for text in texts {
+        let literal = 2 * text.len() + 3;
+        match out.last_mut() {
+            Some(list) if bytes + literal <= LIST_BYTES => {
+                list.push(text);
+                bytes += literal;
+            }
+            _ => {
+                out.push(vec![text]);
+                bytes = literal;
+            }
+        }
+    }
+    out
+}
+
 /// The reads of one lookup, in the database of the store: its views are `bb.*`, or `<database>.bb_*` in a test
 /// database (`migrations::Target::statement`).
 struct Reads<'s> {
@@ -380,5 +404,27 @@ impl<'s> Reads<'s> {
         .await
         .map_err(ch_error("scan events for the id"))?
         .ok_or(LookupError::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LIST_BYTES, lists};
+
+    // Property: the lists hold every text once and in order, and a list ends only where the next literal would pass the
+    // limit: two texts that fill it to the byte are one list, one character more makes two. Source of truth: the
+    // length of the literals by hand, 2 x 49,150 + 3 + 2 x 49,151 + 3 = 196,608.
+    #[test]
+    fn lists_fill_a_statement() {
+        assert!(lists([]).is_empty());
+        let (a, b, long) = (
+            "'".repeat(49_150),
+            "'".repeat(49_151),
+            "a".repeat(LIST_BYTES),
+        );
+        let (a, b, long) = (a.as_str(), b.as_str(), long.as_str());
+        assert_eq!(lists([a, b]), [[a, b]]);
+        assert_eq!(lists([b, b, a]), [vec![b], vec![b, a]]);
+        assert_eq!(lists([long, a]), [[long], [a]]);
     }
 }

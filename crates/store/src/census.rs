@@ -18,6 +18,7 @@ use tokio_postgres::{Client, IsolationLevel, Row};
 
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::candidate::{self, Status as Candidate};
+use crate::pg::rows::job;
 use crate::pg::rows::registry as rows;
 use crate::pg::rows::relay_state::{self, Judged, Judgement};
 use crate::pg::rows::relay_status;
@@ -136,7 +137,7 @@ impl CensusLock {
     ) -> Result<u64, Error> {
         let step = "seed the candidates of a release";
         let mut pg = self.pg.lock().await;
-        if rows::seeded(&*pg, release).await? {
+        if job::seeded(&*pg, release).await? {
             return Ok(0);
         }
         let parts: Vec<&[candidate::Candidate]> = match candidates.len() {
@@ -151,7 +152,7 @@ impl CensusLock {
             rows::lock_all(&tx, &urls).await?;
             inserted += rows::insert_new(&tx, part).await?;
             if i == last {
-                rows::seed_done(&tx, release, at).await?;
+                job::seed_done(&tx, release, at).await?;
             }
             tx.commit().await.map_err(pg_error(step))?;
         }

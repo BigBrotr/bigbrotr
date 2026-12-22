@@ -16,7 +16,7 @@ The created_at windows that the closed {method} sessions with access {access} co
 
 ## bb.derived_state
 
-Scan view: slow: always with a kind and a time range.
+Scan view.
 
 Freshness of each derived table and the relay map version it was built with.
 
@@ -33,7 +33,7 @@ Freshness of each derived table and the relay map version it was built with.
 
 ## bb.event
 
-Scan view: slow: always with a kind and a time range.
+Scan view.
 
 One row per event id. Slow: give a kind and a created_at range; one id is bb.event_by_id. content is NULL unless level = full. Exact: rows merged with FINAL, per month.
 
@@ -141,7 +141,7 @@ The presence of the event {id} at the instant {at} on every relay that collect r
 
 ## bb.relay
 
-Scan view: slow: always with a kind and a time range.
+Scan view.
 
 One row per relay address, with its latest state. url is the address; canonical_url applies the relay map.
 
@@ -161,7 +161,7 @@ One row per relay address, with its latest state. url is the address; canonical_
 
 ## bb.relay_check_latest
 
-Scan view: slow: always with a kind and a time range.
+Scan view.
 
 The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks.
 
@@ -177,7 +177,7 @@ The latest check of each type per canonical relay, the checks of its host includ
 
 ## bb.sample
 
-Scan view: slow: always with a kind and a time range.
+Scan view.
 
 One row per id that a spot check asked a relay again, with the claim and the outcome. Exact: rows merged with FINAL, per month.
 
@@ -195,9 +195,9 @@ One row per id that a spot check asked a relay again, with the claim and the out
 
 ## bb.session
 
-Scan view: slow: always with a kind and a time range.
+Scan view.
 
-One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Exact: rows merged with FINAL.
+One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Slow: give a relay, the registry id. Exact: rows merged with FINAL.
 
 | Column | Type | Comment |
 |---|---|---|
@@ -225,7 +225,7 @@ One row per session, the proof of coverage: what was asked of which address, ove
 
 ## bb.sighting
 
-Scan view: slow: always with a kind and a time range.
+Scan view.
 
 One row per event, canonical relay, method, access and source. Slow: give a kind and a created_at range; one id is bb.sightings_of. Exact: grouped by the key.
 
@@ -261,7 +261,7 @@ Which relays had event {id}, by method, access and source, first seen when. No r
 
 Lookup view. Parameters: name String, value String.
 
-The events with the single-letter tag {name} = {value}, through the tags locator. Events at level meta keep no tags.
+The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. Events at level meta keep no tags.
 
 | Column | Type | Comment |
 |---|---|---|
