@@ -31,7 +31,12 @@ fn event(created_at: u64, n: u64) -> Event {
 
 /// `A_DAY` events in each day of 2023-11, the first in its first second and the last in its last.
 fn november() -> Vec<Event> {
-    (NOV_1..DEC_1)
+    days(NOV_1, DEC_1)
+}
+
+/// `A_DAY` events in each day of `[from, to)`, as `november`.
+fn days(from: u64, to: u64) -> Vec<Event> {
+    (from..to)
         .step_by(usize::try_from(DAY).unwrap())
         .flat_map(|day| (0..A_DAY).map(move |n| event(day + n * (DAY - 1) / (A_DAY - 1), n)))
         .collect()
@@ -275,9 +280,79 @@ async fn cut_waits_for_the_floor() {
     role.stop().await;
 }
 
+// scheduler::whole_range_is_no_cut. Property: a range that opens whole is not a cut. With less than 1/16 of the memory
+// left, three relays wait for a cut; 20 min after the last one a fourth relay's month fits and opens whole at once, and
+// the three still get their cut 30 min after the last one, not 30 min after that month. One cut, then they wait again.
+// Source of truth: docs/spec/collect.md#dedupe-map ("The least size of a cut": 1/16, 30 min), the times by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whole_range_is_no_cut() {
+    /// One step of the plan at `clock`, each open window with a running session: the windows that it opens.
+    async fn opens(runner: &mut Runner, clock: u64, relays: &[(u32, u64)]) -> Vec<(u64, u64)> {
+        let before = runner.windows.len();
+        let relays = relays.iter().map(|&(id, cursor)| plan::Relay {
+            id: RelayId(id),
+            class: Class::Paged,
+            cursor: Some(cursor),
+            served: u64::from(id),
+            wanted: 0,
+            depth_limit: None,
+            covered: Vec::new(),
+            broad_filters: false,
+            probed_at: None,
+            refused: Vec::new(),
+            recovered: Vec::new(),
+            walks_history: true,
+        });
+        let open = runner.windows.iter().map(|w| plan::Open {
+            window: w.window,
+            relays: vec![RelayId(999)],
+            idle_since: 0,
+        });
+        let mut inputs = Inputs {
+            clock,
+            since: OCT_1,
+            relays: relays.collect(),
+            open: open.collect(),
+            credit: CREDIT,
+            slots: 100,
+            nip77: true,
+            memory: runner.memory_left(),
+            floor: plan::floor(runner.setup.room.windows, runner.cut, clock),
+            density: Vec::new(),
+        };
+        runner.windows_of(&mut inputs).await.unwrap();
+        let new = runner.windows[before..].iter();
+        new.map(|w| (w.window.t_from, w.window.t_to)).collect()
+    }
+    let db = TempDb::new().await;
+    let mut events = november();
+    events.push(event(OCT_15, 0));
+    stored_elsewhere(&db, &events).await;
+    let (net, _) = two_relays(&db, &[]).await;
+    let (mut runner, _reports, _) = runner_alone(&db, &net, None).await;
+    runner.setup.room = Room {
+        arrival: 0,
+        windows: HALF + 1_500,
+    };
+    let cut = opens(&mut runner, START_S, &[(1, DEC_1)]).await;
+    assert_eq!(cut, [(NOV_16, DEC_1)]);
+    let waiting = [(2, NOV_16), (3, NOV_16 - 5 * DAY), (4, NOV_16 - 9 * DAY)];
+    let with_october = [&waiting[..], &[(5, NOV_1)]].concat();
+    assert!(opens(&mut runner, START_S + 60, &waiting).await.is_empty());
+    let whole = opens(&mut runner, START_S + 1_200, &with_october).await;
+    assert_eq!(whole, [(OCT_1, NOV_1)]);
+    let mut later = Vec::new();
+    for after in [1_799, 1_800, 1_830] {
+        later.push(opens(&mut runner, START_S + after, &waiting).await.len());
+    }
+    assert_eq!(later, [0, 1, 0]);
+}
+
 // scheduler::whole_month_when_it_fits. Property: with memory left for the load of a month and the two reads of a day
 // beside it, the plan opens the month in one window, and each relay covers it with one session; with room for the
-// month but not for the reads, it opens more than one. Sources of truth: as `windows_fit_the_map`.
+// month but not for the reads, it opens more than one. A session row of the test covers both relays down to the month,
+// so their sessions in it start in one step: apart, the first could end and its window close before the second starts.
+// Sources of truth: as `windows_fit_the_map`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn whole_month_when_it_fits() {
     let walk = |windows| async move {
@@ -285,6 +360,8 @@ async fn whole_month_when_it_fits() {
         let events = november();
         stored_elsewhere(&db, &events).await;
         let (_net, relays) = two_relays(&db, &events).await;
+        covered_from(&db, 2, relays[0].0, DEC_1).await;
+        covered_from(&db, 3, relays[1].0, DEC_1).await;
         let wiring = Wiring {
             room: Room {
                 arrival: 0,
@@ -501,4 +578,99 @@ fn room_of_the_collector_share() {
         windows: 1_578,
     };
     assert_eq!(Room::of(&share), room);
+}
+
+// scheduler::four_months_share_little_memory. Property: with less than 1/16 of the memory left beside a window that a
+// slow relay holds, the other three months of history still get a window each, the next at most 30 min and one step of
+// the plan's clock after the one before, so four slow relays hold four months open at once in the memory. Then the
+// three go on: each covers its month while the first window stays open. The windows never pass the memory, and no fifth
+// month opens. Hostile: a slow relay in each month. Restricted: memory for less than two days of a month. Sources of
+// truth: docs/spec/collect.md#dedupe-map ("The least size of a cut": 1/16, 30 min), #scheduler (rule 2), the seconds
+// of the events of the test, `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn four_months_share_little_memory() {
+    const PLAN_STEP_S: u64 = 600;
+    let db = TempDb::new().await;
+    let tops = [NOV_1, HISTORY[0], HISTORY[1], HISTORY[2]];
+    // The first month full, 2 days at the top of each other one: more than the memory beside the first.
+    let events: Vec<Event> = days(HISTORY[0], NOV_1)
+        .into_iter()
+        .chain(tops[1..].iter().flat_map(|top| days(top - 2 * DAY, *top)))
+        .collect();
+    stored_elsewhere(&db, &events).await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 4,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged; 4],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let ids: Vec<RelayId> = relays.iter().map(|(r, _)| *r).collect();
+    asks_one_month_each(&db, &ids, Class::Paged).await;
+    let beside_the_first = 4_000;
+    let room = 31 * A_DAY * ID + (A_DAY + 1) * READ + beside_the_first;
+    assert!(beside_the_first < room / 16);
+    // Each relay gets many small windows: on tokio's clock its host would wait out the 18 requests a minute.
+    let wiring = Wiring {
+        plan_net: true,
+        step_s: PLAN_STEP_S,
+        hold_from: ids
+            .iter()
+            .zip(tops)
+            .map(|(&relay, top)| (relay, Trigger::Check(top - 3_600)))
+            .collect(),
+        room: Room {
+            arrival: 0,
+            windows: room,
+        },
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, HISTORY[3], wiring).await;
+    let (seen, watcher) = role.hot_months();
+    let four = BTreeSet::from_iter(MONTHS[..4].iter().copied());
+    let hot = role.hot.clone();
+    role.until("four months open", || {
+        let open = matches!(&*hot.borrow(), Hot::History(months) if *months == four);
+        async move { open }
+    })
+    .await;
+    let opened: Vec<(u64, u64, u64)> = lines(&role, "history window opens")
+        .into_iter()
+        .filter(|(_, f)| f["t_to"] <= NOV_1)
+        .map(|(step, f)| (role.plan_s(step), f["t_from"], f["t_to"]))
+        .collect();
+    assert_eq!((opened[0].1, opened[0].2), (HISTORY[0], NOV_1));
+    let first_tops: Vec<u64> = opened.iter().map(|(_, _, to)| *to).collect();
+    assert_eq!(first_tops, tops, "{opened:?}");
+    for pair in opened.windows(2) {
+        assert!(pair[1].0 - pair[0].0 <= 1_800 + PLAN_STEP_S, "{opened:?}");
+    }
+
+    for &relay in &ids[1..] {
+        role.release(relay);
+    }
+    role.until("each of the three covers its month", || async {
+        let written = written(&db).await;
+        let months = HISTORY[1..4].iter().zip(&tops[1..]);
+        ids[1..]
+            .iter()
+            .zip(months)
+            .all(|(r, (from, top))| written.get(&r.0).is_some_and(|ws| holds(ws, *from, *top)))
+    })
+    .await;
+    let log = windows(&role.tapped);
+    assert!(
+        !log.contains(&(false, HISTORY[0], NOV_1)),
+        "the slow relay ended: {log:?}"
+    );
+    assert!((1..=room).contains(&most_held(&log, &events)), "{log:?}");
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.iter().all(|m| m.is_subset(&four)), "{seen:?}");
+    role.release(ids[0]);
+    role.stop().await;
+    watcher.abort();
 }
