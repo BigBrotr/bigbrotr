@@ -6,8 +6,9 @@ use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{self, Attempt, CheckReason, Open, Read, Slice, Writer};
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_replay::{At, Config, Handle, Header, Hostile, Over, Rate, Refusal, Server, fixtures};
+use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::writer::RoundRow;
@@ -1317,4 +1318,304 @@ async fn blocked_canary() {
     assert_eq!(status, ["ok", "unknown"]);
     let state: RelayState = serde_json::from_value(w.health(&r).await.0.into()).unwrap();
     assert_eq!(state, RelayState::Blocked);
+}
+
+/// `relay alias <address> --of <target>`, `--none` without a target, one second later on the clock: its exit code.
+async fn decide(w: &World, address: &str, target: Option<&str>) -> u8 {
+    w.clock.set(w.clock.now() + 1_000);
+    let co = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+    let url = |u: &str| -> RelayUrl { canonical(u).unwrap() };
+    let decided = match target {
+        Some(target) => canon::alias(&co, &url(address), &url(target), &w.clock).await,
+        None => canon::unalias(&co, &url(address), &w.clock).await,
+    };
+    decided.unwrap().exit_code()
+}
+
+/// Every row of `relay` and of its state log.
+async fn registry(w: &World) -> Vec<String> {
+    w.db.postgres()
+        .query(
+            "SELECT row_to_json(r)::text FROM relay r UNION ALL SELECT row_to_json(l)::text FROM relay_state_log l \
+             ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// The version of the relay map that the next daily step writes.
+async fn mapped(w: &World) -> u32 {
+    w.clock.set(w.clock.now() + 1_000);
+    match canon::daily(w.db.store(), at(w.clock.now())).await.unwrap() {
+        Daily::Reloaded { version, .. } => version,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The relay that `r` counts under, through the relay map as every read applies it.
+async fn counts_under(w: &World, r: &Relay) -> u32 {
+    let sql = format!(
+        "SELECT dictGetOrDefault('{}.canon', 'canonical', toUInt64(?), toUInt32(?))",
+        w.db.name()
+    );
+    let ch = w.db.clickhouse();
+    let read = ch.query(&sql).bind(r.id.0).bind(r.id.0);
+    read.fetch_one().await.unwrap()
+}
+
+/// Two relays at `/a` and `/b` of one endpoint, with the check points of `slots`.
+async fn two_paths(w: &World, slots: [i64; 2]) -> (Handle, Relay, Relay) {
+    let paths = vec![(At::Exact("/a".into()), 0), (At::Exact("/b".into()), 1)];
+    let net = Server::spawn_with_paths(replay(2, Vec::new()), vec![paths])
+        .await
+        .unwrap();
+    let door = |path: &str| format!("ws://door.test:{}/{path}", net.addr(0).port());
+    let a = w.relay(&door("a"), slots[0], T0 - MIN).await;
+    let b = w.relay(&door("b"), slots[1], T0 - MIN).await;
+    (net, a, b)
+}
+
+// Property: while the census runs, `relay alias A --of B` makes A an alias of B with the reason `operator`, and A counts
+// under B from the version that the next daily step writes; `--none` makes A `active` with the reason `operator`, and it
+// counts for itself from another version. A target on another host exits 2 and changes no row. Source of truth:
+// docs/spec/census.md#exit-tests (`cycle::operator_alias`), #life-cycle; the rows read with SQL and the relay map.
+#[tokio::test]
+async fn operator_alias() {
+    let mut w = World::new().await;
+    w.load_map().await;
+    let (_net, a, b) = two_paths(&w, [0, 0]).await;
+    let far = w.relay("ws://far.test:81/b", 5, T0 - MIN).await;
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    let decisions = async |w: &World| -> Vec<(String, String)> {
+        let sql = "SELECT to_state, reason FROM relay_state_log WHERE relay = $1 AND reason = 'operator' ORDER BY at";
+        let rows = w.db.postgres().query(sql, &[&a.id.0.cast_signed()]).await;
+        let rows = rows.unwrap();
+        rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+    };
+
+    let before = registry(&w).await;
+    assert_eq!(decide(&w, &a.url, Some(&far.url)).await, 2);
+    assert_eq!(registry(&w).await, before);
+    let daily = canon::daily(w.db.store(), at(w.clock.now())).await;
+    assert_eq!(daily.unwrap(), Daily::Equal);
+
+    assert_eq!(decide(&w, &a.url, Some(&b.url)).await, 0);
+    assert_eq!(w.health(&a).await, words("alias", "unknown"));
+    assert_eq!(decisions(&w).await, [words("alias", "operator")]);
+    let version = mapped(&w).await;
+    assert_eq!(counts_under(&w, &a).await, b.id.0);
+    w.judge(T0 + 30 * MIN).await;
+    assert_eq!(w.health(&a).await, words("alias", "unknown"));
+
+    assert_eq!(decide(&w, &a.url, None).await, 0);
+    assert_eq!(w.health(&a).await, words("active", "unknown"));
+    assert_eq!(
+        decisions(&w).await,
+        [words("alias", "operator"), words("active", "operator")]
+    );
+    assert!(mapped(&w).await > version);
+    assert_eq!(counts_under(&w, &a).await, a.id.0);
+    w.stop().await;
+}
+
+// Property: the scope of an alias over the scheme pair of a host, and the relay map over a chain of aliases, by the
+// decisions of docs/spec/census.md#exit-tests (`cycle::operator_alias_pair`), in their order: each exit code, no changed
+// row after exit 2, `alias_of` of every row after each decision (only the row that the decision names changes), and the
+// address that each path alias counts under after the next daily step. Source of truth: that row, #scheme-pair,
+// docs/spec/data.md#canonical; `alias_of` read with SQL and the relay map as every read applies it.
+#[tokio::test]
+async fn operator_alias_pair() {
+    let w = World::new().await;
+    w.load_map().await;
+    let [ws, wss] = ["ws://h.test", "wss://h.test"];
+    let [ws_x, wss_x] = ["ws://h.test/x", "wss://h.test/x"];
+    let [ws_o, wss_p] = ["ws://h.test/o", "wss://h.test/p"];
+    let [o, r, t, u] = ["o", "r", "t", "u"].map(|path| format!("wss://h.test/{path}"));
+    let [o, r, t, u] = [&o, &r, &t, &u].map(String::as_str);
+    let ports = ["ws://h.test:8080", "wss://h.test:8443", "ws://h.test:443"];
+    let other = "wss://g.test";
+    let mut relays = BTreeMap::new();
+    for url in [ws, wss, ws_x, wss_x, ws_o, wss_p, o, r, t, u, other]
+        .into_iter()
+        .chain(ports)
+    {
+        relays.insert(url, w.relay(url, 0, T0 - MIN).await);
+    }
+    // The target of each alias, as the decisions leave it.
+    let mut aliases: BTreeMap<String, String> = BTreeMap::new();
+    let mut go = async |address: &str, target: Option<&str>, exit: u8| {
+        let before = registry(&w).await;
+        assert_eq!(
+            decide(&w, address, target).await,
+            exit,
+            "{address} {target:?}"
+        );
+        match (exit, target) {
+            (0, Some(target)) => {
+                aliases.insert(address.to_owned(), target.to_owned());
+            }
+            (0, None) => {
+                aliases.remove(address);
+            }
+            _ => assert_eq!(registry(&w).await, before, "{address} {target:?}"),
+        }
+        let sql =
+            "SELECT a.url, t.url FROM relay a JOIN relay t ON t.id = a.alias_of ORDER BY a.url";
+        let rows = w.db.postgres().query(sql, &[]).await.unwrap();
+        let stored: BTreeMap<String, String> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+        assert_eq!(stored, aliases, "{address} {target:?}");
+    };
+    let under = async |address: &str, want: &str| {
+        assert_eq!(
+            counts_under(&w, &relays[address]).await,
+            relays[want].id.0,
+            "{address}"
+        );
+    };
+
+    go(ws, Some(wss), 0).await;
+    go(ws_x, Some(wss), 0).await;
+    go(ws, None, 0).await;
+    go(ws_x, None, 0).await;
+    go(wss, Some(ws), 2).await;
+    go(ports[0], Some(ports[1]), 2).await;
+    go(ports[2], Some(wss), 2).await;
+    go(ws, Some(other), 2).await;
+    go(wss_x, Some(wss), 0).await;
+    go(ws, Some(wss_x), 2).await;
+
+    go(ws_x, Some(ws), 0).await;
+    go(ws, Some(wss), 0).await;
+    mapped(&w).await;
+    under(ws_x, wss).await;
+    go(ws, None, 0).await;
+    mapped(&w).await;
+    under(ws_x, ws).await;
+
+    go(o, Some(r), 0).await;
+    go(r, Some(t), 0).await;
+    go(t, Some(u), 0).await;
+    mapped(&w).await;
+    under(o, u).await;
+    go(r, None, 0).await;
+    mapped(&w).await;
+    under(o, r).await;
+
+    go(ws_o, Some(ws), 0).await;
+    go(ws, Some(wss), 0).await;
+    go(wss, Some(wss_p), 0).await;
+    mapped(&w).await;
+    under(ws_o, wss_p).await;
+    go(wss, None, 0).await;
+    go(ws, None, 0).await;
+    mapped(&w).await;
+    under(ws_o, ws).await;
+}
+
+// Property: the census does nothing about an alias. A relay with a failed check in the open round becomes an alias of
+// another path of its host: that round writes no change of it, and in the three rounds with its check point after it
+// the relay gets no connection, though it answers again and is in `[census] canary`, and no row of `checks`,
+// `relay_latest` and `relay_state_log`. Its target is checked in each of these rounds and stays `up`. Source of truth:
+// docs/spec/census.md#alias-row ("never"); the rows read with SQL and the connections that the replay relay counted.
+#[tokio::test]
+async fn alias_not_judged() {
+    let mut w = World::new().await;
+    let (net, a, b) = two_paths(&w, [0, 0]).await;
+    let canary = [
+        canonical(&a.url).unwrap(),
+        w.canaries.urls[0].clone(),
+        w.canaries.urls[1].clone(),
+    ];
+    let hosts = w.hosts.clone();
+    for url in &canary[1..] {
+        hosts.set(url.host(), w.canaries.hosts[url.host()].clone());
+    }
+    w.canary = Some(Canary::new(
+        &canary,
+        &[],
+        Box::new(move || Ok(hosts.clone())),
+    ));
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    let asked = net.counters(0).upgrades.len();
+    assert_eq!(asked, 2, "its check and one probe");
+    net.set_hostile(0, Some(http(503))).unwrap();
+    w.judge(T0 + 30 * MIN).await;
+    let checks = opens(&w, &a).await.len();
+    net.set_hostile(0, None).unwrap();
+    assert_eq!(decide(&w, &a.url, Some(&b.url)).await, 0);
+    let asked = net.counters(0).upgrades.len();
+    let since = w.clock.now();
+    for k in 2..=4 {
+        w.judge(T0 + k * 30 * MIN).await;
+    }
+    w.judge(T0 + 4 * 30 * MIN + SLICE_MS).await;
+    w.stop().await;
+
+    assert_eq!(net.counters(0).upgrades.len(), asked);
+    // The failed check of the round that was open is stored at its end.
+    let opened = opens(&w, &a).await;
+    assert_eq!(opened.len(), checks + 1);
+    assert!(opened.iter().all(|o| o.0 < since), "{opened:?}");
+    assert_eq!(log(&w, &a).await, [row(T0, "up", "answered", "round")]);
+    assert_eq!(w.health(&a).await, words("alias", "unknown"));
+    let latest = "SELECT toUnixTimestamp64Milli(max(at)) FROM relay_latest WHERE relay = ?";
+    let latest: i64 =
+        w.db.clickhouse()
+            .query(latest)
+            .bind(a.id.0)
+            .fetch_one()
+            .await
+            .unwrap();
+    assert!(latest < since, "{latest}");
+    let of_target = opens(&w, &b).await.into_iter().map(|o| (o.0, o.1));
+    let want = (0..=4).map(|k| (T0 + k * 30 * MIN, "ok".to_owned()));
+    assert_eq!(of_target.collect::<Vec<_>>(), want.collect::<Vec<_>>());
+    assert_eq!(w.health(&b).await, words("active", "up"));
+    assert!(rounds(&w).await.iter().all(|r| r.2 == "ok"));
+}
+
+// Property: an alias that `relay alias --none` makes `active` is checked in the next round that begins, not at its
+// check points (15 min and 20 min in each half hour), and that round moves its health from `unknown`: `up` when it
+// answered, `flaky` when it failed. Source of truth: docs/spec/census.md#life-cycle (`alias` to `active` · `unknown`:
+// "the first round comes as soon as possible"; the first answered and the first failed round); the rows read with SQL.
+#[tokio::test]
+async fn unalias_first_round() {
+    let mut w = World::new().await;
+    let (net, a, b) = two_paths(&w, [3, 4]).await;
+    let target = format!("{}/target", a.url.trim_end_matches("/a"));
+    w.relay(&target, 5, T0 - MIN).await;
+    for r in [&a, &b] {
+        assert_eq!(decide(&w, &r.url, Some(&target)).await, 0);
+    }
+    net.set_hostile(1, Some(http(503))).unwrap();
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    for r in [&a, &b] {
+        assert_eq!(decide(&w, &r.url, None).await, 0);
+    }
+    let first = T0 + 2 * SLICE_MS;
+    w.judge(first).await;
+    w.judge(first + SLICE_MS).await;
+    w.stop().await;
+    for (r, status, health, outcome) in [
+        (&a, "ok", "up", "answered"),
+        (&b, "fail", "flaky", "failed"),
+    ] {
+        let opened = opens(&w, r).await;
+        let at = opened[0].0;
+        assert_eq!(
+            (opened.len(), opened[0].1.as_str()),
+            (1, status),
+            "{opened:?}"
+        );
+        assert!((first..first + SLICE_MS).contains(&at), "{at}");
+        assert_eq!(log(&w, r).await, [row(at, health, outcome, "round")]);
+        assert_eq!(w.health(r).await, words("active", health));
+    }
 }
