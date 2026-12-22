@@ -1270,7 +1270,7 @@ Type the kind to confirm: 4
 $ ./bigbrotr prune --marked --to lean
 plan     events marked up to 2027-05-17 → lean, for good · 1,204,772 rows in 61 partitions: deleted 1,020,518 · expired 181,240 · vanished 3,014
          content removed; id, author, time, tags, signature, marks and sightings stay; kinds 5 and 62 are not touched
-gone     from every page, route and view now; from the disk as maintain compacts the 61 partitions (1.9 TB to write, about 5 h 20 min, one at a time)
+gone     from every page, route and view now; from the disk as maintain compacts the 61 partitions (1.9 TB to write, about 5 h 20 min, one at a time; the current month after it has ended)
          from the backups 35 days after that; a backup with a tag keeps it: bigbrotr backup list
 after    collect.marked = full: events that become marked from now on keep the level of their kind
 Type marked to confirm: marked
