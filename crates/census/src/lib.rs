@@ -8,6 +8,8 @@
 pub mod catch_all;
 pub mod checks;
 pub mod cycle;
+pub mod epochs;
+pub mod judge;
 pub mod metrics;
 pub mod monitor;
 pub mod status;
