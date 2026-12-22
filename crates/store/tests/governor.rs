@@ -1146,6 +1146,197 @@ async fn wanted_above_the_bound_holds_nip77() {
     assert!(r.reason.contains("engine read failed"), "{}", r.reason);
 }
 
+/// The scans of `wanted` and the rows of it that they gave, as PostgreSQL counts them in this database. The reads go
+/// through the connection of the store, whose own counts are made visible first.
+async fn wanted_reads(db: &TempDb) -> (i64, i64) {
+    db.postgres()
+        .execute("SELECT pg_stat_force_next_flush()", &[])
+        .await
+        .unwrap();
+    let r = db
+        .postgres()
+        .query_one(
+            "SELECT seq_scan + idx_scan, seq_tup_read + idx_tup_fetch FROM pg_stat_user_tables \
+             WHERE relname = 'wanted'",
+            &[],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1))
+}
+
+/// `n` relays of the registry of `db`.
+async fn relays(db: &TempDb, n: usize) -> Vec<bigbrotr_core::RelayId> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        let url = bigbrotr_core::url::canonical(&format!("wss://wanted{i}.example.com")).unwrap();
+        out.push(db.store().relay_id(&url, "operator").await.unwrap());
+    }
+    out
+}
+
+/// The id of number `n`, as `sha256(int4send(n))` in SQL.
+fn wanted_id(n: i32) -> bigbrotr_core::EventId {
+    use sha2::{Digest, Sha256};
+    bigbrotr_core::EventId(Sha256::digest(n.to_be_bytes()).into())
+}
+
+// Property: with 1,000,000 `wanted` rows of 10 relays, a governor tick and `Store::wanted_count` of each relay scan
+// `wanted` no time and read no row of it, and give the numbers of rows; only the first tick of a governor reads the
+// table. At a bound of 1,000,000 NIP-77 sessions may start; a relay that announces the same ids again changes no
+// count, and one new id takes the count above the bound, which holds them. Before #2151 each of these reads was a
+// `count(*)` that scanned the whole table. Source of truth: the scan and row counters of PostgreSQL for the table
+// (`pg_stat_user_tables`), and the numbers of rows that the test writes.
+#[tokio::test]
+async fn wanted_counts_read_no_row_of_the_table() {
+    const ROWS: u64 = 1_000_000;
+    let db = TempDb::new().await;
+    let r = relays(&db, 10).await;
+    let keys: Vec<i32> = r.iter().map(|r| i32::try_from(r.0).unwrap()).collect();
+    db.postgres()
+        .execute(
+            "INSERT INTO wanted (id, relay, at) \
+             SELECT sha256(int4send(n)), ($1::integer[])[n % 10 + 1], now() FROM generate_series(0, 999999) AS n",
+            &[&keys],
+        )
+        .await
+        .unwrap();
+    let pool = Pool::new(MB, MAX, MB);
+    let (g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
+    let mut g = g.with_wanted_max(ROWS);
+    let start = wanted_reads(&db).await;
+    tick(&mut g, &db, 7_000).await;
+    let before = wanted_reads(&db).await;
+    assert!(before.0 > start.0, "the first tick reads the table");
+
+    assert_eq!(tick(&mut g, &db, 7_010).await.neg, Neg::MayStart);
+    let row = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(u64::try_from(row.wanted).unwrap(), ROWS);
+    for relay in &r {
+        assert_eq!(db.store().wanted_count(*relay).await.unwrap(), ROWS / 10);
+    }
+    assert_eq!(wanted_reads(&db).await, before, "a read of `wanted`");
+
+    // Numbers 0, 10, 20, … are rows of the first relay.
+    let again: Vec<_> = (0..1_000).map(|n| wanted_id(n * 10)).collect();
+    let at = time(7_020);
+    assert_eq!(db.store().want(r[0], at, &again).await.unwrap(), 0);
+    assert_eq!(tick(&mut g, &db, 7_020).await.neg, Neg::MayStart);
+    let one = [again[0], wanted_id(1_000_000)];
+    assert_eq!(db.store().want(r[0], at, &one).await.unwrap(), 1);
+    assert_eq!(tick(&mut g, &db, 7_030).await.neg, Neg::Hold);
+    assert_eq!(db.store().wanted_count(r[0]).await.unwrap(), ROWS / 10 + 1);
+}
+
+// Property: the counts of `wanted` that a governor tick and `Store::wanted_count` give are the committed rows: while
+// another connection holds added and deleted rows in an open transaction, at the first tick and at a later one; after
+// its commit; after its rollback; after the third failed fetch of an id; after the last row of a relay left; and after
+// 100 transactions that ran beside 20 ticks, a third of them rolled back. A tick leaves at most one count per relay, so
+// the counts do not grow. A new governor on the same database, a restart of collect, gives the same, also when the
+// counts were loaded twice, as a restore leaves them. Source of truth: `count(*)` of the rows themselves, by SQL.
+#[tokio::test]
+async fn wanted_counts_are_the_committed_rows() {
+    let db = TempDb::new().await;
+    let r = relays(&db, 3).await;
+    let ids = |range: std::ops::Range<i32>| range.map(wanted_id).collect::<Vec<_>>();
+    let (other, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let insert = async |relay: usize, range: std::ops::Range<i32>| {
+        let ids: Vec<[u8; 32]> = ids(range).iter().map(|id| id.0).collect();
+        let relay = i32::try_from(r[relay].0).unwrap();
+        wanted::insert(&other, relay, UNIX_EPOCH, &ids)
+            .await
+            .unwrap();
+    };
+    let delete = async |relay: usize, range: std::ops::Range<i32>| {
+        let relay = i32::try_from(r[relay].0).unwrap();
+        let keys: Vec<wanted::Key> = ids(range)
+            .iter()
+            .map(|id| wanted::Key { id: id.0, relay })
+            .collect();
+        wanted::delete_in(&other, &keys).await.unwrap();
+    };
+    let sql = async |text: &str| other.batch_execute(text).await.unwrap();
+    // One tick, then its count and the count of each relay against the rows; returns the count.
+    let check = async |g: &mut Governor, at: u64| {
+        tick(g, &db, at).await;
+        let one = async |text: &str| -> i64 {
+            let row = db.postgres().query_one(text, &[]).await.unwrap();
+            row.get(0)
+        };
+        let rows = one("SELECT count(*) FROM wanted").await;
+        let row = row::read(db.postgres()).await.unwrap().unwrap();
+        assert_eq!(row.wanted, rows, "at {at}");
+        for relay in &r {
+            let rows = one(&format!(
+                "SELECT count(*) FROM wanted WHERE relay = {}",
+                relay.0
+            ))
+            .await;
+            let n = db.store().wanted_count(*relay).await.unwrap();
+            assert_eq!(n, u64::try_from(rows).unwrap(), "{relay:?} at {at}");
+        }
+        let most = "SELECT coalesce(max(n), 0) FROM \
+                    (SELECT count(*) AS n FROM wanted_count GROUP BY relay) AS c";
+        assert!(one(most).await <= 1, "the counts grow at {at}");
+        rows
+    };
+
+    let governor = || {
+        let pool = Pool::new(MB, MAX, MB);
+        new_governor(&pool, metrics::StoreMetrics::default())
+    };
+    let (mut g, _w) = governor();
+    insert(0, 0..20).await;
+    insert(1, 10..20).await;
+    sql("BEGIN").await;
+    insert(0, 20..25).await;
+    delete(1, 10..13).await;
+    assert_eq!(check(&mut g, 100).await, 30);
+    sql("COMMIT").await;
+    assert_eq!(check(&mut g, 110).await, 32);
+
+    sql("BEGIN").await;
+    insert(2, 0..7).await;
+    delete(0, 0..25).await;
+    assert_eq!(check(&mut g, 120).await, 32);
+    sql("ROLLBACK").await;
+    assert_eq!(check(&mut g, 130).await, 32);
+
+    // Number 15 is a row of the first two relays: its third failure takes both.
+    for _ in 0..wanted::ATTEMPTS {
+        db.store().fetch_failed(&ids(15..16)).await.unwrap();
+    }
+    assert_eq!(check(&mut g, 140).await, 30);
+    delete(1, 10..20).await;
+    assert_eq!(check(&mut g, 150).await, 24);
+
+    let writes = async {
+        for n in 0..100_i32 {
+            sql("BEGIN").await;
+            insert(2, 100 + n * 10..110 + n * 10).await;
+            delete(2, 95 + n * 10..100 + n * 10).await;
+            sql(if n % 3 == 0 { "ROLLBACK" } else { "COMMIT" }).await;
+        }
+    };
+    let ticks = async {
+        for n in 0..20 {
+            tick(&mut g, &db, 200 + n * 10).await;
+        }
+    };
+    tokio::join!(writes, ticks);
+    let rows = check(&mut g, 500).await;
+    assert!(rows > 24, "{rows}");
+
+    let (mut g, _w) = governor();
+    assert_eq!(check(&mut g, 510).await, rows);
+    sql("INSERT INTO wanted_count SELECT * FROM wanted_count").await;
+    let (mut g, _w) = governor();
+    assert_eq!(check(&mut g, 520).await, rows);
+}
+
 // Property: a chain that runs on past a tick is not calm. L is the age of the chain in flight / the epoch length: the
 // credit halves, bulk does not start, and L grows while the chain stays stuck; once it is acknowledged, L is its chain
 // time again and the tick is calm.

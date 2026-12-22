@@ -200,6 +200,8 @@ pub enum Step {
     Rewritten,
     /// A read of the wait found replaced parts on disk; the go-ahead is not read yet.
     Waiting,
+    /// A read of the wait found no replaced part on disk: the wait is over; the next pass did not read the parts yet.
+    Gone,
 }
 
 /// A rewrite as the checkpoint of the job row `compact` keeps it: the table, the partition, and the end of its
@@ -485,12 +487,14 @@ async fn checkpoint(store: &Store, wait: Duration) -> Result<Option<Rewrite>, Er
     Ok((now < u64::from(rewrite.end_s) + wait.as_secs()).then_some(rewrite))
 }
 
-/// Waits until the parts that `rewrite` replaced are gone (docs/spec/data.md#replaced-parts): the inactive parts of
-/// its table and partition whose `remove_time` is at or before its end. Parts that a merge of the engine replaced
-/// later do not count: on a partition that gets rows they come all the time. A part that is being written is inactive
-/// too, with no `remove_time` (0): it is no replaced part. One read every `wait` / 90, until `wait` after the end of
-/// the rewrite on the clock of ClickHouse: parts still there then are `Left`, at the first read with a `wait` of 0.
-/// After each read that finds parts, the go-ahead of the governor: a pause or a stop ends the wait.
+/// Waits until the parts that `rewrite` replaced are gone (docs/spec/data.md#replaced-parts): the inactive parts of its
+/// table and partition whose `remove_time` is at or before its end. The read names `_state`: without that column
+/// `system.parts` leaves out a part whose files the engine removes now (`Deleting`), which is still on disk. Parts that
+/// a merge of the engine replaced later do not count: on a partition that gets rows they come all the time. A part that
+/// is being written is inactive too, with no `remove_time` (0): it is no replaced part. One read every `wait` / 90,
+/// until `wait` after the end of the rewrite on the clock of ClickHouse: parts still there then are `Left`, at the
+/// first read with a `wait` of 0. After each read that finds parts, the go-ahead of the governor: a pause or a stop
+/// ends the wait.
 async fn wait_replaced(
     store: &Store,
     rewrite: Rewrite,
@@ -503,7 +507,7 @@ async fn wait_replaced(
             .clickhouse()
             .query(
                 "SELECT count(), sum(bytes_on_disk), toUInt8(now() >= toDateTime(?) + ?) FROM system.parts \
-                 WHERE database = currentDatabase() AND table = ? AND partition_id = ? AND NOT active \
+                 WHERE database = currentDatabase() AND table = ? AND partition_id = ? AND _state != 'Active' \
                    AND remove_time > toDateTime(0) AND remove_time <= toDateTime(?)",
             )
             .bind(rewrite.end_s)
@@ -515,6 +519,7 @@ async fn wait_replaced(
             .await
             .map_err(ch_error("read the parts that the last rewrite replaced"))?;
         if parts == 0 {
+            hooks.reached(|s| *s == Step::Gone).await;
             return Ok(Wait::Gone);
         }
         if past != 0 {
