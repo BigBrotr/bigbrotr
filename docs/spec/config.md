@@ -444,6 +444,7 @@ Optional. Who runs this installation, as relays see it.
 | `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation |
 | `contact` | a URI: `https:`, `mailto:` or `nostr:npub1…` | how a relay operator reaches them |
 | `nip05` | a NIP-05 identifier | shown in the identity key's kind 0 |
+| `licence` | an SPDX identifier (`CC0-1.0`, `CC-BY-4.0`) | the licence that the operator gives to the observations of this installation (its sightings, sessions and checks) in an export folder: the key `licence` of the manifest and a line of its `README.md` ([data.md#export](data.md#export)). Unset: the manifest says `null` and the README says "no licence stated". It says nothing about the events: they belong to their authors |
 
 Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<version> (+<operators page URL>)` ([Constants](#constants)). The operators page says what BigBrotr asks, how often, and how to rate-limit or block it. With `contact` set, the contact is added: `bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)`. The `User-Agent` is never a browser value and never random.
 
@@ -451,7 +452,7 @@ The name of the installation in notifications (the `instance` field) is `[identi
 
 When NIP-66 publishing is on and `name` is set, the identity key publishes a kind 0 with `name`, `nip05` and an `about` line made from the version and `contact`. Without `[identity]` no kind 0 is published (P12), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
 
-Release: v0.3 (the `User-Agent`), v0.5 (the table)
+Release: v0.3 (the `User-Agent`), v0.4 (`licence`), v0.5 (the table)
 
 <a id="census"></a>
 ## [census]

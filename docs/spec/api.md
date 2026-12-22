@@ -36,15 +36,17 @@ The CLI read commands, HTTP, the archive relay and the web interface translate a
 // crates/query/src/lib.rs: the one input and the one output of every read surface
 pub struct Filter {
     pub ids: Vec<EventId>,                    // hex, note1 or nevent1 at the edge; at most 1,000
-    pub addresses: Vec<Coordinate>,           // naddr1 or kind:pubkey:d at the edge; the current version
+    pub coordinates: Vec<Coordinate>,         // naddr1 or kind:pubkey:d at the edge; the current version
     pub authors: Vec<PubKey>,                 // hex, npub1 or nprofile1 at the edge; at most 1,000
     pub kinds: Vec<u16>,
     pub tags: BTreeMap<char, Vec<String>>,    // single-letter tags only, as NIP-01; at most 1,000 values and 128 KiB
-    pub since: Option<u64>,                   // created_at, seconds, inclusive
+    pub since: Option<u64>,                   // created_at, seconds, inclusive; a time value at the edge (#time-values)
     pub until: Option<u64>,                   // created_at, seconds, inclusive
     pub relay: Option<RelayUrl>,              // extension: only events seen on this relay
     pub search: Option<String>,               // NIP-50, from v0.9
-    pub order: Order,                         // Created (newest first, default) or Arrival (insert epoch, oldest first)
+    pub sort: Sort,                           // CreatedAt (newest first, default) or ArrivedMs (insert epoch, oldest first)
+    pub arrived_since: Option<i64>,           // with ArrivedMs: the instant where the walk starts, milliseconds (#arrival)
+    pub arrived_until: Option<i64>,           // with ArrivedMs: the instant where it ends
     pub limit: u16,                           // default 100, at most 500
 }
 pub struct Budget { pub max_rows_to_read: u64, pub max_time: Duration } // memory: the profile of the user (#budget)
@@ -127,21 +129,47 @@ Release: v0.4 (operator values, core and CLI); v0.6 (`reader_public`, the queues
 | Topic | Rule |
 |---|---|
 | Ids | Output: lowercase hex, 64 characters (`sig`: 128). Input: hex, `note1…`, `nevent1…`, `npub1…`, `nprofile1…`, `naddr1…`, and a coordinate `kind:pubkey:d` (pubkey in hex). A 64-hex input on an event route is an event id; the web box resolves it as an event or an author ([web.md#home](web.md#home)). |
-| Times | `created_at` in seconds, as signed. Local times in milliseconds with the suffix `_ms` (`first_seen_ms`, `at_ms`, `as_of_ms`). Days as `YYYY-MM-DD` in UTC. Every integer is below 2^53. |
+| Times | `created_at` in seconds, as signed: it is the author's number, any value up to 2^64 − 1 (`format: uint64` in the schema), so a client that verifies an id reads it with every digit. A time of this installation's clock is in milliseconds with the suffix `_ms` (`first_seen_ms`, `at_ms`, `as_of_ms`). A day is `YYYY-MM-DD` and a month `YYYY-MM`, in UTC. Every integer that BigBrotr computes is below 2^53. A time parameter takes a time value ([Time values](#time-values)). |
 | Storage level | Field `level`: `full`, `lean`, `meta`. `lean`: `content` is `null`, `tags` and `sig` stay. `meta`: `content`, `tags` and `sig` are `null`. The id and the signature were verified at admission on the full event in every case (`verified.at = "admission"`). Only a `full` event is a valid Nostr event. |
 | Relay in a path | The scheme as the first segment, then the canonical URL after `://`; sub-resources after the reserved segment `-` ([Relay paths](#relay-path)). |
 | Relay words | `state`: who is contacted (`active`, `dormant`, `alias`, `blocked`), with `state_reason`. `health`: how the last rounds went, from this installation, only inside `active` (`up`, `flaky`, `down`, `unknown`), computed by the census; the core shows `unknown` when the census is not running (no `role_status` row of `census`, or its row is `stopped`, or stale: its `at` older than 3 ticks, 30 s; [data.md#postgresql](data.md#postgresql), [flow.md#status](flow.md#status)): the census computes `health`, so with no census no value is current; and when the newest evidence of the relay is older than 3 × its longest interval, or it has none. Its evidence is the rows of `checks` that the census judges as rounds ([census.md#health-evidence](census.md#health-evidence)), each with one time: the census `open` and `read` rows with status `ok` or `fail`, at their `at` (a `skip` did not run, and the census stores its own failed rows of a round whose canary failed as `unknown`); collect's `live` rows of every relay, at their `last_at`, because a slice in which a socket of collect delivered is an answered round; and for a `down` relay, which the census does not check while collect reads it ([census.md#cadence](census.md#cadence)), also collect's `open` rows that failed and its `read` rows, at their `at`; a collect row is evidence only when its time lies in the slice of a round stored `ok`, so neither a round stored `unknown` nor a time with no `rounds` row (the census stopped) holds one ([census.md#canary](census.md#canary)), and a successful `open` of collect with no `read` row proves no answer. The longest interval is the largest of those that apply: the host interval, 1,800 s × ⌈N/30⌉ for N `active` relays on the relay's host (the `open` + `read` interval of an answering relay, its `pace.interval_s`, [census.md#pace](census.md#pace)); 24 h while the end of the pause of its host (`refused_until` of its `relay_status` row) or a census `open` `skip` row of the relay with reason `monitor` is newer than its newest evidence and than its last contact (`last_check_ms`, and for a `down` relay also collect's newest `open` or `read` row in any round); 6 h for a `down` relay (the last step of the retry ladder, [collect.md#backoff](collect.md#backoff)). The 24 h class: during a pause no check runs, so its end and its `skip` rows stay newer than the last contact, and the first check after it, one stored `unknown` too, ends the class; the end of the 403 rule clears `refused_until`, and the `skip` rows carry the class to that check; a pause lasts at most 24 h and its spread of 20% ([census.md#refusals](census.md#refusals)). Under the 403 rule the census checks no other relay of the host ([census.md#refusals](census.md#refusals)): one that a socket of collect delivers on keeps its word by its `live` rows, and one with no such socket reads `unknown` 72 h after its newest evidence, a true word, because no role contacts it. The host interval applies to a `down` relay too: the host budget of 60 new connections an hour spaces the checks of more than 1,080 `down` relays of one host beyond 18 h. Why not the `pace.interval_s` of a `down` relay: it needs the failure run of the relay, up to 7 days of its rows, and the relay list applies the rule to every relay; the longest interval never makes a relay that is still checked `unknown`, and a census that stops makes every relay `unknown` at once. Beside `unknown` the surfaces print `last_check_ms`, the newest census check that ran ([Relays](#res-relays)), which need not be the evidence that the rule read. A round is the 5-min slice of [census.md#canary](census.md#canary), not this interval. `down` reads "unreachable from this installation". Refusals follow one rule: "paused (rate limit)" before 7 days, "refuses this installation" after ([census.md#refusals](census.md#refusals)). Candidates are not relays: they are a separate queue. |
-| Evidence words | Every surface names the method of a sighting `live`, `req`, `neg` or `import`. The column of `sightings` has the same name, `method`. Its reserved values `live_auth`, `req_auth`, `neg_auth` (used only with AUTH on, [data.md#sightings](data.md#sightings)) appear on surfaces as the base method plus `"access": "auth"`. A sighting from an import carries `src`, the import's id; `src = 0` is this installation. The thing itself is a "sighting", its time "first seen". |
+| Evidence words | Every surface names the method of a sighting `live`, `req`, `neg` or `import`. The column of `sightings` has the same name, `method`. Its reserved values `live_auth`, `req_auth`, `neg_auth` (used only with AUTH on, [data.md#sightings](data.md#sightings)) appear on surfaces as the base method plus `"access": "auth"`. A sighting from an import carries `import_id`, the number of its import run; `import_id` is `null` for a sighting of this installation (the raw table keeps the storage key `src`, with `0`). The thing itself is a "sighting", its time "first seen". |
 | Presence words | `served`, `announced`, `absent`, `unknown`, the four answers of [data.md#presence](data.md#presence), at the instant `at` (default: `as_of`). Every `absent` has its proof and its `absent_as_of_ms`; every `unknown` has its reason. "seen" is only a heading in CLI and web text, never a field ([Presence](#presence)). |
-| Filter words | One vocabulary on the CLI, the API and the web forms, the words of NIP-01 and of the configuration: `since`, `until`, `limit`, and `month` as the short form of `since` and `until` over one month. On `/v1/events` and `/v1/count` `since` and `until` are `created_at` seconds (NIP-01); on the statistics and coverage resources they are days `YYYY-MM-DD` or months `YYYY-MM` of `created_at`, and on the checks and sessions of a relay they are times in seconds. The CLI flags are the same words (`--since`, `--until`, `--limit`, `--month`, [cli.md#grammar](cli.md#grammar)). |
+| Filter words | One vocabulary on the CLI, the API and the web forms, the words of NIP-01 and of the configuration: `since`, `until`, `limit`, and `month` as the short form of `since` and `until` over one month, on every resource that takes a time. Each takes a time value ([Time values](#time-values)), read on the axis of the resource: `created_at` on `/v1/events`, `/v1/count`, the statistics and the coverage; this installation's clock on the checks and sessions of a relay. `until` includes its end. The CLI flags are the same words (`--since`, `--until`, `--limit`, `--month`, [cli.md#grammar](cli.md#grammar)). |
 | Denominators | A count that depends on what was asked carries what it was counted among ([Denominators](#denominators)). |
 | Delay | `delay_ms` = first seen minus `created_at`, only for `live` sightings. For `req`, `neg` and `import` it is `null`: the time says when BigBrotr asked, not when a client sent the event. `created_at` has whole seconds and client clocks differ by seconds, so the CLI and web print a delay under 2 s as "< 2 s"; the documents keep the value. |
-| Unknown is not zero | A value that was not measured is `null`, never `0` and never absent. |
-| Missing words | Every document that can hold a missing value has the field `missing`: an object from the path of each `null` field that is missing for a known cause to one word of a closed list, `not recorded` (provenance off), `not collected` (the kind is `skip`, the relay is outside the collected set, or the installation runs only the census), `not audited` (no `ok` audit covers it), `not measured` (the census or the job that measures it is off, or an input kind is stored at `meta`, which keeps no tags), `not kept per insert day` (an `as_of` before the current cut asks for a part whose table keeps only its last state, [Citing a number](#cut)). Example: `"missing": {"sightings": "not recorded", "presence": "not recorded"}`. An empty object when nothing is missing. The CLI and web text print the word from this field and never work it out again ([web.md#states](web.md#states)). |
+| Unknown is not zero | Three forms, one meaning each. `null`: no value. None exists (`alias_of`, `next`, `import_id` of a sighting of this installation), or it is not known; a value that was not measured is `null`, never `0`, and when the cause is known `missing` names it. An absent key: the field does not belong to this answer, and the schema marks it optional (`arrived_ms` on a page by `created_at`, `request_id` on the CLI, the fields of another problem type, `reason` after an `ok`, `alias` of a sighting that came by the relay's own URL). Every other key of a shape is always there, also when it is `null`, and the schema lists it as required. `0`: a count, never a sign for "none" or "unknown". |
+| Names | One name for one thing on every surface. [README.md#vocabulary](README.md#vocabulary) owns the terms, the rules of a name and the closed lists; [The names that change with their issue](#names) lists what a built document still prints in an earlier form. |
+| Enumerations | A value of a closed list is a snake_case token (`not_asked`, `refused_auth`, `not_recorded`); the reasons of a check and of a state keep the hyphen of the NIP-01 prefixes that they copy (`rate-limited`, `down-7d`). A list has one spelling. A sentence is never a value. The text printers write `_` as a space. The schema of each list says whether a release may add a value (`open`); a client accepts a value that it does not know. |
+| Shares, ranges, spans | A part of a counted whole is `*_share`, 0 to 1. A percentile is `p50` or `p95`, with the unit last (`open_p50_ms`). `from_*` and `to_*` are a half-open range; `*_min` and `*_max` include both ends. A span that ends now is `last` (`"last": "7d"`); a `window` is a range on the `created_at` axis. |
+| Missing words | Every document that can hold a missing value has the field `missing`: an object from the path of each `null` field that is missing for a known cause to one token of a closed list: `not_recorded` (provenance off), `not_collected` (the kind is `skip`, the relay is outside the collected set, or the installation runs only the census), `not_audited` (no `ok` audit covers it), `not_measured` (the census or the job that measures it is off, or an input kind is stored at `meta`, which keeps no tags), `not_kept_per_insert_day` (an `as_of` before the current cut asks for a part whose table keeps only its last state, [Citing a number](#cut)), `over_budget` (a count that does not fit the budget of the request: `references` of the event document, `months` of the author document). Example: `"missing": {"sightings": "not_recorded", "presence": "not_recorded"}`. An empty object when nothing is missing. The CLI and web text print the token with a space for each `_` and never work the case out again ([web.md#states](web.md#states)). |
 | Content types | `application/json`; errors `application/problem+json`; the relay NIP-11 document `application/nostr+json`; the relay list as CSV `text/csv; charset=utf-8`; HTML `text/html; charset=utf-8`. |
 | Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-bigbrotr-as-of-ms`, `x-content-type-options: nosniff`. Every resource: `etag`, the BLAKE3 of the body without `as_of_ms`; a request with a matching `if-none-match` gets `304`. Operator resources and token requests: `cache-control: no-store`. Anonymous responses in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache them. |
 
-Release: v0.3 (the words and the input forms on the CLI); v0.4 (`not kept per insert day`); v0.6 (headers).
+Release: v0.3 (the words and the input forms on the CLI); v0.4 (`not_kept_per_insert_day`, `over_budget`, the three forms of "no value" in every schema); v0.6 (headers).
+
+<a id="time-values"></a>
+### Time values
+
+Every time parameter of the API and every time flag of the CLI takes one of these forms, and no other:
+
+| Form | Example | Read as |
+|---|---|---|
+| Unix seconds | `1795874591` | that second, as in NIP-01. An integer is always seconds: a `*_ms` value of a document is divided by 1,000 before it is sent |
+| a day | `2026-11-28` | UTC: its first second for `since`, `at` and `arrived_since`; its last second for `until` and `arrived_until` |
+| a month | `2026-11` | UTC: its first second or its last, by the same rule |
+| an instant | `2026-11-28T14:03:11Z` | RFC 3339 with `Z` |
+| a span back from now | `24h`, `30d` | a whole number and `h` or `d` |
+| the end of the data | `now` | only for `arrived_since` ([Following new data](#arrival)) |
+
+- `until` includes its end, as in NIP-01. So `since=2026-11-01&until=2026-11-30` is the whole month, and `month=2026-11` is its short form on every resource that takes `since` and `until`.
+- The axis is that of the resource: `created_at` on the event list, the count, the statistics and the coverage; this installation's clock on the checks and sessions of a relay, on `at` and on `arrived_since`.
+- A statistics or coverage resource takes a day or a month only: its axis has no finer grain. Another form there is `400 invalid-filter`.
+- In a JSON filter (`POST /v1/events/query`, `bigbrotr query '<filter>'`) `since` and `until` are a JSON number (seconds, as in NIP-01) or a string in one of the forms.
+
+One parser reads the forms for both surfaces (`core::time`), so the CLI and the API cannot differ. Test `time_values_one_grammar`: each form, on each parameter that takes it, as a CLI flag and in a filter, gives the same instant; `until=2026-11-30` includes an event of the last second of that day and not one of the next second; raw milliseconds in `at` are refused with the hint "an integer is seconds".
+
+Release: v0.4 (the parser, the filter of the query core, the flags of the read commands); v0.6 (HTTP).
 
 <a id="relay-path"></a>
 ### Relay paths
@@ -234,6 +262,10 @@ A statistic changes as late rows arrive. That is correct, and a researcher must 
   | the v0.8 questions, `relay-reach`, `zaps` | the `params` of the answer as `name value` pairs (`min_answers 20`; `days 30 · min_checks 5 · network clearnet`), or `params none` when `params` is `{}` |
 - An `as_of` before the first insert day of the installation, or before a `keep` boundary, gets `422 invalid-filter` naming the first day that can be asked.
 
+**The cut in the words of the vocabulary** ([#names](#names)). The last insert day of a cut is `cut.as_of`, a date (`"2026-12-09"`), the same key and the same type in every statistics document, in `bigbrotr.count/1`, in the manifest of an export ([data.md#export](data.md#export)) and as the column `as_of` of the statistics views. It is the word of the parameter that asks for it (`as_of`, `--as-of`). A statistics document has no `as_of_ms`: that key says "every row received before this instant is in the answer", which is true of a read of the record and false of a statistic, whose numbers are complete to the insert day of its cut. `complete_to` stays: the newest `as_of` that can be asked.
+
+**The cut names its source.** `cut.source` is `{"name", "npub"}`: the name of the installation (`[identity] name`, `null` when it is not set) and the public part of its identity key, the one name of the installation on the network ([config.md#identity](config.md#identity)); the manifest of an export names its source with the same two keys ([data.md#export](data.md#export)). Two installations give two numbers for one question, so `cite` starts with the source and reads: `<name> (<npub>) · bigbrotr <version> · <question> <filter> · as of insert day <as_of> · map <canon>[ (removed months <canon_removed>)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI command that repeats the answer>`; with no name it starts with the `npub`. Test `stats::cite_names_its_source`: the `cite` of each v0.4 question starts with the name and the `npub` of the test installation, holds "as of insert day" and the date of `cut.as_of`, and its command gives the same number again.
+
 Test `stats_as_of_after_rebuild`: a statistics answer of each per-period table is saved with its cut; the table is rebuilt; the same request with `as_of` = the saved `ins_max` returns the same rows, byte for byte; a request with `as_of` to `active-authors` or `overlap` gets `422`.
 
 Open: the cost of the replication denominator at an earlier cut, computed again from `sessions`, is not measured; it is measured before the tag `0.10.0` with the other read costs of the coverage tables.
@@ -245,13 +277,15 @@ Release: v0.4.
 
 An object has one JSON shape, defined in this file, and one schema name. The `--json` output of the CLI command and the HTTP body for the same object are the same document: same keys, same types, same order rules ([cli.md#json-contract](cli.md#json-contract)). The first key of every document is `"format": "bigbrotr.<name>/<major>"`, where `<name>` is the object name in lower case with `_` between words (statistics documents: `stats.<question>`); the same name is the key of the schema in `openapi.json` (`components.schemas`) and the argument of `bigbrotr schema json`.
 
+**A document has the name of what it holds.** A thing is a singular noun and a list a plural noun (`relay`, `relays`, `backups`, `keys`). A part of a family is `family.part` (`stats.<question>`, `status.<part>`). The report of an action is the noun and the action (`backup.run`, `relay.add`, `config.check`). The name does not follow the words of the command that prints it: a rename of a command never renames a document, its schema file or its golden file.
+
 The text that a command prints for people is a rendering of its document and nothing more. The text printer of each command takes only the document as input (its Rust signature has no other argument), so a person never sees a fact that a script cannot get. A fact that is worth printing is first added to the document, with its source.
 
 | Schema | Object | CLI with `--json` | HTTP (v0.6) | Kind |
 |---|---|---|---|---|
 | `bigbrotr.status/1` | the installation's roles, lag, disk, alerts, setup gaps | `bigbrotr status` (v0.2; verdict, alerts and setup v0.3) | `GET /v1/status` | object ([Status](#res-status)) |
 | `bigbrotr.event/1` | one event, its presence summary, the author's write relays at its `created_at` | `bigbrotr event <id>` (v0.3) | `GET /v1/events/{id}` | object ([Event](#res-event)) |
-| `bigbrotr.sightings/1` | every collected relay with its presence word and proof | `bigbrotr event <id> --absence` (v0.3) | `GET /v1/events/{id}/sightings` | page ([Sightings](#res-sightings)) |
+| `bigbrotr.event_relays/1` | every collected relay of one event: its presence word, its sightings and its proof | `bigbrotr event <id> --relays` (v0.4; at v0.3 `bigbrotr.sightings/1` and `--absence`, [#names](#names)) | `GET /v1/events/{id}/relays` | page ([Relays of an event](#res-event-relays)) |
 | `bigbrotr.relays/1` | relays matching a filter | `bigbrotr relay list` (v0.3) | `GET /v1/relays` | page ([Relays](#res-relays)) |
 | `bigbrotr.relay/1` | one relay | `bigbrotr relay show <url>` (v0.3) | `GET /v1/relays/{relay}` | object ([Relay](#res-relay)) |
 | `bigbrotr.sessions/1` | the sessions of one relay | `bigbrotr relay show <url> --sessions` (v0.3) | `GET /v1/relays/{relay}/-/sessions` | page |
@@ -282,22 +316,61 @@ Rules:
 | `bigbrotr.doctor/1` | `bigbrotr doctor` | `data.events`, `data.sightings`, `invariants` | [cli.md#doctor](cli.md#doctor) |
 | `bigbrotr.scrub/1` | `bigbrotr scrub` | `checked`, `bad` (count of bad rows), `bad_id`, `bad_sig`, `bad_ids` | [cli.md#short-commands](cli.md#short-commands) |
 | `bigbrotr.config.check/1` | `bigbrotr config check` | — | [config.md#config-check](config.md#config-check) |
-| `bigbrotr.census.status/1` | `bigbrotr census status` | — | [cli.md#census](cli.md#census) |
+| `bigbrotr.status.census/1` | the census part of `status` (`bigbrotr.census.status/1` until [#names](#names)) | — | [cli.md#census](cli.md#census) |
 | `bigbrotr.sql/1` | `bigbrotr sql` | — | [cli.md#sql](cli.md#sql) |
-| `bigbrotr.backup.list/1` | `bigbrotr backup list` | — | [cli.md#backup](cli.md#backup) |
+| `bigbrotr.backups/1` | `bigbrotr backup list` (`bigbrotr.backup.list/1` until [#names](#names)) | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup.run/1` | `bigbrotr backup run` | `id` (the backup id, as `backup list` and `restore` name it) | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.export/1` | `bigbrotr export` (the manifest) | — | [Export files](#export) |
 | `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
 | `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import`, `events`, `sightings`, `relays`, `conflicts`, `manifest` | [cli.md#import](cli.md#import) |
 | `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
-| `bigbrotr.<command>/1` | `prune`, `migrate`, `backup verify`, `key` | — | [cli.md](cli.md) |
+| `bigbrotr.keys/1` | `bigbrotr key show` (`bigbrotr.key.show/1` until [#names](#names)) | — | [cli.md#key](cli.md#key) |
+| `bigbrotr.<noun>.<action>/1`, `bigbrotr.<action>/1` | the reports of `prune`, `migrate`, `backup verify`, `key new`, `key import` | — | [cli.md](cli.md) |
 
 Tests: `text_renders_from_document` renders the text of every read command from a saved document and compares it with the text the command prints on the same database (v0.3). From v0.6, `cli_equals_http` runs each CLI command of the table and the HTTP request on the same database and compares the two documents byte for byte, after the volatile keys (`as_of_ms`, `heartbeat_age_s`) are removed.
 
 Committed schemas. A document is settled from the release whose held-out exit script reads it (`bigbrotr.doctor/1` from v0.1), and every document at the tag `0.10.0`; all are frozen at v1.0. The JSON Schema of each settled document is committed, one file per document, in the crate that defines its Rust type (`crates/<crate>/schemas/<name>-<major>.json`, for example `crates/store/schemas/doctor-1.json`), and it changes only by adding keys. The gate generates every schema and fails when a generated schema removes or changes a key of the committed one ([code.md#ci](code.md#ci)). Before v1.0 a breaking change is a plan pull request that updates the committed schema and every consumer; from v1.0 it is a new major (`/2`).
 
-Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessions`, `checks` of the `open` and `read` checks, the text rule); v0.4 (`events`, `count`, `author`, `coverage`, `stats.*`); v0.5 (`stats.delay`, `checks` of every check); v0.6 (HTTP for all, `docs`, `relay_counts`, `meta`, `config`); v0.8 (the analytics `stats.*`); v0.10 (`stats.relay_reach`, `stats.zaps`, `rank`).
+<a id="names"></a>
+### The names that change with their issue
+
+[README.md#vocabulary](README.md#vocabulary) is the one vocabulary. The documents, the views and the files of v0.3, and the document types of v0.4 that the code already holds, were built before it, and some of their names are earlier ones. A gate test reads the examples of this file against the binary (`crates/core/tests/doc.rs`: each `$ curl` example and its golden file). So an example of this file shows a document as the binary prints it today, and the pull request of the issue that makes a rename changes the example, its golden file, the code and every consumer together, and takes its rows out of this table. No surface keeps the earlier name beside the new one ([README.md#no-trail](README.md#no-trail)); the pull request of the last row deletes this section.
+
+| Earlier name (in an example or in the code) | Name | Where |
+|---|---|---|
+| `ins` | `insert_day`, a date | `bigbrotr.event/1`; every `bb.*` view; the export files |
+| `cut.ins_max` (a date in a document, a day number in the manifest); `done_ins` | `cut.as_of`, a date everywhere; `as_of` in the views | the statistics documents, `bigbrotr.count/1`, `MANIFEST.json`, `bb.derived_state` |
+| `as_of_ms` on a statistics document | no key: the numbers are complete to `cut.as_of` | every `bigbrotr.stats.*` document |
+| `src` (`0`: this installation) | `import_id` (`null`: this installation) | an item of sightings; `bb.sighting`, `bb.sightings_of`; the sightings files |
+| `"session": 0` of an imported sighting | `"session": null` | an item of sightings |
+| `address` on a sighting; `relay_url` as "the address" in a file | `alias` (the alias URL that produced the sighting, absent when the relay's own URL did); `url` beside `relay` in the sightings file | sightings; the export |
+| `marks.deleted`, `marks.vanished`; the columns `deleted`, `vanished` | `marks.deletion_requested`, `marks.vanish_requested`; the same column names | `bigbrotr.event/1`, an item of `bigbrotr.events/1`, `bb.event`, `bb.current_*`, the events files |
+| `presence.stopped`, `stopped_by_cause` | `presence.gone`, `gone_by_cause` | `bigbrotr.event/1`, the page of its relays |
+| `transitions[].state`; `bb.transition.state` | `change` (`gone`, `back`) | sightings; `bb.transition` |
+| `bigbrotr.sightings/1`; `GET /v1/events/{id}/sightings`; `links.sightings`; `event --absence` | `bigbrotr.event_relays/1`; `GET /v1/events/{id}/relays`; `links.relays`; `event --relays` | [Relays of an event](#res-event-relays) |
+| `copies {d1, total, rejected, announced {d1, total}}` | `received {last_24h, total, rejected, announced {last_24h, total}}` | `bigbrotr.relay/1` |
+| `"window": "7d"`, `"window": "24h"` | `"last": "7d"`, `"last": "24h"` | `refused`, `limited`, `latency`, `open_success` of `bigbrotr.relay/1` |
+| `open_ms_p50`, `read_ms_p50`; `sort=open_ms_p50`; `sort=last_check` | `open_p50_ms`, `read_p50_ms`; a value of `sort` is the name of the field: `open_p50_ms`, `last_check_ms` | `bigbrotr.relays/1`, `bigbrotr.relay/1`, `health_days` |
+| `seen_only_here` | `seen_on_no_other` | `bigbrotr.relays/1`, `bigbrotr.relay/1`, `bigbrotr.stats.relay/1`; `bb.seen_on_no_other` |
+| `covered_ratio`, `weighted_ratio`; `not_served_rate`, `served_rate`; `availability`, `judged_s` | `covered_share`, `weighted_share`; `not_served_share`, `served_share`; `reachable_share`, `measured_s` | `history`, every `coverage` item; `stats.spot_checks`; `reach`, `stats.relay_reach` |
+| `history.from` | `history.t_from` | `bigbrotr.relays/1`, `bigbrotr.relay/1` |
+| a value of `missing` with spaces (`"not collected"`) | a token (`"not_collected"`) | every document |
+| an item of `bigbrotr.events/1` with the event fields beside `level` and `marks` | `{"event": {…}, "level", "marks", "arrived_ms"}`: the signed object alone under `event`, as in `bigbrotr.event/1` | `bigbrotr.events/1` |
+| `"basis": "distinct ids, tags path"` | `"basis": "distinct_ids"` or `"statistics"`, and `plan` as on every read | `bigbrotr.count/1` |
+| `relay_list[].url`, `found_on[].url`; `seen_90d`, `expected_90d`, `share_90d`; `posts` | `relay`; `seen`, `expected`, `share` with `"last": "90d"` in the document; `notes` | `bigbrotr.author/1` |
+| `relays_from`, `relays_to`; `period` in each item | `relays_min`, `relays_max` (both included); `params.period`, and `start` in the item | the statistics documents |
+| `bigbrotr.stats.active_authors/1`, `/v1/stats/active-authors`, `stats active-authors` | `bigbrotr.stats.authors/1`, `/v1/stats/authors`, `stats authors` | [Statistics](#res-stats) |
+| `bigbrotr.stats.id_checks/1`, `/v1/stats/id-checks`, `stats id-checks`; `bb.sample` | `bigbrotr.stats.spot_checks/1`, `/v1/stats/spot-checks`, `stats spot-checks`; `bb.spot_check` | [Statistics](#res-stats); the views |
+| the filter keys `addresses` and `order` (`created`, `arrival`) | `coordinates` and `sort` (`created_at`, `arrived_ms`) | the filter of the query core; `bigbrotr query` |
+| `relay_url`, `r2_url`, `canonical_url`, `alias_of_url`; `relay` as a number; `tbl` | `relay`, `relay_b`, `relay`, `alias_of`; `relay_id`; `table` | the `bb.*` views ([data.md#views](data.md#views)) |
+| `bigbrotr.backup.list/1`, `bigbrotr.key.show/1` | `bigbrotr.backups/1`, `bigbrotr.keys/1` | the documents of `backup list` and `key show` |
+| `relay_status.sole_source`, the alert `SoleSourceHigh`, the step `sole_closed` | `seen_on_no_other`, `SeenOnNoOtherHigh`, `no_other_closed` | [flow.md#sole-source](flow.md#sole-source), [flow.md#alerts](flow.md#alerts), `alerts` of `bigbrotr.relay/1` |
+| `created`, `schema_version`, `filter.ins_after`, `collect[].from`, `blake3` | `created_ms`, `source.schema`, `cut.after`, `from_ms`, no key | `MANIFEST.json` ([data.md#export](data.md#export)) |
+
+The names of `bigbrotr.status/1` and of the texts of the commands are in [cli.md](cli.md). A name of [README.md#vocabulary](README.md#vocabulary) that this table does not hold is already the name on every surface that has it.
+
+Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessions`, `checks` of the `open` and `read` checks, the text rule, the names of the vocabulary on the v0.3 documents); v0.4 (`events`, `count`, `author`, `coverage`, `stats.*`, `event_relays`); v0.5 (`stats.delay`, `checks` of every check); v0.6 (HTTP for all, `docs`, `relay_counts`, `meta`, `config`); v0.8 (the analytics `stats.*`); v0.10 (`stats.relay_reach`, `stats.zaps`, `rank`).
 
 <a id="query-encoding"></a>
 ## GET query encoding
@@ -307,7 +380,7 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 - `ids`, `authors` and `kinds` accept a comma list or repeated parameters: `kinds=1,30023` equals `kinds=1&kinds=30023`.
 - Tag values are only repeated parameters and are never split: `%23t=a&%23t=b` is two values; `%23r=wss://x.example/a,b` is one value `wss://x.example/a,b`.
 - An empty value is a value: `%23d=` asks for the tag `d` with the empty string.
-- The parameters of `/v1/events` and `/v1/count` are `ids`, `addresses` (repeated, each `naddr1…` or `kind:pubkey:d`), `authors`, `kinds`, `#<letter>`, `since`, `until`, `limit`, `relay`, `order` (`created`, default, or `arrival`; `/v1/events` only), `cursor` (the `next` value of the previous page; `/v1/events` only) and, from v0.9, `search`. Unknown parameters are an error (`400 invalid-filter`), not ignored.
+- The parameters of `/v1/events` and `/v1/count` are `ids`, `coordinates` (repeated, each `naddr1…` or `kind:pubkey:d`), `authors`, `kinds`, `#<letter>`, `since`, `until`, `month`, `limit`, `relay`, `sort` (`created_at`, the default, or `arrived_ms`; `/v1/events` only), `arrived_since` and `arrived_until` (with `sort=arrived_ms` only, [Following new data](#arrival)), `cursor` (the `next` value of the previous page; `/v1/events` only) and, from v0.9, `search`. Unknown parameters are an error (`400 invalid-filter`), not ignored. `since`, `until`, `month`, `arrived_since` and `arrived_until` take a time value ([Time values](#time-values)).
 - `relay` is a canonical relay URL (the same rules as the registry).
 
 A test sends a tag value that contains a comma and checks that it stays one value. A decoder that splits tag values on commas fails it.
@@ -325,22 +398,24 @@ Every list is a page:
 
 - `next` is a stateless keyset cursor: base64url, with no padding, of `{"k": <sort key of the last row>, "f": <filter hash>}`. The filter hash is the first 8 bytes of BLAKE3 over the canonical JSON of the filter, written as 16 lower-case hex characters. The canonical JSON leaves out `limit`: a walk may change its page size and keep its cursor ([Following new data](#arrival)). Every list of every surface uses this one form, and the CLI prints and takes the same string (`--cursor`). The cursor of the example of [Event list](#res-events) reads `{"k":[1795874591,"9d2dc522…f06b"],"f":"44e0c1f9a2b7d356"}`, the id in full. The server keeps no cursor state; a restart invalidates nothing.
 - A cursor sent with another filter gets `400 cursor-filter-mismatch`.
-- Fixed order per object: events by (`created_at` DESC, `id` ASC), or with `order=arrival` by (insert epoch ASC, `id` ASC); sightings by (`first_seen` ASC, relay URL ASC); relays by the `sort` parameter, then URL; checks and sessions by time DESC.
-- `limit`: default 100, maximum 500.
+- Fixed order per object: events by (`created_at` DESC, `id` ASC), or with `sort=arrived_ms` by (insert epoch ASC, `id` ASC); the relays of an event by (`first_seen` ASC, relay URL ASC); relays by the `sort` parameter, then URL; checks and sessions by time DESC.
+- `sort` names the field that orders a list (`created_at`, `arrived_ms`, `events_30d`, `open_p50_ms`, `last_check_ms`). Each value has one fixed direction, written in the reference of its resource; no parameter turns it. A test checks that every value of `sort` is a field of the item it orders.
+- `limit`: default 100, maximum 500. A `limit` above the maximum is `400 invalid-filter`, never cut to the maximum.
+- A page of a filter with `ids` or `coordinates` has `not_found`: the asked ids and coordinates with no stored event, in the order of the request. So a batch read needs no comparison by the client. While an insert day is marked for rebuild and at least one asked id is missing, the answer is `503 index-incomplete`, as for one id: a miss then may be "not indexed yet".
 - A walk by `created_at` is not a snapshot. An event that arrives during a walk with a sort key after the cursor appears on a later page; one before the cursor does not. To follow new data, walk by arrival ([Following new data](#arrival)). A fixed set comes from SQL or from an export with an insert-day cut ([Export files](#export)).
 - `as_of_ms` is the time `w` of the last acknowledged batch ([flow.md](flow.md)): every row received before it is in the answer.
 
 Release: v0.4 (core and CLI); v0.6 (HTTP).
 
 <a id="arrival"></a>
-### Following new data: `order=arrival`
+### Following new data: `sort=arrived_ms`
 
 History sync writes old events every day. A client that polls by `since=<last created_at>` misses every event with an old `created_at` that history finds. A client that builds an index, a copy or a notifier walks by arrival instead:
 
 ```text
-$ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=2'
+$ curl -s 'http://localhost:7070/v1/events?kinds=1&sort=arrived_ms&limit=2'
 { "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "missing": {}, "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "as_of_ms": 1796812937104 }
-$ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=500&cursor=eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9'
+$ curl -s 'http://localhost:7070/v1/events?kinds=1&sort=arrived_ms&limit=500&cursor=eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9'
 { "format": "bigbrotr.events/1", "items": [], "skipped_kinds": [], "missing": {}, "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "as_of_ms": 1796812939104 }
 ```
 
@@ -348,8 +423,13 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=500&curso
 - At the end of the data, `items` is empty and `next` is not `null`: it is the cursor to poll with next time. Polling more often than the epoch (2 s) gets nothing new.
 - Each item of an arrival page carries `arrived_ms`: the time `w` of the epoch of its `by_arrival` row, from the PostgreSQL table `batch` ([flow.md#epoch](flow.md#epoch)). Items of a page by `created_at` have no `arrived_ms`.
 - The other filter fields apply as usual. A body that becomes richer later (a level raise, a refetch) is a new arrival of the same id, with the `arrived_ms` of that later epoch.
-- The CLI has the same walk: `bigbrotr query --order arrival --cursor <next>`.
+- The CLI has the same walk: `bigbrotr query --sort arrived_ms --cursor <next>`.
+- **Where the walk starts.** With no bound the walk starts at the first epoch of the record. `arrived_since` starts it at an instant ([Time values](#time-values)): the first item is the first event of the first epoch whose time `w` is at or after it. `arrived_since=now` starts at the end: the answer has no item and a `next` to poll with, so a service that begins today reads nothing old. `arrived_until` ends the walk at an instant: at its end `next` is `null`. The core finds the epoch of an instant in the PostgreSQL table `batch`; for an instant older than the rows that `batch` still holds, the walk starts at the first epoch of that insert day ([flow.md#epoch](flow.md#epoch)).
+- Open: how long `batch` keeps the row of an epoch is not written ([data.md#postgresql](data.md#postgresql)); the issue of `arrived_since` writes it there and measures the read of the map on staging.
+- **What an arrival is.** The first body of an id, and a richer body of a stored id. A new sighting of a stored event is no arrival: a reader who needs those reads `bb.sighting` by `insert_day`, or the files of `export --after` ([Export files](#export)).
 - The archive relay uses the same walk for its live tail ([Archive relay](#archive-relay)).
+
+Test `arrival_starts_at_an_instant`: with epochs before and after an instant T, a walk with `arrived_since=T` gives every id of the later epochs once and none of the earlier ones; `arrived_since=now` gives no item and a cursor, and the next epoch comes with that cursor.
 
 Test `arrival_walk_survives_locator_skip`: a client polls by arrival while the chain is forced to skip the `id_index`, `tags`, `by_time` and `by_author` inserts of one insert day, and `maintain` rebuilds that day; the client gets every id of the period exactly once.
 
@@ -365,7 +445,7 @@ $ curl -s 'http://localhost:7070/v1/count?kinds=7&%23e=9d2dc522bf353675b9d3a40c5
 { "format": "bigbrotr.count/1", "count": 409, "basis": "distinct ids, tags path", "skipped_kinds": [], "missing": {}, "as_of_ms": 1796812937104 }
 ```
 
-A count from a statistics table says up to which insert day it is complete and carries the cut: `"basis": "stats.events", "complete_to": "2026-12-09", "cut": {…}` ([Citing a number](#cut)); a count on a key range has neither key.
+`basis` is one of two tokens: `distinct_ids` (the count ran on the key range of the path that `plan` names) or `statistics` (it read an exact statistics table); the document has `plan` as every read has ([#names](#names)). A count from a statistics table says up to which insert day it is complete and carries the cut: `"basis": "stats.events", "complete_to": "2026-12-09", "cut": {…}` ([Citing a number](#cut)); a count on a key range has neither key.
 
 Why: ClickHouse does not remove duplicate rows in useful time (15 minutes after a replay, 74% of duplicate sightings and 99.8% of duplicate events were still there (measured)). A fast count of rows is wrong after any replay.
 
@@ -380,7 +460,7 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 |---|---|---|---|
 | `GET /v1/meta` | what this installation has: version, schemas, access mode, provenance, levels, enabled surfaces, statistics state | PostgreSQL, configuration | v0.3 |
 | `GET /v1/events/{id}` | signed event, storage level, presence summary, the author's write relays, marks, references; `{id}` is an id or an address | `id_index` or the `events` key | v0.3 (marks v0.4) |
-| `GET /v1/events/{id}/sightings` | every collected relay with its presence word and proof | the `bb.*` lookup views; `coverage_span` from v0.4 | v0.3 |
+| `GET /v1/events/{id}/relays` | every collected relay of the event with its presence word, its sightings and its proof (at v0.3 the page of [Sightings of an event](#res-sightings), [#names](#names)) | the `bb.*` lookup views; `coverage_span` from v0.4 | v0.3 |
 | `GET /v1/events?…` | page of events, newest first or by arrival | by filter | v0.4 |
 | `POST /v1/events/query` | the same, with a NIP-01 filter in the body | by filter | v0.4 |
 | `GET /v1/count?…` | exact count and its basis | by filter | v0.4 |
@@ -454,6 +534,7 @@ x-bigbrotr-as-of-ms: 1796812937104
 - `versions` counts every stored version of the event's coordinate ([data.md#current-state](data.md#current-state)), this one included, so it is never 0; the CLI prints it as "current version of 3" ([cli.md#event](cli.md#event)). It is `null` for a kind that is neither replaceable nor addressable, and for an addressable event stored at `meta`, which keeps no `d`.
 - `references`: exact counts of stored events that cite this event with an `e` tag, through `tags`: `cited_by_notes` (kind 1 events that tag the id: replies, mentions and quotes alike, because the NIP-10 marker stays in the body), reactions (kind 7), reposts (kinds 6 and 16), zaps (kind 9735). They are counted inside the request budget; when a count does not fit, `references` is `null`, never an inexact number.
 - `ins`: the insert day of the first copy, the same value as the column `ins` of `bb.event` and of the export ([data.md#events](data.md#events)).
+- `deletion_request` and `vanish_request` (v0.4) say which request marks the event: `{"id", "created_at"}` of the newest valid request of the author, `null` when there is none. The time is the one that `deletion` keeps ([statistics.md#deletion](statistics.md#deletion)); the id is one read of `tags`. Only the event document has them: an item of a list has the marks.
 - `marks.deleted`: a kind 5 by the same author targets it (`e` or `a`). `marks.vanished`: a kind 62 of the author covers it for the relays it names, or for all relays with `ALL_RELAYS` (rules in [data.md#current-state](data.md#current-state)). `marks.expired`: a NIP-40 `expiration` in the past. `marks.replaced`: a newer version of a replaceable or addressable event exists. The direct current-state path gives `replaced` from v0.3; the other marks need the `current` and `deletion` tables and are `null` before v0.4. `bb.event` and the export carry `deleted`, `expired` and `vanished` ([data.md#views](data.md#views)); `replaced` is not a column there, because the current version is the read of `bb.current_*` and of the `addresses` path.
 - Provenance `off` for the event's insert period: `"provenance": "off"`, `sightings`, `presence` and `write_relays` are `null`, and `missing` names each of them with `not recorded` ([Missing words](#conventions)). The surface says "not recorded", never "0 relays". The insert period is read from `config_log` and the insert day `ins`: it is `off` when a row with provenance `off` holds some instant of that day (the newest row at or before the start of the day, or a row inside it) and no sighting of this installation (`src = 0`) was written on that day; a day with a change of provenance and a recorded sighting reads `all`.
 - `event --scan --since D` ([cli.md#event](cli.md#event)) finds the body by a read of `events` from `D`, with no `id_index`. The lookup views of sightings and presence read through `id_index`, so in a scan answer `sightings`, `presence` and `write_relays` are `null` and the answer says it came from a scan.
@@ -505,6 +586,54 @@ $ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e0445
 Open: the v0.3 read of the presence summary scans the closed history sessions of the collected relays (about 2.1 M rows per year of history, estimate). It is measured at the session count of the 7-day run of v1.0; the soak on staging reports it earlier.
 
 Release: v0.3 (CLI, the presence words from closed sessions); v0.4 (`coverage_span`); v0.5 (the proofs by transition and by retention); v0.6 (HTTP).
+
+<a id="res-event-relays"></a>
+### Relays of an event
+
+`GET /v1/events/{id}/relays` and `bigbrotr event <id> --relays` give one item per collected relay, in one shape: the presence word of the event on that relay, the sightings that say so, and the proof of an absence. It replaces the page of [Sightings of an event](#res-sightings), which had one item per relay and method for a seen event and one item per relay for the others, in three shapes ([#names](#names)).
+
+```text
+$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/relays?presence=served,absent,unknown&limit=3'
+{
+  "format": "bigbrotr.event_relays/1",
+  "at_ms": 1796812937104,
+  "provenance": "all",
+  "presence": { "relays": 1482, "served": 24, "announced": 2, "absent": 1204, "gone": 1, "unknown": 252,
+                "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "not_classifiable": 0, "unexplained": 1 },
+                "unknown_by_reason": { "not_asked": 230, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0 } },
+  "items": [
+    { "relay": "wss://relay.damus.io", "presence": "served", "reason": null, "absent_as_of_ms": null,
+      "first_seen_ms": 1795874591412,
+      "sightings": [ { "method": "live", "access": "anon", "import_id": null, "first_seen_ms": 1795874591412, "delay_ms": 412, "session": 81204331 },
+                     { "method": "neg", "access": "anon", "import_id": null, "first_seen_ms": 1796302790118, "delay_ms": null, "session": 81402215 } ],
+      "transitions": [], "proof": null },
+    { "relay": "wss://relay.snort.social", "presence": "absent", "reason": null, "absent_as_of_ms": 1796224200000,
+      "first_seen_ms": 1795874591902,
+      "sightings": [ { "method": "live", "access": "anon", "import_id": null, "first_seen_ms": 1795874591902, "delay_ms": 902, "session": 81204340 } ],
+      "transitions": [ { "change": "gone", "at_ms": 1796224200000, "session": 81630044, "cause": "unexplained" } ],
+      "proof": { "transition": { "change": "gone", "at_ms": 1796224200000, "session": 81630044, "cause": "unexplained" } } },
+    { "relay": "wss://relay.example.net", "presence": "unknown", "reason": "not_asked", "absent_as_of_ms": null,
+      "first_seen_ms": null, "sightings": [], "transitions": [], "proof": null }
+  ],
+  "missing": {},
+  "next": "eyJrIjpbMTc5NTg3NDU5MTkwMiwid3NzOi8vcmVsYXkuc25vcnQuc29jaWFsIl0sImYiOiJjOGExZjBlMjdiOTNkNGE2In0",
+  "plan": "id_index",
+  "as_of_ms": 1796812937104
+}
+```
+
+- **One item per collected relay**, with its presence word at `at` (the parameter `at`, a time value; default `as_of`). Every item has every key: `reason` is `null` but for `unknown`; `absent_as_of_ms` and `proof` are `null` but for `absent`; `first_seen_ms` is the first sighting of any method on the relay, `null` when there is none.
+- `sightings` holds the evidence rows of the relay, one per method, access and import run, in the order of `first_seen_ms`: `method`, `access`, `import_id` (`null`: this installation), `first_seen_ms`, `delay_ms` (for a `live` sighting of this installation, else `null`), `session` (the session of the relay and method that was open at `first_seen_ms`; `null` when no session of this installation held it), and `alias` when the sighting came by an alias URL of the relay (the key is absent when it came by the relay's own URL). A relay that served the event and no longer returns it keeps its sightings: they are what the `served_before` of the earlier page held.
+- `transitions` are the `gone` and `back` rows of later audits, each with its `change`, its instant, its session and, for a `gone`, its removal cause.
+- `proof` of an `absent` item is one of three, as today: `{"session": …}`, `{"transition": …}` or `{"retention": …}` ([Presence](#presence)).
+- Parameters: `presence` (a list of the four words; the default is `served,announced`), `relay` (one relay URL: the answer is the one item of that relay, whatever its word, so "is this event on relay R, and since when" is one request), `at`, `limit`, `cursor`. The order is (`first_seen_ms` ASC, relay URL ASC); a relay with no sighting comes after those with one, by URL.
+- The summary `presence` is the one of the event document, with `gone` and `gone_by_cause` ([#names](#names)).
+- Provenance `off` for the event's insert period: `"provenance": "off"`, `items` empty, `presence` `null`, and `missing` names both `not_recorded`.
+- The SQL twins keep their two grains: `bb.presence_of(id, at)` gives the word and the proof per relay, `bb.sightings_of(id)` the evidence rows ([data.md#views](data.md#views)).
+
+Test `event_relays_one_shape`: on the fixture of `presence_words_match_bb_presence`, every item of every page validates against one item schema with no alternative; the words and the proofs equal `bb.presence_of`, and the nested sightings equal `bb.sightings_of`; `relay=<url>` gives one item for a relay of each word and `404 not-found` for a URL that is no collected relay.
+
+Release: v0.4 (the query core and the CLI); v0.6 (HTTP).
 
 <a id="res-events"></a>
 ### Event list
@@ -770,6 +899,8 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
 - **The outbox check** (`seen_90d`, `expected_90d`, `share_90d`), for each relay R of the current `relay_list` with no marker or `write`, computed directly for this one author: `expected_90d` counts the author's events with `created_at` in the last 90 days (`by_author`) whose kind is not in the `restricted` set, for which R was a declared write relay at `created_at` (the list version of that time, [statistics.md#write-relay-span](statistics.md#write-relay-span)), whose `created_at` lies inside a covered window of R (`coverage_span`) and not below a retention horizon of R (`retention`). `seen_90d` counts those of them with a sighting on R (the `sightings` key). `share_90d = seen_90d / expected_90d`. When `expected_90d` is 0 the share is `null` and `reason` says why: `not_collected` (also a write relay known only from an import: no session of this installation reads it), `not_covered` (no covered window holds the events: a refused or live-only relay, AUTH to read), `below_retention`, `no_events` (the author published nothing there in 90 days), or `not_declared_for_writes` (a `read` relay). Why each condition: a relay the installation did not cover, or that keeps less than 90 days, would read as a low share for reasons that are not the author's client.
 - `found_on` comes from `author_relay` and needs provenance `all`. `declared` says whether the current `relay_list` holds the relay; `declared_share` is the share of the relay's (event, relay) pairs that come from authors who list it (`relay_declared`, [statistics.md#relay-declared](statistics.md#relay-declared)). The web page lists a relay that the author does not declare and that holds 90% or more of the author's events only when its `declared_share` is at least 0.5 (start value): an aggregator, or an inbox relay that other clients write replies to (NIP-65), holds an author's events because other people's clients send them there.
 - `months` counts the author's events per `created_at` month through `by_author`, inside the request budget.
+- `declared_since` in an item of `relay_list` (v0.4): the `created_at` of the first stored list version, of the current run of versions, that names the relay: seconds of the author's clock, from `write_relay_span`, which the outbox check reads already. It answers "since when do I declare this relay" among the versions that this installation stored.
+- `first_insert_day` in an item of `found_on` (v0.4): the first insert day on which this installation saw an event of the author on the relay, a date, from `author_relay`: "first seen there", to the day. A time to the millisecond would more than double that table.
 - An author with no stored event: `404 not-found` (with the index complete).
 
 **The outbox check in SQL.** The core runs this query for one author `{P}` at the cut. `{now}` is the end of the cut's last insert day, in seconds: `(ins_max + 1) × 86400`. The window is the 90 days (start value) before `{now}`. An event dated after `{now}` is not in it. The query gives one row per relay of the current `relay_list`. Each relay is read as its canonical relay: `relay_list`, `write_relay_span`, `sessions`, `checks`, `retention` and `sightings` name addresses, and the query maps them through `relays` and the relay map ([data.md#canonical](data.md#canonical)). `coverage_span` is already canonical.
@@ -944,6 +1075,8 @@ The keys of a v0.8 page, in order: `format`, `items`, `authors` (`selective-abse
 - In `arrival-spread`, `deletion-compliance`, `no-holder-left` and `selective-absence`, whose tables read `sightings`, a month that is not recorded ([statistics.md#rules](statistics.md#rules), rule 7) is one item that stands for every row of the month: its `month`, each other column `null`, and `missing` naming each of those columns `not recorded`. It is never left out, never a row of zeros, and no row of its month is beside it. No two items of a page, and no two cells of `authors`, have one key.
 - `availability` of `relay-reach` is `null` under `min_checks` checks, and for a relay with no judged second (it refused this installation all the time); `open_ms_p50` and `read_ms_p50` are `null` with no value. `params` has `network` only when the request named one. With the census off `items` is `null` with `"missing": {"items": "not measured"}`.
 - In `zaps`, `self` and `receiver_signed` are `{"count", "msat"}`; `msat_median` is `null` when `receipts` is 0; `top10_signer_share` is the share of the whole period, whatever the target, and `null` when the period has no receipt. When kind 9735 is stored at `skip` or `meta`, `items` and `top10_signer_share` are `null`, each named in `missing` (`not collected`, `not measured`). `target_type` and `target` are filters, not read parameters: `params` is `{}`.
+
+**The keys of every statistics document**, in this order: `format`, `meaning`, `params`, the fields of the question, `items`, `coverage`, `missing`, `complete_to`, `rebuilding`, `cut`, `cite`, `next`, `plan`. `meaning` and `params` are on every statistics document, from the first set of v0.4 on, not only on those of v0.8 and v0.10: a number that travels without its sentence is read wrong. `meaning` says in one sentence what is counted, on which axis and among what; the definition in SQL and the cases left out are in the reference. `params` holds every read parameter of the answer with its value, `period` included, so an item of a question with periods has `start` and no `period` of its own. A statistics document has no `as_of_ms` ([Citing a number](#cut)). The names that the examples below still show in an earlier form are in [#names](#names).
 
 Every statistics document has `complete_to` (the last insert day the job finished), `cut` and `cite` ([Citing a number](#cut)). A document whose numbers depend on what was asked carries `coverage`, one item per month `{month, relays_covered, relays_collected, low_coverage}` (per month and kind for `replication`), with the definitions of [Denominators](#denominators). Statistics count what was observed: rows later removed by `prune` or `keep` stay in the counts until a rebuild is asked for ([statistics.md#rebuild](statistics.md#rebuild)). One exception: an import is not an observation, so `prune --import N` starts a rebuild of the statistics tables without the rows of import N, and the cut then no longer lists N. A question of a later release: `404 not-found`. A table that is being rebuilt answers `200` with its last good state and `"rebuilding": {"since_ms", "good_as_of"}`: the time the rebuild started and the last insert day of the state served ([statistics.md#rebuild](statistics.md#rebuild)); `rebuilding` is `null` otherwise. The CLI exits 0 and prints the mark, and the pages print "rebuilding since T; numbers as of D" ([web.md#states](web.md#states)).
 
@@ -1189,10 +1322,12 @@ x-request-id: 01JEZ7B1Q0D5F8T2W6H4Y9M3KC
 
 | type | status | When | What to do |
 |---|---|---|---|
-| `invalid-filter` | 400 or 422 | 400: unknown parameter, invalid id, too many values, a parameter the question does not take; 422: an `as_of` outside the days that can be asked, or on a question not kept per insert day ([Citing a number](#cut)), or `search` while search is `disabled`, or a `search` that gives no token ([Text search](#search)); `errors[]` lists each field | fix the fields shown; for an earlier cut of `active-authors` or `overlap`, the SQL recipe |
+| `invalid-filter` | 400 | an unknown parameter, an invalid id, too many values, a `limit` above the maximum, a time that is no time value, a parameter that the question does not take; `errors[]` lists each field | fix the fields shown |
+| `cut-not-kept` | 422 | the request is well formed and this installation cannot answer it at that cut: an `as_of` outside the days that can be asked, or on a question that keeps only its last state ([Citing a number](#cut)). Fields: `as_of`, `available` (`from`, `to` and `month_ends`: the days that can be asked; `null` for a question with no kept day), and `recipe` (the number of the SQL recipe that gives the number at a cut from the record) or `methods` (the section of the table) | another day; the recipe |
+| `search-unavailable` | 422 | `search` while search is `disabled`, or a `search` that gives no token ([Text search](#search)), v0.9 | — |
 | `cursor-filter-mismatch` | 400 | cursor of another filter | start again without a cursor |
 | `token-required` | 401 | no valid token where the mode or the resource needs one | `Authorization: Bearer …`, or log in |
-| `not-found` | 404 | id, address, relay or question not present, index complete | — |
+| `not-found` | 404 | no such event, coordinate, author, relay or question, and the index is complete; the field `what` says which (`event`, `coordinate`, `author`, `relay`, `question`) | — |
 | `body-too-large` | 413 | POST body over 64 KiB | split the filter |
 | `query-too-broad` | 422 | the estimate is over the request budget; for a search, `estimate.candidates` over `budget.max_candidates` ([Text search](#search)) | narrow it, or use SQL |
 | `rate-limited` | 429 | the token quota, the address quota or the global anonymous cap is used | wait for `Retry-After` |
@@ -1200,7 +1335,7 @@ x-request-id: 01JEZ7B1Q0D5F8T2W6H4Y9M3KC
 | `busy` | 503 | the query queue of the caller's class is full | wait for `Retry-After` |
 | `store-unavailable` | 503 | ClickHouse does not answer | see `/v1/status` |
 
-The 422 says why, how much it would cost and which fields to add. The `503 index-incomplete` keeps "not indexed yet" from looking like "does not exist". An error body echoes input only as JSON strings, cut at 256 characters. On the CLI a 4xx type never exits 1, the class that a script retries: a retry of a too-broad filter never succeeds (exit codes in [cli.md#exit-codes](cli.md#exit-codes)).
+One status per type: a program reads the type and never needs the status to tell two cases apart. The 422 of `query-too-broad` says why, how much it would cost and which fields to add. The `503 index-incomplete` keeps "not indexed yet" from looking like "does not exist". An error body echoes input only as JSON strings, cut at 256 characters. On the CLI a 4xx type never exits 1, the class that a script retries: a retry of a too-broad filter never succeeds (exit codes in [cli.md#exit-codes](cli.md#exit-codes)).
 
 The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-found` exits 4, `index-incomplete` 1, `cursor-filter-mismatch` 2) and with these; the exit code follows the class of [cli.md#exit-codes](cli.md#exit-codes):
 
@@ -1436,6 +1571,8 @@ reader@localhost :) SELECT count() FROM bigbrotr.events WHERE positionCaseInsens
 Code: 159. DB::Exception: Timeout exceeded: elapsed 600.000312 seconds, maximum: 600. (TIMEOUT_EXCEEDED)
 ```
 
+**The cost before the run.** `bigbrotr sql --dry-run "<query>"` runs nothing: it prints what `EXPLAIN ESTIMATE` gives for the statement as `reader` (the parts, the rows and the marks that it would read) beside the limits of `bb_reader`, so a reader learns the size of a scan before the scan. `--json` prints it as `bigbrotr.sql/1` with `estimate` and no item. Test `sql::dry_run_reads_no_row`: for a scan of `bb.event` with and without a kind and a range, the printed rows equal the engine's estimate, and `system.query_log` holds no statement that read a table.
+
 `bigbrotr sql` adds a hint to a timeout: "add kind and a created_at range, or raise max_execution_time for this statement (SETTINGS max_execution_time = 3600 at its end)". Each `bigbrotr sql` is one request with no session, so a `SET` holds for nothing after it. With `readonly = 2` the user can raise the time up to the profile maximum; memory, result size, the workload and every overflow mode stay fixed ([#overflow](#overflow)).
 
 Release: v0.3 (`reader`, the workloads); v0.6 (`reader_public`).
@@ -1451,6 +1588,8 @@ Rules:
 
 - Every scan view runs `FINAL` per partition (`do_not_merge_across_partitions_select_final = 1`), so its memory is bounded by the largest month, not by the table. A test runs `SELECT kind, count() FROM bb.event GROUP BY kind` and the same on `bb.sighting` as `reader` under the profile limits on the full-density month, and records the time and the peak memory; a run over 4 GB fails the test. It runs on the month of the full-density study when that exists, and it is a row of [../EXIT.md#v1.0](../EXIT.md#v1.0); no stage waits for it.
 - View and column comments are the only schema text. `bigbrotr schema docs` renders them into the reference and `SCHEMA.md`; a test checks that the file is fresh.
+- **A view has the names and the types of the documents.** A column is named as the field of the JSON item that holds the same value (`relay`, `insert_day`, `events`, `relays`, `content_bytes`, `first_seen`), never as the storage key of the table behind it (`ins`, `src`, `n`, `k`, `b`). A day is a `Date`; a month is the `Date` of its first day, so it compares with a date and stands on a chart axis; a share is 0 to 1. Where a document has `null`, the view has `NULL`, never an empty string, a zero or the year 1970. So a reader who learned a name from a document writes it in SQL, and a query written on the instance runs on an export ([data.md#views](data.md#views), [#names](#names)).
+- **The views describe themselves.** `bb.help` has one row per view: `view`, `family` (`lookup`, `statistics`, `scan`), `parameters`, `answers` (the question in one sentence), `cost` and `example` (a query that runs). It is generated from the same list as `schema docs`. A lookup view takes parameters and so shows no column in `system.columns`: `SELECT * FROM bb.help` is the first query of a notebook and of an agent.
 - The views are a public interface from v0.3, settled at the tag `0.10.0` and frozen at v1.0 ([Versioning](#versioning)). The raw tables are not: they change with migrations.
 - Every view has a test on real engines, and the same test runs on the DuckDB form of the views over an export ([Export files](#export)).
 - A view must stay within 1.2 times the time of the raw-table query on the recipe queries; a test measures it.
@@ -1649,12 +1788,14 @@ Release: v0.3 (user, base views, recipes 1, 2, 4, 5, 6, 8, 10, 14); v0.4 (recipe
 
 ```text
 exports/2026-11/
+├── README.md          # generated: what this folder is, who made it, its cut and filter, how to open it, how to cite it
 ├── MANIFEST.json      # written last: present = complete
-├── SHA256SUMS         # sha256sum -c SHA256SUMS works everywhere
-├── SCHEMA.md          # from the column comments, the same text as the SQL reference
-├── views.sql          # the bb.* views in DuckDB form, over the files
+├── SHA256SUMS         # every file but MANIFEST.json and itself; sha256sum -c SHA256SUMS works everywhere
+├── SCHEMA.md          # the data dictionary, from the column comments: the same text as the SQL reference
+├── views.sql          # the bb.* views in DuckDB form, over this folder or over a list of folders
 ├── relays/part-0000.parquet
 ├── sessions/part-0000.parquet                     # sessions whose window overlaps the filter; transitions, samples, checks, docs the same way
+├── stats/kind_day.parquet …                       # one file per statistics view, at the cut
 ├── events/month=2026-11/part-0000.parquet …
 └── sightings/month=2026-11/part-0000.parquet …
 ```
@@ -1664,12 +1805,15 @@ exports/2026-11/
 | Formats | Parquet (default, ZSTD level 3) and JSONL (ZSTD). CSV only through `bigbrotr sql --out x.csv`. |
 | Partitions | Month of `created_at`, Hive style (`month=2026-11`), the same cut as the store partitions. |
 | Files | 256 MB to 1 GB, sorted like the store key; row groups of at most 1 M rows and 512 MiB (ClickHouse defaults); event files with large content get smaller groups (130,818 to 654,090 rows measured). |
-| Columns | As the `bb.*` views: hex ids, `level`, `content` null when not kept, the marks (`deleted`, `expired`, `vanished`), and `src` on sightings; `sig` in hex on events; `level`, `method` and `access` as text. Strings are UTF-8 (`output_format_parquet_string_as_string = 1`). DuckDB refuses invalid UTF-8, so `import` refuses it like intake ([collect.md#verification](collect.md#verification)). `schema_version` is the number of the last applied ClickHouse migration. It is in `MANIFEST.json`; the Parquet files carry no custom metadata (the ClickHouse writer has no setting for it). |
-| Selection | By first insert day (`ins`), never by `created_at` alone. The cut is written in the manifest (`ins_max`, `as_of_ms`), with `canon`, the relay map version that the relay URLs of the files follow ([data.md#export](data.md#export)). |
-| Incremental | `--after <MANIFEST.json>`: every row that entered after that cut, whatever its `created_at`. Correct when history arrives late. |
+| Columns | As the `bb.*` views, with their names and types ([The documented views](#sql-views)): hex ids, `level`, `content` null when not kept, the marks, `insert_day` as a date, and `import_id` on sightings; `sig` in hex on events; `level`, `method` and `access` as text. Strings are UTF-8 (`output_format_parquet_string_as_string = 1`). DuckDB refuses invalid UTF-8, so `import` refuses it like intake ([collect.md#verification](collect.md#verification)). The Parquet files carry no custom metadata (the ClickHouse writer has no setting for it): the manifest holds the schema number and the list of the columns of each table with their types and meanings, the data dictionary for a program. |
+| Selection | By first insert day, never by `created_at` alone. The cut is written in the manifest (`cut.as_of`, a date, and `cut.as_of_ms`), with `canon`, the relay map version that the relay URLs of the files follow ([data.md#export](data.md#export)). |
+| Incremental | `--after <MANIFEST.json>`: every row that entered after that cut, whatever its `created_at`. Correct when history arrives late. The manifest of such a folder names its base (`cut.after`, `cut.base_sha256`), and `views.sql` reads a list of folders as one: one row per key, as the views of the instance give ([data.md#export](data.md#export)). |
 | JSONL events | Exactly the signed event, nothing more. `lean` and `meta` events are not written to JSONL, because they are not valid Nostr events; the command counts them. |
-| JSONL provenance | A separate `sightings.jsonl`, joined by id: `{"id", "relay", "method", "first_seen_ms"}`. No field is added to the event. |
-| Checksums | SHA-256 and BLAKE3 per file, in the manifest and in `SHA256SUMS`. |
+| JSONL provenance | The sightings are files of their own, joined by id: `{"id", "relay", "method", "access", "import_id", "first_seen_ms"}`. No field is added to the event. A JSONL folder has the tree of a Parquet folder (`events/month=…/part-0000.jsonl.zst`, `sightings/month=…/part-0000.jsonl.zst`): one layout for both formats, and `import` reads it as an export folder. |
+| Checksums | SHA-256 per file, in the manifest and in `SHA256SUMS`. `SHA256SUMS` lists every file but `MANIFEST.json` and itself; the manifest is the last file. One hash: `sha256sum` is on every machine, and a second one doubles the read of the folder. |
+| For a stranger | `README.md` is generated: what the folder is, the installation that made it, the cut and the filter, how to open it (`duckdb -init views.sql`), three queries, the limits (one point of view; the levels; the coverage), how to cite it. The manifest has `licence` (one optional SPDX word for the observations of this installation; the events belong to their authors) and `cite`. |
+| Public | `export --public` writes a folder that may leave the machine, by the rules that `public` mode holds for an anonymous reader ([Access modes](#access)): a relay with `secret_path` is written with `/…`; an event with a mark of deletion, vanish or expiry has `content`, `tags` and `sig` NULL and keeps its `level`; the events and sightings of the withheld kinds ([README.md#vocabulary](README.md#vocabulary)) are left out. The statistics files keep every count. The manifest says `"access_mode": "public"` and counts what was left out. Without the flag the folder is the complete copy for a move between installations, and the plan says what it holds. |
+| Statistics | `stats/` holds one Parquet file per statistics view at the cut of the folder, with the columns of the view, a few megabytes in all. A reader with no database reads every published number and can compare an own count with it. |
 | Graph | From v0.10 the folder also holds the edge tables `follows/part-0000.parquet` (`dst`, `src`: the current edges) and `follow_span/part-*.parquet` (every column: the history of each edge, with the version rows), and `rank/part-0000.parquet` (the newest converged run) and `rank_runs/part-0000.parquet`, when the installation has them (q-97); keys as 64 lowercase hex. No page draws the graph: these files are for graph tools. `import` reads none of them: they are derived, and the importing installation computes its own. |
 
 The manifest, with its one example and its fields, is in [data.md#export](data.md#export).
@@ -1710,6 +1854,8 @@ An agent reads an installation with SQL, as a researcher does. The documentation
   }
 }
 ```
+
+Three facts are on that page, because the agent meets them. `reader` also reads the raw database `bigbrotr`: the registry with the paths marked secret, and stored ciphertext when `encrypted = "full"`; the example sets the database `bb`. The agent shares the 16 slots of `reader` with the CLI reads and the requests with a token, so a loop of heavy scans makes those wait. And `content` and `tags` are text from strangers: they can hold sentences written for a model, so an agent that reads event content gets no tool that writes or sends in the same session. The first query of an agent is `SELECT * FROM bb.help` ([The documented views](#sql-views)).
 
 The agent runs on the installation's host or reaches the ClickHouse HTTP port through an SSH tunnel; the port is never published to the network ([deploy.md](deploy.md)). BigBrotr ships no MCP code. Own MCP tools on the query core are a later row with a trigger: a user asks for an agent answer that SQL through this server cannot give.
 
@@ -1813,7 +1959,7 @@ Release: v0.9.
 |---|---|
 | v0.2 | `bigbrotr.status/1` on the CLI |
 | v0.3 | read-only SQL (`reader`, base `bb.*` views, recipes, `bigbrotr sql`); the documents `event`, `sightings`, `relays`, `relay`, `sessions`, `checks` (the `open` and `read` checks) on the CLI, with the four presence words, the five reasons of `unknown` and the author's write relays; the input forms hex, NIP-19 (`naddr` included) and coordinates; `status` with verdict, setup gaps and alerts |
-| v0.4 | the query core with budgets, cursors and `order=arrival`; the documents `events`, `count`, `author`, `coverage` and the statistics questions of the first set (all but `delay`) with their cut, `as_of` and denominators; the statistics and current-state views; the page "question → view"; deletion, vanish and expiry marks; export files; the MCP documentation page |
+| v0.4 | the query core with budgets, cursors and `sort=arrived_ms` from an instant; one time grammar; `event_relays`; the names of the vocabulary on every document and view ([#names](#names)); `cut-not-kept`; `sql --dry-run`; `bb.help`; an export folder as a dataset, with `--public`, `README.md` and `stats/`; the documents `events`, `count`, `author`, `coverage` and the statistics questions of the first set (all but `delay`) with their cut, `as_of` and denominators; the statistics and current-state views; the page "question → view"; deletion, vanish and expiry marks; export files; the MCP documentation page |
 | v0.5 | `absent` from transitions, `stopped` with its removal causes; removals by cause with their denominator and `sort=unexplained_share`; `stats delay` and the arrival delay of copies in `stats relay`; every check in the `checks` document; every census field, with `health_days` and the place and AS of `latency.vantage` in the relay document |
 | v0.6 | the HTTP API for every document, OpenAPI, ETags, the access modes `private` and `public`, tokens and the signed cookie, `reader_public`, the queues and the global anonymous cap, the `proxy` profile |
 | v0.7 | the checks of the forms of `/v1`, the `--json` documents, the `bb.*` views and the export format; the forms are settled at the tag `0.10.0` and freeze at v1.0 |
