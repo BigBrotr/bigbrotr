@@ -13,6 +13,7 @@ use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::installation::Installation;
 use bigbrotr_census::{CensusCmd, cycle, status};
+use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
@@ -193,14 +194,14 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
     match e {
         E::Store(e) => out.problem(&crate::store_problem(e), crate::store_exit(e)),
         E::LockLost => Failure::unavailable(
-            "census-lock-lost",
+            ProblemType::CensusLockLost,
             "the census lost its lock".into(),
             e.to_string(),
             vec!["docker compose ps census".into()],
         )
         .print(out),
         E::SchemaLost => Failure::unavailable(
-            "schema-lost",
+            ProblemType::SchemaLost,
             "the census lost its schema lock and ended with no clean stop".into(),
             e.to_string(),
             vec!["docker compose ps census migrate".into()],

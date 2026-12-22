@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bigbrotr_core::doc::ProblemType;
 use prometheus_client::registry::Registry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -60,9 +61,8 @@ pub(crate) fn serving(role: Role, out: &Out, run: impl FnOnce(Handles) -> u8) ->
         Err(e) => {
             return Failure::new(
                 Class::Runtime,
-                "internal",
+                ProblemType::Internal,
                 format!("the metrics port {addr} cannot be bound"),
-                500,
                 e.to_string(),
                 vec![format!("set {LISTEN} to a free address and port")],
             )

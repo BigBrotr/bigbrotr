@@ -44,13 +44,13 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         }
         return s;
     }
-    let month = doc.items.iter().find_map(|r| r.seen_only_here.as_ref());
-    let only_here = match month {
+    let month = doc.items.iter().find_map(|r| r.seen_on_no_other.as_ref());
+    let no_other = match month {
         Some(m) if m.low_coverage => {
-            format!("SEEN ONLY HERE {} (low coverage)", inert_line(&m.month))
+            format!("ON NO OTHER {} (low coverage)", inert_line(&m.month))
         }
-        Some(m) => format!("SEEN ONLY HERE {}", inert_line(&m.month)),
-        None => "SEEN ONLY HERE".to_owned(),
+        Some(m) => format!("ON NO OTHER {}", inert_line(&m.month)),
+        None => "ON NO OTHER".to_owned(),
     };
     let rows: Vec<Vec<String>> = doc
         .items
@@ -61,7 +61,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                 word(&r.state),
                 word(&r.health),
                 or_dash(r.class.as_ref(), word),
-                or_dash(r.open_ms_p50, |ms| {
+                or_dash(r.open_p50_ms, |ms| {
                     if style.tty {
                         format!("{ms} ms")
                     } else {
@@ -69,7 +69,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                     }
                 }),
                 or_dash(r.events_30d, |n| count(style, n)),
-                or_dash(r.seen_only_here.as_ref(), |o| {
+                or_dash(r.seen_on_no_other.as_ref(), |o| {
                     if style.tty {
                         format!(
                             "{} (of {} covering)",
@@ -84,7 +84,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         })
         .collect();
     let header = [
-        "URL", "STATE", "HEALTH", "CLASS", "RTT P50", "SEEN 30D", &only_here,
+        "URL", "STATE", "HEALTH", "CLASS", "OPEN P50", "SEEN 30D", &no_other,
     ];
     listing.rows(&mut s, style, &header, &[5], &rows);
     if !style.tty || listing.more {
@@ -117,7 +117,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
     if let Some(m) = month {
         let _ = writeln!(
             s,
-            "seen only here: events of {} seen on this relay and on no other collected relay, restricted kinds\n\
+            "on no other: events of {} seen on this relay and on no other collected relay, restricted kinds\n\
              left out, as a share of its events that month; \"of {} covering\" is relays_covered, the collected\n\
              relays that covered the month and could have held its events (statistics.md#coverage).",
             inert_line(&m.month),
@@ -196,12 +196,15 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
             ],
         },
     );
-    let c = &doc.copies;
+    let c = &doc.received;
     line(
         &mut s,
-        "copies",
+        "received",
         &[
-            format!("{} in the sessions of the last 24 h", count(style, c.d1)),
+            format!(
+                "{} in the sessions of the last 24 h",
+                count(style, c.last_24h)
+            ),
             format!("{} in all sessions", count(style, c.total)),
             format!("{} rejected", count(style, c.rejected)),
         ],
@@ -211,10 +214,10 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
             &mut s,
             "history",
             &[
-                format!("from {}", or_dash(h.from, |t| day(secs_ms(t)))),
+                format!("from {}", or_dash(h.t_from, |t| day(secs_ms(t)))),
                 format!(
                     "{} of the window covered by ok sessions",
-                    percent(h.covered_ratio)
+                    percent(h.covered_share)
                 ),
                 format!("last history session {}", word(&h.last_status)),
             ],
@@ -228,12 +231,12 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
         &[
             format!(
                 "{} median from this installation: open {}",
-                window(&l.window),
-                or_dash(l.open_ms_p50, |ms| format!("{ms} ms"))
+                window(&l.last),
+                or_dash(l.open_p50_ms, |ms| format!("{ms} ms"))
             ),
             format!(
                 "read {} ({} checks)",
-                or_dash(l.read_ms_p50, |ms| format!("{ms} ms")),
+                or_dash(l.read_p50_ms, |ms| format!("{ms} ms")),
                 count(style, l.checks)
             ),
         ],
@@ -243,7 +246,7 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
         &mut s,
         "rounds",
         &[
-            format!("{}: {} ok", window(&o.window), count(style, o.ok)),
+            format!("{}: {} ok", window(&o.last), count(style, o.ok)),
             format!("{} limited", count(style, o.limited)),
             format!("{} refused", count(style, o.refused)),
             format!(

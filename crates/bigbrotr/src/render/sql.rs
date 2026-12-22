@@ -158,7 +158,7 @@ fn written(out: &Written, style: &Style) -> String {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::doc::ProblemDoc;
+    use bigbrotr_core::doc::{ProblemDoc, ProblemType};
     use bigbrotr_store::sql::{Column, Connection, Summary, Written};
 
     use super::{cut_note, table_text, written};
@@ -301,9 +301,8 @@ mod tests {
         let detail = "Code: 6. DB::Exception: Cannot parse string 'ab\u{1b}]0;PWNED\u{7}\u{1b}[2J\u{1b}]52;c;eA==\u{7}\
                       \u{202e}' as UInt64\nsecond line";
         let p = ProblemDoc::new(
-            "sql-failed",
+            ProblemType::SqlFailed,
             "the statement failed".into(),
-            422,
             detail.into(),
             vec!["fix \u{1b}[31m".into()],
         );

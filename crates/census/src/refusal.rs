@@ -79,7 +79,7 @@ pub fn limited(l: &Limited, form: &Form) -> Option<String> {
     Some(format!(
         "{} {rounds} in {}: new connections fail while the sockets of this installation get answers ({said})",
         (form.count)(l.count),
-        (form.window)(&l.window)
+        (form.window)(&l.last)
     ))
 }
 
@@ -135,7 +135,7 @@ mod tests {
 
     fn run(words: Words, status: u16, retry: Option<&str>, cf: Option<&str>) -> Refused {
         Refused {
-            window: "7d".into(),
+            last: "7d".into(),
             count: 12,
             last_ms: Some(CLOCK),
             paused_until_ms: Some(CLOCK),
@@ -206,7 +206,7 @@ mod tests {
                 retry_after: retry.map(str::to_owned),
             });
             let l = Limited::try_from(LimitedRounds {
-                window: "24h".into(),
+                last: "24h".into(),
                 count,
                 answer,
             });
