@@ -276,9 +276,15 @@ class Build(unittest.TestCase):
 
     def test_a_binary_of_another_version_or_without_a_command_of_the_guide_fails(self):
         earlier = guide.build(self.tmp / "race-version", BIN, [], MDBOOK)
-        with self.assertRaises(SystemExit) as e:
-            guide.build(earlier, self.fake(version="9.9.9"), [], MDBOOK)
-        self.assertIn("build both from one commit", str(e.exception))
+        # The source of truth: the version of Cargo.toml and the commit of the tree, as git prints it.
+        version, commit = guide.workspace_version(ROOT), guide.git(ROOT, "rev-parse", "HEAD").strip()
+        other = "".join("1" if c == "0" else "0" for c in commit[:7])
+        for bad in ("9.9.9", "9.9.9+" + commit[:7], version + "+" + other, version + "+" + commit[:6], version + "+",
+                    version + "+" + commit):
+            with self.subTest(bad):
+                with self.assertRaises(SystemExit) as e:
+                    guide.build(earlier, self.fake(version=bad), [], MDBOOK)
+                self.assertIn("build both from one commit", str(e.exception))
         self.assertTrue((earlier / "docs/dev/reference/commands.html").is_file(), "a failed build left the earlier site")
         with self.assertRaises(SystemExit) as e:
             guide.build(self.tmp / "race-command", self.fake(refuse=[["schema", "json", "status"]]), [], MDBOOK)
@@ -317,7 +323,18 @@ class Build(unittest.TestCase):
         index.write_text(head)
         held.unlink()
         subprocess.run(git + ["commit", "-qam", "head"], check=True)
-        site = guide.build(self.tmp / "tagged", BIN, [("v0.2.0", BIN), ("v0.3.0", BIN)], MDBOOK, root=repo)
+        # Each binary names the commit of its own tree, as the artefact of a push run does; the plain version of a
+        # release passes too. The binary of the head for the tag is one of another commit.
+        def of(rev):
+            commit = guide.git(repo, "rev-parse", rev + "^{commit}").strip()
+            return self.fake(version="%s+%s" % (guide.workspace_version(repo), commit[:7]))
+        plain = self.fake()
+        with self.assertRaises(SystemExit) as e:
+            guide.build(self.tmp / "mixed", of("HEAD"), [("v0.3.0", of("HEAD"))], MDBOOK, root=repo)
+        self.assertIn("build both from one commit", str(e.exception))
+        guide.build(self.tmp / "released", plain, [("v0.3.0", plain)], MDBOOK, root=repo)
+        site = guide.build(self.tmp / "tagged", of("HEAD"), [("v0.2.0", plain), ("v0.3.0", of("v0.3.0"))], MDBOOK,
+                           root=repo)
         self.assertFalse((site / "docs/0.2").exists())
         dev, tagged = (site / "docs/dev/index.html").read_text(), (site / "docs/0.3/index.html").read_text()
         self.assertIn("Documents of the head", dev)
