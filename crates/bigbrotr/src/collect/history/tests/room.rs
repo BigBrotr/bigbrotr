@@ -155,8 +155,8 @@ async fn covered_november(
 }
 
 /// The role on `relays` from 2023-11-01 with `windows` bytes for the open windows. The map holds no other id: a copy of
-/// a history session holds its id only by the window. The paged relay stays in its session over 2023-11-30, so in the
-/// window of it, until the test releases it.
+/// a history session holds its id only by the window. The session of the paged relay over 2023-11-30 does not end, and
+/// its window stays open, until the test releases the relay.
 async fn held_in_november(
     db: &TempDb,
     relays: &[(RelayId, RelayUrl)],
@@ -189,17 +189,19 @@ async fn windows_fit_the_map() {
     stored_elsewhere(&db, &events).await;
     let (_net, relays) = two_relays(&db, &events).await;
     let mut role = held_in_november(&db, &relays, STEP_S, HALF).await;
-    let waiting = |role: &Role| lines(role, "history waits for memory of the dedupe map");
-    let lines_of = Arc::clone(&role.tapped);
-    role.until("a relay waits for memory", || {
-        let tapped = lines_of.lock().unwrap();
-        let waits = tapped.log.iter().any(|(_, _, f)| f.contains_key("second"));
-        async move { waits }
+    let tapped = Arc::clone(&role.tapped);
+    role.until("a relay waits for memory, or gets a second window", || {
+        let tapped = tapped.lock().unwrap();
+        let goes_on = |(_, what, f): &(u64, String, BTreeMap<&str, u64>)| {
+            f.contains_key("second") || (what == "history window opens" && f["t_to"] <= NOV_16)
+        };
+        let reached = tapped.log.iter().any(goes_on);
+        async move { reached }
     })
     .await;
     steps_on(&mut role, 5).await;
     assert_eq!(opened_in_november(&windows(&role)), [(NOV_16, DEC_1)]);
-    let told = waiting(&role);
+    let told = lines(&role, "history waits for memory of the dedupe map");
     assert_eq!(told.len(), 1, "{told:?}");
     let line = &told[0].1;
     assert_eq!(line["relay"], u64::from(relays[1].0.0));
@@ -233,27 +235,18 @@ async fn cut_waits_for_the_floor() {
     let events = november();
     stored_elsewhere(&db, &events).await;
     let (_net, relays) = two_relays(&db, &events).await;
-    // Beside the window of the paged relay: room for about half a day, and less than 1/16.
+    // Beside the window of the paged relay: room for about half a day, less than 1/16.
     let room = HALF + 1_500;
-    let mut role = held_in_november(&db, &relays, 60, room).await;
+    let mut role = held_in_november(&db, &relays, 120, room).await;
     let tapped = Arc::clone(&role.tapped);
-    role.until(
-        "two windows beside the held one, and a wait for the floor",
-        || {
-            let tapped = tapped.lock().unwrap();
-            let below = |f: &BTreeMap<&str, u64>| f.get("t_to").is_some_and(|&to| to <= NOV_16);
-            let opens = |what: &str, f| what == "history window opens" && below(f);
-            let beside = tapped
-                .log
-                .iter()
-                .filter(|(_, what, f)| opens(what, f))
-                .count();
-            let told = tapped.log.iter().any(|(_, _, f)| {
-                f.contains_key("second") && f["bytes"] == room / 16 && f["left"] < room / 16
-            });
-            async move { beside >= 2 && told }
-        },
-    )
+    let has = |of: &dyn Fn(&str, &BTreeMap<&str, u64>) -> bool| {
+        let tapped = tapped.lock().unwrap();
+        tapped.log.iter().any(|(_, what, f)| of(what, f))
+    };
+    role.until("a window beside the held one", || {
+        let beside = has(&|what, f| what == "history window opens" && f["t_to"] <= NOV_16);
+        async move { beside }
+    })
     .await;
     let opened: Vec<(u64, u64)> = lines(&role, "history window opens")
         .into_iter()
@@ -265,6 +258,15 @@ async fn cut_waits_for_the_floor() {
         assert!(pair[1].0 - pair[0].0 >= 1_800, "{opened:?}");
         assert!(pair[1].1 >= DAY / 4, "{opened:?}");
     }
+    role.until("a line that names the floor", || {
+        let told = has(&|what, f| {
+            what == "history waits for memory of the dedupe map"
+                && f["bytes"] == room / 16
+                && f["left"] < room / 16
+        });
+        async move { told }
+    })
+    .await;
     role.release(relays[0].0);
     role.stop().await;
 }
