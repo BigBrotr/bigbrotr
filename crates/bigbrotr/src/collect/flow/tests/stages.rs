@@ -279,7 +279,9 @@ async fn live_lag_is_the_oldest_wait() {
             *admit::write_map(&role.map) = bigbrotr_store::dedupe::Map::new();
             select("REVOKE", "FROM").await.unwrap();
             let read = db.clickhouse_as("collect");
-            let read = read.query("SELECT count() FROM events").fetch_one::<u64>();
+            let read = read
+                .query("SELECT uniqExact(id) FROM events")
+                .fetch_one::<u64>();
             let refused = read.await.unwrap_err().to_string();
             assert!(refused.contains("(ACCESS_DENIED)"), "{refused}");
         }
