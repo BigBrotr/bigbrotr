@@ -1,0 +1,128 @@
+//! The settings of the statistics tables and of the tables beside them (docs/spec/statistics.md, docs/spec/data.md):
+//! what is synced, what keeps insert tokens, and where the rows live.
+
+use std::collections::BTreeMap;
+
+use bigbrotr_store::testkit::TempDb;
+
+/// The statistics tables of the first set. Source of truth: the release lines of docs/spec/statistics.md, from
+/// `kind_day` to `coverage_month` and the first set of its section "The tables that read authors, the current state
+/// and time".
+pub(crate) const STATISTICS: [&str; 20] = [
+    "active_authors",
+    "author_day",
+    "author_kind",
+    "author_relay",
+    "coverage_month",
+    "coverage_span",
+    "current",
+    "deletion",
+    "follows",
+    "kind_day",
+    "overlap",
+    "relay_day",
+    "relay_declared",
+    "relay_kind_month",
+    "relay_list",
+    "relay_span",
+    "replication",
+    "replication_month",
+    "seen_only_here",
+    "write_relay_span",
+];
+
+/// The working tables of the day pass, which a crash makes new (docs/spec/statistics.md#day-job).
+pub(crate) const WORKING: [&str; 3] = ["day_events", "day_new", "day_pairs"];
+
+/// Table name to its storage policy, then its values of `fsync_after_insert`, `fsync_part_directory`,
+/// `non_replicated_deduplication_window` and `default_compression_codec`, as `system.tables` shows them; empty when
+/// the table does not name one.
+async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
+    let rows: Vec<(String, String, String, String, String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT name, storage_policy, extract(engine_full, 'fsync_after_insert = (\\\\d+)'), \
+                    extract(engine_full, 'fsync_part_directory = (\\\\d+)'), \
+                    extract(engine_full, 'non_replicated_deduplication_window = (\\\\d+)'), \
+                    extract(engine_full, 'default_compression_codec = .([^,]+).(,|$)') \
+             FROM system.tables WHERE database = currentDatabase()",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|(name, policy, insert, directory, window, codec)| {
+            (name, [policy, insert, directory, window, codec])
+        })
+        .collect()
+}
+
+// Property: every statistics table, imports and by_arrival write each part synced with its directory, and only
+// retention keeps insert tokens; a working table is not synced; every statistics table names its codec. The default of
+// the engine for the window is 0, so a table that names none drops no repeated insert. Source of truth:
+// docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
+// docs/spec/data.md#transitions, #small-record and #locators, and the policies and the codec rule of
+// docs/spec/data.md#engines and #codec-rule.
+#[tokio::test]
+async fn stats_tables_sync() {
+    let db = TempDb::new().await;
+    let read = settings(&db).await;
+    let of = |table: &str| read.get(table).unwrap().each_ref().map(String::as_str);
+    for table in STATISTICS {
+        assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
+    }
+    for table in WORKING {
+        assert_eq!(of(table), ["derived", "", "", "", ""], "{table}");
+    }
+    assert_eq!(of("by_arrival"), ["derived", "1", "1", "", ""]);
+    assert_eq!(of("imports"), ["record", "1", "1", "", ""]);
+    assert_eq!(of("retention"), ["record", "1", "1", "10000", ""]);
+    let default: String = db
+        .clickhouse()
+        .query(
+            "SELECT value FROM system.merge_tree_settings WHERE name = 'non_replicated_deduplication_window'",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(default, "0");
+}
+
+// Property: an epoch sent again adds no second retention row, and another epoch adds its own; a statistics table
+// drops no repeated insert, so the mark of its step is what keeps a sum right. Source of truth:
+// docs/spec/data.md#transitions ("two inserts with one token gave one row"), docs/spec/statistics.md#sum-once, and the
+// rows written here.
+#[tokio::test]
+async fn retention_token_folds_a_repeat() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    let row = "INSERT INTO retention VALUES (7, toDateTime64('2026-12-21 10:00:00.000', 3, 'UTC'), 9, 'anon', \
+               1700000000, 1710000000, 3)";
+    for epoch in [41, 41, 42] {
+        ch.query(row)
+            .with_setting("insert_deduplication_token", format!("retention:{epoch}"))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let rows: u64 = ch
+        .query("SELECT count() FROM retention")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(rows, 2);
+
+    for _ in 0..2 {
+        ch.query("INSERT INTO author_kind VALUES (unhex(repeat('ab', 32)), 1, 5, 100, 200, 20808)")
+            .with_setting("insert_deduplication_token", "author_kind:20808")
+            .execute()
+            .await
+            .unwrap();
+    }
+    let (n, first_ca, last_ca, first_ins): (u64, u64, u64, u16) = ch
+        .query("SELECT n, first_ca, last_ca, first_ins FROM author_kind FINAL")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!((n, first_ca, last_ca, first_ins), (10, 100, 200, 20808));
+}

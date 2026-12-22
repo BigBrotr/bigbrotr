@@ -14,6 +14,7 @@ mod relay_status;
 mod role_status;
 mod rows;
 mod settled;
+mod statistics;
 mod users;
 mod views;
 
@@ -274,7 +275,7 @@ async fn columns_without_codec(db: &TempDb) -> Vec<String> {
 }
 
 // Property: every column of a record table names its codec, and the check sees every record table.
-// Source of truth: the record tables of v0.1 and of v0.3 in docs/spec/data.md#tables, and
+// Source of truth: the record tables of v0.1, v0.3 and v0.4 in docs/spec/data.md#tables, and
 // system.columns of the migrated database.
 // A planted record table with one column without a codec is found by that column.
 #[tokio::test]
@@ -293,10 +294,12 @@ async fn every_column_names_a_codec() {
             "config_log",
             "events",
             "hosts",
+            "imports",
             "prune_log",
             "relay_canon",
             "relay_state_log",
             "relays",
+            "retention",
             "rounds",
             "samples",
             "sessions",

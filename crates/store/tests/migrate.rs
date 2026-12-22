@@ -294,16 +294,17 @@ async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
     rows
 }
 
-/// The cases of `stopped_file_finishes` that run at once, each on a pair of its own. A case applies every statement
-/// before its cut, so the work grows as the square of the statements of `migrations/clickhouse`; one case at a time
-/// made this the slowest test of the gate. 4: the cores of a hosted runner; 4 pairs hold 8 connections per engine,
-/// the budget of a worktree (docs/spec/code.md#isolation).
+/// The cases of `stopped_file_finishes` that run at once, each on a pair of its own. 4: the cores of a hosted runner;
+/// 4 pairs hold 8 connections per engine, the budget of a worktree (docs/spec/code.md#isolation).
 const CASES_AT_ONCE: usize = 4;
 
 // Property: a ClickHouse file that stopped after any of its statements, before its ledger row, is finished by the
 // next migrate: it succeeds, the ledger has one row per file, and the schema equals that of a migrate that never
-// stopped, and the mark of the file is gone. The files before the stopped one are applied with their ledger rows,
-// and the stopped one has its mark, as a real run leaves them.
+// stopped, and the mark of the file is gone. `migrate` runs a file from its first statement, wherever it stopped. So
+// after each statement the ones that ran are run again and must leave the schema as the stop left it: what follows is
+// then the run that never stopped (`run_again`). A database per stop would make the work grow as the square of the
+// tables. `migrate` itself, with the mark of a real run, finishes a stop after the first, the middle and the last
+// statement (`stopped_at`).
 // Source of truth: the files of migrations/, hashed here, the ledger DDL of docs/spec/data.md#migrations, and a
 // pair that the test migrated in one run, whose grants are of the same users.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] // a worker per case: Drop of a TempDb blocks its thread
@@ -318,16 +319,18 @@ async fn stopped_file_finishes() {
             .any(|(n, g)| n == "grant to collect" && g == "INSERT")
     );
     let ledger = Arc::new(files_in("clickhouse"));
-    let cases = CLICKHOUSE
-        .iter()
-        .enumerate()
-        .flat_map(|(j, m)| (1..=statements(m.sql).len()).map(move |cut| (j, cut)));
     let mut running = JoinSet::new();
-    for (j, cut) in cases {
-        if running.len() == CASES_AT_ONCE {
-            ended(running.join_next().await);
+    for share in 0..CASES_AT_ONCE {
+        running.spawn(run_again(share, Arc::clone(&whole)));
+    }
+    for (j, m) in CLICKHOUSE.iter().enumerate() {
+        let n = statements(m.sql).len();
+        for cut in [1, n / 2, n] {
+            if running.len() == CASES_AT_ONCE {
+                ended(running.join_next().await);
+            }
+            running.spawn(stopped_at(j, cut, Arc::clone(&whole), Arc::clone(&ledger)));
         }
-        running.spawn(stopped_at(j, cut, Arc::clone(&whole), Arc::clone(&ledger)));
     }
     while let Some(case) = running.join_next().await {
         ended(Some(case));
@@ -339,6 +342,38 @@ fn ended(case: Option<Result<(), JoinError>>) {
     if let Some(Err(e)) = case {
         std::panic::resume_unwind(e.into_panic());
     }
+}
+
+/// Every statement of `CLICKHOUSE` in order on one pair. After each stop of this `share`, one stop in `CASES_AT_ONCE`,
+/// the statements of the file up to it run again and change nothing.
+async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
+    let db = TempDb::unmigrated().await;
+    let target = Target::of(db.clickhouse()).await.unwrap();
+    let run = |sql: &str| {
+        db.clickhouse()
+            .query_raw(&target.statement(sql))
+            .param("password", db.clickhouse_password())
+            .execute()
+    };
+    run(LEDGER).await.unwrap();
+    for m in CLICKHOUSE {
+        let all = statements(m.sql);
+        for cut in 1..=all.len() {
+            run(all[cut - 1]).await.unwrap();
+            if cut % CASES_AT_ONCE != share {
+                continue;
+            }
+            let stopped = ch_schema(&db).await;
+            for (i, s) in all[..cut].iter().enumerate() {
+                run(s).await.unwrap_or_else(|e| {
+                    panic!("{} stopped after statement {cut}, {}: {e}", m.file(), i + 1)
+                });
+            }
+            let at = format!("{} stopped after statement {cut}", m.file());
+            assert_eq!(ch_schema(&db).await, stopped, "{at}");
+        }
+    }
+    assert_eq!(ch_schema(&db).await, *whole);
 }
 
 /// File `j` of `CLICKHOUSE` stopped after its statement `cut`, then migrate.
