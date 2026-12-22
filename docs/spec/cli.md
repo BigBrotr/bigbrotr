@@ -289,7 +289,7 @@ The default installation, Enter at every question (v0.5.0; at v0.3 and v0.4 ques
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
 bigbrotr init 0.5.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr and README in /work
-this machine   16 cores · 64.0 GB RAM, 58.2 GB available · Docker 27.4
+this machine   16 cores · 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
 network rate   3.0 M new events a day (staging instance, 2027-04; seeds.txt header)
 Four questions. Enter keeps the default. Every answer has a flag.
@@ -347,7 +347,7 @@ A machine where the need does not fit (8 GB of RAM, a 500 GB disk with 466 GB fr
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
 bigbrotr init 0.5.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr and README in /work
-this machine   4 cores · 8.0 GB RAM, 6.9 GB available · Docker 27.4
+this machine   4 cores · 8.0 GB RAM, 6.9 GB available
 data folder    ./data on /dev/sda2 (ext4, SSD) · 466 GB free
 network rate   3.0 M new events a day (staging instance, 2027-04; seeds.txt header)
 Four questions. Enter keeps the default. Every answer has a flag.
@@ -409,7 +409,7 @@ A machine below the smallest supported memory (4 GB of RAM):
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
 bigbrotr init 0.5.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr and README in /work
-this machine   2 cores · 4.0 GB RAM, 3.4 GB available · Docker 27.4
+this machine   2 cores · 4.0 GB RAM, 3.4 GB available
 ✗ BigBrotr does not run on this machine: 3.4 GB available, and the smallest supported memory is 6GB.
   The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD (config.md#defaults).
   to prepare the files here for another host: add --force
@@ -757,7 +757,7 @@ unknown   not asked: no ok session covers that time yet · refused: the relay re
 cited by 2 notes · reactions 14 · reposts 1 · zaps 0   (bigbrotr query '{"#e":["a095f20f…"]}')
 ```
 
-"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the summary says "absent at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the presence line adds `stopped` among `absent`, with its removal causes ("absent at the last check on 61, stopped 1: unexplained 1"). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
+"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the summary says "absent at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the presence line adds `stopped` among `absent`, with its removal causes ("absent at the last check on 61, stopped 1: unexplained 1"): the causes that hold a relay, in the order of [statistics.md#removal-causes](statistics.md#removal-causes), each word with a space for "_", a comma between them ("stopped 3: retention 2, unexplained 1"); "stopped 0" when it is 0; no `stopped` part when `stopped` is `null` (no audit). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
 
 `--at <time>` gives the presence at an earlier instant (a day, a month or an RFC 3339 time, UTC; the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page. The example is the page of [api.md#res-sightings](api.md#res-sightings): a later audit found the event gone from the first relay (v0.5), and an `ok` session covered its time on the second without it.
 
@@ -767,6 +767,8 @@ RELAY                            PRESENCE  AS OF (UTC)       PROOF
 wss://relay.snort.social         absent    2026-12-02 15:10  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)
 wss://nostr.einundzwanzig.space  absent    2026-12-03 13:00  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
 ```
+
+The third proof (v0.5) is a retention horizon ([api.md#res-sightings](api.md#res-sightings)): the audit session found that the relay holds nothing with `created_at` in `[t_from, t_min)`, and the event's `created_at` is in that range. Its PROOF prints `t_min` to the second, as the `created` line prints `created_at`, because the event and the horizon can fall on the same day: "served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)". With `served_before` `null` (the relay never served the event: `absent`, not `stopped`) the part up to the comma is left out: "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".
 
 `--raw` prints the signed event as one JSON line that any Nostr tool can verify. For a `lean` or `meta` event `--raw` refuses (exit 2), because the stored row no longer matches its id; `--json` gives the row.
 
@@ -806,7 +808,7 @@ $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf
 {"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"stopped":1,"unknown":252,"stopped_by_cause":{"retention":0,"superseded":0,"deleted":0,"expired":0,"not_classifiable":0,"unexplained":1},"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
 ```
 
-Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`stopped`, `stopped_by_cause`)
+Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`stopped`, `stopped_by_cause`, the retention proof)
 
 <a id="author-coverage-query"></a>
 ## author, coverage, query
@@ -1359,7 +1361,7 @@ Release: v0.3 (the command with `<version>` and `--from <dir>`, with a fast proo
 <a id="rebuild"></a>
 ## maintain rebuild
 
-`bigbrotr maintain rebuild <table>` rebuilds one derived table from the record: a locator (`id_index`, `tags`, `by_time`, `by_author`) or a statistics table ([statistics.md#rebuild](statistics.md#rebuild)). It runs that procedure: a new table `<table>_next` filled one `created_at` month at a time, in slices, by the files of the day job up to the last closed insert day, `EXCHANGE TABLES` with the old one, then the daily job continues. It runs in the foreground with a progress line per month, takes the job lock of that table and then the lock `day_pass` of the day job, for which it waits with one line while a day runs ([statistics.md#rebuild](statistics.md#rebuild)), and waits for the governor between months (rebuilds stop at the history guard, [flow.md#disk](flow.md#disk)). Until it ends, reads of the table answer "rebuilding" with the age of the last good state. A record table is refused with exit 2. A statistics table keeps the rows of the months whose record rows `prune` or `keep` removed (statistics count what was observed); `--drop-removed` leaves them out, so the table counts only the record as it is. The entity tables (`relay_span`, `author_kind`, `author_relay`) never have removed months to keep: after any rebuild they cover the months still in the record ([statistics.md#rebuild](statistics.md#rebuild)). A rebuild of a statistics table with a relay column first reloads the relay map when changes wait, and the reload rebuilds every relay table ([data.md#canonical](data.md#canonical)).
+`bigbrotr maintain rebuild <table>` rebuilds one derived table from the record: a locator (`id_index`, `tags`, `by_time`, `by_author`) or a statistics table ([statistics.md#rebuild](statistics.md#rebuild)). It runs that procedure: a new table `<table>_next` filled one `created_at` month at a time, in slices, by the files of the day job up to the last closed insert day, `EXCHANGE TABLES` with the old one, then the daily job continues. It runs in the foreground with a progress line per month, takes the job lock of that table and then the lock `day_pass` of the day job, for which it waits with one line while a day runs ([statistics.md#rebuild](statistics.md#rebuild)), and waits for the governor between months (rebuilds stop at the history guard, [flow.md#disk](flow.md#disk)). It takes `disk_free_min` from the configuration file, as `backup verify` does ([deploy.md#backup](deploy.md#backup)): while no session holds the collect lock, its wait is one governor tick of its own before each month, under the guards of that value ([flow.md#governor](flow.md#governor)). Without it the command is refused with exit 2, after the check of the table name and before any engine is reached: `maintain rebuild needs disk_free_min of [resources], and the configuration file was not read or did not pass its check`. Until it ends, reads of the table answer "rebuilding" with the age of the last good state. A record table is refused with exit 2. A statistics table keeps the rows of the months whose record rows `prune` or `keep` removed (statistics count what was observed); `--drop-removed` leaves them out, so the table counts only the record as it is. The entity tables (`relay_span`, `author_kind`, `author_relay`) never have removed months to keep: after any rebuild they cover the months still in the record ([statistics.md#rebuild](statistics.md#rebuild)). A rebuild of a statistics table with a relay column first reloads the relay map when changes wait, and the reload rebuilds every relay table ([data.md#canonical](data.md#canonical)).
 
 ```
 $ ./bigbrotr maintain rebuild relay_day
@@ -1379,7 +1381,7 @@ id_index rebuilt · 43 months · 2 min 11 s
 
 A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run; `--drop-removed` changes nothing for it. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.maintain.rebuild/1`: the table, each month with `took_s`, and `elapsed_s`.
 
-Release: v0.3 (locators), v0.4 (statistics tables)
+Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, for the tick with collect stopped)
 
 <a id="migrate"></a>
 ## migrate

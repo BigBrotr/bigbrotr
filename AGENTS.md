@@ -46,12 +46,13 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 Only in the phase `build` (`tools/project.json`; `DECISIONS.md`, "Build first, harden after").
 
-- Parked in v1.0 for the harden phase: "Hardening", "Close", `Run:`, `Study:` issues and the label `harden`. Start none; only the planner opens one (`harden`, v1.0).
+- Parked in v1.0: "Hardening", "Close", `Run:`, `Study:` issues and the label `harden`. Start none; only the planner opens one (`harden`, v1.0).
 - A feature is done when it works in normal use: one test per behaviour; its documented errors (wrong input, a relay down or refusing, a missing file, a plain restart after a clean stop); the security rules of `docs/spec/security.md`; a table, view or document equals its reference answer on a fixture.
-- Its ordinary edge cases are part of it, built and tested now: an empty or a largest input, a boundary of a window or of a page, an unknown id, a duplicate, a relay that answers late or closes, a value at its limit.
+- Its ordinary edge cases are part of it, built and tested now: an empty or a largest input, a boundary of a window or a page, an unknown id, a duplicate, a relay that answers late or closes, a value at its limit.
 - Only the move-out list goes to hardening: crash, kill, power loss, cache drop; a race that needs a held step or a rare interleaving; load, scale, a memory or time bound; property tests, fuzz, mutants; exactness after a replay, a retry or a rebuild, idempotence beyond the plain repeat; hostile relay behaviour beyond the rejection of bad input, unless the issue is about it and in flight; rows of `docs/EXIT.md`, the load test, a held-out script or a long run; "the schema is committed and only gains keys", "pinned to its settled form".
 - A box of that list moves, word for word, into a comment on the issue "Hardening v1.0: <lane>" of its issue's first lane, else its second, never on "Close"; nobody edits that issue's body. Its implementer takes it out of its issue: the one edit after work starts. In doubt, it is the feature: build it.
 - A case of that list met on the way: one box in a comment there.
+- A schema change edits `migrations/<engine>/0001_record.sql` in place (`docs/spec/data.md#fold`).
 
 ## Project rules
 
@@ -63,7 +64,7 @@ Only in the phase `build` (`tools/project.json`; `DECISIONS.md`, "Build first, h
 | A close consolidates: dogfood, simplify, tests and mutants, CI, then the run's report; the owner tags | rule 16: the `medium` close pass |
 | Models from `tools/project.json`, never xhigh by default | the model rows of the profile |
 
-## Facts an agent cannot read from the code
+## Facts outside the code
 
 - Development VM, 28 cores, 70 GB. Scratch and large data: `/work/scratch`, never `/tmp` (RAM); `rm` by literal path; never kill by pattern; servers bind 127.0.0.1.
 - The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. `/data`: Docker data only. No production credential here.

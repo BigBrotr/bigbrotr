@@ -91,6 +91,8 @@ pub(super) struct Reading {
     pub(super) read_pause_s: f64,
     /// The memory in use and its limit, in bytes (`memory`).
     pub(super) memory: (u64, u64),
+    /// The ids of the dedupe map at the last read of a tick that found the map free; `None` before the first.
+    pub(super) map_entries: Option<u64>,
 }
 
 /// The relays by socket state (docs/spec/collect.md#backoff), as their status rows hold it.

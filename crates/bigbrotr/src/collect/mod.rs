@@ -156,6 +156,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
+    let history_kinds = bigbrotr_net::live::Kinds::history(&policy).asked();
     let admitting = (limits, policy);
     let pools = (
         pool,
@@ -175,6 +176,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             config::Window::From(d) => Some(u64::try_from(d.days()).unwrap_or(0) * 86_400),
         },
         provenance: config.provenance,
+        kinds: history_kinds,
         every: history::READ_EVERY,
         clock: Arc::new(std::time::SystemTime::now),
     };
@@ -212,15 +214,16 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
 }
 
 /// What the start path leaves for the run: the store that holds the lock, the writer, the schema lock in shared mode,
-/// the relays with their ids, the start of the live gap that each relay asks first (its live `pos`), and the dedupe map
-/// of the start load.
+/// the relays with their ids, what each relay's actor starts from (the start of the live gap that it asks first, its
+/// live `pos`, and the broad-filters flag of its last probe), and the dedupe map of the start load.
 struct Started {
     store: Store,
     writer: Writer,
     schema: SchemaLock,
     /// Each listed relay with its id and the id of its host (0: its row has none).
     relays: Vec<(bigbrotr_core::RelayId, RelayUrl, u32)>,
-    gaps: HashMap<bigbrotr_core::RelayId, i64>,
+    /// What each relay's actor starts from: its live `pos` and the broad-filters flag of its last probe.
+    stored: HashMap<bigbrotr_core::RelayId, actor::Stored>,
     map: Map,
 }
 
@@ -305,12 +308,12 @@ impl Inputs<'_> {
             writer,
             schema,
             relays,
-            gaps,
+            stored,
             map,
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
-        let map_of_runner = Arc::clone(&map);
+        let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
         let shared = shared(
             Arc::clone(&self.resolver),
             Guard::default().with_engines(engines),
@@ -371,6 +374,8 @@ impl Inputs<'_> {
             tally: tally.clone(),
             evidence: Some(evidence::Evidence::new(shared.table.clone())),
             provenance,
+            clock: Arc::new(chain::Wall),
+            cold: chain_out.cold.clone(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let tls: HashMap<_, _> = relays.iter().map(|(id, url, _)| (*id, url.tls())).collect();
@@ -395,7 +400,7 @@ impl Inputs<'_> {
                 let a = actor::spawn(
                     id,
                     url,
-                    gaps.get(&id).copied(),
+                    stored.get(&id).copied().unwrap_or_default(),
                     shared.clone(),
                     pool.clone(),
                     reports.clone(),
@@ -409,6 +414,7 @@ impl Inputs<'_> {
             tally: tally.clone(),
             pool: pool.clone(),
             net: handles.net.clone(),
+            map: map_of_flow,
         };
         let flow = tokio::spawn(
             governed_flow(
@@ -432,10 +438,15 @@ impl Inputs<'_> {
                 board,
                 spawn: {
                     let (shared, pool, reports) = (shared.clone(), pool.clone(), reports.clone());
-                    // A relay that becomes `active` starts from its probe, with no gap of its own
-                    // (docs/spec/collect.md#relays).
-                    Box::new(move |id, url| {
-                        actor::spawn(id, url, None, shared.clone(), pool.clone(), reports.clone())
+                    Box::new(move |id, url, stored| {
+                        actor::spawn(
+                            id,
+                            url,
+                            stored,
+                            shared.clone(),
+                            pool.clone(),
+                            reports.clone(),
+                        )
                     })
                 },
                 ids: Arc::clone(&shared.ids),
@@ -713,6 +724,8 @@ fn governed_flow(
         refused,
         schema,
         summary,
+        dedupe_entries: metrics.dedupe_entries.clone(),
+        map_entries: None,
         collect,
         neg,
     }
@@ -733,9 +746,9 @@ impl governor::Clock for Until {
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
 /// takes the collect lock outside the pause of a prune (`collect_lock`), then the schema lock in shared mode
 /// (`schema`); step 3 is `repair`; step 4 loads the dedupe map; the actors dial at 4 opens per second per address in
-/// `net::addr` (step 5); for step 6 the `pos` statement (`Writer::live_gaps`) gives each relay the live `pos` from which
-/// its actor asks its gap. A resume after a pause runs the same steps, so its map is loaded after the prune. After step
-/// 3 each start, a resume too, writes the `config_log` row of `logged` with its own time
+/// `net::addr` (step 5); for step 6 `stored` gives each relay the live `pos` from which its actor asks its gap, and the
+/// flag that keeps its live part closed. A resume after a pause runs the same steps, so its map is loaded after the
+/// prune. After step 3 each start, a resume too, writes the `config_log` row of `logged` with its own time
 /// (docs/spec/data.md#small-record): only the holder of the collect lock writes one, so each row is the start of a
 /// period of the record.
 async fn start(
@@ -771,15 +784,35 @@ async fn start(
     // collect, or a W of 0, is a first start: an epoch sealed before the admission stage sent a W has `w` 0
     // (`chain::run`), so no live row was ever confirmed, and a gap from 0 would ask every relay for its whole history.
     let ids: Vec<_> = relays.iter().map(|(id, ..)| *id).collect();
-    let gaps = writer.live_gaps(&ids).await?;
+    let stored = stored(&store, &mut writer, &ids).await?;
     Ok(Started {
         store,
         writer,
         schema,
         relays,
-        gaps,
+        stored,
         map,
     })
+}
+
+/// What the actor of each of `relays` starts from, after the repair and before the first epoch: the live `pos` from
+/// which it asks its gap (`Writer::live_gaps`), and the broad-filters flag of its last probe, so that a flagged relay
+/// gets no live subscription after a restart either, until a probe clears the flag (docs/spec/collect.md#class).
+async fn stored(
+    store: &Store,
+    writer: &mut Writer,
+    relays: &[bigbrotr_core::RelayId],
+) -> Result<HashMap<bigbrotr_core::RelayId, actor::Stored>, Error> {
+    let mut stored: HashMap<_, actor::Stored> = HashMap::new();
+    for (id, at) in writer.live_gaps(relays).await? {
+        stored.entry(id).or_default().gap_from_ms = Some(at);
+    }
+    for p in store.probes(relays).await? {
+        if p.probe.broad_filters_refused == Some(true) {
+            stored.entry(p.relay).or_default().broad_filters_refused = true;
+        }
+    }
+    Ok(stored)
 }
 
 /// Start step 2 beside a prune (docs/spec/collect.md#prune-pause, step 4): the collect lock, then one read of
@@ -1331,12 +1364,14 @@ mod tests {
         (items, tokio::spawn(chain::run(items_rx, writer, acks)))
     }
 
-    /// The end of `stop_end` with `how` on a chain of its own database that has committed its last epoch and ended
-    /// while the join of one actor is held: the first poll must leave the stop waiting for that join. Returns the end,
-    /// and by SQL the clean-stop mark and the `batch` rows of collect.
-    async fn held_join(how: Result<Stopped, flow::Pause>) -> (Result<Outcome, Ended>, (bool, i64)) {
-        let db = TempDb::new().await;
-        let (items, chain) = chain_of(&db, Provenance::All).await;
+    /// The end of `stop_end` with `how` on a chain of `db` that has committed its last epoch and ended while the join
+    /// of one actor is held: the first poll must leave the stop waiting for that join. Returns the end, and by SQL the
+    /// clean-stop mark and the `batch` rows of collect.
+    async fn held_join(
+        db: &TempDb,
+        how: Result<Stopped, flow::Pause>,
+    ) -> (Result<Outcome, Ended>, (bool, i64)) {
+        let (items, chain) = chain_of(db, Provenance::All).await;
         // The stage has ended: the chain writes its last epoch and its mark, then ends.
         drop(items);
         tokio::time::timeout(DEADLINE, async {
@@ -1377,11 +1412,10 @@ mod tests {
         (end, (clean, epochs))
     }
 
-    /// The end of `stop_end` on a chain of its own database that ended with `ProvenanceOffRow` while the stage still
-    /// sends, with joins that never end.
-    async fn chain_error() -> Result<Outcome, Ended> {
-        let db = TempDb::new().await;
-        let (items, chain) = chain_of(&db, Provenance::Off).await;
+    /// The end of `stop_end` on a chain of `db` that ended with `ProvenanceOffRow` while the stage still sends, with
+    /// joins that never end.
+    async fn chain_error(db: &TempDb) -> Result<Outcome, Ended> {
+        let (items, chain) = chain_of(db, Provenance::Off).await;
         let sample = SampleRow {
             relay: RelayId(1),
             session: SessionId(1),
@@ -1411,10 +1445,15 @@ mod tests {
     // chain wrote at its end (docs/spec/statistics.md#clean-stop).
     #[tokio::test]
     async fn chain_before_the_joins_is_no_lost_lock() {
+        // The three databases outlive the three runs. A `TempDb` that drops blocks this thread until PostgreSQL has
+        // dropped its database, and DROP DATABASE waits until every backend of the server has taken its signal barrier,
+        // also a backend that waits in authentication for a connect of another run on this thread: that connect then
+        // ended after `authentication_timeout` (60 s) with "connection closed" (#2200).
+        let (a, b, c) = tokio::join!(TempDb::new(), TempDb::new(), TempDb::new());
         let (stop, pause, error) = tokio::join!(
-            held_join(Ok(Stopped::Term)),
-            held_join(Err(flow::Pause::Prune)),
-            chain_error()
+            held_join(&a, Ok(Stopped::Term)),
+            held_join(&b, Err(flow::Pause::Prune)),
+            chain_error(&c)
         );
         for (name, (end, written), want_stop) in [("stop", stop, true), ("pause", pause, false)] {
             match (want_stop, end) {

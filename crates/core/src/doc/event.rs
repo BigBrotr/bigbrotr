@@ -224,7 +224,8 @@ pub enum TransitionState {
     Back,
 }
 
-/// docs/spec/statistics.md#removal-causes.
+/// The removal causes of docs/spec/statistics.md#removal-causes, in the order of its rule: the first that holds is
+/// the cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RemovalCause {
@@ -236,8 +237,9 @@ pub enum RemovalCause {
     Unexplained,
 }
 
-/// The proof of an `absent`: a closed session that covered the event's time and did not find it, or a later `gone`
-/// row after the relay served it (v0.5). The retention horizon comes with its source (v0.5).
+/// The proof of an `absent` (docs/spec/api.md#res-sightings): a closed session that covered the event's time and did
+/// not find it; a later `gone` row after the relay served it (v0.5); or a retention horizon of the relay below which
+/// the event's `created_at` falls (v0.5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Proof {
@@ -247,6 +249,11 @@ pub enum Proof {
     Transition {
         transition: Transition,
         served_before: ServedBefore,
+    },
+    Retention {
+        retention: RetentionProof,
+        /// Null when the relay never served the event: it is then `absent` but not `stopped`.
+        served_before: Option<ServedBefore>,
     },
 }
 
@@ -267,4 +274,27 @@ pub struct ProofSession {
 pub struct ServedBefore {
     pub method: Method,
     pub first_seen_ms: i64,
+}
+
+/// The `retention` row of the relay whose `[t_from, t_min)` holds the event's `created_at`
+/// (docs/spec/data.md#transitions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RetentionProof {
+    /// The end of the audit session that found the horizon: `absent_as_of_ms`.
+    pub at_ms: i64,
+    pub session: u64,
+    pub access: Access,
+    /// The start of the audited window.
+    pub t_from: u64,
+    /// The oldest `created_at` that the relay holds in the window.
+    pub t_min: u64,
+    pub cause: RetentionCause,
+}
+
+/// The removal cause of a retention proof: always `retention`, the first cause of
+/// docs/spec/statistics.md#removal-causes, so no other word reads as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionCause {
+    Retention,
 }

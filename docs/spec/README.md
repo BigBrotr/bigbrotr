@@ -83,20 +83,20 @@ Every version mark is 1 until v1.0. Before v1.0 a change edits the definition of
 | NIP-66 extended format | the label `bigbrotr-1` ([nip66.md#extended](nip66.md#extended)) | `bigbrotr-(\d+)` |
 | rank algorithm | `rank_runs.algorithm` and the NIP-85 service key ([nip85.md#service-key](nip85.md#service-key)) | `algorithm (\d+)`, `ALGORITHM: u8 = (\d+)` |
 
-Migrations follow the same rule at the end of the build phase: the fold, the last build issue before the tag `0.10.0` ([data.md#fold](data.md#fold)).
+The schema follows the same rule: one file per engine, which a schema change edits in place until the tag `0.10.0` ([data.md#fold](data.md#fold)). The files that the first stages added were folded into it (#1005).
 
-**The check.** The gate test `schema::no_trail` (from the fold, [code.md#migrations](code.md#migrations)) reads this section and checks the files under `crates/`, `migrations/`, `config/`, `deploy/`, `tests/`, `gates/`, `tools/` and `docs/`, and `compose.yaml`:
+**The check.** The gate test `schema::no_trail` ([code.md#migrations](code.md#migrations)) reads this section and checks the files under `crates/`, `migrations/`, `config/`, `deploy/`, `tests/`, `gates/`, `tools/` and `docs/`, and `compose.yaml`:
 
-1. Each engine has the migration file `0001_record.sql`, and every other migration file is in the test's list of files added after the v0.10 tag. The list is empty at the fold; the pull request that adds such a file adds it to the list. A schema change between the fold and the v0.10 tag edits `0001_record.sql` ([data.md#fold](data.md#fold)).
+1. Each engine has the migration file `0001_record.sql`, and every other migration file is in the test's list of files added after the tag `0.10.0`. The list is empty until that tag; the pull request that adds such a file adds it to the list. `0001_record.sql` has no statement for an earlier state of the schema: no statement starts with `ALTER TABLE`, `DROP` or `RENAME` ([data.md#fold](data.md#fold)).
 2. No pattern of the table captures a number above 1. The test reads each pattern as its cell writes it, with `\|` read as `|`, in the syntax of the `regex` crate ([code.md#dependencies](code.md#dependencies): no look-around), one line at a time. A row whose patterns match nothing fails too, so a mark that goes also leaves the table.
-3. No word of the `Words:` line below, case ignored. A word that ends in `-` matches at the start of a word, a word that starts with `_` at the end of an identifier, any other word at the start of an identifier. That line is the only line it skips.
-4. No `allow(dead_code)` and no `expect(dead_code)` under `crates/*/src/`, so the lint of the gate (`clippy -D warnings`, [code.md#ci](code.md#ci)) fails on a field of the configuration or the flag types that no code reads, as long as no derived trait reads the field. Every table of the folded files is read: a `FROM` or a `JOIN` names it in SQL text under `crates/*/src/` or `crates/jobs/sql/`, or in a view or a dictionary source of the folded files. A `bb` view is an interface for SQL users and counts as read. No check covers a column that no code reads; the review and the simplify sweep of the close look for one.
+3. No word of the `Words:` line below, case ignored. A word that ends in `-` matches at the start of a word, a word that starts with `_` at the end of an identifier, any other word at the start of an identifier. This check reads only the paths where a name belongs to the product: `migrations/`, `config/`, `deploy/`, `crates/*/schemas/` and `compose.yaml`. Why: over every file the list found 82 lines on `dev` (2026-12-22), all honest names and no trail (a local `old_events`, the ClickHouse setting `old_parts_lifetime`, the S3 call `list_objects_v2`, the word "compatible"), and none in these paths.
+4. No `allow(dead_code)` and no `expect(dead_code)` under `crates/*/src/`, so the lint of the gate (`clippy -D warnings`, [code.md#ci](code.md#ci)) fails on a field of the configuration or the flag types that no code reads, as long as no derived trait reads the field. From the tag `0.10.0`, every table of the schema files is read: a `FROM` or a `JOIN` names it in SQL text under `crates/*/src/` or `crates/jobs/sql/`, or in a view or a dictionary source of the schema files. A `bb` view is an interface for SQL users and counts as read. The table check is not in the test before that tag, and #2246 adds it: in the build phase a table is built before the code that reads it (`prune_keys` and `level_raise` on 2026-12-22), so the check would stop each schema issue that merges before its reader. No check covers a column that no code reads; the review and the simplify sweep of the close look for one.
 
 Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 
 A failure names the file, the line and the rule. The v1.0 exit runs the test again on the release commit ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 16).
 
-Release: v0.10 (the fold and `schema::no_trail`)
+Release: v0.2 (one schema file per engine and `schema::no_trail`, #1005)
 
 <a id="vocabulary"></a>
 ## Vocabulary

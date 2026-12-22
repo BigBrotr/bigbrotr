@@ -4,11 +4,11 @@
 //! (docs/spec/census.md#registry-writes). The seeds of a release enter as candidates (`cycle::Held::seed`), and each
 //! pass of the run validates the due ones.
 //!
-//! Budget, before each dial: the counts and the pause of the host of the URL (`Coordination::url_host`), then the
-//! count of the dial (`Coordination::count_url`). A host with no relay has no budget row yet: nothing counts its
-//! connections (docs/spec/collect.md#limits). A host at its hourly ceiling, or a budget that cannot be read or
-//! counted, gets no dial and no write: the next pass tries again. A refused answer is no attempt: it pauses the host
-//! for both roles, and the next attempt comes after the pause.
+//! Budget, before each dial (`budget`, also of the random path of `catch_all`): the pause of the host of the URL, its
+//! counts (`Coordination::url_host`), then the count of the dial (`Coordination::count_url`). A host with no relay
+//! has no budget row yet: nothing counts its connections (docs/spec/collect.md#limits). A host at its hourly ceiling,
+//! or a budget that cannot be read or counted, gets no dial and no write: the next pass tries again. A refused answer
+//! is no attempt: it pauses the host for both roles, and the next attempt comes after the pause.
 //!
 //! Hostile relays: `net::validate` reads every answer within its timeouts; a relay text never enters a log or a row.
 
@@ -58,25 +58,10 @@ pub enum Outcome {
 /// A refused answer writes its pause into the rows of the host, for collect.
 pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64) -> Outcome {
     let at = system_time(at_ms);
-    let coordination = &net.coordination;
-    match coordination.url_host(url, at).await {
-        Err(e) => {
-            tracing::warn!(error = %e, "the budget of a candidate's host is not read: the attempt waits");
-            return Outcome::Late;
-        }
-        Ok(Some((_, host))) => {
-            if let Some(until) = host.refused_until.filter(|u| *u > at) {
-                return Outcome::Later(until);
-            }
-            if usize::try_from(host.conns_hour).unwrap_or(usize::MAX) >= CONNECTIONS_PER_HOST {
-                return Outcome::Late;
-            }
-            if let Err(e) = coordination.count_url(url, at).await {
-                tracing::warn!(error = %e, "a connection of a candidate is not counted: the attempt waits");
-                return Outcome::Late;
-            }
-        }
-        Ok(None) => {}
+    match budget(net, url, at).await {
+        Budget::Dial => {}
+        Budget::Paused(until) => return Outcome::Later(until),
+        Budget::Late => return Outcome::Late,
     }
     match steps::attempt(url, &net.guard, &net.resolver, &net.table).await {
         Step::Pass => Outcome::Passed,
@@ -86,25 +71,78 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
         Step::Fail(f) => Outcome::Failed(f),
         Step::Paused(pause) => Outcome::Later(system_time(pause.until_ms)),
         // `steps::attempt` paused the host in the table of the process; its rows in PostgreSQL get it too.
-        Step::Refused(..) => match net.table.paused(url) {
-            Some(pause) => {
-                let until = system_time(pause.until_ms);
-                let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
-                if let Err(e) = coordination.pause_url(url, at, until, wait).await {
-                    tracing::warn!(error = %e, "the pause of a candidate's host is not written");
-                }
-                Outcome::Later(until)
-            }
-            None => Outcome::Later(system_time(at_ms.saturating_add(AGAIN_MS))),
-        },
+        Step::Refused(..) => Outcome::Later(
+            write_pause(net, url, at)
+                .await
+                .unwrap_or_else(|| system_time(at_ms.saturating_add(AGAIN_MS))),
+        ),
     }
+}
+
+/// What the budget allows for one dial to a URL with no relay row of its own: a candidate, or the random path of
+/// step 1 of the alias test (`catch_all`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Budget {
+    /// The dial is counted, or its host has no relay yet: nothing counts its connections.
+    Dial,
+    /// The pause of the host runs to this time: no dial.
+    Paused(SystemTime),
+    /// No dial: the host is at its hourly ceiling, or its budget was not read or counted.
+    Late,
+}
+
+/// The budget of one dial to `url` at `at`: the pause of its host in the table of the process and in PostgreSQL, the
+/// counts of the host (`Coordination::url_host`), then the count of the dial (`Coordination::count_url`).
+pub(crate) async fn budget<R>(net: &Net<R>, url: &RelayUrl, at: SystemTime) -> Budget {
+    if let Some(pause) = net.table.paused(url) {
+        return Budget::Paused(system_time(pause.until_ms));
+    }
+    let coordination = &net.coordination;
+    let host = match coordination.url_host(url, at).await {
+        Err(e) => {
+            tracing::warn!(error = %e, "the budget of a host is not read: the dial waits");
+            return Budget::Late;
+        }
+        Ok(None) => return Budget::Dial,
+        Ok(Some((_, host))) => host,
+    };
+    if let Some(until) = host.refused_until.filter(|u| *u > at) {
+        return Budget::Paused(until);
+    }
+    if usize::try_from(host.conns_hour).unwrap_or(usize::MAX) >= CONNECTIONS_PER_HOST {
+        return Budget::Late;
+    }
+    match coordination.count_url(url, at).await {
+        Ok(_) => Budget::Dial,
+        Err(e) => {
+            tracing::warn!(error = %e, "a connection is not counted: the dial waits");
+            Budget::Late
+        }
+    }
+}
+
+/// Writes the pause that the table of the process holds for the host of `url` into the rows of that host in
+/// PostgreSQL at `at`, for collect (`Coordination::pause_url`), and returns its end; `None` when the table holds none.
+pub(crate) async fn write_pause<R>(
+    net: &Net<R>,
+    url: &RelayUrl,
+    at: SystemTime,
+) -> Option<SystemTime> {
+    let pause = net.table.paused(url)?;
+    let until = system_time(pause.until_ms);
+    let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
+    if let Err(e) = net.coordination.pause_url(url, at, until, wait).await {
+        tracing::warn!(error = %e, "the pause of a host is not written");
+    }
+    Some(until)
 }
 
 /// The write of `outcome` of an attempt at `at_ms` of a candidate that had `attempts` failed attempts before it;
 /// `None` writes nothing. A failure counts, and the next step of the ladder comes its gap after this attempt; the last
-/// one makes the candidate `expired`. `attempts` counts every failure of the URL, and the ladder starts again after
-/// each fifth: `relay add` makes an `expired` candidate `waiting` with its count, and its next failure is the first
-/// of a new ladder.
+/// one makes the candidate `expired`. `attempts` counts every written failure of the URL: a failure made on a count
+/// that another attempt changed meanwhile (one of `relay add`) is written by neither writer (`CensusLock::validated`),
+/// so it does not count. The ladder starts again after each fifth: `relay add` makes an `expired` candidate `waiting`
+/// with its count, and its next failure is the first of a new ladder.
 pub fn written(attempts: i16, outcome: &Outcome, at_ms: i64) -> Option<Validation> {
     match outcome {
         Outcome::Passed => Some(Validation::Passed),
@@ -167,19 +205,20 @@ pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
 /// One pass: the candidates due at the time of `clock` (`Store::due_candidates`), the URLs of one host one after the
 /// other, `HOST_GAP` apart, at most `PARALLEL` hosts at once; each outcome is written as soon as its attempt ends,
 /// with the time of `clock` at the start of the attempt. A candidate that another writer took meanwhile (a `relay
-/// block`, a listed URL) gets no write (`CensusLock::validated`). `Err` at the first read or write that fails.
+/// block`, a listed URL), or whose count another attempt changed meanwhile, gets no write (`CensusLock::validated`).
+/// Returns the tally of the pass, which its log line gives; `Err` at the first read or write that fails.
 pub async fn pass<R: Resolve + Sync>(
     net: &Net<R>,
     store: &Store,
     lock: &CensusLock,
     clock: &dyn chain::Clock,
-) -> Result<(), Error> {
+) -> Result<Tally, Error> {
     let due = store
         .due_candidates(system_time(clock.now_ms()), PASS_MAX)
         .await
         .map_err(Error::Store)?;
     if due.is_empty() {
-        return Ok(());
+        return Ok(Tally::default());
     }
     let mut by_host: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     for c in due {
@@ -200,9 +239,10 @@ pub async fn pass<R: Resolve + Sync>(
         expired = tally.expired,
         later = tally.later,
         late = tally.late,
+        taken = tally.taken,
         "a validation pass ended"
     );
-    Ok(())
+    Ok(tally)
 }
 
 /// The attempts of the due candidates of one host, `HOST_GAP` apart when one dialled.
@@ -231,19 +271,29 @@ async fn host<R: Resolve + Sync>(
             .map_err(Error::Store)?
         {
             tally.count(&v);
+        } else {
+            tally.taken += 1;
         }
     }
     Ok(tally)
 }
 
-/// The written outcomes of a pass, for its log line.
-#[derive(Default)]
-struct Tally {
-    passed: u64,
-    failed: u64,
-    expired: u64,
-    later: u64,
-    late: u64,
+/// The attempts of a pass by how they ended: each attempt is in one column.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Written: the candidate entered the registry.
+    pub passed: u64,
+    /// Written: a failure, the candidate still `waiting`.
+    pub failed: u64,
+    /// Written: the last failure of a ladder, the candidate `expired`.
+    pub expired: u64,
+    /// Written: no attempt counted, the next one later (`Outcome::Later`).
+    pub later: u64,
+    /// Nothing to write: no dial (`Outcome::Late`).
+    pub late: u64,
+    /// Not written: another writer took the candidate meanwhile, or another attempt changed its count
+    /// (`CensusLock::validated`).
+    pub taken: u64,
 }
 
 impl Tally {
@@ -262,6 +312,7 @@ impl Tally {
         self.expired += other.expired;
         self.later += other.later;
         self.late += other.late;
+        self.taken += other.taken;
     }
 }
 
