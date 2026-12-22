@@ -314,7 +314,7 @@ mod tests {
             relay["latest"]["open"]["status"] = "fail".into();
             relay["latest"]["open"]["reason"] = "timeout".into();
             relay["latest"]["open"]["reason_text"] = "no TCP connect in 10 s".into();
-            relay["refused"] = serde_json::json!({"window": "7d", "count": 3, "last_ms": 1, "paused_until_ms": 2,
+            relay["refused"] = serde_json::json!({"last": "7d", "count": 3, "last_ms": 1, "paused_until_ms": 2,
                 "since_ms": 1, "words": words, "answer": {"http_status": 429, "retry_after": "600",
                 "server": "nginx", "cf_mitigated": "challenge", "via": "1.1 proxy"}});
             let render = relay::relay;

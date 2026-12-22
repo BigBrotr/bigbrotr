@@ -177,7 +177,7 @@ impl OpsCmd {
             schema: || schemars::schema_for!(backup::verify::VerifyDoc),
         },
         Document {
-            name: "backup.list",
+            name: "backups",
             major: 1,
             schema: || schemars::schema_for!(backup::list::ListDoc),
         },

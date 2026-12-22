@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -54,12 +55,15 @@ pub use author::{
     DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError,
     OutboxReason, Profile, RankState,
 };
-pub use count::{CountDoc, CountFormat};
+pub use count::{CountBasis, CountDoc, CountFormat};
 pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, NextWindow,
     RelayCoverage, Window,
 };
-pub use cut::{Answer, Cited, CountBy, Cut, Denominator, Question, Rebuilding, thousands};
+pub use cut::{
+    Citation, Cited, Complete, CountBy, Cut, Denominator, KeptMonth, Question, Rebuilding, Source,
+    thousands,
+};
 
 pub use event::{
     AbsentWord, ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks,
@@ -69,46 +73,50 @@ pub use event::{
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use meta::{Nip85Surface, RankSurface};
-pub use page::Page;
+pub use page::{Page, StatsPage};
 pub use presence::{
-    CountError, Presence, PresenceCounts, StoppedByCause, UnknownByReason, WriteRelayCounts,
+    CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
     WriteRelays,
 };
 use presence::{add_up, sum};
-pub use problem::{Budget, Estimate, ProblemDoc, ProblemField, ProblemFormat};
+pub use problem::{
+    AvailableDays, Budget, Estimate, Instead, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
+    Sought,
+};
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
     RankFormat, RankedKey, RankedRun,
 };
 pub use relay::{
-    AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, Copies,
-    DayEvents, Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency,
-    Latest, Limitation, Limited, LimitedAnswer, LimitedRounds, Live, NetCheck, Nip11Check,
-    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck,
+    AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
+    Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
+    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, NetCheck, Nip11Check, OpenCheck,
+    OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck, Received,
     Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
     RelayLinks, RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError,
-    SeenOnlyHere, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
+    SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
     WriteProbe, YesNoUnknown,
 };
 pub use stats::{
-    ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat, AnalyticsError, AnnouncedAnswers,
-    ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat,
-    ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell, AuthorCellFields, ClaimedAbsentAnswers,
+    AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
+    ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell,
+    AuthorCellFields, AuthorsDoc, AuthorsFormat, AuthorsPerPeriod, ClaimedAbsentAnswers,
     ContentGroups, DelayBucket, DelayFields, DeletionCompliance, DeletionComplianceDoc,
     DeletionComplianceFields, DeletionComplianceFormat, DeletionComplianceItem,
     DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat, EventsPerPeriod,
-    Explanation, Explanations, Form, IdCheckCounts, IdChecks, IdChecksDoc, IdChecksDocFields,
-    IdChecksFormat, IdChecksMeaning, IdChecksParams, Items, KBand, KindMonth, Late, Marked,
-    MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft, NoHolderLeftDoc,
-    NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams,
-    NotRecorded, NotStored, OverlapDoc, OverlapFormat, OverlapPair, PageItem, Period, RelayOverlap,
-    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning,
-    RelayReachParams, Replication, ReplicationDoc, ReplicationFormat, SelectiveAbsence,
-    SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem,
-    SelectiveAbsenceMeaning, SelectiveAbsenceParams, SpreadBounds, SpreadBucket, StatedLimit,
-    StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
-    StatsRelayDoc, StatsRelayFormat, Targets, Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc,
-    ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot,
+    Explanation, Explanations, Form, Items, KBand, KindMonth, Late, Marked, MonthCoverage,
+    MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields,
+    NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams, NotRecorded, NotStored,
+    OverlapDoc, OverlapFormat, OverlapPair, OverlapParams, PageItem, Period, PeriodParams,
+    RelayOverlap, RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat,
+    RelayReachMeaning, RelayReachParams, Replication, ReplicationDoc, ReplicationFormat,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat,
+    SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams, SpotCheckCounts,
+    SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning,
+    SpotChecksParams, SpreadBounds, SpreadBucket, StatedLimit, StatedLimitFields, StatsDelayDoc,
+    StatsDelayFormat, StatsEventsDoc, StatsEventsFormat, StatsRelayDoc, StatsRelayFormat, Targets,
+    Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning,
+    params_slot,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
@@ -133,7 +141,7 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         name: "status",
         major: 1,
-        schema: schema_of::<StatusDoc>,
+        schema: || schemars::schema_for!(StatusDoc),
     },
     Document {
         name: "event",
@@ -201,9 +209,9 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<ReplicationDoc>,
     },
     Document {
-        name: "stats.active_authors",
+        name: "stats.authors",
         major: 1,
-        schema: schema_of::<ActiveAuthorsDoc>,
+        schema: schema_of::<AuthorsDoc>,
     },
     Document {
         name: "stats.delay",
@@ -231,9 +239,9 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<ArrivalSpreadDoc>,
     },
     Document {
-        name: "stats.id_checks",
+        name: "stats.spot_checks",
         major: 1,
-        schema: schema_of::<IdChecksDoc>,
+        schema: schema_of::<SpotChecksDoc>,
     },
     Document {
         name: "stats.deletion_compliance",
@@ -267,27 +275,44 @@ pub const DOCUMENTS: &[Document] = &[
     },
 ];
 
-fn schema_of<T: JsonSchema>() -> Schema {
-    schemars::schema_for!(T)
+/// The value of a key that is present (`deserialize_with`), so an absent key stays the `default`, `None`: `null` is a
+/// value only where `T` is an `Option`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
-/// The words of docs/spec/api.md#conventions ("Missing words") for a `null` that is missing for a known cause.
+/// The JSON Schema of a document as the binary writes it: `$id` is the name of its format, and every key that is always
+/// written is required, also one that can be null (docs/spec/api.md#conventions, "Unknown is not zero").
+fn schema_of<T: JsonSchema>() -> Schema {
+    let mut schema = SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<T>();
+    let format = schema
+        .pointer("/properties/format/$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix('#'))
+        .and_then(|def| schema.pointer(&format!("{def}/enum/0")))
+        .cloned();
+    if let Some(format) = format {
+        schema.insert("$id".to_owned(), format);
+    }
+    schema
+}
+
+/// The tokens of docs/spec/api.md#conventions ("Missing words") for a `null` that is missing for a known cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum MissingWord {
     /// Provenance off.
-    #[serde(rename = "not recorded")]
     NotRecorded,
     /// The kind is `skip`, the relay is outside the collected set, or the installation runs only the census.
-    #[serde(rename = "not collected")]
     NotCollected,
     /// No `ok` audit covers it.
-    #[serde(rename = "not audited")]
     NotAudited,
     /// The census or the job that measures it is off, or an input kind is stored at `meta`.
-    #[serde(rename = "not measured")]
     NotMeasured,
     /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
-    #[serde(rename = "not kept per insert day")]
     NotKeptPerInsertDay,
 }
 
@@ -314,7 +339,7 @@ impl<'de> Deserialize<'de> for Missing {
             type Value = Missing;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object of missing words")
+                f.write_str("an object of tokens of missing")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Missing, A::Error> {

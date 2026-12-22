@@ -2,11 +2,13 @@
 
 use super::axis::{centre, index};
 use super::draw::{Across, Anchor, Drawing, Mark, Part, Pc, Px, Scale, Text, width};
-use super::{Frame, LOW, Plot, Value, figure, gaps, nothing, number, numbers, shown, silent};
+use super::{
+    Column, Frame, LOW, Plot, Value, draw_gaps, nothing, number, numbers, plotted, shown, silent,
+};
 use crate::web::html::Html;
 
 /// A column is this part of its period.
-const BAR: f64 = 0.62;
+pub(super) const BAR: f64 = 0.62;
 
 /// Columns from 0, with the last and the largest value beside them. The smallest has no label: it would cover the
 /// columns at its sides.
@@ -17,22 +19,14 @@ pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Html {
     }
     let column = [(plot.unit.to_owned(), shown(values, n))];
     let forms = [false, true].map(|narrow| draw(plot, &column, n, narrow));
-    figure(frame, plot, n, forms, numbers(frame, plot, n, &column))
+    let numbers = numbers(frame, plot, n, &column);
+    plotted(frame, plot, n, Vec::new(), forms, numbers)
 }
 
-fn draw(plot: &Plot<'_>, column: &[(String, Vec<Value>); 1], n: usize, narrow: bool) -> Drawing {
+fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawing {
     let [(_, values)] = column;
-    let known: Vec<(usize, f64)> = values
-        .iter()
-        .enumerate()
-        .filter_map(|(k, v)| v.number().map(|v| (k, v)))
-        .collect();
-    let gaps = gaps(n, |k| silent(column, k));
-    let top = if narrow || !gaps.is_empty() {
-        24.0
-    } else {
-        12.0
-    };
+    let known = known(values);
+    let top = top(column, n, narrow);
     let scale = Scale::over(
         known.iter().fold(0.0, |most, (_, v)| v.max(most)),
         known.iter().all(|(_, v)| v.fract() == 0.0),
@@ -40,9 +34,7 @@ fn draw(plot: &Plot<'_>, column: &[(String, Vec<Value>); 1], n: usize, narrow: b
         top,
         if narrow { 120.0 } else { 150.0 },
     );
-    let last = known
-        .last()
-        .map(|(k, v)| (*k, *v, last_label(plot, values, *k, *v, n)));
+    let last = last(plot, values, n);
     let right = match &last {
         Some((k, _, label)) if !narrow && k + 1 == n => (width(label) + 12.0).max(112.0),
         _ if narrow => 0.0,
@@ -54,11 +46,96 @@ fn draw(plot: &Plot<'_>, column: &[(String, Vec<Value>); 1], n: usize, narrow: b
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 
-    for (first, last, words) in gaps {
-        let title = format!("{} to {} · {words}", plot.x.key(first), plot.x.key(last));
-        let span = (index(first) / index(n), index(last + 1) / index(n));
-        drawing.gap(span, top, scale.height, words, title);
+    draw_gaps(&mut drawing, plot, column, n, (top, scale.height));
+    bars(&mut drawing, plot, &scale, values, BAR);
+    if let Some(last) = last {
+        label_last(&mut drawing, &scale, top, n, narrow, last);
     }
+    label_largest(&mut drawing, &scale, &known, n);
+    plot.x.draw(&mut drawing, n, scale.floor());
+    drawing
+}
+
+/// The label of the last value: a period, its value and its words.
+pub(super) type Last = (usize, f64, Vec<Part>);
+
+/// The last value stands beside the plot, and in a narrow box over it.
+pub(super) fn label_last(
+    drawing: &mut Drawing,
+    scale: &Scale,
+    top: f64,
+    n: usize,
+    narrow: bool,
+    (k, v, label): Last,
+) {
+    // before a gap it stands over its own column: beside the plot it would name the hatch
+    let over =
+        !narrow && k + 1 < n && drawing.beside(Pc(centre(k, n)), scale.y(v) - 4.0, "halo", &label);
+    let (dx, y, anchor) = if narrow {
+        (-1.0, top - 8.0, Anchor::End)
+    } else {
+        (10.0, scale.y(v) + 4.0, Anchor::Start)
+    };
+    if !over {
+        drawing.write(Text {
+            x: Pc(1.0),
+            dx: Px(dx),
+            y: Px(y),
+            anchor,
+            class: "",
+            parts: label,
+        });
+    }
+}
+
+/// The largest value stands over its column, where it is not the last one too.
+pub(super) fn label_largest(
+    drawing: &mut Drawing,
+    scale: &Scale,
+    known: &[(usize, f64)],
+    n: usize,
+) {
+    let largest = known.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+    let last = known.last().map(|(_, v)| *v);
+    if let Some((k, most)) = largest.filter(|(_, most)| Some(*most) != last) {
+        let label = [("val", number(*most))];
+        drawing.beside(Pc(centre(*k, n)), scale.y(*most) - 4.0, "halo", &label);
+    }
+}
+
+/// The periods that have a value.
+pub(super) fn known(values: &[Value]) -> Vec<(usize, f64)> {
+    let values = values.iter().enumerate();
+    values
+        .filter_map(|(k, v)| v.number().map(|v| (k, v)))
+        .collect()
+}
+
+/// The room over the plot: for the words of a gap, and in a narrow box for the last value.
+pub(super) fn top(columns: &[Column], n: usize, narrow: bool) -> f64 {
+    if narrow || (0..n).any(|k| silent(columns, k).is_some()) {
+        24.0
+    } else {
+        12.0
+    }
+}
+
+/// Where the column of period `k` stands, `wide` of the period.
+pub(super) fn slot(k: usize, n: usize, wide: f64) -> Across {
+    Across::Share(
+        Pc(centre(k, n) - wide / 2.0 / index(n)),
+        Pc(wide / index(n)),
+    )
+}
+
+/// One column for each value, `wide` of its period.
+pub(super) fn bars(
+    drawing: &mut Drawing,
+    plot: &Plot<'_>,
+    scale: &Scale,
+    values: &[Value],
+    wide: f64,
+) {
     for (k, value) in values.iter().enumerate() {
         let Some(v) = value.number() else { continue };
         let note = value
@@ -66,16 +143,11 @@ fn draw(plot: &Plot<'_>, column: &[(String, Vec<Value>); 1], n: usize, narrow: b
             .map(|words| format!(" · {words}"))
             .unwrap_or_default();
         let title = format!("{} · {} {}{note}", plot.x.key(k), number(v), plot.unit);
-        let x = Across::Share(Pc(centre(k, n) - BAR / 2.0 / index(n)), Pc(BAR / index(n)));
-        // a count that is not zero is never drawn as nothing
-        let height = if v == 0.0 {
-            0.0
-        } else {
-            (scale.floor() - scale.y(v)).max(1.0)
-        };
+        let x = slot(k, values.len(), wide);
+        let height = scale.height_of(v);
         let y = scale.floor() - height;
         match value {
-            Value::Low(v) => drawing.low(x, &scale, *v, title),
+            Value::Low(v) => drawing.low(x, scale, *v, title),
             // the outline stands half a pixel inside, on whole pixels
             Value::Part(..) => drawing.marks.push(Mark::Rect {
                 x,
@@ -93,39 +165,12 @@ fn draw(plot: &Plot<'_>, column: &[(String, Vec<Value>); 1], n: usize, narrow: b
             }),
         }
     }
-    if let Some((k, v, label)) = last {
-        // before a gap it stands over its own column: beside the plot it would name the hatch
-        let over = !narrow
-            && k + 1 < n
-            && drawing.beside(Pc(centre(k, n)), scale.y(v) - 4.0, "halo", &label);
-        let (dx, y, anchor) = if narrow {
-            (-1.0, top - 8.0, Anchor::End)
-        } else {
-            (10.0, scale.y(v) + 4.0, Anchor::Start)
-        };
-        if !over {
-            drawing.write(Text {
-                x: Pc(1.0),
-                dx: Px(dx),
-                y: Px(y),
-                anchor,
-                class: "",
-                parts: label,
-            });
-        }
-        let largest = known.iter().max_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((k, most)) = largest.filter(|(_, most)| *most != v) {
-            let label = [("val", number(*most))];
-            drawing.beside(Pc(centre(*k, n)), scale.y(*most) - 4.0, "halo", &label);
-        }
-    }
-    plot.x.draw(&mut drawing, n, scale.floor());
-    drawing
 }
 
 /// The last value: "so far" for a part of a period, its period when a gap follows it. Before a gap there is no room for
 /// "low coverage" too: the key names the hatch.
-fn last_label(plot: &Plot<'_>, values: &[Value], k: usize, v: f64, n: usize) -> Vec<Part> {
+pub(super) fn last(plot: &Plot<'_>, values: &[Value], n: usize) -> Option<Last> {
+    let (k, v) = known(values).pop()?;
     let mut parts = vec![("val", number(v))];
     match values.get(k) {
         Some(Value::Part(..)) => parts.push(("word", " so far".to_owned())),
@@ -136,5 +181,5 @@ fn last_label(plot: &Plot<'_>, values: &[Value], k: usize, v: f64, n: usize) -> 
         parts.push(("word", " on ".to_owned()));
         parts.push(("val", plot.x.short(k)));
     }
-    parts
+    Some((k, v, parts))
 }

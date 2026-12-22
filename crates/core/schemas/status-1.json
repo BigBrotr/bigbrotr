@@ -926,19 +926,19 @@
         {
           "type": "string",
           "enum": [
-            "no converged run",
+            "no_converged_run",
             "ready"
           ]
         },
         {
           "description": "`[rank] seeds` is empty.",
           "type": "string",
-          "const": "no seeds"
+          "const": "no_seeds"
         },
         {
           "description": "The graph needs more than `memory` / 16, so the job does not run.",
           "type": "string",
-          "const": "over the memory bound"
+          "const": "over_memory_bound"
         }
       ]
     },

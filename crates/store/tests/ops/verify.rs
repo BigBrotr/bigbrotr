@@ -651,9 +651,9 @@ async fn role_user_cannot_verify() {
 }
 
 // Property (#1530, docs/spec/cli.md#doctor): with a backup target, `doctor` has a `backup` section: the kind of the
-// target and never its URL, `last_ok_at` of the newest manifest, and the cycle of `backup verify`; a failed proof of a
+// target and never its URL, `last_ok_ms` of the newest manifest, and the cycle of `backup verify`; a failed proof of a
 // piece that the newest backup names is a problem `backup.verify` whose fix is `backup run`, exit 3; once the next
-// backup starts a new base for it the problem is gone and `last_failure_at` stays. A target that cannot be read is a
+// backup starts a new base for it the problem is gone and `last_failure_ms` stays. A target that cannot be read is a
 // problem `backup`, and the rest of the document still comes. Each document validates against the committed schema.
 // The failed proof is that of one byte changed in a data file of a piece, which passes RESTORE and count() and fails at
 // its checksum: `result = 'fail'` with `chain_bad`, and `backup verify <id> --all` exits 3 while every other partition
@@ -711,15 +711,12 @@ async fn doctor_reports_the_cycle() {
     let b = doc.backup.clone().unwrap();
     assert_eq!(code, 0, "{doc:?}");
     assert_eq!(b.target, "s3");
-    assert_eq!(
-        b.last_ok_at.unwrap(),
-        format!("{}:{}:00Z", &first.id[..13], &first.id[13..15])
-    );
+    assert_eq!(b.last_ok_ms, Some(t0.div_euclid(60) * 60_000));
     assert_eq!(
         (
             b.verify.cycle_done,
             b.verify.cycle_total,
-            b.verify.last_failure_at
+            b.verify.last_failure_ms
         ),
         (0, n, None)
     );
@@ -753,7 +750,7 @@ async fn doctor_reports_the_cycle() {
     let b = doc.backup.clone().unwrap();
     assert_eq!(code, 3, "{doc:?}");
     assert_eq!((b.verify.cycle_done, b.verify.cycle_total), (n - 1, n));
-    assert!(b.verify.last_failure_at.is_some());
+    assert!(b.verify.last_failure_ms.is_some());
     let f = doc
         .findings
         .iter()
@@ -782,7 +779,7 @@ async fn doctor_reports_the_cycle() {
         doc.findings.iter().all(|f| !f.key.starts_with("backup")),
         "{doc:?}"
     );
-    assert!(doc.backup.unwrap().verify.last_failure_at.is_some());
+    assert!(doc.backup.unwrap().verify.last_failure_ms.is_some());
 
     t.case("the next proof");
     let doc = done(&db, &collect, &target, None, Scope::Next).await;

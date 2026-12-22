@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
     CollectRelays, CollectStatus, Governor as GovernorDoc, HistoryLeft, Lag, Memory, MemoryUse,
-    RoleState, Roles, SchemaVersions, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState,
+    ProblemType, RoleState, Roles, SchemaVersions, Sought, StatusDoc, StatusFormat, Traffic,
+    Verdict, VerdictState,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
@@ -732,7 +733,7 @@ impl Failed {
         match self {
             Failed::Store(e) => out.problem(&crate::store_problem(e), crate::store_exit(e)),
             Failed::Unread(Unread::NoRow) => Failure::unavailable(
-                "no-status",
+                ProblemType::NoStatus,
                 "collect has written no status row yet".into(),
                 "the governor row appears at the first governor tick of collect, 10 s after its start"
                     .into(),
@@ -750,6 +751,7 @@ impl Failed {
             )
             .print(out),
             Failed::NoRelay(url) => Failure::not_found(
+                Sought::Relay,
                 "no relay has this URL".into(),
                 format!(
                     "{}: no relay of the registry has this URL",
@@ -759,7 +761,7 @@ impl Failed {
             )
             .print(out),
             Failed::NoRelayRow(url) => Failure::unavailable(
-                "no-status",
+                ProblemType::NoStatus,
                 "collect has not written the status row of this relay yet".into(),
                 format!(
                     "{}: the relay is in the registry, and collect has written no row for it yet",
@@ -777,9 +779,8 @@ impl Failed {
 fn status_row(part: &str, detail: String) -> Failure {
     Failure::new(
         Class::Runtime,
-        "status-row",
+        ProblemType::StatusRow,
         format!("the part of {part} in the governor row cannot be read"),
-        500,
         detail,
         vec!["docker compose logs collect --tail 50".into()],
     )
