@@ -2,7 +2,7 @@
 //! provenance of its insert period, its sighting counts, its presence summary and the author's write relays at its
 //! `created_at`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
@@ -15,7 +15,7 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{Kind, url};
 
 use super::page::{self, Answer, Seen};
-use super::{BODY, Body, LookupError, Reads};
+use super::{BODY, Body, LookupError, Reads, lists};
 use crate::calendar;
 use crate::{Error, ch_error};
 
@@ -49,30 +49,9 @@ pub struct Found {
 const FUTURE_MS: i128 = 86_400_000;
 const DAY_MS: i64 = 86_400_000;
 
-/// One stored version of a coordinate, with its arrival.
-struct Version {
-    body: Body,
-    /// `min(first_seen)` over its sightings, or the end of its insert day when it has none.
-    arrival_ms: i64,
-}
-
-impl Version {
-    /// The future rule: a `created_at` more than a day after the arrival does not compete.
-    fn competes(&self) -> bool {
-        i128::from(self.body.created_at) * 1000 <= i128::from(self.arrival_ms) + FUTURE_MS
-    }
-}
-
-/// The winner of `versions`: the highest `created_at`, at equal `created_at` the lowest id (NIP-01). Ids are
-/// lower-case hex of one length, so their text order is their byte order.
-fn winner<'v>(versions: impl Iterator<Item = &'v Version>) -> Option<&'v Version> {
-    versions.max_by(|a, b| {
-        a.body
-            .created_at
-            .cmp(&b.body.created_at)
-            .then_with(|| b.body.id.cmp(&a.body.id))
-    })
-}
+/// The versions per read of arrivals. Their keys go in the query text, which the engine takes up to 262,144 bytes
+/// (`max_query_size`); a key takes at most 99 bytes, so 500 take at most 49,500.
+const ARRIVALS_READ: usize = 500;
 
 /// The first `d` tag value, `''` if none; `None` for a body that keeps no tags (`meta`).
 fn d_tag(body: &Body) -> Option<&str> {
@@ -89,59 +68,63 @@ fn d_tag(body: &Body) -> Option<&str> {
 }
 
 impl Reads<'_> {
-    /// The current version of `c` (docs/spec/data.md#current-state): its versions from the `events` key, the future
-    /// rule, then the winner.
+    /// The current version of `c` (docs/spec/data.md#current-state).
     pub(super) async fn current(&self, c: &Coordinate) -> Result<Body, LookupError> {
-        let versions = self.versions(c.kind, &hex::encode(c.pubkey.0)).await?;
-        let of_c: Vec<&Version> = versions
-            .iter()
-            .filter(|v| match c.kind.class() {
-                Some(KindClass::Addressable) => d_tag(&v.body) == Some(c.d.as_str()),
-                _ => true,
-            })
-            .collect();
-        winner(of_c.into_iter().filter(|v| v.competes()))
-            .map(|v| v.body.clone())
+        let mut versions = self.versions(c.kind, &hex::encode(c.pubkey.0)).await?;
+        if c.kind.class() == Some(KindClass::Addressable) {
+            versions.retain(|v| d_tag(v) == Some(c.d.as_str()));
+        }
+        self.winner(&versions)
+            .await?
+            .cloned()
             .ok_or(LookupError::NotFound)
     }
 
-    /// Every stored version of (kind, pubkey) with its arrival, read from the `events` key (`bb.events_of`) and one
-    /// `sightings` key read.
-    async fn versions(&self, kind: Kind, pubkey: &str) -> Result<Vec<Version>, Error> {
-        let k = kind.0;
-        let bodies: Vec<Body> = self
-            .query(&format!(
-                "SELECT {BODY} FROM bb.events_of(author = '{pubkey}', kinds = [{k}])"
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the versions of a coordinate"))?;
-        if bodies.is_empty() {
-            return Ok(Vec::new());
-        }
-        let keys: Vec<String> = bodies
-            .iter()
-            .map(|b| format!("({}, unhex('{}'))", b.created_at, b.id))
-            .collect();
-        let arrivals: Vec<(String, i64)> = self
-            .query(&format!(
-                "SELECT lower(hex(id)), toUnixTimestamp64Milli(min(first_seen)) FROM bigbrotr.sightings \
-                 WHERE (created_at, id) IN ({}) GROUP BY id",
-                keys.join(", ")
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the arrival of each version"))?;
-        Ok(bodies
-            .into_iter()
-            .map(|body| {
+    /// Every stored version of (kind, pubkey), from the `events` key, the one that wins first: the highest
+    /// `created_at`, at equal `created_at` the lowest id (NIP-01). Ids are lower-case hex of one length, so their text
+    /// order is their byte order.
+    async fn versions(&self, kind: Kind, pubkey: &str) -> Result<Vec<Body>, Error> {
+        self.query(&format!(
+            "SELECT {BODY} FROM bb.events_of(author = '{pubkey}', kinds = [{}]) ORDER BY created_at DESC, id",
+            kind.0
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the versions of a coordinate"))
+    }
+
+    /// The first of `versions`, in the order of `Reads::versions`, that competes: its `created_at` is at most a day
+    /// after its arrival, `min(first_seen)` over its sightings, or the end of its insert day when it has none
+    /// (docs/spec/data.md#current-state). The arrivals are read `ARRIVALS_READ` versions at a time, up to that one.
+    async fn winner<'v>(&self, versions: &'v [Body]) -> Result<Option<&'v Body>, Error> {
+        for chunk in versions.chunks(ARRIVALS_READ) {
+            let keys: Vec<String> = chunk
+                .iter()
+                .map(|v| format!("({}, unhex('{}'))", v.created_at, v.id))
+                .collect();
+            let arrivals: HashMap<String, i64> = self
+                .query(&format!(
+                    "SELECT lower(hex(id)), toUnixTimestamp64Milli(min(first_seen)) FROM bigbrotr.sightings \
+                     WHERE (created_at, id) IN ({}) GROUP BY id",
+                    keys.join(", ")
+                ))
+                .fetch_all::<(String, i64)>()
+                .await
+                .map_err(ch_error("read the arrival of each version"))?
+                .into_iter()
+                .collect();
+            let winner = chunk.iter().find(|v| {
                 let arrival_ms = arrivals
-                    .iter()
-                    .find(|(id, _)| *id == body.id)
-                    .map_or((i64::from(body.ins) + 1) * DAY_MS, |(_, ms)| *ms);
-                Version { body, arrival_ms }
-            })
-            .collect())
+                    .get(&v.id)
+                    .copied()
+                    .unwrap_or((i64::from(v.ins) + 1) * DAY_MS);
+                i128::from(v.created_at) * 1000 <= i128::from(arrival_ms) + FUTURE_MS
+            });
+            if winner.is_some() {
+                return Ok(winner);
+            }
+        }
+        Ok(None)
     }
 
     /// `versions` and `marks.replaced` of `body`: `null` and false for a kind that is neither replaceable nor
@@ -156,14 +139,13 @@ impl Reads<'_> {
             },
             _ => return Ok((None, false)),
         };
-        let versions = self.versions(kind, &body.pubkey).await?;
-        let of_c: Vec<&Version> = versions
-            .iter()
-            .filter(|v| d.is_none() || d_tag(&v.body) == d)
-            .collect();
-        let count = NonZeroU64::new(crate::count(of_c.len()));
-        let replaced =
-            winner(of_c.into_iter().filter(|v| v.competes())).is_some_and(|w| w.body.id != body.id);
+        let mut versions = self.versions(kind, &body.pubkey).await?;
+        versions.retain(|v| d.is_none() || d_tag(v) == d);
+        let count = NonZeroU64::new(crate::count(versions.len()));
+        let replaced = self
+            .winner(&versions)
+            .await?
+            .is_some_and(|w| w.id != body.id);
         Ok((count, replaced))
     }
 
@@ -293,13 +275,9 @@ impl Reads<'_> {
         body: &Body,
         answers: &[Answer],
     ) -> Result<Option<WriteRelays>, LookupError> {
-        let versions = self.versions(Kind(10_002), &body.pubkey).await?;
-        let held = winner(
-            versions
-                .iter()
-                .filter(|v| v.body.created_at <= body.created_at && v.competes()),
-        );
-        let Some(list) = held.map(|v| &v.body) else {
+        let mut versions = self.versions(Kind(10_002), &body.pubkey).await?;
+        versions.retain(|v| v.created_at <= body.created_at);
+        let Some(list) = self.winner(&versions).await? else {
             return Ok(None);
         };
         if list.level == "meta" {
@@ -348,18 +326,18 @@ impl Reads<'_> {
     async fn canonical_relays(
         &self,
         urls: &BTreeSet<String>,
-    ) -> Result<std::collections::BTreeMap<String, String>, Error> {
-        if urls.is_empty() {
-            return Ok(std::collections::BTreeMap::new());
+    ) -> Result<BTreeMap<String, String>, Error> {
+        let mut canonical = BTreeMap::new();
+        for list in lists(urls.iter().map(String::as_str)) {
+            let rows: Vec<(String, String)> = self
+                .query("SELECT url, canonical_url FROM bb.relay WHERE has(?, url)")
+                .bind(list)
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the canonical relays of the write relays"))?;
+            canonical.extend(rows);
         }
-        let list: Vec<&String> = urls.iter().collect();
-        let rows: Vec<(String, String)> = self
-            .query("SELECT url, canonical_url FROM bb.relay WHERE has(?, url)")
-            .bind(list)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the canonical relays of the write relays"))?;
-        Ok(rows.into_iter().collect())
+        Ok(canonical)
     }
 }
 

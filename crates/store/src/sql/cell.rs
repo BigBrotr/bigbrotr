@@ -16,6 +16,16 @@ pub(crate) enum Shape {
     List(Box<Shape>),
     Tuple(Vec<Shape>),
     Map(Box<Shape>, Box<Shape>),
+    /// A `Variant`: the answer writes a value of it as a value of its own type and does not name that type, so a value
+    /// is read by its JSON form: the shape of the one type of the variant that writes a string, an array or an object.
+    /// A form that two of its types write is read as `Other`: a FixedString beside a `Date` or a `UUID` is a string.
+    Variant {
+        string: Box<Shape>,
+        array: Box<Shape>,
+        object: Box<Shape>,
+    },
+    /// Any other type, `Dynamic` too: the answer does not name the type of a `Dynamic` value either, so a FixedString
+    /// in one is a string.
     Other,
 }
 
@@ -47,6 +57,9 @@ impl Shape {
                 _ => Shape::Other,
             };
         }
+        if let Some(inner) = wrapped(kind, "Variant") {
+            return Shape::variant(&arguments(inner));
+        }
         if ["UInt", "Int", "Float", "BFloat", "Decimal"]
             .iter()
             .any(|p| kind.starts_with(p))
@@ -54,6 +67,46 @@ impl Shape {
             return Shape::Number;
         }
         Shape::Other
+    }
+
+    /// The shape of `Variant(types)`: for each JSON form, the shape of the one type that writes it, else `Other`. A
+    /// string comes from a FixedString or from a type of shape `Other` but `Bool`; an array from an `Array` or an
+    /// unnamed `Tuple`; an object from a `Map` or a named `Tuple`.
+    fn variant(types: &[&str]) -> Shape {
+        let one = |writes: &dyn Fn(&str, &Shape) -> bool| {
+            let mut of = types
+                .iter()
+                .map(|t| (*t, Shape::of(t)))
+                .filter(|(t, shape)| writes(t, shape));
+            match (of.next(), of.next()) {
+                (Some((_, shape)), None) => shape,
+                _ => Shape::Other,
+            }
+        };
+        let named = |t: &str| {
+            wrapped(t, "Tuple").is_some_and(|inner| {
+                arguments(inner)
+                    .iter()
+                    .any(|a| top_level(a).any(|(_, c)| c == ' '))
+            })
+        };
+        Shape::Variant {
+            string: Box::new(one(&|t, shape| match shape {
+                Shape::Fixed => true,
+                Shape::Other => t != "Bool",
+                _ => false,
+            })),
+            array: Box::new(one(&|t, shape| match shape {
+                Shape::List(_) => true,
+                Shape::Tuple(_) => !named(t),
+                _ => false,
+            })),
+            object: Box::new(one(&|t, shape| match shape {
+                Shape::Map(..) => true,
+                Shape::Tuple(_) => named(t),
+                _ => false,
+            })),
+        }
     }
 }
 
@@ -116,8 +169,8 @@ pub enum Cell {
     Bool(bool),
     /// The text of the number, every digit as ClickHouse wrote it.
     Number(String),
-    /// A string: UTF-8 as it is; a FixedString as the hex of its bytes; any other string that is not UTF-8 as `\x`
-    /// and the hex of its bytes.
+    /// A string: UTF-8 as it is; a FixedString as the hex of its bytes; any other string that is not UTF-8, or that
+    /// starts with `\x`, as `\x` and the hex of its bytes.
     Text(String),
     List(Vec<Cell>),
     /// A named tuple or a map: the keys in their order.
@@ -278,10 +331,24 @@ impl Parser<'_> {
     }
 
     /// The value at the cursor, read under `shape`. A value whose JSON does not have the shape of its type is read
-    /// as `Other`.
+    /// as `Other`; a value of a `Variant` under the shape of the type that writes its JSON form.
     fn value(&mut self, shape: &Shape) -> Option<Cell> {
         self.ws();
-        match *self.b.get(self.i)? {
+        let first = *self.b.get(self.i)?;
+        let shape = match shape {
+            Shape::Variant {
+                string,
+                array,
+                object,
+            } => match first {
+                b'"' => string,
+                b'[' => array,
+                b'{' => object,
+                _ => &Shape::Other,
+            },
+            _ => shape,
+        };
+        match first {
             b'n' => self.word(b"null").map(|()| Cell::Null),
             b't' => self.word(b"true").map(|()| Cell::Bool(true)),
             b'f' => self.word(b"false").map(|()| Cell::Bool(false)),
@@ -406,12 +473,18 @@ impl Parser<'_> {
     }
 }
 
-/// The text of the bytes of a string under `shape`.
+/// The text of the bytes of a string under `shape`: a FixedString as the hex of its bytes; any other string as it is
+/// when it is UTF-8 and does not start with `\x`, else as `\x` and the hex of its bytes. So the text gives the bytes
+/// back: the 4-character text `\xff` is `\x5c786666`, the byte 0xff is `\xff`.
 fn text(bytes: Vec<u8>, shape: &Shape) -> String {
     if *shape == Shape::Fixed {
         return hex::encode(bytes);
     }
-    String::from_utf8(bytes).unwrap_or_else(|e| format!("\\x{}", hex::encode(e.into_bytes())))
+    match String::from_utf8(bytes) {
+        Ok(s) if !s.starts_with("\\x") => s,
+        Ok(s) => format!("\\x{}", hex::encode(s.into_bytes())),
+        Err(e) => format!("\\x{}", hex::encode(e.into_bytes())),
+    }
 }
 
 #[cfg(test)]
@@ -508,6 +581,90 @@ mod tests {
         );
         let back: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(back[6]["b"], "\u{2028}/\"é😀");
+    }
+
+    // Property: a value of a `Variant` is read under the shape of the one type of the variant that writes its JSON
+    // form: a FixedString is hex when no other type of it writes a string (a number, a `Bool`, an array, a map do
+    // not), an array of FixedStrings and a map of FixedString keys keep their hex, an unnamed tuple is an array and a
+    // named one an object. A string that a FixedString and a `Date` can both write, and a value of `Dynamic`, whose
+    // type the answer does not name either, are strings. Source of truth: the line that ClickHouse 26.8.59 wrote for
+    // these values (checked on the engine of compose.yaml, which sorts the types of a variant), and
+    // docs/spec/cli.md#sql.
+    #[test]
+    fn variant_values_by_their_form() {
+        use Shape::{Fixed, List, Map, Number, Other, Tuple};
+        let b = Box::new;
+        let variant = |string, array, object| Shape::Variant {
+            string: b(string),
+            array: b(array),
+            object: b(object),
+        };
+        assert_eq!(
+            Shape::of("Variant(FixedString(2), UInt64)"),
+            variant(Fixed, Other, Other)
+        );
+        assert_eq!(
+            Shape::of("Variant(Bool, FixedString(1))"),
+            variant(Fixed, Other, Other)
+        );
+        assert_eq!(
+            Shape::of("Variant(Date, FixedString(10))"),
+            variant(Other, Other, Other)
+        );
+        assert_eq!(
+            Shape::of("Variant(Array(FixedString(1)), String)"),
+            variant(Other, List(b(Fixed)), Other)
+        );
+        assert_eq!(
+            Shape::of("Variant(Bool, Map(FixedString(1), UInt8))"),
+            variant(Other, Other, Map(b(Fixed), b(Number)))
+        );
+        assert_eq!(
+            Shape::of("Variant(Tuple(FixedString(1), UInt8), Tuple(x FixedString(1)))"),
+            variant(Other, Tuple(vec![Fixed, Number]), Tuple(vec![Fixed]))
+        );
+        assert_eq!(Shape::of("Dynamic"), Other);
+        let kinds = [
+            "Variant(FixedString(2), UInt64)",
+            "Variant(FixedString(2), UInt64)",
+            "Variant(Date, FixedString(10))",
+            "Variant(Array(FixedString(1)), String)",
+            "Variant(Bool, Map(FixedString(1), UInt8))",
+            "Variant(Bool, FixedString(1))",
+            "Dynamic",
+            "Variant(Tuple(FixedString(1), UInt8), Tuple(x FixedString(1)))",
+        ];
+        let line =
+            b"[\"\\u0000\xff\", 5, \"2026-01-01\", [\"a\"], {\"k\":1}, \"\xff\", \"ab\", [\"a\",1]]";
+        assert_eq!(
+            row(line, &shapes(&kinds)),
+            Some(vec![
+                Cell::Text("00ff".into()),
+                Cell::Number("5".into()),
+                Cell::Text("2026-01-01".into()),
+                Cell::List(vec![Cell::Text("61".into())]),
+                Cell::Object(vec![("6b".into(), Cell::Number("1".into()))]),
+                Cell::Text("ff".into()),
+                Cell::Text("ab".into()),
+                Cell::List(vec![Cell::Text("61".into()), Cell::Number("1".into())]),
+            ])
+        );
+    }
+
+    // Property: the text of a string gives its bytes back: a string that is not UTF-8, and a UTF-8 string that starts
+    // with `\x`, are `\x` and the hex of all their bytes, so the 4-character text `\xff` and the byte 0xff differ;
+    // any other UTF-8 string is itself, a `\x` inside it too. Hostile: a text that looks like the hex form of another.
+    // Source of truth: the bytes of each value, and the rule of docs/spec/cli.md#sql.
+    #[test]
+    fn hex_form_is_one_to_one() {
+        let one = shapes(&["String"]);
+        let cell = |line: &[u8]| row(line, &one).unwrap().remove(0);
+        assert_eq!(cell(b"[\"\xff\"]"), Cell::Text("\\xff".into()));
+        assert_eq!(cell(b"[\"\\\\xff\"]"), Cell::Text("\\x5c786666".into()));
+        assert_eq!(cell(b"[\"\\\\x\"]"), Cell::Text("\\x5c78".into()));
+        assert_eq!(cell(b"[\"a\\\\xff\"]"), Cell::Text("a\\xff".into()));
+        assert_eq!(cell(b"[\"\\\\\"]"), Cell::Text("\\".into()));
+        assert_eq!(cell(b"[\"x\"]"), Cell::Text("x".into()));
     }
 
     // Property: bytes that are not one JSON array of one value per column give `None`, never a row. Hostile: a cut

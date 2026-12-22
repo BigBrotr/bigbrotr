@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::EventId;
+use bigbrotr_core::{EventId, unix_ms};
 
 use crate::{lock, wire};
 
@@ -106,9 +106,7 @@ impl ServedLog {
             Method::Neg => "neg",
             Method::Probe => "probe",
         };
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
+        let ms = unix_ms(SystemTime::now());
         let mut lines = String::new();
         for id in ids {
             lines.push_str(&format!("{relay}\t{}\t{method}\t{ms}\n", wire::hex(&id.0)));

@@ -134,6 +134,10 @@ fn backup(s: &mut String, b: &BackupCheck, style: &Style) {
             b.id.as_deref().map_or_else(|| DASH.to_owned(), inert_line),
             style.ok()
         ),
+        BackupResult::Restored => format!(
+            "{tag} not needed: restored from backup {}, nothing written since",
+            b.id.as_deref().map_or_else(|| DASH.to_owned(), inert_line)
+        ),
         BackupResult::Missing => format!(
             "{tag} missing {} migrate refuses without it: run bigbrotr backup run --tag {tag} first",
             style.fail()

@@ -14,8 +14,7 @@ $ bigbrotr event \
   The record may hold this event. A "not found" now could be false.
 
   Ways forward:
-    bigbrotr status maintain
-                            how far the rebuild is
+    bigbrotr status         how far the rebuild is
     the same command again after the rebuild
 
 Nothing was changed.

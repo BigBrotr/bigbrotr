@@ -1,8 +1,5 @@
 //! Corpora for the replay server: generated, signed events for the gate and hosted CI, which have no copy of the
-//! test corpus, and a file of events (docs/spec/code.md#tests).
-
-use std::io;
-use std::path::Path;
+//! test corpus (docs/spec/code.md#tests).
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::{Event, EventId, Kind, Method, PubKey, Received, RelayId, SessionId};
@@ -121,25 +118,6 @@ pub fn signed(
     event.id = event.computed_id();
     event.sig = schnorr::sign_no_aux_rand(&event.id.0, key).to_byte_array();
     event
-}
-
-/// The events of a file of signed NIP-01 events, one per line; blank lines are skipped. A line that does not
-/// parse is an error that names it.
-pub fn from_jsonl(path: &Path) -> io::Result<Vec<Event>> {
-    std::fs::read(path)?
-        .split(|b| *b == b'\n')
-        .enumerate()
-        .filter(|(_, line)| !line.trim_ascii().is_empty())
-        .map(|(i, line)| {
-            bigbrotr_core::parse(line).map(|p| p.event).map_err(|r| {
-                let at = path.display();
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{at}:{}: {}", i + 1, r.reason()),
-                )
-            })
-        })
-        .collect()
 }
 
 /// `raw` as a `REQ` copy of relay 0, with a permit of its own size from a pool of its own: the input of the full

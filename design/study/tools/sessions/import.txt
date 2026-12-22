@@ -1,4 +1,4 @@
-$ bigbrotr import export /srv/exports/bigbrotr-2027-05
+$ bigbrotr import ./exports/bigbrotr-2027-05
 {b}export{/} {dim}·{/} bigbrotr.export/1 {dim}·{/} written by bigbrotr 0.4.0 {dim}·{/} manifest ok {dim}·{/} 111 GB
 
   holds      167,425,709 events {dim}·{/} 669,702,836 sightings {dim}·{/} 19,286 relay URLs
