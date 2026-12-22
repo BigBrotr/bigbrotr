@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_store::Store;
 use bigbrotr_store::migrations::users::{USERS, set_users};
-use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, statements};
+use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, Target, statements};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
@@ -472,7 +472,7 @@ fn want(query_bytes: u64, user_bytes: u64, queries: u64, threads: u64) -> Held {
 // and `"24GB"` (13,548,560,138 B), with 4 and 28 cores, `system.settings_profile_elements` holds the memory of one
 // query min(4 GB, share / 4), of all queries share / 2 and the concurrency all / 256 MiB from 4 to 16, each CONST,
 // and `system.workloads` the CPU share max(1, cores / 2); the user `reader` then runs with them. A start with no share
-// from the binary keeps the profile of `0006_reader.sql`. Source of truth: the formulas of
+// from the binary leaves the profile and the workload of the schema file. Source of truth: the formulas of
 // docs/spec/flow.md#reader-limits and the shares of docs/spec/config.md#shares, worked by hand, against the system
 // tables of the engine and the settings of a reader session. On a server of its own: the profile and the workload are
 // global, and every test of the shared server reads through them (docs/spec/code.md#own-engine, case 1).
@@ -533,9 +533,11 @@ async fn limits_follow_the_machine() {
         .unwrap();
     assert_eq!(session, (3_387_140_034, 6_774_280_069, 16));
 
-    // No share: the profile of the file, with no memory of all queries; the workload as the last start left it.
+    // No share: the profile of the file, with no memory of all queries, and the workload of the file, with half the
+    // cores of the server (docs/spec/data.md#global-objects).
     start(None).await;
-    let (mut profile, workload) = want(4_000_000_000, 0, 16, 2);
+    let file = Target::of(&admin(&url)).await.unwrap().reads_threads;
+    let (mut profile, workload) = want(4_000_000_000, 0, 16, file);
     profile.retain(|(name, ..)| name != "max_memory_usage_for_user");
     assert_eq!(held(&admin(&url)).await, (profile, workload));
 }

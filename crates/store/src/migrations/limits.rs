@@ -4,20 +4,20 @@
 //! after it made the users again (`users::set_users`), so a resize or a restore takes the new values at the next start.
 //!
 //! The profile and the workload are global on the engine. A start with no share from the binary writes no limit: the
-//! profile is the one of `0006_reader.sql` again, and the workload keeps its CPU share. `TempDb` runs no user step, so
+//! profile and the workload are those of the schema file again. `TempDb` runs no user step, so
 //! the test databases that migrate at once on the shared engine never write other values
 //! (docs/spec/code.md#isolation).
 
 use crate::{Error, ch_error};
 
-/// The memory cap of one reader query, the start value of `0006_reader.sql`.
+/// The memory cap of one reader query, the start value of the schema file.
 const QUERY_CAP: u64 = 4_000_000_000;
 
 /// The memory of one small read, 256 MiB (start value): the least memory of one query, and the memory of all reader
 /// queries over this is the concurrency.
 const SMALL_READ: u64 = 256 * 1024 * 1024;
 
-/// The bounds of the reader concurrency: the 16 of `0006_reader.sql`, and 4 so that the operator and serve each keep
+/// The bounds of the reader concurrency: the 16 of the schema file, and 4 so that the operator and serve each keep
 /// a query on the smallest machine (start values).
 const MIN_QUERIES: u64 = 4;
 const MAX_QUERIES: u64 = 16;
@@ -59,7 +59,7 @@ impl ReaderLimits {
         }
     }
 
-    /// The profile `bb_reader` with these values: the settings of the statement of `0006_reader.sql` that sets it
+    /// The profile `bb_reader` with these values: the settings of the statement of the schema file that sets it
     /// whole, in its order, and `max_memory_usage_for_user`. A file never adds settings to a profile that another
     /// statement sets whole (docs/spec/code.md#isolation), so this statement is that file's with the values of this
     /// machine; the test `statements_are_the_file_with_the_derived_values` holds the two together.
@@ -73,8 +73,8 @@ impl ReaderLimits {
         )
     }
 
-    /// The statement of `0006_reader.sql` that makes the workload `reads`, with this CPU share, and one that replaces
-    /// the workload.
+    /// The statement of the schema file that makes the workload `reads`, with this CPU share: it replaces the
+    /// workload.
     fn workload(&self) -> String {
         format!(
             "CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {}",
@@ -84,8 +84,7 @@ impl ReaderLimits {
 }
 
 /// Writes `limits` into the profile `bb_reader` and the workload `reads`, at each start: the user step has just set
-/// the profile of the file again, and the file makes the workload only when it is missing, so each holds the values of
-/// another machine or of the file. The workload is replaced, not dropped: a query that runs in `reads_operator`
+/// the profile and the workload of the file again, so each holds the values of the file. The workload is replaced, not dropped: a query that runs in `reads_operator`
 /// meanwhile ends as it would (measured on 26.8.59).
 pub(super) async fn set(ch: &clickhouse::Client, limits: &ReaderLimits) -> Result<(), Error> {
     for statement in [limits.profile(), limits.workload()] {
@@ -101,7 +100,7 @@ pub(super) async fn set(ch: &clickhouse::Client, limits: &ReaderLimits) -> Resul
 mod tests {
     use super::{Machine, ReaderLimits};
 
-    /// A share at which every limit is at its cap: the values of `0006_reader.sql`, and 8 GB for all queries.
+    /// A share at which every limit is at its cap: the values of the schema file, and 8 GB for all queries.
     const START_SHARE: u64 = 16_000_000_000;
 
     /// The ClickHouse share of `memory`: (memory − census 1 GiB − maintain 1 GiB) × 0.62 (docs/spec/config.md#shares).
@@ -112,7 +111,7 @@ mod tests {
     // Property: each limit follows the share and the cores by the formulas of docs/spec/flow.md#reader-limits, with
     // its bounds: the shares of `memory = "6GB"` (2.39 GB, the table of docs/spec/config.md#shares) and `"24GB"`, at
     // 4 and 28 cores; a share so small that share / 4 is below one small read (256 MiB) keeps 256 MiB per query and all
-    // queries at least one query; one core keeps one thread; the start share gives the values of 0006_reader.sql.
+    // queries at least one query; one core keeps one thread; the start share gives the values of the schema file.
     // Source of truth: the formulas worked by hand.
     #[test]
     fn limits_follow_the_share_and_the_cores() {
@@ -168,18 +167,14 @@ mod tests {
         }
     }
 
-    // Property: the profile that the user step writes at each start is the statement of 0006_reader.sql that sets
+    // Property: the profile that the user step writes at each start is the statement of the schema file that sets
     // `bb_reader` whole, with the derived values in place of its memory and concurrency and the memory of all queries
     // after the memory of one, so a start sets no setting of the file to another value and drops none; the workload
-    // is the statement of the file that makes `reads`, with the CPU share in place of its parameter, as a replace.
+    // is the statement of the file that makes `reads`, with the CPU share in place of its parameter.
     // Source of truth: the text of the file.
     #[test]
     fn statements_are_the_file_with_the_derived_values() {
-        let file = crate::migrations::CLICKHOUSE
-            .iter()
-            .find(|m| m.name == "reader")
-            .unwrap();
-        let statements = crate::migrations::statements(file.sql);
+        let statements = crate::migrations::statements(crate::migrations::CLICKHOUSE[0].sql);
         let find = |head: &str| *statements.iter().find(|s| s.contains(head)).unwrap();
         let statement = find("ALTER SETTINGS PROFILE bb_reader SETTINGS");
         let words = |s: &str| -> Vec<String> {
@@ -201,12 +196,8 @@ mod tests {
         assert_eq!(written, file);
         assert_eq!(
             words(&start.workload()).join(" "),
-            words(find("CREATE WORKLOAD IF NOT EXISTS reads IN"))
+            words(find("CREATE OR REPLACE WORKLOAD reads IN"))
                 .join(" ")
-                .replace(
-                    "CREATE WORKLOAD IF NOT EXISTS",
-                    "CREATE OR REPLACE WORKLOAD"
-                )
                 .replace("{reads_threads:UInt64}", "1")
         );
     }
