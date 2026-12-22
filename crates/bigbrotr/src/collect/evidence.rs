@@ -406,6 +406,23 @@ mod tests {
         e.dial(&dial(Kind::Other, Ok(opened([203, 0, 113, 9]))), 5);
         assert_eq!(e.answered(RelayId(7), 5, Some(1), &FirstAnswer::Eose), None);
 
+        // A proxy that is down is a local fault, no evidence about the relay (docs/spec/census.md#refused).
+        let proxy_down = Err(Unopened {
+            reason: DialError::ProxyUnreachable,
+            kept: Kept::default(),
+            phases: Phases::default(),
+            peer: None,
+        });
+        let r = e.dial(&dial(Kind::Live, proxy_down), 5);
+        assert_eq!(
+            (r.status, r.reason, r.reason_text.as_str()),
+            (
+                CheckStatus::Unknown,
+                Some(CheckReason::Monitor),
+                "tor: proxy not reachable"
+            )
+        );
+
         // A refusal keeps its status, its headers and the address it reached; an IPv6 peer gives v6.
         let refused = Err(Unopened {
             reason: DialError::Http(429),

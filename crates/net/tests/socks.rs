@@ -124,8 +124,12 @@ mod socks {
         let net = replay(config(synthetic(1), 1, Vec::new())).await;
         let proxy = fake::Proxy::to(net.addr(0)).await;
         let sub = format!("relay.{ONION}");
+        // The largest name that a `CONNECT` can carry (RFC 1928, 5: one byte for its length).
+        let largest = format!("aa.{}{ONION}", "a.".repeat(95));
+        assert_eq!(largest.len(), 255);
         let relays = [
             (onion(), ONION, 80),
+            (url(&format!("ws://{largest}")), largest.as_str(), 80),
             (url(&format!("ws://{sub}:7777/nostr")), sub.as_str(), 7777),
         ];
         for (relay, name, port) in &relays {
@@ -182,8 +186,9 @@ mod socks {
             assert_eq!(names.count(), 0, "{want:?}");
         }
         let asked = proxy.requests();
-        assert!(asked[2..].iter().all(|r| r.name == ONION && r.head[3] == 3));
-        assert_eq!((asked.len(), refusing.requests().len()), (5, 3));
+        let (_, last) = asked.split_at(relays.len());
+        assert!(last.iter().all(|r| r.name == ONION && r.head[3] == 3));
+        assert_eq!((last.len(), refusing.requests().len()), (3, 3));
     }
 
     /// Property: a `wss` onion URL gets TLS inside the connection of the proxy, with the onion name in SNI and the
@@ -230,21 +235,26 @@ mod socks {
         assert!(hello.windows(name.len()).any(|w| w == name), "no SNI");
     }
 
-    /// Property: a proxy that takes no connection is a local fault: `tor: proxy not reachable`, reason `monitor`,
-    /// inside the open timeout, with no pause of the host. The same guard reaches the relay once the proxy listens.
+    /// Property: a proxy that takes no connection, or whose name has no address (a service of Compose that does not
+    /// run), is a local fault: `tor: proxy not reachable`, reason `monitor`, inside the open timeout, with no pause of
+    /// the host. The same guard reaches the relay once the proxy listens.
     #[tokio::test(start_paused = true)]
     async fn proxy_down_is_local() {
         let (socket, proxy) = closed();
         let (guard, names, table) = (tor(&proxy), Lookups::default(), table());
-        let start = Instant::now();
-        let failed = dial(&onion(), &guard, &names, &table, Kind::Live, MESSAGE_MAX)
-            .await
-            .unwrap_err();
-        assert!(start.elapsed() <= OPEN_TIMEOUT, "{:?}", start.elapsed());
-        assert_eq!(failed.reason, DialError::ProxyUnreachable);
-        assert_eq!(failed.to_string(), "tor: proxy not reachable");
-        assert_eq!(failed.reason.reason(), CheckReason::Monitor);
-        assert_eq!(table.paused(&onion()), None);
+        // A label has at most 63 bytes (RFC 1035, 2.3.4), so no resolver has an address for this name.
+        let no_name = tor(&format!("socks5h://{}:9050", "t".repeat(64)));
+        for guard in [&guard, &no_name] {
+            let start = Instant::now();
+            let failed = dial(&onion(), guard, &names, &table, Kind::Live, MESSAGE_MAX)
+                .await
+                .unwrap_err();
+            assert!(start.elapsed() <= OPEN_TIMEOUT, "{:?}", start.elapsed());
+            assert_eq!(failed.reason, DialError::ProxyUnreachable);
+            assert_eq!(failed.to_string(), "tor: proxy not reachable");
+            assert_eq!(failed.reason.reason(), CheckReason::Monitor);
+            assert_eq!(table.paused(&onion()), None);
+        }
 
         let net = replay(config(Vec::new(), 1, Vec::new())).await;
         let _proxy = fake::Proxy::on(

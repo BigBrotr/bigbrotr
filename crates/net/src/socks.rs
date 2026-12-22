@@ -82,10 +82,8 @@ impl fmt::Display for BadProxy {
 
 impl core::error::Error for BadProxy {}
 
-/// A connection to `host`:`port` through `proxy`, before `deadline`. A relay that the network does not reach is a
-/// failure of the relay: `PortClosed`, `Unreachable`, `Timeout`; so is a name longer than `NAME_MAX`. Every fault of
-/// the proxy is `ProxyUnreachable`: it takes no connection, answers no SOCKS5, closes before its answer, or says that
-/// it failed itself.
+/// A connection to `host`:`port` through `proxy`, before `deadline`. The failures are those of docs/spec/collect.md#tor,
+/// "What the proxy answers"; a name longer than `NAME_MAX` is `Unreachable`.
 // Not a parser: `host` is the host of a `RelayUrl`.
 pub(crate) async fn connect(
     proxy: &Proxy,
@@ -135,8 +133,7 @@ async fn open(proxy: &Proxy) -> Option<TcpStream> {
 
 /// The reason of a `CONNECT` that failed (RFC 1928, 6): the replies "connection refused", "host unreachable" and "TTL
 /// expired" are about the relay, and so is "general failure": a Tor that works gives it for an onion service that ends
-/// the stream and for a name with a wrong checksum, and a Tor with no network does not give it. Every other reply or
-/// answer is a fault of the proxy.
+/// the stream, and any Tor for a name with a wrong checksum. Every other reply or answer is a fault of the proxy.
 fn reason(e: &Error) -> DialError {
     match e {
         Error::ConnectionRefused => DialError::PortClosed,
