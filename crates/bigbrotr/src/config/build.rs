@@ -13,9 +13,6 @@ pub(super) fn not_applied(key: &str) -> Option<&'static str> {
     match key {
         "identity.name" => Some("no document of this build names its source (#702)"),
         "identity.licence" => Some("this build writes no export folder (#2397)"),
-        "census.canary" => {
-            Some("the census of this build runs no canary probe and stores each round ok (#1759)")
-        }
         "resources.connections" => Some(
             "collect of this build opens a live socket to every listed relay and caps no socket count (#645)",
         ),

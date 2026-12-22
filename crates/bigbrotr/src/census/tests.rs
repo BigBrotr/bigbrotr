@@ -77,10 +77,38 @@ async fn checks_dial() {
             id,
             &format!("ws://{name}:{}", net.addr(0).port()),
             id,
-            "up",
+            "unknown",
         ));
         nets.push(net);
     }
+    let answering = Server::spawn_on(
+        Ipv4Addr::new(127, 1, 4, 3),
+        Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap();
+    let canary = Canary::new(
+        &[canonical(&format!(
+            "ws://canary.dial.test:{}",
+            answering.addr(0).port()
+        ))
+        .unwrap()],
+        &[],
+        Box::new(|| {
+            let ip = IpAddr::V4(Ipv4Addr::new(127, 1, 4, 3));
+            Ok(Fixed(HashMap::from([(
+                "canary.dial.test".into(),
+                vec![ip],
+            )])))
+        }),
+    );
     let trap = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     trap.set_nonblocking(true).unwrap();
     names.insert(
@@ -88,7 +116,7 @@ async fn checks_dial() {
         vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
     );
     let trap_url = format!("ws://trap.dial.test:{}", trap.local_addr().unwrap().port());
-    relays.push(record::R::active(3, &trap_url, 3, "up"));
+    relays.push(record::R::active(3, &trap_url, 3, "unknown"));
     record::registry(&db, &relays, now).await;
 
     let ch = std::env::var("BB_TEST_CLICKHOUSE")
@@ -115,9 +143,8 @@ async fn checks_dial() {
     let store = db.store_as("census").await;
     let held = cycle::start(&store, &Wall).await.unwrap();
     let metrics = CensusMetrics::default();
-    // The rounds of one period of 30 min after the first slice: each `active` relay has one check point in it
-    // (docs/spec/census.md#pace, rule 1).
-    let last = (cycle::slice_end(now) + 30 * 60_000) / 1_000;
+    // An `active` `unknown` relay is due at once, so the first round checks the three.
+    let last = cycle::slice_end(now) / 1_000;
     let stop = async {
         while metrics.last_round_timestamp_seconds.get() < last {
             tokio::task::yield_now().await;
@@ -128,6 +155,7 @@ async fn checks_dial() {
         held,
         &net,
         None,
+        canary,
         &Jump(AtomicI64::new(now)),
         &metrics,
         bigbrotr_store::governor::Every::new(),
@@ -148,7 +176,6 @@ async fn checks_dial() {
             .map(|r| (r.1.clone(), r.2.clone(), r.3.clone()))
             .collect()
     };
-    // A relay whose check point falls in the first, partial slice has a second one in the last round.
     for (relay, n) in [(1, &nets[0]), (2, &nets[1])] {
         let kinds = of(relay);
         let opens = kinds.iter().filter(|k| k.0 == "open").count();

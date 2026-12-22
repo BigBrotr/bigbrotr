@@ -6,13 +6,13 @@ pub(crate) mod stages;
 mod text;
 
 use bigbrotr_core::doc::{
-    CollectRelays, CollectStatus, Disk, Governor as GovernorDoc, Lag, Memory, MemoryUse,
-    ProblemType, RoleState, Roles, SchemaVersions, Sought, StatusDoc, StatusFormat, Verdict,
-    VerdictState,
+    CollectRelays, CollectStatus, Governor as GovernorDoc, Lag, Memory, MemoryUse, ProblemType,
+    RoleState, Roles, SchemaVersions, Sought, StatusDoc, StatusFormat, Verdict, VerdictState,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
+use bigbrotr_store::disk::{self, Guards};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::Governor;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
@@ -21,7 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Class, Failure, Global, Out, StatusArgs, StatusCmd, Why};
-use crate::config::{Derived, Free};
+use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::render::form::{float, whole};
 use stages::{Collect, Inputs};
@@ -115,6 +115,9 @@ pub(crate) struct GovernorRow {
     pub(crate) reason: String,
     pub(crate) record_bytes: u64,
     pub(crate) volume_bytes: u64,
+    /// `disk_free_min` of the last governor tick, the one source of the disk thresholds (`guards`): the file gives
+    /// `"auto"` only its floor.
+    pub(crate) disk_free_min_bytes: u64,
 }
 
 /// The limits of the file that the rule and the text compare with, in bytes.
@@ -128,11 +131,6 @@ pub(crate) struct Limits {
     /// The global pace of new connections, a second.
     pub(crate) new_connections_per_second: usize,
     pub(crate) collect_memory: u64,
-    /// The four free-space thresholds of docs/spec/flow.md#disk.
-    pub(crate) alert: u64,
-    pub(crate) refuse: u64,
-    pub(crate) collection_stop: u64,
-    pub(crate) history_stop: u64,
 }
 
 /// Why no view: the rows hold no state of collect that a reader can trust.
@@ -142,22 +140,12 @@ pub(crate) enum Unread {
     NoRow,
     /// `stages.collect` does not parse, or holds values that no collect gives.
     Collect(String),
-    /// `stages.store` lacks a size that the governor writes with each row: a crashed or foreign writer.
+    /// `stages.store` lacks a size that the governor writes with each row: an older build, a crashed or foreign writer.
     Store(&'static str),
 }
 
 fn unsigned(v: i64) -> u64 {
     u64::try_from(v).unwrap_or(0)
-}
-
-/// `Free` against the volume: a share is of `volume` bytes.
-fn free_bytes(f: Free, volume: u64) -> u64 {
-    match f {
-        Free::Bytes(b) => b,
-        Free::BasisPoints(bp) => {
-            u64::try_from(u128::from(volume) * u128::from(bp) / 10_000).unwrap_or(u64::MAX)
-        }
-    }
 }
 
 /// The nearest-rank p95 of the chain times, seconds; `None` with no epoch.
@@ -189,7 +177,6 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             .and_then(serde_json::Value::as_u64)
     };
     let size = |key: &'static str| store(key).ok_or(Unread::Store(key));
-    let (record_bytes, volume_bytes) = (size("record_bytes")?, size("volume_bytes")?);
     let governor = GovernorRow {
         at_ms: unix_ms(g.at),
         credit: unsigned(g.credit),
@@ -205,10 +192,10 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         wanted: unsigned(g.wanted),
         guard: g.guard.as_str().to_owned(),
         reason: g.reason.clone(),
-        record_bytes,
-        volume_bytes,
+        record_bytes: size("record_bytes")?,
+        volume_bytes: size("volume_bytes")?,
+        disk_free_min_bytes: size("disk_free_min_bytes")?,
     };
-    let volume = governor.volume_bytes;
     let limits = Limits {
         bandwidth: derived.bandwidth.filter(|b| *b > 0),
         live_pool: derived.collect.live_bytes,
@@ -216,10 +203,6 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         cold_per_relay: derived.collect.cold_per_relay,
         new_connections_per_second: derived.new_connections_per_second,
         collect_memory: derived.split.collect,
-        alert: free_bytes(derived.disk.alert, volume),
-        refuse: free_bytes(derived.disk.refuse, volume),
-        collection_stop: free_bytes(derived.disk.collection_stop, volume),
-        history_stop: free_bytes(derived.disk.history_stop, volume),
     };
     let governor_doc = GovernorDoc {
         credit_ratio: governor.credit_ratio(),
@@ -292,15 +275,9 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             derived_s: collect.as_ref().map(|c| c.lag.derived_s),
             live_p95_s: collect.as_ref().map(|c| c.lag.live_p95_s),
         },
-        disk: Disk {
-            used_bytes: governor.record_bytes,
-            free_bytes: governor.disk_free,
-            refuse_bytes: limits.refuse,
-            collection_stop_bytes: limits.collection_stop,
-            history_stop_bytes: limits.history_stop,
-            // The 7-day growth comes with v0.3.
-            days_to_history_stop: None,
-        },
+        disk: governor
+            .guards()
+            .status(governor.record_bytes, governor.disk_free),
         memory: Memory {
             collect: collect.as_ref().map_or(
                 MemoryUse {
@@ -344,6 +321,11 @@ impl GovernorRow {
     /// The credit as a share of the cap; `None` when the cap is 0, so no share exists.
     pub(crate) fn credit_ratio(&self) -> Option<f64> {
         (self.cap > 0).then(|| (float(self.credit) / float(self.cap)).clamp(0.0, 1.0))
+    }
+
+    /// The four free-space thresholds of docs/spec/flow.md#disk, by the rule of the governor.
+    pub(crate) fn guards(&self) -> Guards {
+        disk::thresholds(self.disk_free_min_bytes)
     }
 }
 
@@ -622,8 +604,8 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// A part of the governor row that no governor writes: a crashed or foreign writer. `part` as the title names it:
-/// `the store` or `collect`.
+/// A part of the governor row that no governor of this build writes: an older build, a crashed or foreign writer.
+/// `part` as the title names it: `the store` or `collect`.
 fn status_row(part: &str, detail: String) -> Failure {
     Failure::new(
         Class::Runtime,

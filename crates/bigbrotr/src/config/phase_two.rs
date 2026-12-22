@@ -4,15 +4,16 @@
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
 use crate::render::form::{gb, gb_short, gb1, millions, thousands};
 
 use super::kinds::{Left, Rule};
 use super::{
-    AUTO_FLOOR, Collect, Config, Connections, Derived, DiskFreeMin, File, Finding, GB,
-    HISTORY_FLOOR, Load, MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split,
-    WORKING_MEMORY, Window, build, derived, kinds,
+    Collect, Config, Connections, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR, Load,
+    MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window, build,
+    derived, kinds,
 };
 
 impl File {

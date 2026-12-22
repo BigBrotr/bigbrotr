@@ -2,11 +2,11 @@
 //! type that `bigbrotr schema json` prints: core's, each `*Cmd`'s, and these.
 
 use bigbrotr_core::doc::{self as core_doc, Document};
-use bigbrotr_store::StoreCmd;
+use bigbrotr_store::{StoreCmd, disk};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::config::{self, Checked, Finding, Free, Relays, Setting, kinds};
+use crate::config::{self, Checked, DiskFreeMin, Finding, Relays, Setting, kinds};
 
 /// Every document type of the binary, by the name that `schema json` takes.
 pub(crate) fn documents() -> Vec<Document> {
@@ -198,7 +198,8 @@ pub(crate) struct CollectPlan {
     pub(crate) message_limit_bytes: u64,
 }
 
-/// The four free-space thresholds of `disk_free_min` (docs/spec/flow.md#disk).
+/// The four free-space thresholds that `disk_free_min` of the file gives before the first partition
+/// (docs/spec/flow.md#disk).
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct DiskPlan {
     /// The engine refuses inserts: × 1.
@@ -219,12 +220,21 @@ pub(crate) enum Threshold {
     Percent(f64),
 }
 
-impl From<Free> for Threshold {
-    fn from(free: Free) -> Threshold {
-        match free {
-            Free::Bytes(b) => Threshold::Bytes(b),
-            #[allow(clippy::as_conversions)] // at most 10,000 basis points: exact in f64
-            Free::BasisPoints(bp) => Threshold::Percent(bp as f64 / 100.0),
+impl DiskPlan {
+    pub(crate) fn of(min: DiskFreeMin) -> DiskPlan {
+        #[allow(clippy::as_conversions)] // at most 10,000 basis points: exact in f64
+        let percent = |basis_points: u64| Threshold::Percent(basis_points as f64 / 100.0);
+        let (value, unit): (u64, fn(u64) -> Threshold) = match min {
+            DiskFreeMin::Auto => (disk::AUTO_FLOOR, Threshold::Bytes),
+            DiskFreeMin::Bytes(b) => (b, Threshold::Bytes),
+            DiskFreeMin::Percent(p) => (u64::from(p) * 100, percent),
+        };
+        let g = disk::thresholds(value);
+        DiskPlan {
+            refuse: unit(g.refuse),
+            collection_stop: unit(g.collection),
+            history_stop: unit(g.history),
+            alert: unit(g.alert),
         }
     }
 }
@@ -314,12 +324,7 @@ impl ConfigCheckDoc {
                     max_event_size_bytes: c.max_event_size,
                     message_limit_bytes: d.message_limit,
                 },
-                DiskPlan {
-                    refuse: d.disk.refuse.into(),
-                    collection_stop: d.disk.collection_stop.into(),
-                    history_stop: d.disk.history_stop.into(),
-                    alert: d.disk.alert.into(),
-                },
+                DiskPlan::of(c.disk_free_min),
                 TrafficPlan {
                     bandwidth_bytes_per_s: d.bandwidth,
                     transfer_per_month_bytes: d.transfer_per_month,
