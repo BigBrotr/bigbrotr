@@ -354,8 +354,7 @@ async fn first_answer_of_the_live_req() {
             }
             other => panic!("{case}: want the first answer, got {other:?}"),
         }
-        // The `EOSE` after the challenge: the live session starts, and no second report came. (After an event the
-        // relay ignored `limit:0`: the `REQ` that replaces the subscription gets its own report.)
+        // The `EOSE` after the challenge: the live session starts, and no second report came.
         if want == FirstAnswer::Auth {
             let open = loop {
                 match run.next().await {

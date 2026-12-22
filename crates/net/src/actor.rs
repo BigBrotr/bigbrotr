@@ -739,8 +739,8 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
-    /// The relay answered `{"limit":0}` from its store: each live `REQ` to it asks from now (docs/spec/collect.md#live).
-    /// The live part sets it from the answer to its `REQ`; a probe sets it to what its step 1 got.
+    /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
+    /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
@@ -812,6 +812,9 @@ struct Running {
     skip: Option<Skipped>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
+    /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
+    /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
+    within: Option<Duration>,
     span: Span,
 }
 
@@ -979,6 +982,7 @@ impl<R> Ctx<R> {
             skips_stored: self.skips_stored,
             skip: None,
             sent: None,
+            within: None,
             span,
         }
     }

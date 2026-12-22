@@ -30,7 +30,7 @@ use super::{
 use crate::addr::{Kind, RequestSlot};
 use crate::auth::Nip42;
 use crate::dial::{DialError, Resolve, Socket};
-use crate::live::{Bucket, PAUSE_LIMIT, Pauses};
+use crate::live::{Bucket, PAUSE_LIMIT, Pauses, Stored};
 use crate::msg::{ClientMsg, Filter};
 
 /// A WebSocket ping goes out this long after the socket opened, and again after each ping.
@@ -38,7 +38,7 @@ const PING_EVERY: Duration = Duration::from_secs(60);
 /// Pings in a row that got no pong before the next ping time: the socket closes.
 const MISSED_PONGS: u32 = 2;
 /// With no `EOSE` this long after the live `REQ`, the live session starts at the next event.
-const EOSE_WAIT: Duration = Duration::from_secs(30);
+pub(super) const EOSE_WAIT: Duration = Duration::from_secs(30);
 /// The recovery `REQ` starts this long before the end of the live coverage: the usual clock error of relays and
 /// authors (start value).
 const RECOVERY_MARGIN_S: u64 = 120;
@@ -185,6 +185,8 @@ struct Live {
     unanswered: u32,
     /// The clock time of the last `REQ` (`EOSE_WAIT`).
     asked_at: Duration,
+    /// The events of its answer before `EOSE_WAIT`.
+    stored: Stored,
     /// With `Shared::evidence`: the last `REQ` while it has no first answer (`Report::Answered`).
     awaits: Option<Awaits>,
     filter: Filter,
@@ -218,6 +220,14 @@ struct Live {
 }
 
 impl Live {
+    /// An event of `sub` at the clock time `now` comes before the first answer: no `EOSE` came, and `EOSE_WAIT` has
+    /// not passed.
+    fn waits_at(&self, now: Duration) -> bool {
+        self.session.is_none()
+            && self.unanswered > 0
+            && now.saturating_sub(self.asked_at) < EOSE_WAIT
+    }
+
     /// `sub` is the id of this subscription, or of the one it replaced while no answer to it came yet.
     fn owns(&self, sub: &str) -> bool {
         sub == self.sub || (self.unanswered > 0 && self.old_sub.as_deref() == Some(sub))
@@ -477,6 +487,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             live: Live {
                 unanswered: 0,
                 asked_at: now,
+                stored: Stored::default(),
                 awaits: None,
                 filter: Filter::default(),
                 session: None,

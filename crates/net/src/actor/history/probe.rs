@@ -10,6 +10,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::refusal::Closed;
@@ -20,9 +21,10 @@ use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
 use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER};
-use crate::actor::{Running, created_at};
+use crate::actor::live::EOSE_WAIT;
+use crate::actor::{Running, created_at, unix_s};
 use crate::dial::Resolve;
-use crate::live::from_store;
+use crate::live::Stored;
 use crate::msg::{ClientMsg, Filter};
 use crate::probe::{self, Answers, End, Probed, Reconciliation, Step};
 use crate::walk::Fate;
@@ -58,33 +60,31 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let _ = reply.send(Probed { probe, steps });
     }
 
-    /// Each step that went out, in order, and whether the relay answered step 1 from its store (`from_store`), when
-    /// its answer tells. Step 4 goes out only after an empty step 3 and with an id to ask.
+    /// Each step that went out, in order, and whether the relay answered step 1 with a page of its store (`Stored`),
+    /// when its answer tells. Step 4 goes out only after an empty step 3 and with an id to ask.
     async fn steps(&mut self, ids: &[EventId]) -> Result<(Vec<Step>, Option<bool>), NoResult> {
-        let now = crate::actor::unix_s(self.ctx.shared.clock.unix_ms());
+        let now = unix_s(self.ctx.shared.clock.unix_ms());
         let mut steps = Vec::with_capacity(4);
 
         let filter = Filter {
             limit: Some(0),
             ..Filter::default()
         };
-        let (mut events, mut stored) = (0u64, false);
+        let mut stored = Stored::default();
+        let clock = self.ctx.shared.clock.clone();
         let live = self
             .step(
                 |sub| ClientMsg::Req { sub, filter },
                 0,
                 false,
-                |copy| {
-                    events = events.saturating_add(1);
-                    stored |= from_store(events, created_at(copy), now);
-                },
+                Some(EOSE_WAIT),
+                |copy| stored.event(created_at(copy), unix_s(clock.unix_ms())),
             )
             .await?;
-        // The store shows itself at its first old event; only the `EOSE` shows that none came.
-        let stored = match live {
-            Some((End::Eose, _)) => Some(stored),
-            _ => stored.then_some(true),
-        };
+        // Fewer old events than a page tell only when the relay said `EOSE` or had its 30 s.
+        let whole = live
+            .is_some_and(|(end, ms)| end == End::Eose || Duration::from_millis(ms) >= EOSE_WAIT);
+        let stored = (stored.is_page() || whole).then_some(stored.is_page());
         if let Some((end, ms)) = live {
             steps.push(Step::Live { end, ms });
         }
@@ -106,6 +106,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 |sub| ClientMsg::Req { sub, filter },
                 1,
                 false,
+                None,
                 |copy| {
                     events = events.saturating_add(1);
                     // An event of a kind at `skip` is an answer of the relay as any other: its `created_at` shows
@@ -147,6 +148,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 },
                 ids.len(),
                 true,
+                None,
                 |copy| {
                     if copy.is_ok_and(|copy| ids.contains(&copy.event().id)) {
                         served = served.saturating_add(1);
@@ -168,13 +170,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One `REQ` step on a new subscription, read to its end; `seen` gets each `EVENT` of it: the copy that passed
     /// admission, or why none did. The step reserves the worst case of `events` events before it goes out and holds it
     /// to its end (docs/spec/flow.md#permits, item 3). Its subscription is closed after it when the relay left it open.
-    /// `spot`: a spot check, whose copies of every kind pass the full verification (`EVERY_KIND`). `None`: the
-    /// request did not go out, as its send failed.
+    /// `spot`: a spot check, whose copies of every kind pass the full verification (`EVERY_KIND`). `within`:
+    /// `Running::within`. `None`: the request did not go out, as its send failed.
     async fn step(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
         events: usize,
         spot: bool,
+        within: Option<Duration>,
         mut seen: impl FnMut(Result<&Admitted, Reject>),
     ) -> Result<Option<(End, u64)>, NoResult> {
         self.may_go()?;
@@ -188,6 +191,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.ready(&mut reserve).await?;
         let mut sub = self.sub();
         let mut s = self.measure(Method::Req);
+        s.within = within;
         if spot {
             s.policy = Arc::clone(&EVERY_KIND);
         }

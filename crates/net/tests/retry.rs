@@ -899,10 +899,9 @@ mod retry {
     }
 
     /// No live `REQ` goes out during a pause of the host (docs/spec/collect.md#backoff, rule 2). A pause that begins
-    /// while the socket opens: the live `REQ` goes out at its end. A pause that begins while the relay sends its
-    /// stored answer to `limit:0`: at the `EOSE` the replacing `REQ` cannot go out, so the `req` session of those
-    /// events ends `refused`, the subscription closes, and the actor subscribes again at the pause end. Source of
-    /// truth: the frames the scripted relay reads, and their times.
+    /// while the socket opens: the live `REQ` goes out at its end. A pause that begins while the relay sends events
+    /// before its `EOSE`: the subscription stays open, and at the `EOSE` the live session starts with no new request,
+    /// in the pause or after it. Source of truth: the frames the scripted relay reads, and their times.
     #[tokio::test(start_paused = true)]
     async fn paused_live_asks_nothing() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -933,15 +932,24 @@ mod retry {
             .send(Message::text(r#"["EOSE","live"]"#))
             .await
             .unwrap();
-        let reports = held_until(&mut run, |r| matches!(r, Report::SessionEnd(_))).await;
-        let Some(Report::SessionEnd(end)) = reports.last() else {
-            unreachable!()
-        };
-        assert_eq!((end.session, end.status), (early.session, Status::Refused));
-        assert_eq!(read(&mut relay).await, r#"["CLOSE","live"]"#);
-        // A new subscription after the `CLOSE`, with an id of its own (docs/spec/collect.md#live).
-        assert_eq!(read(&mut relay).await, r#"["REQ","live-1",{"limit":0}]"#);
-        assert!(run.clock.unix_ms_at(Instant::now()) >= again.until_ms);
+        let reports = held_until(
+            &mut run,
+            |r| matches!(r, Report::SessionOpen(o) if o.method == Method::Live),
+        )
+        .await;
+        let end = reports.iter().find_map(|r| match r {
+            Report::SessionEnd(end) => Some(end),
+            _ => None,
+        });
+        let end = end.expect("the end of the early session");
+        assert_eq!(
+            (end.session, end.status),
+            (early.session, Status::Interrupted)
+        );
+        // The pause, and as long again.
+        let quiet = Duration::from_secs(2 * u64::from(again.wait_s));
+        let asked = tokio::time::timeout(quiet, read(&mut relay)).await;
+        assert!(asked.is_err(), "{asked:?}");
     }
 
     /// A rate `NOTICE` that refuses a history request leaves the subscription of the request open on the relay: the

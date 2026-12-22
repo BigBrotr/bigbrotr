@@ -971,13 +971,17 @@ impl Table {
     }
 
     /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`,
-    /// whatever budget is left.
-    pub fn pause(&self, relay: &RelayUrl, pause: Pause) {
+    /// whatever budget is left. The pause comes from another role, which counts a run of refusals of its own: its wait
+    /// can raise the wait of the run here and never lowers it (docs/spec/collect.md#backoff).
+    pub fn pause(&self, relay: &RelayUrl, mut pause: Pause) {
         let unix_ms = self.inner.clock.unix_ms();
-        let moved = self
-            .inner
-            .state()
-            .set_pause(relay, pause, unix_ms, &self.inner.metrics);
+        let mut state = self.inner.state();
+        let run = state
+            .host(relay, unix_ms, &self.inner.metrics)
+            .run_wait_s(unix_ms);
+        pause.wait_s = pause.wait_s.max(run);
+        let moved = state.set_pause(relay, pause, unix_ms, &self.inner.metrics);
+        drop(state);
         if moved {
             self.inner.room.notify_waiters();
         }

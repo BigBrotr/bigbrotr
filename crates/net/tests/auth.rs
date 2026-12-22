@@ -21,7 +21,9 @@ mod auth {
     use bigbrotr_core::{Access, Class, Event, Kind, KindPolicy, Level, Method, SessionId, Window};
     use bigbrotr_net::actor::{LiveSub, Report, SessionEnd, SessionOpen, Stop};
     use bigbrotr_net::auth::{CHALLENGE_MAX, OK_WAIT, event};
-    use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, keys, received, signed, synthetic};
+    use bigbrotr_replay::fixtures::{
+        SYNTHETIC_BASE, keys, received, signed, synthetic, synthetic_at,
+    };
     use bigbrotr_replay::{Class as Serves, Config, Hostile};
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::WebSocketStream;
@@ -740,7 +742,7 @@ mod auth {
         }
     }
 
-    /// A relay that answers `limit:0` from its store and then refuses the live `REQ` for AUTH: the `REQ` that goes out
+    /// A relay that answers `limit:0` with a page of its store and then refuses the live `REQ` for AUTH: the `REQ` that goes out
     /// once more after `OK true` asks from its own time, so the store does not come again behind AUTH.
     #[tokio::test(start_paused = true)]
     async fn stored_answer_before_the_refusal_comes_once() {
@@ -748,17 +750,15 @@ mod auth {
         let mut run = spawn_auth(relay.addr, None, Some(signer()));
         let mut conn = challenged(&relay, "c-1").await;
         assert_eq!(hear(&mut conn).await, r#"["REQ","live",{"limit":0}]"#);
-        let old = signed(
-            &keys()[0],
-            unix_s(BASE_MS) - 3_600,
-            Kind(1),
-            Vec::new(),
-            String::new(),
-        );
-        say_event(&mut conn, "live", &old).await;
+        let page = synthetic_at(200, unix_s(BASE_MS) - 3_600);
+        say_event(&mut conn, "live", &page[0]).await;
         let early = run.open().await;
         is(&early, Method::Req, Access::Anon);
-        copy(&mut run, &old, early.session).await;
+        copy(&mut run, &page[0], early.session).await;
+        for e in &page[1..] {
+            say_event(&mut conn, "live", e).await;
+            copy(&mut run, e, early.session).await;
+        }
         say(&mut conn, r#"["CLOSED","live","auth-required: sign in"]"#).await;
         let auth = hear(&mut conn).await;
         say(&mut conn, &ok(&auth, true, "")).await;
