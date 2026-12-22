@@ -37,6 +37,7 @@ use super::rows::{Rows, Seen};
 use super::stages::{self, Reading, Tally};
 use crate::config::{self, Derived};
 use crate::date::{now_ms, unix_ms};
+use crate::metrics::BigbrotrMetrics;
 use crate::render::form::ratio;
 
 /// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
@@ -347,12 +348,13 @@ pub(super) struct ChainOut {
 }
 
 /// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the
-/// pools of the actors, the counters of their sockets and the dedupe map.
+/// pools of the actors, the counters of their sockets and the dedupe map; and the gauges that it sets from the summary.
 pub(super) struct Summary {
     pub(super) tally: Tally,
     pub(super) pool: Pool,
     pub(super) net: NetMetrics,
     pub(super) map: SharedMap,
+    pub(super) gauges: BigbrotrMetrics,
 }
 
 /// The bytes that the sockets of the actors received, into the monthly transfer of the governor
@@ -659,6 +661,14 @@ impl Flow {
                 .set(i64::try_from(n).unwrap_or(i64::MAX));
         }
         let part = self.summary.tally.collect(unix_ms(at), &reading);
+        let gauges = &self.summary.gauges;
+        gauges
+            .live_lag_seconds
+            .set(self.summary.tally.live_lag_s(unix_ms(at)));
+        gauges
+            .relays_without_live
+            .set(part.relays.beyond_live_budget.into());
+        gauges.dedupe_hit_ratio.set(part.ingest.dedupe_hit_ratio);
         match serde_json::to_value(&part) {
             Ok(v) => {
                 self.collect.send_replace(v);

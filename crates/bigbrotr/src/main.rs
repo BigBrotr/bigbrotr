@@ -1,13 +1,5 @@
 //! The `bigbrotr` binary: parse, dispatch, map errors to exit codes (docs/spec/code.md#workspace).
 
-/// The documentation site, the one source of each of its URLs (docs/spec/product.md, "The documentation site URL"). A
-/// macro, so that `concat!` builds constants from it.
-macro_rules! site {
-    () => {
-        "https://bigbrotr.com"
-    };
-}
-
 mod alerts;
 mod census;
 mod cli;
@@ -103,7 +95,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             with_disk_free_min(cmd, global, config::seeds::Seeds::load),
             out,
         ),
-        // collect counts into the handles with #1286 (lane collect).
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
