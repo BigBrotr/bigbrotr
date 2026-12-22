@@ -173,6 +173,7 @@ async fn role_on(db: &TempDb, clock: &Moved, limits: governor::Limits) -> Role {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(store_chain::Wall),
+        stage: Arc::new(store_chain::Wall),
         checks: false,
         table: clock.wiring(),
     };
@@ -324,6 +325,7 @@ async fn collect_rows_are_checks() {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(store_chain::Wall),
+        stage: Arc::new(store_chain::Wall),
         checks: true,
         table: clock.wiring(),
     };
@@ -537,6 +539,7 @@ async fn open_row_fields() {
             hot: Hot::Every,
             cold_quota: store_chain::COLD_QUOTA_MAX,
             clock: Arc::new(store_chain::Wall),
+            stage: Arc::new(store_chain::Wall),
             checks: false,
             table: Some((
                 Table::with_cdn(Arc::clone(&clock), &NetMetrics::default(), cdn),

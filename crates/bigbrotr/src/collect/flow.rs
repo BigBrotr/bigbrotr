@@ -29,8 +29,10 @@ use bigbrotr_store::ops::prune;
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Ack, ColdBytes};
 use bigbrotr_store::{Error, Store, disk};
+use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::admit::SharedMap;
 use super::rows::{Rows, Seen};
 use super::stages::{self, Reading, Tally};
 use crate::config::{self, Derived};
@@ -345,11 +347,12 @@ pub(super) struct ChainOut {
 }
 
 /// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the
-/// pools of the actors and the counters of their sockets.
+/// pools of the actors, the counters of their sockets and the dedupe map.
 pub(super) struct Summary {
     pub(super) tally: Tally,
     pub(super) pool: Pool,
     pub(super) net: NetMetrics,
+    pub(super) map: SharedMap,
 }
 
 /// The bytes that the sockets of the actors received, into the monthly transfer of the governor
@@ -412,6 +415,10 @@ pub(super) struct Flow {
     pub(super) summary: Summary,
     /// The bytes of the sockets, given to the governor before its tick.
     pub(super) transfer: Transfer,
+    /// `bb_store_dedupe_entries`, set at each tick from `map_entries`.
+    pub(super) dedupe_entries: Gauge,
+    /// The ids of the dedupe map at the last tick that found the map free; `None` before the first.
+    pub(super) map_entries: Option<u64>,
     /// The `collect` part of the governor row: the governor writes the last value at its tick.
     pub(super) collect: watch::Sender<serde_json::Value>,
     /// The governor's `neg`, for the history runner (docs/spec/flow.md#neg).
@@ -645,7 +652,13 @@ impl Flow {
     /// and the read of the schema lock. An end of its connection between two ticks is read at once (`Schema::ended`).
     async fn tick(&mut self, store: &Store, at: SystemTime) {
         let seen = self.rows.tick(at).await;
-        let part = self.summary.tally.collect(unix_ms(at), &self.reading(seen));
+        let reading = self.reading(seen);
+        // The one set point of the gauge (docs/spec/flow.md#metrics): the part and the gauge come from the same read.
+        if let Some(n) = reading.map_entries {
+            self.dedupe_entries
+                .set(i64::try_from(n).unwrap_or(i64::MAX));
+        }
+        let part = self.summary.tally.collect(unix_ms(at), &reading);
         match serde_json::to_value(&part) {
             Ok(v) => {
                 self.collect.send_replace(v);
@@ -671,8 +684,14 @@ impl Flow {
     }
 
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
-    /// the chain, the sockets and the memory now.
-    fn reading(&self, seen: Seen) -> Reading {
+    /// the chain, the sockets, the memory and the ids of the dedupe map now.
+    fn reading(&mut self, seen: Seen) -> Reading {
+        // The read never waits for the map, as the actors' fingerprint lookup: a blocking read would hold the tick for
+        // as long as a window load holds the write lock. A tick that finds the map being written keeps the count of
+        // the tick before (docs/spec/flow.md#status).
+        if let Ok(map) = self.summary.map.try_read() {
+            self.map_entries = Some(u64::try_from(map.len()).unwrap_or(u64::MAX));
+        }
         let cold = self.cold.borrow();
         let net = &self.summary.net;
         let (received_live, received_other) = Transfer::of(net);
@@ -687,6 +706,7 @@ impl Flow {
             received_other,
             read_pause_s: net.read_pause_seconds.get(),
             memory: stages::memory(self.summary.tally.share()),
+            map_entries: self.map_entries,
         }
     }
 }

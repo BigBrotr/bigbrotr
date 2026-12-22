@@ -96,6 +96,7 @@ async fn day_quota_counts_socket_bytes() {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(store_chain::Wall),
+        stage: Arc::new(store_chain::Wall),
         checks: true,
         table: None,
     };
@@ -168,6 +169,7 @@ async fn day_quota_counts_socket_bytes() {
             hot: Hot::Every,
             cold_quota: store_chain::COLD_QUOTA_MAX,
             clock: Arc::new(store_chain::Wall),
+            stage: Arc::new(store_chain::Wall),
             checks: true,
             table: None,
         },

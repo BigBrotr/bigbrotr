@@ -21,7 +21,7 @@ use bigbrotr_core::permit::PoolKind;
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::{Class, EventId, Method, RelayId, SessionId, Window};
 use bigbrotr_net::actor::{Delivered, Dial, FirstAnswer, LocalSet, Report, Stop};
-use bigbrotr_net::addr::{Clock, Kind};
+use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Clock, Kind};
 use bigbrotr_net::dial::{DialError, Dns, Family, Kept};
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic};
 use bigbrotr_replay::{Class as ReplayClass, Header, Hostile, Nip77, Refusal};
@@ -131,9 +131,10 @@ async fn each_dial_reports_its_socket() {
     assert_eq!(table.host_sockets(&url), 0);
 }
 
-/// A dial that failed gives its reason: a name with no address fails at the lookup; an upgrade that a relay refuses
-/// with 429 keeps `Retry-After` and the other kept headers, and the refusal follows. Source of truth: the resolver of
-/// the test and the headers that the replay relay was told to send.
+/// A dial that failed gives its reason: a name with no address fails at the lookup, with no address; an upgrade that a
+/// relay refuses with 429 keeps `Retry-After` and the other kept headers and the address that TCP reached, and the
+/// refusal follows. Source of truth: the resolver of the test, the address of the replay relay, and the headers that
+/// it was told to send.
 #[tokio::test(start_paused = true)]
 async fn a_failed_dial_reports_its_reason() {
     let net = replay(config(Vec::new(), 1, Vec::new())).await;
@@ -142,6 +143,7 @@ async fn a_failed_dial_reports_its_reason() {
     let failed = next_dial(&mut run).await.outcome.unwrap_err();
     assert_eq!(failed.reason, DialError::Dns(Dns::NoName));
     assert_eq!(failed.kept, Kept::default());
+    assert_eq!(failed.peer, None);
     assert!(failed.phases.dns_ms.is_some() && failed.phases.tcp_ms.is_none());
     assert_eq!(net.counters(0).upgrades.len(), 0);
 
@@ -157,6 +159,7 @@ async fn a_failed_dial_reports_its_reason() {
     let mut run = spawn_evidence(hostile.addr(0));
     let refused = next_dial(&mut run).await.outcome.unwrap_err();
     assert_eq!(refused.reason, DialError::Http(429));
+    assert_eq!(refused.peer, Some(hostile.addr(0)));
     assert_eq!(
         refused.kept,
         Kept {
@@ -168,6 +171,89 @@ async fn a_failed_dial_reports_its_reason() {
     );
     assert!(refused.phases.upgrade_ms.is_some());
     assert!(matches!(run.next().await, Report::Refused { .. }));
+}
+
+/// The `at` of a dial is the instant at which the table counted it, not the start of its wait in the table: a live
+/// dial that waits for the pause of its host is at the end of the pause, and one that waits for the new connections
+/// of the hour of its relay is in the next UTC hour, the hour that the table counted it in (docs/spec/census.md#pace,
+/// step 6: "the instant of its count in the shared budget"); so is a dial that the relay then refuses with 429 on the
+/// upgrade. A dial that fails at the lookup was never counted, so it is at its start. Source of truth: the pause that
+/// the test set, the UTC hour of `BASE_MS` by hand (860 s into it), the upgrade time that the replay relay counts, and
+/// the paused clock at the spawn of the actor.
+#[tokio::test(start_paused = true)]
+async fn a_dial_is_at_its_count() {
+    let next_hour_ms = BASE_MS - 860_000 + 3_600_000;
+
+    // A name with no address: no count, no wait; the start of the dial.
+    let net = replay(config(Vec::new(), 1, Vec::new())).await;
+    let mut run = spawn_evidence(net.addr(0));
+    *run.address.lock().unwrap() = None;
+    let unresolved = next_dial(&mut run).await;
+    assert_eq!(
+        unresolved.outcome.unwrap_err().reason,
+        DialError::Dns(Dns::NoName)
+    );
+    assert_eq!(unresolved.at_ms, BASE_MS);
+
+    // The hour of the relay is spent, then the relay refuses the upgrade: the row is in the hour of its count.
+    let refuse = Hostile::Refuse(Refusal::Upgrade {
+        status: 429,
+        retry_after_s: None,
+        headers: Vec::new(),
+    });
+    let hostile = replay(config(Vec::new(), 0, vec![refuse])).await;
+    let mut run = spawn_evidence(hostile.addr(0));
+    for _ in 0..CONNECTIONS_PER_RELAY {
+        drop(
+            run.table
+                .try_admit(&run.url, &[hostile.addr(0)], Kind::Other)
+                .unwrap(),
+        );
+    }
+    let refused = next_dial(&mut run).await;
+    let reported_ms = run.clock.unix_ms();
+    assert_eq!(refused.outcome.unwrap_err().reason, DialError::Http(429));
+    assert!(
+        next_hour_ms <= refused.at_ms && refused.at_ms <= reported_ms,
+        "{} not in [{next_hour_ms}, {reported_ms}]",
+        refused.at_ms
+    );
+
+    let net = replay(config(Vec::new(), 1, Vec::new())).await;
+    let mut run = spawn_evidence(net.addr(0));
+    let until_ms = BASE_MS + 600_000;
+    run.table.pause(
+        &run.url,
+        Pause {
+            until_ms,
+            wait_s: 600,
+        },
+    );
+    let paused = next_dial(&mut run).await;
+    assert_eq!(paused.kind, Kind::Live);
+    let upgraded = run.clock.unix_ms_at(net.counters(0).upgrades[0]);
+    assert!(
+        until_ms <= paused.at_ms && paused.at_ms <= upgraded,
+        "{} not in [{until_ms}, {upgraded}]",
+        paused.at_ms
+    );
+
+    let net = replay(config(Vec::new(), 1, Vec::new())).await;
+    let mut run = spawn_evidence(net.addr(0));
+    for _ in 0..CONNECTIONS_PER_RELAY {
+        drop(
+            run.table
+                .try_admit(&run.url, &[net.addr(0)], Kind::Other)
+                .unwrap(),
+        );
+    }
+    let spent = next_dial(&mut run).await;
+    let upgraded = run.clock.unix_ms_at(net.counters(0).upgrades[0]);
+    assert!(
+        next_hour_ms <= spent.at_ms && spent.at_ms <= upgraded,
+        "{} not in [{next_hour_ms}, {upgraded}]",
+        spent.at_ms
+    );
 }
 
 /// Race: a dial that waits for the pause of its host when `stop` comes tried no connection and gives no report.
