@@ -22,7 +22,7 @@ const QUOTA: u64 = 4_096;
 /// The sightings of `relay` by `method` in the record.
 async fn sightings(db: &TempDb, relay: RelayId, method: &str) -> u64 {
     db.clickhouse()
-        .query("SELECT count() FROM sightings WHERE relay = ? AND method = ?")
+        .query("SELECT count() FROM sightings FINAL WHERE relay = ? AND method = ?")
         .bind(relay.0)
         .bind(method)
         .fetch_one()
@@ -34,7 +34,7 @@ async fn sightings(db: &TempDb, relay: RelayId, method: &str) -> u64 {
 async fn live_sighting(db: &TempDb, relay: RelayId, id: EventId) -> bool {
     db.clickhouse()
         .query(
-            "SELECT count() FROM sightings WHERE relay = ? AND method = 'live' AND id = unhex(?)",
+            "SELECT count() FROM sightings FINAL WHERE relay = ? AND method = 'live' AND id = unhex(?)",
         )
         .bind(relay.0)
         .bind(hex::encode(id.0))

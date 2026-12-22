@@ -385,7 +385,7 @@ async fn collect_rows_are_checks() {
     let stopped_ms = clock.unix_ms();
     let req: u64 = db
         .clickhouse()
-        .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'req'")
+        .query("SELECT count() FROM sightings FINAL WHERE relay = ? AND method = 'req'")
         .bind(walker.0)
         .fetch_one()
         .await
@@ -798,7 +798,7 @@ async fn live_row_per_bucket() {
         let db = &db;
         async move {
             db.clickhouse()
-                .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'live'")
+                .query("SELECT count() FROM sightings FINAL WHERE relay = ? AND method = 'live'")
                 .bind(relay.0)
                 .fetch_one::<u64>()
                 .await
