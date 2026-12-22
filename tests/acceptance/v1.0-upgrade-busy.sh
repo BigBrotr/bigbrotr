@@ -2,7 +2,7 @@
 # v1.0 exit, row 12 of docs/EXIT.md#v1.0: upgrade during a backup, at size (docs/spec/deploy.md#upgrade, "Two versions
 # never write at the same time"). The upgrade of row 11 (v1.0-upgrade.sh) while `backup run` copies a base of its
 # record. Two modes:
-#   sh tests/acceptance/v1.0-upgrade-busy.sh start   installs the build of the v0.10 tag as row 11 does, in
+#   sh tests/acceptance/v1.0-upgrade-busy.sh start   installs the build of the tag 0.1.0 as row 11 does, in
 #                                                    $ACC_WORK/upgrade-busy-v1.0, and writes RUN_START (Unix ms)
 #   sh tests/acceptance/v1.0-upgrade-busy.sh         the check, at least 24 h (86,400 s) after RUN_START
 # The check:
@@ -44,7 +44,7 @@ ACC_NAME=v1.0-upgrade-busy
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need docker "docker compose" gh git jq sha256sum python3
-PREV_TAG=v0.10.0
+PREV_TAG=v0.1.0
 COLLECT_S=86400
 RESUME_S=300
 BACKUP_DIR=/var/tmp/bigbrotr-acceptance/upgrade-busy-v1.0

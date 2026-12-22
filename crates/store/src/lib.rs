@@ -215,7 +215,7 @@ impl fmt::Display for Error {
             },
             Error::Changed { engine, file } => write!(
                 f,
-                "migrations/{engine}/{file}: another build made this database, and no build before 0.10.0 keeps \
+                "migrations/{engine}/{file}: another build made this database, and no build before 0.1.0 keeps \
                  data: stop the installation, delete the folder BIGBROTR_DATA (./data by default) and start again"
             ),
             Error::Newer {
