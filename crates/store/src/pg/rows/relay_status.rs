@@ -110,7 +110,7 @@ const TICK: [&str; 27] = [
     "wanted",
     "invalid",
     "silence_closes",
-    "sole_source",
+    "seen_on_no_other",
 ];
 const JSONB: [&str; 2] = ["spot_checks_day", "invalid"];
 
@@ -144,7 +144,7 @@ pub struct Tick {
     pub wanted: Option<i32>,
     pub invalid: Option<serde_json::Value>,
     pub silence_closes: Option<i32>,
-    pub sole_source: Option<f32>,
+    pub seen_on_no_other: Option<f32>,
 }
 
 impl Tick {
@@ -178,7 +178,7 @@ impl Tick {
             wanted: None,
             invalid: None,
             silence_closes: None,
-            sole_source: None,
+            seen_on_no_other: None,
         }
     }
 }
@@ -300,7 +300,7 @@ pub async fn upsert_changed(
             &t.wanted,
             &invalid,
             &t.silence_closes,
-            &t.sole_source,
+            &t.seen_on_no_other,
         ];
         written += c
             .execute(&statement, &params)
@@ -364,7 +364,7 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         wanted: get(r, t(23), at)?,
         invalid: json(r, t(24), at)?,
         silence_closes: get(r, t(25), at)?,
-        sole_source: get(r, t(26), at)?,
+        seen_on_no_other: get(r, t(26), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,

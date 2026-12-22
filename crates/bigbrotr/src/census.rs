@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::Net;
+use bigbrotr_census::installation::Installation;
 use bigbrotr_census::{CensusCmd, cycle, status};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};

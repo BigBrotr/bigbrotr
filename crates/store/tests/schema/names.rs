@@ -1,0 +1,383 @@
+//! The names, the types and the NULLs of the views of `bb`, and the list `bb.help` (docs/spec/data.md#views).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use bigbrotr_store::testkit::TempDb;
+
+use crate::fixture;
+
+/// The words that DuckDB 2.0.1 refuses as a column name with no quotes: its `duckdb_keywords()` of the categories
+/// `reserved` and `type_function`.
+const DUCKDB_WORDS: &str = "all analyse analyze and any array as asc asymmetric both case cast check collate column \
+    constraint create default deferrable desc describe distinct do else end except false fetch for foreign from group \
+    having in initially intersect into lambda lateral leading limit not null offset on only or order pivot \
+    pivot_longer pivot_wider placing primary qualify references returning select show some summarize symmetric table \
+    then to trailing true union unique unpivot using variadic when where window with \
+    anti asof at authorization binary by collation columns concurrently cross freeze full generated glob ilike inner \
+    is isnull join left like map natural notnull outer overlaps positional right semi similar struct tablesample \
+    try_cast tuple unpack verbose";
+
+/// The type of each column name, by the rule "Names and types" of the section: one name has one type in every view.
+const TYPES: &[(&str, &str)] = &[
+    ("absent_as_of", "Nullable(DateTime64(3))"),
+    ("access", "String"),
+    ("alias_of", "Nullable(String)"),
+    ("answers", "String"),
+    ("as_of", "Nullable(Date)"),
+    ("asked_at", "DateTime64(3)"),
+    ("canon", "UInt32"),
+    ("canon_removed", "Nullable(UInt32)"),
+    ("cause", "Nullable(String)"),
+    ("checked_at", "DateTime64(3)"),
+    ("claim", "Enum8"),
+    ("content", "Nullable(String)"),
+    ("content_bytes", "UInt32"),
+    ("cost", "String"),
+    ("created_at", "UInt64"),
+    ("delay_ms", "Nullable(Int64)"),
+    ("discovered_at", "DateTime64(3)"),
+    ("discovered_source", "String"),
+    ("epoch", "UInt32"),
+    ("example", "String"),
+    ("family", "Enum8"),
+    ("first_seen", "DateTime64(3)"),
+    ("health", "Nullable(Enum8)"),
+    ("id", "String"),
+    ("import_id", "Nullable(UInt16)"),
+    ("insert_day", "Date"),
+    ("kept_months", "Array(Date)"),
+    ("kind", "UInt16"),
+    ("level", "Enum8"),
+    ("method", "String"),
+    ("ms", "Nullable(UInt32)"),
+    ("network", "Enum8"),
+    ("outcome", "Enum8"),
+    ("parameters", "Nullable(String)"),
+    ("presence", "String"),
+    ("proof", "String"),
+    ("pubkey", "String"),
+    ("reason", "Nullable(String)"),
+    ("relay", "String"),
+    ("relay_id", "UInt32"),
+    ("round_outcome", "Nullable(Enum8)"),
+    ("session", "UInt64"),
+    ("sessions", "UInt64"),
+    ("sig", "Nullable(String)"),
+    ("state", "Nullable(Enum8)"),
+    ("state_reason", "Nullable(String)"),
+    ("status", "Enum8"),
+    ("t_from", "UInt64"),
+    ("t_to", "UInt64"),
+    ("table_name", "String"),
+    ("tags", "Array(Array(String))"),
+    ("type", "Enum8"),
+    ("updated", "DateTime64(3)"),
+    ("url", "String"),
+    ("view", "String"),
+];
+
+/// The columns of a view whose type is not the one of `TYPES`: the state of a derived table is never missing, the id of
+/// a session is its number, and `bb.session` keeps the enums of its table.
+const OTHER_TYPES: &[(&str, &str, &str)] = &[
+    ("derived_state", "state", "Enum8"),
+    ("session", "id", "UInt64"),
+    ("session", "access", "Enum8"),
+    ("session", "method", "Enum8"),
+];
+
+/// Values for the parameters of each lookup view.
+const ARGS: &[(&str, &str)] = &[
+    ("event_by_id", "(id = '00')"),
+    ("sightings_of", "(id = '00')"),
+    ("events_of", "(author = '00', kinds = [])"),
+    ("feed", "(kind = 1)"),
+    ("tagged", "(name = 't', value = 'x')"),
+    ("coverage", "(relay = 'x', method = 'req', access = 'anon')"),
+    (
+        "presence",
+        "(relay = 'x', id = '00', at = '2026-12-01 00:00:00.000')",
+    ),
+    ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
+];
+
+/// `ty` with the values of an enum left out: `Nullable(Enum8('a' = 1))` is `Nullable(Enum8)`.
+fn without_values(ty: &str) -> String {
+    match ty.split_once("Enum8(") {
+        Some(("", _)) => "Enum8".to_owned(),
+        Some((before, _)) => format!("{before}Enum8)"),
+        None => ty.to_owned(),
+    }
+}
+
+fn section_of_views() -> String {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/data.md");
+    let data = std::fs::read_to_string(data).unwrap();
+    let section = data.split("<a id=\"views\"></a>").nth(1).unwrap();
+    section.split("<a id=").next().unwrap().to_owned()
+}
+
+/// The columns that the table of docs/spec/data.md#views gives each view of `built`. A row of another view, and a
+/// row that adds the columns of a later release (`gains`), are left out; so are the three marks of `bb.event`, which
+/// the row dates v0.4. `bb.session` has the columns of the table, `sessions`, with `url` and `relay_id` for `relay`.
+fn specified(
+    section: &str,
+    built: &BTreeSet<String>,
+    sessions: &[String],
+) -> BTreeMap<String, Vec<String>> {
+    let quoted = |cell: &str| -> Vec<String> {
+        cell.split('`')
+            .skip(1)
+            .step_by(2)
+            .flat_map(|list| list.split(", "))
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in section.lines().filter(|l| l.starts_with("| `bb.")) {
+        let cells: Vec<&str> = line.trim_matches('|').split(" | ").map(str::trim).collect();
+        let views = quoted(cells[0]);
+        let name = |v: &str| v["bb.".len()..].split('(').next().unwrap().to_owned();
+        if cells[2].starts_with("gains") || !built.contains(&name(&views[0])) {
+            continue;
+        }
+        // the first list of the cell: what follows in brackets explains a column
+        let columns = match cells[2] {
+            "as `bb.event`" => out["event"].clone(),
+            cell if cell.starts_with("the columns of `sessions`") => {
+                let mut columns = sessions.to_vec();
+                let at = columns.iter().position(|c| c == "relay").unwrap();
+                columns.splice(at..=at, ["url".to_owned(), "relay_id".to_owned()]);
+                columns
+            }
+            cell => quoted(cell.split(" (").next().unwrap())
+                .into_iter()
+                .filter(|c| {
+                    !["deletion_requested", "expired", "vanish_requested"].contains(&c.as_str())
+                })
+                .collect(),
+        };
+        out.insert(name(&views[0]), columns);
+    }
+    out
+}
+
+/// The columns of each view of `bb`, name and type: from `system.columns` for a view that takes no parameters, by
+/// `DESCRIBE` as the user `reader` for a lookup view.
+async fn migrated(db: &TempDb) -> BTreeMap<String, Vec<(String, String)>> {
+    crate::canon_loader(db).await;
+    let views: Vec<(String, bool)> = db
+        .clickhouse()
+        .query(
+            "SELECT substring(name, 4), notEmpty(parameterized_view_parameters) FROM system.tables \
+             WHERE database = currentDatabase() AND engine = 'View' AND startsWith(name, 'bb_')",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let mut out = BTreeMap::new();
+    for (view, lookup) in views {
+        let columns: Vec<(String, String)> = if lookup {
+            let args = ARGS.iter().find(|(v, _)| *v == view).unwrap().1;
+            type Describe = (String, String, String, String, String, String, String);
+            let rows: Vec<Describe> = db
+                .clickhouse_as(&db.reader().await)
+                .query(&fixture::views(
+                    db,
+                    &format!("DESCRIBE (SELECT * FROM bb.{view}{args})"),
+                ))
+                .fetch_all()
+                .await
+                .unwrap();
+            rows.into_iter().map(|r| (r.0, r.1)).collect()
+        } else {
+            db.clickhouse()
+                .query(
+                    "SELECT name, type FROM system.columns WHERE database = currentDatabase() \
+                     AND table = concat('bb_', ?) ORDER BY position",
+                )
+                .bind(&view)
+                .fetch_all()
+                .await
+                .unwrap()
+        };
+        out.insert(view, columns);
+    }
+    out
+}
+
+// Property: each view has the columns that the table of the specification lists, in that order, each with the type
+// that its name has in every view, and no column has a name that DuckDB, the engine of the same views over an export,
+// refuses without quotes. Source of truth: the table of docs/spec/data.md#views, the types above, written from the
+// rules under it, and the keyword list of DuckDB 2.0.1.
+#[tokio::test]
+async fn views_have_vocabulary_names() {
+    let db = TempDb::new().await;
+    let migrated = migrated(&db).await;
+    let built: BTreeSet<String> = migrated.keys().cloned().collect();
+    let names: BTreeMap<String, Vec<String>> = migrated
+        .iter()
+        .map(|(view, columns)| (view.clone(), columns.iter().map(|c| c.0.clone()).collect()))
+        .collect();
+    let sessions: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'sessions' \
+             ORDER BY position",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(names, specified(&section_of_views(), &built, &sessions));
+
+    let refused: BTreeSet<&str> = DUCKDB_WORDS.split_whitespace().collect();
+    for (view, columns) in &migrated {
+        for (column, ty) in columns {
+            assert!(!refused.contains(column.as_str()), "bb.{view}.{column}");
+            let other = OTHER_TYPES
+                .iter()
+                .find(|(v, c, _)| v == view && c == column);
+            let of_name = TYPES.iter().find(|(c, _)| c == column).map(|t| t.1);
+            match other.map(|t| t.2).or(of_name) {
+                Some(want) => assert_eq!(without_values(ty), want, "bb.{view}.{column}"),
+                // the counts of a session, which no other view has
+                None => assert_eq!(view, "session", "bb.{view}.{column} has no type here"),
+            }
+        }
+    }
+}
+
+// Property: a view gives NULL where a value is missing, never 0, '' or the year 1970: `ended` and `remote_ids` of an
+// open `req` session, `state`, `health`, `state_reason` and `alias_of` of a URL with no log row, `import_id` of a
+// sighting of this installation, `reason` of a check that is ok, `canon_removed` with no removed month and `as_of` of
+// a table with no day; the value stands where there is one. `insert_day <= '2026-12-01'` selects by date with no
+// cast, on both sides of the day. Source of truth: the fixture (sessions 25 and 71 are open, relay 2 has no log row,
+// one import sighting; 20,788 is 2026-12-01) and the rule "No sentinel" of docs/spec/data.md#views.
+#[tokio::test]
+async fn no_sentinel() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    db.clickhouse()
+        .query(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+             VALUES ('kind_day', 0, 1, 1, 0, [0, 1, 202610], 'rebuilding', now64(3))",
+        )
+        .execute()
+        .await
+        .unwrap();
+    let null = |sql: &'static str| {
+        let db = &db;
+        async move { fixture::rows(db, sql).await }
+    };
+    let text = |rows: &[&str]| rows.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        null("SELECT toString(id) FROM bb.session WHERE ended IS NULL ORDER BY id").await,
+        text(&["25", "71"]),
+        "the open sessions"
+    );
+    assert_eq!(
+        null("SELECT DISTINCT toString(method) FROM bb.session WHERE remote_ids IS NOT NULL").await,
+        text(&["neg"])
+    );
+    assert_eq!(
+        null(
+            "SELECT toString(relay_id) FROM bb.relay WHERE state IS NULL AND health IS NULL \
+             AND state_reason IS NULL AND round_outcome IS NULL AND alias_of IS NULL AND relay_id = 2"
+        )
+        .await,
+        text(&["2"]),
+        "the URL with no log row"
+    );
+    assert_eq!(
+        null("SELECT DISTINCT concat(method, ' ', toString(assumeNotNull(import_id))) FROM bb.sighting WHERE import_id IS NOT NULL")
+            .await,
+        text(&["import 1"])
+    );
+    assert_eq!(
+        null("SELECT toString(count()) FROM bb.sighting WHERE import_id IS NULL").await,
+        text(&["9"]),
+        "the sightings of this installation"
+    );
+    assert_eq!(
+        null("SELECT DISTINCT toString(status) FROM bb.relay_check_latest WHERE reason IS NULL")
+            .await,
+        text(&["ok"])
+    );
+    assert_eq!(
+        null(
+            "SELECT concat(table_name, ' ', toString(kept_months)) FROM bb.derived_state \
+             WHERE as_of IS NULL AND canon_removed IS NULL"
+        )
+        .await,
+        text(&["kind_day ['1970-01-01','2040-01-01','2026-10-01']"])
+    );
+
+    // 2026-12-01 is day 20,788: INS_OLD, the day of the old sighting of E5, is before it; INS and INS_NEW are after it
+    assert_eq!(
+        null("SELECT concat(relay, ' ', toString(insert_day)) FROM bb.sighting WHERE insert_day <= '2026-12-01'").await,
+        text(&["wss://a.example 2026-09-04"])
+    );
+    assert_eq!(
+        null("SELECT toString(count()) FROM bb.event WHERE insert_day > '2026-12-01'").await,
+        text(&["7"])
+    );
+    assert_eq!(
+        null("SELECT toString(count()) FROM bb.event WHERE insert_day <= '2026-12-01'").await,
+        text(&["1"])
+    );
+}
+
+// Property: `bb.help` has one row for each view of `bb`, itself too, and no other; the family is `lookup` exactly for
+// a view that takes parameters, and the row names those parameters with their types; the example of each row reads its
+// view and runs as the user `reader`, on an empty record and on the fixture. Source of truth: `system.tables` of the
+// engine (the views and their parameters).
+#[tokio::test]
+async fn help_lists_every_view() {
+    let db = TempDb::new().await;
+    crate::canon_loader(&db).await;
+    let views: Vec<(String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT name, arrayStringConcat(arraySort(arrayMap(p -> concat(p.1, ' ', p.2), \
+             CAST(parameterized_view_parameters, 'Array(Tuple(String, String))'))), ', ') FROM system.tables \
+             WHERE database = currentDatabase() AND engine = 'View' ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    type Row = (String, String, Option<String>, String, String, String);
+    let help: Vec<Row> = db
+        .clickhouse_as(&db.reader().await)
+        .query(&fixture::views(
+            &db,
+            "SELECT view, toString(family), parameters, answers, cost, example FROM bb.help ORDER BY view",
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    let listed: Vec<(String, String)> = help
+        .iter()
+        .map(|(view, _, parameters, ..)| {
+            let mut parameters: Vec<&str> = parameters.iter().flat_map(|p| p.split(", ")).collect();
+            parameters.sort();
+            let name = view.strip_prefix(&format!("{}.", db.name())).unwrap();
+            (name.to_owned(), parameters.join(", "))
+        })
+        .collect();
+    assert_eq!(listed, views);
+    for filled in [false, true] {
+        if filled {
+            fixture::write(&db).await;
+        }
+        for (view, family, parameters, answers, cost, example) in &help {
+            assert_eq!(family == "lookup", parameters.is_some(), "{view}");
+            assert!(!answers.is_empty() && !cost.is_empty(), "{view}");
+            assert!(example.contains(&format!(" FROM {view}")), "{example}");
+            db.clickhouse_as(&db.reader().await)
+                .query_raw(&format!("SELECT count() FROM ({example})"))
+                .fetch_one::<u64>()
+                .await
+                .unwrap_or_else(|e| panic!("{example}: {e}"));
+        }
+    }
+}

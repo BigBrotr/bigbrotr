@@ -14,6 +14,7 @@ use std::net::SocketAddr;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use bigbrotr_census::installation::Installation;
 use bigbrotr_store::testkit::TempDb;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -22,6 +23,8 @@ use common::role::{Collect as Role, DEADLINE, clickhouse_admin_url, clickhouse_u
 
 /// "bbcensus", the census key as docs/spec/data.md#postgresql writes it.
 const KEY: i64 = 0x626263656e737573;
+/// An installation whose canary probe starts at the boundary, with no delay.
+const STILL: Installation = Installation::new(22886);
 
 /// The environment of the census service: ClickHouse as the user `census`, the metrics endpoints on a free port of
 /// 127.0.0.1, which the log line "metrics endpoints listen" names; a file with a list of relays, so the census
@@ -517,7 +520,7 @@ mod status {
         assert_eq!(read(&env(&db))["relays"], doc["relays"]);
 
         let store = db.store_as("census").await;
-        let held = cycle::start(&store, &bigbrotr_store::chain::Wall)
+        let held = cycle::start(&store, &bigbrotr_store::chain::Wall, STILL)
             .await
             .unwrap();
         let pid = holder(&db).await.unwrap();
@@ -649,7 +652,7 @@ mod health {
 
         // The loop of the role on a clock that the test moves, from the wall clock on.
         let store = db.store_as("census").await;
-        let held = cycle::start(&store, &bigbrotr_store::chain::Wall)
+        let held = cycle::start(&store, &bigbrotr_store::chain::Wall, STILL)
             .await
             .unwrap();
         let first = held.first();
@@ -922,8 +925,8 @@ mod pace {
         pub(super) ids: Vec<i32>,
     }
 
-    /// `relays` replay relays that answer `EOSE`, each on a host and an address of its own, registered `active` · `up`
-    /// in `db`; the checks of the round `[started, finished)` with the table paced at `gap`, from the wall time
+    /// `relays` replay relays that answer `EOSE`, each on a host and an address of its own, registered in `db` with no
+    /// round yet, so all are due at once; the checks of the round `[started, finished)` with the table paced at `gap`, from the wall time
     /// `base_ms`. The paused clock moves to the next turn only while each check in flight waits for one: every relay
     /// that upgraded has sent its `EOSE`, and the checks that sleep or upgraded fill the places of the round
     /// (`PARALLEL`, each place taken again when its check ends). So no open, read or close timeout of a check runs
@@ -990,7 +993,7 @@ mod pace {
             coordination,
             gap,
         );
-        let mut checks = Checks::new(&net, None);
+        let mut checks = Checks::new(&net, STILL, None);
         let first = Instant::now();
         let drive = async {
             loop {
@@ -1030,7 +1033,7 @@ mod pace {
         }
     }
 
-    /// Registers `url` as an `active` · `up` relay of its own host; returns its id.
+    /// Registers `url` as an `active` · `unknown` relay of its own host, due at the start of the round; returns its id.
     async fn registered(db: &TempDb, url: &str) -> i32 {
         let host = bigbrotr_core::url::canonical(url)
             .unwrap()
@@ -1041,7 +1044,7 @@ mod pace {
                 "WITH h AS (INSERT INTO host (name, network) VALUES ($2, 'clearnet') RETURNING id) \
                  INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) \
-                 SELECT $1, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM h RETURNING id",
+                 SELECT $1, 1, h.id, 'clearnet', 'active', 'unknown', now(), now(), 'seed' FROM h RETURNING id",
                 &[&url, &host],
             )
             .await

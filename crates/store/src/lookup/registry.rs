@@ -71,7 +71,7 @@ pub(super) struct Registered {
     pub(super) status_at_ms: Option<i64>,
     pub(super) refused_until_ms: Option<i64>,
     pub(super) refused_since_ms: Option<i64>,
-    pub(super) sole_source: Option<f32>,
+    pub(super) seen_on_no_other: Option<f32>,
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
     pub(super) auth_required: bool,
     /// The heartbeat of the census (`role_status`): none before its first tick and after a clean stop. It comes in the
@@ -100,7 +100,8 @@ impl Registered {
 }
 
 const COLUMNS: &str = "r.id, r.url, r.network, r.state, r.health, coalesce(l.reason, ''), a.url, h.id, h.name, \
-     r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, s.sole_source, \
+     r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, \
+     s.seen_on_no_other, \
      s.auth_required, t.at \
      FROM relay r \
      JOIN host h ON h.id = r.host \
@@ -194,7 +195,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         status_at_ms: ms(13)?,
         refused_until_ms: ms(14)?,
         refused_since_ms: ms(15)?,
-        sole_source: get(r, 16, at)?,
+        seen_on_no_other: get(r, 16, at)?,
         auth_required: get::<Option<bool>>(r, 17, at)? == Some(true),
         census_at_ms: ms(18)?,
     })
