@@ -14,6 +14,7 @@ pub mod reconcile;
 pub mod repair;
 pub mod restore;
 pub mod scrub;
+pub mod stop;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -24,11 +25,12 @@ use bigbrotr_core::doc::Document;
 use serde::Serialize;
 
 use self::backup::target::Target;
+use self::stop::Stop;
 use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
 use crate::pg::Again;
 use crate::pg::rows::marked_day::Locator;
-use crate::{Error, Store, pg_error};
+use crate::{Error, Store, interrupt, pg_error};
 
 /// The locators that the chain writes, that a mark names and that `rebuild` rebuilds
 /// (docs/spec/data.md#locators). `by_arrival` (v0.4) is never marked: it is written with the bodies.
@@ -63,7 +65,8 @@ pub struct Facts {
     /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
     /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
-    /// `None`: no target, a setup gap (docs/spec/deploy.md#backup).
+    /// `None` or empty: no target, a setup gap (docs/spec/deploy.md#backup). Compose gives an empty variable for a
+    /// line that `.env` does not have.
     pub backup_url: Option<String>,
     /// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, by default `/run/secrets/backup_credentials`.
     pub credentials: PathBuf,
@@ -92,13 +95,57 @@ impl Default for Facts {
 }
 
 impl Facts {
+    fn backup_url(&self) -> Option<&str> {
+        self.backup_url.as_deref().filter(|url| !url.is_empty())
+    }
+
     /// The target of `backup_url`, with the S3 credentials of `credentials`; no target is a refusal.
     pub fn target(&self) -> Result<Target, Error> {
-        let url = self.backup_url.as_deref().ok_or_else(|| Error::BackupRefused {
-            reason: "no backup target: BIGBROTR_BACKUP_URL is not set".to_owned(),
-            fix: "set BIGBROTR_BACKUP_URL in .env, then bigbrotr config env (docs/spec/deploy.md#backup)".to_owned(),
-        })?;
+        let url = self.backup_url().ok_or(Error::NoBackupTarget)?;
         Target::parse(url, || backup::credentials_in(&self.credentials))
+    }
+
+    /// The target of `--from`, else of `backup_url`. `--from` names the target of a new host before `.env` does
+    /// (docs/spec/cli.md#backup). Once `.env` names one, that is the target of the host: maintain backs up to it and
+    /// writes it into the one collection `bb_backup` of the host before each backup. So another `--from` is refused. A
+    /// `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`, never the
+    /// folder of a flag: with no `BIGBROTR_BACKUP_URL`, `--from` takes `s3://` only.
+    pub fn target_from(&self, from: Option<&str>) -> Result<Target, Error> {
+        let Some(url) = from else {
+            return self.target();
+        };
+        let refused = |reason: &str, fix: &str| Error::BackupRefused {
+            reason: reason.to_owned(),
+            fix: fix.to_owned(),
+        };
+        match self.backup_url() {
+            Some(set) if set == url => self.target(),
+            Some(_) => Err(refused(
+                "--from names another target than BIGBROTR_BACKUP_URL: every backup and restore of this host goes \
+                 through the one ClickHouse collection bb_backup, and another target in it would move a backup that \
+                 runs now",
+                "leave out --from: the command reads BIGBROTR_BACKUP_URL; for another target, set \
+                 BIGBROTR_BACKUP_URL to it in .env, then bigbrotr config env",
+            )),
+            None if url.starts_with("file://") => Err(refused(
+                "--from takes an s3:// target: a file:// target is the folder that bigbrotr config env mounts at \
+                 /backups from BIGBROTR_BACKUP_URL",
+                "set BIGBROTR_BACKUP_URL to the file:// target in .env, then bigbrotr config env \
+                 (docs/spec/deploy.md#backup)",
+            )),
+            // A refusal names the flag that gave the URL.
+            None => {
+                Target::parse(url, || backup::credentials_in(&self.credentials)).map_err(
+                    |e| match e {
+                        Error::BackupRefused { reason, fix } => Error::BackupRefused {
+                            reason: reason.replace("BIGBROTR_BACKUP_URL", "--from"),
+                            fix: fix.replace("BIGBROTR_BACKUP_URL in .env", "--from"),
+                        },
+                        other => other,
+                    },
+                )
+            }
+        }
     }
 
     /// The checked configuration file, or the refusal of a command that needs its `disk_free_min` (exit 2). The
@@ -126,6 +173,9 @@ pub enum OpsCmd {
         /// Read every insert day of the record again, in place of the stored checks of the closed days
         #[arg(long)]
         full: bool,
+        /// Exit 3 when a warning is found, as on a problem
+        #[arg(long)]
+        strict: bool,
         #[arg(skip)]
         facts: Facts,
     },
@@ -140,8 +190,8 @@ pub enum OpsCmd {
     },
     /// Drop whole created_at months of the record (docs/spec/cli.md#prune)
     Prune(prune::Args),
-    /// Restore a backup into empty engines (<id> · --list)
-    // Boxed: three options and `Facts` make it the largest command, and `StoreCmd` holds `OpsCmd` inline.
+    /// Restore a backup into empty engines (<id>)
+    // Boxed: its options and `Facts` make it the largest command, and `StoreCmd` holds `OpsCmd` inline.
     Restore(Box<restore::Args>),
 }
 
@@ -154,8 +204,22 @@ pub enum OpsReport {
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
     Prune(prune::PruneDoc),
+    RestorePlan(Box<restore::PlanDoc>),
     Restore(Box<restore::RestoreDoc>),
 }
+
+/// What a command that runs long says before its first step: its plan, whose last line is `stop`
+/// (docs/spec/cli.md#output).
+#[derive(Debug)]
+pub enum Plan {
+    /// Of `restore`: the plan of `restore --dry-run`, with its `stop`.
+    Restore(Box<restore::PlanDoc>),
+    /// Of a command whose one choice is on its command line.
+    Stop(Stop),
+}
+
+/// The caller of a command takes its plan here, to print it before the work starts.
+pub type Begin<'a> = &'a mut (dyn FnMut(&Plan) + Send);
 
 impl OpsCmd {
     /// The document types of these commands, and `BACKUP.json` (`backup`), the manifest that `backup run` writes at the
@@ -206,27 +270,77 @@ impl OpsCmd {
             major: 1,
             schema: || schemars::schema_for!(restore::RestoreDoc),
         },
+        Document {
+            name: "restore.plan",
+            major: 1,
+            schema: || schemars::schema_for!(restore::PlanDoc),
+        },
     ];
 
-    /// Each command first opens the PostgreSQL connection of the store again when it ended (`open_postgres`); each but
-    /// `doctor`, which reports the schema itself, and `restore`, whose engines are empty on a new host, then reads the
-    /// ledgers.
+    /// The command for a caller that prints no plan.
     pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
+        self.run_with(store, &mut |_| {}).await
+    }
+
+    /// Each command first opens the PostgreSQL connection of the store again when it ended (`open_postgres`); each but
+    /// `doctor`, which reports the schema itself, and `restore` and `backup list`, which run on the empty engines of a
+    /// new host (docs/spec/deploy.md#restore, step 6), then reads the ledgers. `begin` gets the plan of a command that
+    /// runs long; Ctrl-C ends such a command with `Error::Interrupted`.
+    pub async fn run_with(self, store: &Store, begin: Begin<'_>) -> Result<OpsReport, Error> {
         open_postgres(store).await?;
-        if !matches!(self, OpsCmd::Doctor { .. } | OpsCmd::Restore(_)) {
+        if !matches!(
+            self,
+            OpsCmd::Doctor { .. }
+                | OpsCmd::Restore(_)
+                | OpsCmd::Backup(backup::BackupCmd::List { .. })
+        ) {
             unmigrated(store).await?;
         }
         match self {
-            OpsCmd::Backup(cmd) => cmd.run(store).await.map(OpsReport::Backup),
-            OpsCmd::Doctor { full, facts } => doctor::run(store, full, &facts)
-                .await
-                .map(|d| OpsReport::Doctor(Box::new(d))),
+            OpsCmd::Backup(cmd) => cmd.run(store, begin).await.map(OpsReport::Backup),
+            OpsCmd::Doctor {
+                full,
+                strict,
+                facts,
+            } => {
+                let stop = full.then(Stop::read_only);
+                if let Some(stop) = &stop {
+                    begin(&Plan::Stop(stop.clone()));
+                }
+                let mut doc = read_only("doctor", doctor::run(store, full, &facts)).await?;
+                doc.ok &= !strict || doc.summary.warn == 0;
+                doc.stop = stop;
+                Ok(OpsReport::Doctor(Box::new(doc)))
+            }
             OpsCmd::Reconcile => reconcile::run(store).await.map(OpsReport::Reconcile),
-            OpsCmd::Scrub { sample } => scrub::run(store, sample).await.map(OpsReport::Scrub),
+            OpsCmd::Scrub { sample } => {
+                let stop = Stop::read_only();
+                begin(&Plan::Stop(stop.clone()));
+                let mut doc = read_only("scrub", scrub::run(store, sample)).await?;
+                doc.stop = Some(stop);
+                Ok(OpsReport::Scrub(doc))
+            }
             OpsCmd::Prune(args) => prune::run(store, args).await.map(OpsReport::Prune),
-            OpsCmd::Restore(args) => args.run(store).await,
+            OpsCmd::Restore(args) => args.run(store, begin).await,
         }
     }
+}
+
+/// `work` of a command that writes nothing, until Ctrl-C.
+async fn read_only<T>(
+    command: &str,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    interrupt::until(interrupt::ctrl_c(), work)
+        .await
+        .unwrap_or_else(|| {
+            Err(Error::Interrupted {
+                done: format!(
+                    "{command} stopped before its end: it writes nothing, so nothing was changed"
+                ),
+                fix: "run it again".to_owned(),
+            })
+        })
 }
 
 impl OpsReport {
@@ -239,6 +353,7 @@ impl OpsReport {
             OpsReport::Reconcile(_) => true,
             OpsReport::Scrub(s) => s.ok,
             OpsReport::Prune(p) => p.ok,
+            OpsReport::RestorePlan(p) => p.ok,
             OpsReport::Restore(r) => r.ok,
         };
         if ok { 0 } else { 3 }

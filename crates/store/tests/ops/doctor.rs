@@ -34,6 +34,7 @@ use super::{
 async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
     let report = OpsCmd::Doctor {
         full: false,
+        strict: false,
         facts: Default::default(),
     }
     .run(db.store())
@@ -234,6 +235,7 @@ async fn epoch_during_the_run_is_no_fault() {
     let mut run = tokio::spawn(async move {
         OpsCmd::Doctor {
             full: false,
+            strict: false,
             facts: Default::default(),
         }
         .run(&doctor_store)
@@ -2396,6 +2398,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
         .unwrap();
     let e = OpsCmd::Doctor {
         full: false,
+        strict: false,
         facts: Default::default(),
     }
     .run(db.store())
@@ -2826,4 +2829,40 @@ async fn disk_guards() {
         ["free_bytes", "free_ratio"]
     );
     assert_eq!(report.exit_code(), 0);
+}
+
+// Property (test `doctor::strict_counts_warnings`): with collect stopped and no clean stop, `doctor` finds one warning
+// and no problem: it exits 0 with `ok` true, and `doctor --strict` exits 3 with `ok` false and the same findings. With
+// the clean stop in place both exit 0. Source of truth: docs/spec/cli.md#exit-codes, the `batch` row and the mark
+// written here.
+#[tokio::test]
+async fn strict_counts_warnings() {
+    let db = TempDb::new().await;
+    let doctor = async |strict: bool| {
+        let report = OpsCmd::Doctor {
+            full: false,
+            strict,
+            facts: Default::default(),
+        }
+        .run(db.store())
+        .await
+        .unwrap();
+        let code = report.exit_code();
+        let OpsReport::Doctor(doc) = report else {
+            panic!("not a doctor document")
+        };
+        (code, doc)
+    };
+    batch_on(&mut db.writer().await, 1, D).await;
+    let (code, doc) = doctor(false).await;
+    assert_eq!((code, doc.ok), (0, true), "{:?}", doc.findings);
+    assert_eq!((doc.summary.warn, doc.summary.fail), (1, 0));
+    let (code, strict) = doctor(true).await;
+    assert_eq!((code, strict.ok), (3, false));
+    assert_eq!(strict.findings, doc.findings);
+
+    super::clean_stop(&db).await;
+    for strict in [false, true] {
+        assert_eq!(doctor(strict).await.0, 0, "strict {strict}");
+    }
 }

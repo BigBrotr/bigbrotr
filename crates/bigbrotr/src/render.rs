@@ -23,6 +23,7 @@ pub(crate) mod event;
 pub(crate) mod form;
 pub(crate) mod inert;
 pub(crate) mod migrate;
+pub(crate) mod plan;
 pub(crate) mod relay;
 pub(crate) mod sql;
 pub(crate) mod status;
@@ -396,6 +397,7 @@ pub(crate) fn ops(report: &OpsReport, style: &Style) -> String {
         OpsReport::Backup(Report::Run(doc)) => doc.render(Marks::PIPE),
         OpsReport::Backup(Report::Verify(doc)) => doc.render(Marks::PIPE),
         OpsReport::Backup(Report::List(doc)) => backup::list(doc, style, &mut Listing::default()),
+        OpsReport::RestorePlan(doc) => plan::restore(doc, style),
         OpsReport::Restore(doc) => doc.render(Marks::PIPE),
     }
 }
@@ -742,6 +744,7 @@ mod tests {
         DoctorDoc {
             format: DoctorFormat::V1,
             ok: findings.is_empty(),
+            stop: None,
             engines: Engines {
                 clickhouse: engine("26.8.59.11"),
                 postgres: engine("18.1"),
@@ -1000,6 +1003,7 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
         ScrubDoc {
             format: ScrubFormat::V1,
             ok: bad == 0,
+            stop: None,
             checked: 167_425_709,
             bad,
             bad_id: bad,

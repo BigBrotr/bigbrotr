@@ -25,7 +25,7 @@ use serde_json::Value;
 pub use self::cell::Cell;
 use self::cell::{Shape, csv_text, json_string};
 use crate::migrations::secret::read_secret;
-use crate::{Error, Store};
+use crate::{Error, Store, interrupt};
 
 /// The read-only user of the operator and its settings profile (docs/spec/api.md#sql-limits).
 pub const USER: &str = "reader";
@@ -185,28 +185,23 @@ pub async fn run(
 
 /// The file of `--out` that `write` gives, or `Error::Interrupted` at Ctrl-C (docs/spec/cli.md#exit-codes, 130): the
 /// write is dropped, so its new file goes, the file that was at `path` stays, and the closed connection ends the query
-/// (`cancel_http_readonly_queries_on_client_close`). A handler that does not start leaves the write to its end. The
-/// handler is ready before the statement goes out: Ctrl-C at any time of the run stops it.
+/// (`cancel_http_readonly_queries_on_client_close`).
 async fn until_interrupted(
     path: &Path,
     write: impl Future<Output = Result<Written, Error>>,
 ) -> Result<Written, Error> {
-    let interrupt = async {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
-        }
-    };
-    tokio::select! {
-        biased;
-        () = interrupt => Err(Error::Interrupted {
-            done: format!(
-                "Ctrl-C stopped sql before its rows were written: nothing was written to {}, and a file that was there \
-                 is as it was",
-                path.display()
-            ),
-        }),
-        written = write => written,
-    }
+    interrupt::until(interrupt::ctrl_c(), write)
+        .await
+        .unwrap_or_else(|| {
+            Err(Error::Interrupted {
+                done: format!(
+                    "Ctrl-C stopped sql before its rows were written: nothing was written to {}, and a file that was \
+                     there is as it was",
+                    path.display()
+                ),
+                fix: "run it again".to_owned(),
+            })
+        })
 }
 
 /// ClickHouse's own Parquet of the statement, written to `path` as it comes.

@@ -19,7 +19,8 @@ pub use parts::{Parts, broken_parts};
 
 use super::progress::{self, Bar};
 use super::prune::Run;
-use super::{Facts, PER_PARTITION, reconcile};
+use super::stop::Stop;
+use super::{Facts, PER_PARTITION, reconcile, restore};
 use crate::migrations::{self, Mode, Step};
 use crate::pg::lock;
 use crate::pg::rows::epoch_journal::{self, Journal};
@@ -32,8 +33,11 @@ use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 pub struct DoctorDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: DoctorFormat,
-    /// No finding is a problem.
+    /// No finding is a problem and, with `--strict`, none a warning.
     pub ok: bool,
+    /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<Stop>,
     pub engines: Engines,
     pub schema: Schemas,
     /// `null` while a migration is pending: the record tables may not exist yet.
@@ -203,7 +207,8 @@ pub struct Finding {
     pub fix: Vec<String>,
 }
 
-/// An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0.
+/// An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0, and 3 with
+/// `--strict`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -269,7 +274,10 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
             full,
             disk_free_min: facts.config.as_ref().map(|c| c.disk_free_min),
             clickhouse_share: facts.config.as_ref().map(|c| c.clickhouse_share),
-            target: facts.backup_url.as_ref().map(|_| facts.target()),
+            target: match facts.target() {
+                Err(Error::NoBackupTarget) => None,
+                read => Some(read),
+            },
         },
     )
     .await
@@ -335,6 +343,10 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
     } else {
         None
     };
+    let restoring = match restore::marked(store.postgres()).await? {
+        Some(id) => Some((id, lock::held(store.postgres(), lock::Key::BACKUP).await?)),
+        None => None,
+    };
     let volume = disk::volume(store).await?;
     let guards = match disk_free_min {
         Some(min) => Some(disk::thresholds(
@@ -350,6 +362,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         engines,
         schema,
         record,
+        restoring,
         DiskFree {
             free_bytes: volume.free,
             free_ratio: volume.free_ratio(),
@@ -366,17 +379,37 @@ impl DoctorDoc {
         engines: Engines,
         schema: Schemas,
         record: Option<Record>,
+        // The backup of the mark `restore_mark`, and whether its restore runs now.
+        restoring: Option<(String, bool)>,
         disk: DiskFree,
         backup: Option<backup::Read>,
     ) -> DoctorDoc {
         let mut findings = schema.findings();
         let mut checks = 4;
-        let mut warn = 0;
         let backup = backup.map(|read| {
             checks += 1;
             findings.extend(read.finding);
             read.state
         });
+        match &restoring {
+            Some((id, true)) => findings.push(Finding {
+                key: "data".to_owned(),
+                severity: Severity::Warning,
+                detail: restore::running(id),
+                fix: vec!["wait for its end, then run doctor again".to_owned()],
+            }),
+            // The record is whole by none of the checks below: a partition that was not restored leaves no trace in it.
+            Some((id, false)) => {
+                checks += 1;
+                findings.push(Finding {
+                    key: "data".to_owned(),
+                    severity: Severity::Problem,
+                    detail: restore::stopped(id),
+                    fix: vec![restore::AGAIN.to_owned()],
+                });
+            }
+            None => {}
+        }
         let running = record.as_ref().and_then(|r| r.prune.clone());
         if let Some(run) = &running {
             findings.push(Finding {
@@ -388,7 +421,6 @@ impl DoctorDoc {
                         .to_owned(),
                 ],
             });
-            warn += 1;
         }
         if let Some(r) = &record {
             checks += 7 + u32::from(r.parts.is_some());
@@ -404,7 +436,6 @@ impl DoctorDoc {
             }
             for cut in &r.cuts {
                 findings.push(cut.finding());
-                warn += 1;
             }
             if let Some((d, at)) = &r.unclean {
                 // `collect-unclean-stop` (docs/spec/cli.md#doctor): every later day stays open, so no check of them is
@@ -419,7 +450,6 @@ impl DoctorDoc {
                     ),
                     fix: vec!["docker compose start collect".to_owned()],
                 });
-                warn += 1;
             }
             if r.detached > 0 {
                 findings.push(Finding {
@@ -453,13 +483,11 @@ impl DoctorDoc {
                 });
             }
         }
-        let fail = u32::try_from(
-            findings
-                .iter()
-                .filter(|f| f.severity == Severity::Problem)
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
+        let of = |severity: Severity| {
+            u32::try_from(findings.iter().filter(|f| f.severity == severity).count())
+                .unwrap_or(u32::MAX)
+        };
+        let (warn, fail) = (of(Severity::Warning), of(Severity::Problem));
         let (data, invariants, invariants_checked_to, detached_parts, parts) = match record {
             Some(r) => (
                 Some(r.data),
@@ -473,6 +501,7 @@ impl DoctorDoc {
         DoctorDoc {
             format: DoctorFormat::V1,
             ok: fail == 0,
+            stop: None,
             engines,
             schema,
             data,
@@ -616,7 +645,8 @@ fn invariant_finding(invariant: Invariant, n: u64, days: &[Day]) -> Finding {
     }
 }
 
-async fn engines(store: &Store) -> Result<Engines, Error> {
+/// Both engines answer: an engine that does not is an error.
+pub(crate) async fn engines(store: &Store) -> Result<Engines, Error> {
     let clickhouse: String = store
         .clickhouse()
         .query("SELECT version()")

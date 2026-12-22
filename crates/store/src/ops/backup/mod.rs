@@ -27,12 +27,12 @@ use self::target::{Target, failed, safe_segment};
 use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
 use super::bulk::{self, Ids};
 use super::page::Page;
-use super::{Facts, Hooks};
+use super::{Begin, Facts, Hooks, Plan, restore};
 use crate::disk::DiskFreeMin;
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::{backup_proof, job};
-use crate::{Error, Store, ch_error, pg_error};
+use crate::{Error, Store, ch_error, interrupt, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
@@ -68,9 +68,12 @@ pub enum BackupCmd {
         #[arg(skip)]
         facts: Facts,
     },
-    /// The complete backups at BIGBROTR_BACKUP_URL, newest first
+    /// The complete backups at the target, newest first
     #[command(after_help = "Examples:\n  bigbrotr backup list --json --all | jq -c '.items[]'")]
     List {
+        /// An s3:// backup target, before .env names BIGBROTR_BACKUP_URL
+        #[arg(long, value_name = "URL")]
+        from: Option<String>,
         #[command(flatten)]
         page: Page,
         #[arg(skip)]
@@ -110,7 +113,7 @@ impl BackupCmd {
     /// files: that file, which the check has just read, so a failed read or a path that is not a regular file is a
     /// refusal (`read_again`); and the `.env` of the working folder (the install folder in the `cli` container) when
     /// it exists (`read_env`).
-    pub async fn run(self, store: &Store) -> Result<Report, Error> {
+    pub async fn run(self, store: &Store, begin: Begin<'_>) -> Result<Report, Error> {
         match self {
             BackupCmd::Run { tag, facts } => {
                 let checked = facts.config("backup run")?;
@@ -144,15 +147,24 @@ impl BackupCmd {
                     lock_wait: LOCK_WAIT,
                     sample: verify::SAMPLE,
                 };
-                verify::run(store, &facts.target()?, id.as_deref(), scope, &v)
-                    .await?
-                    .into_doc()
-                    .map(Report::Verify)
+                let target = facts.target()?;
+                let stop = all.then(verify::stop);
+                if let Some(stop) = &stop {
+                    begin(&Plan::Stop(stop.clone()));
+                }
+                let hooks = Hooks::default();
+                let ctrl_c = interrupt::ctrl_c();
+                let mut doc =
+                    verify::run_until(store, &target, id.as_deref(), scope, &v, hooks, ctrl_c)
+                        .await?
+                        .into_doc()?;
+                doc.stop = stop;
+                Ok(Report::Verify(doc))
             }
             // One page: `--all` is the walk of the binary, which runs this command once a page.
-            BackupCmd::List { page, facts } => {
-                let after = page.cursor.as_deref();
-                list::page(store, &facts.target()?, page.rows(), after)
+            BackupCmd::List { from, page, facts } => {
+                let target = facts.target_from(from.as_deref())?;
+                list::page(store, &target, page.rows(), page.cursor.as_deref())
                     .await
                     .map(Report::List)
             }
@@ -552,6 +564,14 @@ impl Lock {
     ) -> Result<Lock, Error> {
         let mut lock = Lock::bare(store, wait).await?;
         let pg = lock.pg();
+        // Under the lock no restore runs, so a mark is of one that stopped: its record is a part of a backup, and no
+        // backup of it may stand at the target as a whole one.
+        if let Some(id) = restore::marked(pg).await? {
+            return Err(Error::BackupRefused {
+                reason: restore::stopped(&id),
+                fix: restore::AGAIN.to_owned(),
+            });
+        }
         // A running row whose lock nobody held belongs to a dead process.
         let now = SystemTime::now();
         job::fail_running(pg, job::BACKUP, now).await?;
@@ -641,19 +661,18 @@ async fn manifest_of(target: &Target, id: &str) -> Result<Option<Manifest>, Erro
 }
 
 /// The backup of `all` (`manifests`) that `id` names: the one with this id, else the newest one with this tag
-/// (docs/spec/cli.md#backup). With none, exit 4; `list` is the command that prints the backups at `target`.
+/// (docs/spec/cli.md#backup). With none, exit 4.
 pub(crate) fn named<'a>(
     all: &'a [Manifest],
     id: &str,
     target: &Target,
-    list: &str,
 ) -> Result<&'a Manifest, Error> {
     all.iter()
         .find(|m| m.id == id)
         .or_else(|| all.iter().rev().find(|m| m.tag.as_deref() == Some(id)))
         .ok_or_else(|| Error::BackupNotFound {
             detail: format!("no complete backup {id} at {}", target.shown()),
-            fix: format!("bigbrotr {list} names the complete backups"),
+            fix: "bigbrotr backup list names the complete backups".to_owned(),
         })
 }
 

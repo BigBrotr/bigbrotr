@@ -424,6 +424,7 @@ fn rebuilt(
     RebuildDoc {
         format: RebuildFormat::V1,
         ok: true,
+        stop: crate::rebuild::stop(),
         table: table.to_owned(),
         statistics,
         months: months

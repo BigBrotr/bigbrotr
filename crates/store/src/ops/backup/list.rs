@@ -54,12 +54,6 @@ pub struct Item {
 /// `cursor-filter-mismatch` (docs/spec/api.md#errors), as every list.
 pub const NOT_ITS_CURSOR: &str = "the cursor is not one of the backups at this target";
 
-/// Every complete backup on one page (`restore --list`).
-pub async fn run(store: &Store, target: &Target) -> Result<ListDoc, Error> {
-    let ids = target.children("backups").await?;
-    Ok(read(store, target, &ids, usize::MAX).await?.0)
-}
-
 /// The page of `limit` backups older than the one of the cursor `after`, the `next` of an earlier page. It reads the
 /// manifests of the page and one more, so `next` is `null` on the last page. A backup that ends between two pages is
 /// newer than each backup of the first page, so no later page has it.
@@ -121,7 +115,7 @@ async fn read(
 /// The piece of the last proof of each partition, where it passed.
 async fn ok_pieces(store: &Store) -> Result<BTreeMap<(String, String), String>, Error> {
     let pg = store.postgres();
-    // `restore --list` on a new host runs on empty engines: no `backup_proof` table, so no proof
+    // `backup list` on a new host runs on empty engines: no `backup_proof` table, so no proof
     // (docs/spec/deploy.md#restore, step 6).
     let proofs: bool = pg
         .query_one("SELECT to_regclass('backup_proof') IS NOT NULL", &[])

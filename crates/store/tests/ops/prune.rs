@@ -438,7 +438,7 @@ async fn kept_tables(db: &TempDb) -> BTreeMap<String, (u64, u64)> {
             "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree' \
              AND NOT has(?, name)",
         )
-        .bind(PRUNED)
+        .bind(&PRUNED[..])
         .fetch_all()
         .await
         .unwrap();
@@ -446,7 +446,7 @@ async fn kept_tables(db: &TempDb) -> BTreeMap<String, (u64, u64)> {
     for table in tables {
         let rows = ch
             .query(&format!(
-                "SELECT count(), sum(cityHash64(*)) FROM `{table}`"
+                "SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM `{table}`"
             ))
             .fetch_one()
             .await
@@ -2580,7 +2580,8 @@ async fn level_rewrites_in_place() {
     );
     let text = plan.render(Marks::PIPE);
     assert!(
-        text.contains("plan     kind 4 full → lean · 12 rows in 4 partitions (2024-11 → 2025-02)"),
+        text.contains("plan     kind 4 full → lean · 12 rows in 4 partitions\n")
+            && text.contains("4 partitions (2024-11 → 2025-02),\n"),
         "{text}"
     );
     assert!(
