@@ -646,9 +646,10 @@ async fn collect_reads_error_counts() {
 }
 
 /// A ClickHouse server of its own: a container of the image of compose.yaml, with the storage policies of its
-/// `clickhouse-storage` config and the health check of its service, on a free port of 127.0.0.1. SQL users are global
-/// to a server, so a test that breaks them needs a server of its own (docs/spec/code.md#isolation). The container and
-/// its data volume go when the test ends.
+/// `clickhouse-storage` config and the health check of its service, on a free port of 127.0.0.1. SQL users, settings
+/// profiles and workloads are global to a server, so a test that breaks the users or writes the reader limits of a
+/// machine needs a server of its own (docs/spec/code.md#own-engine). The container and its data volume go when the
+/// test ends.
 pub(crate) struct OwnClickHouse {
     name: String,
     image: String,

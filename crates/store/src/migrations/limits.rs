@@ -3,9 +3,10 @@
 //! cores. The user step of `migrate` writes them into the profile `bb_reader` and the workload `reads` at each start,
 //! after it made the users again (`users::set_users`), so a resize or a restore takes the new values at the next start.
 //!
-//! The profile and the workload are global on the engine. A run with no share from the binary writes no limit and
-//! keeps the values of `0006_reader.sql`; `TempDb` runs no user step, so the test databases that migrate at once on the
-//! shared engine never write other values (docs/spec/code.md#isolation).
+//! The profile and the workload are global on the engine. A start with no share from the binary writes no limit: the
+//! profile is the one of `0006_reader.sql` again, and the workload keeps its CPU share. `TempDb` runs no user step, so
+//! the test databases that migrate at once on the shared engine never write other values
+//! (docs/spec/code.md#isolation).
 
 use crate::{Error, ch_error};
 
