@@ -690,9 +690,10 @@ CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by 
   sha256   FixedString(32) CODEC(LZ4),
   body     String CODEC(ZSTD(9)),
   first_at DateTime64(3) CODEC(LZ4),
-  facts    String DEFAULT '' CODEC(ZSTD(3))   -- the fields that the census extracted: the JSON object of latest.nip11 from
+  facts    String DEFAULT '' CODEC(ZSTD(3)),  -- the fields that the census extracted: the JSON object of latest.nip11 from
                                              -- software to retention (census.md#checks)
-) ENGINE = ReplacingMergeTree ORDER BY sha256
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4)    -- the version of the conformance rules that made facts; the newest row wins
+) ENGINE = ReplacingMergeTree(rule_version) ORDER BY sha256
 SETTINGS storage_policy = 'record';
 
 CREATE TABLE bigbrotr.certs (
@@ -745,7 +746,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 Rules that the columns carry:
 
 - `fail` and `skip` always have a `reason`. `unknown` means the round failed the canary or the monitor itself was at fault (for example no IPv6 route); such rows never count as relay evidence.
-- A NULL value with `status = ok` means "ran, no such value" only where that is possible: an AAAA answer that is empty is `[]`; a failed AAAA query has `status = fail`.
+- A NULL value with `status = ok` means "ran, no such value" only where that is possible (an `http` answer with no `Server` header). A list is never NULL: an AAAA answer that is empty is `[]`; a failed AAAA query has `status = fail`. The one exception is `cname` and `ptr` of a `dns` row: `''` is "answered, no record" and NULL "the query failed" in an `ok` row ([census.md#check-result](census.md#check-result)).
 - There is no boolean such as `ssl_valid`. TLS has one handshake with chain verification; `verify` is its result, and the certificate is read from the same handshake. Why: in the test corpus `ssl_valid` flips on 17,153 of 18,206 relays (measured), an error of measurement.
 - DNS answers are sorted and kept in typed arrays; the TTL is not stored. Why: 331,184 DNS documents in the test corpus become 6,972 without the TTL (measured).
 - NIP-11 change detection uses `doc_norm`, which drops `created_at_lower_limit` and `created_at_upper_limit`: 3,784 distinct documents in the test corpus become 2,230 (measured).
@@ -758,7 +759,7 @@ Rules that the columns carry:
 
 Size: per round, 5 rows per relay (open, read, write, nip11, http) plus 2 per host (dns, ssl); `net` and `geo` rows point to `ip_info`. With the probe on, 2 more rows per probed relay. collect adds one or two rows per new connection, and one `live` row per collected relay and 5-min bucket (at most 288 a day). Not measured in this DDL.
 
-Release: v0.3 (`rounds`, and `checks` of types `open`, `read` and `live` for the minimal census loop and for collect, with every column of this DDL; `rounds.vantage`, `rounds.vantage_asn` and `cdn` in `ip_info` are filled from v0.5, when the databases exist); v0.5 (the other check types, `docs`, `certs`, `ip_info`, `alias_tests`). The census tables are settled at the tag `0.10.0`; frozen at v1.0.
+Release: v0.3 (`rounds`, and `checks` of types `open`, `read` and `live` for the minimal census loop and for collect, with every column of this DDL but `conformance` and `rule_version`; `rounds.vantage`, `rounds.vantage_asn` and `cdn` in `ip_info` are filled from v0.5, when the databases exist); v0.5 (the other check types, the `checks` columns `conformance` and `rule_version`, `docs`, `certs`, `ip_info`, `alias_tests`). The census tables are settled at the tag `0.10.0`; frozen at v1.0.
 
 <a id="locators"></a>
 ## Locators: id_index, tags, by_time, by_author
