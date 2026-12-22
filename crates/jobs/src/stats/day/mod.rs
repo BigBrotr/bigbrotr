@@ -36,7 +36,7 @@ pub struct Report {
 #[derive(Debug)]
 pub struct Done {
     pub day: Day,
-    /// The time of the day pass; `None`: only whole tables were due, which read no working table.
+    /// The time of the day pass; `None`: no table was due that reads the working tables.
     pub pass: Option<Duration>,
     /// Each step that ended, in the order they ran, with its time.
     pub steps: Vec<(&'static str, Duration)>,
@@ -212,7 +212,7 @@ impl Tables {
     /// Whether a step of `day` reads the working tables.
     fn needs_pass(&self, day: Day) -> bool {
         STEPS.iter().any(|step| {
-            step.place != Place::Whole && self.is_next(step, day) && self.reaches(step.table, day)
+            step.reads_pass() && self.is_next(step, day) && self.reaches(step.table, day)
         })
     }
 

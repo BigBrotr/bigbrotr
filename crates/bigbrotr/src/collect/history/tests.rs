@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -908,7 +908,7 @@ impl Role {
                 sockets: wiring.sockets,
                 since: Some(since),
                 provenance: true,
-                kinds: bigbrotr_net::live::Kinds::history(&wiring.policy).asked(),
+                kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,
                 clock: plan_clock,
                 room: wiring.room,

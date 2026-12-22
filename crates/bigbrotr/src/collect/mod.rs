@@ -157,8 +157,9 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let history_kinds = bigbrotr_net::live::Kinds::history(&policy).asked();
+    let history_kinds = bigbrotr_core::policy::Kinds::history(&policy).asked();
     let admitting = (limits, policy);
+    let since = oldest_asked(derived.since);
     let setup = history::Setup {
         listed: match config.relays {
             Relays::Discovered => None,
@@ -171,11 +172,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             Some(Err(_)) | None => HashMap::new(),
         }),
         sockets: relays::Sockets::of(&derived.collect),
-        since: match derived.since {
-            config::Window::All => Some(0),
-            config::Window::LiveOnly => None,
-            config::Window::From(d) => Some(u64::try_from(d.days()).unwrap_or(0) * 86_400),
-        },
+        since,
         provenance: config.provenance,
         kinds: history_kinds,
         every: history::READ_EVERY,
@@ -193,7 +190,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         urls,
         admitting,
         (&derived, config.disk_free_min),
-        (setup, tally, logged(&config)),
+        (setup, tally, logged(&config, since)),
         &handles,
     )) {
         Ok(Stopped::Term) => 0,
@@ -1110,13 +1107,22 @@ fn policy(kinds: &Kinds) -> Result<KindPolicy, PolicyError> {
     KindPolicy::new(&rules, kinds.default.level)
 }
 
+/// The oldest `created_at` that history asks for with this `since`; `None`: history asks nothing.
+fn oldest_asked(since: config::Window) -> Option<u64> {
+    match since {
+        config::Window::All => Some(0),
+        config::Window::LiveOnly => None,
+        config::Window::From(d) => Some(u64::try_from(d.days()).unwrap_or(0) * 86_400),
+    }
+}
+
 /// The `config_log` row of `config`, with no time yet: each start writes it with its own
 /// (docs/spec/data.md#small-record). `levels` maps each kind rule, its left side as the file writes it without quotes
 /// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level. `config_hash` is the sha256 of the JSON text,
 /// with no spaces and with sorted keys, of the `[collect]` table with each key at its value or its default: so two
 /// files that say the same give the same hash, whatever their order, comments or spelling. The relays of a list are
-/// canonical.
-fn logged(config: &Config) -> ConfigStart {
+/// canonical. `since`: what [`oldest_asked`] gives.
+fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     let rule = |r: &kinds::Rule| {
         (
             r.left.key().trim_matches('"').to_owned(),
@@ -1161,6 +1167,7 @@ fn logged(config: &Config) -> ConfigStart {
         config_hash: Sha256::digest(serde_json::json!(collect).to_string()).into(),
         provenance,
         levels: serde_json::json!(levels),
+        since: since.unwrap_or(u64::MAX),
     }
 }
 
@@ -1593,7 +1600,8 @@ mod tests {
 
     /// The `config_log` row of the file `text`.
     fn logged_of(name: &str, text: &str) -> ConfigStart {
-        logged(&checked_of(name, text).0)
+        let (config, derived) = checked_of(name, text);
+        logged(&config, oldest_asked(derived.since))
     }
 
     /// The file `text`, checked as valid on the day of the seeds.
@@ -1661,7 +1669,7 @@ mod tests {
                 sockets: relays::Sockets::of(&derived.collect),
                 since: None,
                 provenance: true,
-                kinds: bigbrotr_net::live::Kinds::history(&kinds).asked(),
+                kinds: bigbrotr_core::policy::Kinds::history(&kinds).asked(),
                 every: history::READ_EVERY,
                 clock: Arc::new(SystemTime::now),
                 room: history::Room::of(&derived.collect),
@@ -1712,8 +1720,10 @@ mod tests {
     // Property: the `config_log` row of a start names the provenance of the file and the level of each kind rule, and
     // its hash is that of the `[collect]` table with every key at its value or default: the same for two files that
     // differ only in order, comments and keys written at their default, another when one value changes. Hostile: one
-    // rule as a bare key in one file and a quoted key in the other. Source of truth: the JSON text and the sha256 of
-    // docs/spec/data.md#small-record, written here by hand from the defaults of docs/spec/config.md#collect.
+    // rule as a bare key in one file and a quoted key in the other. `since` is the first second that the window asks:
+    // a duration back from the day of the start, 0 for `all`, the largest number for `none`. Source of truth: the JSON
+    // text and the sha256 of docs/spec/data.md#small-record, written here by hand from the defaults of
+    // docs/spec/config.md#collect.
     #[test]
     fn config_log_row_is_normalized() {
         let short = "[collect]\nrelays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]\nprovenance = \"off\"\n\
@@ -1738,6 +1748,14 @@ mod tests {
         assert_eq!(all.provenance, Provenance::All);
         assert_eq!(all.levels, row.levels);
         assert_ne!(all.config_hash, row.config_hash);
+
+        // 2027-01-18, three days before the day of `checked_of`.
+        assert_eq!(row.since, 1_800_230_400);
+        let since =
+            |name: &str, value: &str| logged_of(name, &short.replace("3 days", value)).since;
+        assert_eq!(since("from-all", "all"), 0);
+        assert_eq!(since("from-day", "1970-01-02"), 86_400);
+        assert_eq!(since("from-none", "none"), u64::MAX);
     }
 
     // Property: `BB_TEST_HOSTS` names hosts only in a test build, a name given twice has both answers, and a pair that
