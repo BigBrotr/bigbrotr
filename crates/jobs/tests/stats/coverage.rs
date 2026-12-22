@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_jobs::stats::coverage::{Denominators, denominators};
+use bigbrotr_store::coverage::Denominators;
 
 use crate::rig::{D, DAY, Ev, Rig, Seen, T, hex32};
 
@@ -15,6 +15,9 @@ const OCTOBER: u64 = SEPTEMBER + 30 * DAY;
 
 /// The kinds that a default configuration skips, as a session notes them.
 const EPHEMERAL: &str = r#""skipped":[[20000,29999]]"#;
+
+/// The filter of the `req` session of the events before the `EOSE` of a live `REQ`: it asks no time.
+const EARLY: &str = r#"{"limit":0,"skipped":[[20000,29999]]}"#;
 
 /// A closed history session.
 #[derive(Clone, Copy, Debug)]
@@ -167,10 +170,10 @@ fn hours((from, to): (u64, u64)) -> impl Iterator<Item = u64> {
 // is in `failed` with a status when a session of that status asked it and covered less than it asked; a month has the
 // seconds that some session wrote, the kinds that one of its sessions skipped, and its sessions by status, and is
 // written again only on a day with a session that asked it; an address counts for its canonical relay, and access and
-// method stay apart. The spans are sorted and disjoint, two that touch
-// differ in their kinds, and the runs of kinds are sorted and never touch. A relay with no session on the second day
-// keeps its row. Repeat: the second day done again gives the same rows. Odd input: a session still open at the cut, one
-// that ended after it, a live one, a kept list with no kind, one with no `until`.
+// method stay apart. The spans are sorted and disjoint, two that touch differ in their kinds, and the runs of kinds are
+// sorted and never touch. A relay with no session on the second day keeps its row. Repeat: the second day done again
+// gives the same rows. Odd input: a session still open at the cut, one that ended after it, a live one, the events
+// before the `EOSE` of a live `REQ`, whose filter has no `until`, a kept list with no kind.
 // Then the denominators: a relay whose first event is younger than the month and one whose retention horizon meets it
 // are collected and not covered; many small relays that covered it keep the plain ratio at 0.8 or more, and the large
 // one that refused it takes the weighted ratio below: `low_coverage`, until the relays that covered it have more of the
@@ -196,7 +199,7 @@ async fn coverage_tables_equal_sessions() {
         "saturated",
         "interrupted",
         "refused",
-        "budget",
+        "no_credit",
         "violation",
     ];
     let mut all = Vec::new();
@@ -231,14 +234,17 @@ async fn coverage_tables_equal_sessions() {
     all.push(Walk::ok(6, (MARCH, MARCH + HOUR)));
     all.extend(september(&rig).await);
     walks(&rig, 1, &all).await;
-    // On relay 2: a session open since before the cut, one that ends on the day after both, and a live one.
+    // On relay 2: a session open since before the cut, one that ends on the day after both, a live one, and the events
+    // before its `EOSE`.
     rig.ch(&format!(
         "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
          (501, 2, 'anon', 'req', '{{\"since\":0}}', 0, 0, {T}, 0, 'open'), \
          (502, 2, 'anon', 'req', '{{\"since\":0}}', 0, {MARCH}, {T}, {}, 'ok'), \
-         (503, 2, 'anon', 'live', '{{}}', 0, {MARCH}, {T}, {}, 'ok')",
+         (503, 2, 'anon', 'live', '{{}}', 0, {MARCH}, {T}, {}, 'ok'), \
+         (504, 2, 'anon', 'req', '{EARLY}', 0, 0, {T}, {}, 'interrupted')",
         T + 2 * DAY,
-        T + HOUR
+        T + HOUR,
+        T + 60
     ))
     .await;
 
@@ -258,11 +264,9 @@ async fn coverage_tables_equal_sessions() {
     );
     assert_eq!(rig.read(rows).await, before);
 
-    let of = async |kind| {
-        denominators(rig.job(), 202_509, kind, u16::try_from(D + 1).unwrap())
-            .await
-            .unwrap()
-    };
+    let reader = rig.db.store_as(&rig.db.reader().await).await;
+    let cut = u16::try_from(D + 1).unwrap();
+    let of = async |kind| reader.denominators(202_509, kind, cut).await.unwrap();
     // Collected: 1, 2, 5, 6, 10 to 14 and the 40 small ones. Covered: 1 and the small ones, 100 but for its kinds. The
     // plain ratio is 0.8 or more with 40 of 49. The weights: 100 of the relay 10, and 1 of each of 43 others.
     let want = |covered: u32, weight: f64| {
@@ -478,13 +482,15 @@ async fn equals_sessions(rig: &Rig, all: &[Walk], cut: i32, since: u64) {
 // Property: a session that covered less than it asked puts its whole asked window into `failed` with its final status:
 // one that the relay refused, one that timed out before the first page and one that timed out halfway, which has its
 // part in the spans too. Windows of one status that touch are one. `statuses` of each month that they asked counts them,
-// also a month of which nothing came. A session that covered all it asked is in no failed window, a live recovery, which
-// writes an empty window, is. Source of truth: the windows as asked here, docs/spec/collect.md#sessions.
+// also a month of which nothing came. A session that covered all it asked is in no failed window; a live recovery,
+// which writes an empty window at its end, is in one; a relay of which only the events before an `EOSE` came was asked
+// no window and has no row. Source of truth: the windows as asked here, docs/spec/collect.md#live, #sessions.
 #[tokio::test]
 async fn failed_windows_with_status() {
     let rig = Rig::new().await;
     an_event(&rig, D).await;
     let next = (APRIL, APRIL + DAY);
+    let noon = T + 12 * HOUR;
     walks(
         &rig,
         1,
@@ -501,8 +507,20 @@ async fn failed_windows_with_status() {
             Walk::failed(3, "req", (MARCH + DAY, MARCH + 2 * DAY), "interrupted"),
             Walk::failed(1, "req", (MARCH + DAY, MARCH + 3 * DAY), "refused"),
             Walk::ok(2, (MARCH, APRIL)),
+            // A recovery of the hour before it.
+            Walk {
+                written: (noon, noon),
+                status: "interrupted",
+                ..Walk::ok(6, (noon - HOUR, noon))
+            },
         ],
     )
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
+         (50, 5, 'anon', 'req', '{EARLY}', 0, 0, {T}, {}, 'interrupted')",
+        T + 60
+    ))
     .await;
     rig.run(D).await;
 
@@ -519,6 +537,7 @@ async fn failed_windows_with_status() {
         ),
         format!("1 neg [({},{APRIL},'refused_age')]", MARCH - DAY),
         "2 req []".to_owned(),
+        format!("6 req [({},{noon},'interrupted')]", noon - HOUR),
     ];
     assert_eq!(failed, want);
     let months = rig
@@ -535,6 +554,7 @@ async fn failed_windows_with_status() {
             "1 neg 202502 0 {'refused_age':1}",
             "1 neg 202503 0 {'refused_age':1}",
             &format!("2 req 202503 {} {{'ok':1}}", 31 * DAY),
+            "6 req 202612 0 {'interrupted':1}",
         ]
     );
     // The record has no start of collect, so history asked for nothing.
@@ -675,13 +695,10 @@ async fn denominators_at_cut() {
     .await;
     rig.run(D).await;
 
-    let at = |month: u32, kind: Option<u16>, cut: i32| {
-        let job = rig.job();
-        async move {
-            denominators(job, month, kind, u16::try_from(cut).unwrap())
-                .await
-                .unwrap()
-        }
+    let reader = &rig.db.store_as(&rig.db.reader().await).await;
+    let at = |month: u32, kind: Option<u16>, cut: i32| async move {
+        let cut = u16::try_from(cut).unwrap();
+        reader.denominators(month, kind, cut).await.unwrap()
     };
     let all = |cut: i32| async move {
         let mut got = Vec::new();
@@ -787,7 +804,7 @@ async fn denominators_at_cut() {
 
     let collect = rig.db.store_as("collect").await;
     let cut = u16::try_from(D).unwrap();
-    let refused = denominators(rig.job_on(&collect), 202_503, None, cut).await;
+    let refused = collect.denominators(202_503, None, cut).await;
     let text = refused.unwrap_err().to_string();
     assert!(text.contains("ACCESS_DENIED"), "{text}");
 }

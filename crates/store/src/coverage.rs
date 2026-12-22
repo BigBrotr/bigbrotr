@@ -6,7 +6,9 @@
 //! from `sightings`, the newest id that a relay served, which its class probe asks for (docs/spec/collect.md#class),
 //! and the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask
 //! (docs/spec/collect.md#spot-checks). Each read is one statement, with the ClickHouse user of the store: `collect` in
-//! the role.
+//! the role. The denominators of a count, for the readers of the statistics, are in `denominators`.
+
+mod denominators;
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -18,6 +20,8 @@ use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
 use serde::Deserialize;
 
 use crate::{Error, Store, ch_error};
+
+pub use denominators::Denominators;
 
 /// A `req` or `neg` session that is history, not a live recovery: a recovery asks up to its start, so its `t_to`
 /// (`until` + 1) is above its started second (`net::actor`, `subscribe`), and a history window ends at or below the

@@ -9,9 +9,8 @@ WITH
   read AS (
     SELECT canonical AS r, access, method, t_from, t_to, toString(status) AS st,
            JSONExtractUInt(filter, 'since') AS since,
-           -- the filter names the last second asked; one with no until asks up to the end of time
-           if(JSONHas(filter, 'until'), least(JSONExtractUInt(filter, 'until'), 18446744073709551614) + 1,
-              18446744073709551615) AS until,
+           -- the filter names the last second asked
+           least(JSONExtractUInt(filter, 'until'), 18446744073709551614) + 1 AS until,
            JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept,
            -- with a list of kept kinds, the skipped ones are the kinds between its runs
            if(JSONHas(filter, 'kept'),
@@ -22,7 +21,8 @@ WITH
                        JSONExtract(filter, 'saturated',
                                    'Array(Tuple(second UInt64, kinds Array(UInt16)))').second) AS full
     FROM sessions FINAL
-    WHERE method IN ('req', 'neg') AND status != 'open' AND ended < cut
+    -- the events before the EOSE of a live REQ have a req session with no until, which asked no window
+    WHERE method IN ('req', 'neg') AND status != 'open' AND ended < cut AND JSONHas(filter, 'until')
       AND ((SELECT count() FROM prune_log FINAL
             WHERE what IN ('months', 'provenance', 'keep') AND at >= day_from AND at < cut) > 0
            OR canonical IN (SELECT canonical FROM sessions

@@ -7,7 +7,6 @@ use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::stats::config;
 use crate::stats::run::{self, Job, Params, Session, place};
 use crate::stats::sql;
 
@@ -33,7 +32,7 @@ enum Fill {
     Chunks { kind: u16, file: &'static str },
     /// `relay_list`: the chunks of the authors with a current kind 10002, through the URL rules.
     RelayList,
-    /// `write_relay_span`: every kind 10002 version of those authors, in the same chunks, through the URL rules.
+    /// `write_relay_span`: every kind 10002 version, by the first byte of its author, through the URL rules.
     WriteRelays,
     /// The coverage of the sessions that ended on the insert days, with the `since` of the configuration of the last one.
     Sessions(&'static str),
@@ -237,13 +236,13 @@ async fn fill(
             Ok(())
         }
         Fill::Chunks { kind, file } => {
-            for c in first_bytes(job, kind).await? {
+            for c in current_bytes(job, kind).await? {
                 send(job, session, file, &[("c", c.into())]).await?;
             }
             Ok(())
         }
         Fill::Sessions(file) => {
-            let asked = config::at(job, d2).await?;
+            let asked = job.store.asked_at(d2).await?;
             let since = asked.map_or(u64::MAX, |asked| asked.since);
             let params = [&days[..], &[("since", since.into())]].concat();
             send(job, session, file, &params).await
@@ -268,7 +267,7 @@ async fn send(
 
 /// The first bytes of the authors with a current version of `kind`: the chunks of a whole table, at most 256
 /// (docs/spec/statistics.md#follows).
-async fn first_bytes(job: Job<'_>, kind: u16) -> Result<Vec<u8>, Error> {
+async fn current_bytes(job: Job<'_>, kind: u16) -> Result<Vec<u8>, Error> {
     const FILE: &str = "current_bytes";
     run::rows(job, sql::load(FILE)?, &[("kind", kind.into())], FILE).await
 }
@@ -285,7 +284,7 @@ struct Listed {
 /// duplicates (docs/spec/statistics.md#relay-list).
 async fn relay_list(job: Job<'_>, session: &Session) -> Result<(), Error> {
     const FILE: &str = "relay_list";
-    for c in first_bytes(job, 10_002).await? {
+    for c in current_bytes(job, 10_002).await? {
         let listed: Vec<Listed> =
             run::rows(job, sql::load(FILE)?, &[("c", c.into())], FILE).await?;
         let rows = canonical_rows(listed, |row| Some(&mut row.url));
@@ -309,8 +308,12 @@ struct Written {
 /// The rows of `write_relay_span` from the versions up to the insert day `last`, the last one that `current` holds
 /// (docs/spec/statistics.md#write-relay-span).
 async fn write_relays(job: Job<'_>, session: &Session, last: u16) -> Result<(), Error> {
+    const BYTES: &str = "write_relay_span_bytes";
     const FILE: &str = "write_relay_span";
-    for c in first_bytes(job, 10_002).await? {
+    // The bytes come from the versions and not from `current`, which leaves out one that came again after its month was
+    // removed: an author with no other version would have no row here.
+    let bytes: Vec<u8> = run::rows(job, sql::load(BYTES)?, &[("d", last.into())], BYTES).await?;
+    for c in bytes {
         let params = [("c", c.into()), ("d", last.into())];
         let written: Vec<Written> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
         let rows = canonical_rows(written, |row| (!row.url.is_empty()).then_some(&mut row.url));

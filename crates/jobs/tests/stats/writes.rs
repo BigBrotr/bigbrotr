@@ -220,6 +220,43 @@ async fn write_relay_span_swap() {
     assert_eq!(writes, [swap, swap]);
 }
 
+// Property: a list that comes again after its month was removed has its spans, whichever other authors the record
+// holds: `current` leaves such a version out, so an author with no other list is not in it. Source of truth: the rows
+// written here, once with that author alone and once beside a list of another author with the same first byte.
+#[tokio::test]
+async fn a_list_that_came_again_has_its_spans() {
+    let november = T - 20 * DAY;
+    let [a, other] = [format!("01{}", "01".repeat(31)), hex32(1, 2)];
+    for beside in [false, true] {
+        let rig = Rig::new().await;
+        rig.ch(
+            "INSERT INTO prune_log VALUES (77, now64(3), 'keep', '[202611]', ['events', 'sightings'], 'done', 3, 1, \
+             now64(3))",
+        )
+        .await;
+        let list = |author: &str, at: u64, n: u64| {
+            Ev::new(10_002, author, at, &hex32(0x40, n), D).tag(&["r", A])
+        };
+        let mut lists = vec![list(&a, november, 1)];
+        if beside {
+            lists.push(list(&other, T, 2));
+        }
+        rig.write(&lists).await;
+        rig.run(D).await;
+        let current = "SELECT count() FROM current WHERE kind = 10002";
+        assert_eq!(rig.read(current).await, [u8::from(beside).to_string()]);
+        let row = |author: &str, url: &str, from: u64, n: u64| {
+            format!("{author} {url} {from} {NONE} {} 1", hex32(0x40, n))
+        };
+        let mut expected = Vec::new();
+        if beside {
+            expected.extend([row(&other, "", T, 2), row(&other, A, T, 2)]);
+        }
+        expected.extend([row(&a, "", november, 1), row(&a, A, november, 1)]);
+        assert_eq!(rig.read(SPANS).await, expected, "beside: {beside}");
+    }
+}
+
 // Property: `relay_declared` counts, per canonical relay, the pairs and the authors of `author_relay`, and those whose
 // current kind 10002 lists the relay with any marker: an aggregator that holds events of authors who do not list it has
 // a lower share than the relay that they list; a list that names the alias counts for the relay; an older list, and an
