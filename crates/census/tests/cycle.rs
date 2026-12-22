@@ -108,8 +108,8 @@ impl Chain {
 /// A loop of rounds on `clock` of the database of `db`, as the user `census` with its lock, into a census chain. Only
 /// the loop waits on `clock`, so the deadline of `clock` is the end of its open round, set once the checks of that
 /// round have ended, then the time of its judgement: the test knows that a round closed, and that the loop started,
-/// from it. The waits of its dialer end at once (`Virtual`): many rounds in one minute of the wall clock would wait for
-/// the 2 requests a minute of each canary host. No dial of it waits longer than that minute.
+/// from it. The waits of its dialer end at once (`Virtual`): on the wall clock, 2 hours of rounds would wait for the 2
+/// requests a minute of each relay and canary host. No dial of it waits longer than that minute.
 struct Loop {
     first: u32,
     metrics: CensusMetrics,
