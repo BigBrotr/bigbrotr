@@ -201,16 +201,16 @@ pub enum Report {
     Skipped(Skipped),
     /// The end of one body fetch of `session` (`Handle::fetch`); its copies came before it. `missed`: the ids of a
     /// request that went out and that no admitted copy answered (an `EOSE` that is no cut, a `CLOSED` that is no
-    /// refusal, silence, a lost socket), and the ids that came as a kind at `skip`. `unsent`: the ids of a request that never went out (a
-    /// host pause, a failed dial or send, credit 0), that the relay refused (docs/spec/collect.md#backoff), or that did
-    /// not come in an answer that credit 0 cut. `refused`: a refusal or a host pause stopped the fetch. `budget`:
-    /// credit 0 stopped it, and the relay failed nothing (docs/spec/collect.md#scheduler, "Budget"); never with
-    /// `refused`. An id is in one list at most; an answered id is in none. `rejected`: the copies of the fetch that it
-    /// did not keep, by reason, with the keys of `SessionEnd::rejected` (`out_of_filter` for an id not asked,
-    /// `skipped`); a fetch has no row of its own, so this is the one report of these counts
-    /// (docs/spec/collect.md#verification, "Where counters go"). `violation`: the 1% rule ended the fetch, over all its
-    /// copies; the ids of that request that did not come are `missed`, those of the requests after it `unsent`. No
-    /// `Fetched` after `stop`.
+    /// refusal, silence, a lost socket), and the ids that came as a kind at `skip`. `unsent`: the ids of a request that
+    /// never went out (a host pause, a failed dial or send, credit 0), that the relay refused
+    /// (docs/spec/collect.md#backoff), or that did not come in an answer that credit 0 cut. `refused`: a refusal or a
+    /// host pause stopped the fetch. `budget`: credit 0 stopped it, and the relay failed nothing
+    /// (docs/spec/collect.md#scheduler, "Budget"); never with `refused`. An id is in one list at most; an answered id
+    /// is in none. `rejected`: the copies of the fetch that it did not keep, by reason, with the keys of
+    /// `SessionEnd::rejected` (`out_of_filter` for an id not asked, `skipped`); a fetch has no row of its own, so this
+    /// is the one report of these counts (docs/spec/collect.md#verification, "Where counters go"). `violation`: the 1%
+    /// rule ended the fetch, over all its copies; the ids of that request that did not come are `missed`, those of the
+    /// requests after it `unsent`. No `Fetched` after `stop`.
     Fetched {
         session: SessionId,
         relay: RelayId,
@@ -903,14 +903,14 @@ impl Running {
         self.pages += 1;
     }
 
-    /// One `EVENT` of this session through `admit` on the verify pool, waited for: the admitted copy with the permit
-    /// of its bytes, or why it is none; a copy that is none drops its permit here. `Err(())` when the 1% rule ends the
+    /// One `EVENT` of this session through `admit` on the verify pool, waited for: the admitted copy with the permit of
+    /// its bytes, or why it is none; a copy that is none drops its permit here. `Err(())` when the 1% rule ends the
     /// session. A reject is counted here by its reason, but a copy of a kind at `skip`, which the caller counts
     /// (`skipped`): a walk reads the copies of its boundary second twice and counts each once
     /// (docs/spec/collect.md#req-walk, rule 2). A bad body that a fetch asked again is not counted again (`bad`). The
-    /// caller counts an admitted copy in `found` when it keeps it. A copy
-    /// of a stored kind at `skip` waits in `skip` with its permit for the caller to report it (`Ctx::skip`): it is
-    /// parsed again on the verify pool for it, as `Reject::Skipped` holds no kind and no content.
+    /// caller counts an admitted copy in `found` when it keeps it. A copy of a stored kind at `skip` waits in `skip`
+    /// with its permit for the caller to report it (`Ctx::skip`): it is parsed again on the verify pool for it, as
+    /// `Reject::Skipped` holds no kind and no content.
     async fn admit<R>(
         &mut self,
         r: Received,

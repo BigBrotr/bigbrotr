@@ -566,15 +566,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// Bodies by id for `session`, one filter of at most 500 ids at a time on one subscription. The ids that an answer
     /// with `EOSE` left, when it gave some of its ids, are asked again in a request of their own, until an answer gives
-    /// none of them (docs/spec/collect.md#class, "Limits from measurement"); every other id is asked once. The
-    /// copies are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the
-    /// sweep has none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`.
-    /// The fetch ends with that report: the ids that did not come, those of a request that went out apart from the
-    /// others. A request that does not go out or is refused ends the fetch: the requests after it are unsent too. So
-    /// does the credit 0: a request does not go out, and an answer past its reservation ends there; the relay failed
-    /// no attempt, so the ids that did not come are unsent, and the report says `budget` (docs/spec/collect.md#nip77).
-    /// So does the 1% rule, over all the copies of the fetch (docs/spec/collect.md#verification): the report says
-    /// `violation`. `stop` ends it with no report.
+    /// none of them (docs/spec/collect.md#class, "Limits from measurement"); every other id is asked once. The copies
+    /// are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the sweep has
+    /// none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`. The fetch
+    /// ends with that report: the ids that did not come, those of a request that went out apart from the others. A
+    /// request that does not go out or is refused ends the fetch: the requests after it are unsent too. So does the
+    /// credit 0: a request does not go out, and an answer past its reservation ends there; the relay failed no attempt,
+    /// so the ids that did not come are unsent, and the report says `budget` (docs/spec/collect.md#nip77). So does the
+    /// 1% rule, over all the copies of the fetch (docs/spec/collect.md#verification): the report says `violation`.
+    /// `stop` ends it with no report.
     async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
         let at = self.ctx.shared.clock.unix_ms();
         let mut s = self
