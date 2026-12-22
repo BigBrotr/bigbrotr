@@ -2,7 +2,7 @@ Title: [collect] marked is a key of the configuration, and config check says wha
 Type: Feature
 Milestone: v0.5
 Lane: app
-Depends on: #726, #2001, #2416, v05-data-marked-step
+Depends on: #726, #2001, #2415, #2416, v05-data-marked-step
 
 **Goal.** An operator chooses with one line how much of a deleted, vanished or expired event is kept, and `config check` says before the restart what goes, from where and when.
 

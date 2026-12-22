@@ -961,7 +961,7 @@ Example, a change against the running configuration (v0.5, with `refetch`):
 
 ```
 $ bigbrotr config check
-✓ bigbrotr.toml · hash 5be091c2 · not applied: collect
+✓ bigbrotr.toml · hash 5be091c2 · not applied: collect, census, maintain
   collect has run since 2027-11-02 08:14 UTC
 changes against the running configuration
   collect.kinds."30023"     lean → full                   bigbrotr.toml:21
@@ -999,8 +999,8 @@ changes against the running configuration
       events marked before stay whole. To lower them:
         bigbrotr prune --marked --to lean    (--dry-run counts them)
 apply   bigbrotr config env && docker compose up -d
-        it restarts collect and maintain: live sockets close for a few
-        seconds, and the gap is fetched again as req
+        it restarts collect, census and maintain: live sockets close for
+        a few seconds, and the gap is fetched again as req
 ```
 
 A higher value of `marked` prints `an event that becomes marked from now on keeps up to <level>; events already lowered stay lowered`. From v0.6 the line under `apply` names `serve` too for a change of `marked`, because `/v1/meta` prints the value that `serve` loaded. With `marked` below `"full"`, the line on the rebuild of `deletion` (a raise of kind 5 or 62 from `meta`) goes on with `, and lowers the events that it then marks (collect.marked = lean)`.
@@ -1070,7 +1070,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back; history asks no window below the first kept month | maintain, collect (from v0.4) |
 | `provenance` | from now on; rows already written stay | collect |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`); the census opens its own subscription when kinds 10002 and 30166 are not stored with tags ([census.md#sources](census.md#sources)) | collect, census (from v0.5) |
-| `marked` | the events that become marked from now on; nothing that was lowered comes back | maintain; from v0.6 also serve |
+| `marked` | the events that become marked from now on; nothing that was lowered comes back | maintain |
 | `max_event_size`, `auth` | from now on | collect |
 | `[identity] name`, `contact`, `nip05` | the `User-Agent` and the kind 0; the name of the installation in notifications; `name` also in the next answer of a read command and the next export, which read `bigbrotr.toml` at each run | collect (from v0.5), census (from v0.5), maintain (from v0.5) |
 | `[identity] licence` | the next export, which reads `bigbrotr.toml` at its run | — |

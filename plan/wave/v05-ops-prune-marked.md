@@ -14,4 +14,4 @@ Depends on: v05-ops-lower-action, v05-data-expiration-table, #694
 **Acceptance**
 - [ ] `prune::marked_form`: on a fixture with each reason, each confounding case above, an event already at `meta` and a kind 5 that expired, the lowered ids equal the direct query of the marks, and every statistics table is unchanged
 - [ ] `prune::marked_dry_run`: `--dry-run` prints the counts per reason and writes nothing; outside a terminal without `--confirm=marked` it exits 2 and changes nothing
-- [ ] `prune::marked_session`: the session prints the lines of `docs/spec/cli.md#prune`: what goes and what stays, when it is gone from the disk and from the backups, and what `[collect] marked` does from now on
+- [ ] `prune::marked_session`: the session, redrawn in at most 80 columns, prints the lines of `docs/spec/cli.md#prune`: what goes and what stays, when it is gone from the disk and from the backups, and what `[collect] marked` does from now on
