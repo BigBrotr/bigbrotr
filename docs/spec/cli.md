@@ -1261,10 +1261,10 @@ $ ./bigbrotr prune --kind 4 --to lean
 plan     kind 4 full → lean · 12,804,117 rows in 61 partitions (2021-11 → 2027-05)
          content removed; id, author, time, tags and signature stay
 frees    about 9.8 GB (estimate), as maintain compacts the 61 partitions at its daily heavy hour: one at a time, only above the history guard
-         statistics keep these rows; to remove them: bigbrotr maintain rebuild <table> --drop-removed
+         statistics keep these rows until the next rebuild
 check    bigbrotr.toml stores kind 4 as lean ✓
 Type the kind to confirm: 4
-✓ queued 61 partitions · progress: bigbrotr status
+✓ rewrote 12,804,117 rows to lean · queued 61 partitions · progress: bigbrotr status
 $ ./bigbrotr prune --import 2
 plan     import 2 (archive-2024, 2027-05-20) · 3,103,208 events only from it · 9,879,959 sightings with src = 2
          events also seen by this installation or another import stay; only their src = 2 sightings go
@@ -1272,6 +1272,8 @@ plan     import 2 (archive-2024, 2027-05-20) · 3,103,208 events only from it ·
 Type the import number to confirm: 2
 ✓ removed import 2 · space returns as maintain compacts 14 partitions · statistics rebuild started: bigbrotr status
 ```
+
+A rewrite (`--kind`, `--author`, `--id`, `--to`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
 
 Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 

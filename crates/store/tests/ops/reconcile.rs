@@ -586,10 +586,17 @@ async fn engine_down_exits_1() {
 async fn ended_session_opens_again() {
     let db = TempDb::new().await;
     let plan = Args {
-        before: Month::parse("2020-01").unwrap(),
+        before: Month::parse("2020-01").ok(),
+        provenance: false,
+        kind: None,
+        to: None,
+        author: None,
+        id: None,
         dry_run: true,
         confirm: None,
         since: Some(History::LiveOnly),
+        sightings: None,
+        stores: None,
     };
     for cmd in [
         OpsCmd::Reconcile,
