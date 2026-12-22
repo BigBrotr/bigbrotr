@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::migrations::{Mode, migrate};
+use bigbrotr_store::migrations::{
+    self, BackupResult, CLICKHOUSE, Files, Migration, Mode, Options, POSTGRES, migrate,
+};
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
@@ -370,7 +372,7 @@ async fn backup_of_other_schema_files_is_refused() {
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
 // table of v0.3, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
 // each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
-// every invariant 0, the user logs in with the new password only, and neither the document, its text nor the query
+// every invariant 0, `migrate` needs no backup before the next migration, the user logs in with the new password only, and neither the document, its text nor the query
 // log of the server holds the password. The log is read once it holds the two statements that set the password:
 // ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of
 // truth: the rows written into A, the manifest, count() on B, the login and the query log of the server.
@@ -436,6 +438,8 @@ async fn backup_verify_restores_counts() {
                 f.table,
                 f.rows
             );
+        } else if f.table == "job" {
+            assert_eq!(u64::try_from(n).unwrap(), f.rows + 1, "its own mark");
         } else {
             assert_eq!(u64::try_from(n).unwrap(), f.rows, "{}", f.table);
         }
@@ -449,6 +453,31 @@ async fn backup_verify_restores_counts() {
             .unwrap(),
     ));
     assert_eq!(report.exit_code(), 0, "{report:?}");
+
+    // `migrate` takes this backup for the one before the next migration, and does not read the target.
+    let next = Migration {
+        version: CLICKHOUSE.last().unwrap().version + 1,
+        name: "next",
+        sql: "-- online\nSELECT 1",
+    };
+    let clickhouse: Vec<Migration> = CLICKHOUSE.iter().copied().chain([next]).collect();
+    let unread = || panic!("the target is not read");
+    let planned = migrations::run(
+        b.store(),
+        &Options {
+            files: Files {
+                clickhouse: &clickhouse,
+                postgres: POSTGRES,
+            },
+            plan: true,
+            backup: Some(&unread),
+            ..Options::new()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(planned.backup.result, BackupResult::Restored);
+    assert_eq!(planned.backup.id.as_deref(), Some(backup.id.as_str()));
 
     assert!(user.logs_in(&user.password).await);
     assert!(!user.logs_in("bigbrotr").await);

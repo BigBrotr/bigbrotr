@@ -38,18 +38,86 @@ fn sources(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The part of a file that is product code: a Rust file up to its test module, which counts raw rows on purpose
-/// (a test shows the repeated rows that a plain count sees); a file of tests (`tests.rs`) is none.
-fn product_code(path: &Path, text: &str) -> String {
-    if path.extension().is_some_and(|x| x == "rs") {
-        if path.file_name().is_some_and(|f| f == "tests.rs") {
-            return String::new();
-        }
-        if let Some(at) = text.find("#[cfg(test)]") {
-            return text[..at].to_owned();
+/// `text` of a Rust file with the lines of each `#[cfg(test)]` item empty, so a finding keeps its line number, and the
+/// names of the modules that such an item loads from a file (`mod x;`). An item counts raw rows on purpose: a test
+/// shows the repeated rows that a plain count sees. The attribute counts at the start of a line only, not in a comment
+/// or a string. The item ends, as rustfmt writes it, at the first line at its own indent that ends with `;`, `}` or
+/// `,`, or before the first line that is indented less. A line of a raw string can end it early: the rest of the test
+/// is then read as product code, which can only add a finding.
+fn without_tests(text: &str) -> (String, Vec<String>) {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut out = String::new();
+    let mut modules = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(rest) = line.trim_start().strip_prefix("#[cfg(test)]") else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        out.push('\n');
+        let own = indent(line);
+        let mut elsewhere = false;
+        let mut head = rest.trim();
+        loop {
+            elsewhere |= head.starts_with("#[path");
+            if let Some(name) = head.strip_suffix(';')
+                && let Some((_, name)) = format!(" {name}").split_once(" mod ")
+                && !elsewhere
+            {
+                modules.push(name.to_owned());
+            }
+            if !head.starts_with("//") && head.ends_with([';', '}', ',']) {
+                break;
+            }
+            // The lines inside the item, up to the next one at its indent.
+            head = loop {
+                match lines.peek() {
+                    None => break ";",
+                    Some(l) if !l.trim().is_empty() && indent(l) < own => break ";",
+                    Some(l) => {
+                        let l = *l;
+                        lines.next();
+                        out.push('\n');
+                        if !l.trim().is_empty() && indent(l) == own {
+                            break l.trim();
+                        }
+                    }
+                }
+            };
         }
     }
-    text.to_owned()
+    (out, modules)
+}
+
+/// The product code of each source file under `root`: Rust files without their test items, and without the files and
+/// folders of modules that only a test item loads; SQL files whole.
+fn product_code(root: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let mut tests: Vec<PathBuf> = Vec::new();
+    for path in sources(root) {
+        let text = std::fs::read_to_string(&path).unwrap();
+        if path.extension().is_some_and(|x| x == "sql") {
+            out.push((path, text));
+            continue;
+        }
+        let (code, modules) = without_tests(&text);
+        // The folder of the submodules of a file: its own for a crate root and a `mod.rs`, else the one with its name.
+        let stem = path.file_stem().unwrap();
+        let folder = if ["main", "lib", "mod"].iter().any(|r| stem == *r) {
+            path.parent().unwrap().to_owned()
+        } else {
+            path.with_extension("")
+        };
+        tests.extend(modules.iter().map(|m| folder.join(m)));
+        out.push((path, code));
+    }
+    out.retain(|(path, _)| {
+        !tests
+            .iter()
+            .any(|t| path.starts_with(t) || *path == t.with_extension("rs"))
+    });
+    out
 }
 
 /// Whether `word` occurs in `text` (lower case) with no identifier character next to it.
@@ -115,9 +183,8 @@ fn plain_counts(text: &str, end: char) -> Vec<(usize, String)> {
 /// Every plain count of a record table in the product code under `root`, as `<path>:<line>: <what>`.
 fn findings(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    for path in sources(root) {
-        let text = std::fs::read_to_string(&path).unwrap();
-        let code = product_code(&path, &text).to_lowercase();
+    for (path, code) in product_code(root) {
+        let code = code.to_lowercase();
         let end = if path.extension().is_some_and(|x| x == "sql") {
             ';'
         } else {
@@ -137,8 +204,9 @@ fn workspace() -> PathBuf {
 }
 
 // Property: no product code counts a record table with a plain count(), sum() or uniq(); the exact forms (FINAL,
-// GROUP BY the whole key, uniqExact), the test modules and the job SQL pass, and a planted plain count in a file under
-// crates/store/src is found by its file and line. Source of truth: the rule and the exact forms of
+// GROUP BY the whole key, uniqExact), the test items and the job SQL pass, and a planted plain count in a file under
+// crates/store/src is found by its file and line, also after an early test item; a file or a folder that only a
+// `#[cfg(test)] mod` loads is test code whatever its name, and a file `tests.rs` that the product loads is not. Source of truth: the rule and the exact forms of
 // docs/spec/data.md#exact-counts, and the files planted here, whose findings are known by construction.
 #[test]
 fn plain_counts_are_refused() {
@@ -168,10 +236,28 @@ fn plain_counts_are_refused() {
          #[cfg(test)]\n\
          mod tests { const G: &str = \"SELECT count() FROM events\"; }\n",
     );
+    let count = |name: &str| format!("const {name}: &str = \"SELECT count() FROM events\";\n");
     file(
-        "crates/net/src/limit/tests.rs",
-        "const H: &str = \"SELECT count() FROM events\";\n",
+        "crates/net/src/limit.rs",
+        &format!(
+            "mod load;\n#[cfg(test)]\n#[allow(clippy::panic)]\nmod checks;\n\n\
+             #[cfg(test)]\nuse std::{{\n    fs,\n}};\n\
+             // #[cfg(test)] in a comment starts no item\n{}\
+             struct S {{\n    #[cfg(test)]\n    /// A field, of a test;\n    hook: u8,\n}}\n\
+             fn f() {{\n    #[cfg(test)]\n    g()\n}}\n{}\
+             #[cfg(test)]\npub(crate) fn t(\n    a: u8,\n) -> u8 {{\n    if a > 0 {{\n        1\n    }}\n\n    2\n}}\n{}\
+             #[cfg(test)]\nmod tests;\n#[cfg(test)]\n#[path = \"../load.rs\"]\nmod load;\n",
+            count("I"),
+            count("J"),
+            count("K"),
+        ),
     );
+    file("crates/net/src/limit/checks.rs", &count("L"));
+    file("crates/net/src/limit/checks/deep.rs", &count("M"));
+    file("crates/net/src/limit/tests/mod.rs", &count("N"));
+    file("crates/net/src/limit/load.rs", &count("O"));
+    file("crates/net/src/lib.rs", "mod limit;\nmod tests;\n");
+    file("crates/net/src/tests.rs", &count("P"));
     file("crates/jobs/sql/day.sql", "SELECT count() FROM events;\n");
     file(
         "crates/jobs/src/day.sql",
@@ -181,6 +267,11 @@ fn plain_counts_are_refused() {
         findings(&root),
         [
             "crates/jobs/src/day.sql:1: a plain count of events",
+            "crates/net/src/limit.rs:11: a plain count of events",
+            "crates/net/src/limit.rs:21: a plain count of events",
+            "crates/net/src/limit.rs:33: a plain count of events",
+            "crates/net/src/limit/load.rs:1: a plain count of events",
+            "crates/net/src/tests.rs:1: a plain count of events",
             "crates/store/src/grouped.rs:2: a plain count of events",
             "crates/store/src/grouped.rs:4: a plain count of sightings",
             "crates/store/src/planted.rs:1: a plain count of events",

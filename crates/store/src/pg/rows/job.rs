@@ -1,5 +1,6 @@
 //! `job`: the runs and the positions of the jobs, by name (docs/spec/data.md#postgresql). A name has at most one
-//! `queued` row (the index `job_queued`), so two writers at once queue one row and neither fails.
+//! `queued` row (the index `job_queued`), so two writers at once queue one row and neither fails. The newest row of a
+//! name is the one with the largest id.
 //!
 //! The facts of the backup rules are here too, as doors of `Coordination`: maintain reads them at each tick
 //! (docs/spec/flow.md#alerts), and `crates/bigbrotr` holds no PostgreSQL client (docs/spec/code.md#dependency-rules,
@@ -9,7 +10,7 @@ use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
-use super::get;
+use super::{get, json, text_enum};
 use crate::coordination::Coordination;
 use crate::pg::Again;
 use crate::{Error, pg_error};
@@ -18,6 +19,269 @@ use crate::{Error, pg_error};
 pub const BACKUP: &str = "backup";
 /// `args.by` of the row of a backup run. `backup verify` writes a row `backup` too, and its end is no backup.
 pub const BACKUP_RUN: &str = "backup run";
+
+/// The job of `restore`: its row, `done` with `args.id` = the backup, is the mark that `migrate` reads
+/// (docs/spec/deploy.md#upgrade).
+pub const RESTORE: &str = "restore";
+/// The job of the seed: one `done` row per release whose shipped list was seeded (docs/spec/census.md#sources).
+const SEED: &str = "discover:seed";
+
+text_enum! {
+    State {
+        Queued = "queued",
+        Running = "running",
+        Done = "done",
+        Failed = "failed",
+    }
+}
+
+/// Queues one row of each name of `names` with `args`, unless one of that name is queued: a queued job has not
+/// started, so it reads the record as it is when it runs. One statement, so it is whole or absent.
+pub async fn queue(
+    c: &impl GenericClient,
+    names: &[String],
+    args: &serde_json::Value,
+) -> Result<(), Error> {
+    c.execute(
+        "INSERT INTO job (name, args, state) SELECT want.name, $2::text::jsonb, 'queued' \
+         FROM unnest($1::text[]) AS want (name) ON CONFLICT (name) WHERE state = 'queued' DO NOTHING",
+        &[&names, &args.to_string()],
+    )
+    .await
+    .map_err(pg_error("queue the jobs"))?;
+    Ok(())
+}
+
+/// Queues a row of `name` with `args` when its newest row is `failed` or it has none: a job that runs once, and again
+/// after a failure only. Returns whether it wrote the row.
+pub async fn queue_once(
+    c: &impl GenericClient,
+    name: &str,
+    args: &serde_json::Value,
+) -> Result<bool, Error> {
+    let written = c
+        .execute(
+            "INSERT INTO job (name, args, state) SELECT $1, $2::text::jsonb, 'queued' \
+             WHERE coalesce((SELECT state FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1), 'failed') = 'failed' \
+             ON CONFLICT (name) WHERE state = 'queued' DO NOTHING",
+            &[&name, &args.to_string()],
+        )
+        .await
+        .map_err(pg_error(format!("queue the job {name}")))?;
+    Ok(written == 1)
+}
+
+/// The state of the newest row of each name of `names`; a name with no row is not in the answer.
+pub async fn states(
+    c: &impl GenericClient,
+    names: &[String],
+) -> Result<Vec<(String, State)>, Error> {
+    let at = "read the states of the jobs";
+    c.query(
+        "SELECT DISTINCT ON (name) name, state FROM job WHERE name = ANY($1) ORDER BY name, id DESC",
+        &[&names],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
+    .collect()
+}
+
+/// Writes a new row of `name` in state `running` since `at` and returns its id.
+pub async fn start(
+    c: &impl GenericClient,
+    name: &str,
+    args: &serde_json::Value,
+    at: SystemTime,
+) -> Result<i64, Error> {
+    let step = format!("start the job {name}");
+    let row = c
+        .query_one(
+            "INSERT INTO job (name, args, state, started) VALUES ($1, $2::text::jsonb, 'running', $3) RETURNING id",
+            &[&name, &args.to_string(), &at],
+        )
+        .await
+        .map_err(pg_error(step.clone()))?;
+    get(&row, 0, &step)
+}
+
+/// The rows of `name` that a run starting at `at` answers: each `queued` one, and each `running` one, whose process is
+/// dead when the caller holds the job lock of `name`. They become `running`; with none, a new row. A row queued later
+/// stays queued. One statement; returns the ids, for `end`.
+pub async fn take(c: &impl GenericClient, name: &str, at: SystemTime) -> Result<Vec<i64>, Error> {
+    let step = format!("start the job {name}");
+    c.query(
+        "WITH up AS (UPDATE job SET state = 'running', started = $2 \
+           WHERE name = $1 AND state IN ('queued', 'running') RETURNING id), \
+         new AS (INSERT INTO job (name, state, started) SELECT $1, 'running', $2 \
+           WHERE NOT EXISTS (SELECT 1 FROM up) RETURNING id) \
+         SELECT id FROM up UNION ALL SELECT id FROM new",
+        &[&name, &at],
+    )
+    .await
+    .map_err(pg_error(step.clone()))?
+    .iter()
+    .map(|r| get(r, 0, &step))
+    .collect()
+}
+
+/// The rows `ids` ended at `at`: `done`, or `failed`.
+pub async fn end(
+    c: &impl GenericClient,
+    ids: &[i64],
+    done: bool,
+    at: SystemTime,
+) -> Result<(), Error> {
+    let state = if done { State::Done } else { State::Failed };
+    c.execute(
+        "UPDATE job SET state = $2, ended = $3 WHERE id = ANY($1)",
+        &[&ids, &state.as_str(), &at],
+    )
+    .await
+    .map_err(pg_error("end the job rows"))?;
+    Ok(())
+}
+
+/// Each `running` row of `name` becomes `failed` at `at`: the caller holds the job lock, so their process is dead.
+pub async fn fail_running(c: &impl GenericClient, name: &str, at: SystemTime) -> Result<(), Error> {
+    c.execute(
+        "UPDATE job SET state = 'failed', ended = $2 WHERE name = $1 AND state = 'running'",
+        &[&name, &at],
+    )
+    .await
+    .map_err(pg_error(format!(
+        "end the rows of a dead process of the job {name}"
+    )))?;
+    Ok(())
+}
+
+/// The newest `running` row of a job, for the message of a command that finds its lock taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    /// `args.by`, the command, and `args.id`, the backup that it works on.
+    pub by: Option<String>,
+    pub id: Option<String>,
+    /// `HH:MM` UTC.
+    pub started: Option<String>,
+    /// Whole minutes from the start to the time of the call.
+    pub minutes: Option<i64>,
+}
+
+/// The holder of the job `name` at `at`; `None` with no `running` row.
+pub async fn holder(
+    c: &impl GenericClient,
+    name: &str,
+    at: SystemTime,
+) -> Result<Option<Holder>, Error> {
+    let step = format!("read the holder of the job {name}");
+    let row = c
+        .query_opt(
+            "SELECT args ->> 'by', args ->> 'id', to_char(started AT TIME ZONE 'UTC', 'HH24:MI'), \
+               floor(extract(epoch FROM $2::timestamptz - started) / 60)::bigint \
+             FROM job WHERE name = $1 AND state = 'running' ORDER BY id DESC LIMIT 1",
+            &[&name, &at],
+        )
+        .await
+        .map_err(pg_error(step.clone()))?;
+    row.map(|r| {
+        Ok(Holder {
+            by: get(&r, 0, &step)?,
+            id: get(&r, 1, &step)?,
+            started: get(&r, 2, &step)?,
+            minutes: get(&r, 3, &step)?,
+        })
+    })
+    .transpose()
+}
+
+/// The checkpoint of the newest row of `name`: the position of a job that keeps one row. `None` with no row or no
+/// checkpoint.
+pub async fn position(
+    c: &impl GenericClient,
+    name: &str,
+) -> Result<Option<serde_json::Value>, Error> {
+    let at = format!("read the checkpoint of the job {name}");
+    let row = c
+        .query_opt(
+            "SELECT checkpoint FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1",
+            &[&name],
+        )
+        .await
+        .map_err(pg_error(at.clone()))?;
+    row.map_or(Ok(None), |r| json(&r, 0, &at))
+}
+
+/// Writes `checkpoint` into the newest row of `name`, `done` at `at`, or into a first one.
+pub async fn set_position(
+    c: &impl GenericClient,
+    name: &str,
+    checkpoint: &serde_json::Value,
+    at: SystemTime,
+) -> Result<(), Error> {
+    c.execute(
+        "WITH up AS (UPDATE job SET state = 'done', started = $3, ended = $3, checkpoint = $2::text::jsonb \
+           WHERE id = (SELECT max(id) FROM job WHERE name = $1) RETURNING id) \
+         INSERT INTO job (name, state, started, ended, checkpoint) \
+         SELECT $1, 'done', $3, $3, $2::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
+        &[&name, &checkpoint.to_string(), &at],
+    )
+    .await
+    .map_err(pg_error(format!("write the checkpoint of the job {name}")))?;
+    Ok(())
+}
+
+/// Writes a row of `name` that is `done` at `at`: the mark of a step that ended.
+pub async fn done(
+    c: &impl GenericClient,
+    name: &str,
+    args: &serde_json::Value,
+    at: SystemTime,
+) -> Result<(), Error> {
+    c.execute(
+        "INSERT INTO job (name, args, state, started, ended) VALUES ($1, $2::text::jsonb, 'done', $3, $3)",
+        &[&name, &args.to_string(), &at],
+    )
+    .await
+    .map_err(pg_error(format!("write the end of the job {name}")))?;
+    Ok(())
+}
+
+/// The end of the newest `done` row of `name`, and its `args.id`; `None` with none.
+pub async fn last_done(
+    c: &impl GenericClient,
+    name: &str,
+) -> Result<Option<(SystemTime, Option<String>)>, Error> {
+    let at = format!("read the last end of the job {name}");
+    let row = c
+        .query_opt(
+            "SELECT ended, args ->> 'id' FROM job WHERE name = $1 AND state = 'done' AND ended IS NOT NULL \
+             ORDER BY ended DESC, id DESC LIMIT 1",
+            &[&name],
+        )
+        .await
+        .map_err(pg_error(at.clone()))?;
+    row.map(|r| Ok((get(&r, 0, &at)?, get(&r, 1, &at)?)))
+        .transpose()
+}
+
+/// Whether the shipped list of `release` was seeded.
+pub async fn seeded(c: &impl GenericClient, release: &str) -> Result<bool, Error> {
+    let at = "read the seed job";
+    let row = c
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM job WHERE name = $1 AND args ->> 'release' = $2)",
+            &[&SEED, &release],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
+/// The mark of a seed of `release` that ended at `at`, written in the transaction of the last URLs.
+pub async fn seed_done(c: &impl GenericClient, release: &str, at: SystemTime) -> Result<(), Error> {
+    done(c, SEED, &serde_json::json!({ "release": release }), at).await
+}
 
 /// What `BackupLate` and `BackupVerifyFailed` read (docs/spec/flow.md#alerts), from one committed state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -23,7 +23,7 @@ use super::scrub::{self, ScrubDoc};
 use super::{Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, thousands};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
-use crate::pg::rows::marked_day;
+use crate::pg::rows::{job, marked_day};
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
 /// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL]` or `--list [--from URL]`.
@@ -226,6 +226,13 @@ pub async fn run(store: &Store, target: &Target, r: &Restore<'_>) -> Result<Rest
         Ok(()) => restore(store, target, m, r, &lock).await,
         Err(e) => Err(e),
     };
+    if let Ok(doc) = &result
+        && doc.ok
+    {
+        // The mark that `migrate` takes for the backup before a migration (docs/spec/deploy.md#upgrade).
+        let args = serde_json::json!({ "id": m.id });
+        job::done(lock.pg(), job::RESTORE, &args, SystemTime::now()).await?;
+    }
     lock.end(result.is_ok()).await?;
     result
 }

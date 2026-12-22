@@ -909,8 +909,8 @@ async fn backup_facts_of_real_runs() {
 
     let t0 = start();
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
-    let first_end = Some(ended_by(&db, "backup run").await);
-    assert_eq!(c.backup_facts().await.unwrap(), facts(first_end, 0));
+    let first_end = ended_by(&db, "backup run").await;
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 0));
     assert!(!c.backup_target_seen(seen).await.unwrap());
 
     let bad = entry(&manifest(&target, &first.id).await, "events", "202412").clone();
@@ -922,16 +922,16 @@ async fn backup_facts_of_real_runs() {
     .await;
     let doc = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
     assert!(!doc.ok);
-    assert!(ended_by(&db, "backup verify").await > first_end.unwrap());
-    assert_eq!(c.backup_facts().await.unwrap(), facts(first_end, 1));
+    assert!(ended_by(&db, "backup verify").await > first_end);
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 1));
 
     // The same minute again: the id of the first backup is taken, so this run fails.
     run(db.store(), &target, plan(t0)).await.unwrap_err();
-    assert!(ended_by(&db, "backup run").await > first_end.unwrap());
-    assert_eq!(c.backup_facts().await.unwrap(), facts(first_end, 1));
+    assert!(ended_by(&db, "backup run").await > first_end);
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 1));
 
     run(db.store(), &target, plan(t0 + 60)).await.unwrap();
-    let second_end = Some(ended_by(&db, "backup run").await);
-    assert_eq!(c.backup_facts().await.unwrap(), facts(second_end, 0));
+    let second_end = ended_by(&db, "backup run").await;
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(second_end), 0));
     clean(&target).await;
 }

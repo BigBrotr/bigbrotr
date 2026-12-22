@@ -22,7 +22,7 @@ use bigbrotr_store::pg::rows::level_raise::{self, LevelRaise};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::pg::rows::relay_state::{self, Change, Judged, Judgement};
-use bigbrotr_store::pg::rows::repeats::{self, Table};
+use bigbrotr_store::pg::rows::repeats::{self, Repeats, Table};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::rows::{DAY_START, entry, host, sample, t};
@@ -455,9 +455,28 @@ async fn repeats_in_epoch_transaction() {
             (s("transitions"), 1, 0, Some(t(DAY_START)))
         ]
     );
-    assert!(repeats::reset(pg, Table::Events, 202_612).await.unwrap());
-    assert!(!repeats::reset(pg, Table::Events, 202_601).await.unwrap());
-    assert_eq!(repeat_rows(pg).await[0], (s("events"), 202_612, 0, None));
+    // A compaction read the row, then the writer added 3 rows and a prune marked the partition again: both stay.
+    let read = repeats::list(pg).await.unwrap().remove(0);
+    assert_eq!((read.rows, read.pruned_at), (15, Some(t(DAY_START))));
+    repeats::add(pg, Table::Events, 202_612, 3).await.unwrap();
+    repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START + 60))
+        .await
+        .unwrap();
+    let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at);
+    assert!(reset(&read).await.unwrap());
+    let after = |rows, pruned_at| (s("events"), 202_612, rows, pruned_at);
+    assert_eq!(repeat_rows(pg).await[0], after(3, Some(t(DAY_START + 60))));
+    // The next one takes the rest; a reset that repeats leaves 0, never less, and a partition with no row stays so.
+    let read = repeats::list(pg).await.unwrap().remove(0);
+    for _ in 0..2 {
+        assert!(reset(&read).await.unwrap());
+        assert_eq!(repeat_rows(pg).await[0], after(0, None));
+    }
+    let unknown = Repeats {
+        part: 202_601,
+        ..read
+    };
+    assert!(!reset(&unknown).await.unwrap());
 }
 
 // Property: two writers of one `epoch_journal` row at once: the second waits on the first, takes the row as its own
