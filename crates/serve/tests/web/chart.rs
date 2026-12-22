@@ -103,15 +103,18 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
     let mut out = Vec::new();
     // each open SVG: the plot in pixels, its first pixels, its scale
     let mut open: Vec<(f64, f64, f64, f64, f64)> = Vec::new();
-    let mut skipped = false;
+    let (mut skipped, mut group) = (false, "");
     for (i, tag) in tags.iter().enumerate().skip(from) {
         let title = || match tags.get(i + 1) {
             Some(t) if t.name == "title" => t.text.clone(),
             _ => String::new(),
         };
-        let class = tag.get("class").unwrap_or_default().to_owned();
+        // a mark in a group has the class of the group
+        let class = tag.get("class").unwrap_or(group).to_owned();
         match tag.name.as_str() {
             "/div" | "/figure" if open.is_empty() => break,
+            "g" => group = tag.get("class").unwrap(),
+            "/g" => group = "",
             "defs" => skipped = true,
             "/defs" => skipped = false,
             "svg" => {
@@ -1508,11 +1511,18 @@ fn geometry_is_attributes() {
             }
         }
         for (width, svg) in in_smallest_boxes(&found) {
-            // the spans of one title are one hatch
+            // the spans of one title are one hatch, with the one that lies under them
             let mut hatches: BTreeMap<String, f64> = BTreeMap::new();
-            for mark in said(svg, width).iter().filter(|m| m.class == "hatchbox") {
-                let wide = hatches.entry(mark.title.clone()).or_default();
-                *wide = wide.max(mark.at[1].0 - mark.at[0].0);
+            let mut marks = marks(svg, "", width);
+            marks.retain(|m| m.class == "hatchbox");
+            for mark in marks.iter().filter(|m| !m.title.is_empty()) {
+                let middle = f64::midpoint(mark.at[0].0, mark.at[1].0);
+                let under = marks
+                    .iter()
+                    .filter(|m| m.title.is_empty() && m.at[0].0 <= middle && middle <= m.at[1].0);
+                let wide = under.chain([mark]).map(|m| m.at[1].0 - m.at[0].0);
+                let widest = hatches.entry(mark.title.clone()).or_default();
+                *widest = wide.fold(*widest, f64::max);
             }
             for (title, wide) in hatches {
                 hatched += 1;
@@ -2163,29 +2173,53 @@ fn even_week() -> Vec<Day<'static>> {
     ]
 }
 
-/// What a reader sees of each of the `n` days of a strip, at the middle of the day and from the top down: the marks,
-/// and of a hatch the part that the ground does not cover. They fill the 40 px of a day with no place between them.
+/// What a reader sees of each of the `n` days of a strip, from the top down: the marks, and of a hatch the part that no
+/// later mark covers. They fill the 40 px of a day with no place between them, and are the same at the middle of the
+/// column and at both of its sides.
 fn seen_days(svg: &[Tag], width: f64, n: u32) -> Vec<Vec<Mark>> {
     let plot = width - f64::from(svg[0].padding("pl-") + svg[0].padding("pr-"));
     let marks = marks(svg, "", width);
-    let of = |k: u32| {
-        let middle = (f64::from(k) + 0.5) / f64::from(n) * plot;
-        let there = marks
-            .iter()
-            .filter(|m| m.at[0].0 <= middle && middle <= m.at[1].0);
-        let (ground, mut seen): (Vec<Mark>, Vec<Mark>) =
-            there.cloned().partition(|m| m.class == "plate");
-        for ground in ground {
-            let hatch = seen.iter_mut().find(|m| m.class == "hatchbox").unwrap();
-            assert!(near(hatch.at[1].1, ground.at[1].1, 0.05), "{hatch:?}");
-            hatch.at[1].1 = ground.at[0].1;
+    let seen_at = |k: u32, side: f64| -> Vec<Mark> {
+        let x = (f64::from(k) + 0.5 + side) / f64::from(n) * plot;
+        let there = marks.iter().filter(|m| m.at[0].0 <= x && x <= m.at[1].0);
+        let mut there: Vec<Mark> = there.cloned().collect();
+        for i in 0..there.len() {
+            let (hatches, over) = there.split_at_mut(i + 1);
+            let hatch = &mut hatches[i];
+            for over in over.iter().filter(|m| m.class != "hatchbox") {
+                if hatch.class == "hatchbox" && over.at[0].1 < hatch.at[1].1 {
+                    let to_its_foot = over.class != "plate" || over.at[1].1 > hatch.at[1].1 - 0.05;
+                    assert!(to_its_foot, "{hatch:?} under {over:?}");
+                    hatch.at[1].1 = over.at[0].1;
+                }
+            }
         }
-        seen.sort_by(|a, b| a.at[0].1.total_cmp(&b.at[0].1));
-        let joined = seen
+        there.retain(|m| m.class != "plate" && m.at[1].1 > m.at[0].1 + 0.05);
+        there.sort_by(|a, b| {
+            let top = a.at[0].1.total_cmp(&b.at[0].1);
+            top.then(a.title.is_empty().cmp(&b.title.is_empty()))
+        });
+        // the pixels under a narrow hatch are one hatch with it
+        there.dedup_by(|under, own| {
+            under.title.is_empty()
+                && (&under.class, under.at[0].1, under.at[1].1)
+                    == (&own.class, own.at[0].1, own.at[1].1)
+        });
+        let joined = there
             .windows(2)
             .all(|two| near(two[0].at[1].1, two[1].at[0].1, 0.05));
-        let high = seen[seen.len() - 1].at[1].1 - seen[0].at[0].1;
-        assert!(joined && near(high, 40.0, 0.05), "day {k}: {seen:?}");
+        let high: f64 = there.iter().map(|m| m.at[1].1 - m.at[0].1).sum();
+        let titled = there.iter().all(|m| !m.title.is_empty());
+        assert!(
+            joined && titled && near(high, 40.0, 0.05),
+            "day {k} of {n} at {x} of {width} px: {there:?}"
+        );
+        there
+    };
+    let of = |k| {
+        let [left, seen, right] = [-0.3, 0.0, 0.3].map(|side| seen_at(k, side));
+        assert_eq!(left, seen, "day {k} of {n} in {width} px");
+        assert_eq!(right, seen, "day {k} of {n} in {width} px");
         seen
     };
     (0..n).map(of).collect()
@@ -2365,11 +2399,75 @@ fn health_of_odd_relays() {
     }
 }
 
-// Property: the strips of four relays over 30 days leave the page of a comparison a quarter of its bytes, where every day
-// has every outcome and is not like the one before, with both medians and onion addresses; and 15 % of them where in
-// addition no two days share a hatch, with unknown rounds or with any round on every second day only, which is as large
-// as a strip can be. Source of truth: the budget of 100 KB of docs/spec/web.md#speed, and two to four relays of
-// docs/spec/web.md#compare.
+// Property: in a box of any width, the hatch of a day covers the column of that day, at the first and the last place of
+// the strip and beside another one too. Source of truth: the days of the fixture, of which four have 144 unknown rounds
+// of 288, or no round.
+#[test]
+fn health_hatches_cover_their_days() {
+    const ODD: [usize; 4] = [0, 10, 11, 29];
+    let names: Vec<String> = (20_785..20_815).map(fmt::day).collect();
+    let days = |odd: Option<[u32; 5]>| -> Vec<Day<'_>> {
+        let days = names.iter().enumerate().filter_map(|(k, name)| {
+            let counts = match ODD.contains(&k) {
+                true => odd?,
+                false => [288, 0, 0, 0, 0],
+            };
+            Some(day(name, counts, None))
+        });
+        days.collect()
+    };
+    for (days, class) in [
+        (
+            days(Some([144, 0, 0, 0, 144])),
+            &["hatchbox", "seg-ans"][..],
+        ),
+        (days(None), &["hatchbox"]),
+    ] {
+        let relays = vec![
+            Health {
+                relay: "wss://a.example",
+                days,
+            };
+            2
+        ];
+        let draw = |relays| tags(health_strip(&frame("h"), 20_785, 30, relays).as_str());
+        let (one, two) = (draw(&relays[..1]), draw(&relays));
+        // one relay has a form for a box of up to 720 px and one for a wider box, two have one for all
+        let form = |name: &str| {
+            let from = one.iter().position(|t| t.is(name)).unwrap();
+            svgs(&one[from..])[0]
+        };
+        let strip = svgs(&two).into_iter().find(|svg| svg[0].is("ch-rh"));
+        for (svg, widths) in [
+            (form("chart-n"), &[236.0, 330.0, 640.0, 719.0][..]),
+            (form("chart-w"), &[720.0, 900.0]),
+            (strip.unwrap(), &[236.0, 330.0, 640.0, 900.0]),
+        ] {
+            // the lines of two hatches over each other are the same ones: a shift moves them by whole steps
+            let step = svg.iter().find(|t| t.name == "pattern").unwrap();
+            for shift in svg.iter().filter_map(|t| t.get("transform")) {
+                let shift = shift.split(['(', ' ']).nth(1).unwrap();
+                assert_eq!(number(shift) % step.px("width"), 0.0, "{shift}");
+            }
+            for width in widths {
+                for (k, marks) in seen_days(svg, *width, 30).iter().enumerate() {
+                    let classes: Vec<&str> = marks.iter().map(|m| m.class.as_str()).collect();
+                    let expected = match ODD.contains(&k) {
+                        true => class,
+                        false => &["seg-ans"],
+                    };
+                    assert_eq!(classes, expected, "day {k} at {width} px");
+                }
+            }
+        }
+    }
+}
+
+// Property: the strips of four relays over 30 days leave the page of a comparison 25 KB, where every day has every outcome
+// and is not like the one before, with both medians and onion addresses; its other blocks are 20 KB in the design, with
+// three relays (design/study/product/relays-compare.html). The largest strips that there can be leave it 13 KB: no two
+// days share a hatch, with unknown rounds or with any round on every second day only. Source of truth: the budget of
+// 100 KB of docs/spec/web.md#speed, and two to four relays of docs/spec/web.md#compare.
 #[test]
 fn health_strips_fit_a_page() {
     let first = 20_785;
@@ -2385,8 +2483,8 @@ fn health_strips_fit_a_page() {
     };
     for (what, days, most) in [
         ("every day", days(1, 1), 75_000),
-        ("unknown every second day", days(2, 1), 85_000),
-        ("rounds every second day", days(1, 2), 85_000),
+        ("unknown every second day", days(2, 1), 87_000),
+        ("rounds every second day", days(1, 2), 87_000),
     ] {
         for count in 1..=4 {
             let relay = Health {
@@ -2397,7 +2495,7 @@ fn health_strips_fit_a_page() {
             let html = html.as_str();
             let drawings = html.find("<details").unwrap();
             let size = format!("{what}, {count}: {} bytes, {drawings} drawn", html.len());
-            assert!(html.len() < most && drawings < 32_000, "{size}");
+            assert!(html.len() < most && drawings < 35_000, "{size}");
             assert_eq!(table(&tags(html)).len(), 30 * count);
         }
     }

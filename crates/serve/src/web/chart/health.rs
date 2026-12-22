@@ -9,8 +9,8 @@ use super::draw::{
 };
 use super::strips::{names, strips};
 use super::{
-    Axis, Cell, Column, Frame, Head, Panel, Plot, Value, both, draw_gaps, figure, hatches, key,
-    lines, no_rows, run, table,
+    Axis, Cell, Column, Frame, Head, Panel, Plot, Value, both, figure, gaps, hatches, key, lines,
+    no_rows, run, table,
 };
 use crate::web::fmt;
 use crate::web::html::Html;
@@ -247,12 +247,13 @@ fn strip(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>], top:
         let half = BAR / 2.0 / index(n);
         (centre(k, n) - half, centre(k, n) + half)
     };
-    let rounds = |day: &Option<&Day<'_>>| match day {
-        Some(day) => Value::Whole(fmt::float(day.all())),
-        None => Value::None(STOPPED),
-    };
-    let all = [(String::new(), days.iter().map(rounds).collect())];
-    draw_gaps(drawing, plot, &all, n, (top, STRIP));
+    let mut hatched = Vec::new();
+    for (first, last, words) in gaps(n, |k| days.get(k)?.is_none().then_some(STOPPED)) {
+        let across = (index(first) / index(n), index(last + 1) / index(n));
+        let title = format!("{words} · {}", run(plot, first, last));
+        hatched.extend(drawing.hatch(across, (top, STRIP), title));
+        drawing.name_gap(across, top, words);
+    }
 
     let mut paths = OUTCOMES.map(|(name, class, ..)| Path {
         class: class.to_owned(),
@@ -290,7 +291,7 @@ fn strip(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>], top:
         let most = days.iter().map(|(_, height)| *height).fold(0.0, f64::max);
         let title = format!("unknown rounds · {}", run(plot, *first, *last));
         let across = (column(*first).0, column(*last).1);
-        drawing.hatch(across, (top, most), title);
+        hatched.extend(drawing.hatch(across, (top, most), title));
         for (k, height) in days.iter().filter(|(_, height)| *height < most) {
             let day = (index(*k) / index(n), index(k + 1) / index(n));
             ground.push_str(&block(day, (height / STRIP, most / STRIP)));
@@ -302,6 +303,9 @@ fn strip(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>], top:
         title: "",
     };
     let paths = [ground].into_iter().chain(paths);
+    if !hatched.is_empty() {
+        drawing.marks.push(Mark::Hatches(hatched));
+    }
     drawing.marks.push(Mark::Paths {
         y: Px(top),
         height: Px(STRIP),

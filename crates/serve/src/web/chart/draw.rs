@@ -11,6 +11,9 @@ use crate::web::html::Html;
 
 /// The hatch is at least two strokes wide, so that it reads as a hatch.
 pub(super) const HATCH_MIN: f64 = 10.0;
+/// The same under a hatch: two whole steps of the pattern, whose lines move with a shifted mark, so that the two are one
+/// hatch.
+const HATCH_UNDER: f64 = 12.0;
 /// The advance of a character at the text size of a chart, 12 px: the mono face has one, the text face at most this
 /// for the words that a chart writes.
 const MONO: f64 = 6.0;
@@ -132,6 +135,8 @@ pub(super) enum Mark {
         class: String,
         title: String,
     },
+    /// The hatches of a drawing that has many, in one group, so that each writes only its place and its title.
+    Hatches(Vec<Hatch>),
     /// Lines or areas in a field of `FIELD` by `FIELD` over the plot.
     Paths {
         y: Px,
@@ -139,6 +144,13 @@ pub(super) enum Mark {
         paths: Vec<Path>,
     },
     Text(Text),
+}
+
+pub(super) struct Hatch {
+    pub x: Across,
+    pub y: Px,
+    pub height: Px,
+    pub title: String,
 }
 
 pub(super) struct Path {
@@ -304,13 +316,13 @@ impl Drawing {
     }
 
     /// `least` pixels in place of `from..to` (fractions of the plot), where the smallest box gives it fewer: around its
-    /// middle, and inside the plot.
-    fn widened(&self, (from, to): (f64, f64), least: f64) -> Option<Across> {
+    /// middle, or where that leaves the plot, from the first of `edges` on or up to the last.
+    fn widened(&self, (from, to): (f64, f64), least: f64, edges: (f64, f64)) -> Option<Across> {
         let (plot, middle) = (self.plot(), f64::midpoint(from, to));
         let (at, anchor) = match middle * plot {
             _ if (to - from) * plot >= least => return None,
-            x if x < least / 2.0 => (0.0, Anchor::Start),
-            x if x > plot - least / 2.0 => (1.0, Anchor::End),
+            x if x < least / 2.0 => (edges.0, Anchor::Start),
+            x if x > plot - least / 2.0 => (edges.1, Anchor::End),
             _ => (middle, Anchor::Middle),
         };
         Some(Across::Pixels(Pc(at), Px(least), anchor))
@@ -327,7 +339,8 @@ impl Drawing {
         title: &str,
     ) {
         let own = Across::Share(Pc(from), Pc(to - from));
-        for x in self.widened((from, to), least).into_iter().chain([own]) {
+        let under = self.widened((from, to), least, (0.0, 1.0));
+        for x in under.into_iter().chain([own]) {
             self.marks.push(Mark::Rect {
                 x,
                 y: Px(top),
@@ -347,27 +360,28 @@ impl Drawing {
         }
     }
 
-    /// The hatch over `from..to` (fractions of the plot).
+    /// The hatch over `from..to` (fractions of the plot) of a drawing with one form for boxes of many widths: it covers
+    /// them in each box, and where the smallest box gives it fewer than `HATCH_UNDER` pixels, these lie under it.
     pub(super) fn hatch(
-        &mut self,
+        &self,
         (from, to): (f64, f64),
         (top, height): (f64, f64),
         title: String,
-    ) {
-        let x = self
-            .widened((from, to), HATCH_MIN)
-            .unwrap_or(Across::Share(Pc(from), Pc(to - from)));
-        self.marks.push(Mark::Rect {
+    ) -> impl Iterator<Item = Hatch> + use<> {
+        let hatch = move |x, title| Hatch {
             x,
             y: Px(top),
             height: Px(height),
-            class: "hatchbox",
             title,
-        });
+        };
+        let under = self.widened((from, to), HATCH_UNDER, (from, to));
+        let under = under.map(|x| hatch(x, String::new()));
+        let own = hatch(Across::Share(Pc(from), Pc(to - from)), title);
+        under.into_iter().chain([own])
     }
 
     /// The hatched band of the periods `from..to` (fractions of the plot) that have no value, over the whole height,
-    /// with its words over it, where the drawing has room for them there.
+    /// with its words over it.
     pub(super) fn gap(
         &mut self,
         (from, to): (f64, f64),
@@ -376,8 +390,22 @@ impl Drawing {
         words: &'static str,
         title: String,
     ) {
+        let x = self
+            .widened((from, to), HATCH_MIN, (0.0, 1.0))
+            .unwrap_or(Across::Share(Pc(from), Pc(to - from)));
+        self.marks.push(Mark::Rect {
+            x,
+            y: Px(top),
+            height: Px(height),
+            class: "hatchbox",
+            title,
+        });
+        self.name_gap((from, to), top, words);
+    }
+
+    /// The words of a gap over its hatch, where the drawing has room for them there; else the key has them.
+    pub(super) fn name_gap(&mut self, (from, to): (f64, f64), top: f64, words: &'static str) {
         let middle = Pc(f64::midpoint(from, to));
-        self.hatch((from, to), (top, height), title);
         if top > OVER && self.beside(middle, top - OVER, "note", &[("", words.to_owned())]) {
             self.marks.push(Mark::Vertical {
                 x: middle,
