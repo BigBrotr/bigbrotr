@@ -45,15 +45,9 @@ pub(super) fn draw(
 ) -> Drawing {
     const TOP: f64 = 24.0;
     let many = lines.len() > 1;
-    let numbers = || {
-        lines
-            .iter()
-            .flat_map(|(_, values)| values)
-            .filter_map(Value::number)
-    };
+    let values = lines.iter().flat_map(|(_, values)| values);
     let scale = Scale::over(
-        numbers().fold(0.0, f64::max),
-        numbers().all(|v| v.fract() == 0.0),
+        values.filter_map(Value::number),
         if narrow { 2.0 } else { 5.0 },
         TOP,
         if narrow { 130.0 } else { 150.0 },

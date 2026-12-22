@@ -194,21 +194,28 @@ async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
         .get(0);
     // The value n of `session_id` gives the ids 1000 n to 1000 n + 999; a sequence is behind when its next value is
     // not above the largest id in ClickHouse.
-    let (relay_next, session_next): (i64, i64) = {
+    let (relay_next, session_next, import_next): (i64, i64, i64) = {
         let row = pg
             .query_one(
                 "SELECT (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
-                        (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id)",
+                        (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id), \
+                        (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id)",
                 &[],
             )
             .await
             .unwrap();
-        (row.get(0), row.get(1))
+        (row.get(0), row.get(1), row.get(2))
     };
     let relay_max = count(db, "SELECT toUInt64(max(id)) FROM relays").await;
     let session_max = count(db, "SELECT max(id) FROM sessions").await;
+    let import_max = count(
+        db,
+        "SELECT toUInt64(max(n)) FROM (SELECT max(id) AS n FROM imports UNION ALL SELECT max(src) FROM sightings)",
+    )
+    .await;
     let behind = u64::from(i128::from(relay_next) <= i128::from(relay_max))
-        + u64::from(i128::from(session_next) * 1000 <= i128::from(session_max));
+        + u64::from(i128::from(session_next) * 1000 <= i128::from(session_max))
+        + u64::from(i128::from(import_next) <= i128::from(import_max));
     vec![
         (
             "sightings_without_event",

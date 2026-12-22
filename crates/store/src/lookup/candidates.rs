@@ -5,10 +5,10 @@
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::Network;
+use bigbrotr_core::unix_ms;
 
 use super::{LookupError, cursor};
 use crate::census_reads::{Word, get};
-use crate::coverage::unix_ms;
 use crate::pg::Again;
 use crate::pg::rows::candidate::Status;
 use crate::{Store, count, pg_error};

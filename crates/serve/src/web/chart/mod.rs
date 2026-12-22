@@ -99,6 +99,13 @@ impl Value {
             Value::None(words) => Some(words),
         }
     }
+
+    /// The same at the end of a title: ` · low coverage`.
+    fn noted(&self) -> String {
+        self.note()
+            .map(|words| format!(" · {words}"))
+            .unwrap_or_default()
+    }
 }
 
 /// Whether "The numbers" of the charts of a page are open: `?tables=open` (docs/spec/web.md#technology).
@@ -315,6 +322,15 @@ struct Panel {
     drawing: Drawing,
 }
 
+/// A form of a chart with one drawing, which has the name of the chart.
+fn single(frame: &Frame<'_>, above: Html, drawing: Drawing) -> Vec<Panel> {
+    vec![Panel {
+        what: frame.what.to_owned(),
+        above,
+        drawing,
+    }]
+}
+
 /// The wide and the narrow form of a chart: drawings under each other on one x axis, whose words stand under them.
 fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Html {
     #[derive(Template)]
@@ -348,13 +364,7 @@ fn plotted(
     numbers: Html,
 ) -> Html {
     parts.extend(hatches(&forms));
-    let forms = forms.map(|drawing| {
-        vec![Panel {
-            what: frame.what.to_owned(),
-            above: drawing.above(plot.unit),
-            drawing,
-        }]
-    });
+    let forms = forms.map(|drawing| single(frame, drawing.above(plot.unit), drawing));
     let below = plot.x.words(plot.period, n);
     figure(
         frame,
