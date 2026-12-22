@@ -528,7 +528,9 @@ async fn four_months_share_little_memory() {
     let beside_the_first = 4_000;
     let room = 31 * A_DAY * ID + (A_DAY + 1) * READ + beside_the_first;
     assert!(beside_the_first < room / 16);
+    // Each relay gets many small windows: on tokio's clock its host would wait out the 18 requests a minute.
     let wiring = Wiring {
+        plan_net: true,
         step_s: PLAN_STEP_S,
         hold_from: ids
             .iter()
