@@ -16,7 +16,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::Source;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use schemars::JsonSchema;
@@ -346,23 +345,6 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, 
         }
     }
     (gaps, errors)
-}
-
-/// What names this installation in each cut: `[identity] name`, and the public part of the identity key, which
-/// `config env` writes into the environment. Never `BIGBROTR_INSTANCE`: the name of a folder on the operator's disk
-/// does not leave the machine (docs/spec/config.md#identity).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the read commands pass it to the query core (#702)"
-    )
-)]
-pub(crate) fn source(identity: &Identity, env: impl Fn(&str) -> Option<String>) -> Source {
-    Source {
-        name: identity.name.clone(),
-        npub: env("BIGBROTR_IDENTITY_NPUB").filter(|v| !v.trim().is_empty()),
-    }
 }
 
 /// The `User-Agent` that relays see (docs/spec/config.md#identity): no operator contact before `[identity] contact`.
@@ -1672,48 +1654,6 @@ mod tests {
             (got - want).abs() <= half,
             "{what}: {got} against the table's {cell}"
         );
-    }
-
-    /// Property: the source of a cut is `[identity] name` and the public part of the identity key; each is `null` when
-    /// it is not set, and the name of the install folder never stands for a name. Source of truth:
-    /// docs/spec/api.md#cut, "The cut names its source".
-    #[test]
-    fn source_of_the_installation() {
-        const NPUB: &str = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
-        let named = Identity {
-            name: Some("Example Observatory".to_owned()),
-            licence: None,
-        };
-        let unnamed = Identity::default();
-        let folder = ("BIGBROTR_INSTANCE", "bigbrotr-home");
-        for (identity, vars, want) in [
-            (
-                &named,
-                vec![folder, ("BIGBROTR_IDENTITY_NPUB", NPUB)],
-                (Some("Example Observatory"), Some(NPUB)),
-            ),
-            (&named, vec![folder], (Some("Example Observatory"), None)),
-            (
-                &unnamed,
-                vec![folder, ("BIGBROTR_IDENTITY_NPUB", NPUB)],
-                (None, Some(NPUB)),
-            ),
-            // Compose gives a variable that `.env` lacks as an empty text.
-            (
-                &unnamed,
-                vec![folder, ("BIGBROTR_IDENTITY_NPUB", "")],
-                (None, None),
-            ),
-            (&unnamed, vec![folder], (None, None)),
-            (&unnamed, vec![], (None, None)),
-        ] {
-            let got = source(identity, |key| {
-                vars.iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, v)| (*v).to_owned())
-            });
-            assert_eq!((got.name.as_deref(), got.npub.as_deref()), want, "{vars:?}");
-        }
     }
 
     /// Property (#1828): the cold quota of one relay is 1/8 of the cold total, so at a small memory one relay with old
