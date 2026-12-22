@@ -876,10 +876,23 @@ async fn census_and_collect_write_at_once() {
     assert_eq!(orphans(&db).await, []);
 }
 
+/// The inserts into `relay_state_log` of this database that run, as the admin user reads `system.processes`.
+async fn state_log_inserts(db: &TempDb) -> u64 {
+    count(
+        db,
+        "SELECT count() FROM system.processes WHERE current_database = currentDatabase() \
+         AND query_kind = 'Insert' AND startsWith(query, 'INSERT INTO `relay_state_log`')",
+    )
+    .await
+}
+
 // Property: a census chain stopped in the middle of an epoch (the process ends while its `rounds` step is refused)
 // acknowledges nothing and leaves no row without its copy and no round or `relay_latest` row; the writer of the next
-// process reads the stored copies and does not write them again. Source of truth: the rows counted by SQL, with no
-// merge.
+// process reads the stored copies and does not write them again. The stop ends the request of the chain and not its
+// insert on the server: here the insert into `relay_state_log` runs until it is cancelled, by a view that sleeps, and
+// the census lock of the next process ends it before that process writes with the same census ids, as `bigbrotr census`
+// takes it (docs/spec/data.md#writer-stopped). Source of truth: the rows counted by SQL, with no merge, and
+// `system.processes` as the admin user.
 #[tokio::test]
 async fn stop_mid_epoch_leaves_no_orphan() {
     let db = TempDb::new().await;
@@ -889,13 +902,21 @@ async fn stop_mid_epoch_leaves_no_orphan() {
         ..Inputs::default()
     });
     db.revoke_insert_from("census", "rounds").await;
+    let ch = db.clickhouse();
+    ch.query(
+        "CREATE MATERIALIZED VIEW held ENGINE = Null AS SELECT relay FROM relay_state_log CROSS JOIN \
+         (SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100) AS slept",
+    )
+    .execute()
+    .await
+    .unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let (acks, ack) = tokio::sync::watch::channel(None);
     let chain = tokio::spawn(chain::census::run(rx, writer, acks));
     tx.send(fixture()).await.unwrap();
     drop(tx.reserve().await.unwrap());
     clock.set(T0 + chain::census::EPOCH_MS);
-    while count(&db, "SELECT count() FROM checks").await == 0 {
+    while count(&db, "SELECT count() FROM checks").await == 0 || state_log_inserts(&db).await == 0 {
         tokio::task::yield_now().await;
     }
     chain.abort();
@@ -904,8 +925,24 @@ async fn stop_mid_epoch_leaves_no_orphan() {
     assert_eq!(count(&db, "SELECT count() FROM rounds").await, 0);
     assert_eq!(count(&db, "SELECT count() FROM relay_latest").await, 0);
     assert_eq!(orphans(&db).await, []);
+    assert_eq!(state_log_inserts(&db).await, 1, "the server goes on");
 
+    let census = db.store_as("census").await;
+    let _lock = census.census_lock().await.unwrap();
+    assert_eq!(
+        state_log_inserts(&db).await,
+        0,
+        "the lock beside the insert"
+    );
+    ch.query("DROP TABLE held SYNC").execute().await.unwrap();
     db.grant_insert_to("census", "rounds").await;
+    // The server lists the `SELECT 1` of the lock with a census id until a moment after its answer (#1518). The chain
+    // sends such an epoch again; this test sends it once.
+    let listed = format!(
+        "SELECT count() FROM system.processes WHERE startsWith(query_id, 'census:{}:')",
+        db.name()
+    );
+    while count(&db, &listed).await > 0 {}
     let mut next = db.census_writer().await;
     let mut again = fixture();
     let ack = next.commit_census(&mut again).await.unwrap();
