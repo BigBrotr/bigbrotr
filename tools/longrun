@@ -1039,10 +1039,13 @@ def self_test():
             fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return slot
 
-        def on_mark(act, path=mark):
-            """Run act once the job touches the file path (a thread: run_one blocks until the job ends)."""
+        def on_mark(act, path=mark, over=None):
+            """Run act once the job touches the file path (a thread: run_one blocks until the job ends). The event over,
+            when set, ends the wait with no act."""
             def wait():
                 for _ in range(6000):  # a hang guard
+                    if over and over.is_set():
+                        return
                     if os.path.exists(path):
                         return act()
                     time.sleep(0.05)
@@ -1160,27 +1163,29 @@ def self_test():
                         seen.append((said.strip(), subprocess.run(["systemctl", "--user", "show", "-p", "ActiveState", "--value", unit],
                                                                   capture_output=True, text=True).stdout.strip()))
                     open(go, "w").close()
-                on_mark(killed, hog)
+                over = threading.Event()  # the watcher ends with its run: a later run writes the same file
+                on_mark(killed, hog, over)
                 st = run_one("oom", oom, fake)
+                over.set()
                 return st, seen if journal else None, words(hog), words(sib), words(ev), lines("results")[-1]
 
             def holds(got):
                 st, seen, hog_exit, sibling, events, result = got
-                assert hog_exit == ["137"], "no kill of the hog seen by the job (its scope has no bound, or the kill ended it): %s" % (got,)
+                assert hog_exit == ["137"], "no kill of the hog seen by the job in %s (its scope has no bound, or the kill ended it): %s" % (
+                    words(cg) or "no scope", got)
                 # The line is known by its id, the filter of killed(): its words changed in systemd 259 (#1817).
                 assert seen is None or seen[:1] and seen[0][0] and seen[0][1] == "active", \
                     "the user manager logged no kill, or stopped the job at it: %s" % (got,)
                 assert st == "ok" and sibling == ["0"] and events == ["oom_kill", "1"], "the job did not go on as one kill: %s" % (got,)
                 assert result.split()[3:5] == ["count=1", "limit=systemd"], got
             def oom_ran(tries=3):
-                """The facts of the first try in which the process that allocates ended (hog). With none, the job never
-                came to the kill: a hosted runner did that once (run 51161895596), and the line of the try says how far it
-                came. A host with no bound does it at each try, so it stays red."""
+                """The facts of the first run whose scope started: the job writes cg as its first act. Only a scope that
+                did not start is tried again. A job that ran is judged on its first run."""
                 for n in range(tries):
                     got = oom_run()
-                    if got[2] is not None:
+                    if words(cg) is not None:
                         break
-                    print("try %d of %d, no kill: %s" % (n + 1, tries, "no bound in %s" % words(cg) if words(cg) else "the scope did not start"))
+                    print("try %d of %d: the scope did not start: %s" % (n + 1, tries, open(os.path.join(ROOT, "calls")).read()[-300:]))
                 return got
             got = oom_ran()
             holds(got)
