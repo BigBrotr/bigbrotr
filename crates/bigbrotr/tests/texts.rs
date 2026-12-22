@@ -113,6 +113,15 @@ fn no_old_relay_check_name() {
 }
 
 #[test]
+fn no_old_kind_flag() {
+    let form = "prune --kind";
+    let old = "/// `prune\n/// --kind 4 --to lean`";
+    assert_eq!(places(old, form).len(), 1);
+    assert_eq!(places("prune --kinds 4,1059", form), Vec::<String>::new());
+    no_form(form, &sources_and(&["docs/spec", "deploy"]));
+}
+
+#[test]
 fn no_old_migrate_flag() {
     let form = "migrate --plan";
     let old = "/// `bigbrotr migrate\n/// --plan` prints";

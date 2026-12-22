@@ -573,7 +573,7 @@ fn first_kept(today: Month, stored: impl Iterator<Item = u32>) -> Month {
         .collect();
     held.sort_unstable_by(|a, b| b.cmp(a));
     held.dedup();
-    let newest = held.iter().take(NEWEST).last();
+    let newest = held.iter().take(NEWEST).next_back();
     let calendar = (1..NEWEST).fold(today, |m, _| m.previous()).min(LAST);
     newest.map_or(calendar, |v| calendar.min(Month::of_value(*v)))
 }

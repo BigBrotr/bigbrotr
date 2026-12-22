@@ -1925,17 +1925,18 @@ async fn prune_reads_since_of_the_file() {
     assert_eq!(pruned(&db).await, ((0, 1), vec![("done".to_owned(), 3)]));
 }
 
-/// One event of kind 4 at `full` and its sighting at the first second of 2024-12, beside the rows of `two_months`.
-async fn kind_4(db: &TempDb) {
-    let id = format!("{:064x}", 4);
+/// One event of `kind` at `full` and its sighting at the first second of 2024-12, beside the rows of `two_months`.
+async fn one_of(db: &TempDb, kind: u16) {
+    let id = format!("{kind:064x}");
     for sql in [
-        "INSERT INTO events (created_at, id, kind, level) SELECT ?, unhex(?), 4, 'full'",
-        "INSERT INTO sightings (created_at, id, relay, method, kind) SELECT ?, unhex(?), 1, 'live', 4",
+        "INSERT INTO events (created_at, id, kind, level) SELECT ?, unhex(?), ?, 'full'",
+        "INSERT INTO sightings (created_at, id, relay, method, kind) SELECT ?, unhex(?), 1, 'live', ?",
     ] {
         db.clickhouse()
             .query(sql)
             .bind(DEC_2024)
             .bind(&id)
+            .bind(kind)
             .execute()
             .await
             .unwrap();
@@ -1979,7 +1980,7 @@ async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
 async fn prune_reads_the_file() {
     let db = TempDb::new().await;
     two_months(&db).await;
-    kind_4(&db).await;
+    one_of(&db, 4).await;
     let (ch, pg) = urls(&db);
     let env = [
         ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
@@ -2106,6 +2107,130 @@ async fn prune_reads_the_file() {
             (0, 1),
             vec!["provenance".to_owned(), "level".to_owned()]
         )
+    );
+}
+
+/// Property: on a terminal `prune --kinds 4,1059 --to lean` prints one plan line and one `check` line per kind before
+/// its question, and the answer `4,1059` rewrites both kinds. The old spelling is gone: `--kind 4` is a usage error,
+/// and so are a list with an unknown name and an empty list, which never means every kind; each exits 2 and changes
+/// nothing. Source of truth: docs/spec/cli.md#prune (the example), the levels of the planted rows by SQL.
+#[tokio::test]
+async fn kinds_plan_before_the_question() {
+    let db = TempDb::new().await;
+    two_months(&db).await;
+    one_of(&db, 4).await;
+    one_of(&db, 1059).await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let levels = async || -> Vec<(u16, String)> {
+        db.clickhouse()
+            .query("SELECT kind, toString(level) FROM events WHERE kind IN (4, 1059) ORDER BY kind")
+            .fetch_all()
+            .await
+            .unwrap()
+    };
+    let at = |level: &str| [(4, level.to_owned()), (1059, level.to_owned())];
+    let file = collect_file(
+        "prune-kinds-lean",
+        "since = \"none\"\n",
+        "\"4\" = \"lean\"\n\"1059\" = \"lean\"\n",
+    );
+    for list in [
+        &["--kind", "4", "--to", "lean", "--confirm=4"][..],
+        &["--kinds", "4,dm", "--to", "lean", "--confirm=4,dm"],
+        &["--kinds", "", "--to", "lean", "--confirm="],
+    ] {
+        let args = [&["-c", file.as_str(), "prune"][..], list].concat();
+        let out = bigbrotr(&args, &env);
+        assert_eq!(out.status.code(), Some(2), "{list:?}");
+        assert_eq!(levels().await, at("full"), "{list:?}");
+    }
+
+    let args = ["-c", &file, "prune", "--kinds", "4,1059", "--to", "lean"];
+    let (code, text) = common::terminal::run(&args, "4,1059\n", |script| only(script, &env));
+    assert_eq!(code, Some(0), "{text}");
+    let (plan, rest) = text.split_once("Type the kinds to confirm: ").unwrap();
+    for kind in ["4", "1059"] {
+        for line in [
+            format!("kind {kind} full → lean · 1 row in 1 partition"),
+            format!("check    bigbrotr.toml stores kind {kind} as lean"),
+        ] {
+            assert_eq!(plan.matches(&line).count(), 1, "{line}: {text}");
+            assert!(!rest.contains(&line), "{line}: {text}");
+        }
+        assert!(
+            rest.contains(&format!("rewrote 1 row of kind {kind} to lean")),
+            "{text}"
+        );
+    }
+    assert_eq!(levels().await, at("lean"));
+}
+
+/// Property: `scrub` and `doctor --full` say first that a person may stop them, and their documents hold it under
+/// `stop`; `doctor` alone answers in seconds and has neither. SIGINT in the middle of `doctor --full`, which here waits
+/// for a table that the test holds, ends it with exit 130 and the text that it writes nothing. Source of truth:
+/// docs/spec/cli.md#output and #exit-codes.
+#[tokio::test]
+async fn long_commands_say_stop() {
+    use std::io::{BufRead as _, Read as _};
+
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let line = "stop\tsafe\tit writes nothing\n";
+    let stop = serde_json::json!({"state": "safe", "detail": "it writes nothing"});
+    for (args, says) in [
+        (&["scrub"][..], true),
+        (&["doctor", "--full"], true),
+        (&["doctor"], false),
+    ] {
+        let out = bigbrotr(args, &env);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(text.starts_with(line), says, "{args:?}: {text}");
+        let out = bigbrotr(&[args, &["--json"]].concat(), &env);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc.get("stop"), says.then_some(&stop), "{args:?}: {doc}");
+    }
+
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE epoch_journal IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+    only(&mut command, &env);
+    let mut child = command
+        .args(["doctor", "--full"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    assert_eq!(first, line);
+    let pid = child.id().to_string();
+    let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    assert!(sent.success());
+    let code = child.wait().unwrap().code();
+    let mut said = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
+    assert_eq!(code, Some(130), "{said}");
+    assert!(
+        said.contains("it writes nothing, so nothing was changed"),
+        "{said}"
     );
 }
 

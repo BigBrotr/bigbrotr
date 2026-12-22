@@ -1030,8 +1030,10 @@ async fn verify_all_goes_on() {
     .unwrap_err();
     assert_eq!(e.exit_code(), 130, "{e}");
     assert!(
-        e.to_string()
-            .contains(&format!("2 partitions of backup {} proven", backup.id)),
+        e.to_string().contains(&format!(
+            "this run proved 2 partitions of backup {}",
+            backup.id
+        )),
         "{e}"
     );
     let first: Vec<(String, String)> = db

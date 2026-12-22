@@ -11,11 +11,36 @@ pub async fn ctrl_c() {
 }
 
 /// What `work` gives, or `None` when `stop` ends first: `work` is then dropped. `stop` is polled first, so the handler of
-/// Ctrl-C is ready before the first step of `work`.
+/// Ctrl-C is ready before the first step of `work`; before that Ctrl-C ends the process.
 pub async fn until<T>(stop: impl Future<Output = ()>, work: impl Future<Output = T>) -> Option<T> {
     tokio::select! {
         biased;
         () = stop => None,
         done = work => Some(done),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::future::{pending, ready};
+
+    use super::until;
+
+    // Property: the stop drops the work where it stands, and a stop that is there from the start lets it take no step;
+    // with no stop the work gives its result. Source of truth: the steps that the work counts here.
+    #[tokio::test]
+    async fn the_stop_drops_the_work() {
+        let steps = Cell::new(0);
+        let work = async {
+            steps.set(steps.get() + 1);
+            pending::<()>().await;
+        };
+        let stop = async { tokio::task::yield_now().await };
+        assert_eq!(until(stop, work).await, None);
+        assert_eq!(steps.get(), 1);
+        assert_eq!(until(ready(()), async { steps.set(9) }).await, None);
+        assert_eq!(steps.get(), 1);
+        assert_eq!(until(pending(), async { 7 }).await, Some(7));
     }
 }

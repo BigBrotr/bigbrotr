@@ -351,6 +351,7 @@ Rules:
 | `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
 | `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import_id`, `events`, `sightings`, `relays`, `conflicts`, `manifest` | [cli.md#import](cli.md#import) |
 | `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
+| `bigbrotr.restore.plan/1` | `bigbrotr restore --dry-run` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
 | `bigbrotr.keys/1` | `bigbrotr key show` (`bigbrotr.key.show/1` until [#names](#names)) | — | [cli.md#key](cli.md#key) |
 | `bigbrotr.<noun>.<action>/1`, `bigbrotr.<action>/1` | the reports of `prune`, `migrate`, `backup verify`, `key new`, `key import` | — | [cli.md](cli.md) |
@@ -1609,6 +1610,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `relay-unreachable`, `relay-timeout`, `relay-refused`, `host-paused`, `probe-limit` | 503, 504, 429 | 1 | a probe with no class ([collect.md#class](collect.md#class)) |
 | `interrupted` | 499 | 130 | Ctrl-C |
 | `backup-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
+| `no-backup-target` | 400 | 2 | the command needs a backup target, and `BIGBROTR_BACKUP_URL` in `.env` names none |
 | `backup-failed` | 503 | 1 | a backup that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
 | `prune-no-room` | 507 | 1 | the disk has no room for the next partition of a prune |

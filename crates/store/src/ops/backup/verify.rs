@@ -312,7 +312,7 @@ async fn act(
         cycle(lock.pg(), m, &mut doc).await?;
         Ok(None)
     };
-    let result = interrupt::until(stop, work).await;
+    let result = interrupt::until(stop, Box::pin(work)).await;
     let result = result.unwrap_or_else(|| Err(stopped(&doc)));
     let ended = lock.end(result.is_ok()).await;
     let wait = result?;
@@ -327,9 +327,10 @@ async fn act(
 fn stopped(doc: &VerifyDoc) -> Error {
     Error::Interrupted {
         done: format!(
-            "backup verify stopped: {} partitions of backup {} proven by this run, and their proofs stay; the scratch \
-             copy of the partition in hand goes with the next verify",
+            "backup verify stopped: this run proved {} partition{} of backup {}, and the proofs stay; the scratch copy \
+             of the partition in hand goes with the next verify",
             doc.partitions.len(),
+            if doc.partitions.len() == 1 { "" } else { "s" },
             doc.backup
         ),
         fix: "run it again".to_owned(),

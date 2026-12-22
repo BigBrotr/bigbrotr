@@ -190,7 +190,7 @@ pub struct TableRestored {
 }
 
 /// The `stop` of a restore: the next one refuses engines that hold rows (`empty`).
-fn stop() -> Stop {
+pub fn stop() -> Stop {
     Stop::not_safe("a restore starts again at zero: run it in tmux")
 }
 

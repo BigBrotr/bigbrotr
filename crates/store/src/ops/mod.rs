@@ -304,10 +304,13 @@ impl OpsCmd {
                 facts,
             } => {
                 let stop = full.then(Stop::read_only);
-                if let Some(stop) = &stop {
-                    begin(&Plan::Stop(stop.clone()));
-                }
-                let mut doc = read_only("doctor", doctor::run(store, full, &facts)).await?;
+                let mut doc = read_only("doctor", async {
+                    if let Some(stop) = &stop {
+                        begin(&Plan::Stop(stop.clone()));
+                    }
+                    doctor::run(store, full, &facts).await
+                })
+                .await?;
                 doc.ok &= !strict || doc.summary.warn == 0;
                 doc.stop = stop;
                 Ok(OpsReport::Doctor(Box::new(doc)))
@@ -315,8 +318,11 @@ impl OpsCmd {
             OpsCmd::Reconcile => reconcile::run(store).await.map(OpsReport::Reconcile),
             OpsCmd::Scrub { sample } => {
                 let stop = Stop::read_only();
-                begin(&Plan::Stop(stop.clone()));
-                let mut doc = read_only("scrub", scrub::run(store, sample)).await?;
+                let mut doc = read_only("scrub", async {
+                    begin(&Plan::Stop(stop.clone()));
+                    scrub::run(store, sample).await
+                })
+                .await?;
                 doc.stop = Some(stop);
                 Ok(OpsReport::Scrub(doc))
             }

@@ -95,7 +95,7 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     let started = Instant::now();
-    let stop = stop();
+    let stop = stop(None);
     out.step(|style| first_line(table, None) + &plan::stop(&stop, style));
     let mut months = 0;
     let ran = runtime.block_on(async {
@@ -112,8 +112,9 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
     let ran = ran.and_then(|ended| {
         ended.ok_or_else(|| Error::Interrupted {
             done: format!(
-                "rebuild {table} stopped: {months} months are in the table; until a rebuild ends, a miss in it answers \
-                 \"index incomplete\""
+                "rebuild {table} stopped: {months} month{} in the table; until a rebuild ends, a miss in it answers \
+                 \"index incomplete\"",
+                if months == 1 { " is" } else { "s are" }
             ),
             fix: format!("bigbrotr rebuild {table}: it starts the table again"),
         })
@@ -153,12 +154,17 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// The `stop` of a rebuild. A locator is emptied first and filled in place (docs/spec/statistics.md#rebuild,
-/// "Locators"), so a stopped one answers as a running one until the command has run again.
-pub(crate) fn stop() -> Stop {
-    Stop::safe(
-        "the same command starts the table again; until it ends, a miss answers \"index incomplete\"",
-    )
+/// The `stop` of a rebuild. A statistics table is built beside the old one; a locator is emptied first and filled in
+/// place (docs/spec/statistics.md#rebuild, "Locators"), so a stopped one answers as a running one.
+pub(crate) fn stop(statistics: Option<&Statistics>) -> Stop {
+    Stop::safe(match statistics {
+        Some(_) => {
+            "the old table answers until the last step; the same command starts the table again"
+        }
+        None => {
+            "the same command starts the table again; until it ends, a miss answers \"index incomplete\""
+        }
+    })
 }
 
 /// Milliseconds as seconds for a document (docs/spec/cli.md#output, durations in `_s`).

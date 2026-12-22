@@ -456,7 +456,7 @@ async fn kept_tables(db: &TempDb) -> BTreeMap<String, (u64, u64)> {
     out
 }
 
-// Property: after `keep` of 2024-11, `prune --before 2025-01` and `prune --kinds 1 --before 2025-02`, every statistics
+// Property: after `keep` of 2024-11, `prune --before 2025-01` and a `prune --kinds` before 2025-02, every statistics
 // table (3 random rows in each) and every other table that a removal does not name equals its value before. For an
 // event of each removed window `bb.presence` answers `unknown` with the reason `removed`, on a relay that served it and
 // on a relay whose closed `req` session covered its second without it (`absent` before); a sighting of the event
@@ -468,7 +468,7 @@ async fn kept_tables(db: &TempDb) -> BTreeMap<String, (u64, u64)> {
 async fn prune_keeps_statistics() {
     let (db, events, relays) = setup().await;
     canon_loader(&db).await;
-    // One event of each window: the month of `keep`, the last month before `M`, and kind 1 of the month `M`.
+    // One event of each window: the month of `keep`, the last month before `M`, and the month `M`, by its kind.
     let gone = [&events[0], &events[5], &events[10]];
     assert!(gone[0].created_at < month("2024-12").start_s());
     assert!((month("2024-12").start_s()..m_start()).contains(&gone[1].created_at));
@@ -515,8 +515,13 @@ async fn prune_keeps_statistics() {
     let kept = prune::keep(db.store(), month("2024-11")).await.unwrap();
     assert_eq!(kept.id, Some(1));
     prune_m(db.store()).await.unwrap();
-    let ones = kinds("1", None, Some(month("2025-02")), Level::Skip);
-    assert_eq!(confirmed(db.store(), ones).await.kinds[0].id, Some(3));
+    let of_kind = kinds(
+        &gone[2].kind.0.to_string(),
+        None,
+        Some(month("2025-02")),
+        Level::Skip,
+    );
+    assert_eq!(confirmed(db.store(), of_kind).await.kinds[0].id, Some(3));
     assert_eq!(kept_tables(&db).await, before);
     for e in gone {
         assert_eq!(

@@ -70,7 +70,7 @@
       ]
     },
     "ok": {
-      "description": "No finding is a problem.",
+      "description": "No finding is a problem and, with `--strict`, none a warning.",
       "type": "boolean"
     },
     "parts": {
@@ -97,6 +97,17 @@
     },
     "schema": {
       "$ref": "#/$defs/Schemas"
+    },
+    "stop": {
+      "description": "Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long (v0.3).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Stop"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "summary": {
       "$ref": "#/$defs/Summary"
@@ -448,11 +459,42 @@
       ]
     },
     "Severity": {
-      "description": "An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0.",
+      "description": "An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0, and 3 with\n`--strict`.",
       "type": "string",
       "enum": [
         "problem",
         "warning"
+      ]
+    },
+    "Stop": {
+      "description": "The key `stop` of the document of a command that runs long.",
+      "type": "object",
+      "properties": {
+        "detail": {
+          "description": "What a stop leaves and how to go on, one sentence.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/StopState"
+        }
+      },
+      "required": [
+        "state",
+        "detail"
+      ]
+    },
+    "StopState": {
+      "oneOf": [
+        {
+          "description": "Ctrl-C or a lost terminal loses no work that cannot go on.",
+          "type": "string",
+          "const": "safe"
+        },
+        {
+          "description": "The work starts again at zero.",
+          "type": "string",
+          "const": "not_safe"
+        }
       ]
     },
     "Summary": {
