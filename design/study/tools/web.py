@@ -36,8 +36,17 @@ def code(s):
 
 
 # ---------------------------------------------------------------- values
+# An instant says UTC and never Z (a visitor does not know Z). The words " UTC" stand after the mono value, in the
+# text face; a column of instants says UTC once, in its head (table()).
+UTC_MARK = '<span class="unit utc">&nbsp;UTC</span>'
+TIME_Z = re.compile(r"(?:\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z")
+
+
 def d(v):
-    """A stored or measured value in the mono face; it never breaks."""
+    """A stored or measured value in the mono face; it never breaks. An instant written with Z (as the API has it)
+    is printed in the form of the pages: 10:41:04 UTC."""
+    if isinstance(v, str) and TIME_Z.fullmatch(v):
+        return at(v)
     return f'<span class="d">{v}</span>'
 
 
@@ -54,9 +63,10 @@ def q(v, unit):
 
 
 def big(v):
-    """A large number: 24.2 M, 1.28 G; the exact value in the title (web.md#conventions)."""
+    """A rounded count for people: 24.2 M, then 1.28 billion, on every page (G stands only with bytes). The exact
+    value is in the title."""
     if v >= 1e9:
-        s, u = f"{v / 1e9:.2f}", "G"
+        s, u = f"{v / 1e9:.2f}", "billion"
     elif v >= 1e6:
         s, u = f"{v / 1e6:.1f}", "M"
     else:
@@ -80,14 +90,18 @@ def day(s):
 
 
 def at(s):
-    """An absolute time, UTC: 2026-11-28 14:03:11Z, as web.md#conventions writes it."""
+    """An instant: 2026-11-28 14:03:11 UTC, or 14:03 UTC for a time of the day of the page. It is written with
+    the seconds or the milliseconds that were measured, and it says UTC, never Z. A date alone is a day."""
+    s = s.removesuffix("Z")
     date, _, time = s.partition(" ")
-    return f'<span class="d"><span class="nowrap">{date}</span> {time}</span>' if time else day(date)
+    if time:
+        return f'<span class="d"><span class="nowrap">{date}</span> {time}</span>{UTC_MARK}'
+    return f'<span class="d nowrap">{date}</span>{UTC_MARK}' if ":" in date else day(date)
 
 
 def asof(dt=None):
-    """The one form of "as of"."""
-    return at(f"{dt or S.AS_OF:%Y-%m-%d %H:%M:%S}Z")       # web.md#conventions: 2026-11-28 14:03:11Z
+    """The one form of "as of": to the minute, in UTC."""
+    return at(f"{dt or S.AS_OF:%Y-%m-%d %H:%M}")
 
 
 def ident(v):
@@ -424,13 +438,16 @@ def form(action, fields, submit, method="get", extra=""):
             + f'<div class="f go"><button class="btn primary">{submit}</button>{extra}</div></form>')
 
 
+BOX_WORDS = "Event id, npub, relay, kind or #hashtag"      # the placeholder of the box, in the bar and on the home
+
+
 def ubox(value="", disabled=None, big=True):
     """The universal box: any identifier goes to its page (GET /go?q=)."""
     dis = " disabled" if disabled else ""
     v = f' value="{esc(value)}"' if value else ""
     note = f'<p class="hint">{disabled}</p>' if disabled else ""
     return (f'<form class="ubox" action="/go" role="search" aria-label="Open from this page"><label class="sr" for="go-q">An identifier to open</label>'
-            f'<input class="field" id="go-q" name="q" type="search"{v}{dis} placeholder="Paste an event id, note1, nevent1, naddr1, npub1, nprofile1 or a relay URL" spellcheck="false" autocomplete="off">'
+            f'<input class="field" id="go-q" name="q" type="search"{v}{dis} placeholder="{BOX_WORDS}" spellcheck="false" autocomplete="off">'
             f'<button class="btn primary"{dis}>Go</button></form>{note}')
 
 
@@ -465,6 +482,22 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
     form="plain":   a small table of two or three columns that fits every width.
     rows: lists of cell HTML; a row may be a dict {"cells": [...], "id": "...", "sel": True, "cls": "..."}.
     """
+    # a column of instants says UTC once, in its head: its cells are the values alone (2026-11-28 14:03:11.412)
+    def cells_of_col(i):
+        return [(r.get("cells") if isinstance(r, dict) else r) for r in rows]
+    instant = re.compile(r'<span class="d[^>]*>(?:(?!</td>).)*?</span>' + re.escape(UTC_MARK), re.S)
+    utc = set()
+    for i, c in enumerate(cols):
+        held = [r[i] for r in cells_of_col(i) if r and i < len(r) and UTC_MARK in str(r[i])]
+        if held and all(instant.fullmatch(str(v).strip()) for v in held):
+            utc.add(i)
+    if utc:
+        cols = [C(**{**c.__dict__, "head": c.head if "UTC" in c.head else f'{c.head} <span class="unit">(UTC)</span>'})
+                if i in utc else c for i, c in enumerate(cols)]
+
+        def bare(r):
+            return [str(v).replace(UTC_MARK, "") if i in utc else v for i, v in enumerate(r)]
+        rows = [({**r, "cells": bare(r["cells"])} if r.get("cells") else r) if isinstance(r, dict) else bare(r) for r in rows]
     head = []
     for c in cols:
         num = " class=\"num\"" if c.kind == "num" else ""
@@ -508,7 +541,7 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
                 cl.append(c.cls)
             label = ""
             if form == "list" and i > 0 and (not c.r or c.k) and c.k != "":   # k="": no label; a right cell has one only by k
-                label = f' data-k="{esc(c.k if c.k is not None else re.sub("<[^>]+>", "", c.head).lower())}"'
+                label = f' data-k="{esc((c.k + (" (UTC)" if i in utc and "UTC" not in c.k else "")) if c.k is not None else re.sub("<[^>]+>", "", c.head).lower().replace("(utc)", "(UTC)"))}"'
             content = f'<span class="say">{v}</span>' if c.kind == "words" and v else v
             ca = f' class="{" ".join(cl)}"' if cl else ""
             cells.append(f"<td{ca}{label}>{content}</td>")
@@ -587,10 +620,13 @@ def key_cell(npub, name=False):
 
 
 # ---------------------------------------------------------------- the page
-PLACES = [("Relays", "/relays"), ("Events", "/events"), ("Coverage", "/coverage"), ("Statistics", "/stats"),
-          ("Map", "/map")]
+# Every reader: Relays, Events, Statistics, Coverage, About. A token holder also: Rank (from v0.10), Status, Config.
+# About is the fixed place that says whose view a page is, so it is one click away from every page. "Relays by
+# country and network" (/map) is the second tab of Relays, not a place: the page is a ranked chart and two tables.
+PLACES = [("Relays", "/relays"), ("Events", "/events"), ("Statistics", "/stats"), ("Coverage", "/coverage"),
+          ("About", "/about")]
 OPERATOR_PLACES = [("Status", "/status"), ("Config", "/config")]
-# /rank arrives at v0.10 (web.md:75) and is not a public page (web.md:51): from then on it is a place after Statistics
+# /rank arrives at v0.10 (web.md:75) and is not a public page (web.md:51): from then on it is the first operator place
 RANK_PLACE, RANK_FROM = ("Rank", "/rank"), (0, 10)
 # a monitor-only installation (web.md#states): the places of collected data are shown, not linked, on every page
 MONITOR = "not collected: this installation runs only the census"
@@ -624,6 +660,10 @@ class Page:
     snapshot: str = None            # the demo snapshot (web.md#demo): its date; static files, no operator, no search
     store_down: bool = False        # ClickHouse does not answer: the documents of the page answer 503, so no link to them
     version: str = None             # a page of a later stage shows the version that brings it (analytics 0.8.0, search 0.9.0, rank 0.10.0)
+    identity: str = S.IDENTITY_NAME   # [identity] name: the context line of an anonymous reader names the installation ("" when not set)
+    footer_lines: list = dc_field(default_factory=list)   # more lines of the footer: a permalink of the page
+    description: str = None         # the share text of a public page (web.md#share): the numbers and the date, no content of strangers
+    share_title: str = None         # the whole title of a public page, when it is not "<title> · <installation>"
 
 
 def bar(p):
@@ -633,7 +673,7 @@ def bar(p):
     places = [] if anon_private else list(PLACES) + (OPERATOR_PLACES if p.operator else [])
     if (places and p.version and tuple(int(x) for x in p.version.split(".")[:2]) >= RANK_FROM
             and (p.operator or not p.public)):
-        places.insert(places.index(("Statistics", "/stats")) + 1, RANK_PLACE)
+        places.insert(places.index(("About", "/about")) + 1, RANK_PLACE)
     links = []
     for label, path in places:
         cur = ' aria-current="page"' if p.place == label else ""
@@ -643,8 +683,8 @@ def bar(p):
             links.append(f'<a href="{esc(href(path))}"{cur}>{label}</a>')
     find = ""
     if not p.home and not p.own_box and not p.snapshot and not anon_private:
-        find = ('<form class="find" action="/go" role="search" aria-label="Open from the bar"><label class="sr" for="q">Event id, npub, naddr or relay URL</label>'
-                '<input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off">'
+        find = ('<form class="find" action="/go" role="search" aria-label="Open from the bar"><label class="sr" for="q">An event id, an npub, a relay, a kind or a hashtag to open</label>'
+                f'<input class="field" id="q" name="q" type="search" placeholder="{BOX_WORDS}" spellcheck="false" autocomplete="off">'
                 '<button>Go</button></form>')
     return ('<header class="bar"><div class="in">\n'
             f'  <a class="brand" href="{href("/")}"><svg></svg>BigBrotr</a>\n'
@@ -653,25 +693,31 @@ def bar(p):
 
 
 def context(p):
-    """The context line under the bar: version, configuration hash, data as of; the verdict for a token holder."""
+    """The context line under the bar. It says whose page this is, once, above the first number.
+
+    An anonymous reader in public mode: the name of the installation ([identity] name of /v1/meta), "a BigBrotr
+    installation", "data as of", and the link About. With no name set: "A BigBrotr installation". The version is
+    in the footer; the configuration hash is not shown (it is in the cite line and in /v1/meta).
+    A token holder: the version, the configuration hash, "data as of", the verdict, "log out"; a role that runs
+    another hash is named. An anonymous reader in private mode can open only /login: the line says "private mode"
+    and nothing of the installation."""
     when = p.as_of_words or f"data as of {p.as_of or asof()}"
-    cfg = S.CONFIG_OF.get(p.file) or (S.CONFIG_PUBLIC if p.public else S.CONFIG)    # access is a key of the file: a public instance has its own hash
-    # a role that runs another hash than the file says so (config.md: "file changed, not applied")
-    behind = S.CONFIG_BEHIND.get(p.file)
-    lag = f"{SEP}{behind[0]} runs {d(behind[1])}" if behind else ""
-    left = f'<span class="v">BigBrotr {d(p.version or S.VERSION)}{SEP}config {d(cfg)}{lag}{SEP}{when}</span>'
-    right = ""
     if p.operator:
+        cfg = S.CONFIG_OF.get(p.file) or (S.CONFIG_PUBLIC if p.public else S.CONFIG)    # access is a key of the file: a public installation has its own hash
+        # a role that runs another hash than the file says so (config.md: "file changed, not applied")
+        behind = S.CONFIG_BEHIND.get(p.file)
+        lag = f"{SEP}{behind[0]} runs {d(behind[1])}" if behind else ""
+        left = f'<span class="v">BigBrotr {d(p.version or S.VERSION)}{SEP}config {d(cfg)}{lag}{SEP}{when}</span>'
         word = {"ok": "ok", "warn": "warn", "fail": "fail"}[p.verdict]
         reason = f" {d(p.verdict_reason)}" if p.verdict_reason else ""
         right = (f'<span class="who"><a class="verdict" href="{href("/status")}">status {lens("verdict", p.verdict, word)}{reason}</a>'
                  f'· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span>')
-    elif p.snapshot:
-        right = f'<span class="who"><b>snapshot of {day(p.snapshot)}, not live</b></span>'
-    elif p.public:
-        right = '<span class="who">public mode</span>'
+    elif p.public or p.snapshot:
+        name = f"<b>{esc(p.identity)}</b>{SEP}a BigBrotr installation" if p.identity else "A BigBrotr installation"
+        left = f'<span class="v">{name}{SEP}{when}{SEP}{a("/about", "About")}</span>'
+        right = f'<span class="who"><b>Snapshot of {day(p.snapshot)}, not live</b></span>' if p.snapshot else ""
     else:                               # a page served without a token in private mode
-        right = '<span class="who">private mode</span>'
+        left, right = '<span class="v">A BigBrotr installation</span>', '<span class="who">private mode</span>'
     return f'<section class="ctx" aria-label="This installation and its data"><div class="wrap">{left}{right}</div></section>'
 
 
@@ -686,14 +732,27 @@ def wbr(url):
 
 
 def footer(p):
+    """The footer. First line: the version, "read-only", the access mode, the API reference, and for an anonymous
+    reader "operator login" (a bug report needs the version, so a visitor has it here). Then the JSON twin of the
+    page and its command, one line each. About is a place of the bar and a link of the context line."""
+    # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
+    anon_private = not p.operator and not p.public and not p.snapshot
     if p.snapshot:
-        lines = [f"<p><b>BigBrotr {d(p.version or S.VERSION)}</b>{SEP}snapshot of {day(p.snapshot)}, not live{SEP}static files made by "
-                 "<code>bigbrotr serve snapshot</code></p>"]
+        first = [f"<b>BigBrotr {d(p.version or S.VERSION)}</b>", f"snapshot of {day(p.snapshot)}, not live",
+                 "static files made by <code>bigbrotr serve snapshot</code>", f'<a href="{doc("api")}">API reference</a>']
     else:
         # the listen address is an operator fact: an anonymous page does not show it
-        served = f"{SEP}served by <code>serve</code> on {d(S.LISTEN)}" if p.operator else ""
-        lines = [f"<p><b>BigBrotr {d(p.version or S.VERSION)}</b>{SEP}read-only{served}"
-                 f"{SEP}{'public' if p.public else 'private'} mode</p>"]
+        first = [f"<b>BigBrotr {d(p.version or S.VERSION)}</b>", "read-only"]
+        if p.operator:
+            first.append(f"served by <code>serve</code> on {d(S.LISTEN)}")
+        first.append(f"{'public' if p.public else 'private'} mode")
+        if not anon_private:
+            first.append(a("/docs", "API reference"))
+        if not p.operator:
+            first.append(a("/login", "operator login"))
+    if p.footer_extra:
+        first.append(p.footer_extra)
+    lines = ["<p>" + SEP.join(first) + "</p>"]
     twin = []
     if isinstance(p.json, list):            # a page made from several documents names each one
         twin.append("made from " + ", ".join(f'<code>{wbr(j)}</code>' if p.store_down else
@@ -703,19 +762,9 @@ def footer(p):
         twin.append(f'this page as JSON: <a href="{esc(p.json)}"><code>{wbr(p.json)}</code></a>')
     if p.cli:
         twin.append(f"in a terminal: <code>{unbroken(esc(p.cli))}</code>")
+    twin += p.footer_lines
     # one line each, the whole width: an address and a command are mono values, not running text
     lines += [f'<p class="twin" data-check-skip="measure">{x}</p>' for x in twin]
-    # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
-    anon_private = not p.operator and not p.public and not p.snapshot
-    # a snapshot holds only the aggregate pages (web.md#demo): its footer points to the project site, not to /about
-    ends = ([] if anon_private else
-            [f'<a href="{doc("api")}">API reference</a>'] if p.snapshot else
-            [a("/about", "About this installation"), a("/docs", "API reference")])
-    if not p.operator and not p.snapshot:
-        ends.append(a("/login", "operator login"))
-    if p.footer_extra:
-        ends.append(p.footer_extra)
-    lines.append("<p>" + SEP.join(ends) + "</p>")
     lines.append('<p class="specimen">Specimen: every number on this page is a mockup.</p>')
     return '<footer class="foot-web"><div class="wrap">\n  ' + "\n  ".join(lines) + "\n</div></footer>"
 
@@ -746,12 +795,31 @@ def nip_whole(body):
                   lambda m: f'<code class="nowrap">{m.group(1)}</code>' if " " in m.group(1) else m.group(0), body)
 
 
+def share(p, title):
+    """What a public page gives to a program that draws a link: the title, one sentence with the numbers and the
+    date, one card. No content of strangers (no text of an event, no profile name, no NIP-05 name): ids, kinds,
+    counts and dates only. A page served with a token, and every page in private mode, has none of it."""
+    if not p.public or p.operator or p.snapshot or p.status != 200:
+        return ""
+    desc = p.description or f"{p.title}, as {p.identity or 'a BigBrotr installation'} sees it. Data as of {S.AS_OF:%Y-%m-%d}."
+    url = S.ORIGIN + p.route
+    tags = [f'<meta name="description" content="{esc(desc)}">',
+            f'<meta property="og:title" content="{esc(title)}">', f'<meta property="og:description" content="{esc(desc)}">',
+            '<meta property="og:type" content="website">', f'<meta property="og:url" content="{esc(url)}">',
+            f'<meta property="og:site_name" content="{esc(p.identity or "BigBrotr")}">',
+            f'<meta property="og:image" content="{S.ORIGIN}/static/social-card.png">']
+    return "\n".join(tags) + "\n"
+
+
 def render(p):
     head_script = THEME_SCRIPT
     status_js = '\n<script src="../system/status.js" defer></script>' if p.script else ""
+    # the thing first, then the installation: a tab and a shared link name both
+    named = p.public and not p.operator and p.identity
+    title = p.share_title or f"{p.title} · {p.identity if named else 'BigBrotr'}"
     return ("<!doctype html>\n<html lang=\"en\">\n<head>\n" + head_script + "\n"
             '<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-            f"<title>{esc(p.title)} · BigBrotr</title>\n" + '<link rel="stylesheet" href="../system/bigbrotr.css">'
+            f"<title>{esc(title)}</title>\n" + share(p, title) + '<link rel="stylesheet" href="../system/bigbrotr.css">'
             + status_js + "\n</head>\n<body>\n"
             '<a class="skip" href="#main">Skip to content</a>\n'
             + bar(p) + "\n" + context(p) + "\n"

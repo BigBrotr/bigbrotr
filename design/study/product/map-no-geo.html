@@ -4,7 +4,7 @@
 <script src="../system/theme.js"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Map · BigBrotr</title>
+<title>Relays by country and network · BigBrotr</title>
 <link rel="icon" href="../system/mark/favicon.svg">
 <link rel="preload" href="../system/fonts/AtkinsonHyperlegibleNext.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../system/fonts/IosevkaFixed-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -15,10 +15,10 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar"><div class="in">
   <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12.42 32H3.22C2.61 29.18 2 26.62 2 24.55C2 21.17 4.77 17.78 10.62 17.78C19.23 17.78 17.05 21.32 20 23.17C22.46 24.71 29.54 23.78 29.54 25.48C29.54 27.17 27.54 27.48 26 27.48C25.38 27.48 21.08 27.54 19.08 27.54C15.73 27.54 13.64 29.19 12.42 32ZM3.93 1.77 29.43 8.15C30.01 8.29 30.36 8.88 30.21 9.46C30.21 9.49 30.19 9.53 30.18 9.56C29.68 10.97 28.66 12.07 27.39 12.71L26.64 12.53C26.56 12.89 26.45 13.27 26.32 13.64C25.9 14.79 25.27 15.78 24.54 16.51L24.56 16.49C24.04 17 23.28 17.24 22.52 17.05L5.31 12.75C3.83 12.37 2.93 10.87 3.3 9.39L3.47 8.68C3.51 8.51 3.68 8.41 3.85 8.45L20.7 12.67C20.23 14.36 20.68 15.96 21.79 16.37C22.98 16.8 24.5 15.67 25.17 13.83C25.64 12.53 25.56 11.22 25.05 10.42L26.67 9.44C26.87 10.29 26.88 11.27 26.69 12.3C27.75 11.74 28.61 10.8 29.05 9.62C29.06 9.6 29.06 9.58 29.07 9.57C29.13 9.32 28.98 9.07 28.73 9.01L28.16 8.86C27.42 8.68 26.67 8.81 26.06 9.17L22.46 11.33C21.92 11.66 21.26 11.78 20.6 11.61L2.6 7.11C2.27 7.03 2.07 6.69 2.15 6.36L3.18 2.22C3.27 1.89 3.6 1.69 3.93 1.77ZM16 23.02C16 21.91 15.1 21.02 14 21.02C12.9 21.02 12 21.91 12 23.02C12 24.12 12.9 25.02 14 25.02C15.1 25.02 16 24.12 16 23.02ZM12.12 15.48H12.92V16.78H8.62V14.6Z"/></svg>BigBrotr</a>
-  <nav aria-label="Places"><a href="relays.html">Relays</a><a href="events.html">Events</a><a href="coverage.html">Coverage</a><a href="stats.html">Statistics</a><a href="map.html" aria-current="page">Map</a><a href="status.html">Status</a><a href="config.html">Config</a></nav>
-  <form class="find" action="/go" role="search" aria-label="Open from the bar"><label class="sr" for="q">Event id, npub, naddr or relay URL</label><input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off"><button>Go</button></form>
+  <nav aria-label="Places"><a href="relays.html" aria-current="page">Relays</a><a href="events.html">Events</a><a href="stats.html">Statistics</a><a href="coverage.html">Coverage</a><a href="about.html">About</a><a href="status.html">Status</a><a href="config.html">Config</a></nav>
+  <form class="find" action="/go" role="search" aria-label="Open from the bar"><label class="sr" for="q">An event id, an npub, a relay, a kind or a hashtag to open</label><input class="field" id="q" name="q" type="search" placeholder="Event id, npub, relay, kind or #hashtag" spellcheck="false" autocomplete="off"><button>Go</button></form>
 </div></header>
-<section class="ctx" aria-label="This installation and its data"><div class="wrap"><span class="v">BigBrotr <span class="d">0.6.0</span>&nbsp;· config <span class="d">2b9a5d73</span>&nbsp;· data as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><span class="who"><a class="verdict" href="status.html">status <span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</span></a>· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span></div></section>
+<section class="ctx" aria-label="This installation and its data"><div class="wrap"><span class="v">BigBrotr <span class="d">0.6.0</span>&nbsp;· config <span class="d">2b9a5d73</span>&nbsp;· data as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="who"><a class="verdict" href="status.html">status <span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</span></a>· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span></div></section>
 <main id="main" class="wrap">
 <div class="title">
   <h1>Map</h1>
@@ -28,7 +28,7 @@
 <section class="block c-6" id="networks" aria-labelledby="h-networks">
   <div class="head"><h2 id="h-networks">By network</h2></div>
   <table class="tbl dense"><thead><tr><th>Network</th><th class="num">Relays</th><th class="num">Addresses</th><th class="num">CDN</th></tr></thead><tbody><tr><td><span class="d">clearnet</span></td><td class="num"><span class="d">1,388</span></td><td class="num"><span class="d">1,009</span></td><td class="num"><span class="d">58</span></td></tr><tr><td><span class="d">tor</span></td><td class="num"><span class="d">89</span></td><td class="num"><span class="d">89</span></td><td class="num"><span class="na">–</span></td></tr><tr><td><span class="d">i2p</span></td><td class="num"><span class="d">4</span></td><td class="num"><span class="d">4</span></td><td class="num"><span class="na">–</span></td></tr><tr><td><span class="d">loki</span></td><td class="num"><span class="d">1</span></td><td class="num"><span class="d">1</span></td><td class="num"><span class="na">–</span></td></tr><tr><td><b><span class="words">all networks</span></b></td><td class="num"><b><span class="d">1,482</span></b></td><td class="num"><b><span class="d">1,103</span></b></td><td class="num"><b><span class="d">58</span></b></td></tr></tbody></table><p class="cap">CDN: the addresses of a CDN edge, shared by many relays, counted apart. An overlay relay (Tor, I2P, Lokinet) counts its host name as its address. Overlay relays have no country: the geo check runs on clearnet addresses only.</p>
-  <div class="src"><span>bb.relay</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><span class="twins"><a href="/v1/relays/counts?by=network&amp;scope=collected">JSON</a><details><summary>SQL</summary><pre>SELECT network, count() AS relays
+  <div class="src"><span>bb.relay</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/relays/counts?by=network&amp;scope=collected">JSON</a><details><summary>SQL</summary><pre>SELECT network, count() AS relays
 FROM bb.relay
 WHERE state = &#x27;active&#x27;
 GROUP BY network;</pre></details></span></div>
@@ -36,14 +36,13 @@ GROUP BY network;</pre></details></span></div>
 <section class="block c-6" id="cdn" aria-labelledby="h-cdn">
   <div class="head"><h2 id="h-cdn">Behind a CDN</h2></div>
   <div class="figs n1" role="group" aria-label="Behind a CDN"><div><p class="fig-label">In this group</p><p class="fig-num"><span class="d">118</span><span class="unit">&nbsp;relays</span></p><p class="fig-sub">on <span class="d">58</span> addresses</p></div></div><p class="say">An address in the shipped CDN ranges is the edge of the CDN, not the relay: its country would be the country of the edge. These relays are one group outside the map, never in a country.</p>
-  <div class="src"><span class="w">the registry, <code>relay_latest</code> and <code>ip_info</code>: no view</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><span class="twins"><a href="/v1/relays/counts?by=country&amp;scope=collected">JSON</a><span class="w">no SQL</span></span></div>
+  <div class="src"><span class="w">the registry, <code>relay_latest</code> and <code>ip_info</code>: no view</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/relays/counts?by=country&amp;scope=collected">JSON</a><span class="w">no SQL</span></span></div>
 </section>
 </div>
 </main>
 <footer class="foot-web"><div class="wrap">
-  <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode</p>
+  <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode&nbsp;· <a href="/docs">API reference</a></p>
   <p class="twin" data-check-skip="measure">this page as JSON: <a href="/v1/relays/counts?by=network&amp;scope=collected"><code>/v1/relays/counts?<wbr><span class="nowrap">by=network</span>&amp;<wbr><span class="nowrap">scope=collected</span></code></a></p>
-  <p><a href="about.html">About this installation</a>&nbsp;· <a href="/docs">API reference</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
 </body>

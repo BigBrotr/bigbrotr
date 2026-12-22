@@ -21,6 +21,9 @@ CONFIG_OF.update({"event-imported.html": "0a93f5c8", "config-restart.html": "9b6
                   "map-no-geo.html": "2b9a5d73", "stats-replication-list.html": "7d20c9b1",
                   "relay-not-collected.html": "7d20c9b1"})                                     # the same file with serve.access = "public"
 LISTEN = "127.0.0.1:7070"
+IDENTITY_NAME = "Example Observatory"                        # [identity] name of /v1/meta: the context line of a public page
+ORIGIN = "https://observatory.example.org"                    # the public address: og:url and og:image are absolute
+CONTACT = "ops@example.org"                                  # [identity] contact, as a mail address
 AS_OF = datetime(2026, 12, 9, 10, 42, 17, tzinfo=UTC)        # as_of_ms 1796812937104
 AS_OF_MS = 1796812937104
 COMPLETE_TO = "2026-12-08"                                   # the last insert day the statistics job finished

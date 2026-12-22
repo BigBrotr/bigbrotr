@@ -296,8 +296,8 @@ def with_head(text, page):
     lines = [f'<link rel="icon" href="{prefix}system/mark/favicon.svg">']
     lines += [f'<link rel="preload" href="{prefix}system/fonts/{f}" as="font" type="font/woff2" crossorigin>' for f in PRELOAD]
     lines += [f'<link rel="stylesheet" href="{prefix}system/{n}">' for n in names]
-    text = re.sub(r'<meta property="og:[^>]*>\n?', "", text)
-    if not product:    # the share picture of the published site; a product page has no public address here
+    if not product:    # the share picture of the published site; a public product page has its own share text (web.share)
+        text = re.sub(r'<meta property="og:[^>]*>\n?', "", text)
         title = re.search(r"<title>(.*?)</title>", text, re.S).group(1).strip()
         lines += [f'<meta property="og:title" content="{title}">', f'<meta property="og:image" content="{SITE}study/{SHARE}">']
     text = re.sub(r"(<title>.*?</title>\n)", lambda m: m.group(1) + "\n".join(lines) + "\n", text, count=1, flags=re.S)
@@ -392,6 +392,11 @@ def product_rules(text):
     for cite in re.findall(r'<p class="cite-s">(.*?)</p>', text, re.S):
         if "bigbrotr stats" in cite and not re.search(r'<span class="nowrap">bigbrotr stats [\w-]+', cite):
             problems.append("a cite breaks inside its command: bigbrotr stats and the command stay in one nowrap span")
+    # an instant says UTC, never Z (a visitor does not know Z); an address or a JSON body keeps the form of the API
+    seen = re.sub(r"<pre\b.*?</pre>|<script\b.*?</script>|<title>.*?</title>|<[^>]+>", " ", text, flags=re.S)
+    zulu = sorted(set(re.findall(r"(?<![T\d:])\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z\b", seen)))
+    if zulu:
+        problems.append(f"an instant written with Z: {zulu[:4]}: a page writes 10:42 UTC (web.at)")
     # a command that a page prints is written `bigbrotr <command>` (cli.md#grammar); ./bigbrotr is typed, not printed
     if re.search(r"\./bigbrotr\b", text):
         problems.append("the page prints ./bigbrotr: a command on a page is written bigbrotr <command> (cli.md#grammar)")

@@ -893,7 +893,7 @@ def arrival(d, uid, narrow):
     origin = d.get("origin", "first")
     t_origin = d["first_seen"] if origin == "first" else d["created_at"]
     axis_words = (f"time since the first sighting, {stamp_ms(t_origin)}, log scale" if origin == "first"
-                  else f"time after `created_at`, {t_origin:%Y-%m-%d %H:%M:%S}Z, log scale")
+                  else f"time after `created_at`, {t_origin:%Y-%m-%d %H:%M:%S} UTC, log scale")
     out = []
     if not narrow:
         labels = [short_relay(r[0]) if r[1] != "more" else r[0] for r in rows]
@@ -1034,9 +1034,9 @@ def arrival_parts(d):
     origin = d["first_seen"] if d.get("origin", "first") == "first" else d["created_at"]
     if d.get("presence"):                         # the event page: live sightings after created_at, with presence words
         rows = [[(host_cell(relay), "wrap"), (state_html(COV_STATE[cov], cov), "w"), method,
-                 f"{origin + timedelta(seconds=off):%Y-%m-%d %H:%M:%S.%f}"[:23] + "Z", esc(delay_text(off))]
+                 f"{origin + timedelta(seconds=off):%Y-%m-%d %H:%M:%S.%f}"[:23], esc(delay_text(off))]
                 for relay, cov, method, off, note in d["rows"]]
-        return {"table": table(["Relay", "Presence", "Method", "First seen", "After created_at"], rows, num_cols=(4,)),
+        return {"table": table(["Relay", "Presence", "Method", 'First seen <span class="unit">(UTC)</span>', "After created_at"], rows, num_cols=(4,)),
                 "caption": d.get("caption", ""), "key_after": ""}
     rows = []
     for relay, cov, method, off, note in d["rows"]:
@@ -2718,8 +2718,8 @@ PALETTE = {"palette-swatches": palette_swatches, "palette-measured": palette_mea
 
 
 def asof_html(ts):
-    """"as of" in its one form, as web.md#conventions writes an absolute time: 2026-11-28 14:03:11Z."""
-    return f'as of <span class="nowrap">{ts:%Y-%m-%d}</span> {ts:%H:%M:%S}Z'
+    """"as of" in its one form, the one of the source line of a block (web.asof): 2026-11-28 14:03 UTC."""
+    return f'as of <span class="nowrap">{ts:%Y-%m-%d}</span> {ts:%H:%M}&nbsp;UTC'
 
 
 def host_cell(relay):

@@ -22,7 +22,7 @@ def origin(o):
 ENCRYPTED = ["4", "13", "445", "1059", "1234", "7374-7376", "10013", "17375", "30024", "31234"]
 
 # key, value, origin: the default installation of config.md#config-check, at 0.6.0
-IDENTITY = ("Example Observatory", "mailto:ops@example.org")      # [identity] name, contact: identity of /v1/meta
+IDENTITY = (S.IDENTITY_NAME, f"mailto:{S.CONTACT}")      # [identity] name, contact: identity of /v1/meta
 USER_AGENT = f"bigbrotr/{S.VERSION} (+https://bigbrotr.com/operators; {IDENTITY[1]})"     # config.md#identity
 KEYS = [
     ("identity.name", f"<code>\"{IDENTITY[0]}\"</code>", "bigbrotr.toml:3"),
@@ -249,7 +249,7 @@ def pages():
                cli="bigbrotr config check", state="every role runs the file in force"),
         W.Page("config-restart.html", "/config", "Configuration", config_body(stale=True), place="Config",
                json="/v1/config", cli="bigbrotr config check", state="a role runs an older hash: restart needed"),
-        W.Page("about.html", "/about", "About this installation", about_body(), json="/v1/meta",
+        W.Page("about.html", "/about", "About this installation", about_body(), place="About", json="/v1/meta",
                state="a token holder: the meta document of this installation"),
         W.Page("login.html", "/login", "Operator login", login_body(), state="an anonymous visitor, private mode", **anon),
         W.Page("login-refused.html", "/login", "Operator login", login_body(refused=True), status=401,

@@ -64,7 +64,7 @@ def normal():
                 W.block("countries", "By country", W.chart("map-countries"),
                         aside=f"{n(S.NETWORKS[0][1] - S.CDN[0])} clearnet relays on the map or with no place{SEP}{n(S.CDN[0])} behind a CDN, apart", span=12),
                 network_block(), cdn_block()))
-    return W.Page("map.html", "/map", "Map", body, place="Map", json="/v1/relays/counts?by=country&scope=collected",
+    return W.Page("map.html", "/map", "Relays by country and network", body, place="Relays", json="/v1/relays/counts?by=country&scope=collected",
                   state="a token holder, a geo database given")
 
 
@@ -77,7 +77,7 @@ def no_geo():
                        "and the CDN group do not need it.",
                        ways=['[census] geo_database = "/path/to/country.mmdb"', "bigbrotr config check", "docker compose restart census"])
             + W.grid(network_block(), cdn_block()))
-    return W.Page("map-no-geo.html", "/map", "Map", body, place="Map", json="/v1/relays/counts?by=network&scope=collected",
+    return W.Page("map-no-geo.html", "/map", "Relays by country and network", body, place="Relays", json="/v1/relays/counts?by=network&scope=collected",
                   state="no geo database: location not measured")
 
 
