@@ -2,10 +2,10 @@ Title: In public mode the API serves no protected event to an anonymous reader, 
 Type: Feature
 Labels: critical
 Milestone: v0.6
-Lane: serve, store-schema
+Lane: serve, store-schema, core, store, data-io
 Depends on: #791, #787
 
-**Goal.** An event that its author marked with the tag `["-"]` (NIP-70) is not handed to anyone by a public instance, and every other reader sees that it is protected.
+**Goal.** An event that its author marked with the tag `["-"]` (NIP-70) is not handed to anyone by a public installation, and every other reader sees that it is protected.
 
 **Context.** `docs/spec/api.md#archive-relay` ("Protected events (NIP-70)": the rule for the relay and for HTTP), `docs/spec/data.md#export` (the mark `protected`), `DECISIONS.md` (the row of the protected event). The read-time rule of deleted, vanished and expired events is in `docs/spec/api.md#res-event`; #791 builds the access modes. Found by the review of the network side (2026-12-22, P10).
 

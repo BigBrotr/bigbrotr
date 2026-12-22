@@ -123,5 +123,5 @@ Each is a `needs-owner` issue of its stage.
 | The small upstream NIP-66 PR, after v0.5 is built; close PR #2241 when it is ready | v0.6 |
 | The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | v1.0 |
 | Propose archive facts to NIP-85 (tags only an archive can measure), beside the NIP-66 PR | v1.0 |
-| Point `bigbrotr.com` at the Pages site (`/operators` redirects); `docs.bigbrotr.com` redirects | v1.0 |
+| Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | v1.0 |
 | The production install and its `identity_key` | v1.0 |
