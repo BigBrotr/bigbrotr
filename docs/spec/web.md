@@ -332,7 +332,7 @@ Release: v0.6.
 <a id="config"></a>
 ### Configuration (operator)
 
-The configuration in force and the values the binary derived from it at start (memory shares, connections, socket reserve, permit pool, disk guards, kinds stored, history start). The page does not change anything. Secrets come from secret files and are never shown. Each role's loaded hash is listed; a role whose hash of the keys that it reads is not the one that `config env` would write now is marked "not applied". At the bottom, how to change it: edit the file, then the one way of [config.md#reload](config.md#reload) (`bigbrotr config check`, then `bigbrotr config env && docker compose up -d`).
+The configuration in force and the values the binary derived from it at start (memory shares, connections, socket reserve, permit pool, disk guards, kinds stored, history start). The page does not change anything. Secrets come from secret files and are never shown. Each role's loaded hash is listed. The page does not say `not applied`: serve does not see an edit of the mounted file, so `config_applied` is `null` on `/v1/status` ([api.md#res-status](api.md#res-status)); `bigbrotr status` and `bigbrotr config check` say it. At the bottom, how to change it: edit the file, then the one way of [config.md#reload](config.md#reload) (`bigbrotr config check`, then `bigbrotr config env && docker compose up -d`).
 
 Release: v0.6.
 
