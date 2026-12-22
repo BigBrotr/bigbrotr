@@ -24,7 +24,7 @@ use bigbrotr_core::relay_state::REFUSES_MS;
 use bigbrotr_core::{RelayId, Window};
 
 use super::rows::Seen;
-use super::scheduler::plan::partition;
+use super::scheduler::plan::{HISTORY_MONTHS, partition};
 use crate::date::Date;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
@@ -38,9 +38,6 @@ const MINUTE_MS: i64 = 60_000;
 const PAUSES_MS: i64 = 600_000;
 /// A host refused in the last 24 h counts in `hosts.refusing_24h`.
 const DAY_MS: i64 = 86_400_000;
-/// Besides the current and the previous month, the writer keeps this many months of history windows hot
-/// (`store::writer::Hot`).
-const HISTORY_HOT: usize = 2;
 
 /// How the admission stage decided a copy that it sent to the chain (docs/spec/collect.md#dedupe-map).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -619,8 +616,8 @@ fn month(t: u64) -> String {
     day.get(..7).unwrap_or(&day).to_owned()
 }
 
-/// The months whose rows go out in every epoch at `at_ms`, as the writer keeps them (`store::writer::Hot`): the
-/// current and the previous month, and the newest `HISTORY_HOT` other months of the open windows.
+/// How many months are hot at `at_ms` (docs/spec/collect.md#scheduler, rule 2): the current and the previous month,
+/// and the newest `HISTORY_MONTHS` other months of the open windows.
 fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
     let now = u64::try_from(at_ms.div_euclid(1000)).unwrap_or(0);
     let first = Date::from_days(at_ms.div_euclid(DAY_MS))
@@ -633,7 +630,7 @@ fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
         .map(|w| partition(w.t_from))
         .filter(|m| *m != current && *m != previous)
         .collect();
-    2 + count(others.len().min(HISTORY_HOT))
+    2 + count(others.len().min(HISTORY_MONTHS))
 }
 
 /// The memory of collect (docs/spec/flow.md#status): `memory.current` and `memory.max` of the cgroup of the process
@@ -1009,8 +1006,10 @@ mod tests {
         assert_eq!((s.refusing, s.paused, s.probe), (1, 2, 1));
     }
 
-    // Property: the months of the open windows and the hot months of the writer. Source of truth: the calendar by hand
-    // (1,698,796,800 s is 2023-11-01, 1,701,388,800 s is 2023-12-01); a window before 2020 is in partition 0.
+    // Property: the months of the open windows and the hot months of the writer: the current and the previous month,
+    // open or not, and at most 4 months of history, each once however many windows it has. Source of truth: the
+    // calendar by hand (1,698,796,800 s is 2023-11-01, 1,701,388,800 s is 2023-12-01), docs/spec/collect.md#scheduler
+    // (rule 2); a window before 2020 is in partition 0.
     #[test]
     fn months_of_the_windows() {
         let nov = 1_698_796_800;
@@ -1034,6 +1033,27 @@ mod tests {
         );
         // November is the previous month: partition 0 is the one hot month of history.
         assert_eq!(c.stages.writer.hot_months, 3);
+
+        // 2023-10 back to 2023-06, two windows in each.
+        let history = [
+            1_696_118_400,
+            1_693_526_400,
+            1_690_848_000,
+            1_688_169_600,
+            1_685_577_600,
+        ];
+        for (open, hot) in [(0, 2), (1, 3), (2, 4), (4, 6), (5, 6)] {
+            let days = history[..open].iter().flat_map(|&t| [t, t + 86_400]);
+            t.windows(
+                days.map(|t_from| Window {
+                    t_from,
+                    t_to: t_from + 86_400,
+                })
+                .collect(),
+            );
+            let c = t.collect(at, &Reading::default());
+            assert_eq!(c.stages.writer.hot_months, hot, "{open} months open");
+        }
     }
 
     // Property: the cgroup folder is the path of the `0::` line (cgroup v2) under `/sys/fs/cgroup`, the root with no such

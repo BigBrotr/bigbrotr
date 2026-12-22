@@ -189,8 +189,8 @@ def off_page():
                        "here. The box at the top opens an event, an author, a relay or a kind by its identifier, in the forms below.",
                        f"A substring search over content runs in SQL: {recipe_link()}, always with a kind and a time "
                        "range.",
-                       ways=["[search] enabled = true", "bigbrotr config check", "bigbrotr config env",
-                             "docker compose up -d", "docker compose restart maintain"],
+                       ways=["[search] enabled = true", "bigbrotr config check",
+                             "bigbrotr config env && docker compose up -d"],
                        last="Then the <code>maintain</code> role builds the text index in the background; until it "
                             "is ready this page says “text index building” with its progress.")
             + W.block("forms", "The forms the box takes", tbl, aside="<code>nsec1…</code> is refused, never stored",

@@ -2,7 +2,7 @@ $ bigbrotr prune --kind 4 --to lean
 {b}prune{/} {dim}·{/} kind 4 full → lean {dim}·{/} 12,804,117 rows
   frees     about 9.8 GB of content (from part statistics)
   keeps     id, pubkey, kind, created_at, tags, sig, content_bytes
-  runs      one partition at a time, when the governor gives credit
+  space     returns as maintain compacts each partition, once a day
 
 Type the kind to confirm: 4
-{ok}✓{/} queued {dim}·{/} job 8812 {dim}·{/} follow it: {b}bigbrotr status maintain{/}
+{ok}✓{/} rewrote 12,804,117 rows to lean {dim}·{/} progress: {b}bigbrotr status{/}

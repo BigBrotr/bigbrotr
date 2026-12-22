@@ -138,7 +138,7 @@ async fn reader_cannot_raise_limits() {
         ("max_memory_usage", "1000"),
         ("max_threads", "16"),
         ("max_result_bytes", "0"),
-        ("workload", "'writes'"),
+        ("workload", "'all'"),
         ("max_concurrent_queries_for_user", "1000"),
         ("max_concurrent_queries_for_user", "0"),
         ("use_concurrency_control", "0"),
@@ -371,8 +371,8 @@ async fn reader_logs_in_while_the_file_runs() {
 }
 
 // Property: the reads take at most half the cores of the host, and the operator's reads come first among them: the
-// workload reads has max_concurrent_threads = half the CPUs and priority below the writes, and reads_operator is in
-// it. Source of truth: docs/spec/api.md#sql-limits (the workload tree) and the processors of /proc/cpuinfo of this
+// workload reads has max_concurrent_threads = half the CPUs, and reads_operator is in it. No writer user has a workload,
+// so ClickHouse does not schedule its statements. Source of truth: docs/spec/api.md#sql-limits (the workload tree) and the processors of /proc/cpuinfo of this
 // host, where the engine of compose.yaml runs with no CPU limit: not the max_threads default that migrate reads.
 #[tokio::test]
 async fn workloads_split_the_cores() {
@@ -385,7 +385,7 @@ async fn workloads_split_the_cores() {
         .count();
     let cpus = u64::try_from(cpus).unwrap();
     let tree: Vec<(String, String, String)> = ch
-        .query("SELECT name, parent, create_query FROM system.workloads WHERE name IN ('all', 'writes', 'reads', 'reads_operator') ORDER BY name")
+        .query("SELECT name, parent, create_query FROM system.workloads WHERE name IN ('all', 'reads', 'reads_operator') ORDER BY name")
         .fetch_all()
         .await
         .unwrap();
@@ -410,13 +410,17 @@ async fn workloads_split_the_cores() {
                 "reads".to_owned(),
                 "CREATE WORKLOAD reads_operator IN reads SETTINGS priority = 0".to_owned()
             ),
-            (
-                "writes".to_owned(),
-                "all".to_owned(),
-                "CREATE WORKLOAD writes IN `all` SETTINGS priority = 0".to_owned()
-            ),
         ]
     );
+    for user in ["collect", "census"] {
+        let workload: String = db
+            .clickhouse_as(user)
+            .query("SELECT value FROM system.settings WHERE name = 'workload'")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(workload, "default", "{user}: no workload has this name");
+    }
     let resource: String = ch
         .query("SELECT create_query FROM system.resources WHERE name = 'cpu'")
         .fetch_one()
