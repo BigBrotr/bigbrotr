@@ -4,14 +4,13 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-use bigbrotr_census::canary::Canary;
+use bigbrotr_census::canary::{Canary, POOL};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_replay::{Config, Handle, Rate, Server};
 
-/// The number of the canary relays: 12 rounds that a test closes within a minute of the wall clock ask each of them
-/// twice, which is the ceiling of the census for one host.
-const RELAYS: usize = 18;
+/// The number of the canary relays: a full pool, so a probe asks three.
+const RELAYS: usize = POOL;
 
 /// The canary relays of a test run, `ws://c0.canary.test` and so on: replay relays that answer while the network of the
 /// test is up.

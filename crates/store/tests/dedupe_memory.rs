@@ -4,16 +4,12 @@
 //! test allocates beside it, and no memory that an earlier measure freed is used again unseen.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-#[path = "common/cases.rs"]
-mod cases;
-
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::dedupe::Map;
 use bigbrotr_store::testkit::TempDb;
-
-use cases::Cases;
 
 /// The id count of a measure, set only in the process that measures.
 const MEASURE: &str = "BB_DEDUPE_MEMORY_IDS";
@@ -142,7 +138,6 @@ async fn map_costs_64_bytes_per_id_at_any_count() {
         };
         at_most(&mut t, ids, peak, full.min(MAP_PER_ID * ids + FIXED));
     }
-    t.end();
 }
 
 /// A copy of kind 20000 (a kind at `skip` in the test) whose id is the hash of its content, as `Map::skip` takes it.
@@ -183,5 +178,4 @@ async fn a_flood_of_ids_costs_64_bytes_per_id() {
     for (ids, peak) in measure("a_flood_of_ids_costs_64_bytes_per_id", &counts) {
         at_most(&mut t, ids, peak, MAP_PER_ID * ids + FIXED);
     }
-    t.end();
 }

@@ -6,12 +6,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::Engine;
 use bigbrotr_store::migrations::{Files, Migration, Options, Target, list, run, statements};
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
-use crate::cases::Cases;
 use crate::statistics::{STATISTICS, WORKING};
 
 /// The tables of the logical model settled at the v0.2 close: the record tables of v0.1 (docs/spec/data.md#freeze).
@@ -33,7 +33,7 @@ const SETTLED_ENUMS: [(&str, usize); 8] = [
 
 /// SHA-256 of the logical text of the migrated engine, pinned at the v0.2 close. Only the plan pull request that
 /// decides a change of a settled item pins it again (docs/spec/data.md#freeze).
-const LOGICAL_SHA256: &str = "4e57d4179c335e88831debd920c251c97a2420bdd955904c224d1ea17169a841";
+const LOGICAL_SHA256: &str = "ef395252a47e18dfb808c2ce1de85160d3633038036c5fba1a5eff358fa32c4a";
 
 /// The tables whose partition granularity is settled at the v0.3 close (docs/spec/data.md#partitions).
 const PARTITION_TABLES: [&str; 2] = ["events", "sightings"];
@@ -685,7 +685,6 @@ async fn tables_match_data_md() {
     let copy = plant(&md, &planted);
     let found = pg_differences(&db, &changed, &copy).await;
     judge(&mut t, &planted, found);
-    t.end();
 }
 
 /// A change planted in the spec: its text, the text in its place, and the lines of the differences that it makes.

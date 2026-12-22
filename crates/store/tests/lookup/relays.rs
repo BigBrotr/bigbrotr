@@ -2227,7 +2227,7 @@ async fn sessions_page() {
 // an answering relay, the smallest multiple of 30 min that keeps its host under 60 new connections an hour (40 active
 // relays: 60 min, `stretched`); for a `down` relay the larger of 900 and `core::retry::failure` of its run of failed
 // connections of both writers since its last answer, never stretched; `null` for a relay outside `[collect] relays`.
-// `alerts`: `SoleSourceHigh` above a share of 25%, `ListedRelayDown` for a listed relay `flaky` or `down` for 5 min,
+// `alerts`: `SeenOnNoOtherHigh` above a share of 25%, `ListedRelayDown` for a listed relay `flaky` or `down` for 5 min,
 // since then. Source of truth: docs/spec/api.md#res-relay (`pace`, `alerts`), docs/spec/flow.md#alerts, the rows below.
 #[tokio::test]
 async fn relay_pace_and_alerts() {
@@ -2247,7 +2247,7 @@ async fn relay_pace_and_alerts() {
         &Status {
             socket: "connected",
             at: NOW - 3 * HOUR,
-            sole_source: Some(0.31),
+            seen_on_no_other: Some(0.31),
             ..Status::default()
         },
     )
@@ -2325,7 +2325,11 @@ async fn relay_pace_and_alerts() {
     assert_eq!(
         alerts,
         [
-            ("SoleSourceHigh", NOW - 3 * HOUR, "sole source 31.0%"),
+            (
+                "SeenOnNoOtherHigh",
+                NOW - 3 * HOUR,
+                "seen on no other 31.0%"
+            ),
             ("ListedRelayDown", NOW - 40 * MIN + 5 * MIN, "flaky")
         ]
     );
@@ -2355,7 +2359,7 @@ async fn relay_pace_and_alerts() {
             .iter()
             .map(|a| a.name.as_str())
             .collect::<Vec<_>>(),
-        ["SoleSourceHigh"]
+        ["SeenOnNoOtherHigh"]
     );
 }
 

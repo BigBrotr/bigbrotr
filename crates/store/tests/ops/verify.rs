@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
@@ -27,7 +28,6 @@ use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
 use super::backup::{DEC, NOV, clean, entry, files, insert, manifest, plan, start, target};
-use super::cases::Cases;
 use super::governor::{at_guard, with_go_ahead};
 use super::record;
 
@@ -807,7 +807,6 @@ async fn doctor_reports_the_cycle() {
     );
     assert!(doc.invariants.is_some());
     clean(&target).await;
-    t.end();
 }
 
 // Property: an id or a tag that names no backup is not found: exit 4, an error that names it and the command that lists
