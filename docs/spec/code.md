@@ -678,23 +678,29 @@ The tests of case 2 that do not meet these rules yet, each with a finding line t
 A test that a kill ends before its `Drop` leaves its containers, volumes and builder, and nothing removes them yet: a later test removes only the databases, the users and the grants (#612). A new test of this kind outside the files of case 2 adds its name to its case above in its PR, with a `Spec change:` line when its issue cites this section; else, or when none of the four cases is its reason, the PR is a `Spec conflict:` on this section. So an issue that asks for a test on an engine of its own cites this section (#1969 and #1940 did not, and each PR waited for a plan PR only to add the name).
 
 ```rust
-// crates/store/tests/chain_1.rs
-// Property: no sighting without its event, no cursor beyond acknowledged data, when the chain fails
-// between two inserts; a retry of the same epoch is harmless.
-// Source of truth: the invariant queries of `doctor`, written from the rules in data.md, not from Writer.
+// crates/store/tests/chain_3.rs, shortened
+// Property: a commit refused at any step of the chain acknowledges nothing: no sighting without its event, no cursor.
+// The same epoch again leaves the record of a run with no fault. A step is a case, with an epoch of its own events
+// and relays on one pair.
+// Source of truth: a twin pair that ran the same epochs with no fault, and the invariant queries of data.md#write-chain.
 #[tokio::test]
-async fn chain_stops_between_inserts() {
-    let db = TempDb::new().await;
-    let mut w = db.writer().await;
-    let epoch = fixtures::epoch(1, 500, 10);        // 500 events, 10 copies each
-    db.revoke_insert("sessions").await;             // events and sightings land, sessions fails
-    assert!(w.commit(epoch.clone()).await.is_err());
-    assert_eq!(db.invariant("sightings_without_event").await, 0);
-    assert_eq!(db.invariant("cursors_beyond_acknowledged").await, 0);
-    db.grant_insert("sessions").await;
-    w.commit(epoch).await.unwrap();                 // the same epoch again
-    assert_eq!(db.count_exact("events").await, 500);
-    assert_eq!(db.count_exact("sightings").await, 500 * 10);
+async fn failure_at_each_step_acknowledges_nothing() {
+    let (db, twin) = tokio::join!(TempDb::without_fsync(), TempDb::without_fsync());
+    let (mut w, mut whole) = (db.writer().await, twin.writer().await);
+    let mut t = Cases::default();
+    for (n, step) in (1..).zip(V03_STEPS) {
+        t.case(step);                               // the output names the case
+        let epoch = epoch_of(n);                    // 40 events, 3 copies each, new to both pairs
+        whole.commit(&epoch).await.unwrap();
+        refuse(&db, step).await;                    // the right to insert is revoked: a real refusal
+        t.ok(w.commit(&epoch).await.is_err(), "the commit passed");
+        t.eq(sightings_without_event(&db).await, 0);
+        t.eq(cursors(&db).await, 3 * (n - 1));
+        allow(&db, step).await;
+        w.commit(&epoch).await.unwrap();            // the same epoch again
+        t.eq(added(&db, n).await, added(&twin, n).await);
+    }
+    t.end();                                        // fails with every wrong case, not with the first
 }
 ```
 
@@ -708,7 +714,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `spot::absent_elsewhere_served_is_inconsistent`, `spot::restricted_never_sampled` (anonymous sessions; the authenticated case joins it at v0.5), `probe::broad_filters_refused` (also on a fresh database, with ids held elsewhere) | [collect.md#spot-checks](collect.md#spot-checks), [collect.md#class](collect.md#class) |
 | v0.3 | `presence::restricted_is_unknown` | [collect.md#restricted](collect.md#restricted) |
 | v0.2 | the chain: `chain::announced_needs_known_id`, `chain::cursor_moves_in_one_transaction`, `chain::cold_quota_and_pinned`, `chain::cold_total_holds_history`, `chain::cold_flush_and_session_order`, `chain::locator_skip_marks_day`, `chain::epoch_length_follows_governor`, `chain::cursor_move_to_null`, `chain::held_moves_keep_order`, `chain::moves_never_go_back` | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain) |
-| v0.3 | the chain: `chain::failure_at_each_step_acknowledges_nothing` (also `census_epoch::`, the census writer), `chain::samples_with_final_row`, `chain::locators_cover_every_body`, `chain::repeats_counted`, `chain::provenance_off_writes_no_sightings`, `chain::no_sighting_before_its_body` (proptest, 200 random epochs with injected failures) | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain), [data.md#samples](data.md#samples) |
+| v0.3 | the chain: `chain::failure_at_each_step_acknowledges_nothing` (also `census_epoch::`, the census writer), `chain::samples_with_final_row`, `chain::locators_cover_every_body`, `chain::repeats_counted`, `chain::provenance_off_writes_no_sightings`, `chain::announced_needs_known_id` (proptest, 50 random epochs with injected failures: no sighting before its body) | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain), [data.md#samples](data.md#samples) |
 | v0.4 | `chain::by_arrival_never_skipped`, `epoch::numbers_rise_across_writers`, `epoch::end_of_walk`, `epoch::lost_take_leaves_no_open_row`, `maintain::tick_frees_a_dead_collect`, `status::chain_row_shows_the_seal_time` | [flow.md#epoch](flow.md#epoch), [flow.md#epoch-number](flow.md#epoch-number), [flow.md#status](flow.md#status) |
 | v0.5 | `chain::retry_is_idempotent` (`transitions` and `retention` written twice), `chain::late_richer_row_counted` | [data.md#transitions](data.md#transitions), [statistics.md#level-raise](statistics.md#level-raise) |
 | v0.2 | `live::no_thrash_above_bucket` | [collect.md#live](collect.md#live) |
