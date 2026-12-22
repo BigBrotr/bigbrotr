@@ -230,17 +230,17 @@ pub enum ClientMsg {
     Close {
         sub: String,
     },
-    /// `COUNT` (NIP-45) of the window `[since, until]`, both included: the size of a window before its `NEG-OPEN`
+    /// `COUNT` (NIP-45) of the window of `filter`: the size of a window before its `NEG-OPEN`, with the same filter
     /// (docs/spec/collect.md#nip77, "Windows").
     Count {
         sub: String,
-        since: u64,
-        until: u64,
+        filter: Filter,
     },
+    /// `NEG-OPEN` of the window of `filter`, with the kinds of the history sessions when they are listed
+    /// (docs/spec/config.md#filters).
     NegOpen {
         sub: String,
-        since: u64,
-        until: u64,
+        filter: Filter,
         payload: Vec<u8>,
     },
     NegMsg {
@@ -276,16 +276,16 @@ impl ClientMsg {
                 format!(r#"["REQ","{sub}",{{"ids":[{}]}}]"#, ids.join(","))
             }
             ClientMsg::Close { sub } => format!(r#"["CLOSE","{sub}"]"#),
-            ClientMsg::Count { sub, since, until } => {
-                format!(r#"["COUNT","{sub}",{{"since":{since},"until":{until}}}]"#)
+            ClientMsg::Count { sub, filter } => {
+                format!(r#"["COUNT","{sub}",{{{}}}]"#, filter.members())
             }
             ClientMsg::NegOpen {
                 sub,
-                since,
-                until,
+                filter,
                 payload,
             } => format!(
-                r#"["NEG-OPEN","{sub}",{{"since":{since},"until":{until}}},"{}"]"#,
+                r#"["NEG-OPEN","{sub}",{{{}}},"{}"]"#,
+                filter.members(),
                 hex::encode(payload)
             ),
             ClientMsg::NegMsg { sub, payload } => {
