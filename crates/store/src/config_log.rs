@@ -1,6 +1,6 @@
 //! `config_log` (docs/spec/data.md#small-record): one row per collect start, so every surface tells "provenance was
 //! off" or "this kind was `skip`" from "nothing was there" (docs/spec/config.md#provenance, docs/spec/data.md,
-//! "Provenance `off`"). collect writes it; no reader is here.
+//! "Provenance `off`"). collect writes it; the coverage of the statistics reads the row at its cut. No reader is here.
 
 use bigbrotr_core::doc::Provenance;
 use serde::Serialize;
@@ -17,6 +17,8 @@ pub struct ConfigStart {
     pub provenance: Provenance,
     /// The effective level per kind rule, kept as its JSON text.
     pub levels: serde_json::Value,
+    /// The oldest `created_at` that history asks for; 0: all, `u64::MAX`: none.
+    pub since: u64,
 }
 
 #[derive(clickhouse::Row, Serialize)]
@@ -26,6 +28,7 @@ struct Row {
     /// The value of the `Enum8`: `all` = 1, `off` = 2.
     provenance: i8,
     levels: String,
+    since: u64,
 }
 
 impl Store {
@@ -42,6 +45,7 @@ impl Store {
                 Provenance::Off => 2,
             },
             levels: start.levels.to_string(),
+            since: start.since,
         };
         let mut insert = self
             .clickhouse()

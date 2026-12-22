@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod authors;
+mod coverage;
 mod current;
 mod day_job;
 mod monthly;

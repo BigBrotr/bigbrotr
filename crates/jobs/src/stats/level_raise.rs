@@ -3,11 +3,10 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::policy::{KindClass, Selector};
 use bigbrotr_core::{Kind, KindPolicy, Level};
 use bigbrotr_store::pg::rows::level_raise::{self as row, LevelRaise, State, Table};
-use serde_json::{Map, Value};
 
+use super::config::policy;
 use super::run::{self, Job, Session, pg_failed};
 use super::sql;
 use crate::Error;
@@ -78,45 +77,4 @@ fn last_raise(policies: &[(SystemTime, KindPolicy)], kind: Kind) -> Option<Syste
 
 fn time(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
-}
-
-/// The level of each kind by `levels` of a `config_log` row (docs/spec/data.md#small-record). `None` for a text that
-/// gives no level to some kind: the rows before and after it are then compared with each other.
-fn policy(levels: &str) -> Option<KindPolicy> {
-    let levels: Map<String, Value> = serde_json::from_str(levels).ok()?;
-    let mut default = None;
-    let mut rules = Vec::new();
-    for (left, right) in &levels {
-        let level = level(right.as_str()?)?;
-        if left == "default" {
-            default = Some(level);
-        } else {
-            rules.push((selector(left)?, level));
-        }
-    }
-    KindPolicy::new(&rules, default?).ok()
-}
-
-fn level(name: &str) -> Option<Level> {
-    Some(match name {
-        "full" => Level::Full,
-        "lean" => Level::Lean,
-        "meta" => Level::Meta,
-        "skip" => Level::Skip,
-        _ => return None,
-    })
-}
-
-fn selector(left: &str) -> Option<Selector> {
-    let kind = |text: &str| text.parse().ok().map(Kind);
-    Some(match left {
-        "encrypted" => Selector::Encrypted,
-        "regular" => Selector::Class(KindClass::Regular),
-        "replaceable" => Selector::Class(KindClass::Replaceable),
-        "addressable" => Selector::Class(KindClass::Addressable),
-        _ => match left.split_once('-') {
-            Some((lo, hi)) => Selector::Range(kind(lo)?, kind(hi)?),
-            None => Selector::Kind(kind(left)?),
-        },
-    })
 }

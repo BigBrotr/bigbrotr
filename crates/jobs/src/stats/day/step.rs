@@ -7,6 +7,7 @@ use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
+use crate::stats::config;
 use crate::stats::run::{self, Job, Params, Session, place};
 use crate::stats::sql;
 
@@ -34,6 +35,8 @@ enum Fill {
     RelayList,
     /// `write_relay_span`: every kind 10002 version of those authors, in the same chunks, through the URL rules.
     WriteRelays,
+    /// The coverage of the sessions that ended on the insert days, with the `since` of the configuration of the last one.
+    Sessions(&'static str),
     /// `deletion`: the kind 5 by one statement, the kind 62 through the URL rules.
     Deletion,
 }
@@ -46,6 +49,13 @@ pub(super) struct Step {
     pub(super) after: &'static [&'static str],
     pub(super) place: Place,
     fill: Fill,
+}
+
+impl Step {
+    /// Whether the step reads the working tables.
+    pub(super) fn reads_pass(&self) -> bool {
+        self.place != Place::Whole && !matches!(self.fill, Fill::Sessions(_))
+    }
 }
 
 /// Every step, each one below the steps of `after`.
@@ -79,6 +89,18 @@ pub(super) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Once,
         fill: Fill::File("author_kind"),
+    },
+    Step {
+        table: "coverage_span",
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Sessions("coverage_span"),
+    },
+    Step {
+        table: "coverage_month",
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Sessions("coverage_month"),
     },
     Step {
         table: "author_day",
@@ -219,6 +241,12 @@ async fn fill(
                 send(job, session, file, &[("c", c.into())]).await?;
             }
             Ok(())
+        }
+        Fill::Sessions(file) => {
+            let asked = config::at(job, d2).await?;
+            let since = asked.map_or(u64::MAX, |asked| asked.since);
+            let params = [&days[..], &[("since", since.into())]].concat();
+            send(job, session, file, &params).await
         }
         Fill::RelayList => relay_list(job, session).await,
         Fill::WriteRelays => write_relays(job, session, d2).await,

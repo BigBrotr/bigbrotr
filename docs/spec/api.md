@@ -1022,7 +1022,8 @@ cov AS (    -- inside a covered window of the relay (any access, method), not a 
   INNER JOIN (SELECT relay, spans, holes FROM bigbrotr.coverage_span FINAL
               WHERE relay IN (SELECT relay FROM lst)) AS c ON c.relay = d.relay
   WHERE NOT has(c.holes, d.created_at)
-    AND arrayExists(sp -> sp.1 <= d.created_at AND d.created_at < sp.2 AND has(sp.3, d.kind) = sp.4, c.spans)),
+    AND arrayExists(sp -> sp.1 <= d.created_at AND d.created_at < sp.2 AND NOT arrayExists(k -> k.1 <= d.kind AND d.kind <= k.2, sp.3),
+                    c.spans)),
 low AS (    -- below a retention horizon of the relay that an audit wrote before the cut
   SELECT DISTINCT d.created_at AS created_at, d.id AS id, d.relay AS relay
   FROM dec AS d

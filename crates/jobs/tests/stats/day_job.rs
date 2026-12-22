@@ -133,6 +133,11 @@ async fn steps_in_order() {
     let rig = Rig::new().await;
     rig.write(&[one_of_each(D, 1), one_of_each(D, 2)].concat())
         .await;
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+         VALUES (1, 1, 'anon', 'req', '{{\"since\":0,\"until\":99}}', 0, 100, {T}, {T}, 'ok')"
+    ))
+    .await;
     let report = rig.run(D).await;
     assert_eq!(report.closed, Some(D));
     assert_eq!(steps(&report), [(D, TABLES.to_vec())]);
@@ -165,8 +170,9 @@ async fn steps_in_order() {
                 (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors), \
                 (SELECT sum(n) FROM kind_day), (SELECT sum(n) FROM relay_day), \
                 (SELECT sum(n) FROM relay_kind_month), (SELECT count() FROM relay_span), \
-                (SELECT count() FROM write_relay_span), (SELECT sum(declared) FROM relay_declared)";
-    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6 10 10 10 1 4 10"]);
+                (SELECT count() FROM write_relay_span), (SELECT sum(declared) FROM relay_declared), \
+                (SELECT count() FROM coverage_span), (SELECT count() FROM coverage_month)";
+    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6 10 10 10 1 4 10 1 1"]);
 
     let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
     let rows = rig.db.postgres().query(kept, &[]).await.unwrap();

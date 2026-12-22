@@ -596,8 +596,8 @@ CREATE TABLE bigbrotr.coverage_span (        -- the merged covering windows of o
   relay  UInt32,                             -- canonical
   access Enum8('anon' = 1, 'auth' = 2),
   method Enum8('req' = 2, 'neg' = 3),
-  spans  Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(UInt16), kept UInt8)),  -- sorted, disjoint; skipped kinds
-                                             -- kept = 1: skipped holds the kept kinds, every other kind is skipped
+  spans  Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)))),  -- sorted, disjoint;
+                                             -- skipped kinds as runs (first, last): both included, sorted, never touching
   holes  Array(UInt64),                      -- saturated seconds inside the spans
   failed Array(Tuple(t_from UInt64, t_to UInt64, status LowCardinality(String))),  -- asked windows that did not cover, by final status
   as_of  UInt16
@@ -612,8 +612,7 @@ CREATE TABLE bigbrotr.coverage_month (
   method    Enum8('req' = 2, 'neg' = 3),
   covered_s UInt32,                          -- seconds of the month inside the covered windows, removed windows kept
   window_s  UInt32,                          -- seconds of the month inside the configured time window (since) and before the end of day as_of
-  kinds_skipped Array(UInt16),               -- kinds skipped by any session that covered part of the month
-  kinds_kept UInt8,                          -- 1: kinds_skipped holds the only kinds no such session skipped
+  kinds_skipped Array(Tuple(UInt16, UInt16)),  -- kinds skipped by any session that covered part of the month, as runs
   statuses  Map(LowCardinality(String), UInt32),  -- sessions that asked the month, by final status
   as_of     UInt16
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, month, access, method)
@@ -1061,7 +1060,8 @@ covered AS (   -- backdated: a session of another relay covered created_at and e
   SELECT DISTINCT e.created_at, e.id
   FROM e CROSS JOIN (SELECT relay, spans, holes FROM bigbrotr.coverage_span FINAL) AS c
   WHERE e.delay >= 3600 AND c.relay != e.fl_relay AND NOT has(c.holes, e.created_at)
-    AND arrayExists(sp -> sp.1 <= e.created_at AND e.created_at < sp.2 AND has(sp.3, e.kind) = sp.4, c.spans))
+    AND arrayExists(sp -> sp.1 <= e.created_at AND e.created_at < sp.2 AND NOT arrayExists(k -> k.1 <= e.kind AND e.kind <= k.2, sp.3),
+                    c.spans))
 SELECT toYYYYMM(toDateTime(least(e.created_at, 4294967295))) AS month, e.kind AS kind,
        multiIf(e.delay < 0, toInt8(-1), e.delay = 0, toInt8(0), toInt8(floor(log2(e.delay)) + 1)) AS b,
        multiIf(e.delay < 3600, 'no',

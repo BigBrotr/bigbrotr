@@ -5,11 +5,11 @@ use bigbrotr_core::doc::Provenance;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::testkit::TempDb;
 
-/// The rows of `config_log` by SQL, in the order of time: time ms, hash in hex, provenance word, levels text.
-async fn rows(db: &TempDb) -> Vec<(i64, String, String, String)> {
+/// The rows of `config_log` by SQL, in the order of time: time ms, hash in hex, provenance word, levels text, since.
+async fn rows(db: &TempDb) -> Vec<(i64, String, String, String, u64)> {
     db.clickhouse()
         .query(
-            "SELECT toUnixTimestamp64Milli(at), lower(hex(config_hash)), toString(provenance), levels \
+            "SELECT toUnixTimestamp64Milli(at), lower(hex(config_hash)), toString(provenance), levels, since \
              FROM config_log ORDER BY at",
         )
         .fetch_all()
@@ -18,7 +18,7 @@ async fn rows(db: &TempDb) -> Vec<(i64, String, String, String)> {
 }
 
 // Property: each call as the ClickHouse user `collect` writes one `config_log` row with the given time, hash,
-// provenance and levels, read back by SQL: two starts give two rows, `all` then `off`. Race: a second start with the
+// provenance, levels and `since`, the largest number too, read back by SQL: two starts give two rows, `all` then `off`. Race: a second start with the
 // same time and hash (two starts in one ms) is a row of its own, never merged away. Hostile: levels whose strings hold
 // quotes, a backslash, control bytes, a NUL and non-ASCII come back byte for byte as JSON text. Restricted: the user
 // `reader` has no INSERT, and its call fails with nothing written.
@@ -33,6 +33,7 @@ async fn config_log_rows_as_collect() {
         config_hash: [0xab; 32],
         provenance: Provenance::All,
         levels: serde_json::json!({ "default": "full", "1": "full", "4": "skip" }),
+        since: 0,
     };
     let mut hash = [0_u8; 32];
     hash[0] = 1;
@@ -42,6 +43,7 @@ async fn config_log_rows_as_collect() {
         config_hash: hash,
         provenance: Provenance::Off,
         levels: serde_json::json!({ "default": "meta", "o'k\\\"\u{0}\u{1b}ñ": "lean" }),
+        since: u64::MAX,
     };
     collect.log_config(&first).await.unwrap();
     collect.log_config(&second).await.unwrap();
@@ -58,6 +60,7 @@ async fn config_log_rows_as_collect() {
             hex(&s.config_hash),
             word.to_owned(),
             s.levels.to_string(),
+            s.since,
         )
     };
     let got = rows(&db).await;

@@ -1,0 +1,760 @@
+//! The coverage of the sessions and the denominators of a count by month (docs/spec/statistics.md#coverage).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bigbrotr_jobs::stats::coverage::{Denominators, denominators};
+
+use crate::rig::{D, DAY, Ev, Rig, Seen, T, hex32};
+
+const HOUR: u64 = 3_600;
+/// 2025-03-01 00:00 UTC.
+const MARCH: u64 = 1_740_787_200;
+const APRIL: u64 = MARCH + 31 * DAY;
+const SEPTEMBER: u64 = 1_756_684_800;
+const OCTOBER: u64 = SEPTEMBER + 30 * DAY;
+
+/// The kinds that a default configuration skips, as a session notes them.
+const EPHEMERAL: &str = r#""skipped":[[20000,29999]]"#;
+
+/// A closed history session.
+#[derive(Clone, Copy, Debug)]
+struct Walk {
+    relay: u32,
+    access: &'static str,
+    method: &'static str,
+    /// `[from, to)`, as every window here.
+    asked: (u64, u64),
+    written: (u64, u64),
+    /// The member of `filter` with the kinds, or `""`.
+    note: &'static str,
+    status: &'static str,
+    /// The insert day on which it ended.
+    day: i32,
+}
+
+impl Walk {
+    /// An `ok` session that covered all it asked.
+    fn ok(relay: u32, asked: (u64, u64)) -> Walk {
+        Walk {
+            relay,
+            access: "anon",
+            method: "req",
+            asked,
+            written: asked,
+            note: EPHEMERAL,
+            status: "ok",
+            day: D,
+        }
+    }
+
+    /// A session that ended as `status` and covered nothing of what it asked.
+    fn failed(relay: u32, method: &'static str, asked: (u64, u64), status: &'static str) -> Walk {
+        Walk {
+            method,
+            written: (asked.0, asked.0),
+            status,
+            ..Walk::ok(relay, asked)
+        }
+    }
+
+    fn filter(&self) -> String {
+        let note = if self.note.is_empty() {
+            String::new()
+        } else {
+            format!(",{}", self.note)
+        };
+        let until = self.asked.1 - 1;
+        format!(r#"{{"since":{},"until":{until}{note}}}"#, self.asked.0)
+    }
+}
+
+/// An event of the insert day `day`: the record has days to close only between two of its events.
+async fn an_event(rig: &Rig, day: i32) {
+    let at = u64::try_from(day).unwrap() * DAY;
+    rig.write(&[Ev::new(1, &hex32(0xa2, 1), at, &hex32(0x20, at), day)])
+        .await;
+}
+
+/// The event `n` of the insert day `ins`, created at `at` and seen that day on each of `relays`.
+fn on(ins: i32, n: u64, at: u64, relays: &[u32]) -> Ev {
+    let mut ev = Ev::new(1, &hex32(0xa1, 1), at, &hex32(0x10, n), ins);
+    let seen = ev.seen[0];
+    ev.seen = relays.iter().map(|&relay| Seen { relay, ..seen }).collect();
+    ev
+}
+
+/// The sessions, each with its row at open and its final row, 10 s apart around noon of its day.
+async fn walks(rig: &Rig, first_id: usize, walks: &[Walk]) {
+    let rows: Vec<String> = walks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, w)| {
+            let id = first_id + i;
+            let start = u64::try_from(w.day).unwrap() * DAY + 12 * HOUR;
+            let head = format!(
+                "{id}, {}, '{}', '{}', '{}'",
+                w.relay,
+                w.access,
+                w.method,
+                w.filter()
+            );
+            [
+                format!("({head}, 0, 0, {start}, 0, 'open')"),
+                format!(
+                    "({head}, {}, {}, {start}, {}, '{}')",
+                    w.written.0,
+                    w.written.1,
+                    start + 10,
+                    w.status
+                ),
+            ]
+        })
+        .collect();
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES {}",
+        rows.join(", ")
+    ))
+    .await;
+}
+
+/// A start of collect at the second `at` with the `since` and the levels of its file.
+async fn config(rig: &Rig, at: u64, since: u64, levels: &str) {
+    rig.ch(&format!(
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES ({at}, 'all', '{levels}', {since})"
+    ))
+    .await;
+}
+
+const LEVELS: &str = r#"{"7":"skip","default":"full","encrypted":"lean"}"#;
+
+/// The kinds that tell the notes of `equals_sessions` apart: both ends of every run, their neighbours and both ends of
+/// all kinds.
+const KINDS: [u16; 10] = [0, 1, 2, 6, 7, 8, 19_999, 20_000, 29_999, 65_535];
+
+fn skips(note: &str, kind: u16) -> bool {
+    match note {
+        "" => false,
+        EPHEMERAL => (20_000..30_000).contains(&kind),
+        r#""skipped":[[7,7],[20000,29999]]"# => kind == 7 || (20_000..30_000).contains(&kind),
+        r#""skipped":[[0,1],[7,7]]"# => kind <= 1 || kind == 7,
+        r#""kept":[[1,1],[7,7]]"# => kind != 1 && kind != 7,
+        r#""kept":[]"# => true,
+        _ => panic!("{note}"),
+    }
+}
+
+/// The relay, the access and the method of a coverage row.
+type Key = (u32, &'static str, &'static str);
+
+/// `walks` by the key of their coverage row: the canonical relay of 3 is 1.
+fn by_key(walks: &[Walk]) -> BTreeMap<Key, Vec<Walk>> {
+    let mut keys: BTreeMap<Key, Vec<Walk>> = BTreeMap::new();
+    for w in walks {
+        let relay = if w.relay == 3 { 1 } else { w.relay };
+        keys.entry((relay, w.access, w.method))
+            .or_default()
+            .push(*w);
+    }
+    keys
+}
+
+fn hours((from, to): (u64, u64)) -> impl Iterator<Item = u64> {
+    (from..to).step_by(3_600)
+}
+
+// Property: after each of two days, both tables say of every hour, kind, month and status what the sessions that ended
+// up to that day say: a kind of an hour is covered when one session wrote the hour and did not skip the kind; an hour
+// is in `failed` with a status when a session of that status asked it and covered less than it asked; a month has the
+// seconds that some session wrote, the kinds that one of its sessions skipped, and its sessions by status; an address
+// counts for its canonical relay, and access and method stay apart. The spans are sorted and disjoint, two that touch
+// differ in their kinds, and the runs of kinds are sorted and never touch. A relay with no session on the second day
+// keeps its row. Repeat: the second day done again gives the same rows. Odd input: a session still open at the cut, one
+// that ended after it, a live one, a kept list with no kind, one with no `until`.
+// Then the denominators: a relay whose first event is younger than the month and one whose retention horizon meets it
+// are collected and not covered; many small relays that covered it keep the plain ratio at 0.8 or more, and the large
+// one that refused it takes the weighted ratio below: `low_coverage`.
+// Source of truth: the walks as written here, tested hour by hour and kind by kind; the counts by hand.
+#[tokio::test]
+async fn coverage_tables_equal_sessions() {
+    let rig = Rig::new().await;
+    config(&rig, T - DAY, MARCH + 10 * DAY, LEVELS).await;
+
+    // Every window is of whole hours, in the 90 days from 2025-02-01.
+    let start = MARCH - 28 * DAY;
+    let notes = [
+        "",
+        EPHEMERAL,
+        r#""skipped":[[7,7],[20000,29999]]"#,
+        r#""skipped":[[0,1],[7,7]]"#,
+        r#""kept":[[1,1],[7,7]]"#,
+        r#""kept":[]"#,
+    ];
+    let statuses = [
+        "ok",
+        "saturated",
+        "interrupted",
+        "refused",
+        "budget",
+        "violation",
+    ];
+    let mut all = Vec::new();
+    for i in 0..90_u64 {
+        // A fixed spread of windows, notes and statuses, with no number of its own to read anything from.
+        let pick = |n: u64, of: u64| (i * 7_919 + n * 104_729) / 13 % of;
+        let at = |n: u64, of: usize| usize::try_from(pick(n, u64::try_from(of).unwrap())).unwrap();
+        let from = start + pick(1, 80 * 24) * HOUR;
+        let asked = (from, from + (1 + pick(2, 10 * 24)) * HOUR);
+        let status = statuses[at(3, statuses.len())];
+        let written = match status {
+            "ok" | "saturated" => asked,
+            // A walk goes back from its end, so a part is the end of the window; the others cover nothing.
+            "violation" => (asked.0, asked.0),
+            _ => (
+                asked.0 + pick(4, (asked.1 - asked.0) / HOUR) * HOUR,
+                asked.1,
+            ),
+        };
+        all.push(Walk {
+            relay: [1, 2, 3, 5][at(5, 4)],
+            access: ["anon", "auth"][at(6, 5) / 4],
+            method: ["req", "neg"][at(7, 3) / 2],
+            asked,
+            written,
+            note: notes[at(8, notes.len())],
+            status,
+            day: D + i32::from(i % 3 == 0),
+        });
+    }
+    // Relay 6 has sessions on the first day only.
+    all.push(Walk::ok(6, (MARCH, MARCH + HOUR)));
+    all.extend(september(&rig).await);
+    walks(&rig, 1, &all).await;
+    // On relay 2: a session open since before the cut, one that ends on the day after both, and a live one.
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
+         (501, 2, 'anon', 'req', '{{\"since\":0}}', 0, 0, {T}, 0, 'open'), \
+         (502, 2, 'anon', 'req', '{{\"since\":0}}', 0, {MARCH}, {T}, {}, 'ok'), \
+         (503, 2, 'anon', 'live', '{{}}', 0, {MARCH}, {T}, {}, 'ok')",
+        T + 2 * DAY,
+        T + HOUR
+    ))
+    .await;
+
+    for day in [D, D + 1] {
+        rig.run(day).await;
+        equals_sessions(&rig, &all, day, MARCH + 10 * DAY).await;
+    }
+    let rows = "SELECT (SELECT groupArray(tuple(* EXCEPT as_of)) FROM (SELECT * FROM coverage_span FINAL ORDER BY ALL)), \
+                (SELECT groupArray(tuple(* EXCEPT as_of)) FROM (SELECT * FROM coverage_month FINAL ORDER BY ALL))";
+    let before = rig.read(rows).await;
+    rig.checkpoint("coverage_span", D, "ok").await;
+    rig.checkpoint("coverage_month", D, "ok").await;
+    let report = rig.run(D + 1).await;
+    assert!(
+        report.days[0].pass.is_none(),
+        "the coverage reads no working table"
+    );
+    assert_eq!(rig.read(rows).await, before);
+
+    let of = async |kind| {
+        denominators(rig.job(), 202_509, kind, u16::try_from(D + 1).unwrap())
+            .await
+            .unwrap()
+    };
+    // Collected: 1, 2, 5, 6, 10 to 14 and the 40 small ones. Covered: 1 and the small ones, 100 but for its kinds. The
+    // plain ratio is 0.8 or more with 40 of 49. The weights: 100 of the relay 10, and 1 of each of 43 others.
+    let want = |covered: u32, weight: f64| {
+        Some(Denominators {
+            relays_collected: 49,
+            relays_covered: covered.into(),
+            weighted_ratio: Some(weight / 143.0),
+            low_coverage: true,
+        })
+    };
+    assert_eq!(of(None).await, want(40, 40.0));
+    assert_eq!(of(Some(1)).await, want(40, 40.0));
+    assert_eq!(of(Some(2)).await, want(41, 41.0));
+    // Every session but the one of 100 skipped it.
+    assert_eq!(of(Some(20_000)).await, want(1, 1.0));
+}
+
+/// The confounding case, for 2025-09, on the first day: the sessions, written by the caller. With an event of July each,
+/// the relay 10 with 100: 40 small relays (100 to 139) that covered the month; 1 by two addresses, one half each; 10,
+/// refused; 12, with a horizon inside the month; 14, one half by `req` and the other by `neg`. The first event of 11
+/// is of October. The relay 13 has a check of collect alone.
+async fn september(rig: &Rig) -> Vec<Walk> {
+    let month = (SEPTEMBER, OCTOBER);
+    let half = SEPTEMBER + 15 * DAY;
+    let july = SEPTEMBER - 50 * DAY;
+    let mut events: Vec<Ev> = (0..100).map(|n| on(D, n, july + n, &[10])).collect();
+    events.push(on(
+        D,
+        100,
+        july,
+        &(100..140).chain([3, 12, 14]).collect::<Vec<u32>>(),
+    ));
+    events.push(on(D, 101, OCTOBER, &[11]));
+    rig.write(&events).await;
+    rig.ch(&format!(
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+         (12, {}, 1, 'anon', {}, {}, 5), (100, {}, 1, 'anon', {}, {SEPTEMBER}, 5), (101, {}, 1, 'anon', {OCTOBER}, {}, 5)",
+        T + HOUR,
+        SEPTEMBER - DAY,
+        SEPTEMBER + 1,
+        T + HOUR,
+        SEPTEMBER - DAY,
+        T + HOUR,
+        OCTOBER + DAY,
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO checks (type, host, relay, at, method, status) VALUES \
+         ('open', 13, 13, {T}, 128, 'fail'), ('open', 15, 15, {T}, 1, 'ok'), ('dns', 16, 0, {T}, 128, 'fail'), \
+         ('open', 17, 17, {}, 128, 'ok')",
+        SEPTEMBER - 1
+    ))
+    .await;
+    let mut all: Vec<Walk> = (101..140).map(|relay| Walk::ok(relay, month)).collect();
+    all.extend([
+        Walk {
+            note: r#""skipped":[[0,1],[7,7]]"#,
+            ..Walk::ok(100, month)
+        },
+        Walk::ok(1, (SEPTEMBER, half)),
+        Walk::ok(3, (half, OCTOBER)),
+        Walk::failed(10, "neg", month, "refused_age"),
+        Walk::ok(11, (SEPTEMBER, OCTOBER + DAY)),
+        Walk::ok(12, month),
+        Walk::ok(14, (SEPTEMBER, half)),
+        Walk {
+            method: "neg",
+            ..Walk::ok(14, (half, OCTOBER))
+        },
+    ]);
+    all
+}
+
+/// Compares both tables with `all`, the sessions with whole hours, as the last insert day `cut` leaves them.
+async fn equals_sessions(rig: &Rig, all: &[Walk], cut: i32, since: u64) {
+    let ended: Vec<Walk> = all.iter().filter(|w| w.day <= cut).copied().collect();
+    let keys = by_key(&ended);
+    let row_key = "relay, toString(access), toString(method)";
+    let kinds = format!("[{}]", KINDS.map(|k| k.to_string()).join(", "));
+
+    let mut spans: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    let mut months: Vec<String> = Vec::new();
+    for ((relay, access, method), of_key) in &keys {
+        let key = format!("{relay} {access} {method}");
+        let mut covered: BTreeSet<(u64, u16)> = BTreeSet::new();
+        let mut missed: BTreeSet<(u64, &str)> = BTreeSet::new();
+        for w in of_key {
+            for h in hours(w.written) {
+                covered.extend(
+                    KINDS
+                        .iter()
+                        .filter(|&&k| !skips(w.note, k))
+                        .map(|&k| (h, k)),
+                );
+            }
+            if w.written != w.asked {
+                missed.extend(hours(w.asked).map(|h| (h, w.status)));
+            }
+        }
+        spans.extend(covered.iter().map(|(h, k)| format!("{key} {h} {k}")));
+        failed.extend(missed.iter().map(|(h, s)| format!("{key} {h} {s}")));
+
+        for (name, from, to) in [
+            (202_502, MARCH - 28 * DAY, MARCH),
+            (202_503, MARCH, APRIL),
+            (202_504, APRIL, APRIL + 30 * DAY),
+            (202_505, APRIL + 30 * DAY, APRIL + 61 * DAY),
+            (202_509, SEPTEMBER, OCTOBER),
+            (202_510, OCTOBER, OCTOBER + 31 * DAY),
+        ] {
+            let inside = |h: &u64| (from..to).contains(h);
+            let asked: Vec<&Walk> = of_key
+                .iter()
+                .filter(|w| hours(w.asked).any(|h| inside(&h)))
+                .collect();
+            if asked.is_empty() {
+                continue;
+            }
+            let wrote: Vec<&&Walk> = asked
+                .iter()
+                .filter(|w| hours(w.written).any(|h| inside(&h)))
+                .collect();
+            let seconds = wrote
+                .iter()
+                .flat_map(|w| hours(w.written).filter(inside))
+                .collect::<BTreeSet<u64>>()
+                .len()
+                * 3_600;
+            let window = to.saturating_sub(from.max(since)).min(to - from);
+            let skipped: Vec<String> = KINDS
+                .iter()
+                .filter(|&&k| wrote.iter().any(|w| skips(w.note, k)))
+                .map(u16::to_string)
+                .collect();
+            let mut statuses: BTreeMap<&str, u32> = BTreeMap::new();
+            for w in &asked {
+                *statuses.entry(w.status).or_default() += 1;
+            }
+            let statuses: Vec<String> = statuses.iter().map(|(s, n)| format!("{s}={n}")).collect();
+            months.push(format!(
+                "{key} {name} {seconds} {window} [{}] {}",
+                skipped.join(","),
+                statuses.join(",")
+            ));
+        }
+    }
+    let of = |sql: String| async move {
+        let mut rows = rig.read(&sql).await;
+        rows.sort();
+        rows
+    };
+    spans.sort();
+    failed.sort();
+    months.sort();
+    assert_eq!(
+        of(format!(
+            "SELECT {row_key}, arrayJoin(range(s.1, s.2, 3600)) AS h, k FROM coverage_span FINAL \
+             ARRAY JOIN spans AS s ARRAY JOIN {kinds} AS k WHERE NOT arrayExists(r -> r.1 <= k AND k <= r.2, s.3)"
+        ))
+        .await,
+        spans,
+        "the spans at {cut}"
+    );
+    assert_eq!(
+        of(format!(
+            "SELECT DISTINCT {row_key}, arrayJoin(range(f.1, f.2, 3600)) AS h, f.3 FROM coverage_span FINAL ARRAY JOIN failed AS f"
+        ))
+        .await,
+        failed,
+        "the failed windows at {cut}"
+    );
+    assert_eq!(
+        of(format!(
+            "SELECT {row_key}, month, covered_s, window_s, \
+             arrayFilter(k -> arrayExists(r -> r.1 <= k AND k <= r.2, kinds_skipped), {kinds}), \
+             arrayStringConcat(arraySort(arrayMap((s, n) -> concat(s, '=', toString(n)), mapKeys(statuses), \
+             mapValues(statuses))), ',') FROM coverage_month FINAL"
+        ))
+        .await,
+        months,
+        "the months at {cut}"
+    );
+    let loose = "SELECT count() FROM (SELECT relay, arrayPopBack(spans) AS a, arrayPopFront(spans) AS b, spans.3 AS k \
+                 FROM coverage_span FINAL) WHERE arrayExists((x, y) -> x.2 > y.1 OR (x.2 = y.1 AND x.3 = y.3), a, b) \
+                 OR arrayExists(r -> arrayExists((x, y) -> x.2 + 1 >= y.1, arrayPopBack(r), arrayPopFront(r)), k)";
+    assert_eq!(
+        rig.read(loose).await,
+        ["0"],
+        "spans that overlap, or that should be one"
+    );
+}
+
+// Property: a session that covered less than it asked puts its whole asked window into `failed` with its final status:
+// one that the relay refused, one that timed out before the first page and one that timed out halfway, which has its
+// part in the spans too. Windows of one status that touch are one. `statuses` of each month that they asked counts them,
+// also a month of which nothing came. A session that covered all it asked is in no failed window, a live recovery, which
+// writes an empty window, is. Source of truth: the windows as asked here, docs/spec/collect.md#sessions.
+#[tokio::test]
+async fn failed_windows_with_status() {
+    let rig = Rig::new().await;
+    an_event(&rig, D).await;
+    let next = (APRIL, APRIL + DAY);
+    walks(
+        &rig,
+        1,
+        &[
+            Walk::failed(1, "neg", (MARCH - DAY, APRIL), "refused_age"),
+            Walk::failed(1, "req", (MARCH, MARCH + DAY), "interrupted"),
+            Walk {
+                written: (APRIL + HOUR, APRIL + DAY),
+                status: "interrupted",
+                ..Walk::ok(1, next)
+            },
+            Walk::ok(1, next),
+            // The same relay under its other address: it touches the first one.
+            Walk::failed(3, "req", (MARCH + DAY, MARCH + 2 * DAY), "interrupted"),
+            Walk::failed(1, "req", (MARCH + DAY, MARCH + 3 * DAY), "refused"),
+            Walk::ok(2, (MARCH, APRIL)),
+        ],
+    )
+    .await;
+    rig.run(D).await;
+
+    let failed = rig
+        .read("SELECT relay, method, failed FROM coverage_span FINAL ORDER BY relay, method")
+        .await;
+    let want = [
+        format!(
+            "1 req [({MARCH},{},'interrupted'),({},{},'refused'),({APRIL},{},'interrupted')]",
+            MARCH + 2 * DAY,
+            MARCH + DAY,
+            MARCH + 3 * DAY,
+            APRIL + DAY
+        ),
+        format!("1 neg [({},{APRIL},'refused_age')]", MARCH - DAY),
+        "2 req []".to_owned(),
+    ];
+    assert_eq!(failed, want);
+    let months = rig
+        .read(
+            "SELECT relay, method, month, covered_s, mapSort(statuses) FROM coverage_month FINAL \
+             ORDER BY relay, method, month",
+        )
+        .await;
+    assert_eq!(
+        months,
+        [
+            "1 req 202503 0 {'interrupted':2,'refused':1}",
+            &format!("1 req 202504 {DAY} {{'interrupted':1,'ok':1}}"),
+            "1 neg 202502 0 {'refused_age':1}",
+            "1 neg 202503 0 {'refused_age':1}",
+            &format!("2 req 202503 {} {{'ok':1}}", 31 * DAY),
+        ]
+    );
+    let spans =
+        "SELECT spans.1, spans.2 FROM coverage_span FINAL WHERE relay = 1 AND method = 'req'";
+    assert_eq!(
+        rig.read(spans).await,
+        [format!("[{APRIL}] [{}]", APRIL + DAY)]
+    );
+}
+
+// Property: to the second, the spans join two windows that overlap or touch with the same kinds, keep apart two with
+// other kinds or a gap of one second, and in an overlap skip only the kinds that both skipped; with a list of kept
+// kinds the skipped ones are all others. A saturated second is a hole while it is inside the spans. The largest window
+// and the first second are windows as any other. A removed month is cut out of the spans, also of a relay with no
+// session since: its row is written again on the day of the removal; the seconds of `coverage_month` stay.
+// Source of truth: the windows as written here, and docs/spec/statistics.md#coverage.
+#[tokio::test]
+async fn spans_to_the_second() {
+    let rig = Rig::new().await;
+    an_event(&rig, D).await;
+    an_event(&rig, D + 1).await;
+    let seven = r#""skipped":[[7,7],[20000,29999]]"#;
+    let end = MARCH + 1_000;
+    walks(
+        &rig,
+        1,
+        &[
+            Walk::ok(1, (100, 200)),
+            Walk::ok(1, (200, 300)),
+            Walk::ok(1, (301, 400)),
+            Walk {
+                note: seven,
+                ..Walk::ok(1, (350, 500))
+            },
+            Walk {
+                note: r#""kept":[[1,1],[7,7]]"#,
+                ..Walk::ok(1, (500, 600))
+            },
+            Walk::ok(2, (MARCH - DAY, end)),
+            Walk {
+                note: "",
+                ..Walk::ok(5, (0, u64::MAX))
+            },
+        ],
+    )
+    .await;
+    // The seconds 250 and 700 saturated, the second one outside of what the walk wrote.
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
+         (50, 1, 'anon', 'req', '{{\"since\":240,\"until\":799,{},\"saturated\":[{{\"second\":250,\"kinds\":[1]}},\
+         {{\"second\":700,\"kinds\":[1]}}]}}', 240, 260, {T}, {}, 'interrupted')",
+        EPHEMERAL,
+        T + HOUR
+    ))
+    .await;
+    rig.run(D).await;
+
+    let eph = "(20000,29999)";
+    let read = "SELECT relay, spans, holes, as_of FROM coverage_span FINAL ORDER BY relay";
+    let first = format!(
+        "1 [(100,300,[{eph}]),(301,400,[{eph}]),(400,500,[(7,7),{eph}]),(500,600,[(0,0),(2,6),(8,65535)])] [250] {D}"
+    );
+    let whole = format!("5 [(0,{},[])] [] {D}", u64::MAX);
+    let second = format!("2 [({},{end},[{eph}])] [] {D}", MARCH - DAY);
+    assert_eq!(rig.read(read).await, [first, second, whole]);
+    let months = "SELECT month, covered_s FROM coverage_month FINAL WHERE relay = 2 ORDER BY month";
+    let seconds = [format!("202502 {DAY}"), "202503 1000".to_owned()];
+    assert_eq!(rig.read(months).await, seconds);
+
+    // The next day removes 2025-02 and every month before 2020, while nothing else happens.
+    let removal = |id: u32, what: &str, months: &str, at: u64| {
+        format!(
+            "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) VALUES \
+             ({id}, {at}, '{what}', '{months}', ['sightings'], 'running', 1, 0, {at})"
+        )
+    };
+    let next = T + DAY + HOUR;
+    rig.ch(&removal(1, "months", "[202502]", next)).await;
+    rig.ch(&removal(2, "keep", "[0]", next)).await;
+    rig.ch(&removal(3, "author", "\"00\"", next)).await;
+    rig.run(D + 1).await;
+    let day = D + 1;
+    let y2020 = 1_577_836_800_u64;
+    let feb = MARCH - 28 * DAY;
+    assert_eq!(
+        rig.read(read).await,
+        [
+            format!("1 [] [] {day}"),
+            format!("2 [({MARCH},{end},[{eph}])] [] {day}"),
+            format!("5 [({y2020},{feb},[]),({MARCH},{},[])] [] {day}", u64::MAX),
+        ]
+    );
+    assert_eq!(rig.read(months).await, seconds);
+}
+
+// Property: the denominators of a month at an earlier cut are those that the installation gave when that cut was its
+// last day, whatever came after: a session that ended later or was still open, a horizon, a check, an event of an older
+// day, a new configuration. At the later cut each of them counts. The month that still runs is judged up to the cut. A
+// kind at `skip` in the configuration of the cut takes no relay out of a count with no kind, and neither does an
+// ephemeral kind that the file keeps, which no history session asks for; a kind that the configuration stores by then
+// does. A month outside the asked window, a month after the cut and a cut before the first start of collect have no
+// denominator. Restricted: the user `collect`,
+// which reads no statistics table, gets its refusal and never "no denominator". Source of truth: the same call while the cut was the last day, and the
+// counts by hand.
+#[tokio::test]
+async fn denominators_at_cut() {
+    let rig = Rig::new().await;
+    let march = (MARCH, APRIL);
+    let half = MARCH + 15 * DAY;
+    let seven = r#""skipped":[[7,7],[20000,29999]]"#;
+    let levels = r#"{"20001":"full","7":"skip","default":"full","encrypted":"lean"}"#;
+    config(&rig, T - DAY, 0, levels).await;
+    rig.write(&[on(D, 1, MARCH - 10 * DAY, &[1, 2, 5, 6])])
+        .await;
+    let december = T - 8 * DAY;
+    walks(
+        &rig,
+        1,
+        &[
+            Walk::ok(1, march),
+            Walk::ok(1, (december, T + 12 * HOUR)),
+            Walk {
+                note: seven,
+                ..Walk::ok(2, march)
+            },
+            Walk::failed(5, "neg", march, "refused_age"),
+            Walk::ok(6, (MARCH, half)),
+        ],
+    )
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
+         (50, 9, 'anon', 'req', '{{\"since\":{MARCH}}}', 0, 0, {T}, 0, 'open')"
+    ))
+    .await;
+    rig.run(D).await;
+
+    let at = |month: u32, kind: Option<u16>, cut: i32| {
+        let job = rig.job();
+        async move {
+            denominators(job, month, kind, u16::try_from(cut).unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    let all = |cut: i32| async move {
+        let mut got = Vec::new();
+        for month in [202_412, 202_503, 202_612, 202_701] {
+            for kind in [None, Some(1), Some(7)] {
+                got.push(at(month, kind, cut).await);
+            }
+        }
+        got
+    };
+    let want = |relays_collected: u64, relays_covered: u64, weighted_ratio: Option<f64>| {
+        Some(Denominators {
+            relays_collected,
+            relays_covered,
+            weighted_ratio,
+            low_coverage: true,
+        })
+    };
+    // Collected: 1, 2, 5, 6 and 9, whose session is open. The relay 1 covered 8.5 of the 9 days of 2026-12.
+    let first = [
+        want(5, 0, None),
+        want(5, 0, None),
+        want(5, 0, None),
+        want(5, 2, Some(0.5)),
+        want(5, 2, Some(0.5)),
+        want(5, 1, Some(0.25)),
+        want(5, 1, None),
+        want(5, 1, None),
+        want(5, 1, None),
+        None,
+        None,
+        None,
+    ];
+    assert_eq!(all(D).await, first);
+
+    let next = T + DAY;
+    config(&rig, next, MARCH + 10 * DAY, r#"{"default":"full"}"#).await;
+    rig.write(&[
+        on(D + 1, 2, MARCH - 5 * DAY, &[5, 8]),
+        on(D + 1, 3, MARCH - 6 * DAY, &[5, 8]),
+    ])
+    .await;
+    walks(
+        &rig,
+        10,
+        &[
+            Walk::ok(5, march),
+            Walk::ok(6, (half, APRIL)),
+            Walk::ok(8, march),
+        ]
+        .map(|w| Walk { day: D + 1, ..w }),
+    )
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
+         (50, 9, 'anon', 'req', '{{\"since\":{MARCH}}}', {MARCH}, {APRIL}, {T}, {next}, 'ok')"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+         (1, {next}, 1, 'anon', {MARCH}, {APRIL}, 5)"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO checks (type, host, relay, at, method, status) VALUES ('open', 13, 13, {next}, 128, 'fail')"
+    ))
+    .await;
+    rig.run(D + 1).await;
+    assert_eq!(all(D).await, first, "the cut before the last day");
+
+    // Collected: 8 and 13 too. The relay 1 has a horizon, 2 skipped the kind 7, which the configuration stores now, and
+    // 9 never had an event. The weights: 1 of each of 1, 2 and 6, 3 of 5, 2 of 8. The relay 1 covered 8.5 of 10 days.
+    assert_eq!(
+        all(D + 1).await,
+        [
+            None,
+            None,
+            None,
+            want(7, 3, Some(0.75)),
+            want(7, 4, Some(0.875)),
+            want(7, 3, Some(0.75)),
+            want(7, 0, None),
+            want(7, 0, None),
+            want(7, 0, None),
+            None,
+            None,
+            None,
+        ]
+    );
+    assert_eq!(at(202_503, None, D - 2).await, None, "no configuration yet");
+
+    config(&rig, next + 1, u64::MAX, r#"{"default":"full"}"#).await;
+    assert_eq!(at(202_503, None, D + 1).await, None, "live only");
+
+    let collect = rig.db.store_as("collect").await;
+    let cut = u16::try_from(D).unwrap();
+    let refused = denominators(rig.job_on(&collect), 202_503, None, cut).await;
+    let text = refused.unwrap_err().to_string();
+    assert!(text.contains("ACCESS_DENIED"), "{text}");
+}
