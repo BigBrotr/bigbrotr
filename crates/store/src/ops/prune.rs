@@ -23,9 +23,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
-use super::{Hooks, LOCATORS, Marks, gigabytes, queue, thousands};
+use super::{Hooks, LOCATORS, Marks, gigabytes, thousands};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
+use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats;
 use crate::writer::Rewrite;
@@ -1513,13 +1514,13 @@ async fn queue_rebuilds(
     if locators.is_empty() {
         return Ok(Vec::new());
     }
-    let args = serde_json::json!({ "prune": id, "months": months }).to_string();
+    let args = serde_json::json!({ "prune": id, "months": months });
     let names: Vec<String> = locators
         .iter()
         .map(|l| format!("rebuild:{}", l.as_str()))
         .collect();
     lock.prove().await?;
-    queue(store.postgres(), &names, &args).await?;
+    job::queue(store.postgres(), &names, &args).await?;
     Ok(names)
 }
 
