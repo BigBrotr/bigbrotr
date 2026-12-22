@@ -14,4 +14,4 @@ Depends on: v05-app-key-marked, #786
 - [ ] `check::public_says_marked`: with `access = "public"` the lines equal the examples of `docs/spec/config.md#config-check` for `full`, `lean` and `meta`: until when a marked event is whole, and the command for those marked before the key was set
 - [ ] `check::private_says_nothing`: with `access = "private"` none of the lines is in the text, and `--json` has the field `null`
 - [ ] `check::public_marked_json`: `--json` holds the access mode and the value of `marked` with its origin, and the document validates against its schema
-- [ ] `config::marked_restarts_serve`: a change of `marked` names `maintain` and `serve` in the `apply` line; on an installation with no `serve` role, `maintain` alone
+- [ ] `config::marked_restarts_serve`: a change of `marked` names `maintain` and `serve` under `apply`; on an installation with no `serve` role, `maintain` alone

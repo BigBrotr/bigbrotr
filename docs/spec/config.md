@@ -990,30 +990,39 @@ changes against the running configuration
   collect.kinds."7"         full → skip                   bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-  collect.marked  full → lean                                      bigbrotr.toml:12
-      an event that becomes deleted, vanished or expired from now on loses its content, for good, once the day on which it was marked has closed
-        from the disk up to 90 days later, or later while there is no room for the rewrite; from the backups 35 days after that
-      events marked before stay whole. To lower them: bigbrotr prune --marked --to lean (--dry-run counts them)
+  collect.marked            full → lean                   bigbrotr.toml:12
+      an event that becomes deleted, vanished or expired from now on
+      loses its content, for good, once the day on which it was
+      marked has closed; it is gone from the disk up to 90 days later,
+      or later while there is no room for the rewrite, and from the
+      backups 35 days after that
+      events marked before stay whole. To lower them:
+        bigbrotr prune --marked --to lean    (--dry-run counts them)
 apply   bigbrotr config env && docker compose up -d
         it restarts collect and maintain: live sockets close for a few
         seconds, and the gap is fetched again as req
 ```
 
-A higher value of `marked` prints `an event that becomes marked from now on keeps up to <level>; events already lowered stay lowered`. From v0.6 the `apply` line of a change of `marked` names `serve` too, because `/v1/meta` prints the value that `serve` loaded. With `marked` below `"full"`, the line on the rebuild of `deletion` (a raise of kind 5 or 62 from `meta`) goes on with `, and lowers the events that it then marks (collect.marked = lean)`.
+A higher value of `marked` prints `an event that becomes marked from now on keeps up to <level>; events already lowered stay lowered`. From v0.6 the line under `apply` names `serve` too for a change of `marked`, because `/v1/meta` prints the value that `serve` loaded. With `marked` below `"full"`, the line on the rebuild of `deletion` (a raise of kind 5 or 62 from `meta`) goes on with `, and lowers the events that it then marks (collect.marked = lean)`.
 
 Example, what a public installation serves (v0.6):
 
 ```
-public    a reader with no token gets every page and route but status, config and SQL, and the record as it is stored
-          events marked deleted, vanished or expired are served with their marks · collect.marked = full: whole
+public    a reader with no token gets every page and route but status,
+          config and SQL, and the record as it is stored
+          events marked deleted, vanished or expired are served with
+          their marks · collect.marked = full: whole
 ```
 
-With `marked = "lean"` the second line ends in two more, and with `"meta"` the first of them says `without content, signature and tags`:
+With `marked = "lean"` the part on marked events is this one, and with `"meta"` it says `without content, signature and tags`:
 
 ```
-          events marked deleted, vanished or expired are served with their marks · collect.marked = lean:
-            without content once the day on which they were marked has closed; whole until then
-            those marked before the key was set: whole until bigbrotr prune --marked --to lean
+          events marked deleted, vanished or expired are served with
+          their marks · collect.marked = lean:
+            without content once the day on which they were marked has
+            closed; whole until then
+            those marked before the key was set: whole until
+            bigbrotr prune --marked --to lean
 ```
 
 Before v0.5 there is no `refetch`: a raise applies to new events and to imports, and `config check` says exactly that, with no row count.
