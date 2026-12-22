@@ -46,9 +46,9 @@ impl Problem {
         }
     }
 
-    /// `404` for a path that names nothing: no route has it, or a part of it is not in the form that its route takes.
+    /// A path that names nothing: no route has it, or a part of it is not in the form that its route takes.
     pub(crate) fn no_route(detail: &str) -> Problem {
-        Problem::http(StatusCode::NOT_FOUND, detail)
+        Problem::not_found(Sought::Route, detail)
     }
 
     /// `401 token-required`.

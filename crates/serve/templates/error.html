@@ -18,7 +18,7 @@
 {% if !page.places().is_empty() %}{% call b::line() %}<a href="/about">About</a> still answers, and for an operator <a href="/status">Status</a> and <a href="/config">Config</a>.{% endcall %}{% endif %}
 {% call b::line() %}If you run this installation, <code>bigbrotr doctor</code> says why.{% endcall %}
 </ul>{% endcall %}
-{% else if doc.status == 404 && !page.places().is_empty() %}
+{% else if kind == "not-found" && !page.places().is_empty() %}
 {% call b::block("places", "Pages that exist") %}<ul class="marks">
 {% call b::line() %}<a href="/relays">Relays</a>: every relay, with filters; a relay page is <code>/relays/wss/</code> and its host.{% endcall %}
 {% call b::line() %}<a href="/events">Events</a>: events by filter; one event is <code>/events/</code> and any id form.{% endcall %}

@@ -374,7 +374,19 @@ async fn problem_types() {
         assert!(!answer.text().contains("secret-of-the-record"));
         met.insert((name.to_owned(), answer.status));
     }
-    assert_eq!(met, documented_types());
+    // no answer has these types yet: there is no token scope, no text index and no ranking
+    let mut documented = documented_types();
+    for (later, status) in [
+        ("token-scope", 403),
+        ("search-building", 503),
+        ("rank-unavailable", 503),
+    ] {
+        assert!(
+            documented.remove(&(later.to_owned(), status)),
+            "{later} has no row"
+        );
+    }
+    assert_eq!(met, documented);
 
     let echoed = &answers[0].json()["errors"][0]["field"];
     assert_eq!(
@@ -776,8 +788,9 @@ async fn hostile_requests() {
 
 // Property: an error that the router itself makes leaves serve as a problem document, never with the text of the
 // library, which repeats bytes of the request: a path that no route has and a part of a path that the route cannot
-// read are `404` with `about:blank` and no `what`, a fault of a route is `500 internal`, another status `about:blank`.
-// Source of truth: "Every error is `application/problem+json`" and "An error of HTTP itself" (docs/spec/api.md#errors).
+// read are `404 not-found` with `what` `route`, a fault of a route is `500 internal`, another status `about:blank`.
+// Source of truth: "Every error is `application/problem+json`", the row `not-found` and "An error of HTTP itself"
+// (docs/spec/api.md#errors).
 #[tokio::test]
 async fn errors_of_the_router() {
     #[utoipa::path(get, path = "/v1/probe/name/{name}")]
@@ -811,12 +824,20 @@ async fn errors_of_the_router() {
     );
     assert_eq!(get(addr, "/v1/probe/number/7").await.ok()["n"], json!(7));
     for (target, status, kind) in [
-        ("/v1/probe/name/%FF", 404, "about:blank"),
-        ("/v1/probe/number/%FF", 404, "about:blank"),
-        ("/v1/probe/number/abc", 404, "about:blank"),
-        ("/v1/probe/number/4294967296", 404, "about:blank"),
-        ("/v1/probe/nothing", 404, "about:blank"),
-        ("/v1/relays/wss/EXAMPLE.com", 404, "about:blank"),
+        ("/v1/probe/name/%FF", 404, "/docs/problems#not-found"),
+        ("/v1/probe/number/%FF", 404, "/docs/problems#not-found"),
+        ("/v1/probe/number/abc", 404, "/docs/problems#not-found"),
+        (
+            "/v1/probe/number/4294967296",
+            404,
+            "/docs/problems#not-found",
+        ),
+        ("/v1/probe/nothing", 404, "/docs/problems#not-found"),
+        (
+            "/v1/relays/wss/EXAMPLE.com",
+            404,
+            "/docs/problems#not-found",
+        ),
         ("/v1/probe/fault", 500, "/docs/problems#internal"),
         ("/v1/probe/conflict", 409, "about:blank"),
     ] {
@@ -827,7 +848,8 @@ async fn errors_of_the_router() {
             (status, &json!(kind), &json!(status)),
             "{target}: {doc}"
         );
-        assert_eq!(doc.get("what"), None, "{target}: {doc}");
+        let what = (status == 404).then(|| json!("route"));
+        assert_eq!(doc.get("what"), what.as_ref(), "{target}: {doc}");
         assert_eq!(
             answer.header("content-type"),
             Some("application/problem+json"),

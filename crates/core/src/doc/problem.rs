@@ -42,11 +42,14 @@ problem_types! {
     SearchUnavailable = "search-unavailable", 422;
     CursorFilterMismatch = "cursor-filter-mismatch", 400;
     TokenRequired = "token-required", 401;
+    TokenScope = "token-scope", 403;
     NotFound = "not-found", 404;
     BodyTooLarge = "body-too-large", 413;
     QueryTooBroad = "query-too-broad", 422;
     RateLimited = "rate-limited", 429;
     IndexIncomplete = "index-incomplete", 503;
+    SearchBuilding = "search-building", 503;
+    RankUnavailable = "rank-unavailable", 503;
     Busy = "busy", 503;
     StoreUnavailable = "store-unavailable", 503;
     Usage = "usage", 400;
@@ -263,6 +266,8 @@ pub enum Sought {
     /// A statistics question.
     Question,
     Backup,
+    /// A path of the HTTP surface.
+    Route,
 }
 
 impl Sought {
@@ -275,6 +280,7 @@ impl Sought {
             Sought::Relay => "relay",
             Sought::Question => "question",
             Sought::Backup => "backup",
+            Sought::Route => "route",
         }
     }
 }

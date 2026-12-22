@@ -30,6 +30,6 @@ pub enum Nip85Surface {
     /// To `[rank.publish] relays`.
     #[serde(rename = "pushed")]
     Pushed,
-    #[serde(rename = "served and pushed")]
+    #[serde(rename = "served_and_pushed")]
     ServedAndPushed,
 }

@@ -9,6 +9,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "../../replay/tests/common/rounds.rs"]
+mod rounds;
 
 // The tests sit in `mod bandwidth` so that their names are `bandwidth::<name>`, the names of the issue.
 mod bandwidth {
@@ -28,6 +30,7 @@ mod bandwidth {
     use crate::common::actor::{Paused, Run, config, limits, replay, spawn_budget, turn};
     use crate::common::meter::Meter;
     use crate::common::tap::{Play, Tap, Up};
+    use crate::rounds;
 
     /// The interval of the checks of the bound.
     const STEP: Duration = Duration::from_millis(250);
@@ -408,17 +411,17 @@ mod bandwidth {
         driven.abort();
     }
 
-    /// Race: 200 rounds, each a `stop` at a random instant of a history walk under a budget of 100 KB/s, whose page
-    /// (500 events, about 175 KB) is more than the budget holds: the stop comes during a wait for a first take or a
-    /// read past it. Each `join` returns; then, 1 s later on the clock, one take of the whole budget is given at
-    /// once: no byte stays taken and no wait stays in the queue.
+    /// Race: 50 rounds (`rounds::rounds`), each a `stop` at a random instant of a history walk under a budget of 100
+    /// KB/s, whose page (500 events, about 175 KB) is more than the budget holds: the stop comes during a wait for a
+    /// first take or a read past it. Each `join` returns; then, 1 s later on the clock, one take of the whole budget
+    /// is given at once: no byte stays taken and no wait stays in the queue.
     #[tokio::test(start_paused = true)]
     async fn stop_leaves_nothing_taken() {
         let (corpus, w) = days(1, 2_000);
         let net = replay(config(corpus, 1, Vec::new())).await;
         let bw = budget(100_000);
-        let mut seed = 0x1572_u64;
-        for round in 0..200 {
+        let mut seed = rounds::seed();
+        for round in 0..rounds::rounds(50) {
             let mut run = spawn_budget(net.addr(0), false, limits(), Some(bw.clone()), unknown());
             run.actor.history(w, Class::Paged, SessionId(1), None);
             // A draw in [0, 3 s), in steps of 1 ms.

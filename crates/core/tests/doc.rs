@@ -4838,7 +4838,7 @@ fn rank_state_words() {
             let read: T = serde_json::from_value(json!(word)).unwrap();
             assert_eq!(serde_json::to_value(&read).unwrap(), json!(word));
         }
-        for other in ["", "none", "no seeds", "ready ", "served, pushed", "on"] {
+        for other in ["", "none", "no seeds", "ready ", "served and pushed", "on"] {
             assert!(
                 serde_json::from_value::<T>(json!(other)).is_err(),
                 "{other}"
@@ -5169,6 +5169,7 @@ mod problem {
             (json!("relay"), true),
             (json!("question"), true),
             (json!("backup"), true),
+            (json!("route"), true),
             (json!("address"), false),
             (json!("Event"), false),
             (json!(""), false),
