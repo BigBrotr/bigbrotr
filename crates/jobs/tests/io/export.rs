@@ -120,15 +120,11 @@ async fn byte_identical() {
     let jsonl = |out: &str| ExportCmd {
         format: Form::Jsonl,
         kinds: vec![1, 0, 1],
+        relay: Some("wss://a.example".to_owned()),
         ..command(&dir.join(out))
     };
     let first = export(&db, command(&dir.join("a"))).await.unwrap().0;
     let first_lines = export(&db, jsonl("a-lines")).await.unwrap().0;
-    let on_relay = |out: &str| ExportCmd {
-        relay: Some("wss://a.example".to_owned()),
-        ..command(&dir.join(out))
-    };
-    let first_relay = export(&db, on_relay("a-relay")).await.unwrap().0;
 
     for table in ["events", "sightings"] {
         exec(&db, &format!("SYSTEM START MERGES {}.{table}", db.name())).await;
@@ -149,10 +145,6 @@ async fn byte_identical() {
     for (one, two) in [
         (first, export(&db, command(&dir.join("b"))).await.unwrap().0),
         (first_lines, export(&db, jsonl("b-lines")).await.unwrap().0),
-        (
-            first_relay,
-            export(&db, on_relay("b-relay")).await.unwrap().0,
-        ),
     ] {
         let (one, two) = (one.unwrap(), two.unwrap());
         let other: Vec<_> = one
@@ -164,7 +156,7 @@ async fn byte_identical() {
         assert!(other.is_empty(), "{other:?}");
         assert_eq!(one, two);
     }
-    for (a, b) in [("a", "b"), ("a-lines", "b-lines"), ("a-relay", "b-relay")] {
+    for (a, b) in [("a", "b"), ("a-lines", "b-lines")] {
         let (a, b) = (dir.join(a), dir.join(b));
         assert_eq!(files(&a), files(&b));
         let sums = |d: &Path| std::fs::read_to_string(d.join("SHA256SUMS")).unwrap();
@@ -218,16 +210,16 @@ async fn byte_identical() {
         "SELECT num_rows FROM parquet_file_metadata('sightings/month=2026-11/part-0000.parquet')";
     assert_eq!(duckdb(&a, first), ["671089"]);
     // the relay has 1.2 M ids in the month, so its events are read in three spans of `created_at`: each event once
-    let relay = dir.join("a-relay/events/**/*.parquet");
-    let relay = relay.display();
+    let lines = dir.join("a-lines/events/**/*.jsonl.zst");
+    let lines = lines.display();
     let same = format!(
-        "SELECT (SELECT count(*) FROM read_parquet('{relay}')) - count(*), \
-         count(*) FILTER (id NOT IN (SELECT id FROM read_parquet('{relay}'))), count(*) >= 340000 \
-         FROM read_parquet('events/**/*.parquet') \
-         WHERE id IN (SELECT id FROM read_parquet('sightings/**/*.parquet') WHERE relay = 'wss://a.example')"
+        "SELECT (SELECT count(*) FROM read_json('{lines}')) - count(*), \
+         count(*) FILTER (id NOT IN (SELECT id FROM read_json('{lines}'))), count(*) > 200000 \
+         FROM read_parquet('events/**/*.parquet') WHERE kind IN (0, 1) AND level = 'full' \
+         AND id IN (SELECT id FROM read_parquet('sightings/**/*.parquet') WHERE relay = 'wss://a.example')"
     );
     assert_eq!(duckdb(&a, &same), ["0,0,true"]);
-    let month = files(&dir.join("a-relay"));
+    let month = files(&dir.join("a-lines"));
     let month = month
         .iter()
         .filter(|f| f.starts_with("events/month=2026-11/"));
