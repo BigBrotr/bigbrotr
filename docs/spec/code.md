@@ -480,7 +480,7 @@ One capability is one module with its name. The table becomes `docs/CODEMAP.md` 
 | Class probe: the five steps, the class and the flags of a relay | `net::probe`; `bigbrotr::probe` (`relay probe`: the shared budget, the step-4 ids, the write to `relay_status`) | collect, CLI | v0.2 |
 | Admission: verification, levels, the `encrypted` group | `core::verify`, `core::KindPolicy`; `net::actor` (runs `core::verify::admit` on each copy); `bigbrotr::collect::admit` (filters, dedupe, wanted on the admitted copies) | collect | v0.1; levels v0.2 |
 | Dedupe map, wanted | `store::{dedupe, pg}` | collect | v0.2 |
-| Write chain, epochs, cursors | `store::{writer, chain, pg}` | collect | v0.1; `by_arrival` in the `events` step v0.4 |
+| Write chain, epochs, cursors | `store::{writer, chain, pg}` | collect | v0.1; `by_arrival` in the `events` step and the number of an epoch v0.4 |
 | Byte permits, governor, per-relay limits | `core::permit`, `store::governor`, `net::actor` | collect | v0.2 |
 | Scheduler: windows, fairness, spot checks, the `restricted` set, revisits, audit | `bigbrotr::collect::scheduler` | collect | v0.2; audit v0.5 |
 | migrate, doctor, scrub, reconcile | `store::migrations` (migrate), `store::ops` (doctor, scrub, reconcile) | CLI, migrate | v0.1 to v0.2 |
@@ -705,7 +705,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.3 | `presence::restricted_is_unknown` | [collect.md#restricted](collect.md#restricted) |
 | v0.2 | the chain: `chain::announced_needs_known_id`, `chain::cursor_moves_in_one_transaction`, `chain::cold_quota_and_pinned`, `chain::cold_total_holds_history`, `chain::cold_flush_and_session_order`, `chain::locator_skip_marks_day`, `chain::epoch_length_follows_governor`, `chain::cursor_move_to_null`, `chain::held_moves_keep_order`, `chain::moves_never_go_back` | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain) |
 | v0.3 | the chain: `chain::failure_at_each_step_acknowledges_nothing` (also `census_epoch::`, the census writer), `chain::samples_with_final_row`, `chain::locators_cover_every_body`, `chain::repeats_counted`, `chain::provenance_off_writes_no_sightings`, `chain::no_sighting_before_its_body` (proptest, 200 random epochs with injected failures) | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain), [data.md#samples](data.md#samples) |
-| v0.4 | `chain::by_arrival_never_skipped` | [flow.md#epoch](flow.md#epoch) |
+| v0.4 | `chain::by_arrival_never_skipped`, `epoch::numbers_rise_across_writers`, `epoch::end_of_walk`, `epoch::lost_take_leaves_no_open_row`, `maintain::tick_frees_a_dead_collect`, `status::chain_row_shows_the_seal_time` | [flow.md#epoch](flow.md#epoch), [flow.md#epoch-number](flow.md#epoch-number), [flow.md#status](flow.md#status) |
 | v0.5 | `chain::retry_is_idempotent` (`transitions` and `retention` written twice), `chain::late_richer_row_counted` | [data.md#transitions](data.md#transitions), [statistics.md#level-raise](statistics.md#level-raise) |
 | v0.2 | `live::no_thrash_above_bucket` | [collect.md#live](collect.md#live) |
 | v0.2 | `governor::sole_source_closes_first` | [flow.md#governor](flow.md#governor) |
@@ -751,7 +751,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.3 | `net::user_agent_on_every_request` | [collect.md#user-agent](collect.md#user-agent) |
 | v0.3 | `retry::pause_shared_by_roles` | [collect.md#backoff](collect.md#backoff) |
 | v0.3 | `addr::cdn_exempt`, `host::budget_enforced`, `host::refused_wins` | [collect.md#limits](collect.md#limits) |
-| v0.4 | `chain::by_arrival_never_skipped`, `arrival_walk_survives_locator_skip` | [flow.md#epoch](flow.md#epoch), [data.md#locators](data.md#locators) |
+| v0.4 | `chain::by_arrival_never_skipped`, `arrival_walk_survives_locator_skip`, `arrival_waits_for_an_open_epoch` | [flow.md#epoch](flow.md#epoch), [data.md#locators](data.md#locators), [api.md#arrival](api.md#arrival) |
 | v0.4 | `relay_map_undo` | [data.md#canonical](data.md#canonical) |
 | v0.4 | `write_relay_span_equals_versions`, `authors_exclude_gift_wrap_keys`, `seen_only_here_equals_direct`, `overlap_groups_two_way`, `replication_month_equals_direct`, `outbox_share_direct`, `deletion_targets_same_author`, `author_volume_month_equals_direct`, `author_cohort_equals_direct`, `holder_month_equals_direct` | [statistics.md#claim-tests](statistics.md#claim-tests) |
 | v0.3 | `prune_keeps_statistics` (with `prune --before`; one `keep` round from v0.4, `prune --kind` from v0.5) | [config.md#prune](config.md#prune) |
