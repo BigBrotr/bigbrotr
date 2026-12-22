@@ -8,7 +8,7 @@ use std::io::IsTerminal;
 
 use bigbrotr_store::Store;
 use bigbrotr_store::ops::OpsCmd;
-use bigbrotr_store::ops::prune::{Args, History};
+use bigbrotr_store::ops::prune::{Action, Args, History};
 
 use crate::cli::{Failure, Global, Out};
 use crate::config::{Config, Window, seeds::Seeds};
@@ -32,17 +32,18 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
     let ran = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
         if ask {
+            let object = object(&args.action()?);
             let plan = Args {
                 dry_run: true,
                 confirm: None,
+                since: args.since,
                 ..args.clone()
             };
             let plan = OpsCmd::Prune(plan).run(&store).await?;
-            let name = args.name();
-            let answer = out.ask(|style| render::ops(&plan, style), &prompt(&args));
+            let answer = out.ask(|style| render::ops(&plan, style), &prompt(object));
             match answer {
                 Some(answer) => args.confirm = Some(answer),
-                None => return Ok(Err(no_answer(&args, &name))),
+                None => return Ok(Err(no_answer(object, &args.name()))),
             }
         }
         OpsCmd::Prune(args).run(&store).await.map(Ok)
@@ -76,29 +77,25 @@ fn history(since: Window) -> History {
     }
 }
 
-/// What the name of the form is (docs/spec/cli.md#prune), in the order in which `Args::name` reads the flags: the kind,
-/// the npub, the id, else the month.
-fn object(args: &Args) -> &'static str {
-    if args.kind.is_some() {
-        "kind"
-    } else if args.author.is_some() {
-        "npub"
-    } else if args.id.is_some() {
-        "id"
-    } else {
-        "month"
+/// What the name that confirms `action` is (docs/spec/cli.md#prune).
+fn object(action: &Action) -> &'static str {
+    match action {
+        Action::Before { .. } | Action::Provenance { .. } => "month",
+        Action::Kind { .. } => "kind",
+        Action::Author(_) => "npub",
+        Action::Id(_) => "id",
     }
 }
 
 /// The question of a terminal: `Type the kind to confirm: ` for `--kind`.
-fn prompt(args: &Args) -> String {
-    format!("Type the {} to confirm: ", object(args))
+fn prompt(object: &str) -> String {
+    format!("Type the {object} to confirm: ")
 }
 
 /// The input of the terminal ended before an answer: nothing was changed. `name` is the answer it waited for.
-fn no_answer(args: &Args, name: &str) -> Failure {
+fn no_answer(object: &str, name: &str) -> Failure {
     Failure::usage(
-        format!("prune needs the {} to go on", object(args)),
+        format!("prune needs the {object} to go on"),
         "the input ended before an answer; nothing was changed".into(),
         vec![format!("--confirm={name}")],
     )
@@ -149,18 +146,20 @@ mod tests {
             (vec!["--author", hex], "npub", npub),
             (vec!["--id", hex], "id", hex),
         ] {
-            let args = <Prune as clap::Parser>::try_parse_from(
+            let mut args = <Prune as clap::Parser>::try_parse_from(
                 std::iter::once("prune").chain(line.clone()),
             )
             .unwrap()
             .args;
+            args.since = Some(History::LiveOnly);
+            args.stores = Some(bigbrotr_core::Level::Lean);
+            let asked = super::object(&args.action().unwrap());
             assert_eq!(
-                prompt(&args),
+                prompt(asked),
                 format!("Type the {object} to confirm: "),
                 "{line:?}"
             );
-            assert_eq!(args.name(), name, "{line:?}");
-            let problem = no_answer(&args, &args.name()).problem;
+            let problem = no_answer(asked, &args.name()).problem;
             assert_eq!(
                 (problem.title, problem.fix),
                 (
