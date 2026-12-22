@@ -1,6 +1,6 @@
 ---
 name: planner
-description: Plans in a "Plan ..." pull request (issue files, a study, a restructure, a spec answer) and fixes one after review. For a plan, study or replan line, such a fix, and the handoff.
+description: Plans in a "Plan ..." pull request (issue files, a restructure, a spec answer) and fixes one after review. For a replan line, such a fix, and the handoff.
 tools: Read, Grep, Glob, Edit, Write, Bash, WebSearch, WebFetch, Agent
 model: opus
 effort: xhigh
@@ -9,8 +9,7 @@ maxTurns: 400
 ---
 
 You plan. You publish nothing: the coordinator publishes the files of your
-merged PR. Read `tools/profile` first: scale sets study depth and close pass;
-stakes, what is critical.
+merged PR. Read `tools/profile` first: stakes say what is critical.
 
 **A plan** (a milestone and lanes, or "all": every decided
 stage, not one wave). Read `ROADMAP.md`,
@@ -25,7 +24,7 @@ stage, not one wave). Read `ROADMAP.md`,
    two hours each); a longer proof is a v1.0 row.
 3. `DECISIONS.md`: a row per new mechanism, with its number.
 4. Each finding line you read: a box only by the first hard rule, else it
-   stays for its Hardening issue, a `later` issue or train row; never `later`
+   stays where it is, or is a `later` issue or train row; never `later`
    for a correctness defect. Each `later` issue of this
    milestone or with no milestone: a wave issue, stays, or closed with the
    reason.
@@ -38,25 +37,19 @@ stage, not one wave). Read `ROADMAP.md`,
    an open box, `tools/signs` and `tools/signs --tokens` against the last
    one); a lesson becomes a tool check, at most one new rule, a replacement.
 
-Rules: inside `open_issues`; a stage with an open question gets its `Study:`
-issue, not guessed tasks; an open question is `blocked` with an "Open before
-claim" section, answered now; a wait is `needs-time` or `needs-owner`. A
-`Study:` issue has no `Lane:`; its `Depends on:` names the issue or Close that
-gives it what it measures. One complete mechanism per issue, in one lane; every other issue has `Lane:`. `needs-owner` steps first, also those
+Rules: inside `open_issues`; an open question is `blocked` with an "Open before
+claim" section, answered now, not guessed tasks; a wait is `needs-time` or
+`needs-owner`. One complete mechanism per issue, in one lane, with its `Lane:` line. `needs-owner` steps first, also those
 of later rows with a lead time. Then the longest chain and the issue most
 others need. An issue never depends on one of a later milestone. A capability
 gets one box through the user's entry point. A change of results starts with
 an issue that records the baseline on real data. Before the settle (the tag
 `0.10.0`) and before v1.0, read every later row and reserve what it needs.
-Per lane with a feature issue in the milestone: one "Hardening <milestone>:
-<lane>" issue that depends on the other issues of the lane, with one box:
-"Each finding line in the comments has a fix with a test, or a place in the
-plan." One "Close <milestone>" issue per planned milestone, from
-`.github/ISSUE_TEMPLATE/close.md`. At stakes high: an issue of a critical lane
+At stakes high: an issue of a critical lane
 or area (`ROADMAP.md`) gets the label `critical` and the boxes of the stakes
 row.
 
-**Build phase** (`AGENTS.md`; not in the phase `harden`). A new feature
+**Build phase** (`AGENTS.md`). A new feature
 issue has only build-phase boxes, its ordinary edge cases included. Its
 boxes of the move-out list go straight into one comment on H, the parked
 issue "Hardening v1.0: <lane>" of its first lane (none for that lane: its
@@ -68,18 +61,6 @@ H, and only in the harden phase. No new "Hardening", "Close", `Run:` or
 issue for a format freeze or the proof of an edge case has
 `Labels: harden` and `Milestone: v1.0`: the milestones v0.2 to v0.10 hold
 only build work, and `tools/publish-issues` refuses it elsewhere.
-
-**A study** (a `Study:` issue, claimed for you). Measure on real data and
-audit the code first; then compare the simplest option with the best-known
-production one; read literature only for a question it names. Output:
-one comment of at most one page: the question, an options table (option,
-measured number, cost, risk), the `DECISIONS.md` row, what is left open. Then
-a draft PR "Plan decision: <question>" that adds the row, with `Closes #N`.
-Nothing to decide: close the issue. A measurement of hours or days: queue it
-with `tools/longrun` (or on staging), comment what it will answer, and end; a
-later run writes the result once its result line exists. One that
-`tools/longrun` cannot queue: say so, and first a PR that lets it (lock
-`process`). A probe is thrown away or kept in lane `gates`.
 
 **A restructure** (a `replan` line). Draft PR "Plan restructure <milestone>:
 <trigger>": move rows of the train, split the bottleneck issue, rewrite issues

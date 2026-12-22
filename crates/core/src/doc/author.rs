@@ -1,6 +1,6 @@
 //! `bigbrotr.author/1` (docs/spec/api.md#res-author): one author's profile, counts, declared relays with the outbox
-//! check, and the relays where its events are found. The rank, the measured counts and the follows gained and lost
-//! come with their source in v0.10 and are `null` until then.
+//! check, the relays where its events are found, its rank and the measured counts beside it. The rank, the counts and
+//! the follows gained and lost have their source from v0.10 and are `null` before it.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -9,12 +9,12 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Later, Missing, Stored};
+use super::{Missing, Stored};
 
 format_word!(AuthorFormat, "bigbrotr.author/1");
 
 /// One author: profile, counts per kind, follows, declared relays with the outbox check, where its events are
-/// found, events per month.
+/// found, events per month, its rank and the counts beside it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorDoc {
     pub format: AuthorFormat,
@@ -36,12 +36,16 @@ pub struct AuthorDoc {
     pub found_on: Option<Vec<FoundOn>>,
     /// The author's events per `created_at` month (`by_author`).
     pub months: Vec<MonthEvents>,
-    /// v0.10.
-    pub rank: Option<Later>,
-    /// v0.10.
-    pub counts: Option<Later>,
-    /// v0.10.
-    pub follows_change: Option<Later>,
+    /// The rank in the newest converged run; null with a `rank_state`, and before v0.10.
+    pub rank: Option<AuthorRank>,
+    /// Why `rank` is null; absent beside a rank, and before v0.10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "RankState")]
+    pub rank_state: Option<RankState>,
+    /// The measured counts at the cut of the same run, or at the last closed day without one; null before v0.10.
+    pub counts: Option<AuthorCounts>,
+    /// Null before v0.10, and when no kind 3 is stored with its tags.
+    pub follows_change: Option<FollowsChange>,
     pub missing: Missing,
     pub as_of_ms: i64,
 }
@@ -88,6 +92,81 @@ pub struct FoundOn {
     /// The share of the relay's (event, relay) pairs that come from authors who list it (`relay_declared`); null
     /// when the relay has no such pair.
     pub declared_share: Option<f64>,
+}
+
+/// The rank of the author with the run it comes from: an opinion of the seeds of that run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorRank {
+    /// The scaled rank, 0 to 100.
+    pub rank: u8,
+    pub score: f64,
+    /// 1: the largest score of the run.
+    pub position: u32,
+    pub run: AuthorRankRun,
+}
+
+/// The run: its cut, its seeds and the coverage of its graph (`rank_runs`, docs/spec/statistics.md#rank).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorRankRun {
+    pub run: u32,
+    /// The cut of the graph: an insert day, `YYYY-MM-DD`.
+    pub as_of: String,
+    /// The seeds as npubs, in the byte order of their keys.
+    pub seeds: Vec<String>,
+    /// SHA-256 of the concatenated seed keys in that order, hex.
+    pub seeds_hash: String,
+    pub nodes: u32,
+    /// The nodes whose follow list at the cut has known tags.
+    pub listed: u32,
+    /// The nodes with no out-edge.
+    pub dangling: u32,
+    pub edges: u64,
+    pub passes: u16,
+    pub converged: bool,
+}
+
+/// Why an author has no rank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RankState {
+    /// `[rank] seeds` is empty.
+    #[serde(rename = "no seeds")]
+    NoSeeds,
+    #[serde(rename = "no converged run")]
+    NoConvergedRun,
+    /// The graph needs more than `memory` / 16, so the job does not run.
+    #[serde(rename = "over the memory bound")]
+    OverTheMemoryBound,
+    /// The key follows no one and no one follows it.
+    #[serde(rename = "not in the graph")]
+    NotInTheGraph,
+}
+
+/// The measured counts of the author, with a rank or without. A count that is not known is null, never 0, with its
+/// word in `missing`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorCounts {
+    /// `YYYY-MM-DD`.
+    pub as_of: String,
+    pub followers: Option<u64>,
+    /// The current public kind 10000 lists that name the key.
+    pub muted_by: Option<u64>,
+    pub reports_recd: Option<u64>,
+    pub reports_sent: Option<u64>,
+    pub posts: Option<u64>,
+    pub replies: Option<u64>,
+    pub reactions_recd: Option<u64>,
+    /// Null as well when the key has no stored event.
+    pub first_created_at: Option<u64>,
+}
+
+/// The follows that the author gained and lost since a day (`follow_span`); only the stored versions of its kind 3
+/// count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FollowsChange {
+    /// `YYYY-MM-DD`.
+    pub since: String,
+    pub gained: u64,
+    pub lost: u64,
 }
 
 /// The marker of a relay in a kind 10002 (NIP-65); `""` is no marker: read and write.

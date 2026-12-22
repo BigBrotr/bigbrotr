@@ -511,7 +511,7 @@ Release: v0.5.
 <a id="upstream"></a>
 ## Upstream proposal
 
-One small pull request to `nostr-protocol/nips`, opened by the owner after v0.5 ships. A talk with the NIP-66 author before it is welcome; it is not a condition of any stage, and BigBrotr's own format does not wait for it ([extended tags](#extended)). Why small: upstream removed output definitions deliberately to stop long debates (#2171), and a large PR has had no review in 10 months (#2241).
+One small pull request to `nostr-protocol/nips`, opened by the owner after v0.5 is built. A talk with the NIP-66 author before it is welcome; it is not a condition of any stage, and BigBrotr's own format does not wait for it ([extended tags](#extended)). Why small: upstream removed output definitions deliberately to stop long debates (#2171), and a large PR has had no review in 10 months (#2241).
 
 The PR proposes three things, each with BigBrotr as an implementation:
 
@@ -523,14 +523,14 @@ Not proposed: G1 and the `p` tag (upstream removed both in #1986), the `d` root 
 
 Owner steps: the owner opens the small PR and closes #2241 when the small PR is ready.
 
-Release: after v0.5 ships (BigBrotr is the implementation the PR points to).
+Release: after v0.5 is built (BigBrotr is the implementation the PR points to).
 
 <a id="adoption"></a>
 ## Adoption order
 
 1. **Store** every measurement: `open` and `read` from v0.3, every check from v0.5. Nothing published depends on it; every later form is built from it.
 2. **Publish layers 1 and 2** with the identity key (v0.5, opt-in with `enabled = true`). Layer 2 is harmless to old readers and gives BigBrotr's events a meaning that today's events lack. The extended tags go out only with `extended = true`.
-3. **Open the small PR** (owner step, after v0.5 ships) with BigBrotr as the implementation.
+3. **Open the small PR** (owner step, after v0.5 is built) with BigBrotr as the implementation.
 4. **Follow review.** If reviewers rename an element of the `c` tag or the `timeout` rule before merge, BigBrotr follows in the next release. From v1.0 a change to the extended format is the next name, and `bigbrotr-1` stays valid; before v1.0 the change edits `bigbrotr-1` ([README.md#no-trail](README.md#no-trail)).
 
 Release: v0.5.
