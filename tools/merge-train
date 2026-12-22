@@ -229,7 +229,16 @@ def run(*cmd, cwd=None, check=True, env=None):
     return p
 
 def git(*args, cwd):
-    return run("git", *args, cwd=cwd).stdout.strip()
+    for wait in (1, 2, 4):  # another fetch of the clone writes the same ref at the same moment: this one runs again
+        p = run("git", *args, cwd=cwd, check=False)  # (2026-12-22: a train ended after its merge, with no "merged" line)
+        if args[0] != "fetch" or p.returncode == 0 or "cannot lock ref" not in p.stderr:
+            break
+        time.sleep(wait)
+    else:
+        p = run("git", *args, cwd=cwd)
+    if p.returncode != 0:
+        sys.exit("tools/merge-train: git %s failed: %s" % (" ".join(args), (p.stderr or p.stdout).strip()))
+    return p.stdout.strip()
 
 def login(x):
     return ((x or {}).get("author") or {}).get("login", "")
@@ -1193,6 +1202,22 @@ def self_test():
         # that had passed its 1,538 tests).
         CACHE = os.path.join(tmp, "trains")
         os.makedirs(CACHE)
+        print("--- a fetch that meets another one on the same ref runs again; another error of a fetch ends the train")
+        far, near = os.path.join(tmp, "far"), os.path.join(tmp, "near")
+        one = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", far, "commit", "-q", "--allow-empty", "-m", "x"]
+        for c in (["git", "init", "-q", "-b", "dev", far], one, ["git", "clone", "-q", far, near], one):
+            run(*c)
+        held = os.path.join(near, ".git", "refs", "remotes", "origin", "dev.lock")
+        os.makedirs(os.path.dirname(held), exist_ok=True); open(held, "w").close()
+        assert "cannot lock ref" in run("git", "fetch", "-q", "origin", "dev", cwd=near, check=False).stderr, "the lock of the test holds the ref"
+        free = threading.Timer(0.5, os.remove, [held]); free.start()
+        git("fetch", "--quiet", "origin", "dev", cwd=near); free.join()
+        assert git("rev-parse", "origin/dev", cwd=near) == git("rev-parse", "dev", cwd=far), "the second try took the new commit"
+        try:
+            git("fetch", "--quiet", "origin", "absent", cwd=near)
+            raise AssertionError("a fetch of no branch passed")
+        except SystemExit as e:
+            assert "git fetch --quiet origin absent failed" in str(e), e
         os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
                           GATE="sh %s" % os.path.join(tmp, "gate.sh"), FAKE=tmp, PATH=tmp + os.pathsep + os.environ["PATH"])
         with open(os.path.join(tmp, "gate.sh"), "w") as f:  # the test gate: red when the commit holds a file named BAD
