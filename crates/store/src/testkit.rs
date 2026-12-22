@@ -220,7 +220,9 @@ impl TempDb {
     /// the disk `default`, one before it and one after it (compose.yaml gives this disk to both storage policies). Every
     /// process of the host writes on the disk, so two reads can differ by any number of bytes. A right value lies
     /// between the two in about one try of three when the disk moves at random, and in more when it moves one way; a
-    /// value of another disk, column or unit in none, so after 40 tries the call fails.
+    /// value of another file system or in another unit in none, so after 40 tries the call fails. It does not tell
+    /// `default` from the disk `backups`, which compose.yaml puts on the same file system, nor `free_space` from
+    /// `unreserved_space`.
     pub async fn between_free_reads<T>(&self, mut product: impl AsyncFnMut() -> (u64, T)) -> T {
         let free = async || -> u64 {
             self.clickhouse()
