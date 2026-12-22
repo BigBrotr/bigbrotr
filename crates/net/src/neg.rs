@@ -20,8 +20,8 @@ pub const MESSAGE_MAX: usize = 2 << 20;
 /// reference accepts, and the strfry frame. Our largest frame in hex is so about 1 MB, below `MESSAGE_MAX`.
 pub const FRAME_MIN: u64 = 4_096;
 pub const FRAME_MAX: u64 = 500_000;
-/// The largest relay set of one window: a window is cut to at most 1,000,000 events, strfry's `maxSyncEvents`
-/// (docs/spec/collect.md#nip77, "Windows"). It bounds `need`.
+/// The largest relay set of one window (start value, `actor::Limits::neg_set_max`): a window is cut to at most
+/// 1,000,000 events, strfry's `maxSyncEvents` (docs/spec/collect.md#nip77, "Windows"). It bounds `need`.
 pub const SET_MAX: usize = 1_000_000;
 
 /// Why a reconciliation ended early. Caused by the other side: a session state, never a program error.
@@ -42,7 +42,7 @@ pub enum NegError {
     /// relay's fingerprint, so the relay would get the same question again: a loop. An honest exchange cuts each
     /// range finer and never repeats a client frame.
     NoProgress,
-    /// The relay named more than `SET_MAX` ids that the client lacks: more than one window can hold.
+    /// The relay named more than `set_max` ids that the client lacks: more than one window can hold.
     SetTooLarge,
     /// The relay sent more rounds than an honest exchange needs for the two sets (`Client::rounds_max`).
     TooManyRounds,
@@ -92,6 +92,7 @@ pub struct Client {
     /// The hashes of the client frames sent, the first one included.
     sent: HashSet<u64>,
     hasher: RandomState,
+    set_max: usize,
     rounds: usize,
     rounds_max: usize,
     ended: bool,
@@ -101,10 +102,12 @@ impl Client {
     /// `window`: the `created_at` window, `t_to` excluded. Only local ids inside it enter the set; so an id with
     /// `created_at` 2^64 − 1 never does, the value the protocol keeps for its open bound
     /// (docs/spec/collect.md#req-walk, rule 10). `frame_limit` is held between `FRAME_MIN` and `FRAME_MAX`.
+    /// `set_max`: the largest relay set of the window.
     pub fn new(
         window: Window,
         local: Vec<(u64, EventId)>,
         frame_limit: usize,
+        set_max: usize,
     ) -> Result<Self, NegError> {
         if window.is_empty() {
             return Err(NegError::EmptyWindow);
@@ -123,7 +126,7 @@ impl Client {
             Negentropy::owned(Shared(Arc::clone(&local)), limit).map_err(NegError::Protocol)?;
         let first = neg.initiate().map_err(NegError::Protocol)?;
         let hasher = RandomState::new();
-        let rounds_max = Self::rounds_max(local.size().map_err(NegError::Protocol)?);
+        let rounds_max = Self::rounds_max(local.size().map_err(NegError::Protocol)?, set_max);
         Ok(Self {
             sub: format!("neg-{}-{}", window.t_from, window.t_to),
             window,
@@ -134,6 +137,7 @@ impl Client {
             need: HashSet::new(),
             have: HashSet::new(),
             hasher,
+            set_max,
             rounds: 0,
             rounds_max,
             ended: false,
@@ -141,12 +145,12 @@ impl Client {
     }
 
     /// The most relay frames a session of `local` ids reads. A relay can name new bounds in every round, so neither
-    /// the repeat check nor `SET_MAX` alone ends it. Measured with the `negentropy` crate on both sides, frames of
+    /// the repeat check nor `set_max` alone ends it. Measured with the `negentropy` crate on both sides, frames of
     /// 4,096 B, no id shared: 400,000 ids per side took 8,681 rounds (1 per 92 ids of the two sets), 400,000 ids on
     /// the relay only took 5,371 (1 per 74); frames of 500,000 B took 14 rounds for 100,000 ids per side. The bound
     /// allows 1 round per 16 ids of the local set and of the largest relay set, 4 times the worst measured rate.
-    fn rounds_max(local: usize) -> usize {
-        64 + (local + SET_MAX) / 16
+    fn rounds_max(local: usize, set_max: usize) -> usize {
+        64 + (local + set_max) / 16
     }
 
     /// The subscription id of the reconciliation: a frame of another one is not for this client.
@@ -214,7 +218,7 @@ impl Client {
                     Ok(next) => {
                         self.have.extend(have);
                         self.need.extend(need);
-                        if self.need.len() > SET_MAX {
+                        if self.need.len() > self.set_max {
                             return Step::Error(NegError::SetTooLarge);
                         }
                         match next {

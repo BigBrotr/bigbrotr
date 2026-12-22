@@ -1,4 +1,4 @@
-//! `maintain rebuild <locator>` (docs/spec/statistics.md#rebuild, "Locators"; docs/spec/cli.md#rebuild): each locator
+//! `rebuild <locator>` (docs/spec/statistics.md#rebuild, "Locators"; docs/spec/cli.md#rebuild): each locator
 //! equals a build from `events` written here, while the writer commits epochs, after a kill of the role, after a stop of
 //! ClickHouse and a refusal of the engine in the middle, under the go-ahead of the governor, and as the SQL users with
 //! their grants. The record is planted through the writer and with SQL written here.
@@ -261,7 +261,7 @@ fn all_months() -> Vec<String> {
         .to_vec()
 }
 
-// Property: `maintain rebuild` of each locator, run while the writer commits an epoch between two months (bodies in a
+// Property: `rebuild` of each locator, run while the writer commits an epoch between two months (bodies in a
 // month already read, in a month not yet read, and in a month that did not exist at the start), leaves the locator
 // equal to a build from all of `events`: the rows taken out come back, the row that no event has is gone, every tag
 // edge is as NIP-01 says, `meta` rows have no tags. `state` is `rebuilding` during the run and `ok` after it, in

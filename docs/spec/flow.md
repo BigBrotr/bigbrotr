@@ -697,7 +697,7 @@ bottleneck now: history bandwidth (60 MB/s).
 
 So with history work left the answer is always a name of the `STAGE` column, never `bandwidth` or `none`, at any history rate. Why: the checks of [../EXIT.md#v0.3](../EXIT.md#v0.3) row 1 and [../EXIT.md#v1.0](../EXIT.md#v1.0) row 2 judge the minute after a status sample by the name in that sample. A name that only tells the rate of the last minute would fail a correct collect when history falls in the next one: the cold total reaches its quota, or a host pauses.
 
-`bigbrotr status relay <url>` shows one relay's sockets and limits:
+`bigbrotr status relay <relay>` shows one relay's sockets and limits:
 
 ```
 $ bigbrotr status relay wss://relay.example.org
