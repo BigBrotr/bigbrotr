@@ -8,7 +8,7 @@
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
 #   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests and checks, so every test and check of
-#   tools/gate full, and the final job gate. It has the job release-build only when the train changes a file that the
+#   tools/gate full. It has the job release-build only when the train changes a file that the
 #   image build or the release tests are made of (job "changed"): the job takes longer than any share, and the push
 #   run of dev always has it. It has no job long (a new advisory is no fault of a PR), no fuzz, no artefact, no image
 #   push, no cache save and no reporter issue of a failed job (the issue of a flaky test: yes). Each branch is its
@@ -16,8 +16,12 @@
 #   cancel each other.
 # - The full gate in parallel jobs (docs/spec/code.md#ci): "tests", a matrix of N shares of the test binaries
 #   (tools/gate tests --part I/N, each on its own runner and engines; N is the length of the list part, and lives
-#   only here), and "checks" (tools/gate checks: full without the tests; it builds no test binary). The final job
-#   "gate" needs every job of the push run and is green only when each of them is: the one result of the run.
+#   only here), and "checks" (tools/gate checks: full without the tests; it builds no test binary).
+# - The result of a run is its conclusion on GitHub: success when no job failed. No job sums the others: it would wait
+#   for a runner after the last test, minutes when the 20 of the plan are busy. So a job that hangs must fail, not end
+#   as cancelled: each long step has a timeout-minutes of its own, which fails its job; the one of the job is longer.
+# - The runners (20 on the plan, one queue for the whole organization, in the order of the jobs) are the limit, not the
+#   seconds of a job: each new job costs about 130 s before its first test. Hence 6 shares (DECISIONS.md, Hosted CI).
 # - The time of a run is the time of its longest job, so no job waits where it can work: "release-build" runs what
 #   needs no image beside the image build (its job), and its two checks of the image at the same time.
 # - The time of the tests (docs/spec/code.md#test-budget): on a runner tools/gate stops a test at 240 s, and that
@@ -38,7 +42,7 @@
 # green commit.
 # A flaky test (docs/spec/code.md#flaky): the shares run each failed test once more (tools/gate). A test that fails
 # twice is red. A test that fails and then passes is flaky: the share stays green, prints "flaky: <test>", and the
-# job report opens one issue "flaky: <test>" with the label correctness, or adds a comment to the open one, also
+# share opens one issue "flaky: <test>" with the label correctness, or adds a comment to the open one, also
 # for a run of a branch train/*. No other retry: never a loop, never a second run of a job to get green.
 # A new reporter issue starts with the line "Lane: <lane>" when its tests are in one lane (tools/next --lane: the
 # flaky test; for "ci/tests failed" the tests that failed in the shares), with the label critical for a critical lane.
@@ -111,37 +115,26 @@ jobs:
           printf '%s\n' "run=$run" "tests=$tests" "release=$release" | tee -a "$GITHUB_OUTPUT"
 
   # Shares 1 to N of the test binaries of tools/gate full, each unit in exactly one share (tools/gate tests --list N).
-  # nextest stops one test at 240 s, so the timeout stops only a share that hangs outside a test.
+  # nextest stops one test at 240 s, so the timeout of the step stops only a share that hangs outside a test.
   tests:
     needs: changed
-    if: needs.changed.outputs.tests == 'true'
+    if: needs.changed.outputs.tests != 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 19
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1, 2, 3, 4, 5, 6]
     name: tests ${{ matrix.part }}/${{ strategy.job-total }}
-    # The flaky tests of each share, for the job report. The jobs of a matrix share one set of outputs, so each share
-    # writes the output of its own number: one line per number of the list part. The failed tests too: the job report
-    # reads only their lane.
+    # The failed tests of each share: the job report reads their lane. The jobs of a matrix share one set of outputs, so
+    # each share writes the output of its own number: one line per number of the list part.
     outputs:
-      flaky_1: ${{ steps.flaky.outputs.flaky_1 }}
-      flaky_2: ${{ steps.flaky.outputs.flaky_2 }}
-      flaky_3: ${{ steps.flaky.outputs.flaky_3 }}
-      flaky_4: ${{ steps.flaky.outputs.flaky_4 }}
-      flaky_5: ${{ steps.flaky.outputs.flaky_5 }}
-      flaky_6: ${{ steps.flaky.outputs.flaky_6 }}
-      flaky_7: ${{ steps.flaky.outputs.flaky_7 }}
-      flaky_8: ${{ steps.flaky.outputs.flaky_8 }}
-      failed_1: ${{ steps.flaky.outputs.failed_1 }}
-      failed_2: ${{ steps.flaky.outputs.failed_2 }}
-      failed_3: ${{ steps.flaky.outputs.failed_3 }}
-      failed_4: ${{ steps.flaky.outputs.failed_4 }}
-      failed_5: ${{ steps.flaky.outputs.failed_5 }}
-      failed_6: ${{ steps.flaky.outputs.failed_6 }}
-      failed_7: ${{ steps.flaky.outputs.failed_7 }}
-      failed_8: ${{ steps.flaky.outputs.failed_8 }}
+      failed_1: ${{ steps.failed.outputs.failed_1 }}
+      failed_2: ${{ steps.failed.outputs.failed_2 }}
+      failed_3: ${{ steps.failed.outputs.failed_3 }}
+      failed_4: ${{ steps.failed.outputs.failed_4 }}
+      failed_5: ${{ steps.failed.outputs.failed_5 }}
+      failed_6: ${{ steps.failed.outputs.failed_6 }}
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
@@ -160,6 +153,7 @@ jobs:
       - name: The test engines do not wait for a flush of the disk cache
         run: sudo mount -o remount,barrier=0 / && findmnt -no FSTYPE,OPTIONS /
       - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
+        timeout-minutes: 16
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
         run: |
@@ -168,14 +162,38 @@ jobs:
       # On hosted CI the gate prints its whole log as it is written: a share that hangs or is cancelled shows its last
       # tests (nextest names a test at each 30 s that it runs, and stops it at 240 s), and each share the seconds of
       # each test, the input of tools/gate weights and tools/gate budget.
-      # Also after a red share: a flaky test beside a failed one is still filed. No log: the gate ended before its tests.
-      - id: flaky
-        name: The flaky tests of the share (failed, then passed on the one retry), for the job report
-        if: ${{ !cancelled() }}
+      - id: failed
+        name: The failed tests of the share, a hint for the Lane line of "ci/tests failed"
+        if: failure()
         run: |
-          { echo "flaky_${{ matrix.part }}<<END_OF_FLAKY"; [ ! -f .git/gate-tests.log ] || tools/gate flaky; echo END_OF_FLAKY; } >> "$GITHUB_OUTPUT"
-          # A hint for the Lane line of "ci/tests failed": it never changes the result of the share.
           { echo "failed_${{ matrix.part }}<<END_OF_FAILED"; [ ! -f .git/gate-tests.log ] || tools/gate failed || true; echo END_OF_FAILED; } >> "$GITHUB_OUTPUT"
+      # A flaky test (failed, then passed on the one retry): on dev and on a branch train/*, also in a green run: the gates
+      # of the merges are where most tests run, and a test that is flaky there is flaky on dev. Not for a run by hand on
+      # another branch: its tests may be flaky by its own change. In the share, not in a job of its own: about 1 train in
+      # 4 has a flaky test, and that job would wait for a runner before the train could merge. An outage of GitHub here
+      # makes no share red. Also after a red share. No log: the gate ended before its tests.
+      - name: One issue per flaky test
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FLAKY: "This test failed and then passed on its one retry (docs/spec/code.md#flaky): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}, ${{ github.ref_name }}). The log of its share has the output of the failed try. Find the cause and remove it; a longer timeout or a retry in the test is no fix."
+        run: |
+          [ -f .git/gate-tests.log ] || exit 0
+          # The open issues by the list of the label, not by a search: a search does not find an issue of a few seconds ago.
+          tools/gate flaky | { grep . || true; } | sort -u | while IFS= read -r test; do
+            title="flaky: $test"
+            n=$(gh issue list --state open --label correctness --limit 500 --json number,title < /dev/null | jq -r --arg title "$title" 'map(select(.title == $title)) | .[0].number // empty')
+            if [ -n "$n" ]; then gh issue comment "$n" --body "$FLAKY" < /dev/null
+            else
+              # The Lane line and the label of a critical lane, when tools/next names one lane (the job report below).
+              found=$(tools/next --lane "$test" < /dev/null) || found=
+              label=(); case "$found" in *" critical") label=(--label critical) ;; esac
+              gh issue create --title "$title" --label correctness "${label[@]}" --body "${found:+Lane: ${found%% *}$'\n\n'}$FLAKY" < /dev/null
+            fi
+          done
 
   # timeout-minutes: 1.5 x the estimate of a slow runner with a cold clippy and the design check: about 400 s
   # (PR #1550) and 92 to 127 s (runs 50470296330 and 50470293182, 2026-12-19, where that check ran because the
@@ -184,7 +202,7 @@ jobs:
   # build and no design check: 155 s (run 50682052100).
   checks:
     needs: changed
-    if: needs.changed.outputs.tests == 'true'
+    if: needs.changed.outputs.tests != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 13
     steps:
@@ -200,6 +218,7 @@ jobs:
         if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
         run: git fetch --quiet --depth 1 origin +refs/heads/dev:refs/remotes/origin/dev
       - name: The full gate without the tests, with no status
+        timeout-minutes: 11
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
         run: |
@@ -231,6 +250,7 @@ jobs:
           cache-on-failure: false
       - name: Build what the cache holds
         if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 11
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: ${{ matrix.build }}
@@ -246,7 +266,7 @@ jobs:
   # steps ran one after another after the image: 100 to 124 s.
   release-build:
     needs: changed
-    if: needs.changed.outputs.release == 'true'
+    if: needs.changed.outputs.release != 'false'
     runs-on: ubuntu-latest
     # 1.5 x the slowest run seen: 542 s (the push run 50676609356, 2026-12-20, with the steps in a row; 459 s with
     # the same image build of 421 s and the steps beside it, run 50680845534).
@@ -265,6 +285,7 @@ jobs:
       # "Compiling bigbrotr v" is the start of the last crate. If cargo no longer prints it, this step ends with the
       # build, and the steps below run after the image, as they did before: slower, never wrong.
       - name: Wait for the part of the image build that leaves three cores idle (the last crate)
+        timeout-minutes: 10
         run: |
           until grep -q ' Compiling bigbrotr v' "$RUNNER_TEMP/image.log" 2> /dev/null || [ -e "$RUNNER_TEMP/image.rc" ]; do sleep 2; done
           tail -n 3 "$RUNNER_TEMP/image.log"
@@ -280,6 +301,7 @@ jobs:
           cargo test --locked --workspace --test deploy --no-run
           wait "$engines" || { cat "$RUNNER_TEMP/engines.log"; exit 1; }
       - name: The release image and its binary; the binary is the artefact
+        timeout-minutes: 8
         run: |
           tail -n +1 -f --pid="$(cat "$RUNNER_TEMP/image.pid")" "$RUNNER_TEMP/image.log"
           [ "$(cat "$RUNNER_TEMP/image.rc")" = 0 ] || { echo "the build of the release image failed"; exit 1; }
@@ -354,7 +376,7 @@ jobs:
 
   long:
     needs: changed
-    if: needs.changed.outputs.run == 'true' && !startsWith(github.ref, 'refs/heads/train/')
+    if: needs.changed.outputs.run != 'false' && !startsWith(github.ref, 'refs/heads/train/')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -364,26 +386,6 @@ jobs:
           tool: cargo-audit
       - name: Known advisories in Cargo.lock (RUSTSEC)
         run: cargo audit
-
-  # The one job result of the run, for a branch rule: green only when each job it needs is green. tools/promote and
-  # tests/acceptance/v0.1-ci.sh read the result of the whole run, never a job name, and so does tools/merge-train for
-  # a train. A job may be skipped only where the run has no need of it: tests and checks when a green train run proved
-  # the tree, release-build when the train changes nothing of it, long on a branch train/*, caches outside a push run.
-  gate:
-    if: ${{ !cancelled() && needs.changed.outputs.run == 'true' }}  # a run cancelled by a newer push gives no red gate
-    needs: [changed, tests, checks, caches, release-build, long]
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    steps:
-      - name: Each job that the run needs is green
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          TRAIN: ${{ startsWith(github.ref, 'refs/heads/train/') }}
-          PUSH: ${{ github.event_name == 'push' }}
-        run: |
-          echo "$NEEDS" | jq -e --argjson train "$TRAIN" --argjson push "$PUSH" '
-            .changed.outputs as $need | {tests: $need.tests, checks: $need.tests, caches: "\($push)", "release-build": $need.release, long: "\($train | not)"} as $needed
-            | del(.changed) | all(to_entries[]; .value.result == "success" or .value.result == "skipped" and $needed[.key] == "false")'
 
   fuzz-targets:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/train/'))
@@ -434,28 +436,24 @@ jobs:
           path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
           key: fuzz-${{ matrix.crate }}-${{ matrix.target }}-${{ github.run_id }}
 
-  # A failed job: only on dev, never for a branch train/* (the merge train reads that run itself). A flaky test: on
-  # dev and on a branch train/*, also in a green run: the gates of the merges are where most tests run, and a test
-  # that is flaky there is flaky on dev. Not for a run by hand on another branch: its tests may be flaky by its own
-  # change. No flaky test and no failed job: the job does not run (a red run of a branch train/* has the failed
-  # tests in the outputs of the shares, so the job runs there and opens nothing).
+  # A failed job: only on dev, never for a branch train/* (the merge train reads that run itself). No failed job: the
+  # job does not run and takes no runner.
   # The checkout is for tools/next --lane, which reads ROADMAP.md and the test files: the Lane line of a new issue is
   # the one lane of the files of its tests. With no lane, two lanes or a tool that fails: no line, and the issue is
   # opened all the same. timeout-minutes: the checkout and up to a few gh calls (estimate; 1 before the checkout).
   report:
-    if: ${{ !cancelled() && ((failure() && github.ref == 'refs/heads/dev') || ((github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) && join(needs.tests.outputs.*, '') != '')) }}
-    needs: [tests, checks, caches, release-build, long, fuzz-targets, fuzz]
+    if: failure() && github.ref == 'refs/heads/dev'
+    needs: [changed, tests, checks, caches, release-build, long, fuzz-targets, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v7
-      - name: One reporter issue per failed job, one issue per flaky test
+      - name: One reporter issue per failed job
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NEEDS: ${{ toJSON(needs) }}
           BODY: "Red run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}). Suspects, main..${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/compare/main...${{ github.sha }}"
-          FLAKY: "This test failed and then passed on its one retry (docs/spec/code.md#flaky): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}, ${{ github.ref_name }}). The log of its share has the output of the failed try. Find the cause and remove it; a longer timeout or a retry in the test is no fix."
         run: |
           # $@: tests, "<binary id> <test>" each. Sets first (the Lane line and an empty line, or nothing) and label.
           lane() {
@@ -463,25 +461,13 @@ jobs:
             first=${found:+Lane: ${found%% *}$'\n\n'}; label=()
             case "$found" in *" critical") label=(--label critical) ;; esac
           }
-          if [ "$GITHUB_REF" = refs/heads/dev ]; then
-            for job in $(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result == "failure") | .key'); do
-              title="ci/$job failed"
-              n=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
-              if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"
-              else
-                mapfile -t failed < <([ "$job" != tests ] || echo "$NEEDS" | jq -r '.tests.outputs // {} | to_entries[] | select(.key | startswith("failed_")) | .value' | grep . | sort -u)
-                lane "${failed[@]}"
-                gh issue create --title "$title" "${label[@]}" --body "$first$BODY"
-              fi
-            done
-          fi
-          # The open issues by the list of the label, not by a search: a search does not find an issue of a few seconds ago.
-          echo "$NEEDS" | jq -r '.tests.outputs // {} | to_entries[] | select(.key | startswith("flaky_")) | .value' | { grep . || true; } | sort -u | while IFS= read -r test; do
-            title="flaky: $test"
-            n=$(gh issue list --state open --label correctness --limit 500 --json number,title < /dev/null | jq -r --arg title "$title" 'map(select(.title == $title)) | .[0].number // empty')
-            if [ -n "$n" ]; then gh issue comment "$n" --body "$FLAKY" < /dev/null
+          for job in $(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result == "failure") | .key'); do
+            title="ci/$job failed"
+            n=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+            if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"
             else
-              lane "$test"
-              gh issue create --title "$title" --label correctness "${label[@]}" --body "$first$FLAKY" < /dev/null
+              mapfile -t failed < <([ "$job" != tests ] || echo "$NEEDS" | jq -r '.tests.outputs // {} | to_entries[] | select(.key | startswith("failed_")) | .value' | grep . | sort -u)
+              lane "${failed[@]}"
+              gh issue create --title "$title" "${label[@]}" --body "$first$BODY"
             fi
           done

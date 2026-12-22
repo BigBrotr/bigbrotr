@@ -38,7 +38,7 @@
 # own, the tests of every binary at once. nextest runs no doc test: cargo test --doc runs them after it.
 # A flaky test: a test that fails runs once more (--retries 1). Red twice: the gate is red, as with no retry. Red, then
 # green: the test is flaky; the gate stays green and never hides it: the lines "flaky: <test>" before the last line,
-# "K flaky" in the last line, and on hosted CI one issue "flaky: <test>" per test (ci.yml, job report). A gate whose
+# "K flaky" in the last line, and on hosted CI one issue "flaky: <test>" per test (ci.yml, job tests). A gate whose
 # log does not name each flaky test that nextest counted is red (units flaky).
 # The merge train gates on hosted CI (checks and the shares of tests, tools/merge-train); a full gate on this host
 # gates a train only with the owner's tools/merge-train --local; no train does it by itself (tools/merge-train, step 2).
