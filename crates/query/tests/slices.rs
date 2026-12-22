@@ -1,0 +1,476 @@
+//! The slices of the reads newest first (docs/spec/api.md#read-paths, "Slices") on the engines of compose.yaml: the
+//! pages under a budget that the whole range does not fit, and the rows that the engine read for them. Every expected
+//! answer is a direct query over `events`; the rows come from `EXPLAIN ESTIMATE` and `system.query_log`, as admin.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod common;
+
+use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query};
+use bigbrotr_store::testkit::TempDb;
+use common::{
+    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, database, direct, estimated, filter, ids_of,
+    merge, now, query, rebuild, rows, run, too_broad,
+};
+
+const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+/// The newest second of the fixtures of 10 h.
+const END: u64 = T0 + 35_999;
+
+/// 50,000 events of one author, kind 1, with one tag, over 10 h, each on 3 relays; one part a table.
+async fn fixture() -> TempDb {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{T0} + intDiv(number * 36000, 50000)");
+    bodies(&db, "f", 50_000, ["1", &author, &at, "[['t', 'x']]"]).await;
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')",
+    )
+    .await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, arrayJoin([1, 2, 3]), 'live', 0, \
+             fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+        ),
+    )
+    .await;
+    rebuild(&db, &ALL).await;
+    merge(
+        &db,
+        &[
+            "events",
+            "sightings",
+            "id_index",
+            "tags",
+            "by_time",
+            "by_author",
+        ],
+    )
+    .await;
+    db
+}
+
+// Property: under a budget that the whole range does not fit, the first three pages of each path that reads newest
+// first are those of a direct query over `events`, at page sizes of 1, 5 and 500, and what a request reads stays inside
+// its budget, both as the engine estimates its reads and as it counted their rows. Source of truth: a direct query
+// over `events FINAL`, `EXPLAIN ESTIMATE` and `system.query_log`, as admin.
+#[tokio::test]
+async fn paths_equal_direct() {
+    let db = fixture().await;
+    let q = query(&db).await;
+    let expected = direct(&db, "1").await;
+    for (field, plan, rows_of_budget) in [
+        (
+            format!(r#""authors": ["{A1}"], "kinds": [1]"#),
+            Plan::EventsKey,
+            20_000,
+        ),
+        (format!(r#""authors": ["{A1}"]"#), Plan::ByAuthor, 20_000),
+        (r##""#t": ["x"]"##.to_owned(), Plan::Tags, 20_000),
+        (r#""kinds": [1]"#.to_owned(), Plan::ByTime, 20_000),
+        (
+            r#""relay": "wss://r1.example.com""#.to_owned(),
+            Plan::RelaySightings,
+            140_000,
+        ),
+    ] {
+        for n in [1usize, 5, 500] {
+            let f = filter(&format!(r#"{{{field}, "until": {END}, "limit": {n}}}"#));
+            let mut got = Vec::new();
+            let mut after: Option<Cursor> = None;
+            for _ in 0..3 {
+                let reads = Reads::from_now(&db).await;
+                let page = q
+                    .events(&f, after.as_ref(), budget(rows_of_budget))
+                    .await
+                    .unwrap_or_else(|e| panic!("{field}, limit {n}: {e:?}"));
+                assert_eq!(page.plan, plan);
+                after = page.next.clone();
+                got.extend(ids_of(page));
+                let reads = reads.so_far(&db).await;
+                let estimate = estimated(&db, &reads, &f).await;
+                assert!(estimate <= rows_of_budget, "{field}: {estimate}: {reads:?}");
+                assert!(rows(&reads) <= rows_of_budget, "{field}: {reads:?}");
+            }
+            assert_eq!(got, expected[..3 * n], "{field}, limit {n}");
+        }
+    }
+}
+
+// Property: the slices leave a quarter of the budget to the bodies, so the newest page of a kind of many authors passes
+// where its whole range fits the budget and its bodies then would not; when the bodies do not fit what is left, the
+// request is refused with "lower limit". Source of truth: a direct query over `events`, and the rows of docs/spec/api.md
+// #read-paths: 98,000 in the range, 9,936 in its newest hour, 60,112 for the bodies.
+#[tokio::test]
+async fn bodies_keep_their_share() {
+    let db = database().await;
+    let at = format!("{T0} + intDiv(number * 36000, 98000)");
+    let author = "SHA256(toString(number % 20000))";
+    bodies(&db, "s", 98_000, ["1", author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    merge(&db, &["events", "by_time"]).await;
+    let q = query(&db).await;
+    let f = filter(&format!(r#"{{"kinds": [1], "until": {END}}}"#));
+    let page = q.events(&f, None, budget(100_000)).await.unwrap();
+    assert_eq!(ids_of(page), direct(&db, "1").await[..100]);
+    let (estimate, fix) = too_broad(&q.events(&f, None, budget(50_000)).await.unwrap_err());
+    assert!(estimate.unwrap() > 50_000, "{estimate:?}");
+    assert_eq!(fix[0], "lower limit", "{fix:?}");
+}
+
+// Property: a path whose key holds one value stops at its `LIMIT`: the newest page of a kind reads a few granules of
+// `by_time`, whatever the kind holds, and a quiet author gets its page in one read of the locator, not one for each
+// slice; a match that only the oldest event has takes statements that grow, not one for each two rows. Source of truth:
+// `system.query_log`, as admin, and a direct query over `events`.
+#[tokio::test]
+async fn key_order_reads_little() {
+    let db = fixture().await;
+    let q = query(&db).await;
+    let reads = Reads::from_now(&db).await;
+    let page = q
+        .events(&filter(r#"{"kinds": [1]}"#), None, ANSWER)
+        .await
+        .unwrap();
+    assert_eq!(ids_of(page), direct(&db, "kind = 1").await[..100]);
+    let reads = reads.of(&db, "by_time").await;
+    assert!(rows(&reads) <= 5_000, "{reads:?}");
+
+    // 20 events of another author, 57 days apart: three years
+    let at = format!("{END} - number * 4924800");
+    bodies(
+        &db,
+        "quiet",
+        20,
+        ["7", &format!("unhex('{A2}')"), &at, "[]"],
+    )
+    .await;
+    rebuild(&db, &ALL).await;
+    let reads = Reads::from_now(&db).await;
+    let page = q
+        .events(
+            &filter(&format!(r#"{{"authors": ["{A2}"]}}"#)),
+            None,
+            ANSWER,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ids_of(page), direct(&db, "kind = 7").await);
+    let reads = reads.of(&db, "by_author").await;
+    assert_eq!(reads.len(), 1, "{reads:?}");
+
+    // the oldest of 3,000 events of a third author is the one match: statements of 2, 4, 8, ... 256, 500 rows
+    let at = format!("{END} - number");
+    let tags = "if(number = 2999, [['t', 'rare']], [])";
+    let author = format!("unhex('{A3}')");
+    bodies(&db, "rare", 3_000, ["3", &author, &at, tags]).await;
+    rebuild(&db, &ALL).await;
+    let reads = Reads::from_now(&db).await;
+    let f = filter(&format!(
+        r##"{{"authors": ["{A3}"], "#t": ["rare"], "limit": 1}}"##
+    ));
+    let page = q.events(&f, None, ANSWER).await.unwrap();
+    assert!(page.next.is_none());
+    assert_eq!(
+        ids_of(page),
+        direct(&db, &format!("kind = 3 AND created_at = {END} - 2999")).await
+    );
+    let reads = reads.of(&db, "by_author").await;
+    assert_eq!(reads.len(), 13, "{reads:?}");
+}
+
+// Property: a read that the engine sorts takes its newest hour first, also when the whole range fits the budget: every
+// row of a range can match, and the engine reads and sorts each. Source of truth: `system.query_log`, as admin (the
+// hour is a tenth of the 50,000 rows), and a direct query over `events`.
+#[tokio::test]
+async fn sorted_read_starts_with_an_hour() {
+    let db = fixture().await;
+    let q = query(&db).await;
+    let expected = direct(&db, "1").await;
+    for field in [
+        r#""kinds": [1, 7]"#.to_owned(),
+        format!(r#""authors": ["{A1}"], "kinds": [1]"#),
+        format!(r#""authors": ["{A1}", "{A2}"]"#),
+        r##""#t": ["x", "y"], "kinds": [1]"##.to_owned(),
+    ] {
+        let f = filter(&format!(r#"{{{field}, "until": {END}}}"#));
+        let reads = Reads::from_now(&db).await;
+        let page = q.events(&f, None, ANSWER).await.unwrap();
+        assert_eq!(ids_of(page), expected[..100], "{field}");
+        let reads = reads.so_far(&db).await;
+        assert!(rows(&reads) <= 20_000, "{field}: {reads:?}");
+        if !field.contains("#t") {
+            assert!(rows(&reads) <= 10_000, "{field}: {reads:?}");
+        }
+    }
+}
+
+// Property: an event dated after the request is first on its page, with no `until` and with an `until` a year ahead, for
+// a read in key order and for a sorted one, inside a budget that only a slice fits; a second with more rows than the
+// budget is refused with the estimate of that slice, also when it is the first one before it; and a range with `since`
+// above `until` is an empty page. Source of truth: the fixture, and docs/spec/api.md#read-paths ("The first slice",
+// "The refusal").
+#[tokio::test]
+async fn future_and_crowded_second() {
+    let db = fixture().await;
+    let author = format!("unhex('{A2}')");
+    let hour_ahead = now() + 3_600;
+    bodies(
+        &db,
+        "future",
+        1,
+        ["1", &author, &hour_ahead.to_string(), "[['t', 'x']]"],
+    )
+    .await;
+    bodies(&db, "crowd", 5_000, ["3", &author, &END.to_string(), "[]"]).await;
+    rebuild(&db, &ALL).await;
+    merge(&db, &["by_time", "tags"]).await;
+    let q = query(&db).await;
+    let expected = direct(&db, "kind = 1").await;
+    for field in [r#""kinds": [1]"#, r#""kinds": [1, 7]"#, r##""#t": ["x"]"##] {
+        for until in [None, Some(hour_ahead + 365 * 86_400)] {
+            let until = until.map_or(String::new(), |u| format!(r#", "until": {u}"#));
+            let f = filter(&format!(r#"{{{field}{until}, "limit": 1}}"#));
+            let page = q.events(&f, None, budget(40_000)).await.unwrap();
+            let next = page.next.clone();
+            assert_eq!(ids_of(page), expected[..1], "{field}{until}");
+            // the walk goes on from a cursor that is after the request
+            let page = q.events(&f, next.as_ref(), budget(40_000)).await.unwrap();
+            assert_eq!(ids_of(page), expected[1..2], "{field}{until}");
+        }
+    }
+
+    let f = filter(&format!(r#"{{"kinds": [3], "until": {END}}}"#));
+    let (estimate, fix) = too_broad(&q.events(&f, None, budget(1_000)).await.unwrap_err());
+    // the 5,000 rows and the rest of the first granule at most
+    assert!((5_000..=6_024).contains(&estimate.unwrap()), "{estimate:?}");
+    assert_eq!(fix[0], "add authors", "{fix:?}");
+    let page = q.events(&f, None, budget(20_000)).await.unwrap();
+    assert_eq!(ids_of(page), direct(&db, "kind = 3").await[..100]);
+
+    let reads = Reads::from_now(&db).await;
+    let f = filter(&format!(
+        r#"{{"kinds": [1], "since": {END}, "until": {}}}"#,
+        END - 1
+    ));
+    let page = q.events(&f, None, budget(1_000)).await.unwrap();
+    assert!(page.items.is_empty() && page.next.is_none());
+    q.events(&filter(r#"{"kinds": [9999]}"#), None, budget(20_000))
+        .await
+        .unwrap();
+    // only the reads of the second request: the first ran none
+    assert!(
+        reads
+            .so_far(&db)
+            .await
+            .iter()
+            .all(|r| r.sql.contains("9999"))
+    );
+}
+
+/// The ids of every page of `f` from the first, and the number of requests.
+async fn walk(q: &Query, f: &Filter, budget: Budget) -> (Vec<String>, usize) {
+    let mut got = Vec::new();
+    let mut after: Option<Cursor> = None;
+    for requests in 1.. {
+        let page = q
+            .events(f, after.as_ref(), budget)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e:?}", f.canonical()));
+        after = page.next.clone();
+        got.extend(ids_of(page));
+        if after.is_none() {
+            return (got, requests);
+        }
+        assert!(requests < 100, "no end: {}", f.canonical());
+    }
+    unreachable!()
+}
+
+// Property: a walk to the last page gives each event once, in order, while its slices end inside crowded seconds, are
+// cut by the budget and reach back over years with no row: 300 events in the last second of the first hour, 300 in the
+// second before it, and one event at each power of two of seconds before the end. The last page has no cursor. Source
+// of truth: a direct query over `events`.
+#[tokio::test]
+async fn walk_to_the_end() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let kind = "if(number % 3 = 0, 7, 1)";
+    for (salt, n, at) in [
+        ("in", 300, (END - 3_599).to_string()),
+        ("out", 300, (END - 3_600).to_string()),
+        ("back", 30, format!("{END} - bitShiftLeft(1, number)")),
+        ("near", 5_000, format!("{END} - number * 5")),
+    ] {
+        bodies(&db, salt, n, [kind, &author, &at, "[['t', 'x']]"]).await;
+    }
+    rebuild(&db, &ALL).await;
+    merge(&db, &["events", "by_time", "by_author"]).await;
+    let q = query(&db).await;
+    // the budgets: under four times the rows of the path, so no request reads its range whole
+    for (field, cond, max_rows) in [
+        (r#""kinds": [1]"#.to_owned(), "kind = 1", 12_000),
+        (r#""kinds": [1, 7]"#.to_owned(), "1", 20_000),
+        (format!(r#""authors": ["{A1}"]"#), "1", 20_000),
+        (
+            format!(r#""authors": ["{A1}", "{A2}"], "kinds": [7]"#),
+            "kind = 7",
+            7_000,
+        ),
+    ] {
+        let expected = direct(&db, cond).await;
+        assert!(expected.len() * 4 > usize::try_from(max_rows).unwrap());
+        for n in [250, 499] {
+            let f = filter(&format!(r#"{{{field}, "until": {END}, "limit": {n}}}"#));
+            let (got, requests) = walk(&q, &f, budget(max_rows)).await;
+            assert_eq!(got, expected, "{field}, limit {n}");
+            assert_eq!(requests, expected.len().div_ceil(n), "{field}, limit {n}");
+        }
+    }
+}
+
+// Property: the statements of a request are few whatever its range: at most seven slices reach back 8 years, a sparse
+// key and an empty range take one or two reads, the last page too, and a condition that no event meets takes a read for
+// each 500 rows of its key, after the 9 that grow to 500. The budget is one that a walk which reads rows again passes.
+// Source of truth: docs/spec/api.md#read-paths ("The next slice", "More than one statement"), the numbers added by
+// hand, and `system.query_log`, as admin.
+#[tokio::test]
+async fn statements_of_a_request() {
+    let db = database().await;
+    // kind 1: 10,000 events of one author over 8 years; kind 7: 20 of another one over 3 years
+    for (salt, n, kind, author, step) in [
+        ("long", 10_000, "1", A1, 25_229),
+        ("sparse", 20, "7", A2, 4_924_800),
+    ] {
+        let author = format!("unhex('{author}')");
+        let at = format!("{END} - number * {step}");
+        bodies(&db, salt, n, [kind, &author, &at, "[]"]).await;
+    }
+    rebuild(&db, &ALL).await;
+    merge(&db, &["by_time", "by_author"]).await;
+    let q = query(&db).await;
+    let oldest = END - 9_999 * 25_229;
+    let none = r##""#t": ["none"], "limit": 1"##;
+    // the filter, its answer, the rows of the budget, then the most reads of the locator and statements of any kind. A
+    // read in key order: an estimate, the read, the estimate of the bodies, the bodies. A sorted one: the estimate of the
+    // rest too, and with no `until` two estimates for each slice before its first row, at most six slices whatever the
+    // date is.
+    for (json, cond, max_rows, locator, all) in [
+        // a sparse key over a long range
+        (r#"{"kinds": [7]}"#.to_owned(), "kind = 7", 40_000, 1, 4),
+        (
+            r#"{"kinds": [5, 7]}"#.to_owned(),
+            "kind = 7",
+            40_000,
+            2,
+            6 * 2 + 5,
+        ),
+        // no row: a kind between two others, two of them, and nothing before the oldest event
+        (r#"{"kinds": [5]}"#.to_owned(), "0", 40_000, 1, 2),
+        (r#"{"kinds": [5, 6]}"#.to_owned(), "0", 40_000, 1, 6 * 2 + 3),
+        (
+            format!(r#"{{"kinds": [1], "until": {}}}"#, oldest - 1),
+            "0",
+            40_000,
+            1,
+            2,
+        ),
+        // no match: in key order in slices, since the whole range is over a quarter of the budget, then sorted
+        (
+            format!(r#"{{"authors": ["{A1}"], "until": {END}, {none}}}"#),
+            "0",
+            40_000,
+            7 + 9 + 20,
+            10 + 3 * 36,
+        ),
+        (
+            format!(r#"{{"authors": ["{A1}", "{A3}"], "until": {END}, {none}}}"#),
+            "0",
+            400_000,
+            7 + 20,
+            10 + 5 * 27,
+        ),
+    ] {
+        let f = filter(&json);
+        let reads = Reads::from_now(&db).await;
+        let page = q
+            .events(&f, None, budget(max_rows))
+            .await
+            .unwrap_or_else(|e| panic!("{json}: {e:?}"));
+        assert!(page.next.is_none());
+        assert_eq!(ids_of(page), direct(&db, cond).await, "{json}");
+        let statements = reads.statements(&db).await;
+        let reads = reads.so_far(&db).await;
+        let locators = reads.iter().filter(|r| !r.reads("events")).count();
+        assert!(locators <= locator, "{json}: {locators}: {reads:?}");
+        assert!(statements <= all, "{json}: {statements}");
+    }
+
+    // the last page: 5 events after a cursor
+    for json in [
+        r#"{"kinds": [7], "limit": 15}"#,
+        r#"{"kinds": [5, 7], "limit": 15}"#,
+    ] {
+        let f = filter(json);
+        let first = q.events(&f, None, budget(40_000)).await.unwrap();
+        let reads = Reads::from_now(&db).await;
+        let last = q
+            .events(&f, first.next.as_ref(), budget(40_000))
+            .await
+            .unwrap();
+        assert!(last.next.is_none());
+        assert_eq!(ids_of(last), direct(&db, "kind = 7").await[15..], "{json}");
+        let statements = reads.statements(&db).await;
+        assert!(statements <= 5, "{json}: {statements}");
+        let locators = reads.of(&db, "by_time").await.len();
+        assert!(locators <= 1, "{json}: {locators}");
+    }
+}
+
+// Property: for a user whose profile fixes the row limit, as `reader_public` has it, the newest page still comes where
+// the whole range is over the limit, and a second that does not fit is refused: with its estimate on a locator, with
+// none on the key of `events`, where the engine refuses to estimate it. Source of truth: docs/spec/api.md#sql-limits
+// (which `EXPLAIN ESTIMATE` fails with `TOO_MANY_ROWS`, measured), and a direct query over `events`.
+#[tokio::test]
+async fn row_limit_of_the_user() {
+    let db = fixture().await;
+    let author = format!("unhex('{A2}')");
+    bodies(&db, "crowd", 30_000, ["3", &author, &END.to_string(), "[]"]).await;
+    rebuild(&db, &ALL).await;
+    merge(&db, &["by_time"]).await;
+    let q = query(&db).await;
+    let reader = db.reader().await;
+    run(
+        &db,
+        &format!(
+            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', max_rows_to_read = 20000 CONST"
+        ),
+    )
+    .await;
+    let limited = budget(20_000);
+    for field in [
+        r#""kinds": [1]"#.to_owned(),
+        r#""kinds": [1, 7]"#.to_owned(),
+        format!(r#""authors": ["{A1}"], "kinds": [1]"#),
+    ] {
+        let f = filter(&format!(r#"{{{field}, "until": {END}}}"#));
+        let page = q.events(&f, None, limited).await.unwrap();
+        assert_eq!(
+            ids_of(page),
+            direct(&db, "kind = 1").await[..100],
+            "{field}"
+        );
+    }
+    let f = filter(&format!(r#"{{"kinds": [3], "until": {END}}}"#));
+    let (estimate, _) = too_broad(&q.events(&f, None, limited).await.unwrap_err());
+    assert!(estimate.unwrap() >= 30_000, "{estimate:?}");
+    let f = filter(&format!(
+        r#"{{"authors": ["{A2}"], "kinds": [3], "until": {END}}}"#
+    ));
+    let (estimate, _) = too_broad(&q.events(&f, None, limited).await.unwrap_err());
+    assert_eq!(estimate, None);
+}

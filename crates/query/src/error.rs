@@ -29,7 +29,7 @@ pub enum ReadError {
     QueryTooBroad {
         budget: Budget,
         estimate: Option<Estimate>,
-        fix: Vec<&'static str>,
+        fix: Vec<String>,
     },
     /// `503 index-incomplete`: a miss while `locator` is marked for a rebuild on these insert days (days since
     /// 1970-01-01), or a list read through it then: the record may hold what the locator misses.
@@ -103,7 +103,7 @@ impl ReadError {
                         "The filter needs more than one request budget".to_owned(),
                         422,
                         detail,
-                        fix.iter().map(|f| (*f).to_owned()).collect(),
+                        fix.clone(),
                     )
                 }
             }
@@ -274,7 +274,7 @@ mod tests {
         let broad = ReadError::QueryTooBroad {
             budget: Budget::OPERATOR,
             estimate: None,
-            fix: vec!["add authors"],
+            fix: vec!["add authors".to_owned()],
         }
         .problem();
         for (doc, name) in [
