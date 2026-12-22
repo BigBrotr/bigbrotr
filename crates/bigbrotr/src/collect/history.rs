@@ -632,10 +632,10 @@ impl Runner {
             .filter_map(|&r| Some((r, refused.get(&r)?.iter().map(|x| x.top).min()?)))
             .collect();
         let mut relays = Vec::new();
-        // The relays that this step may give a session: none in its host pause, in the wait of the ladder or probed,
-        // and no NIP-77 relay while the governor holds new NIP-77 sessions (docs/spec/flow.md#neg).
+        // The relays that this step may give a session: none in its host pause, in the wait of the ladder or probed.
+        // While the governor holds new NIP-77 sessions, the plan gives a NIP-77 relay only a walk that adds no `wanted`
+        // row (`Inputs::nip77`; docs/spec/flow.md#neg).
         let mut asked = HashSet::new();
-        let neg = *self.parts.neg.borrow();
         let mut paused_hosts = HashMap::new();
         for relay in actors {
             let Some(p) = probes.get(&relay) else {
@@ -655,8 +655,7 @@ impl Runner {
             if let Some(u) = &paused {
                 paused_hosts.insert(relay, u.host().to_owned());
             } else if !(self.probing.contains(&relay)
-                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0))
-                || (class == Class::Nip77 && neg == Neg::Hold))
+                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
             {
                 asked.insert(relay);
             }
@@ -705,6 +704,7 @@ impl Runner {
                 .collect(),
             credit: self.parts.credit.get(),
             slots: read_actors(&self.parts.actors).len(),
+            nip77: *self.parts.neg.borrow() == Neg::MayStart,
             memory: u64::MAX,
             density: Vec::new(),
         };

@@ -10,7 +10,7 @@ mod walk;
 
 use std::time::Duration;
 
-use bigbrotr_core::doc::{EventBody, EventDoc, Stored};
+use bigbrotr_core::doc::{EventBody, EventDoc, ProblemField, Stored};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 
 pub use cursor::Cursor;
 pub use error::{Estimate, ReadError};
-pub use filter::{FieldError, Filter, Order};
+pub use filter::{Filter, Order};
 pub use plan::Plan;
 
 use filter::invalid;
@@ -214,9 +214,9 @@ fn from_lookup(e: LookupError) -> ReadError {
     match e {
         LookupError::NotFound => ReadError::NotFound { what: "event" },
         LookupError::NoRelay => ReadError::NotFound { what: "relay" },
-        LookupError::NotAnEvent => invalid(vec![FieldError::new(
+        LookupError::NotAnEvent => invalid(vec![ProblemField::new(
             "id",
-            "an author reference names no event",
+            "an author reference names no event".to_owned(),
         )]),
         LookupError::Cursor => ReadError::CursorFilterMismatch,
         LookupError::IndexIncomplete => ReadError::IndexIncomplete {
