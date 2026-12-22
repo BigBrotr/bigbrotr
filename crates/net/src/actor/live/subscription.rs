@@ -32,9 +32,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             return Ok(());
         }
         // The pause of the host that `wait_pause` met: no request is wanted before its end. The restart opens its
-        // session in it; its recovery waits.
+        // session in it; its recovery waits. While the `AUTH` of the socket waits for its `OK`, a refused request
+        // waits with it, and no other goes out in its place (`auth_ok`).
         let paused = c.resubscribe_at.is_some_and(|r| r > now);
-        if !paused {
+        if !paused && c.auth_wait.is_none() {
             let resumed = c.resubscribe_at.take().is_some();
             if resumed {
                 self.socket(SocketState::Connected, None);
@@ -121,7 +122,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let id = self.ctx.shared.ids.next().await;
         let next = self
             .ctx
-            .running(id, Method::Live, c.live.filter.clone(), at);
+            .running(id, c.access, Method::Live, c.live.filter.clone(), at);
         c.live.next = Some(next);
     }
 
@@ -135,7 +136,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     ) {
         let mut live = self
             .ctx
-            .running(id, Method::Live, c.live.filter.clone(), at);
+            .running(id, c.access, Method::Live, c.live.filter.clone(), at);
         live.start = Some(how);
         c.live.session = Some(self.announce(c, live).await);
     }
