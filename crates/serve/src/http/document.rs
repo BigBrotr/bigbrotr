@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use super::front::AS_OF;
+use super::front::{AS_OF, OfACut};
 use super::problem::Problem;
 
 /// The keys of a document that change while its facts stay: the `etag` leaves them out.
@@ -21,10 +21,18 @@ pub struct Document<T>(pub T);
 impl<T: Serialize> IntoResponse for Document<T> {
     fn into_response(self) -> Response {
         let written = serde_json::to_vec(&self.0).and_then(|body| {
-            let (etag, as_of) = facts(&body)?;
-            Ok((body, etag, as_of))
+            let facts = facts(&body)?;
+            Ok((body, facts))
         });
-        let Ok((body, etag, as_of)) = written else {
+        let Ok((
+            body,
+            Facts {
+                etag,
+                as_of,
+                of_a_cut,
+            },
+        )) = written
+        else {
             return Problem::internal().into_response();
         };
         let mut response = Response::new(Body::from(body));
@@ -35,14 +43,24 @@ impl<T: Serialize> IntoResponse for Document<T> {
         );
         headers.extend(HeaderValue::from_str(&etag).ok().map(|v| (header::ETAG, v)));
         headers.extend(as_of.map(|ms| (AS_OF, HeaderValue::from(ms))));
+        if of_a_cut {
+            response.extensions_mut().insert(OfACut);
+        }
         response
     }
 }
 
-/// The `etag` of a JSON object, and its `as_of_ms`. The tag is weak: two bodies with one tag state the same facts and
+/// What the headers of an answer say of its document.
+struct Facts {
+    etag: String,
+    as_of: Option<i64>,
+    of_a_cut: bool,
+}
+
+/// The `etag` of a JSON object, and the point in time that it states. The tag is weak: two bodies with one tag state the same facts and
 /// differ in the volatile keys. It is computed from the body that this caller gets, so a body that hides something
 /// from a class of callers has a tag of its own.
-fn facts(body: &[u8]) -> Result<(String, Option<i64>), serde_json::Error> {
+fn facts(body: &[u8]) -> Result<Facts, serde_json::Error> {
     let object: BTreeMap<String, &RawValue> = serde_json::from_slice(body)?;
     let mut hash = blake3::Hasher::new();
     for (key, value) in &object {
@@ -55,7 +73,12 @@ fn facts(body: &[u8]) -> Result<(String, Option<i64>), serde_json::Error> {
     }
     let etag = format!("W/\"{}\"", hash.finalize().to_hex());
     let as_of = object.get("as_of_ms").and_then(|v| v.get().parse().ok());
-    Ok((etag, as_of))
+    let of_a_cut = as_of.is_none() && object.contains_key("cut");
+    Ok(Facts {
+        etag,
+        as_of,
+        of_a_cut,
+    })
 }
 
 /// Whether `if-none-match` holds the tag of `response`, by the weak comparison of RFC 9110, 13.1.2.

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bigbrotr_core::doc::{ProblemDoc, ProblemType};
+use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_query::ReadError;
 
 /// How long a client waits before it asks again for what an index of a marked day misses (start value): maintain
@@ -34,8 +34,21 @@ impl Problem {
     }
 
     /// `404 not-found`: `detail` says what is absent, never the bytes that were asked for.
-    pub fn not_found(detail: &str) -> Problem {
-        Problem::new(ProblemType::NotFound, "Not found", detail, &[])
+    pub fn not_found(what: Sought, detail: &str) -> Problem {
+        Problem {
+            doc: Box::new(ProblemDoc::not_found(
+                what,
+                "Not found".to_owned(),
+                detail.to_owned(),
+                Vec::new(),
+            )),
+            retry_after_s: None,
+        }
+    }
+
+    /// `404` for a path that names nothing: no route has it, or a part of it is not in the form that its route takes.
+    pub(crate) fn no_route(detail: &str) -> Problem {
+        Problem::http(StatusCode::NOT_FOUND, detail)
     }
 
     /// `401 token-required`.
@@ -114,7 +127,7 @@ impl Problem {
     pub(super) fn of_status(status: StatusCode) -> Problem {
         match status {
             StatusCode::BAD_REQUEST => {
-                Problem::not_found("a part of the path is not in the form that this route takes")
+                Problem::no_route("a part of the path is not in the form that this route takes")
             }
             status if status.is_server_error() => Problem::internal(),
             status => Problem::http(status, "the request was refused"),

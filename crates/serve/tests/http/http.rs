@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::Instead;
+use bigbrotr_core::doc::{Instead, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, ReadError};
@@ -384,10 +384,20 @@ async fn problem_types() {
 }
 
 // Property: two answers that state the same facts at two times have one weak etag, a changed fact has another, and a
-// reader that sends the tag back gets `304` with no body. Source of truth: docs/spec/api.md#conventions and the weak
-// comparison of RFC 9110, 13.1.2.
+// reader that sends the tag back gets `304` with no body; the header of the time is the `as_of_ms` of the document, and
+// a document with a cut in its place has no such header. Source of truth: docs/spec/api.md#conventions, "The cut in
+// the words of the vocabulary" of docs/spec/api.md#cut, and the weak comparison of RFC 9110, 13.1.2.
 #[tokio::test]
 async fn etag_304() {
+    #[utoipa::path(get, path = "/v1/probe/cut")]
+    async fn cut(RawQuery(query): RawQuery) -> Document<Value> {
+        let pairs = params::pairs(&query.unwrap()).unwrap();
+        let mut doc = json!({"cut": {"as_of": "2026-12-09"}});
+        if let Ok(ms) = pairs[0].1.parse::<i64>() {
+            doc["as_of_ms"] = json!(ms);
+        }
+        Document(doc)
+    }
     #[utoipa::path(method(get, post), path = "/v1/probe/doc")]
     async fn doc(RawQuery(query): RawQuery) -> Document<Value> {
         let pairs = params::pairs(&query.unwrap()).unwrap();
@@ -396,7 +406,7 @@ async fn etag_304() {
         )
     }
     let db = TempDb::unmigrated().await;
-    let api = Routes::default().add(__path_doc, doc);
+    let api = Routes::default().add(__path_doc, doc).add(__path_cut, cut);
     let addr = start(bare(&db).await, api, Router::new()).await;
 
     let first = get(addr, "/v1/probe/doc?fact=a&at=1796000000000").await;
@@ -409,6 +419,12 @@ async fn etag_304() {
     assert_ne!(changed.header("etag"), Some(tag.as_str()));
     assert_eq!(first.header("content-type"), Some("application/json"));
     assert_eq!(first.header("x-bigbrotr-as-of-ms"), Some("1796000000000"));
+    // a statistic is complete to the insert day of its cut: no header says another time; a count has both
+    let cut = get(addr, "/v1/probe/cut?as_of_ms=").await;
+    assert_eq!(cut.ok()["cut"]["as_of"], "2026-12-09");
+    assert_eq!(cut.header("x-bigbrotr-as-of-ms"), None);
+    let count = get(addr, "/v1/probe/cut?as_of_ms=1796000000000").await;
+    assert_eq!(count.header("x-bigbrotr-as-of-ms"), Some("1796000000000"));
 
     let strong = tag.trim_start_matches("W/");
     let known = "/v1/probe/doc?fact=a&at=1796000005555";
@@ -484,7 +500,7 @@ fn log() -> Arc<Mutex<Vec<u8>>> {
 async fn log_has_route_template() {
     #[utoipa::path(get, path = "/v1/probe/events/{id}")]
     async fn missing(Path(_): Path<String>) -> Problem {
-        Problem::not_found("no event with this reference")
+        Problem::not_found(Sought::Event, "no event with this reference")
     }
     let log = log();
     let db = TempDb::unmigrated().await;
@@ -759,9 +775,9 @@ async fn hostile_requests() {
 }
 
 // Property: an error that the router itself makes leaves serve as a problem document, never with the text of the
-// library, which repeats bytes of the request: a part of a path that the route cannot read is `404 not-found`, a fault
-// of a route `500 internal`, another status `about:blank`. Source of truth: "Every error is `application/problem+json`"
-// (docs/spec/api.md#errors).
+// library, which repeats bytes of the request: a path that no route has and a part of a path that the route cannot
+// read are `404` with `about:blank` and no `what`, a fault of a route is `500 internal`, another status `about:blank`.
+// Source of truth: "Every error is `application/problem+json`" and "An error of HTTP itself" (docs/spec/api.md#errors).
 #[tokio::test]
 async fn errors_of_the_router() {
     #[utoipa::path(get, path = "/v1/probe/name/{name}")]
@@ -795,14 +811,12 @@ async fn errors_of_the_router() {
     );
     assert_eq!(get(addr, "/v1/probe/number/7").await.ok()["n"], json!(7));
     for (target, status, kind) in [
-        ("/v1/probe/name/%FF", 404, "/docs/problems#not-found"),
-        ("/v1/probe/number/%FF", 404, "/docs/problems#not-found"),
-        ("/v1/probe/number/abc", 404, "/docs/problems#not-found"),
-        (
-            "/v1/probe/number/4294967296",
-            404,
-            "/docs/problems#not-found",
-        ),
+        ("/v1/probe/name/%FF", 404, "about:blank"),
+        ("/v1/probe/number/%FF", 404, "about:blank"),
+        ("/v1/probe/number/abc", 404, "about:blank"),
+        ("/v1/probe/number/4294967296", 404, "about:blank"),
+        ("/v1/probe/nothing", 404, "about:blank"),
+        ("/v1/relays/wss/EXAMPLE.com", 404, "about:blank"),
         ("/v1/probe/fault", 500, "/docs/problems#internal"),
         ("/v1/probe/conflict", 409, "about:blank"),
     ] {
@@ -813,6 +827,7 @@ async fn errors_of_the_router() {
             (status, &json!(kind), &json!(status)),
             "{target}: {doc}"
         );
+        assert_eq!(doc.get("what"), None, "{target}: {doc}");
         assert_eq!(
             answer.header("content-type"),
             Some("application/problem+json"),
