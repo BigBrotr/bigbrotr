@@ -4,6 +4,7 @@
 use std::fmt;
 
 use bigbrotr_core::doc::{self, ProblemDoc, ProblemField};
+use bigbrotr_core::url::RelayUrl;
 
 use crate::{Budget, Plan};
 
@@ -14,6 +15,9 @@ pub struct Estimate {
     pub plan: Plan,
 }
 
+/// The characters of the request that a `detail` echoes at most (docs/spec/api.md#errors).
+const ECHO_CHARS: usize = 256;
+
 /// Why a request does not fit its budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TooBroad {
@@ -23,19 +27,19 @@ pub enum TooBroad {
     OverBudget(Estimate),
     /// The next read is under the budget and over what the request has left for it.
     OverRest(Estimate),
-    /// ClickHouse counted a read over the row limit of the user: it refused to estimate the read (`None`), or it stopped
-    /// it, after reads of this estimate.
+    /// ClickHouse counted a read over the row limit of the user: it refused to estimate the read, or stopped a lookup
+    /// (`None`), or it stopped the read, after reads of this estimate.
     RowLimit(Option<Estimate>),
-    /// The time of the request ended, after reads of this estimate.
-    Time(Estimate),
+    /// The time of the request ended, after reads of this estimate; `None` for a lookup, which has no estimate.
+    Time(Option<Estimate>),
 }
 
 impl TooBroad {
     fn estimate(&self) -> Option<Estimate> {
         match *self {
             TooBroad::NoPath => None,
-            TooBroad::OverBudget(e) | TooBroad::OverRest(e) | TooBroad::Time(e) => Some(e),
-            TooBroad::RowLimit(e) => e,
+            TooBroad::OverBudget(e) | TooBroad::OverRest(e) => Some(e),
+            TooBroad::RowLimit(e) | TooBroad::Time(e) => e,
         }
     }
 }
@@ -62,7 +66,8 @@ impl fmt::Display for TooBroad {
             TooBroad::RowLimit(_) => {
                 f.write_str("ClickHouse counted more rows for one read than its row limit")
             }
-            TooBroad::Time(e) => write!(
+            TooBroad::Time(None) => f.write_str("the time of the request ended"),
+            TooBroad::Time(Some(e)) => write!(
                 f,
                 "the time of the request ended in the plan {}, with reads estimated at about {} rows",
                 e.plan.as_str(),
@@ -84,7 +89,8 @@ pub enum ReadError {
     CursorFilterMismatch,
     /// `422 query-too-broad`. `fix` names what to change: fields to add, fewer values of a field, a lower `limit`.
     QueryTooBroad {
-        budget: Budget,
+        /// `None`: a scan, which has the limits of SQL in place of a budget (docs/spec/api.md#budget).
+        budget: Option<Budget>,
         cause: TooBroad,
         fix: Vec<String>,
     },
@@ -96,6 +102,8 @@ pub enum ReadError {
     },
     /// `404 not-found`: no event, address or relay, with every locator complete.
     NotFound { what: &'static str },
+    /// `404 not-found`: the registry holds no relay of this URL.
+    NoRelay { url: RelayUrl },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
     Row { view: &'static str, detail: String },
     /// `503 store-unavailable`: an engine did not answer, or answered with an error.
@@ -127,15 +135,20 @@ impl ReadError {
                 vec!["start again without a cursor".to_owned()],
             ),
             ReadError::QueryTooBroad { budget, cause, fix } => {
-                let detail = format!(
-                    "{cause}; the budget is {} rows or {} s",
-                    budget.max_rows_to_read,
-                    budget.max_time.as_secs()
+                let limits = budget.map_or_else(
+                    || "a scan has the limits of SQL: 600 s in the profile bb_reader".to_owned(),
+                    |b| {
+                        format!(
+                            "the budget is {} rows or {} s",
+                            b.max_rows_to_read,
+                            b.max_time.as_secs()
+                        )
+                    },
                 );
                 ProblemDoc {
-                    budget: Some(doc::Budget {
-                        max_rows_to_read: budget.max_rows_to_read,
-                        max_time_ms: u64::try_from(budget.max_time.as_millis()).unwrap_or(u64::MAX),
+                    budget: budget.map(|b| doc::Budget {
+                        max_rows_to_read: b.max_rows_to_read,
+                        max_time_ms: u64::try_from(b.max_time.as_millis()).unwrap_or(u64::MAX),
                     }),
                     estimate: cause.estimate().map(|e| doc::Estimate {
                         rows: e.rows,
@@ -145,7 +158,7 @@ impl ReadError {
                         "query-too-broad",
                         "The filter needs more than one request budget".to_owned(),
                         422,
-                        detail,
+                        format!("{cause}; {limits}"),
                         fix.clone(),
                     )
                 }
@@ -171,6 +184,16 @@ impl ReadError {
                 format!("no {what} with this reference, and the index is complete"),
                 Vec::new(),
             ),
+            ReadError::NoRelay { url } => {
+                let url: String = url.as_str().chars().take(ECHO_CHARS).collect();
+                ProblemDoc::new(
+                    "not-found",
+                    "Not found".to_owned(),
+                    404,
+                    format!("no relay {url} in the registry"),
+                    vec!["look for it in the relay list of scope known".to_owned()],
+                )
+            }
             // The engine's text can hold bytes of the filter or of the record: the document names the step only.
             ReadError::Row { .. } | ReadError::Store(_) => ProblemDoc::new(
                 "store-unavailable",
@@ -189,7 +212,7 @@ impl ReadError {
             ReadError::InvalidFilter { .. }
             | ReadError::CursorFilterMismatch
             | ReadError::QueryTooBroad { .. } => 2,
-            ReadError::NotFound { .. } => 4,
+            ReadError::NotFound { .. } | ReadError::NoRelay { .. } => 4,
             ReadError::IndexIncomplete { .. } | ReadError::Row { .. } => 1,
             ReadError::Store(e) => e.exit_code(),
         }
@@ -315,7 +338,7 @@ mod tests {
         };
         let mismatch = page.key(&other).unwrap_err().problem();
         let broad = ReadError::QueryTooBroad {
-            budget: Budget::OPERATOR,
+            budget: Some(Budget::OPERATOR),
             cause: TooBroad::NoPath,
             fix: vec!["add authors".to_owned()],
         }
@@ -378,13 +401,13 @@ mod tests {
                 "ClickHouse counted more rows for one read than its row limit",
             ),
             (
-                TooBroad::Time(e(3_000_000)),
+                TooBroad::Time(Some(e(3_000_000))),
                 Some(3_000_000),
                 "the time of the request ended in the plan by_author, with reads estimated at about 3000000 rows",
             ),
         ] {
             let problem = ReadError::QueryTooBroad {
-                budget: Budget::OPERATOR,
+                budget: Some(Budget::OPERATOR),
                 cause,
                 fix: Vec::new(),
             }

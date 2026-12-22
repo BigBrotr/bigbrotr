@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use super::evidence::{self, DAY_MS, Facts, Judged, WEEK_MS};
 use super::registry::{self, Collect, Registered, Relays};
-use super::{LookupError, Reads};
+use super::{Door, LookupError, Reads};
 use crate::census::StoredRound;
 use crate::pg::rows::relay_status::Socket;
 use crate::writer::Families;
@@ -38,19 +38,20 @@ const LISTED_DOWN_HOLD_MS: i64 = 300_000;
 
 /// The document of the relay of `url` at `now_ms`, for an installation whose collect is `collect`.
 pub(super) async fn relay(
-    store: &Store,
+    door: Door<'_>,
     url: &RelayUrl,
     collect: &Collect,
     now_ms: i64,
 ) -> Result<RelayDoc, LookupError> {
-    let reads = Reads::of(store).await?;
+    let reads = Reads::of(door).await?;
+    let store = door.store;
     let r = registry::one(store, url.as_str())
         .await?
         .ok_or(LookupError::NoRelay)?;
     let as_of_ms = reads.as_of().await?;
     let collected = collect.collects(&r);
     let sessions = Sessions::read(&reads, r.id, now_ms).await?;
-    let vantage = vantage(store.newest_round().await?);
+    let vantage = vantage(Store::newest_round(&door.clickhouse()).await?);
     let host_active = registry::active_on(store, r.host.0).await?;
     let mut missing = Vec::new();
     if !collected {
@@ -60,7 +61,7 @@ pub(super) async fn relay(
     let measured = if r.state == RelayState::Alias {
         Measured::none(vantage)?
     } else {
-        Measured::read(store, &reads, &r, collect, vantage, host_active, now_ms).await?
+        Measured::read(&reads, &r, collect, vantage, host_active, now_ms).await?
     };
     Ok(RelayDoc {
         format: RelayFormat::V1,
@@ -170,7 +171,6 @@ impl Measured {
     }
 
     async fn read(
-        store: &Store,
         reads: &Reads<'_>,
         r: &Registered,
         collect: &Collect,
@@ -184,7 +184,8 @@ impl Measured {
         // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
         let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));
         let lines = evidence::lines(reads, key, from, now_ms).await?;
-        let rounds = store.rounds(system_time(from), system_time(now_ms)).await?;
+        let ch = reads.door.clickhouse();
+        let rounds = Store::rounds_by(&ch, system_time(from), system_time(now_ms)).await?;
         let judged = evidence::judge(&rounds, &lines, now_ms)?;
         let words = r.words(
             judged.relay.refused_403_only,

@@ -83,7 +83,9 @@ async fn event(
     Path(id): Path<String>,
 ) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
     let id = EventId(hex::decode(id).unwrap().try_into().unwrap());
-    Ok(Document(app.query.event(&Input::Hex(id)).await?))
+    Ok(Document(
+        app.query.event(&Input::Hex(id), Budget::OPERATOR).await?,
+    ))
 }
 
 /// The filter as the extractor read it, with no read of an engine.

@@ -1,14 +1,25 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SqlDoc",
-  "description": "`bigbrotr.sql/1`: the rows of one statement, one item per row, its keys the columns in the order of the statement\n(docs/spec/cli.md#sql). The list form of a command document, whose `next` is always `null`. The items are printed\nas the rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of\n`--out`, which has no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.",
+  "description": "`bigbrotr.sql/1`: the rows of one statement, one item per row, its keys the columns in the order of the statement\n(docs/spec/cli.md#sql). The list form of a command document, whose `next` is always `null`. The items are printed\nas the rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of\n`--out` and of `--dry-run`, which have no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.",
   "type": "object",
   "properties": {
+    "estimate": {
+      "description": "With `--dry-run`: what the statement would read; it did not run.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Estimate"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "format": {
       "$ref": "#/$defs/SqlFormat"
     },
     "items": {
-      "description": "One object per row; empty with `--out`.",
+      "description": "One object per row; empty with `--out` and `--dry-run`.",
       "type": "array",
       "items": {
         "type": "object",
@@ -44,10 +55,121 @@
     "next"
   ],
   "$defs": {
+    "Estimate": {
+      "description": "What the statement would read, and the limits that its run would have. Nothing of the record is in it.",
+      "type": "object",
+      "properties": {
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "marks": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "parts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rows": {
+          "description": "At most: a `LIMIT` can stop the read before.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "slow": {
+          "description": "The statement reads the events or the sightings with no kind and no `created_at` range: add both.",
+          "type": "boolean"
+        },
+        "subquery_rows": {
+          "description": "The rows that the subqueries of the statement read to make this estimate.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tables": {
+          "description": "One item per table that it would read, by name. ClickHouse estimates no read of `numbers()` or of a `system`\ntable, and a `count()` that it answers from the metadata of a table reads no row: neither gives an item.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TableEstimate"
+          }
+        }
+      },
+      "required": [
+        "tables",
+        "parts",
+        "rows",
+        "marks",
+        "subquery_rows",
+        "slow",
+        "limits"
+      ]
+    },
+    "Limits": {
+      "description": "The limits of the profile `bb_reader` for one statement (docs/spec/api.md#sql-limits).",
+      "type": "object",
+      "properties": {
+        "max_memory_bytes": {
+          "description": "`max_memory_usage`",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "max_result_bytes": {
+          "description": "`max_result_bytes`",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "max_time_ms": {
+          "description": "`max_execution_time`: a statement may raise it to 3,600 s.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max_time_ms",
+        "max_memory_bytes",
+        "max_result_bytes"
+      ]
+    },
     "SqlFormat": {
       "type": "string",
       "enum": [
         "bigbrotr.sql/1"
+      ]
+    },
+    "TableEstimate": {
+      "description": "What the statement would read of one table.",
+      "type": "object",
+      "properties": {
+        "marks": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "parts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "table": {
+          "description": "With its database, as a statement names it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "parts",
+        "rows",
+        "marks"
       ]
     },
     "Written": {

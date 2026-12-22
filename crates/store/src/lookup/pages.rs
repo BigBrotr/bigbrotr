@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::evidence::{LINE, Line};
 use super::registry::{self, Registered};
-use super::{LookupError, Reads, cursor};
+use super::{Door, LookupError, Reads, cursor};
 use crate::census_reads::word;
 use crate::{Store, ch_error};
 
@@ -87,7 +87,7 @@ type CheckKey = (i64, String, u8, u16);
 /// The checks of the relay of `url`, of both writers: its own rows and those of its host (`relay` 0), with no `live`
 /// row (a bucket of collect's socket, never a check).
 pub(super) async fn checks(
-    store: &Store,
+    door: Door<'_>,
     url: &RelayUrl,
     filter: &CheckFilter,
     limit: usize,
@@ -99,7 +99,7 @@ pub(super) async fn checks(
         fields.insert("type", serde_word(&k).into());
     }
     window_fields(&mut fields, filter.since, filter.until);
-    let (r, hash) = subject(store, url, fields).await?;
+    let (r, hash) = subject(door.store, url, fields).await?;
     let after: Option<CheckKey> = after
         .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
         .transpose()?;
@@ -107,7 +107,7 @@ pub(super) async fn checks(
     if let Some((_, t, _, _)) = &after {
         word::<CheckType>(t, "read a cursor of checks").map_err(|_| LookupError::Cursor)?;
     }
-    let reads = Reads::of(store).await?;
+    let reads = Reads::of(door).await?;
     let kind = match filter.kind {
         Some(k) => format!(" AND type = '{}'", serde_word(&k)),
         None => " AND type != 'live'".to_owned(),
@@ -179,7 +179,7 @@ struct SessionRow {
 
 /// The sessions of the address of `url`, open ones included, by `started` and then by id, newest first.
 pub(super) async fn sessions(
-    store: &Store,
+    door: Door<'_>,
     url: &RelayUrl,
     filter: &SessionFilter,
     limit: usize,
@@ -194,11 +194,11 @@ pub(super) async fn sessions(
         fields.insert("status", serde_word(&s).into());
     }
     window_fields(&mut fields, filter.since, filter.until);
-    let (r, hash) = subject(store, url, fields).await?;
+    let (r, hash) = subject(door.store, url, fields).await?;
     let after: Option<(i64, u64)> = after
         .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
         .transpose()?;
-    let reads = Reads::of(store).await?;
+    let reads = Reads::of(door).await?;
     let mut cond = window("started", filter.since, filter.until);
     if let Some(m) = filter.method {
         cond.push_str(&format!(" AND method = '{}'", m.as_str()));

@@ -3,6 +3,7 @@
 //! cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
 
 pub mod cursor;
+mod doors;
 mod error;
 pub mod filter;
 pub mod plan;
@@ -21,6 +22,9 @@ use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::Mutex;
 
+pub use bigbrotr_store::lookup::{
+    CheckFilter, Collect, RelayFilter, Relays, Requires, Scope, SessionFilter, Sort,
+};
 pub use cursor::Cursor;
 pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{Filter, Order};
@@ -75,6 +79,8 @@ pub struct Query {
     store: Store,
     reader: clickhouse::Client,
     target: Target,
+    /// What `[collect]` says of the relays.
+    collect: Collect,
     /// The open marks of `marked_day`; one connection for every request.
     coordination: Mutex<Coordination>,
 }
@@ -82,17 +88,19 @@ pub struct Query {
 impl Query {
     /// `store` and `reader` are the same user in the same database: `store` runs the key reads of `store::lookup`,
     /// `reader` the other paths, until the store opens a read door of its own to this crate (the finding on #2113).
-    /// `coordination` reads the marks of `marked_day`.
+    /// `coordination` reads the marks of `marked_day`; `collect` says which relays the installation collects.
     pub async fn new(
         store: Store,
         reader: clickhouse::Client,
         coordination: Coordination,
+        collect: Collect,
     ) -> Result<Query, ReadError> {
         let target = Target::of(&reader).await?;
         Ok(Query {
             store,
             reader,
             target,
+            collect,
             coordination: Mutex::new(coordination),
         })
     }
@@ -146,24 +154,26 @@ impl Query {
     /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`): a miss is `404` with every locator
     /// complete and `503 index-incomplete` naming the marked insert days of `id_index` while one is open
     /// (docs/spec/api.md#res-event).
-    pub async fn event(&self, input: &Input) -> Result<EventDoc, ReadError> {
-        match lookup::event(&self.store, input, None, Wall.now_ms()).await {
+    pub async fn event(&self, input: &Input, budget: Budget) -> Result<EventDoc, ReadError> {
+        let door = self.door(budget);
+        let refused = |e| doors::refused(e, Some(budget), vec![doors::USE_SQL.to_owned()]);
+        match lookup::event(door, input, None, Wall.now_ms()).await {
             Ok(found) => Ok(found.doc),
             Err(LookupError::IndexIncomplete) => {
                 let days = self.marked(Locator::IdIndex).await?;
                 if days.is_empty() {
                     // The rebuild ended since the read of the lookup: once more, on a complete index.
-                    return lookup::event(&self.store, input, None, Wall.now_ms())
+                    return lookup::event(door, input, None, Wall.now_ms())
                         .await
                         .map(|found| found.doc)
-                        .map_err(from_lookup);
+                        .map_err(refused);
                 }
                 Err(ReadError::IndexIncomplete {
                     locator: Locator::IdIndex.as_str(),
                     days,
                 })
             }
-            Err(e) => Err(from_lookup(e)),
+            Err(e) => Err(refused(e)),
         }
     }
 

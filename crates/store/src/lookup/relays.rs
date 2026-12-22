@@ -16,9 +16,9 @@ use serde::Serialize;
 use super::evidence::{self, Facts};
 use super::registry::{self, Collect, Registered};
 use super::relay::{self, relay_path};
-use super::{LookupError, Reads, address_counts, cursor};
+use super::{Door, LookupError, Reads, address_counts, cursor};
+use crate::count;
 use crate::pg::rows::relay_status::Socket;
-use crate::{Store, count};
 
 /// Which relays a list holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -188,7 +188,7 @@ fn any<T: PartialEq>(set: &[T], v: &T) -> bool {
 
 /// The page of `filter` at `now_ms`: at most `limit` items, at least 1, after the item of the cursor `after`.
 pub(super) async fn relays(
-    store: &Store,
+    door: Door<'_>,
     collect: &Collect,
     filter: &RelayFilter,
     limit: usize,
@@ -200,16 +200,16 @@ pub(super) async fn relays(
     let after: Option<Key> = after
         .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
         .transpose()?;
-    let reads = Reads::of(store).await?;
-    let registry = registry::all(store).await?;
-    let candidates = registry::candidates(store).await?;
+    let reads = Reads::of(door).await?;
+    let registry = registry::all(door.store).await?;
+    let candidates = registry::candidates(door.store).await?;
     let facts: HashMap<u32, Facts> = evidence::facts(&reads, None, now_ms)
         .await?
         .into_iter()
         .map(|f| (f.relay, f))
         .collect();
     let as_of_ms = reads.as_of().await?;
-    let counts = counts(store, collect, &registry, candidates, now_ms).await?;
+    let counts = counts(door, collect, &registry, candidates, now_ms).await?;
     let mut active_on: HashMap<u32, u64> = HashMap::new();
     for r in registry.iter().filter(|r| r.state == RelayState::Active) {
         *active_on.entry(r.host.0).or_default() += 1;
@@ -251,7 +251,7 @@ pub(super) async fn relays(
 
 /// The registry totals, whatever the filter, with the addresses of the collected and of the known relays.
 async fn counts(
-    store: &Store,
+    door: Door<'_>,
     collect: &Collect,
     registry: &[Registered],
     candidates: u64,
@@ -262,7 +262,7 @@ async fn counts(
         collected.iter().map(|r| RelayId(r.id)).collect(),
         registry.iter().map(|r| RelayId(r.id)).collect(),
     ];
-    let addresses = address_counts(store, &sets).await?;
+    let addresses = address_counts(door, &sets).await?;
     let of = |i: usize| addresses.get(i).copied().unwrap_or_default();
     let (mut paused, mut refusing) = (0, 0);
     for r in &collected {
