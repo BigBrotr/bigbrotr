@@ -123,6 +123,14 @@ pub struct Seen {
     pub first: Vec<RelayId>,
 }
 
+impl Seen {
+    /// Keeps only the relays of `counts`.
+    pub fn keep(&mut self, counts: impl Fn(RelayId) -> bool) {
+        self.dormant.retain(|(relay, _)| counts(*relay));
+        self.first.retain(|relay| counts(*relay));
+    }
+}
+
 /// The checks of a census run on the dialer of the run: the relays that the run measures, the relays that waited in
 /// the last round, the last check of each `dormant` relay and the `active` `unknown` relays checked in a stored round
 /// of this run, and the last check of each relay that answered the census, in this run or in the stored checks of the
@@ -160,6 +168,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             answered: HashMap::new(),
             answered_read: false,
         }
+    }
+
+    /// The dialer of the run.
+    pub fn net(&self) -> &'n Net<R> {
+        self.net
     }
 
     /// The checks of the round `[started, finished)`: each due relay of `Store::census_relays` that the run measures
@@ -481,6 +494,16 @@ impl<R: Resolve + Sync> Net<R> {
         url: &RelayUrl,
         host_sockets: u16,
     ) -> (Open, Option<Read>, bool) {
+        self.open_read_on(&self.resolver, url, host_sockets).await
+    }
+
+    /// `open_read` on the addresses that `resolver` gives.
+    pub(crate) async fn open_read_on(
+        &self,
+        resolver: &impl Resolve,
+        url: &RelayUrl,
+        host_sockets: u16,
+    ) -> (Open, Option<Read>, bool) {
         let net = self;
         // The room of the `REQ` before the open, its slot after it (`read`): the socket does not wait idle for the
         // slot, which a relay or a proxy can close.
@@ -488,7 +511,7 @@ impl<R: Resolve + Sync> Net<R> {
         match dial::dial(
             url,
             &net.guard,
-            &net.resolver,
+            resolver,
             &net.table,
             Kind::Other,
             monitor::MESSAGE_MAX,

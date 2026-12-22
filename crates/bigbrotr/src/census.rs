@@ -7,6 +7,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::{CensusCmd, cycle, status};
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -123,6 +124,7 @@ fn role(global: &Global, out: &Out) -> u8 {
                     Relays::Discovered => None,
                     Relays::Listed(list) => Some(list.as_slice()),
                 },
+                Canary::new(&config.canary, &list, Box::new(Resolver::new)),
                 &Wall,
                 &handles.census,
                 bigbrotr_store::governor::Every::new(),

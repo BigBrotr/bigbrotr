@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::Error;
+use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::{Checks, Net, OPEN_READ_MS, offset};
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
@@ -21,6 +22,8 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, Kind, Table};
 use bigbrotr_net::dial::{self, Dns, Guard, Resolve, Socket};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_net::msg::RelayMsg;
+use bigbrotr_net::validate::READ_TIMEOUT;
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb, epoch, seal};
@@ -29,6 +32,8 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
+
+use crate::common::Canaries;
 
 /// 2026-12-09 00:00:00 UTC: a day, an hour and a slice boundary.
 pub(crate) const T0: i64 = 1_796_774_400_000;
@@ -49,6 +54,10 @@ pub(crate) fn at(ms: i64) -> SystemTime {
 pub(crate) struct Hosts(Arc<Mutex<HashMap<String, Vec<IpAddr>>>>);
 
 impl Hosts {
+    pub(crate) fn of(names: HashMap<String, Vec<IpAddr>>) -> Hosts {
+        Hosts(Arc::new(Mutex::new(names)))
+    }
+
     pub(crate) fn set(&self, host: &str, ips: Vec<IpAddr>) {
         self.0.lock().unwrap().insert(host.to_owned(), ips);
     }
@@ -117,6 +126,9 @@ pub(crate) struct World {
     pub(crate) hosts: Hosts,
     pub(crate) collect: Collect,
     pub(crate) metrics: CensusMetrics,
+    pub(crate) canaries: Canaries,
+    /// The canary of the next census that starts; `None`: `canaries` as `[census] canary`.
+    pub(crate) canary: Option<Canary<Hosts>>,
     net: Arc<dyn Clock>,
     census: Option<Census>,
 }
@@ -145,6 +157,8 @@ impl World {
             hosts,
             collect,
             metrics: CensusMetrics::default(),
+            canaries: Canaries::spawn().await,
+            canary: None,
             net,
             census: None,
         }
@@ -203,6 +217,28 @@ impl World {
         }
     }
 
+    /// The dialer of a census, paced at the census gap of the default key: 200 ms (docs/spec/census.md#pace, rule 6).
+    pub(crate) async fn dialer(&self) -> Net<Hosts> {
+        Net::new(
+            Guard::default(),
+            self.hosts.clone(),
+            Table::new(Arc::clone(&self.net), &NetMetrics::default()),
+            Arc::clone(&self.net),
+            Coordination::connect(&self.db.postgres_url())
+                .await
+                .unwrap(),
+            Duration::from_millis(200),
+        )
+    }
+
+    /// The writer of a census chain on the clock `Quick`.
+    pub(crate) async fn writer(&self) -> Writer {
+        self.db.census_writer().await.with_inputs(Inputs {
+            clock: Arc::new(Quick),
+            ..Inputs::default()
+        })
+    }
+
     /// Starts a census at the time of the clock, and returns once its first round is open with its checks ended.
     pub(crate) async fn start(&mut self) {
         self.begin().await;
@@ -213,23 +249,16 @@ impl World {
     pub(crate) async fn begin(&mut self) {
         let store = self.db.store_as("census").await;
         let held = cycle::start(&store, &self.clock).await.unwrap();
-        // Paced at the census gap of the default key: 200 ms (docs/spec/census.md#pace, rule 6).
-        let net = Net::new(
-            Guard::default(),
-            self.hosts.clone(),
-            Table::new(Arc::clone(&self.net), &NetMetrics::default()),
-            Arc::clone(&self.net),
-            Coordination::connect(&self.db.postgres_url()).await.unwrap(),
-            Duration::from_millis(200),
-        );
-        let writer = self.db.census_writer().await.with_inputs(Inputs {
-            clock: Arc::new(Quick),
-            ..Inputs::default()
-        });
+        let net = self.dialer().await;
+        let writer = self.writer().await;
         let (rows, taken) = mpsc::channel(1);
         let (acks, acked) = watch::channel(None);
         let chain = tokio::spawn(chain::census::run(taken, writer, acks));
         let mut epochs = Epochs::new(rows, acked, held.first());
+        let mut canary = self
+            .canary
+            .take()
+            .unwrap_or_else(|| self.canaries.clone().canary(Hosts::of));
         let (stop, stopped) = oneshot::channel::<()>();
         let (clock, metrics) = (self.clock.clone(), self.metrics.clone());
         let task = tokio::spawn(async move {
@@ -238,6 +267,7 @@ impl World {
                 &store,
                 &held,
                 &mut checks,
+                &mut canary,
                 &mut epochs,
                 &clock,
                 &metrics,
@@ -289,22 +319,63 @@ impl World {
     /// Ends the open round and has it judged, with the clock at `next`: the next round starts there, or at the end of
     /// this one when `next` is that end. Returns once the next round is open with its checks ended.
     pub(crate) async fn judge(&mut self, next: i64) {
-        self.judge_and_check(next).await;
+        self.close(next);
         self.opened(cycle::slice_end(next)).await;
     }
 
-    /// `judge` without the wait for the checks of the next round.
-    pub(crate) async fn judge_and_check(&mut self, next: i64) {
-        let end = self.clock.deadline().borrow().unwrap();
-        self.clock.set(next.max(end + EVIDENCE_WAIT_MS));
+    /// `judge` when the next round checks `silent`, a relay that never answers: the timeouts of the check (10 s of the
+    /// tokio clock) pass at once, from the time that the check is counted in the budget on. Only for a next round that
+    /// checks no other relay: the check of a relay that answers could time out too.
+    pub(crate) async fn judge_silent(&mut self, next: i64, silent: &Relay) {
+        let before = self.counted(silent).await;
+        self.close(next);
+        let end = Some(cycle::slice_end(next));
+        let first = Instant::now();
+        while self.counted(silent).await == before {
+            assert!(
+                first.elapsed() < DEADLINE,
+                "the check at {next} does not start"
+            );
+        }
+        let asked = self.clock.deadline();
+        while *asked.borrow() != end {
+            assert!(
+                first.elapsed() < DEADLINE,
+                "no round that ends at {end:?} opened"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::pause();
+            tokio::time::advance(READ_TIMEOUT).await;
+            tokio::time::resume();
+        }
     }
 
-    /// Runs `rounds` whole rounds in a row from the open one, with no row of collect.
-    pub(crate) async fn run(&mut self, rounds: usize) {
-        for _ in 0..rounds {
-            let end = self.clock.deadline().borrow().unwrap();
-            self.judge(end).await;
+    /// The hour of the last connection to `r` in the shared budget, and the connections in it.
+    async fn counted(&self, r: &Relay) -> Option<(Option<SystemTime>, i16)> {
+        self.db
+            .postgres()
+            .query_opt(
+                "SELECT hour_start, conns_hour FROM relay_status WHERE relay = $1",
+                &[&r.id.0.cast_signed()],
+            )
+            .await
+            .unwrap()
+            .map(|row| (row.get(0), row.get(1)))
+    }
+
+    /// The `live` rows of the sockets of collect to `relays` in the slice from `from`, which has ended.
+    pub(crate) async fn deliveries(&mut self, relays: &[&Relay], from: i64) {
+        let mut rows = Vec::new();
+        for r in relays {
+            rows.extend(self.collect.live(r, from).await);
         }
+        self.collect.write(rows, from + SLICE_MS + 5_000).await;
+    }
+
+    /// Ends the open round and has it judged, with the clock at `next`, and waits for nothing.
+    pub(crate) fn close(&self, next: i64) {
+        let end = self.clock.deadline().borrow().unwrap();
+        self.clock.set(next.max(end + EVIDENCE_WAIT_MS));
     }
 
     /// The state and health of `r` in the registry.
@@ -360,7 +431,7 @@ pub(crate) struct Collect {
     guard: Guard,
     hosts: Hosts,
     table: Table,
-    sockets: BTreeMap<u32, Socket>,
+    sockets: BTreeMap<u32, Vec<Socket>>,
 }
 
 impl Collect {
@@ -404,7 +475,7 @@ impl Collect {
                     matches!(&answer, Ok(Some(Ok(Message::Text(t)))) if t.starts_with(r#"["EOSE""#)),
                     "{answer:?}"
                 );
-                self.sockets.insert(r.id.0, socket);
+                self.sockets.entry(r.id.0).or_default().push(socket);
                 let read = Read {
                     end: ReadEnd::Eose,
                     ms: Some(1),
@@ -423,35 +494,67 @@ impl Collect {
         rows
     }
 
-    /// The `live` row of `r` in the slice `[from, from + 5 min)`: from the first pong of its socket to the last. `None`
+    /// The `live` row of `r` in the slice `[from, from + 5 min)`: from the first pong of its sockets to the last. `None`
     /// when no socket to it is open: a socket that ended gives no pong and is dropped.
     pub(crate) async fn live(&mut self, r: &Relay, from: i64) -> Option<CheckRow> {
-        let socket = self.sockets.get_mut(&r.id.0)?;
-        let ponged = async {
-            socket.ws.send(Message::Ping("a".into())).await.ok()?;
-            loop {
-                match socket.ws.next().await {
-                    Some(Ok(Message::Pong(_))) => return Some(()),
-                    Some(Ok(_)) => {}
-                    _ => return None,
+        let mut open = Vec::new();
+        for mut socket in self.sockets.remove(&r.id.0).unwrap_or_default() {
+            let ponged = async {
+                socket.ws.send(Message::Ping("a".into())).await.ok()?;
+                loop {
+                    match socket.ws.next().await {
+                        Some(Ok(Message::Pong(_))) => return Some(()),
+                        Some(Ok(_)) => {}
+                        _ => return None,
+                    }
                 }
+            };
+            if tokio::time::timeout(DEADLINE, ponged)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                open.push(socket);
             }
-        };
-        let ponged = tokio::time::timeout(DEADLINE, ponged).await.unwrap();
-        if ponged.is_none() {
-            self.sockets.remove(&r.id.0);
+        }
+        if open.is_empty() {
             return None;
         }
-        let mut row = CheckRow::new(CheckKind::Live, r.host, r.id.0, from + 20_000, CheckStatus::Ok);
+        self.sockets.insert(r.id.0, open);
+        let mut row = CheckRow::new(
+            CheckKind::Live,
+            r.host,
+            r.id.0,
+            from + 20_000,
+            CheckStatus::Ok,
+        );
         row.method = COLLECT;
         row.last_at_ms = Some(from + SLICE_MS - 20_000);
         row.events = Some(0);
         Some(row)
     }
 
-    /// Whether the socket to `r` is open.
-    pub(crate) fn holds(&self, r: &Relay) -> bool {
-        self.sockets.contains_key(&r.id.0)
+    /// The sockets to `r` that are open, as the last `live` found them.
+    pub(crate) fn holds(&self, r: &Relay) -> usize {
+        self.sockets.get(&r.id.0).map_or(0, Vec::len)
+    }
+
+    /// The next `EVENT` on a socket to `r`: its id.
+    pub(crate) async fn event(&mut self, r: &Relay) -> String {
+        let socket = &mut self.sockets.get_mut(&r.id.0).unwrap()[0];
+        let event = async {
+            loop {
+                if let Message::Text(text) = socket.ws.next().await.unwrap().unwrap()
+                    && let Ok(RelayMsg::Event { event, .. }) = RelayMsg::parse(text.as_bytes())
+                {
+                    return serde_json::from_slice::<serde_json::Value>(event).unwrap()["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                }
+            }
+        };
+        tokio::time::timeout(DEADLINE, event).await.unwrap()
     }
 
     /// Writes `rows` in one epoch of collect, sealed at `at_ms`.

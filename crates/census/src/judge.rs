@@ -17,18 +17,23 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{
-    self, Attempt, DOWN_DORMANT_MS, Open, Read, Relay, Slice, Writer,
+    self, Attempt, CheckReason, DOWN_DORMANT_MS, Open, Outcome, Read, Relay, Round, Slice, Writer,
 };
+use bigbrotr_core::url::RelayUrl;
+use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::census_reads::{CensusRelay, CensusRow, Check, LogHead};
 use bigbrotr_store::pg::rows::relay_state::{Change, Judged, Judgement};
 use bigbrotr_store::writer::{CheckKind, CheckRow};
 
+use futures_util::StreamExt;
+
 use crate::Error;
-use crate::checks::{DORMANT_MS, system_time, unix_ms};
+use crate::canary::{Family, Tally};
+use crate::checks::{DORMANT_MS, Net, PARALLEL, system_time, unix_ms};
 use crate::cycle::SLICE_MS;
 
 /// How far back the counters of a relay are read again: past the longest time that the rule measures from the last
@@ -63,7 +68,10 @@ pub fn evidence(spans: &[Span], rows: &[CensusRow]) -> Vec<HashMap<RelayId, Evid
     let after = |at_ms: i64| spans.partition_point(|s| s.to_ms <= at_ms);
     let holds = |at_ms: i64| {
         let i = after(at_ms);
-        spans.get(i).is_some_and(|s| s.from_ms <= at_ms).then_some(i)
+        spans
+            .get(i)
+            .is_some_and(|s| s.from_ms <= at_ms)
+            .then_some(i)
     };
     for r in rows {
         match r.check {
@@ -134,12 +142,15 @@ fn stored(c: &CheckRow) -> Option<CensusRow> {
 /// A relay between two rounds.
 #[derive(Clone, Debug)]
 struct Known {
+    url: RelayUrl,
     relay: Relay,
     /// `relay.state_at` of the registry row that the census last read or wrote: another value is a change by another
     /// writer, also one that ended in the same state.
     state_at: SystemTime,
     /// The first time whose rows are evidence of the relay in this state.
     since_ms: i64,
+    /// `at` of the newest row of its state log: each later change comes after it.
+    logged: Option<SystemTime>,
 }
 
 impl Known {
@@ -162,18 +173,24 @@ impl Known {
     }
 }
 
-/// The changes of `relay`, the relay `id`, in `slice`, in the order of `at`, and the relay after them. Pure: the rule
-/// is `core::relay_state::judge`; here its changes become the conditional writes of the registry. Two changes in one
-/// ms are 1 µs apart, because `(relay, at)` is the key of the log.
-pub fn judge(id: RelayId, relay: &Relay, slice: &Slice) -> (Relay, Vec<Judged>) {
-    let (after, _, changes) = relay_state::judge(relay, slice);
+/// `relay`, the relay `id`, after `slice`, its rounds in it and its changes, both in the order of `at`. Pure: the rule
+/// is `core::relay_state::judge`; here its changes become the conditional writes of the registry. A change in the ms
+/// of the one before it, or of the newest row of the log (`logged`), comes 1 ms after it: `(relay, at)` is the key of
+/// the log, and its copy in ClickHouse holds ms.
+pub fn judge(
+    id: RelayId,
+    relay: &Relay,
+    logged: Option<SystemTime>,
+    slice: &Slice,
+) -> (Relay, Vec<Round>, Vec<Judged>) {
+    let (after, rounds, changes) = relay_state::judge(relay, slice);
     let mut from = (relay.state, relay.health);
-    let mut last: Option<SystemTime> = None;
+    let mut last = logged;
     let judged = changes
         .into_iter()
         .map(|c| {
             let at = last.map_or(system_time(c.at_ms), |l| {
-                system_time(c.at_ms).max(l + Duration::from_micros(1))
+                system_time(c.at_ms).max(l + Duration::from_millis(1))
             });
             last = Some(at);
             let (from_state, from_health) = std::mem::replace(&mut from, (c.to_state, c.health));
@@ -196,14 +213,16 @@ pub fn judge(id: RelayId, relay: &Relay, slice: &Slice) -> (Relay, Vec<Judged>) 
             }
         })
         .collect();
-    (after, judged)
+    (after, rounds, judged)
 }
 
-/// What a round decided: each relay that it judged as it is after it, and the changes to write.
+/// What a round decided: each relay that it judged as it is after it, the changes to write, and how the relays that
+/// were `up` before it did.
 #[derive(Debug, Default)]
 pub struct Decision {
     after: HashMap<RelayId, Relay>,
     judged: Vec<Judged>,
+    pub tally: Tally,
 }
 
 /// The relays of a census run as its rounds judged them.
@@ -298,6 +317,48 @@ impl Judge {
         Ok(())
     }
 
+    /// Takes out of `found` the failed connections of collect to the relays that only the family `lost` reaches, in a
+    /// round whose canary lost it (docs/spec/census.md#canary, "Per family"). A row of collect does not say which
+    /// families it tried, so the resolver of the checks says which ones the host has; a host with no answer keeps its
+    /// rows.
+    pub async fn without<R: Resolve + Sync>(
+        &self,
+        net: &Net<R>,
+        lost: Family,
+        found: &mut HashMap<RelayId, Evidence>,
+    ) {
+        let failed = |a: &Attempt| {
+            a.writer == Writer::Collect
+                && a.open.status == CheckStatus::Fail
+                && matches!(
+                    a.open.reason,
+                    Some(CheckReason::Timeout | CheckReason::PortClosed | CheckReason::Unreachable)
+                )
+        };
+        let urls: Vec<(RelayId, RelayUrl)> = found
+            .iter()
+            .filter(|(_, e)| e.attempts.iter().any(failed))
+            .filter_map(|(id, _)| Some((*id, self.known.get(id)?.url.clone())))
+            .collect();
+        let only = futures_util::stream::iter(urls)
+            .map(|(id, url)| async move {
+                let ips = match url.ip() {
+                    Some(ip) => vec![ip],
+                    None => net.resolver.lookup(url.host()).await.unwrap_or_default(),
+                };
+                let only = !ips.is_empty() && ips.iter().all(|ip| Family::of(ip) == lost);
+                only.then_some(id)
+            })
+            .buffer_unordered(PARALLEL)
+            .collect::<Vec<_>>()
+            .await;
+        for id in only.into_iter().flatten() {
+            if let Some(e) = found.get_mut(&id) {
+                e.attempts.retain(|a| !failed(a));
+            }
+        }
+    }
+
     /// Judges `span` with the evidence `found` of it, and writes nothing: each relay with a row in it, and in a slice
     /// stored `unknown` each relay that the census knows, whose runs of failures it ends. The same evidence gives the
     /// same decision: the caller can judge a slice again as `unknown`.
@@ -314,7 +375,13 @@ impl Judge {
             let Some(slice) = k.slice(span, found.get(&id)) else {
                 continue;
             };
-            let (after, judged) = judge(id, &k.relay, &slice);
+            let (after, rounds, judged) = judge(id, &k.relay, k.logged, &slice);
+            if k.relay.health == Health::Up
+                && let Some(last) = rounds.last()
+            {
+                out.tally.up += 1;
+                out.tally.failed += usize::from(last.outcome == Outcome::Failed);
+            }
             out.after.insert(id, after);
             out.judged.extend(judged);
         }
@@ -325,7 +392,7 @@ impl Judge {
     /// and keeps the relays as it left them. A relay whose registry row changed since the read has no change written
     /// (`Stale`): it is forgotten, and read again with its next row. `Err`: nothing is written.
     pub async fn write(&mut self, lock: &CensusLock, decision: Decision) -> Result<(), Error> {
-        let Decision { after, judged } = decision;
+        let Decision { after, judged, .. } = decision;
         let written = match judged.is_empty() {
             true => Vec::new(),
             false => lock.judge(&judged).await.map_err(Error::Store)?,
@@ -339,14 +406,18 @@ impl Judge {
             let id = RelayId(j.change.relay.cast_unsigned());
             match result {
                 Judgement::Written => {
-                    if j.change.state != j.from_state
-                        && let Some(k) = self.known.get_mut(&id)
-                    {
-                        k.state_at = j.change.at;
+                    if let Some(k) = self.known.get_mut(&id) {
+                        k.logged = Some(j.change.at);
+                        if j.change.state != j.from_state {
+                            k.state_at = j.change.at;
+                        }
                     }
                 }
                 Judgement::Stale => {
-                    tracing::info!(relay = id.0, "a relay changed while its round was judged: the round changes nothing of it");
+                    tracing::info!(
+                        relay = id.0,
+                        "a relay changed while its round was judged: the round changes nothing of it"
+                    );
                     self.known.remove(&id);
                 }
             }
@@ -378,6 +449,7 @@ fn known(r: &CensusRelay, h: Option<&LogHead>, floor: i64) -> Known {
         _ => h.filter(|h| h.ever_active_or_alias).map(|_| entered_ms),
     };
     Known {
+        url: r.url.clone(),
         relay: Relay {
             state: r.state,
             health: r.health,
@@ -392,6 +464,7 @@ fn known(r: &CensusRelay, h: Option<&LogHead>, floor: i64) -> Known {
         },
         state_at: r.state_at,
         since_ms,
+        logged: h.and_then(|h| h.newest.as_ref()).map(|c| c.at),
     }
 }
 
@@ -437,4 +510,169 @@ async fn replay(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::UNIX_EPOCH;
+
+    use bigbrotr_core::url::canonical;
+
+    use super::*;
+
+    const T: i64 = 1_796_774_400_000;
+
+    fn open(status: CheckStatus, reason: Option<CheckReason>) -> Open {
+        Open {
+            status,
+            reason,
+            http_status: None,
+            retry_after: false,
+            cf_mitigated: false,
+            host_sockets: 0,
+        }
+    }
+
+    fn row(at_ms: i64, writer: Writer, check: Check) -> CensusRow {
+        CensusRow {
+            relay: RelayId(1),
+            host: 1,
+            at_ms,
+            round: 0,
+            writer,
+            check,
+        }
+    }
+
+    fn span(round: u32, from_ms: i64, to_ms: i64) -> Span {
+        Span {
+            round,
+            from_ms,
+            to_ms,
+            unknown: false,
+        }
+    }
+
+    // Property: a change never has the time of another log row of its relay: a check in the ms of the validation of the
+    // relay gives a change 1 ms after it, and a second change in that ms one ms more, each from the state and health
+    // that the one before left. Source of truth: the key `(relay, at)` of `relay_state_log`
+    // (docs/spec/data.md#postgresql) and the ms of its copy (docs/spec/data.md#relays); the case worked out here.
+    #[test]
+    fn changes_never_share_a_time() {
+        let failed = |writer| Attempt {
+            at_ms: T,
+            writer,
+            open: open(CheckStatus::Fail, Some(CheckReason::Timeout)),
+            read: None,
+        };
+        let answered = Attempt {
+            open: open(CheckStatus::Ok, None),
+            read: Some(Read {
+                status: CheckStatus::Ok,
+                reason: None,
+                auth_challenge: false,
+            }),
+            ..failed(Writer::Census)
+        };
+        let slice = Slice {
+            round: 7,
+            from_ms: T,
+            to_ms: T + SLICE_MS,
+            unknown: false,
+            live: Vec::new(),
+            attempts: vec![failed(Writer::Census), answered],
+        };
+        let logged = Some(system_time(T));
+        let (after, rounds, judged) = judge(RelayId(1), &Relay::validated(T), logged, &slice);
+        assert_eq!((after.health, rounds.len()), (Health::Up, 2));
+        let got: Vec<_> = judged
+            .iter()
+            .map(|j| (unix_ms(j.change.at), j.from_health, j.change.health))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (T + 1, Health::Unknown, Health::Flaky),
+                (T + 2, Health::Flaky, Health::Up)
+            ]
+        );
+    }
+
+    // Property: a connection is evidence of the slice that holds its `at`, the end not included, with the `read` of the
+    // same writer and time; a `live` row of each slice that `[at, last_at]` overlaps; and a row in a time with no round
+    // of none. Source of truth: docs/spec/census.md#health-evidence ("Rows are judged by time"), #canary ("Gaps").
+    #[test]
+    fn rows_by_time() {
+        let (a, b, gap) = (T, T + SLICE_MS, T + 2 * SLICE_MS);
+        let spans = [
+            span(1, a, b),
+            span(2, b, gap),
+            span(3, gap + SLICE_MS, gap + 2 * SLICE_MS),
+        ];
+        let ok = Check::Open(open(CheckStatus::Ok, None));
+        let read = |auth_challenge| {
+            Check::Read(Read {
+                status: CheckStatus::Ok,
+                reason: None,
+                auth_challenge,
+            })
+        };
+        let live = |last_at_ms| Check::Live { last_at_ms };
+        let rows = [
+            row(a, Writer::Census, ok),
+            row(a, Writer::Collect, ok),
+            row(a, Writer::Census, read(true)),
+            row(b, Writer::Collect, ok),
+            row(b - 1, Writer::Collect, live(b)),
+            row(gap, Writer::Collect, ok),
+            row(gap, Writer::Collect, live(gap + SLICE_MS - 1)),
+        ];
+        let found = evidence(&spans, &rows);
+        let of = |i: usize| found[i].get(&RelayId(1)).cloned().unwrap_or_default();
+        let attempts = |i: usize| -> Vec<(i64, Writer, bool)> {
+            let of = of(i).attempts;
+            of.iter()
+                .map(|a| (a.at_ms, a.writer, a.read.is_some()))
+                .collect()
+        };
+        assert_eq!(
+            attempts(0),
+            [(a, Writer::Census, true), (a, Writer::Collect, false)]
+        );
+        assert_eq!(attempts(1), [(b, Writer::Collect, false)]);
+        assert_eq!((of(0).live.len(), of(1).live.len()), (1, 1));
+        assert_eq!(of(2), Evidence::default());
+    }
+
+    // Property: evidence from before the state of a relay began is none of it: in the slice in which a user unblocked it,
+    // only the rows after that time count, and a slice that ended before it judges nothing. Source of truth:
+    // docs/spec/census.md#life-cycle ("Every change is logged": the log holds each state from its time on).
+    #[test]
+    fn evidence_starts_with_the_state() {
+        let known = Known {
+            url: canonical("wss://r.example").unwrap(),
+            relay: Relay::validated(T),
+            state_at: UNIX_EPOCH,
+            since_ms: T + 100,
+            logged: None,
+        };
+        let attempt = |at_ms| Attempt {
+            at_ms,
+            writer: Writer::Census,
+            open: open(CheckStatus::Ok, None),
+            read: None,
+        };
+        let e = Evidence {
+            attempts: vec![attempt(T + 99), attempt(T + 100)],
+            live: Vec::new(),
+        };
+        let slice = known.slice(&span(1, T, T + SLICE_MS), Some(&e));
+        assert_eq!(
+            slice.map(|s| (s.from_ms, s.attempts.len(), s.attempts[0].at_ms)),
+            Some((T + 100, 1, T + 100))
+        );
+        assert_eq!(known.slice(&span(1, T - SLICE_MS, T + 100), Some(&e)), None);
+    }
 }

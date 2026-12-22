@@ -473,6 +473,11 @@ mod health {
                     held,
                     &net,
                     None,
+                    bigbrotr_census::canary::Canary::new(
+                        &[],
+                        &[],
+                        Box::new(|| Ok(Fixed::default())),
+                    ),
                     &clock,
                     &metrics,
                     bigbrotr_store::governor::Every::new(),
@@ -496,7 +501,7 @@ mod health {
                 && line.lines().count() == 1,
             "{line}"
         );
-        clock.set(end);
+        clock.set(end + cycle::EVIDENCE_WAIT_MS);
         until("the first round of the run is stored", || async {
             db.clickhouse()
                 .query("SELECT count() FROM rounds WHERE round = ?")

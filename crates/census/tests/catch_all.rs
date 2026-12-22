@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_census::canary::Canary;
 use bigbrotr_census::catch_all::Tester;
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::cycle;
@@ -52,6 +53,11 @@ impl Fixed {
         self.0
             .insert(name.to_owned(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
     }
+}
+
+/// The canary of a run whose rounds are not read: it has no relay.
+fn no_canary() -> Canary<Fixed> {
+    Canary::new(&[], &[], Box::new(|| Ok(Fixed::default())))
 }
 
 /// The clock of the table: the time of the census clock plus each wait of the table and of the pass, which ends at
@@ -653,7 +659,15 @@ async fn in_the_run() {
                     let _ = stopped.await;
                 };
                 cycle::run(
-                    &store, held, &dialer, listed, &clock, &metrics, ticked, stop,
+                    &store,
+                    held,
+                    &dialer,
+                    listed,
+                    no_canary(),
+                    &clock,
+                    &metrics,
+                    ticked,
+                    stop,
                 )
                 .await
             })
@@ -767,7 +781,18 @@ async fn two_connections_per_host_at_most() {
             let stop = async {
                 let _ = stopped.await;
             };
-            cycle::run(&store, held, &dialer, None, &clock, &metrics, ticked, stop).await
+            cycle::run(
+                &store,
+                held,
+                &dialer,
+                None,
+                no_canary(),
+                &clock,
+                &metrics,
+                ticked,
+                stop,
+            )
+            .await
         })
     };
     let first = Instant::now();
@@ -847,7 +872,18 @@ async fn no_result_waits_over_a_pause() {
             let stop = async {
                 let _ = stopped.await;
             };
-            cycle::run(&store, held, &dialer, None, &clock, &metrics, ticked, stop).await
+            cycle::run(
+                &store,
+                held,
+                &dialer,
+                None,
+                no_canary(),
+                &clock,
+                &metrics,
+                ticked,
+                stop,
+            )
+            .await
         })
     };
     let below = |parent: &str| {

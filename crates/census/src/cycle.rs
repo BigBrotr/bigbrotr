@@ -5,11 +5,11 @@
 //! boundary it missed, so no round claims a time in which the census did nothing.
 //!
 //! Each round runs the `open` + `read` checks of its due relays from its start (`checks`), and its rows wait until it
-//! ends: the round is sent as one epoch, its checks before its `rounds` row, so a round row never comes without its
-//! checks and a stopped round stores none. The rows go to the census chain of the store (`chain::census`), which
-//! writes them in its 10 s epochs; when the chain is held, the send waits and the loop with it
-//! (docs/spec/flow.md#path, step 12). Until the canary exists, each round is stored `ok`; the life cycle and the
-//! canary of later issues fill the round.
+//! ends. Then the canary says whether the network of this host worked (`canary`), the evidence of the slice moves the
+//! states and the healths of the registry (`judge`), and the round is sent as one epoch, its checks before its `rounds`
+//! row, so a round row never comes without its checks and a stopped round stores none (`epochs`). The rows go to the
+//! census chain of the store (`chain::census`), which writes them in its 10 s epochs; when the chain is held, the next
+//! judgement waits and the loop with it (docs/spec/flow.md#path, step 12).
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
@@ -26,10 +26,13 @@
 //! and the census writes nothing until the announcement is gone; then it takes the lock again as at its start and
 //! goes on with its rounds.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
@@ -37,11 +40,12 @@ use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain::{self, Clock};
 use bigbrotr_store::governor;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
-use bigbrotr_store::writer::RoundRow;
+use bigbrotr_store::writer::{CheckRow, RoundRow};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::Error;
+use crate::canary::{self, Canary, Probe, Tally};
 use crate::catch_all::Tester;
 use crate::checks::{Checked, Checks, DORMANT_MS, Net, Seen, system_time};
 use crate::epochs::{Epochs, OpenRound};
@@ -79,30 +83,45 @@ pub fn next_start(finished: i64, now_ms: i64) -> i64 {
 }
 
 /// Runs the rounds of `held` into the chain of `epochs` until `stop` resolves. A round runs the checks of its due relays
-/// (`Checks::round`) from its start and waits for its end, then `EVIDENCE_WAIT_MS` more, in which collect commits its
-/// last rows of the slice; so the deadline of `clock` is the end of the open round once its checks have ended, then
-/// the time of its judgement. The judgement comes once the chain has committed the round before (`Epochs::open`): the
-/// evidence of the slice (`Judge::read`), the changes into the registry on the session of the census lock, then the
-/// round as one epoch: its checks with the copies they cite, the copies of the changes, `relay_latest` with the health
-/// after the round, and its `rounds` row (docs/spec/census.md#registry-writes). The next round starts at the end of
-/// this one, and its checks after the judgement: a relay that it made `dormant` is not checked.
+/// (`Checks::round`) from its start and waits for its end; then the canary makes its probe, and collect has
+/// `EVIDENCE_WAIT_MS` to commit its last rows of the slice. So the deadline of `clock` is the end of the open round
+/// once its checks have ended, then the time of its judgement. The judgement comes once the chain has committed the
+/// round before (`Epochs::open`): the evidence of the slice (`Judge::read`), the changes into the registry on the
+/// session of the census lock, then the round as one epoch: its checks with the copies they cite, the copies of the
+/// changes, `relay_latest` with the health after the round, and its `rounds` row
+/// (docs/spec/census.md#registry-writes). The next round starts at the end of this one, and its checks after the
+/// judgement: a relay that it made `dormant` is not checked.
+///
+/// A round is `unknown` when the probe failed or the mass-failure guard fires (docs/spec/census.md#canary): its failed
+/// checks are stored `unknown`, no state or health changes, and the relays whose failure was taken back stay due.
+/// The failed checks of the round after a failed probe are taken back too, whatever the probe at its end says.
 ///
 /// The first round starts at the time of the call. The round open at the stop is not stored, nor any of its checks, and
 /// nothing is judged from it; a stop never cuts a judgement from its round. A round whose registry, evidence or copies
 /// cannot be read is not stored either: its time is a gap, as at a stop, the next round takes its number, and the
 /// relays it checked stay due as before it (`Checks::stored`). `Err(ChainEnded)` when the chain no longer takes rows.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "what a run gives its loop: its store, locks, dialers, chain, clock and stop"
+)]
 pub async fn rounds<R: Resolve + Sync>(
     store: &Store,
     held: &Held,
     checks: &mut Checks<'_, R>,
+    canary: &mut Canary<R>,
     epochs: &mut Epochs,
     clock: &dyn Clock,
     metrics: &CensusMetrics,
     stop: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     tokio::pin!(stop);
+    let net = checks.net();
     let mut judge = Judge::default();
     let mut started = clock.now_ms();
+    // The rows of the last probe: their time is after the end of the round that it ended.
+    let mut probed: Vec<CheckRow> = Vec::new();
+    // Whether the last probe passed.
+    let mut sound = true;
     loop {
         let finished = slice_end(started);
         let number = epochs.next();
@@ -112,17 +131,50 @@ pub async fn rounds<R: Resolve + Sync>(
             to_ms: finished,
             unknown: false,
         };
+        let mut before = std::mem::take(&mut probed);
         let closed = async {
             let checked = checks.round(store, clock, started, finished).await;
             clock.until(finished).await;
-            clock
-                .until(finished.saturating_add(EVIDENCE_WAIT_MS))
-                .await;
-            let Checked { rows, seen } = checked?;
+            let mut probe = canary.probe(net, store, clock).await?;
+            probed = std::mem::take(&mut probe.rows);
+            clock.until(finished.saturating_add(EVIDENCE_WAIT_MS)).await;
+            let Checked { mut rows, mut seen } = checked?;
+            before.retain(|r| (started..finished).contains(&r.at_ms));
+            rows.append(&mut before);
+            let failed = failures(&rows);
+            if !sound {
+                // The probe right before these checks failed: the network can have come back after them.
+                rows.iter_mut().for_each(canary::unknown);
+            }
+            if let Some(lost) = probe.lost() {
+                rows.iter_mut().for_each(|r| canary::without(lost, r));
+            }
             let mut round = epochs.open().await?;
-            let found = judge.read(store, &span, &rows).await?;
+            let mut found = judge.read(store, &span, &rows).await?;
+            if let Some(lost) = probe.lost() {
+                judge.without(net, lost, &mut found).await;
+            }
+            let decision = judge.decide(&span, &found);
+            let tally = decision.tally;
+            let unknown = !probe.passed() || canary::guard(tally);
+            say(
+                number,
+                &probe,
+                sound,
+                unknown.then_some((found.len(), tally)),
+            );
+            sound = probe.passed();
+            let decision = if unknown {
+                rows.iter_mut().for_each(canary::unknown);
+                judge.decide(&Span { unknown, ..span }, &found)
+            } else {
+                decision
+            };
+            // A relay whose failure the canary took back is still due.
+            let left = failures(&rows);
+            seen.keep(|relay| !failed.contains(&relay) || left.contains(&relay));
             round.checks(&held.lock, rows).await?;
-            Ok((round, found, seen))
+            Ok((round, probe, unknown, decision, seen))
         };
         let closed = tokio::select! {
             () = &mut stop => return Ok(()),
@@ -130,16 +182,13 @@ pub async fn rounds<R: Resolve + Sync>(
         };
         // From the write of the changes on, the round is stored: neither a stop nor a failed read cuts them apart.
         let judged = match closed {
-            Ok((round, found, seen)) => {
-                let decision = judge.decide(&span, &found);
-                judge
-                    .write(&held.lock, decision)
-                    .await
-                    .map(|()| (round, seen))
-            }
+            Ok((round, probe, unknown, decision, seen)) => judge
+                .write(&held.lock, decision)
+                .await
+                .map(|()| (round, probe, unknown, seen)),
             Err(e) => Err(e),
         };
-        let (mut round, seen) = match judged {
+        let (mut round, probe, unknown, seen) = match judged {
             Ok(judged) => judged,
             Err(Error::ChainEnded) => return Err(Error::ChainEnded),
             Err(e) => {
@@ -160,19 +209,48 @@ pub async fn rounds<R: Resolve + Sync>(
         let row = RoundRow {
             started_ms: started,
             finished_ms: finished,
-            canary_ok: true,
-            unknown: false,
+            canary_ok: probe.passed(),
+            unknown,
             subjects: 0,
-            families: None,
+            families: probe.families(),
             vantage: String::new(),
             vantage_asn: None,
         };
         round.send(row, |relay| judge.health(relay)).await?;
         // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
         checks.stored(seen);
-        metrics.round_closed(finished, true);
+        metrics.round_closed(finished, probe.passed());
         started = next_start(finished, clock.now_ms());
     }
+}
+
+/// The relays of the failed `open` and `read` rows of `rows`.
+fn failures(rows: &[CheckRow]) -> HashSet<RelayId> {
+    rows.iter()
+        .filter(|r| r.status == CheckStatus::Fail)
+        .map(|r| RelayId(r.relay))
+        .collect()
+}
+
+/// The log lines of the probe that ended round `number`, and of a round that is not judged: `unknown` has the number of
+/// relays with a row in it and how those that were `up` did. `sound`: the probe before passed.
+fn say(number: u32, probe: &Probe, sound: bool, unknown: Option<(usize, Tally)>) {
+    match (probe.passed(), sound) {
+        (false, _) => tracing::warn!("census round {number}: canary {}", probe.says()),
+        (true, false) => {
+            tracing::info!("census round {number}: canary {} · resumed", probe.says());
+        }
+        (true, true) => {}
+    }
+    let Some((relays, Tally { up, failed })) = unknown else {
+        return;
+    };
+    if probe.passed() {
+        tracing::warn!(
+            "census round {number}: {failed} of {up} relays that were up failed together"
+        );
+    }
+    tracing::warn!("round {number} unknown · {relays} relays not judged · nothing published");
 }
 
 /// The last reads and writes of a judged round before it is sent: the next daily check of each `dormant` relay that it
@@ -280,7 +358,7 @@ async fn schema(store: &Store, clock: &dyn Clock) -> Result<SchemaLock, bigbrotr
 /// the start of the run (docs/spec/census.md#scope): the rounds check only its relays, and the candidates wait. With
 /// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass, then a pass
 /// of step 1 of the alias test (`catch_all::Tester::pass`), on `net` run beside them, at the start and after each
-/// stored epoch once the passes before have ended. After the stop the chain commits the last closed round, then the run
+/// stored epoch once the passes before have ended. `canary` makes the probe at the end of each round. After the stop the chain commits the last closed round, then the run
 /// ends. `Err(LockLost)` as soon as the session of the lock ends, whatever the run waits for then: an open round or its
 /// checks, a held chain, a read of the registry counts, a validation pass or a pass of step 1, the chain that sends an
 /// epoch again, or a pause. The chain is stopped first, so the run sends no insert after the loss; an insert that the
@@ -302,6 +380,7 @@ pub async fn run<R: Resolve + Sync>(
     held: Held,
     net: &Net<R>,
     listed: Option<&[RelayUrl]>,
+    mut canary: Canary<R>,
     clock: &dyn Clock,
     metrics: &CensusMetrics,
     mut ticks: impl governor::Clock,
@@ -318,7 +397,7 @@ pub async fn run<R: Resolve + Sync>(
             store,
             &held,
             &tester,
-            &mut checks,
+            (&mut checks, &mut canary),
             (validate, clock, metrics),
             &mut ticks,
             stop.as_mut(),
@@ -362,7 +441,7 @@ async fn stretch<R: Resolve + Sync>(
     store: &Store,
     held: &Held,
     tester: &Tester<'_, R>,
-    checks: &mut Checks<'_, R>,
+    (checks, canary): (&mut Checks<'_, R>, &mut Canary<R>),
     (validate, clock, metrics): (bool, &dyn Clock, &CensusMetrics),
     ticks: &mut impl governor::Clock,
     stop: Pin<&mut impl Future<Output = ()>>,
@@ -376,15 +455,26 @@ async fn stretch<R: Resolve + Sync>(
     let pause = Notify::new();
     let until_end = async {
         // A pause and the end of the ticks end the loop as the stop does: none cuts a judgement from its round.
-        let looped = rounds(store, held, checks, &mut epochs, clock, metrics, async {
+        let ends = async {
             tokio::select! {
                 () = stop => {}
                 () = pause.notified() => {}
             }
-        });
+        };
+        // On the heap: the future of a round is the largest part of a run.
+        let mut looped = Box::pin(rounds(
+            store,
+            held,
+            checks,
+            canary,
+            &mut epochs,
+            clock,
+            metrics,
+            ends,
+        ));
         let read = counts(store, metrics);
         let pass = passes(store, &held.lock, tester, clock);
-        tokio::pin!(looped, read, pass);
+        tokio::pin!(read, pass);
         let mut reading = true;
         let mut passing = validate;
         let (mut ticking, mut paused) = (true, false);

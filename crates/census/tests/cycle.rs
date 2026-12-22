@@ -5,6 +5,8 @@
 //! manual, and replay counters, never read from the loop.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod common;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
@@ -33,6 +35,8 @@ use bigbrotr_store::writer::{CensusAck, CensusEpoch};
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+
+use common::Canaries;
 
 /// 2026-12-09 22:15:00 UTC, a slice boundary.
 const T0: i64 = 1_796_854_500_000;
@@ -127,12 +131,14 @@ impl Loop {
         let (stop, stopped) = oneshot::channel();
         let (run, of_run) = (clock.clone(), metrics.clone());
         let mut epochs = Epochs::new(rows.clone(), acked.clone(), first);
+        let mut canary = Canaries::spawn().await.canary(Fixed);
         let task = tokio::spawn(async move {
             let mut checks = Checks::new(&net, listed.as_deref());
             cycle::rounds(
                 &store,
                 &held,
                 &mut checks,
+                &mut canary,
                 &mut epochs,
                 &run,
                 &of_run,
@@ -202,6 +208,7 @@ impl Run {
         let (ticks, ticked) = mpsc::channel(1);
         let (run, of_run) = (clock.clone(), metrics.clone());
         let net = dialer(db, hosts).await;
+        let canary = Canaries::spawn().await.canary(Fixed);
         let task = tokio::spawn(async move {
             let stop = async {
                 let _ = stopped.await;
@@ -211,6 +218,7 @@ impl Run {
                 held,
                 &net,
                 Some(&listed),
+                canary,
                 &run,
                 &of_run,
                 ticked,
@@ -1277,7 +1285,16 @@ async fn a_list_holds_for_its_run() {
     let clock = Manual::new(T0);
 
     let chain = Chain::start(&db).await;
-    let begin = |listed| Loop::begin(&db, &clock, &chain.rows, &chain.acked, names(&all), Some(listed));
+    let begin = |listed| {
+        Loop::begin(
+            &db,
+            &clock,
+            &chain.rows,
+            &chain.acked,
+            names(&all),
+            Some(listed),
+        )
+    };
     let run = begin(vec![url(0)]).await;
     let b = relay(&db, &urls[1], "active", "up").await;
     for k in 1..=7 {
