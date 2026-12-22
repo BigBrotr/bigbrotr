@@ -18,25 +18,26 @@ SHOT = "screens/study-product-event-1400-light.webp"
 W, MAX = 1400, 2000
 # (selector, the words of the part): each part as the reader sees it, top to bottom
 PARTS = [
-    ("header.bar", '<b>The bar</b>: "BigBrotr", the places "Relays", "Events", "Coverage", "Statistics", "Map", "Status", '
-                   '"Config", and the field "Event id, npub or relay URL". Night in both themes; the current place is underlined.'),
-    (".ctx", '<b>The context line</b>: the version, the configuration hash and "data as of" on every page; for a token holder '
-             'the verdict "status ●ok", linked to the status page, and "log out".'),
-    ("main .title", '<b>The title line</b>: "Event" and the id in mono, the link "JSON" at the right. Under it the facts: '
-                    'kind, "id recomputed", "signature verified", level, the bech32 form.'),
-    ("main .answer", '<b>The answer in short</b>: three lines, as web.md writes them: the author\'s write relays at the '
-                     'time of the event; presence over the collected relays (served, announced, absent, unknown with its '
-                     'reasons); the first live sighting after <code>created_at</code>, the relays that stopped serving it, '
-                     'and the references.'),
+    ("header.bar", '<b>The bar</b>: "BigBrotr", the places "Relays", "Events", "Statistics", "Coverage", "About" (from v0.10 also '
+                   '"Rank"; for a token holder also "Status" and "Config"), and one box: "Event id, npub, relay, kind or #hashtag". '
+                   'Night in both themes; the current place is underlined.'),
+    (".ctx", '<b>The context line</b>: whose page this is and of when: the name of the installation, "a BigBrotr installation", '
+             '"data as of" and a link to "About". A token holder sees the version, the configuration hash, "data as of", the '
+             'verdict "status ●ok" and "log out".'),
+    ("main .title", '<b>The title line</b>: "Event" and the id in mono, the link "JSON" at the right. Under it the facts: the '
+                    'kind with its name, "id recomputed", "signature verified", the level, the <code>note1</code> form.'),
+    ("main .answer", '<b>The answer in short</b>, in three parts: on how many of the author\'s write relays it is, and where it '
+                     'is absent; the collected relays by what each said of it (served, announced, absent at the last check, not '
+                     'asked, refused, cannot be proved), with one bar; the first live sighting after <code>created_at</code>, the '
+                     'relays that did not return it when asked again, and what cites it.'),
     ("main .answer .src", '<b>The source line</b>: the views (<code>bb.presence_of</code>, <code>bb.write_relay_span</code>), '
                             '"as of", "JSON", "SQL". It closes every block.'),
-    ("#content", '<b>"Content"</b>: the author, the content as escaped text, its "Tags".'),
-    ("#facts", '<b>"Event"</b>: the stored fields, with "id check", "signature", the marks and the provenance of the insert day.'),
-    ("#provenance", '<b>"Which relays had it"</b>: the group heading and one sentence on what absence means.'),
+    ("#content", '<b>"Content"</b>: the author, with the names "as written, not checked"; the content as plain text, its links '
+                 'not followed; the time, the size and the tags. An event with a mark is shown the same way, with its mark.'),
+    ("#facts", '<b>"Event"</b>: the stored fields, with "id check", "signature", "marks", the insert day and its provenance.'),
+    ("#provenance", '<b>"Which relays had it"</b>: the heading of a group and one sentence on what absence means.'),
     ("#timeline", '<b>"Provenance timeline"</b>: one mark per relay at its first live sighting, as time after '
-                  '<code>created_at</code> on a log axis (1 s, 1 min, 1 h, 1 d); under 2 s it reads "&lt; 2 s".'),
-    ("#seen", '<b>"Holding it now"</b>: one row per relay and method, with presence, first seen, time after '
-              '<code>created_at</code> and the session that recorded it; the absent and unknown relays are one link each.'),
+                  '<code>created_at</code> on a log axis (1 min, 1 h, 1 d); under 2 s it reads "&lt; 2 s".'),
 ]
 
 

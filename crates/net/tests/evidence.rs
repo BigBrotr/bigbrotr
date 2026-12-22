@@ -102,8 +102,8 @@ async fn each_dial_reports_its_socket() {
     assert_eq!(live.host_sockets, 0);
     assert!(BASE_MS <= live.at_ms && live.at_ms <= run.clock.unix_ms_at(accepted[0]));
     let opened = live.outcome.unwrap();
-    assert_eq!(opened.peer, net.addr(0));
-    assert_eq!(opened.family, Family::V4);
+    assert_eq!(opened.peer, Some(net.addr(0)));
+    assert_eq!(opened.family, Some(Family::V4));
     // A host name: looked up; `ws`: no TLS.
     assert!(opened.phases.dns_ms.is_some() && opened.phases.tls_ms.is_none());
     assert!(opened.phases.upgrade_ms.is_some() && opened.phases.ms.is_some());
@@ -114,7 +114,7 @@ async fn each_dial_reports_its_socket() {
     assert_eq!(history.kind, Kind::Other);
     // The live socket of the relay was open: one upgrade, no socket closed.
     assert_eq!(history.host_sockets, 1);
-    assert_eq!(history.outcome.unwrap().peer, net.addr(0));
+    assert_eq!(history.outcome.unwrap().peer, Some(net.addr(0)));
     loop {
         if let Report::Fetched { .. } = run.next().await {
             break;

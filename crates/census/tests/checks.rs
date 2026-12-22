@@ -173,7 +173,7 @@ async fn commit(
     finished: i64,
 ) {
     let round = Round::open(number, bigbrotr_census::cycle::MONITOR);
-    let mut e = held.epoch(&round, checked.rows).await.unwrap();
+    let (mut e, subjects) = held.epoch(&round, checked.rows).await.unwrap();
     e.push_round(
         round,
         RoundRow {
@@ -181,7 +181,7 @@ async fn commit(
             finished_ms: finished,
             canary_ok: true,
             unknown: false,
-            subjects: 0,
+            subjects,
             families: None,
             vantage: String::new(),
             vantage_asn: None,
@@ -1613,10 +1613,10 @@ mod pace {
     }
 
     // Property: a validation attempt of the census takes its request under the same ceiling: three attempts in a row
-    // on three URLs of one host send their `REQ`s at 0, 200 ms (the pace of the census opens) and 60 s, each at the
+    // on three URLs of one host send their `REQ`s at 0, 1 s (the gap between two starts on a host) and 60 s, each at the
     // instant of its upgrade, and all pass. Source of truth: the census column of docs/spec/collect.md#limits (requests
-    // 2 a minute), docs/spec/census.md#pace rule 6 (one open every 200 ms at the default key); the upgrades and `REQ`s
-    // that the replay relays counted, read at each time of a clock that moves only while the census waits on it.
+    // 2 a minute), docs/spec/census.md#pace rule 2 (1 s between two starts on a host); the upgrades and `REQ`s that the
+    // replay relays counted, read at each time of a clock that moves only while the census waits on it.
     #[tokio::test]
     async fn a_validation_attempt_takes_the_census_ceiling() {
         let db = TempDb::new().await;
@@ -1635,7 +1635,7 @@ mod pace {
         let (outcomes, seen) = clock.run(attempts, reqs).await;
         assert_eq!(outcomes, [Outcome::Passed; 3]);
         assert_eq!(seen.last().unwrap().1, [1; 6]);
-        assert_eq!(first_times(&seen), [0, 200, 60_000, 0, 200, 60_000]);
+        assert_eq!(first_times(&seen), [0, 1_000, 60_000, 0, 1_000, 60_000]);
     }
 
     // Property: the tests of step 1 of the alias test take their requests under the same ceiling: three due endpoints
