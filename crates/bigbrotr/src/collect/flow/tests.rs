@@ -689,6 +689,9 @@ struct Role {
     actors: Actors,
     board: Board,
     tap: mpsc::Sender<Report>,
+    /// The report channel of the stage behind the tap: while a test holds a place on it the stage does not tick
+    /// (`admit::stage`). Weak, so the channel closes at the stop.
+    stage_in: mpsc::WeakSender<Report>,
     saw: mpsc::UnboundedReceiver<Saw>,
     times: mpsc::Sender<SystemTime>,
     ticked: mpsc::UnboundedReceiver<()>,
@@ -706,6 +709,8 @@ struct Role {
     tally: Tally,
     /// The store metrics of the flow, as the role serves them.
     store_metrics: StoreMetrics,
+    /// The gauges that the tick sets, as the role serves them.
+    gauges: BigbrotrMetrics,
     /// The governor's `neg`, as the flow gives it to the history runner.
     neg: watch::Receiver<governor::Neg>,
     stopping: oneshot::Sender<()>,
@@ -812,6 +817,7 @@ impl Role {
             stopping_rx,
         ));
         let actors: Actors = Arc::default();
+        let stage_in = stage_tx.downgrade();
         let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
         let pool = Pool::new(64 << 20, limits.max, 64 << 20);
         let schema = SchemaLock::shared(db.store(), super::ROLE)
@@ -830,6 +836,7 @@ impl Role {
         .await;
         let (neg_tx, neg) = watch::channel(governor::State::START.neg);
         let store_metrics = StoreMetrics::default();
+        let gauges = BigbrotrMetrics::default();
         let flow = super::super::governed_flow(
             limits,
             Arc::clone(&actors),
@@ -842,6 +849,7 @@ impl Role {
                 pool: pool.clone(),
                 net: net.clone(),
                 map: Arc::clone(&map),
+                gauges: gauges.clone(),
             },
         );
         let (times, times_rx) = mpsc::channel(1);
@@ -860,6 +868,7 @@ impl Role {
             actors,
             board,
             tap,
+            stage_in,
             saw,
             times,
             ticked,
@@ -871,6 +880,7 @@ impl Role {
             map,
             tally,
             store_metrics,
+            gauges,
             neg,
             stopping,
             forward,
@@ -1219,7 +1229,7 @@ async fn announced(clock: &Manual) {
 
 /// The sessions of the roles that hold an advisory lock in shared mode in this database, by pid with their application
 /// name: only the schema lock is taken in that mode (docs/spec/deploy.md#upgrade). An epoch transaction holds it too,
-/// for its `batch` row (0011_batch_fence.sql), on the writer's connection, which has no name: it is no hold of a role.
+/// for its `batch` row (trigger batch_fence), on the writer's connection, which has no name: it is no hold of a role.
 async fn shared_holders(db: &TempDb) -> Vec<(i32, String)> {
     db.postgres()
         .query(
@@ -1426,7 +1436,7 @@ async fn due(clock: &Manual) -> i64 {
 // exclusive mode at once, as a `migrate` that applies, so no hold comes within `RETAKE` (restricted): the role asks to
 // end with no tick sent, and no `batch` row of collect is written after the exclusive hold is taken, although the
 // chain sealed an epoch after it and sends it: the epoch transaction is refused while the hold lasts
-// (0011_batch_fence.sql), and the epoch stays in flight until the role ends the chain. Race: the connection ends during
+// (trigger batch_fence), and the epoch stays in flight until the role ends the chain. Race: the connection ends during
 // a governor tick, five times: each end is taken again once, on a new connection, with no ask. Sources of truth:
 // pg_locks and pg_stat_activity; the `batch` rows by SQL on the session that holds the lock; the ticks of the test and
 // its chain clock, which seals the epoch after the hold; the key of the schema lock as #624 names it.

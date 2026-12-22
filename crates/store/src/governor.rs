@@ -1,7 +1,7 @@
 //! The governor (docs/spec/flow.md#governor): every 10 s it reads the engine, applies the credit law, the epoch rule
 //! and the give-up order (docs/spec/flow.md#give-up-order), sets the history credit, sends the epoch length to the
 //! writer and upserts the `governor` row. So history uses only what live leaves idle. Bulk work (import, rebuilds,
-//! compaction) reads the row through `go_ahead` before each block.
+//! compaction) asks `go_ahead` before each block: the row while collect holds its lock, else one tick of its own.
 //!
 //! `decide` and `step` are pure; `Governor::tick` and `go_ahead` are the only parts that read the engines.
 
@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::permit::Credit;
+use bigbrotr_core::permit::{Credit, Pool};
 use tokio::sync::{mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
@@ -473,17 +473,30 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
     }
 }
 
-/// The go-ahead of bulk work now: `bulk` of the `governor` row. maintain and the import call it before each block
-/// (docs/spec/flow.md#give-up-order, step 3). A row that cannot be read is no go-ahead: `pause`, as collect may have
-/// stopped and nothing guards the disk.
-pub async fn go_ahead(store: &Store) -> Bulk {
-    match store.postgres_run(Again::Always, row::read).await {
-        Ok(r) => go_ahead_at(r.as_ref(), SystemTime::now()),
-        Err(e) => {
-            tracing::warn!(error = %e, "governor row not read: no go-ahead");
-            Bulk::Pause
-        }
-    }
+/// The go-ahead of bulk work now. maintain, the jobs and the import call it before each block
+/// (docs/spec/flow.md#give-up-order, step 3). While a session holds the collect lock it is `bulk` of the `governor` row
+/// of collect (`go_ahead_at`). With no session on it no live collection is there to protect, so it is `bulk` of one
+/// tick of a governor that no writer and no collect feed (docs/spec/flow.md#governor), under the disk guards of
+/// `disk_free_min` and the parts limit; the tick writes the row with no `collect` key. A collect that takes the lock
+/// after the read of the lock can have its first row replaced by the one of the tick: the next block then reads the
+/// job's own row, until the next tick of collect (10 s). A lock, a row or engines that cannot be read, and a row that
+/// cannot be written, are no go-ahead: `pause`.
+pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
+    let decided = match store.collect_locked().await {
+        Ok(true) => store
+            .postgres_run(Again::Always, row::read)
+            .await
+            .map(|r| go_ahead_at(r.as_ref(), SystemTime::now())),
+        // Boxed: the future of a tick is large, and every caller of the go-ahead would hold it in its own.
+        Ok(false) => Box::pin(Governor::alone(disk_free_min).tick(store, SystemTime::now()))
+            .await
+            .map(|state| state.bulk),
+        Err(e) => Err(e),
+    };
+    decided.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "governor: no go-ahead");
+        Bulk::Pause
+    })
 }
 
 /// The go-ahead that `row` gives at `now` on the host clock, the clock collect writes `at` with: its `bulk`, but
@@ -580,6 +593,27 @@ impl Governor {
             collect,
             counters: None,
         }
+    }
+
+    /// The governor of the tick of a job while no session holds the collect lock (`go_ahead`): no writer feeds it, so
+    /// L is 0; no collect feeds it, so its row keeps the `collect` part; and with no history pool its cap and credit
+    /// are 0. Its tick starts from `State::START`, as the first tick of collect's governor.
+    fn alone(disk_free_min: DiskFreeMin) -> Governor {
+        let limits = Limits {
+            max: 0,
+            disk_free_min,
+            transfer_per_month: 0,
+        };
+        Governor::new(
+            Pool::new(0, 0, 0).credit(),
+            limits,
+            Received::default(),
+            mpsc::channel(1).1,
+            watch::channel(None).1,
+            watch::channel(EPOCH_MIN).0,
+            watch::channel(serde_json::Value::Null).1,
+            StoreMetrics::default(),
+        )
     }
 
     /// The governor whose bound on `wanted` is `rows`, not `WANTED_MAX`: a test reaches the bound with a few rows.

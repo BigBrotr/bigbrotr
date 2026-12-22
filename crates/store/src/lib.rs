@@ -79,7 +79,7 @@ pub enum Error {
         source: tokio_postgres::Error,
     },
     /// The ledger holds a SHA-256 for `file` that differs from the file of this binary, or a version that this
-    /// binary has no file for: a merged migration is never edited (docs/spec/data.md#migrations).
+    /// binary has no file for: another build made the database (docs/spec/data.md#earlier-database).
     Changed { engine: Engine, file: String },
     /// The ledger holds a version above the last migration that this binary knows.
     Newer {
@@ -197,9 +197,8 @@ impl fmt::Display for Error {
             },
             Error::Changed { engine, file } => write!(
                 f,
-                "migrations/{engine}/{file}: the SHA-256 in the {engine} ledger differs from the file of this binary; \
-                 a merged migration is never edited, so before v1.0 this stage cannot migrate the schema: stop the \
-                 installation, delete the folder BIGBROTR_DATA (./data by default) and start again"
+                "migrations/{engine}/{file}: another build made this database, and no build before 0.10.0 keeps \
+                 data: stop the installation, delete the folder BIGBROTR_DATA (./data by default) and start again"
             ),
             Error::Newer {
                 engine,

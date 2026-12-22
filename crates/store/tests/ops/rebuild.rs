@@ -19,6 +19,7 @@ use bigbrotr_store::testkit::{self, TempDb};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
+use super::compact::ROOM;
 use super::doctor::within;
 use super::governor::{Held, with_go_ahead};
 use super::{copy, relays};
@@ -231,6 +232,7 @@ async fn rebuild_on(store: &Store, tbl: Locator, hooks: Hooks<'_, Step>) -> Rebu
     let done = Box::pin(rebuild::run_with(
         store,
         tbl,
+        ROOM,
         &mut |m| lines.push(m.month.clone()),
         hooks,
     ))
@@ -269,6 +271,7 @@ fn all_months() -> Vec<String> {
 #[tokio::test]
 async fn locator_equals_events() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     for (i, tbl) in LOCATORS.into_iter().enumerate() {
         damage(&db, tbl).await;
@@ -283,6 +286,7 @@ async fn locator_equals_events() {
         };
         let done = with_go_ahead(
             &db,
+            &collect,
             rebuild_on(db.store(), tbl, Hooks::awaiting(Step::Month(2), writer)),
         )
         .await;
@@ -323,6 +327,7 @@ async fn locator_equals_events() {
 #[tokio::test]
 async fn rebuild_restarts_after_a_kill() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     let tbl = Locator::ByAuthor;
     let busy = AtomicBool::new(false);
@@ -336,7 +341,7 @@ async fn rebuild_restarts_after_a_kill() {
         assert_eq!(jobs(&db, tbl).await, ["running"]);
         busy.store(true, Ordering::SeqCst);
     };
-    let killed = with_go_ahead(&db, async {
+    let killed = with_go_ahead(&db, &collect, async {
         let busy = rebuild_on(db.store(), tbl, Hooks::awaiting(Step::Month(1), second));
         assert_eq!(months(&busy.await), all_months());
         rebuild_on(db.store(), tbl, Hooks::killed(Step::Month(1))).await
@@ -351,7 +356,7 @@ async fn rebuild_restarts_after_a_kill() {
     assert_eq!(jobs(&db, tbl).await, ["done", "running"]);
     assert_ne!(actual(&db, tbl).await, expected(&db, tbl, "1").await);
     lock_free(&db, tbl).await;
-    let done = with_go_ahead(&db, rebuild_on(db.store(), tbl, Hooks::default())).await;
+    let done = with_go_ahead(&db, &collect, rebuild_on(db.store(), tbl, Hooks::default())).await;
     assert_eq!(months(&done), all_months());
     assert_eq!(actual(&db, tbl).await, expected(&db, tbl, "1").await);
     assert_eq!(states(&db, tbl).await, ok("ok"));
@@ -424,14 +429,16 @@ impl Mortal {
 #[tokio::test]
 async fn rebuild_survives_a_stop_of_the_engine() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     let tbl = Locator::IdIndex;
     let engine = Mortal::new(&db).await;
     let mortal = engine.store(&db).await;
-    let stopped = with_go_ahead(&db, async {
+    let stopped = with_go_ahead(&db, &collect, async {
         rebuild::run_with(
             &mortal,
             tbl,
+            ROOM,
             &mut |_| {},
             Hooks::awaiting(Step::Month(1), async { engine.die() }),
         )
@@ -467,16 +474,17 @@ async fn rebuild_survives_a_stop_of_the_engine() {
         .query("TRUNCATE TABLE by_time")
         .execute()
         .await;
-    let done = with_go_ahead(&db, rebuild_on(&limited, tbl, Hooks::default())).await;
+    let done = with_go_ahead(&db, &collect, rebuild_on(&limited, tbl, Hooks::default())).await;
     let revoke = format!(
         "REVOKE INSERT ON {}.{} FROM {user}",
         db.name(),
         tbl.as_str()
     );
-    let refused = with_go_ahead(&db, async {
+    let refused = with_go_ahead(&db, &collect, async {
         rebuild::run_with(
             &limited,
             tbl,
+            ROOM,
             &mut |_| {},
             Hooks::awaiting(Step::Month(1), async {
                 ch.query(&revoke).execute().await.unwrap();
@@ -487,7 +495,7 @@ async fn rebuild_survives_a_stop_of_the_engine() {
     .await;
     let after_refusal = (states(&db, tbl).await, actual(&db, tbl).await.len());
     lock_free(&db, tbl).await;
-    let again = with_go_ahead(&db, rebuild_on(db.store(), tbl, Hooks::default())).await;
+    let again = with_go_ahead(&db, &collect, rebuild_on(db.store(), tbl, Hooks::default())).await;
     for sql in [
         format!("DROP USER {user}"),
         format!("DROP SETTINGS PROFILE {user}"),
@@ -517,9 +525,10 @@ async fn rebuild_survives_a_stop_of_the_engine() {
 #[tokio::test]
 async fn rebuild_waits_for_the_go_ahead() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     let tbl = Locator::Tags;
-    let held = Held::new(&db, Disk::History, Bulk::Pause).await;
+    let held = Held::new(&db, &collect, Disk::History, Bulk::Pause).await;
     let paused = AtomicBool::new(false);
     let waited = async {
         assert!(actual(&db, tbl).await.is_empty());
@@ -550,11 +559,12 @@ async fn rebuild_waits_for_the_go_ahead() {
 #[tokio::test]
 async fn rebuild_as_the_sql_users() {
     let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
     record(&db).await;
     let tbl = Locator::ByTime;
     let rows = actual(&db, tbl).await;
-    let census = with_go_ahead(&db, async {
-        rebuild::run(&db.store_as("census").await, tbl, &mut |_| {}).await
+    let census = with_go_ahead(&db, &lock, async {
+        rebuild::run(&db.store_as("census").await, tbl, ROOM, &mut |_| {}).await
     })
     .await;
     lock_free(&db, tbl).await;
@@ -562,8 +572,8 @@ async fn rebuild_as_the_sql_users() {
     assert!(census.contains("ACCESS_DENIED"), "{census}");
     assert_eq!(states(&db, tbl).await, (None, None));
     assert_eq!(actual(&db, tbl).await, rows);
-    let collect = with_go_ahead(&db, async {
-        rebuild::run(&db.store_as("collect").await, tbl, &mut |_| {}).await
+    let collect = with_go_ahead(&db, &lock, async {
+        rebuild::run(&db.store_as("collect").await, tbl, ROOM, &mut |_| {}).await
     })
     .await;
     lock_free(&db, tbl).await;
@@ -571,7 +581,7 @@ async fn rebuild_as_the_sql_users() {
     assert!(collect.contains("ACCESS_DENIED"), "{collect}");
     assert_eq!(states(&db, tbl).await, ok("rebuilding"));
     assert_eq!(actual(&db, tbl).await, rows);
-    let done = with_go_ahead(&db, rebuild_on(db.store(), tbl, Hooks::default())).await;
+    let done = with_go_ahead(&db, &lock, rebuild_on(db.store(), tbl, Hooks::default())).await;
     assert_eq!(months(&done), all_months());
     assert_eq!(actual(&db, tbl).await, expected(&db, tbl, "1").await);
     assert_eq!(states(&db, tbl).await, ok("ok"));

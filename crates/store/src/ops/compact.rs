@@ -259,7 +259,7 @@ pub async fn run_with(
     // the space of a rewrite shows in the free space of the next pass. A partition gets one `OPTIMIZE` per run.
     loop {
         let waited = match last.take() {
-            Some(rewrite) => wait_replaced(store, rewrite, wait, &mut hooks).await?,
+            Some(rewrite) => wait_replaced(store, rewrite, wait, min, &mut hooks).await?,
             None => Wait::Gone,
         };
         let plan = read_plan(store, min).await?;
@@ -282,7 +282,7 @@ pub async fn run_with(
             }
         }
         let Some(target) = targets.next() else { break };
-        let bulk = governor::go_ahead(store).await;
+        let bulk = governor::go_ahead(store, min).await;
         if bulk != Bulk::MayStart {
             report.stopped = Some(bulk);
             report.waiting = std::iter::once(target).chain(targets).collect();
@@ -499,6 +499,7 @@ async fn wait_replaced(
     store: &Store,
     rewrite: Rewrite,
     wait: Duration,
+    min: DiskFreeMin,
     hooks: &mut Hooks<'_, Step>,
 ) -> Result<Wait, Error> {
     loop {
@@ -529,7 +530,7 @@ async fn wait_replaced(
             }));
         }
         hooks.reached(|s| *s == Step::Waiting).await;
-        let bulk = governor::go_ahead(store).await;
+        let bulk = governor::go_ahead(store, min).await;
         if bulk != Bulk::MayStart {
             return Ok(Wait::Stopped(bulk));
         }
