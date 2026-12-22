@@ -121,7 +121,7 @@ pub struct Status {
     pub day: i64,
     /// The bytes of the messages read on the history socket that day.
     pub served_today: u64,
-    /// History requests that ended after `silent_s` of silence that day.
+    /// History requests that ended after `Ctx::silent` of silence that day.
     pub silence_closes: u32,
     /// The time the live socket was not read that day (`bb_net_read_pause_seconds_total`).
     pub read_pause: Duration,
