@@ -1017,3 +1017,17 @@ def keyboard_scroll(html):
     """A box that can scroll sideways (pre.code, pre.term, .scroll-x) takes the focus (tabindex 0), so that the
     arrow keys scroll it; its focus ring is the ring of every control."""
     return re.sub(r'<(pre|div) class="((?:code|term|scroll-x)\b[^"]*)"(?![^>]*tabindex)', r'<\1 class="\2" tabindex="0"', html)
+
+
+# ---------------------------------------------------------------- helpers of one group of pages
+# Each group adds its helpers between its two lines; a helper that two groups need moves up, to the parts above.
+# group event: the event page and the event list
+# end of group event
+# group author: the author page
+# end of group author
+# group stats: the statistics index, the question pages, the headline numbers
+# end of group stats
+# group operator: status, configuration, about, login
+# end of group operator
+# group new: compare, kinds, the map tab, the error pages
+# end of group new

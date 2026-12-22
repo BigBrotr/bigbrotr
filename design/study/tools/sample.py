@@ -307,3 +307,28 @@ KIND_NAME = {0: "profile", 1: "text note", 3: "follow list", 5: "deletion reques
 
 # [resources] memory of this installation (bigbrotr.toml): the configuration page and the rank bound read it
 MEMORY_GB = 11
+
+
+# ---------------------------------------------------------------- the withheld kinds
+# The encrypted and the restricted kinds together (README.md#vocabulary): 14 kinds. In `public` mode an anonymous
+# reader gets their counts and the words "listed for the operator only", never a list of such events.
+ENCRYPTED_KINDS = (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234)
+RESTRICTED_KINDS = (4, 78, 1059, 30078)
+WITHHELD_KINDS = tuple(sorted(set(ENCRYPTED_KINDS) | set(RESTRICTED_KINDS)))
+assert len(WITHHELD_KINDS) == 14
+WITHHELD_WORDS = "listed for the operator only"
+KIND_NAME.update({4: "encrypted direct message", 16: "generic repost", 78: "application data",
+                  30078: "application data"})
+
+# ---------------------------------------------------------------- facts and drawn routes of one group of pages
+# Each group adds its shared facts and its DRAWN.update({...}) between its two lines.
+# group event: the event page and the event list
+# end of group event
+# group author: the author page
+# end of group author
+# group stats: the statistics index, the question pages, the headline numbers
+# end of group stats
+# group operator: status, configuration, about, login
+# end of group operator
+# group new: compare, kinds, the map tab, the error pages
+# end of group new

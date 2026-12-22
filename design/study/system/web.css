@@ -984,3 +984,15 @@ form.listform { margin: 0; }
   .tbl.rows.xxl.dir td .under { display: inline; margin-left: var(--s-2); }
 }
 @container (max-width: 959px) { .tbl.rows.wide td .under { display: inline; margin-left: var(--s-2); } }
+
+/* ---------- the pages of the web design, by group: each group adds its rules between its two lines ---------- */
+/* group event: the event page and the event list */
+/* end of group event */
+/* group author: the author page */
+/* end of group author */
+/* group stats: the statistics index, the question pages, the headline numbers */
+/* end of group stats */
+/* group operator: status, configuration, about, login */
+/* end of group operator */
+/* group new: compare, kinds, the map tab, the error pages */
+/* end of group new */
