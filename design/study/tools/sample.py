@@ -327,6 +327,11 @@ KIND_NAME.update({4: "encrypted direct message", 16: "generic repost", 78: "appl
 # group author: the author page
 # end of group author
 # group stats: the statistics index, the question pages, the headline numbers
+# the questions and the themes of the index of /stats at this release: the home prints both (routes/stats.py checks them)
+STATS_INDEX = (21, 8)
+# the routes of the statistics pages that changed their name, and the new ones
+DRAWN.pop("/stats/active-authors", None)
+DRAWN.update({"/stats/authors": "stats-authors.html", "/stats/summary": "stats-summary.html"})
 # end of group stats
 # group operator: status, configuration, about, login
 # end of group operator

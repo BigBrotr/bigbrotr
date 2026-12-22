@@ -501,26 +501,22 @@ def author_over_bound_page():
 
 
 # ---------------------------------------------------------------- the questions at v0.10 on /stats
-def v010_questions():
+def v010_rows():
+    """The rows that v0.10 adds to the index of /stats, after those of v0.8."""
     top = reach_order(S.REACH)[0]
-    return [("relay-reach", "Relay reach", "availability and open time per relay, from this installation",
-             f"30 days, clearnet: {n(MEASURED)} relays measured; the most available {AN.host(top[0])} {share(top)}"),
-            ("zaps", "Receipt amounts (unverified)", "the amounts that zap receipts state",
-             f"{d(S.MONTH)}: {W.pct(TOP10)} of the receipts signed by {n(10)} servers")]
+    return [("relays", "/stats/relay-reach", "How reachable are the relays?",
+             f"30 days, clearnet: {n(MEASURED)} relays measured; {AN.host(top[0])} reachable {share(top)}", None, "", None),
+            ("money", "/stats/zaps", "Receipt amounts (unverified)",
+             f"{d(S.MONTH)}: {W.pct(TOP10)} of the receipts signed by {n(10)} servers", None, "", None),
+            ("money", "/rank", "The ranking", "the newest converged run of the personalized PageRank, from the seeds of this installation",
+             None, "", None)]
 
 
 def index_page():
-    """/stats at v0.10: the blocks of v0.8, then the questions of v0.10 (web.md:74). /rank is a place of its own."""
-    block = W.block("v010", "Reach and receipts",
-                    AN.questions_table(v010_questions())
-                    + W.say("Reach is measured from this installation only. Receipt amounts are claims of their "
-                            "publishers, not payments."),
-                    source=W.src(["bb.relay_reach(days)", "bb.zap_month"], words="each answer is a field of its question's document",
-                                 sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nWHERE tbl IN ('relay_reach', "
-                                     "'zap_month')\nORDER BY tbl;"))
-    body = AN.index_head() + W.grid(*AN.index_blocks(), block, cls="qsets")
-    return W.Page("stats-v010.html", "/stats", "Statistics", body, place="Statistics",
-                  state="the questions of v0.10 added")
+    """/stats at v0.10: the catalogue with the questions of v0.8 and v0.10 in their themes (nine themes)."""
+    return W.Page("stats-v010.html", "/stats", "Statistics", ST.index_body(ST.catalogue() + AN.v08_rows() + v010_rows()),
+                  place="Statistics", json="/v1/stats", cli="bigbrotr stats",
+                  state="the index at v0.10: reach, receipt amounts and the ranking added; nine themes")
 
 
 def pages():

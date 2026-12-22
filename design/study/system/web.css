@@ -991,6 +991,47 @@ form.listform { margin: 0; }
 /* group author: the author page */
 /* end of group author */
 /* group stats: the statistics index, the question pages, the headline numbers */
+/* a question page: the sentence of meaning under the answer, in the reading size */
+p.lede.meaning { margin-top: var(--s-5); color: var(--ink); }
+.figs-src + p.lede.meaning { margin-top: var(--s-4); }
+.grid.qmain { margin-top: var(--s-6); }
+/* the line of denominator under a chart, over its source line */
+p.denom { margin-top: var(--s-3); max-width: var(--measure); font-size: var(--text-md); line-height: var(--lh-md); color: var(--ink-2); }
+p.denom .d { color: var(--ink); }
+/* "Change the question": the period links, then the form in one column of fields */
+.block > .filters.periods { margin-top: 0; }
+.block .qform .form { margin-top: var(--s-3); grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); }
+.block .qform .form .f.wide { grid-column: 1 / -1; }
+/* "Use these numbers": an address and a command are mono values of one scale step, so a part that never breaks
+   (a nowrap span inside the code) keeps a size of the scale */
+dl.facts.use dd code { font-size: var(--text-sm); }
+/* the index of the statistics: one table of the questions, a group of rows per theme. A theme starts with one ink
+   rule and its name; the head of the columns stands once */
+.tbl.rows.qs { width: 100%; }
+.tbl.rows.qs tr.grp > td { padding: var(--s-4) 0 var(--s-1); border-top: var(--rule) solid var(--rule-ink); border-bottom: 0; background: none; }
+.tbl.rows.qs tr.grp > td > h3 { font: 650 var(--text-lg)/var(--lh-lg) var(--font-text); color: var(--ink); }
+.tbl.rows.qs tr:has(+ tr.grp) > td { padding-bottom: var(--s-5); border-bottom: 0; }
+.tbl.rows.qs tbody > tr.grp:first-child > td { border-top: 0; }
+.tbl.rows.qs tr.grp:target > td { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: var(--s-2); }
+.tbl.rows.qs th:nth-child(1) { width: 31%; }
+.tbl.rows.qs th:nth-child(3) { width: 148px; }
+.tbl.rows.qs th:nth-child(4) { width: 136px; }
+.tbl.rows.qs td.spark { width: auto; }
+.themes + .block, .themes + .notice { margin-top: var(--s-5); }
+@container (max-width: 619px) {
+  .tbl.rows.mid.qs tr.grp { padding: var(--s-4) 0 0; border-top: var(--rule) solid var(--rule-ink); border-bottom: 0; }
+  .tbl.rows.mid.qs tr.grp > td { flex-basis: 100%; padding: 0; border: 0; }
+  .tbl.rows.mid.qs tr:has(+ tr.grp) { border-bottom: 0; padding-bottom: var(--s-4); }
+  .tbl.rows.mid.qs tr:has(+ tr.grp) > td { padding-bottom: 0; }
+  .tbl.rows.mid.qs tbody > tr.grp:first-child { border-top: 0; padding-top: var(--s-2); }
+}
+/* a block that a phone does not draw: the matrix of the overlap, where the ranked list stands in its place */
+@media (max-width: 560px) { .block.wide-only { display: none; } }
+/* the headline numbers month by month: a name with its period under it, a value with its first value under it */
+.tbl.hl td .under { white-space: nowrap; }
+.tbl.hl td:first-child { white-space: normal; min-width: 184px; }
+/* the notice of a state under the title of a question */
+.title + .sub + .notice { margin-top: var(--s-5); }
 /* end of group stats */
 /* group operator: status, configuration, about, login */
 /* end of group operator */

@@ -702,57 +702,31 @@ def monitor_page():
 
 
 # ---------------------------------------------------------------- the questions at v0.8
-def v08_questions():
+def v08_rows():
+    """The rows that v0.8 adds to the index of /stats (routes/stats.py, catalogue()): theme, address, question, the
+    answer now, small series, change, question number of the statistics plan."""
     d11 = next(r for r in DC if r[0] == S.RELAY and r[1] == 1)
-    ans = [
-        ("arrival-spread", "Arrival spread across relays", "time between the first and the last live arrival",
-         f"{d(S.MONTH)}, kind {d(1)}, band {d(3)} to {d(4)} relays: p50 {bound_cell(nearest(SPREAD[3], .5))}"),
-        ("id-checks", "Answers to id checks", "two rates per relay, never pooled",
-         f"asked in {d(S.MONTH)}: {n(IDC_RELAYS)} relays with id checks"),
-        ("deletion-compliance", "Deletion compliance", "what relays did with the targets of a request",
-         f"{d(S.MONTH)}, {host(S.RELAY)}, kind {d(1)}: {n(d11[5])} removed of {n(d11[2])} told"),
-        ("no-holder-left", "No audited holder still has it", "events no audited holder still has",
-         f"{d(S.MONTH)}, kind {d(1)}: {n(NHL[S.MONTH][3])}; not audited {n(NHL[S.MONTH][1])}"),
-        ("selective-absence", "Author-selective absence", "expected events missing on a relay",
-         f"{d(S.MONTH)}: {n(len(SA_AUTH))} author cells pass the thresholds"),
+    m = d(S.MONTH)
+    return [
+        ("speed", "/stats/arrival-spread", "How long from the first relay to the last?",
+         f"kind {d(1)}, {m}, {d(3)} to {d(4)} relays: half of the events within {bound_cell(nearest(SPREAD[3], .5))}", None, "", None),
+        ("removal", "/stats/spot-checks", "What do relays answer when asked again by id?",
+         f"asked in {m}: {n(IDC_RELAYS)} relays with spot checks", None, "", None),
+        ("removal", "/stats/deletion-compliance", "What do relays do with a deletion request?",
+         f"{m}, {host(S.RELAY)}, kind {d(1)}: {n(d11[5])} removed of {n(d11[2])} told", None, "", None),
+        ("removal", "/stats/no-holder-left", "Which events does no audited holder still have?",
+         f"{m}, kind {d(1)}: {n(NHL[S.MONTH][3])}; not audited {n(NHL[S.MONTH][1])}", None, "", None),
+        ("removal", "/stats/selective-absence", "Author-selective absence",
+         f"{m}: {n(len(SA_AUTH))} author cells pass the thresholds", None, "", None),
+        ("protocol", "/stats/clients", "Which clients and bridges sign the events?",
+         f"{W.pct(0.412)} of the notes of {m} state a client", None, "", "q-124"),
     ]
-    return questions_table(ans)
-
-
-def questions_table(ans):
-    """Questions of a later release on /stats: (slug, name, what it asks, the answer now), as the table of v0.6."""
-    rows = [[a(f"/stats/{slug}", name), what, answer, W.day(S.COMPLETE_TO)] for slug, name, what, answer in ans]
-    return W.table([C("Question", "key", cls="w"), C("Asks", "words", k=""), C("The answer now", "words", k="answer", br=True),
-                    C("Complete to", "time", k="complete to")], rows, size="wide")
-
-
-def index_blocks():
-    """The blocks of /stats at v0.8; a later release adds its own block after them."""
-    return [W.block("questions", "Questions", ST.questions(),
-                    source=W.src(["bb.kind_day", "bb.replication", "bb.active_authors", "bb.deletion", "bb.overlap",
-                                  "bb.delay_first"], words="each answer is a field of its question's document",
-                                 sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nORDER BY tbl;")),
-            W.block("analytics", "What relays give and keep",
-                    v08_questions()
-                    + W.say("Each is answered only on events that the relay was expected to hold or was asked for, "
-                            "each with its denominator. They count what this installation saw; relays outside it "
-                            "may differ."),
-                    source=W.src(["bb.arrival_spread", "bb.id_checks", "bb.deletion_compliance", "bb.no_holder_left",
-                                  "bb.selective_absence_author"], words="each answer is a field of its question's document",
-                                 sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nWHERE tbl IN ('arrival_spread', "
-                                     "'id_checks', 'deletion_compliance',\n  'no_holder_left', 'selective_absence_author')\n"
-                                     "ORDER BY tbl;"))]
-
-
-def index_head():
-    return W.title("Statistics", sub=["one page per question",
-                                      "counts of what this installation saw, among the relays it covered"])
 
 
 def index_page():
-    # the tables of questions share one set of column widths (web.css: .grid.qsets), so their edges line up
-    body = index_head() + W.grid(*index_blocks(), cls="qsets")
-    return page("stats-v08.html", "/stats", "Statistics", body, state="the questions of v0.8 added")
+    """/stats at v0.8: the same catalogue, with the questions that the release adds in their themes."""
+    return page("stats-v08.html", "/stats", "Statistics", ST.index_body(ST.catalogue() + v08_rows()), json="/v1/stats",
+                cli="bigbrotr stats", state="the index at v0.8: six questions more, in their themes")
 
 
 # ---------------------------------------------------------------- the relay page at v0.8
