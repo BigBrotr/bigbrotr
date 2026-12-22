@@ -48,7 +48,7 @@ const CLOSED_ANSWERS: &str = "'auth-required', 'payment-required', 'pow', 'restr
                               'unsupported', 'duplicate', 'mute', 'error'";
 /// The kind groups of docs/spec/data.md#kind-group-ids, each with its condition on `kind`. `encrypted` is the group of
 /// the kind registry, which an installation stores at the level of that group; ephemeral kinds are in none.
-fn groups() -> [(&'static str, String); 4] {
+fn kind_groups() -> [(&'static str, String); 4] {
     const APP: &str = "30078, 1000, 334";
     const SOCIAL: &str = "0, 1, 3, 5, 6, 7, 9735, 10002";
     let encrypted = ENCRYPTED.map(|k| k.0.to_string()).join(", ");
@@ -580,7 +580,7 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
         .map_err(err("count"))?;
     let mut groups = Vec::new();
     let (mut rows_all, mut text) = (0u64, (0u64, 0u64));
-    for (name, kinds) in groups() {
+    for (name, kinds) in kind_groups() {
         let table = format!("{scratch}.{name}");
         let run = |sql: String| async move { ch.query(&sql).execute().await };
         run(format!("CREATE TABLE {table} AS {db}.events"))
