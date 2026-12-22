@@ -1,5 +1,5 @@
 -- The lowest and the highest of the ids {i} to {j} that a record table holds at the second {a}, on the insert days {d1}
--- to {d2} (docs/spec/statistics.md#slice-cut). Not the middle one: a query that sorts or groups the ids of a second does
+-- to {d2} (docs/spec/statistics.md#slice-cut). Not the middle one: a query that holds every id of the second may
 -- not fit where the slice did not.
 SELECT min(id) AS least, max(id) AS most FROM (
   SELECT id FROM sightings

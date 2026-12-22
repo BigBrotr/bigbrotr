@@ -88,8 +88,9 @@ pub async fn sliced(
     Ok(())
 }
 
-/// The parts of `slice`, in order, each with fewer events, which hold each counted row of it once: the range packed
-/// again with half of its rows as K, or the ids of one second in two. None: one event cannot be cut.
+/// The parts of `slice`, in order, which hold each counted row of it once: the range packed again with half of its rows
+/// as K, or the ids of one second in two. A range whose events share one second gives that second, with all of them.
+/// None: one event cannot be cut.
 async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>, Error> {
     if slice.a < slice.b {
         let of = async |k| count(job, fill.tables, fill.days, slice.a..=slice.b, k).await;
