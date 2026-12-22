@@ -1,15 +1,16 @@
-//! Sparklines: a line of 112 by 22 px beside a value, in a table cell or a tile, from 0.
+//! Sparklines, the small series of the pages: a line of 112 by 22 px from 0, beside a value in a tile or a table cell.
 
 use askama::Template;
 
 use super::axis::index;
-use super::draw::{Px, trimmed};
-use super::{Frame, Plot, Value, gaps, numbers, shown, silent};
-use crate::web::fmt;
+use super::draw::{HATCH_MIN, Px, trimmed};
+use super::{Column, Frame, LOW, Plot, Series, Value, gaps, named, number, numbers, run, silent};
 use crate::web::html::Html;
 
 const WIDTH: f64 = 112.0;
 const HEIGHT: f64 = 22.0;
+/// The height of 0.
+const FLOOR: f64 = 20.0;
 
 /// The small lines of one list, in its order, and "The numbers" of all of them as one table: a column for each line.
 #[derive(Clone, Debug)]
@@ -26,27 +27,28 @@ struct Spark<'a> {
     what: &'a str,
     name: &'a str,
     paths: Vec<String>,
-    /// The first pixel and the width of each hatch, and its words.
-    gaps: Vec<(Px, Px, &'static str)>,
+    hatches: Vec<Hatch>,
     /// The last value, where it is the last period.
     last: Option<(Px, Px)>,
 }
 
-/// One small line per row, each with a scale of its own. A row is its name (a relay, a figure) and its values.
-pub fn sparklines(frame: &Frame<'_>, plot: &Plot<'_>, rows: &[(&str, Vec<Value>)]) -> Sparklines {
-    let n = rows
-        .iter()
-        .map(|(_, values)| values.len())
-        .max()
-        .unwrap_or(0);
-    let columns: Vec<(String, Vec<Value>)> = rows
-        .iter()
-        .map(|(name, values)| (fmt::visible(name), shown(values, n)))
-        .collect();
+/// Periods with no value, over the whole height; or one with low coverage, as high as its value.
+struct Hatch {
+    x: Px,
+    width: Px,
+    y: Px,
+    height: Px,
+    class: &'static str,
+    title: String,
+}
+
+/// One small line for each series, with a scale of its own: a tile, or a row of a list. The last value has its mark.
+pub fn sparklines(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> Sparklines {
+    let (columns, n) = named(series);
     let lines = columns
         .iter()
         .enumerate()
-        .map(|(row, column)| Html::of(&spark(frame, row, column, n)))
+        .map(|(row, column)| Html::of(&spark(frame, plot, row, column, n)))
         .collect();
     Sparklines {
         lines,
@@ -56,17 +58,18 @@ pub fn sparklines(frame: &Frame<'_>, plot: &Plot<'_>, rows: &[(&str, Vec<Value>)
 
 fn spark<'a>(
     frame: &Frame<'a>,
+    plot: &Plot<'_>,
     row: usize,
-    column: &'a (String, Vec<Value>),
+    column: &'a Column,
     n: usize,
 ) -> Spark<'a> {
     let (name, values) = column;
-    let most = values.iter().filter_map(Value::point).fold(0.0, f64::max);
+    let most = values.iter().filter_map(Value::number).fold(0.0, f64::max);
     let top = if most > 0.0 { most * 1.1 } else { 1.0 };
     // one value alone stands at the end of the line, where the last one stands
     let step = (WIDTH - 6.0) / index(n.saturating_sub(1).max(1));
     let x = |k: f64| if n == 1 { WIDTH - 4.0 } else { 2.0 + k * step };
-    let y = |v: f64| HEIGHT - 2.0 - v / top * (HEIGHT - 5.0);
+    let y = |v: f64| FLOOR - v / top * (HEIGHT - 5.0);
     let points: Vec<(usize, f64)> = values
         .iter()
         .enumerate()
@@ -85,27 +88,47 @@ fn spark<'a>(
             format!("M{}", places.join(" L"))
         })
         .collect();
-    let silent = |k: usize| match values.get(k) {
-        Some(Value::Low(_)) => Some(super::LOW),
-        _ => silent(std::slice::from_ref(column), k),
+    // at least two strokes of the hatch: at the end of the line it may pass the edge of the box, which has room
+    let across = |first: usize, last: usize| {
+        let from = if first == 0 {
+            0.0
+        } else {
+            x(index(first) - 0.5).round()
+        };
+        let to = if last + 1 == n {
+            WIDTH
+        } else {
+            x(index(last) + 0.5).round()
+        };
+        (Px(from), Px((to - from).max(HATCH_MIN)))
     };
-    let gaps = gaps(n, silent)
-        .into_iter()
-        .map(|(first, last, words)| {
-            let from = if first == 0 {
-                0.0
-            } else {
-                x(index(first) - 0.5).round()
-            };
-            let to = if last + 1 == n {
-                WIDTH
-            } else {
-                x(index(last) + 0.5).round()
-            };
-            // at least two strokes of the hatch: at the end of the line it may pass the edge of the box, which has room
-            (Px(from), Px((to - from).max(10.0)), words)
-        })
-        .collect();
+    let empty = gaps(n, |k| silent(std::slice::from_ref(column), k));
+    let empty = empty.into_iter().map(|(first, last, words)| {
+        let (x, width) = across(first, last);
+        Hatch {
+            x,
+            width,
+            y: Px(1.0),
+            height: Px(FLOOR - 1.0),
+            class: "hatchbox",
+            title: format!("{words} · {}", run(plot, first, last)),
+        }
+    });
+    let low = values.iter().enumerate().filter_map(|(k, v)| match v {
+        Value::Low(v) => {
+            let (x, width) = across(k, k);
+            Some(Hatch {
+                x,
+                width,
+                y: Px(y(*v)),
+                height: Px(FLOOR - y(*v)),
+                class: "hatchbox lowbar",
+                title: format!("{} · {} · {LOW}", plot.x.key(k), number(*v)),
+            })
+        }
+        _ => None,
+    });
+    let hatches = empty.chain(low).collect();
     let last = points
         .last()
         .filter(|(k, _)| k + 1 == n)
@@ -116,7 +139,7 @@ fn spark<'a>(
         what: frame.what,
         name,
         paths,
-        gaps,
+        hatches,
         last,
     }
 }
