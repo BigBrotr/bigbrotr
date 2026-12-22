@@ -1152,9 +1152,10 @@ impl Ids for StoreIds {
     }
 }
 
-/// The resolver of the role: the host's. A test build (`test_build`) also answers the names of `BB_TEST_HOSTS`, `name=ip,…` (a name given twice has both
-/// answers), for the relays and for the engine hosts: the process tests reach their replay relays by names that the
-/// URL rules accept, while the URL rules refuse a loopback address in every build.
+/// The resolver of the role: the host's. A test build (`test_build`) also answers the names of `BB_TEST_HOSTS`,
+/// `name=ip,…` (a name given twice has both answers), for the relays and for the engine hosts: the process tests reach
+/// their replay relays by names that the URL rules accept, while the URL rules refuse a loopback address in every
+/// build.
 pub(crate) struct Resolver {
     host: HostResolver,
     fixed: HashMap<String, Vec<IpAddr>>,
