@@ -7,6 +7,7 @@ use bigbrotr_core::Class;
 use bigbrotr_replay::fixtures;
 
 use super::asks::{covered_from, runner_alone, steps_on, write_class};
+use super::neg::wanted_rows;
 use super::*;
 
 const DAY: u64 = 86_400;
@@ -73,8 +74,8 @@ fn lines(role: &Role, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
 }
 
 /// The windows of history that the runner opened and closed so far, in order: `(opened, t_from, t_to)`.
-fn windows(role: &Role) -> Vec<(bool, u64, u64)> {
-    let tapped = role.tapped.lock().unwrap();
+fn windows(tapped: &Mutex<Tapped>) -> Vec<(bool, u64, u64)> {
+    let tapped = tapped.lock().unwrap();
     let of = |(_, what, f): &(u64, String, BTreeMap<&str, u64>)| match what.as_str() {
         "history window opens" => Some((true, f["t_from"], f["t_to"])),
         "history window closes" => Some((false, f["t_from"], f["t_to"])),
@@ -141,7 +142,7 @@ async fn covered_november(
         all
     })
     .await;
-    let log = windows(&role);
+    let log = windows(&role.tapped);
     role.stop().await;
     let written = written(db).await;
     let sessions = relays
@@ -200,7 +201,10 @@ async fn windows_fit_the_map() {
     })
     .await;
     steps_on(&mut role, 5).await;
-    assert_eq!(opened_in_november(&windows(&role)), [(NOV_16, DEC_1)]);
+    assert_eq!(
+        opened_in_november(&windows(&role.tapped)),
+        [(NOV_16, DEC_1)]
+    );
     let told = lines(&role, "history waits for memory of the dedupe map");
     assert_eq!(told.len(), 1, "{told:?}");
     let line = &told[0].1;
@@ -300,6 +304,84 @@ async fn whole_month_when_it_fits() {
     assert!(less.0.len() > 1, "{:?}", less.0);
 }
 
+// room::window_stays_for_the_final_row. Property: a window with no running session stays open while the final row of
+// one of its sessions waits, however long the plan's clock goes on, and closes after it: so the bodies that came for
+// the session give their other announcers the `neg` sightings, and no `wanted` row of them stays. R announces 10
+// events; the relay of the last sighting, which the role does not run, announced one of them too. Race: the epoch of
+// the bodies is acknowledged before the session ends, so only the window holds their ids. Sources of truth:
+// docs/spec/collect.md#dedupe-map and #nip77; `wanted` and `sightings`, read with SQL of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn window_stays_for_the_final_row() {
+    let db = TempDb::new().await;
+    let events = synthetic(10);
+    let (_net, relays) = two_relays(&db, &events).await;
+    let r = relays[1].0;
+    let other = db
+        .store()
+        .relay_id(&canonical("wss://other.replay.test").unwrap(), "operator")
+        .await
+        .unwrap();
+    let wiring = Wiring {
+        hold_from: vec![(r, Trigger::Fetched)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays[1..], NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    let ids = hex_ids(&events);
+    role.until("the bodies written, the end of their request held", || {
+        let held = !tapped.lock().unwrap().held_from.is_empty();
+        let (db, ids) = (&db, &ids);
+        async move { held && sighted(db, r).await == *ids }
+    })
+    .await;
+    db.postgres()
+        .execute(
+            "INSERT INTO wanted (id, relay, at) VALUES ($1, $2, now())",
+            &[&events[0].id.0.as_slice(), &i32::try_from(other.0).unwrap()],
+        )
+        .await
+        .unwrap();
+    let acked = |role: &Role| role.acks.borrow().as_ref().map_or(0, |a| a.epoch);
+    // The sightings can be read before their epoch is acknowledged: two epochs later it is, and the stage knows it.
+    let written = acked(&role);
+    while acked(&role) < written + 3 {
+        role.acks.changed().await.unwrap();
+    }
+
+    role.hold_finals.send_replace(true);
+    role.release(r);
+    let ended = || tapped.lock().unwrap().ended.len();
+    role.until("the session of 2023-11 ended, its final row held", || {
+        let reached = ended() == 2;
+        async move { reached }
+    })
+    .await;
+    steps_on(&mut role, 5).await;
+    let november = || {
+        let mut log = windows(&tapped);
+        log.retain(|(_, from, _)| *from < DEC_1);
+        log
+    };
+    assert_eq!(november(), [(true, NOV_1, DEC_1)]);
+
+    role.hold_finals.send_replace(false);
+    role.until("no `wanted` row left", || async {
+        wanted_rows(&db, r).await + wanted_rows(&db, other).await == 0
+    })
+    .await;
+    role.until("the window closed", || {
+        let log = november();
+        async move { log == [(true, NOV_1, DEC_1), (false, NOV_1, DEC_1)] }
+    })
+    .await;
+    role.stop().await;
+    let of_first = sightings_of(&db, &events[0].id).await;
+    assert_eq!(
+        of_first,
+        BTreeSet::from([(r.0, "req".to_owned()), (other.0, "neg".to_owned())])
+    );
+}
+
 // scheduler::full_second_stops_no_other_relay. Property: hostile: one second of 2023-11 has more ids than the memory
 // left. No window ever opens over it, one log line names it, its bytes and the memory, once over the plan steps that
 // still find it, and the relay that needs it covers each second above it; a relay that needs only 2023-10 covers it.
@@ -329,7 +411,7 @@ async fn full_second_stops_no_other_relay() {
     })
     .await;
     steps_on(&mut role, 5).await;
-    let log = windows(&role);
+    let log = windows(&role.tapped);
     assert!(
         log.iter()
             .all(|(_, from, to)| !(*from..*to).contains(&full)),

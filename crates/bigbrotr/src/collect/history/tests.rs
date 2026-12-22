@@ -375,6 +375,8 @@ struct Role {
     hold_chain: watch::Sender<bool>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
     hold_neg_end: watch::Sender<bool>,
+    /// While true, no final row of the runner reaches the stage: each waits after its entry in `Tapped::ended`.
+    hold_finals: watch::Sender<bool>,
     /// The tap gives the stage the held ends of this relay, and the later ones at once.
     release: mpsc::UnboundedSender<RelayId>,
     tapped: Arc<Mutex<Tapped>>,
@@ -690,6 +692,7 @@ impl Role {
         // step of its own task, and a row gets here microseconds after its send, far less than one step (`every`): the
         // step read at a row is the step whose clock the runner gave the ladder for that end.
         let (finals, mut finals_rx) = mpsc::channel::<Report>(512);
+        let (hold_finals, mut finals_held) = watch::channel(false);
         let finals_task = {
             let (tapped, stage_tx, steps) =
                 (Arc::clone(&tapped), stage_tx.clone(), Arc::clone(&steps));
@@ -699,6 +702,8 @@ impl Role {
                         let step = steps.load(Ordering::SeqCst);
                         tapped.lock().unwrap().ended.push((e.relay, e.status, step));
                     }
+                    // The role that ends drops the sender: nothing holds the row then.
+                    let _ = finals_held.wait_for(|held| !held).await;
                     if stage_tx.send(r).await.is_err() {
                         return;
                     }
@@ -808,6 +813,7 @@ impl Role {
             board: stage_board,
             hold_chain,
             hold_neg_end,
+            hold_finals,
             release,
             tapped,
             steps,

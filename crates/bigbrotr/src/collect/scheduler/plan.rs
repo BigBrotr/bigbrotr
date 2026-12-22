@@ -77,7 +77,7 @@ pub(crate) struct Open {
     pub(crate) window: Window,
     /// The relays with a running history session in it. A relay has one history subscription, so one running session.
     pub(crate) relays: Vec<RelayId>,
-    /// When its last session ended; read only while `relays` is empty.
+    /// When its last session ended, or when the final row of one last waited; read only while `relays` is empty.
     pub(crate) idle_since: u64,
 }
 

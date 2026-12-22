@@ -271,6 +271,13 @@ impl Hub {
         }
     }
 
+    /// The final row of `session` waits, or a delivery runs, which can be of its bodies: the stage finds their ids in
+    /// the map (`Stage::bodies`).
+    pub(super) fn ending(&self, session: SessionId) -> bool {
+        let s = self.state();
+        s.sending > 0 || s.endings.contains_key(&session)
+    }
+
     /// The runner runs `session`: its reports go to the runner.
     fn runs(&self, session: SessionId) -> bool {
         self.state().sessions.contains(&session)

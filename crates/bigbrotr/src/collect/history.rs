@@ -229,6 +229,9 @@ struct Win {
     map: WindowId,
     relays: BTreeSet<RelayId>,
     idle_since: u64,
+    /// Its sessions that the runner ended and whose final row may not have gone yet (`Hub::ending`): the stage reads the
+    /// ids of their bodies in the map then, so the window is not idle.
+    ending: Vec<SessionId>,
     /// What it takes, as `measure` said before its load.
     load: u64,
     /// What `beside` says of it.
@@ -754,6 +757,12 @@ impl Runner {
                 recovered: recovered.remove(&relay).unwrap_or_default(),
             });
         }
+        for w in &mut self.windows {
+            w.ending.retain(|s| self.parts.hub.ending(*s));
+            if !w.ending.is_empty() {
+                w.idle_since = clock;
+            }
+        }
         let mut inputs = Inputs {
             clock,
             since,
@@ -1037,6 +1046,7 @@ impl Runner {
             map,
             relays: BTreeSet::new(),
             idle_since: clock,
+            ending: Vec::new(),
             load,
             beside,
             added,
@@ -1049,7 +1059,8 @@ impl Runner {
     }
 
     /// Closes the open windows that `steps` close; returns whether one closed. Their ids leave the map now, not at the
-    /// next expiry of the stage: a window that opens in the same step needs their memory.
+    /// next expiry of the stage: a window that opens in the same step needs their memory. No body whose rows the stage
+    /// still has to send is among them (`Win::ending`).
     fn close(&mut self, steps: &[Assign]) -> bool {
         let mut closed = Vec::new();
         self.windows.retain(|w| {
@@ -1465,8 +1476,11 @@ impl Runner {
         }
         let clock = unix_s(now);
         for w in &mut self.windows {
-            if w.window.contains(run.window.t_from) && w.relays.remove(&run.relay) {
-                w.idle_since = clock;
+            if w.window.contains(run.window.t_from) {
+                w.ending.push(session);
+                if w.relays.remove(&run.relay) {
+                    w.idle_since = clock;
+                }
             }
         }
     }
