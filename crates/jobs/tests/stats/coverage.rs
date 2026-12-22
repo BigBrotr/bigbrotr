@@ -165,8 +165,9 @@ fn hours((from, to): (u64, u64)) -> impl Iterator<Item = u64> {
 // Property: after each of two days, both tables say of every hour, kind, month and status what the sessions that ended
 // up to that day say: a kind of an hour is covered when one session wrote the hour and did not skip the kind; an hour
 // is in `failed` with a status when a session of that status asked it and covered less than it asked; a month has the
-// seconds that some session wrote, the kinds that one of its sessions skipped, and its sessions by status; an address
-// counts for its canonical relay, and access and method stay apart. The spans are sorted and disjoint, two that touch
+// seconds that some session wrote, the kinds that one of its sessions skipped, and its sessions by status, and is
+// written again only on a day with a session that asked it; an address counts for its canonical relay, and access and
+// method stay apart. The spans are sorted and disjoint, two that touch
 // differ in their kinds, and the runs of kinds are sorted and never touch. A relay with no session on the second day
 // keeps its row. Repeat: the second day done again gives the same rows. Odd input: a session still open at the cut, one
 // that ended after it, a live one, a kept list with no kind, one with no `until`.
@@ -416,8 +417,9 @@ async fn equals_sessions(rig: &Rig, all: &[Walk], cut: i32, since: u64) {
                 *statuses.entry(w.status).or_default() += 1;
             }
             let statuses: Vec<String> = statuses.iter().map(|(s, n)| format!("{s}={n}")).collect();
+            let last = asked.iter().map(|w| w.day).max().unwrap_or_default();
             months.push(format!(
-                "{key} {name} {seconds} {window} [{}] {}",
+                "{key} {name} {seconds} {window} [{}] {} {last}",
                 skipped.join(","),
                 statuses.join(",")
             ));
@@ -442,7 +444,8 @@ async fn equals_sessions(rig: &Rig, all: &[Walk], cut: i32, since: u64) {
     );
     assert_eq!(
         of(format!(
-            "SELECT DISTINCT {row_key}, arrayJoin(range(f.1, f.2, 3600)) AS h, f.3 FROM coverage_span FINAL ARRAY JOIN failed AS f"
+            "SELECT DISTINCT {row_key}, arrayJoin(range(f.1, f.2, 3600)) AS h, f.3 FROM coverage_span FINAL \
+             ARRAY JOIN failed AS f"
         ))
         .await,
         failed,
@@ -453,19 +456,22 @@ async fn equals_sessions(rig: &Rig, all: &[Walk], cut: i32, since: u64) {
             "SELECT {row_key}, month, covered_s, window_s, \
              arrayFilter(k -> arrayExists(r -> r.1 <= k AND k <= r.2, kinds_skipped), {kinds}), \
              arrayStringConcat(arraySort(arrayMap((s, n) -> concat(s, '=', toString(n)), mapKeys(statuses), \
-             mapValues(statuses))), ',') FROM coverage_month FINAL"
+             mapValues(statuses))), ','), as_of FROM coverage_month FINAL"
         ))
         .await,
         months,
         "the months at {cut}"
     );
-    let loose = "SELECT count() FROM (SELECT relay, arrayPopBack(spans) AS a, arrayPopFront(spans) AS b, spans.3 AS k \
-                 FROM coverage_span FINAL) WHERE arrayExists((x, y) -> x.2 > y.1 OR (x.2 = y.1 AND x.3 = y.3), a, b) \
-                 OR arrayExists(r -> arrayExists((x, y) -> x.2 + 1 >= y.1, arrayPopBack(r), arrayPopFront(r)), k)";
+    let touch = "arrayExists(r -> arrayExists((x, y) -> x.2 + 1 >= y.1, arrayPopBack(r), arrayPopFront(r)), k)";
+    let loose = format!(
+        "SELECT (SELECT count() FROM (SELECT arrayPopBack(spans) AS a, arrayPopFront(spans) AS b, spans.3 AS k \
+         FROM coverage_span FINAL) WHERE arrayExists((x, y) -> x.2 > y.1 OR (x.2 = y.1 AND x.3 = y.3), a, b) OR {touch}), \
+         (SELECT count() FROM (SELECT [kinds_skipped] AS k FROM coverage_month FINAL) WHERE {touch})"
+    );
     assert_eq!(
-        rig.read(loose).await,
-        ["0"],
-        "spans that overlap, or that should be one"
+        rig.read(&loose).await,
+        ["0 0"],
+        "spans that overlap, or spans or runs of kinds that should be one"
     );
 }
 
@@ -531,6 +537,9 @@ async fn failed_windows_with_status() {
             &format!("2 req 202503 {} {{'ok':1}}", 31 * DAY),
         ]
     );
+    // The record has no start of collect, so history asked for nothing.
+    let windows = "SELECT DISTINCT window_s FROM coverage_month FINAL";
+    assert_eq!(rig.read(windows).await, ["0"]);
     let spans =
         "SELECT spans.1, spans.2 FROM coverage_span FINAL WHERE relay = 1 AND method = 'req'";
     assert_eq!(
@@ -655,6 +664,7 @@ async fn denominators_at_cut() {
             },
             Walk::failed(5, "neg", march, "refused_age"),
             Walk::ok(6, (MARCH, half)),
+            Walk::ok(7, march),
         ],
     )
     .await;
@@ -690,22 +700,26 @@ async fn denominators_at_cut() {
             low_coverage: true,
         })
     };
-    // Collected: 1, 2, 5, 6 and 9, whose session is open. The relay 1 covered 8.5 of the 9 days of 2026-12.
+    // Collected: 1, 2, 5, 6, 7, which covered the month and has no event yet, and 9, whose session is open. The relay 1
+    // covered 8.5 of the 9 days of 2026-12.
     let first = [
-        want(5, 0, None),
-        want(5, 0, None),
-        want(5, 0, None),
-        want(5, 2, Some(0.5)),
-        want(5, 2, Some(0.5)),
-        want(5, 1, Some(0.25)),
-        want(5, 1, None),
-        want(5, 1, None),
-        want(5, 1, None),
+        want(6, 0, None),
+        want(6, 0, None),
+        want(6, 0, None),
+        want(6, 2, Some(0.5)),
+        want(6, 2, Some(0.5)),
+        want(6, 1, Some(0.25)),
+        want(6, 1, None),
+        want(6, 1, None),
+        want(6, 1, None),
         None,
         None,
         None,
     ];
     assert_eq!(all(D).await, first);
+    let running = "SELECT covered_s, window_s FROM coverage_month FINAL WHERE month = 202612";
+    let (covered, window) = (17 * DAY / 2, 9 * DAY);
+    assert_eq!(rig.read(running).await, [format!("{covered} {window}")]);
     // A table that is not built yet is no table without coverage.
     rig.ch("TRUNCATE TABLE coverage_month").await;
     assert_eq!(at(202_503, None, D).await, first[3]);
@@ -715,7 +729,7 @@ async fn denominators_at_cut() {
     let next = T + DAY;
     config(&rig, next, MARCH + 10 * DAY, r#"{"default":"full"}"#).await;
     rig.write(&[
-        on(D + 1, 2, MARCH - 5 * DAY, &[5, 8]),
+        on(D + 1, 2, MARCH - 5 * DAY, &[5, 7, 8]),
         on(D + 1, 3, MARCH - 6 * DAY, &[5, 8]),
     ])
     .await;
@@ -748,19 +762,19 @@ async fn denominators_at_cut() {
     assert_eq!(all(D).await, first, "the cut before the last day");
 
     // Collected: 8 and 13 too. The relay 1 has a horizon, 2 skipped the kind 7, which the configuration stores now, and
-    // 9 never had an event. The weights: 1 of each of 1, 2 and 6, 3 of 5, 2 of 8. The relay 1 covered 8.5 of 10 days.
+    // 9 never had an event. The weights: 1 of each of 1, 2, 6 and 7, 3 of 5, 2 of 8. The relay 1 covered 8.5 of 10 days.
     assert_eq!(
         all(D + 1).await,
         [
             None,
             None,
             None,
-            want(7, 3, Some(0.75)),
-            want(7, 4, Some(0.875)),
-            want(7, 3, Some(0.75)),
-            want(7, 0, None),
-            want(7, 0, None),
-            want(7, 0, None),
+            want(8, 4, Some(7.0 / 9.0)),
+            want(8, 5, Some(8.0 / 9.0)),
+            want(8, 4, Some(7.0 / 9.0)),
+            want(8, 0, None),
+            want(8, 0, None),
+            want(8, 0, None),
             None,
             None,
             None,
