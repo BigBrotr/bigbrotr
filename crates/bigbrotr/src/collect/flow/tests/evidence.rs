@@ -357,8 +357,8 @@ async fn collect_rows_are_checks() {
     })
     .await;
     // The history socket of relay 1 walks the corpus. The clock of the actors halts 10 s into a bucket and stands
-    // there to the stop: the walk and its report fall in that bucket, whose row the stop writes. Net reports a
-    // bucket of the history part only after its end until #2219, so a walk across a bucket end could lose its events.
+    // there to the stop: the walk and its report fall in that bucket, whose row the stop writes, so no bucket ends
+    // between the tick of the stage and a report of the walk. `live_row_of_a_waiting_walk` has the other case.
     // The credit of the walk, set here: no governor tick runs in the test, so the load of the engine cannot halve it.
     role.pool.credit().set(64 << 20);
     clock.halt();
@@ -945,4 +945,110 @@ async fn live_rows_beside_limits() {
         vec![b1, b1 + BUCKET_MS, b1 + 2 * BUCKET_MS],
         "{live:?}"
     );
+}
+
+// evidence::live_row_of_a_waiting_walk. Property: a walk that waits for credit across the end of a bucket has its
+// `EVENT` messages and its last message in the `live` row of that bucket, which is in the record while the walk still
+// waits; what the walk receives later changes no row of that bucket and gives it no second one. Source of truth: the
+// corpus of the relay, and the clock of the actors, which the test halts at the walk and then moves to the bucket end;
+// docs/spec/collect.md#backoff ("written when the bucket ends", live and history sockets). Restricted: the credit is
+// one page, and the test keeps the copies of the first page, so the second gets no permit. Race: the test holds the
+// places of both reports on the channel of the stage, so no tick comes between the bucket end and a report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_row_of_a_waiting_walk() {
+    const EVENTS: usize = 10;
+    // The reservation of a page (docs/spec/flow.md#permits, item 3): 500 events of 2,500 B.
+    const PAGE: u64 = 1_250_000;
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(EVENTS),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (relay, url, host) =
+        registered(&db, &format!("ws://r0.replay.test:{}", net.addr(0).port())).await;
+    let b1 = past_bucket();
+    let clock = Moved::new(b1 + 10_000);
+    let mut role = role_on(&db, &clock, wide()).await;
+    // The reports of the actor go to the test, which passes them on.
+    let (sink, mut reports) = mpsc::channel(512);
+    let tap = std::mem::replace(&mut role.tap, sink);
+    role.spawn_on(relay, &url, host);
+    reached("the live subscription is answered", || async {
+        role.status(relay).socket == net_status::Socket::Connected && net.counters(0).eoses >= 1
+    })
+    .await;
+
+    let walked_ms = b1 + BUCKET_MS - 10_000;
+    clock.halt();
+    clock.forward_to(walked_ms);
+    role.pool.credit().set(PAGE);
+    let eoses = net.counters(0).eoses;
+    let window = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + u64::try_from(EVENTS).unwrap(),
+    };
+    let walk = SessionId(1_000_000);
+    read_actors(&role.actors)[&relay].history(window, Class::Paged, walk, None);
+    reached("the walk read its first page and waits", || async {
+        net.counters(0).eoses > eoses && role.pool.in_use(PoolKind::History) < PAGE
+    })
+    .await;
+
+    let mut kept = Vec::new();
+    {
+        let stage = role.stage_in.upgrade().unwrap();
+        let places = stage.reserve_many(2).await.unwrap();
+        clock.forward_to(b1 + BUCKET_MS);
+        for place in places {
+            loop {
+                let r = tokio::time::timeout(DEADLINE, reports.recv())
+                    .await
+                    .expect("no report of a part at the end of the bucket")
+                    .unwrap();
+                if matches!(r, Report::Delivered(_)) {
+                    place.send(r);
+                    break;
+                }
+                kept.push(r);
+            }
+        }
+    }
+    reached("the row of the bucket while the walk waits", || async {
+        !live_rows(&db, relay, host).await.is_empty()
+    })
+    .await;
+    let rows = live_rows(&db, relay, host).await;
+    let &[(at, last_at, events)] = rows.as_slice() else {
+        panic!("{rows:?}");
+    };
+    assert!((b1 + 10_000..walked_ms).contains(&at), "{rows:?}");
+    assert_eq!((last_at, events), (walked_ms, 10), "{rows:?}");
+    let ended = |r: &Report| matches!(r, Report::SessionEnd(e) if e.session == walk);
+    assert!(reports.is_empty() && !kept.iter().any(ended), "{kept:?}");
+
+    // The copies go on, their permits come back, and the walk reads its next page.
+    let asked = net.counters(0).requests.len();
+    let pass = tokio::spawn(async move {
+        for r in kept {
+            tap.send(r).await.unwrap();
+        }
+        while let Some(r) = reports.recv().await {
+            tap.send(r).await.unwrap();
+        }
+    });
+    reached("the walk goes on", || async {
+        net.counters(0).requests.len() > asked
+    })
+    .await;
+    role.stop().await;
+    pass.await.unwrap();
+    let all = live_rows(&db, relay, host).await;
+    one_per_bucket(&all);
+    assert_eq!(all[0], rows[0], "{all:?}");
 }
