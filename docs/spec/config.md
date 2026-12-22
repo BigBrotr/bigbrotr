@@ -805,7 +805,7 @@ It prints:
 - every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` with its inputs for `connections` and `disk_free_min`. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
 - what is collected: relays and their count, networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
-- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound) that are on. It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it: who reads the pages and the API; the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget), [api.md#access](api.md#access)); that an event marked deleted, vanished or expired goes out without content; the level at which the kinds of the encrypted group are stored, because public mode serves what is stored; the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
+- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound) that are on. It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it: who reads the pages and the API; the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget), [api.md#access](api.md#access)); that an event marked deleted, vanished or expired goes out without content; the withheld kinds, whatever their level: what goes to a token only, and the one count that an anonymous reader gets ([api.md#access](api.md#access)); the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
 - the computed sockets and their parts (live, history pool, the relays out of live), the memory split, the collect share and what it holds, the disk guard and the thresholds in bytes, the network limits and the expected live traffic;
 - an estimate of bytes per event, disk for history and disk per month, from the header of the seed list ([What init writes](#init-files)), and the download of history: the most bytes (the mixed row of [deploy.md#sizing](deploy.md#sizing)) and the days to finish with their cause, the request budget of the largest hosts ([deploy.md#history-days](deploy.md#history-days)), marked "estimate"; from v0.9 the `search` line ([What the index costs](#search-cost));
 - with `keep` as a size: the free space when the ClickHouse data reaches that size, against the history guard at the steady partition size, and a warning when it is below ([keep](#keep));
@@ -915,6 +915,8 @@ estimate    about 481 B per event · history about 673 GB once
             (estimate; seeds.txt 2027-10-01)
 note        encrypted content is not stored
             to keep it: encrypted = "full" in [collect.kinds]
+exposed
+  pages, api    with a token only
 setup       backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.6/setup
 files       .env generated block matches
@@ -930,7 +932,8 @@ $ bigbrotr config check
 changes against the running configuration
   collect.kinds."30023"  lean → full                               bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full: bigbrotr refetch --kinds 30023
+      rows already stored stay lean. To make them full:
+        bigbrotr refetch --kinds 30023
         it asks the relays that served each id; an id that no relay serves any more stays lean
       derived tables: none to rebuild (lean already has tags)
   collect.kinds."30078"  meta → lean                               bigbrotr.toml:22
@@ -951,7 +954,7 @@ apply   bigbrotr config env && docker compose up -d
 
 Before v0.5 there is no `refetch`: a raise applies to new events and to imports, and `config check` says exactly that, with no row count.
 
-Example, the change to public mode (v0.6). With `[collect.kinds] encrypted = "full"` the `encrypted` line reads `stored full: their content is served as stored, to anyone`, and it carries `!`: the operator who keeps the direct messages of their relay must see this line before the change:
+Example, the change to public mode (v0.6). The lines `withheld` are the same at every level of the encrypted group; with fewer than three collected relays the last two of them are `to anyone: nothing (fewer than 3 collected relays)`:
 
 ```
 $ bigbrotr config check
@@ -966,9 +969,15 @@ exposed
   one address   200 M rows a minute, 4 requests at once
   all readers   2 G rows a minute for all anonymous requests together,
                 then 429 with Retry-After
-  events        as stored; an event marked deleted, vanished or expired
-                goes out without content, tags and signature
-  encrypted     stored lean: no content of these kinds to serve
+  events        every other kind as stored; an event marked deleted,
+                vanished or expired goes out without content, tags
+                and signature
+  withheld      14 kinds: 4, 13, 78, 445, 1059, 1234, 7374, 7375, 7376,
+                10013, 17375, 30024, 30078, 31234
+                with a token only: their events and lists, and a count
+                per relay, author, id, coordinate or tag
+                to anyone: one count over all collected relays, for a
+                UTC day or month that has ended
   relay         off: "relay" is not in [serve] surfaces
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
@@ -979,7 +988,7 @@ then    from another network:
           curl -s  https://bigbrotr.example.org/v1/status → 401
 ```
 
-Tests: `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and no line of a limit for anonymous readers), `check::exposed_block_public` (the example above, line by line), `check::exposed_names_stored_encrypted_content` (with `encrypted = "full"` and `access = "public"` the line has `!` and the document a warning `public-serves-encrypted-content`).
+Tests: `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and no line of a limit for anonymous readers), `check::exposed_block_public` (the example above, line by line), `check::exposed_names_withheld_kinds` (with `access = "public"` the lines are the same for `encrypted = "lean"` and `"full"`, there is no warning, and `--strict` exits 0; with two listed relays the line says `nothing`).
 
 Example, the warning of kinds 5 and 62, on a file written by hand (`init --kinds` adds the two lines itself):
 
@@ -1133,7 +1142,7 @@ An error stops: `config check` exits 2 and a role does not start. A warning flag
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing or `auth = "on"` without the identity key file (or `key_file`); a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
 | `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | the `.env` block differs from the one the file computes |
 | `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; `relays` with `enabled = false`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run) |
-| no tokens file for serve | `access = "public"` with the encrypted group stored `full`: the content of those kinds is served to anyone (`public-serves-encrypted-content`) |
+| no tokens file for serve | |
 | an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
 | a bind source under `BIGBROTR_DATA`, or the folder of a `file://` backup target, that exists and is not owned by `BIGBROTR_UID`: the message names the folder and the fix `sudo chown -R <uid>:<gid> <folder>`; `config env` creates the missing ones, owned by the operator ([deploy.md#data-folder](deploy.md#data-folder)) | |
 | `COMPOSE_PROFILES` in `.env` holds `proxy` and `BIGBROTR_DOMAIN` is empty (v0.6): the message names the line to set in `.env` ([deploy.md#compose-override](deploy.md#compose-override)) | |

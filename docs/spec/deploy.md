@@ -819,7 +819,7 @@ The peer address is never a security boundary: inside a container, a remote clie
 To make the pages public, with HTTPS from Caddy:
 
 1. In `.env`: `BIGBROTR_DOMAIN=bigbrotr.example.org` and `COMPOSE_PROFILES=proxy`. The name must point to the host, and ports 80 and 443 must reach it. `config check` exits 2 when the profile is on and the domain is empty.
-2. In `bigbrotr.toml`: `[serve] access = "public"`; `bigbrotr config check`. Its block `exposed` says what an anonymous reader will get and never get, the limits that protect the machine, and what holds for stored encrypted content ([config.md#config-check](config.md#config-check)): read it before step 3.
+2. In `bigbrotr.toml`: `[serve] access = "public"`; `bigbrotr config check`. Its block `exposed` says what an anonymous reader will get and never get, the limits that protect the machine, and which kinds are held back ([config.md#config-check](config.md#config-check)): read it before step 3.
 3. `bigbrotr config env`, then `docker compose up -d`. Caddy gets the certificate by itself and forwards to serve over the `edge` network.
 4. Check from another network: `curl -sI https://bigbrotr.example.org/` gives 200, and `curl -s https://bigbrotr.example.org/v1/status` gives 401.
 

@@ -3,7 +3,7 @@ Type: Feature
 Labels: critical
 Milestone: v0.3
 Lane: app, store-ops
-Depends on: v03-app-ops-texts
+Depends on: v03-app-ops-texts, v03-store-ops-operator-flags, v03-app-rebuild-command
 
 **Goal.** Before a command runs for minutes or hours, its plan says what a lost SSH session or Ctrl-C does.
 
