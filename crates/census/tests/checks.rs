@@ -26,6 +26,7 @@ use bigbrotr_net::addr::{CdnRanges, Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Header, Hostile, Rate, Refusal, Server};
+use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{CheckKind, CheckRow, Family, RoundRow, Tcp};
@@ -34,7 +35,8 @@ use tokio::sync::{mpsc, watch};
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
 const T0: i64 = 1_796_853_600_000;
-const MIN: i64 = 60_000;
+const SEC: i64 = 1_000;
+const MIN: i64 = 60 * SEC;
 /// One whole interval of 30 min: every `active` relay of a host of up to 30 relays is due once in it.
 const PERIOD: i64 = 30 * MIN;
 /// A wait on an event that never comes fails the test here: a hang guard, never a measure.
@@ -214,7 +216,7 @@ mod monitor {
                 .0
                 .insert(name.clone(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
             let url = format!("ws://{name}:{}", net.addr(i).port());
-            ids.push(relay(&db, &url, "active", "up").await);
+            ids.push(relay(&db, &url, "active", "unknown").await);
         }
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
@@ -229,8 +231,7 @@ mod monitor {
             }
             net.closed(3, "auth-required: this relay is for members");
         };
-        let going = Going(&clock);
-        let (checked, ()) = tokio::join!(census.round(&store, &going, T0, T0 + PERIOD), close);
+        let (checked, ()) = tokio::join!(census.round(&store, &clock, T0, T0 + PERIOD), close);
         let checked = checked.unwrap();
         let rows = by_relay(&checked);
         let of = |i: usize| {
@@ -515,17 +516,17 @@ mod counters {
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
         net.set_hostile(0, Some(refuse(429))).unwrap();
         net.set_hostile(11, Some(refuse(429))).unwrap();
-        // A slice of 1 min of period `p` that holds the offset of relay `i` and of no other relay, so only `i` is
-        // checked in it.
+        // The slice of 1 s from the check point of relay `i` in period `p`, which holds that of no other relay, so only
+        // `i` is checked in it.
         let alone = |i: usize, p: i64| {
-            (0..30)
-                .map(|k| T0 + p * PERIOD + k * MIN)
-                .find(|s| {
-                    ids.iter().enumerate().all(|(j, id)| {
-                        STILL.point(*id, OPEN_READ_MS, *s, s + MIN).is_some() == (j == i)
-                    })
-                })
-                .unwrap()
+            let from = T0 + p * PERIOD;
+            let points = ids
+                .iter()
+                .filter_map(|id| STILL.point(*id, OPEN_READ_MS, from, from + PERIOD));
+            let points: Vec<i64> = points.collect();
+            let slice = points[i]..points[i] + SEC;
+            assert_eq!(points.iter().filter(|at| slice.contains(at)).count(), 1);
+            slice.start
         };
         // The same run checks relay 11 in the next period; a new run, as after a clean restart, checks relay 0 in the
         // period after it.
@@ -535,7 +536,7 @@ mod counters {
         ] {
             clock.set(slice);
             let checked = census
-                .round(&store, &Going(&clock), slice, slice + MIN)
+                .round(&store, &Going(&clock), slice, slice + SEC)
                 .await
                 .unwrap();
             let rows = by_relay(&checked);
@@ -594,7 +595,7 @@ mod cadence {
     // to `unknown` (as `relay alias --none` makes it) gives a first round at once again. Source of truth:
     // docs/spec/census.md#life-cycle ("`active` · `unknown` ... first round as soon as possible"; the transition
     // `alias` → `active` · `unknown`: "the first round comes as soon as possible") and #pace rule 1; the rows of the
-    // rounds. The slices are chosen with `checks::due` so that no offset of either relay falls in them.
+    // rounds. The slices are chosen with `Installation::point` so that no offset of either relay falls in them.
     #[tokio::test]
     async fn unknown_first_at_once() {
         let db = TempDb::new().await;
@@ -991,8 +992,97 @@ mod retry {
     }
 }
 
+/// A census clock that goes on to the next check once each relay with a point up to now has its connection to `net`.
+struct AfterEach<'a> {
+    clock: &'a Manual,
+    net: &'a Handle,
+    points: Vec<i64>,
+}
+
+impl chain::Clock for AfterEach<'_> {
+    fn now_ms(&self) -> i64 {
+        self.clock.now()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let now = self.clock.now();
+            let started = self.points.iter().filter(|p| **p <= now).count();
+            let first = Instant::now();
+            while self.net.counters(0).upgrades.len() < started {
+                assert!(
+                    first.elapsed() < DEADLINE,
+                    "a check that started does not dial"
+                );
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            self.clock.set(now.max(at_ms));
+        })
+    }
+}
+
+// Property: the 300 relays with a check point in one round of 5 min, each on a host of its own, start their checks at
+// these points: each `open` and `read` row has the point of its relay as its `at`, inside the round, no second holds
+// more than 5 starts, and each relay gets one connection. Source of truth: docs/spec/census.md#pace, rule 1 ("its check
+// starts at that point of its round, not at the round start") and rule 6 (20 / 4 = 5 opens a second at the default
+// pace); the upgrades that the replay relay counted.
+#[tokio::test]
+async fn spread_inside_round() {
+    const SLICE: i64 = 5 * MIN;
+    let db = TempDb::new().await;
+    let net = Server::spawn(config(1, Vec::new())).await.unwrap();
+    let points: HashMap<u32, i64> = (1..)
+        .filter_map(|id| Some((id, STILL.point(RelayId(id), OPEN_READ_MS, T0, T0 + SLICE)?)))
+        .take(300)
+        .collect();
+    let ids: Vec<i32> = points.keys().map(|id| id.cast_signed()).collect();
+    db.postgres()
+        .execute(
+            "WITH h AS (INSERT INTO host (name, network) SELECT 'p' || id || '.test', 'clearnet' \
+                        FROM unnest($1::int[]) AS id RETURNING id, name) \
+             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) OVERRIDING SYSTEM VALUE \
+             SELECT r, 'ws://p' || r || '.test:' || $2, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' \
+             FROM unnest($1::int[]) AS r JOIN h ON h.name = 'p' || r || '.test'",
+            &[&ids, &net.addr(0).port().to_string()],
+        )
+        .await
+        .unwrap();
+    let local = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    let hosts = Fixed(
+        ids.iter()
+            .map(|id| (format!("p{id}.test"), local.clone()))
+            .collect(),
+    );
+    let clock = Manual::new(T0);
+    let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+    let store = db.store_as("census").await;
+    let each = AfterEach {
+        clock: &clock,
+        net: &net,
+        points: points.values().copied().collect(),
+    };
+    let checked = Checks::new(&dialer, STILL, None)
+        .round(&store, &each, T0, T0 + SLICE)
+        .await
+        .unwrap();
+
+    assert_eq!(checked.rows.len(), 600);
+    let mut starts: HashMap<i64, usize> = HashMap::new();
+    for r in &checked.rows {
+        assert_eq!((r.status, r.at_ms), (CheckStatus::Ok, points[&r.relay]));
+        assert!((T0..T0 + SLICE).contains(&r.at_ms));
+        if r.kind == CheckKind::Open {
+            *starts.entry(r.at_ms / SEC).or_default() += 1;
+        }
+    }
+    assert!(starts.values().all(|n| *n <= 5), "{starts:?}");
+    assert_eq!(net.counters(0).upgrades.len(), 300);
+}
+
 /// The rounds of `host::refused_wins` and `retry::pause_shared_by_roles`: one host refused by its relay `a` (429,
-/// `Retry-After: 120`) with two more relays `b` and `c`, and one host `other` paused by collect for 120 s.
+/// `Retry-After: 120`) with two more relays `b` and `c`, and one host `other` paused by collect for 120 s. No relay has
+/// had a round, so all are due at once in each.
 async fn pause_rounds() {
     let db = TempDb::new().await;
     let paths = vec![
@@ -1021,14 +1111,32 @@ async fn pause_rounds() {
     }
     let port = net.addr(3).port();
     // Registered in this order, so `a` has the lowest id and is checked first on its host.
-    let a = relay(&db, &format!("ws://paused.test:{port}/a"), "active", "up").await;
-    let b = relay(&db, &format!("ws://paused.test:{port}/b"), "active", "up").await;
-    let c = relay(&db, &format!("ws://paused.test:{port}/c"), "active", "up").await;
+    let a = relay(
+        &db,
+        &format!("ws://paused.test:{port}/a"),
+        "active",
+        "unknown",
+    )
+    .await;
+    let b = relay(
+        &db,
+        &format!("ws://paused.test:{port}/b"),
+        "active",
+        "unknown",
+    )
+    .await;
+    let c = relay(
+        &db,
+        &format!("ws://paused.test:{port}/c"),
+        "active",
+        "unknown",
+    )
+    .await;
     let other = relay(
         &db,
         &format!("ws://other.test:{}", net.addr(2).port()),
         "active",
-        "up",
+        "unknown",
     )
     .await;
     let upgrades = |i: usize| net.counters(i).upgrades.len();
@@ -1055,10 +1163,7 @@ async fn pause_rounds() {
         ),
     ];
 
-    let checked = census
-        .round(&store, &Going(&clock), T0, T0 + PERIOD)
-        .await
-        .unwrap();
+    let checked = census.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
     let rows = by_relay(&checked);
     assert_eq!(rows[&a.0][0].http_status, Some(429));
     for r in [b, c, other] {
@@ -1081,7 +1186,7 @@ async fn pause_rounds() {
     // 60 s later: both pauses run; nothing reaches either host.
     clock.set(T0 + MIN);
     let checked = census
-        .round(&store, &Going(&clock), T0 + MIN, T0 + MIN + PERIOD)
+        .round(&store, &clock, T0 + MIN, T0 + MIN + PERIOD)
         .await
         .unwrap();
     let rows = by_relay(&checked);
@@ -1097,7 +1202,7 @@ async fn pause_rounds() {
     net.set_hostile(3, None).unwrap();
     clock.set(T0 + 150_000);
     let checked = census
-        .round(&store, &Going(&clock), T0 + 150_000, T0 + 150_000 + PERIOD)
+        .round(&store, &clock, T0 + 150_000, T0 + 150_000 + PERIOD)
         .await
         .unwrap();
     let rows = by_relay(&checked);
@@ -1594,7 +1699,7 @@ mod pace {
         let db = TempDb::new().await;
         let (net, hosts, urls) = one_host().await;
         for url in &urls {
-            relay(&db, url.as_str(), "active", "up").await;
+            relay(&db, url.as_str(), "active", "unknown").await;
         }
         let clock = Stepped::new();
         let dialer = net_on(&db, clock.clone(), hosts, CdnRanges::default()).await;

@@ -43,7 +43,7 @@ async fn probed(w: &mut World, nets: [(&Handle, usize); 2]) -> [BTreeSet<usize>;
     ]
 }
 
-// Property: until 7 days of rounds exist, three probes in a row ask the first 9 lines of the seed list. After them they
+// Property: until 7 days of rounds exist, three probes in a row ask 9 lines of the seed list. After them they
 // ask the 9 relays on 9 hosts with the most answered checks of the census: not one that only the sockets of collect
 // answered for (it limits each fresh connection), not the second relay of a host, and not the relays that answered less.
 // Source of truth: docs/spec/census.md#canary ("Canary relays"); the connections that the replay relays counted, in
@@ -87,7 +87,6 @@ async fn pool_from_fresh_answers() {
     w.start().await;
 
     let nets = [(&seed_net, POOL + 2), (&net, 13)];
-    let first: BTreeSet<usize> = (0..POOL).collect();
     let mut from = T0;
     for k in 1..=14 {
         for i in [10, 11] {
@@ -101,13 +100,17 @@ async fn pool_from_fresh_answers() {
         if k == 13 {
             // The last rounds before the seventh day ends: 15 min in slices with no check.
             w.judge(from + SLICE_MS).await;
-            assert_eq!(probed(&mut w, nets).await, [first.clone(), BTreeSet::new()]);
+            let [seeds, relays] = probed(&mut w, nets).await;
+            assert_eq!((seeds.len(), relays.len()), (POOL, 0));
         }
         from = T0 + k * 12 * HOUR;
         w.judge(from).await;
     }
     w.judge(from + SLICE_MS).await;
-    assert_eq!(probed(&mut w, nets).await, [BTreeSet::new(), first]);
+    assert_eq!(
+        probed(&mut w, nets).await,
+        [BTreeSet::new(), (0..POOL).collect()]
+    );
     w.stop().await;
     assert!(rounds(&w).await.iter().all(|r| r.2 == "ok"));
 }
