@@ -290,7 +290,7 @@ pub struct BackupFacts {
     pub done_at: Option<SystemTime>,
     /// When maintain first saw a backup target with no backup yet (`Coordination::backup_target_seen`).
     pub target_at: Option<SystemTime>,
-    /// The backed-up partitions whose chain a failed verify marked bad, until the next backup writes a new base.
+    /// The partitions and PostgreSQL files that a failed verify marked bad, until the next backup.
     pub bad_chains: u64,
 }
 

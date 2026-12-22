@@ -1326,8 +1326,8 @@ async fn pre_backup_required() {
 }
 
 // Property: an installation that `restore` made needs no backup `pre-<version>` before the first migration after it:
-// the mark of the restore is newer than both ledgers, and the document names that backup. After that migration the
-// exception is over. Hostile: a mark older than the ledgers (a restore before the last migration), a mark with no
+// the mark of the restore is newer than both ledgers and every epoch, and the document names that backup. After that
+// migration, or once collect has written an epoch, the exception is over. Hostile: a mark older than the ledgers (a restore before the last migration), a mark with no
 // id, and a `restore` row that is not done are no such mark. The target is not read for an installation with the mark
 // (its closure fails here). Source of truth: docs/spec/deploy.md#upgrade, the job rows planted here, and the ledgers.
 #[tokio::test]
@@ -1374,6 +1374,25 @@ async fn restored_installation_needs_no_pre_backup() {
     assert_eq!(ch_versions(&db).await.len(), CLICKHOUSE.len());
 
     mark("'{\"id\": \"2026-12-18T1000Z\"}', 'done', now(), now()").await;
+    let epoch = async |n: i64, w: &str| {
+        db.postgres()
+            .batch_execute(&format!(
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({n}, 'collect', {w}, 20796, 1, 1)"
+            ))
+            .await
+            .unwrap();
+    };
+    epoch(1, "to_timestamp(1796774400)").await;
+    let doc = run(1, &gone, true).await.unwrap();
+    assert_eq!(doc.backup.result, BackupResult::Restored);
+    epoch(2, "now()").await;
+    let e = run(1, &here, false).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "collect wrote since the restore: {e}");
+    assert_eq!(ch_versions(&db).await.len(), CLICKHOUSE.len());
+    db.postgres()
+        .batch_execute("DELETE FROM batch WHERE epoch = 2")
+        .await
+        .unwrap();
     for plan in [true, false] {
         let doc = run(1, &gone, plan).await.unwrap();
         assert_eq!(doc.backup.result, BackupResult::Restored);

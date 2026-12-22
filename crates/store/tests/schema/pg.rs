@@ -982,7 +982,7 @@ async fn endpoint_rows() {
 
 // Property: the checkpoint rows of maintain and the jobs come back as written, one row per key, and a second write
 // replaces it: derived (with its month list), level_raise, invariant_day, alert_state. A backup proof sets chain_bad
-// when it fails and keeps it when it passes, until clear_chain_bad. The part snapshot is replaced whole, and a snapshot
+// when it fails and keeps it when it passes, until end_marks. The part snapshot is replaced whole, and a snapshot
 // with two parts of one key keeps the old one whole. A key past the size the index takes fails typed and writes
 // nothing. Source of truth: the DDL and rules of docs/spec/data.md#postgresql (backup_proof, part_snapshot) and the
 // rows read here with SQL.
@@ -1112,7 +1112,8 @@ async fn checkpoint_rows() {
         ]
     );
 
-    // backup_proof: a failed proof marks the chain, a passing one keeps the mark, a new base clears it.
+    // backup_proof: a failed proof marks the chain and a passing one keeps the mark; the mark of a PostgreSQL file ends
+    // with a good copy of it; the next backup ends every mark.
     let chain_bad = || async {
         pg.query_one(
             "SELECT result, chain_bad FROM backup_proof WHERE tbl = 'events' AND partition = '202612'",
@@ -1149,19 +1150,34 @@ async fn checkpoint_rows() {
         (r.get::<_, String>(0), r.get::<_, bool>(1)),
         (s("ok"), true)
     );
-    assert!(
-        backup_proof::clear_chain_bad(pg, "events", "202612")
-            .await
-            .unwrap()
-    );
-    assert!(
-        !backup_proof::clear_chain_bad(pg, "events", "202612")
-            .await
-            .unwrap()
-    );
+    let file = Proof {
+        tbl: s("pg:job"),
+        partition: String::new(),
+        ..proof.clone()
+    };
+    let marks = || async {
+        pg.query_one(
+            "SELECT string_agg(tbl, ',' ORDER BY tbl) FROM backup_proof WHERE chain_bad",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, Option<String>>(0)
+    };
+    backup_proof::put(pg, &file).await.unwrap();
+    assert_eq!(marks().await.as_deref(), Some("events,pg:job"));
+    let good = Proof {
+        result: backup_proof::Outcome::Ok,
+        ..file.clone()
+    };
+    backup_proof::put(pg, &good).await.unwrap();
+    assert_eq!(marks().await.as_deref(), Some("events"));
+    backup_proof::put(pg, &file).await.unwrap();
+    backup_proof::end_marks(pg).await.unwrap();
+    assert_eq!(marks().await, None);
     backup_proof::put(pg, &ok).await.unwrap();
-    assert!(!chain_bad().await.get::<_, bool>(1));
-    assert_eq!(dump(pg, "backup_proof").await.len(), 1);
+    assert_eq!(marks().await, None);
+    assert_eq!(dump(pg, "backup_proof").await.len(), 2);
 
     // Hostile: a partition id of 10,000 bytes that do not compress is past the largest key that the index takes.
     let before = dump(pg, "backup_proof").await;

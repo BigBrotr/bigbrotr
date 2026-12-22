@@ -1,5 +1,5 @@
 //! `backup_proof`: the last proof of each backed-up table partition (docs/spec/deploy.md#backup-verify). The verify
-//! step writes a proof; the next backup of a partition whose chain is bad starts a new base and clears the mark.
+//! step writes a proof; the next backup starts a new base for each partition whose chain is bad, and ends every mark.
 
 use std::time::SystemTime;
 
@@ -33,15 +33,16 @@ pub struct Proof {
     pub detail: Option<String>,
 }
 
-/// Writes `p` as the one row of its partition. A failed proof sets `chain_bad`; a proof that passes keeps it, since
-/// only a new base clears it (`clear_chain_bad`).
+/// Writes `p` as the one row of its partition. A failed proof sets `chain_bad`. A proof of a partition that passes keeps
+/// it, since only the next backup ends it (`end_marks`); a PostgreSQL file has no chain, so a good copy ends its mark.
 pub async fn put(c: &impl GenericClient, p: &Proof) -> Result<(), Error> {
     c.execute(
         "INSERT INTO backup_proof AS b (tbl, partition, backup, piece, cycle, proven_at, result, detail, chain_bad) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $7 = 'fail') \
          ON CONFLICT (tbl, partition) DO UPDATE SET backup = EXCLUDED.backup, piece = EXCLUDED.piece, \
            cycle = EXCLUDED.cycle, proven_at = EXCLUDED.proven_at, result = EXCLUDED.result, \
-           detail = EXCLUDED.detail, chain_bad = b.chain_bad OR EXCLUDED.chain_bad",
+           detail = EXCLUDED.detail, \
+           chain_bad = EXCLUDED.chain_bad OR (b.chain_bad AND b.tbl NOT LIKE 'pg:%')",
         &[
             &p.tbl,
             &p.partition,
@@ -58,18 +59,15 @@ pub async fn put(c: &impl GenericClient, p: &Proof) -> Result<(), Error> {
     Ok(())
 }
 
-/// A backup started a new base for the partition. Returns whether a mark was cleared.
-pub async fn clear_chain_bad(
-    c: &impl GenericClient,
-    tbl: &str,
-    partition: &str,
-) -> Result<bool, Error> {
-    let changed = c
-        .execute(
-            "UPDATE backup_proof SET chain_bad = false WHERE tbl = $1 AND partition = $2 AND chain_bad",
-            &[&tbl, &partition],
-        )
-        .await
-        .map_err(pg_error("clear a bad backup chain"))?;
-    Ok(changed == 1)
+/// The manifest of a new backup is complete, and its caller still holds the job lock `backup`, under which every mark is
+/// made: each marked partition has a new base in it, each PostgreSQL file is new, and a marked partition that it does
+/// not name has left the record. The next backup chains only on this manifest, so no bad chain grows.
+pub async fn end_marks(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute(
+        "UPDATE backup_proof SET chain_bad = false WHERE chain_bad",
+        &[],
+    )
+    .await
+    .map_err(pg_error("end the marks of the bad backup chains"))?;
+    Ok(())
 }

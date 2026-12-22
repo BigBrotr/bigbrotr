@@ -135,7 +135,7 @@ fn backup(s: &mut String, b: &BackupCheck, style: &Style) {
             style.ok()
         ),
         BackupResult::Restored => format!(
-            "{tag} not needed: restored from backup {}, no migration since",
+            "{tag} not needed: restored from backup {}, nothing written since",
             b.id.as_deref().map_or_else(|| DASH.to_owned(), inert_line)
         ),
         BackupResult::Missing => format!(

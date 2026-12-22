@@ -930,8 +930,9 @@ async fn ended_by(db: &TempDb, by: &str) -> std::time::SystemTime {
 // Property (docs/spec/flow.md#alerts, `BackupLate` and `BackupVerifyFailed`): `Coordination::backup_facts` on the rows
 // that real commands write. A target with no backup yet gives the first sight alone, a run gives its end, and a run
 // that fails keeps the end of the run before it. A verify that finds a damaged piece gives one bad chain; its own
-// job row, `done` and newer, is no backup. The next run writes a new base: its end, and no bad chain. Source of truth:
-// the commands run here, the byte flipped at the target, and the job rows by SQL.
+// job row, `done` and newer, is no backup. The next run ends the marks: of a partition by a new base, of a month that
+// left the record since its failed proof, and of a PostgreSQL file by the new file. Source of truth: the commands run
+// here, the bytes flipped at the target, the month dropped here, and the job rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_facts_of_real_runs() {
     let db = TempDb::new().await;
@@ -954,23 +955,34 @@ async fn backup_facts_of_real_runs() {
     assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 0));
     assert!(!c.backup_target_seen(seen).await.unwrap());
 
-    let bad = entry(&manifest(&target, &first.id).await, "events", "202412").clone();
-    let file = data_file(&target, &bad.piece).await;
-    damage(&target, &file, |b| {
-        let at = b.len() / 2;
-        b[at] ^= 0xFF;
-    })
-    .await;
+    let m = manifest(&target, &first.id).await;
+    let job = m.postgres.iter().find(|f| f.table == "job").unwrap();
+    let mut bad = vec![format!("backups/{}/{}", first.id, job.file)];
+    for partition in ["202411", "202412"] {
+        bad.push(data_file(&target, &entry(&m, "events", partition).piece).await);
+    }
+    for file in &bad {
+        damage(&target, file, |b| {
+            let at = b.len() / 2;
+            b[at] ^= 0xFF;
+        })
+        .await;
+    }
     let doc = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
     assert!(!doc.ok);
     assert!(ended_by(&db, "backup verify").await > first_end);
-    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 1));
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 3));
 
     // The same minute again: the id of the first backup is taken, so this run fails.
     run(db.store(), &target, plan(t0)).await.unwrap_err();
     assert!(ended_by(&db, "backup run").await > first_end);
-    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 1));
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 3));
 
+    db.clickhouse()
+        .query("ALTER TABLE events DROP PARTITION ID '202411'")
+        .execute()
+        .await
+        .unwrap();
     run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let second_end = ended_by(&db, "backup run").await;
     assert_eq!(c.backup_facts().await.unwrap(), facts(Some(second_end), 0));
