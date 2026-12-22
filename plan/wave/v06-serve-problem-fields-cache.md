@@ -1,18 +1,18 @@
-Title: Over HTTP each problem type has its status and its wait, and the cache headers follow the caller
+Title: A refused request names its quota, and the cache headers and the compression of an answer follow its reader
 Type: Feature
 Labels: critical
 Milestone: v0.6
-Lane: core, serve
-Depends on: #785, #797, v04-core-problem-wait-fits
+Lane: serve
+Locks: deps
+Depends on: #797
 
-**Goal.** A client learns from a refusal how long to wait, and a browser or a proxy keeps an answer only for the reader it was made for.
+**Goal.** A client learns from a refusal which quota it used and how long to wait, and a browser or a proxy keeps an answer only for the reader it was made for.
 
-**Context.** `docs/spec/api.md#errors` (the rows `rate-limited` with `quota`, `search-building`, `rank-unavailable`, `not-found` with `what` `ranking` and `route`; "The wait is in the body"), `#conventions` ("Headers": a weak `etag` of the body that the caller gets, `private, no-cache`, `public, max-age=60`, `no-store`, `HEAD`, compression, the RateLimit headers), `#res-rank`, `#search`. The body fields come from #v04-core-problem-wait-fits. Today a problem has no cache rule, so a proxy could give the `429` of one address to everyone.
+**Context.** `docs/spec/api.md#errors` (the row `rate-limited` with `quota`), `#conventions` ("Headers": the `etag` of the body that the caller gets, `private, no-cache`, `public, max-age=60`, `no-store`, compression, the RateLimit headers). The fields `quota` and `retry_after_s` of the document: #v04-core-problem-wait-fits. The front of `serve` (#785) writes `no-store` on every answer, a weak `etag` without `as_of_ms`, `304`, `HEAD` and `vary`. `zstd` is in the workspace, not yet in `crates/serve`.
 
-**Design.** `rate-limited` gains `quota` (`token`, `address`, `global`, `busy`) and `retry_after_s` equal to the `Retry-After` header. `search-building` (503, `progress`) is the answer of a search while the index is built; `rank-unavailable` (503, `state`) of a ranking with seeds and no converged run; no seeds is `404 not-found` with `what` `ranking`; an unknown path is `not-found` with `what` `route`. The header layer writes `cache-control` by the caller and the route: `private, no-cache` to a token; `public, max-age=60` to an anonymous `200`; `no-store` on every problem and every `ops` route. The `etag` is weak, computed from the body of the caller without `as_of_ms`, and for a statistic without `complete_to` and `rebuilding`. `HEAD` answers on every `GET` route; bodies are compressed with `zstd` or `gzip` by `accept-encoding`; the RateLimit headers go on token answers and on every `429`, not on an anonymous `200`. Ordinary cases: a `HEAD` of a route with a problem; a body under 1 KiB (not compressed). Out of scope: `vary` and other origins (#v06-serve-other-origins).
+**Design.** Each refusal of #797 fills `quota` (`token`, `address`, `global`). The front writes `cache-control` by the caller and the route: `private, no-cache` on the `200` of a token or a cookie; `public, max-age=60` on an anonymous `200`; `no-store` stays on every problem and on every `ops` route. The `etag` leaves out `complete_to` and `rebuilding` of a statistic too: a repeated read is new only when a number is. A body of 1 KiB or more is compressed with `zstd` when `accept-encoding` takes it, the one encoding beside none. Ordinary cases: `accept-encoding` with `zstd;q=0`; a `HEAD` of a compressed answer; a `304` with no body. Out of scope: other origins (#v06-serve-other-origins); `search-building` (#867), `rank-unavailable` (#891) and the quota `busy` (#893), which come with their routes.
 
 **Acceptance**
-- [ ] `problem::one_status_per_type_http`: every type of `api.md#errors` has its one status over HTTP; a `429` names its `quota` and has `retry_after_s` equal to its header; a third `rank?from=` of one caller is `busy`
-- [ ] `http::cache_rules`: a token answer has `private, no-cache` and a `304` on a repeat with its `etag`; an anonymous `200` has `public, max-age=60` and no RateLimit header; a `429`, a `401`, a `503` and `/v1/status` have `no-store`; no answer to a token has `public`
-- [ ] `http::etag_of_the_callers_body`: one `etag` across a change of `as_of_ms` and of `complete_to`; another for a token and for an anonymous reader when their bodies differ
-- [ ] `http::head_and_compression`: `HEAD` of every `GET` route answers its headers and no body; a body of 100 KiB with `accept-encoding: zstd` comes compressed and equal after decoding
+- [ ] `problem::quota_is_named`: the `429` of a token over its quota, of an address over its own and of all addresses over the cap have `quota` `token`, `address` and `global`, each with `retry_after_s` equal to its `Retry-After` header and with `no-store`
+- [ ] `http::cache_rules`: a token answer has `private, no-cache` and a `304` on a repeat with its `etag`, also after `complete_to` moved and no number did; an anonymous `200` has `public, max-age=60` and no RateLimit header; `/v1/status` has `no-store`; no answer to a token has `public`
+- [ ] `http::compression`: a body of 100 KiB comes as `zstd` for a client that takes it and equal after decoding, and plain for one that names only `gzip`; a body under 1 KiB comes plain

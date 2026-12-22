@@ -175,7 +175,8 @@ A name of this section is the name that a surface takes. Where a built document,
 | gift-wrap key | A key whose every stored event is a kind 1059 gift wrap. NIP-59 signs each wrap with a fresh random key, so such a key is not a person. Gift-wrap keys are counted apart and are in no author statistic. | `gift_wrap_key`, `gift_wrap_keys` | "gift-wrap keys are counted apart" | — | A W S | "anonymous key", "burner" |
 | kind | the kind number of an event | `kind`; `kinds` (a list) | "kind 1" | `--kinds 1,6,7` | all | `--kind` for a list |
 | kind class | `regular`, `replaceable`, `addressable` or `ephemeral`, as NIP-01 defines by kind number. Ephemeral kinds are `skip` unless a rule names them by number; then they are collected live only. | `class` in `config check` | the word | `config check --kinds` | C | "type" |
-| family (of kinds) | the group of a kind in the kind registry ([statistics.md](statistics.md)) | `family` | the family name | — | A W | "category", "type" |
+| family (of kinds) | the group of a kind in the kind registry ([statistics.md](statistics.md)) | `family` | the family name | `--family` | A W | "category", "type" |
+| kind registry | the shipped list that names each kind, its NIP and its family ([data.md#kind-registry](data.md#kind-registry)) | `bigbrotr.kinds/1` (`GET /v1/kinds`); `bb.kind_day` | "Kinds" | `kinds` | A C W S | "kind table", "catalogue" |
 | note · reply | an event of kind 1 · a note that replies (the test of [statistics.md#author-counts](statistics.md#author-counts)): `replies` is a part of `notes` | `notes`, `replies` (`counts`) | "note", "reply" | — | A W | "post" (a client word; the NIP-85 tag keeps `post_cnt`) |
 | storage level | How much of a kind is stored: `full` (everything), `lean` (no content; tags and signature stay), `meta` (id, author, kind, time, the tags `d` and `expiration`), `skip` (not stored). In the schema `meta = 10`, `lean = 20`, `full = 30`. The same names answer the `init` store question. | `level` | "kept", "kept without content", "not kept", with the word beside it | `level` | all | "tier", "mode"; "truncated", "redacted" (they state intent) |
 | encrypted kinds | The kinds whose content is ciphertext by their NIP (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234). The left side `encrypted` in `[collect.kinds]`, default `lean` ([config.md#encrypted](config.md#encrypted)). A storage group only: it decides what is stored, never what a session can prove, and it may grow with a release. | `[collect.kinds] encrypted` | "encrypted kind" | `init --store` | F W D | "private", "DM" |
@@ -321,11 +322,13 @@ A name of this section is the name that a surface takes. Where a built document,
 |---|---|---|---|---|---|---|
 | question | one statistic that the installation answers; named by what it asks | `bigbrotr.stats.<question>/1`; `/v1/stats/<question>` | the title of its page | `stats <question>` | A C W | "metric" (Prometheus has metrics), "report", "KPI" |
 | statistics index | the list of every question with its meaning, axis, periods, parameters and views | `bigbrotr.stats/1` (`GET /v1/stats`) | "Statistics" | `stats` | A C W S | "catalogue", "registry" (the relays have one) |
+| headline | the one number that stands for a question, and a total that belongs to no question; written once per closed insert day | `now` of the index; `bigbrotr.stats.summary/1` with `first` and `last`; `bb.headline_log` | the label of its field | `stats`, `stats summary` | A C W S | "KPI", "overview" |
 | meaning | one sentence that says what a document counts, on which axis, among what | `meaning` | the caption; "How it is counted" is the block around it | printed under the answer | A C W | "description" (every field has one), "methodology" |
 | params | every read parameter that an answer used, defaults included | `params` | — | the flags | A C | "options", "config" |
 | events (question) | distinct events seen, by `created_at` day, week or month and kind | `stats.events`; `bb.kind_day` | "Events seen" | `stats events` | A C W S X | "stored events" |
 | authors (question) | authors with an event whose `created_at` is in the period | `stats.authors`; item `authors` | "Keys that signed an event" | `stats authors` | A C W S X | `active-authors` ("active" is the word of user analytics); "users" |
-| replication | for each event of a month: on how many collected relays it was seen holding at any time; or held at the last audit; or over distinct content groups | `stats.replication`; `count_by`; items `relays_min`, `relays_max`, `events` | "relays seen holding at any time" | `stats replication --count-by` | A C W S X | "copies per event", "redundancy" (a word of value) |
+| author volume | how many authors signed an event of a kind, a NIP or a family in a month, and how the events are spread over them | `stats.author_volume`; `authors`, `in_no_other`, `top10_share`, `buckets`; `bb.author_volume_month` | "Keys that used it" | `stats author-volume` | A C W S | "users of a kind"; a sum of the authors of each kind (it counts a person once per kind) |
+| replication | for each event of a month: on how many collected relays it was seen holding at any time; or held at the last audit; or over distinct content groups | `stats.replication`; `count_by`; an item per month and kind: `one_relay_share`, `relays_p50`, `buckets` of `relays_min`, `relays_max`, `events` | "relays seen holding at any time" | `stats replication --count-by` | A C W S X | "copies per event", "redundancy" (a word of value) |
 | content group | Relays whose events of a month are contained in each other both ways (containment at least 0.99 in both directions, at least 10,000 shared events, start values). A relay count is also given over distinct content groups; one-way containment joins no group ([statistics.md#overlap](statistics.md#overlap)). | `groups {distinct_content_groups, joined}` | "content groups" | `stats overlap` | A C W | "mirror group", "cluster" |
 | overlap | for two relays and a month: the events seen on both | `stats.overlap`; `relay_a`, `relay_b`, `shared`, `jaccard`, `a_in_b`, `b_in_a` | "the events of A are also on B" | `stats overlap --relay-a --relay-b` | A C W S X | "similarity", "copies of each other" |
 | removals | the sightings of a relay that are gone, by removal cause, with the ids audited | `removals {…, audited, unexplained_share}` | "Gone with no cause in the record" for `unexplained` | `relay show`, `stats relay` | A C W S | "loss", "deleted events" |
@@ -447,8 +450,12 @@ client accepts a value that it does not know.
 | outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_covered`, `below_retention` | yes |
 | missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_kept_per_insert_day`, `over_budget` | yes |
 | statistics theme | `theme` of `bigbrotr.stats/1` | the tokens of the themes of [web.md#stats-index](web.md#stats-index), their one home | yes |
-| token scope | the fourth field of a line of the tokens file; `access` of a route | `read`, `ops` (and `public` for a route) | no |
+| route access | `access` of a route in `bigbrotr.index/1` | `public`, `ops` | no |
 | period | `params.period` | `day`, `week`, `month` | no |
+| kind class | `class` of `bigbrotr.kinds/1` | `regular`, `replaceable`, `addressable`, `ephemeral` | no |
+| kind family | `family` | the words of [data.md#kind-registry](data.md#kind-registry), their one home | yes |
+| key of an item | `by` of `events` and `author-volume` | `kind`, `nip`, `family`, `all` | yes |
+| headline change | `what` of `changes` | `revised`, `coverage_fell` | yes |
 | replication count | `count_by` | `seen_at_any_time`, `held_at_last_audit`, `content_groups` | yes |
 | count basis | `basis` | `distinct_ids`, `statistics` | yes |
 | provenance | `provenance` | `all`, `off` | no |
@@ -459,7 +466,7 @@ client accepts a value that it does not know.
 | alert state | `state` | `firing`, `resolved` | no |
 | setup id · state | `setup[].id`, `.state` | `backup`, `notify`, `heartbeat` · `none`, `off` | yes |
 | access mode | `access_mode` | `private`, `public` | no |
-| token scope | the tokens file | `read`, `ops` | yes |
+| token scope | the fourth field of a line of the tokens file | `read`, `ops` | yes |
 | rank state | `rank_state`, `surfaces.rank` | `ready`, `no_seeds`, `no_converged_run`, `over_memory_bound`, `not_in_graph` | yes |
 | export format | `--format` | `parquet`, `jsonl`; `csv` for one list or one statistic | yes |
 | view family | `bb.help.family` | `lookup`, `statistics`, `scan` | no |
