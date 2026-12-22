@@ -719,6 +719,66 @@ fn value_without_source_is_null() {
     assert_eq!(schema_errors("problem", &value), Vec::<String>::new());
 }
 
+/// Property: the problem of `invalid-filter` lists each refused field in `errors`, each `field` cut at 256 characters,
+/// and a problem of another type has no `errors` key. Source of truth: the example and the echo rule of
+/// api.md#errors.
+#[test]
+fn problem_errors() {
+    let text = example(
+        "api.md",
+        "errors",
+        "$ curl -s 'http://localhost:7070/v1/events?kinds=70000",
+    );
+    let doc: ProblemDoc = serde_json::from_str(&text).unwrap();
+    let fields: Vec<&str> = doc.errors.iter().map(|e| e.field.as_str()).collect();
+    assert_eq!(fields, ["kinds", "limit"]);
+    let back = serde_json::to_string(&doc).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Ordered>(&back).unwrap(),
+        serde_json::from_str::<Ordered>(&text).unwrap()
+    );
+    let value: Value = serde_json::from_str(&back).unwrap();
+    assert_eq!(schema_errors("problem", &value), Vec::<String>::new());
+
+    // A field name is input: characters are counted, not bytes, 256 of them stay whole, and what JSON escapes comes
+    // back as it was.
+    let hostile = "\"\n\u{1b}[31m\u{202e}";
+    let (long, whole) = ("é".repeat(257), "x".repeat(256));
+    let problem = ProblemDoc {
+        errors: [long.as_str(), &whole, hostile, ""]
+            .map(|f| bigbrotr_core::doc::ProblemField::new(f, "an unknown field".into()))
+            .to_vec(),
+        ..ProblemDoc::new(
+            "invalid-filter",
+            "The filter is not valid".into(),
+            400,
+            "4 unknown fields".into(),
+            Vec::new(),
+        )
+    };
+    let value: Value = serde_json::from_str(&serde_json::to_string(&problem).unwrap()).unwrap();
+    let entry = |field: &str| json!({ "field": field, "reason": "an unknown field" });
+    assert_eq!(
+        value["errors"],
+        json!([
+            entry(&"é".repeat(256)),
+            entry(&whole),
+            entry(hostile),
+            entry("")
+        ])
+    );
+    assert_eq!(schema_errors("problem", &value), Vec::<String>::new());
+
+    // `query-too-broad`: no key, not an empty list; `null` is no list.
+    let mut broad: Value =
+        serde_json::from_str(&round_trip("problem", &golden("problem")).unwrap()).unwrap();
+    assert_eq!(broad["type"], "/docs/problems#query-too-broad");
+    assert!(broad.get("errors").is_none());
+    broad["errors"] = Value::Null;
+    assert!(round_trip("problem", &broad.to_string()).is_err());
+    assert!(!schema_errors("problem", &broad).is_empty());
+}
+
 /// The items of the sightings page for the words `absent` and `unknown`: the `jq -c '.items[]'` lines of
 /// api.md#res-sightings.
 #[test]

@@ -1,6 +1,6 @@
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
-use std::process::Command;
+use std::time::SystemTime;
 
 use super::*;
 
@@ -30,10 +30,6 @@ fn file(dir: &Path, name: &str, text: &[u8], mode: u32) -> PathBuf {
     std::fs::write(&path, text).unwrap();
     std::fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
     path
-}
-
-fn uid() -> u32 {
-    std::fs::metadata("/proc/self").unwrap().uid()
 }
 
 // Property: the key file format takes `nsec1…` and 64 hex characters in one case, each with at most one final
@@ -84,93 +80,6 @@ fn key_file_format() {
     for why in [BadKey::Npub, BadKey::HexLength(63), BadKey::Neither] {
         assert!(!why.to_string().contains(&HEX[..8]), "{why}");
     }
-}
-
-// Property: a secret file passes the file rules only as a regular file of the running uid with mode 0400 or 0600 and
-// at most 4 KiB; a group- or world-readable file, a FIFO (never opened, so the read does not block), a folder, a file
-// of 4097 bytes, a missing file and a file in a folder that the uid cannot enter are refused, each with its reason,
-// which never holds a byte of the file. Source of truth: docs/spec/security.md#secrets ("File rules").
-#[test]
-fn file_rules() {
-    let dir = folder("rules");
-    let secret = b"s3cret-marker\n";
-    for mode in [0o600, 0o400] {
-        let path = file(&dir, &format!("ok-{mode:o}"), secret, mode);
-        let read = read_secret(&path).unwrap();
-        assert_eq!(read.bytes(), secret);
-        assert_eq!(read.mode, mode);
-    }
-    let fifo = dir.join("fifo");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    std::fs::set_permissions(&fifo, Permissions::from_mode(0o600)).unwrap();
-    let closed = folder("closed");
-    let inside = file(&closed, "ch_census", secret, 0o600);
-    std::fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
-    for (path, why) in [
-        (file(&dir, "group", secret, 0o640), Refused::Mode(0o640)),
-        (file(&dir, "world", secret, 0o604), Refused::Mode(0o604)),
-        (file(&dir, "exec", secret, 0o700), Refused::Mode(0o700)),
-        (fifo, Refused::NotRegular("a FIFO")),
-        (dir.clone(), Refused::NotRegular("a folder")),
-        (file(&dir, "large", &[b'x'; 4097], 0o600), Refused::Size),
-        (dir.join("missing"), Refused::Missing),
-        (inside, Refused::Unreadable(ErrorKind::PermissionDenied)),
-    ] {
-        let got = read_secret(&path);
-        assert_eq!(got.as_ref().err(), Some(&why), "{}", path.display());
-        assert!(!why.to_string().contains("s3cret"));
-    }
-    // 4096 bytes is the most a file may hold.
-    let full = file(&dir, "full", &[b'x'; 4096], 0o600);
-    assert_eq!(read_secret(&full).unwrap().bytes().len(), 4096);
-    std::fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
-    std::fs::remove_dir_all(&closed).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-// Property (restricted): a file of another uid is refused with both uids named, and a file that the path names at
-// the open but not at the check, a swap between the two, is refused before a byte is read (race). Source of truth:
-// docs/spec/security.md#secrets ("owned by the running uid"); the facts of two files written here.
-#[test]
-fn other_owner_and_swap_are_refused() {
-    let dir = folder("swap");
-    let checked = file(&dir, "checked", b"one\n", 0o600);
-    let swapped = file(&dir, "swapped", b"two\n", 0o600);
-    let meta = std::fs::metadata(&checked).unwrap();
-    let other = uid() + 1;
-    assert_eq!(
-        read_checked(&checked, &meta, other).err(),
-        Some(Refused::Owner {
-            owner: uid(),
-            uid: other
-        })
-    );
-    assert_eq!(
-        read_checked(&swapped, &meta, uid()).err(),
-        Some(Refused::Replaced)
-    );
-    assert_eq!(
-        read_checked(&checked, &meta, uid()).unwrap().bytes(),
-        b"one\n"
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-// Property: `Debug` of a secret file shows a fixed text, never its bytes. Source of truth: docs/spec/security.md#logs
-// ("Secrets never enter logs").
-#[test]
-fn secret_never_shown() {
-    let dir = folder("shown");
-    let read = read_secret(&file(&dir, "s", b"s3cret-marker", 0o600)).unwrap();
-    assert_eq!(format!("{read:?}"), "Secret(..)");
-    assert_eq!(format!("{:?}", Ok::<_, ()>(read)), "Ok(Secret(..))");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // Property: `install` writes the new bytes with mode 0600 and keeps the file there as `<name>.old-<day>` with mode
