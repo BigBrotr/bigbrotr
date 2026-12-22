@@ -41,7 +41,8 @@ const OWN: [&str; 2] = ["collect", "census"];
 
 /// The database `t_<unix>_<random>` in both engines. `Drop` removes everything whose name starts with that name: the
 /// pair, its companions (`<name>_verify` of `backup verify`), the users of the pair, and the grants on all of them,
-/// never a shared user or a role. Then it removes a few leftovers of killed tests (`leftovers`). It holds one PostgreSQL
+/// never a shared user or a role. Then it removes a few leftovers of killed tests (`leftovers`). All that is done before
+/// it returns with no runtime around it, before the runtime ends inside one (`Removal`). It holds one PostgreSQL
 /// connection and one ClickHouse client; the admin connections live only while the pair is made or removed, so a test
 /// holds at most 2 connections per engine.
 pub struct TempDb {
@@ -560,18 +561,40 @@ impl Drop for TempDb {
         );
         // Drop cannot await, and the runtime of a test is often single-threaded: the pair is removed on a thread with a
         // runtime of its own. A failure only leaves the pair for a later test, which removes it after 24 h.
-        let removed = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?;
-            rt.block_on(remove(&name, &ch, &pg))
-        })
-        .join();
-        match removed {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => eprintln!("TempDb {}: not removed: {e}", self.name),
-            Err(_) => eprintln!(
+        let removal = Removal {
+            name: self.name.clone(),
+            thread: Some(std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                rt.block_on(remove(&name, &ch, &pg))
+            })),
+        };
+        // Never wait on a thread of the runtime: PostgreSQL runs DROP DATABASE only once every backend of the server
+        // has taken its barrier, and a backend in its login takes it only after the answer of its client, which can be
+        // another task of this thread. Each would wait for the other until `authentication_timeout`, 60 s. With no
+        // runtime around it, `removal` ends here, and the drop waits.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || drop(removal));
+        }
+    }
+}
+
+/// The thread that removes a pair. Its drop waits for that thread. A runtime waits at its end for a blocking task that
+/// runs, and drops one that it has not started, so a task that holds this value keeps the runtime until the pair is
+/// gone in both cases.
+struct Removal {
+    name: String,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+impl Drop for Removal {
+    fn drop(&mut self) {
+        match self.thread.take().map(std::thread::JoinHandle::join) {
+            None | Some(Ok(Ok(()))) => {}
+            Some(Ok(Err(e))) => eprintln!("TempDb {}: not removed: {e}", self.name),
+            Some(Err(_)) => eprintln!(
                 "TempDb {}: not removed: the remove thread panicked",
                 self.name
             ),
