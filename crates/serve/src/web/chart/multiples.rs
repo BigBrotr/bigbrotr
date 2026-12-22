@@ -26,13 +26,15 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> H
         charts: Vec<Multiple<'a>>,
         /// The first and the last period of every chart.
         ends: (String, String),
+        /// What the one axis of all of them is.
+        below: Html,
     }
     struct Multiple<'a> {
         name: &'a str,
-        last: String,
+        last: Html,
         svg: Html,
         /// The largest value and its period.
-        largest: Option<(String, String)>,
+        largest: Option<(Html, String)>,
     }
     let (columns, n) = named(series);
     if n == 0 {
@@ -42,9 +44,9 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> H
     let charts = columns.iter().zip(&drawings).enumerate();
     let charts = charts.map(|(i, ((name, values), drawing))| {
         let known = values.iter().enumerate();
-        let known = known.filter_map(|(k, v)| v.number().map(|v| (k, v)));
+        let known = known.filter_map(|(k, value)| Some((k, value, value.number()?)));
         // the first one of equal values
-        let largest = known.reduce(|most, next| if next.1 > most.1 { next } else { most });
+        let largest = known.reduce(|most, next| if next.2 > most.2 { next } else { most });
         Multiple {
             name,
             last: values.last().map(said).unwrap_or_default(),
@@ -53,26 +55,39 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> H
                 &format!("{}-{i}", frame.id),
                 &format!("{}: {name}", frame.what),
             ),
-            largest: largest.map(|(k, most)| (number(most), plot.x.key(k))),
+            largest: largest.map(|(k, most, _)| (said(most), plot.x.key(k))),
         }
     });
     let body = Html::of(&Multiples {
         unit: plot.unit,
         charts: charts.collect(),
         ends: (plot.x.key(0), plot.x.key(n - 1)),
+        below: plot.x.words(plot.period, n),
     });
     let numbers = numbers(frame, plot, n, &columns);
     figure(frame, key(frame, hatches(&drawings)), body, numbers)
 }
 
-/// The last value in words, or why there is none.
-fn said(value: &Value) -> String {
-    match value {
-        Value::Whole(v) => number(*v),
-        Value::Part(v, _) => format!("{} so far", number(*v)),
-        Value::Low(v) => format!("{}, {LOW}", number(*v)),
-        Value::None(words) => (*words).to_owned(),
+/// A value with the words that it never stands without, or why there is none.
+fn said(value: &Value) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r#"{% if let Some(number) = number %}<span class="d">{{ number }}</span>{% endif %}{{ words }}"#,
+        ext = "html"
+    )]
+    struct Said {
+        number: Option<String>,
+        words: String,
     }
+    Html::of(&Said {
+        number: value.number().map(number),
+        words: match value {
+            Value::Whole(_) => String::new(),
+            Value::Part(..) => " so far".to_owned(),
+            Value::Low(_) => format!(", {LOW}"),
+            Value::None(words) => (*words).to_owned(),
+        },
+    })
 }
 
 fn draw(plot: &Plot<'_>, column: &Column, n: usize) -> Drawing {

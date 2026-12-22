@@ -9,8 +9,8 @@
 <rect {% match x %}{% when Across::Share(from, width) %}x="{{ from }}" width="{{ width }}"{% when Across::Pixels(at, width, anchor) %}x="{{ at }}" width="{{ width }}"{% match anchor %}{% when Anchor::Start %}{% when Anchor::Middle %} transform="translate(-{{ width.half() }} 0)"{% when Anchor::End %} transform="translate(-{{ width }} 0)"{% endmatch %}{% endmatch %} y="{{ y }}" height="{{ height }}" class="{{ class }}"{% if class.starts_with("hatchbox") %} fill="url(#pat-{{ id }})"{% endif %}{% if title.is_empty() %}/>{% else %}><title>{{ title }}</title></rect>{% endif %}
 {%- when Mark::Dot { x, y, radius, class, title } -%}
 <svg x="{{ x }}" y="{{ y }}" width="1" height="1" overflow="visible" class="{{ class }}"><title>{{ title }}</title><circle r="{{ radius }}" class="mk"/></svg>
-{%- when Mark::Lines { y, height, paths } -%}
-<svg x="0" y="{{ y }}" width="100%" height="{{ height }}" viewBox="0 0 {{ FIELD }} {{ FIELD }}" preserveAspectRatio="none" overflow="visible">{% for (class, d) in paths %}<path d="{{ d }}" class="{{ class }}"/>{% endfor %}</svg>
+{%- when Mark::Paths { y, height, paths } -%}
+<svg x="0" y="{{ y }}" width="100%" height="{{ height }}" viewBox="0 0 {{ FIELD }} {{ FIELD }}" preserveAspectRatio="none" overflow="visible">{% for path in paths %}<path d="{{ path.d }}" class="{{ path.class }}"{% if path.title.is_empty() %}/>{% else %}><title>{{ path.title }}</title></path>{% endif %}{% endfor %}</svg>
 {%- when Mark::Text(text) -%}
 <text x="{{ text.x }}"{% if text.dx.0 != 0.0 %} dx="{{ text.dx }}"{% endif %} y="{{ text.y }}"{% match text.anchor %}{% when Anchor::Start %}{% when Anchor::Middle %} text-anchor="middle"{% when Anchor::End %} text-anchor="end"{% endmatch %}{% if !text.class.is_empty() %} class="{{ text.class }}"{% endif %}>
 {%- for (class, words) in text.parts -%}

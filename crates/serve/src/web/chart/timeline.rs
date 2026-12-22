@@ -3,7 +3,9 @@
 use bigbrotr_core::Method;
 
 use super::axis::{self, Tick, index};
-use super::draw::{Across, Anchor, Drawing, FIELD, Mark, NAME, Part, Pc, Px, Text, cut, width};
+use super::draw::{
+    Across, Anchor, Drawing, FIELD, Mark, NAME, Part, Path, Pc, Px, Text, cut, width,
+};
 use super::{Cell, Frame, Head, Panel, both, figure, message, no_rows, table};
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
@@ -37,7 +39,7 @@ pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -
         .collect();
     let body = if live.is_empty() {
         message(
-            "No live sighting.",
+            "No live sighting to draw.",
             "The time of a history sighting says when this installation asked, not when the event came.",
         )
     } else {
@@ -249,10 +251,10 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
             let x = Px(log.place(*delay) * FIELD);
             format!("M{x} 0 L{x} {FIELD}")
         });
-        drawing.marks.push(Mark::Lines {
+        drawing.marks.push(Mark::Paths {
             y: Px(track - 5.0),
             height: Px(10.0),
-            paths: vec![(
+            paths: vec![Path::line(
                 "line c-live".to_owned(),
                 marks.collect::<Vec<_>>().join(" "),
             )],

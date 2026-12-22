@@ -132,13 +132,37 @@ pub(super) enum Mark {
         class: String,
         title: String,
     },
-    /// Lines in a field of `FIELD` by `FIELD` over the plot: a class and a path each.
-    Lines {
+    /// Lines or areas in a field of `FIELD` by `FIELD` over the plot.
+    Paths {
         y: Px,
         height: Px,
-        paths: Vec<(String, String)>,
+        paths: Vec<Path>,
     },
     Text(Text),
+}
+
+pub(super) struct Path {
+    pub class: String,
+    pub d: String,
+    /// What each piece of it stands for, where it draws the marks of many periods in one element.
+    pub title: &'static str,
+}
+
+impl Path {
+    pub(super) fn line(class: String, d: String) -> Path {
+        Path {
+            class,
+            d,
+            title: "",
+        }
+    }
+}
+
+/// A box as a piece of a path: `from..to` along the plot and `top..floor` down it, in fractions.
+pub(super) fn block((from, to): (f64, f64), (top, floor): (f64, f64)) -> String {
+    let [from, to] = [from, to].map(|x| trimmed(x * FIELD, 1));
+    let [top, floor] = [top, floor].map(|y| trimmed(y * FIELD, 1));
+    format!("M{from} {floor}V{top}H{to}V{floor}Z")
 }
 
 /// Words at a place of the plot, moved by `dx`.
@@ -198,6 +222,14 @@ impl Drawing {
             unnamed: Vec::new(),
             scale: "",
             taken: Vec::new(),
+        }
+    }
+
+    /// The words over the drawing: what its axis counts, and what a tick with a letter means.
+    pub(super) fn above(&self, unit: &str) -> Html {
+        match self.scale {
+            "" => Html::text(unit),
+            letter => Html::text(&format!("{unit}; {letter}")),
         }
     }
 
@@ -315,6 +347,25 @@ impl Drawing {
         }
     }
 
+    /// The hatch over `from..to` (fractions of the plot).
+    pub(super) fn hatch(
+        &mut self,
+        (from, to): (f64, f64),
+        (top, height): (f64, f64),
+        title: String,
+    ) {
+        let x = self
+            .widened((from, to), HATCH_MIN)
+            .unwrap_or(Across::Share(Pc(from), Pc(to - from)));
+        self.marks.push(Mark::Rect {
+            x,
+            y: Px(top),
+            height: Px(height),
+            class: "hatchbox",
+            title,
+        });
+    }
+
     /// The hatched band of the periods `from..to` (fractions of the plot) that have no value, over the whole height,
     /// with its words over it, where the drawing has room for them there.
     pub(super) fn gap(
@@ -326,16 +377,7 @@ impl Drawing {
         title: String,
     ) {
         let middle = Pc(f64::midpoint(from, to));
-        let x = self
-            .widened((from, to), HATCH_MIN)
-            .unwrap_or(Across::Share(Pc(from), Pc(to - from)));
-        self.marks.push(Mark::Rect {
-            x,
-            y: Px(top),
-            height: Px(height),
-            class: "hatchbox",
-            title,
-        });
+        self.hatch((from, to), (top, height), title);
         if top > OVER && self.beside(middle, top - OVER, "note", &[("", words.to_owned())]) {
             self.marks.push(Mark::Vertical {
                 x: middle,

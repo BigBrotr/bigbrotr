@@ -1,7 +1,7 @@
 //! A cumulative curve: how many things, the largest first, hold together how much of the whole.
 
 use super::axis::{self, Tick};
-use super::draw::{Anchor, Drawing, FIELD, Mark, Part, Pc, Px, Scale, Text, cut, width};
+use super::draw::{Anchor, Drawing, FIELD, Mark, Part, Path, Pc, Px, Scale, Text, cut, width};
 use super::lines::colour;
 use super::stacked::PARTS;
 use super::{Cell, Frame, Head, NO_NUMBER, Panel, both, figure, key, no_rows, table};
@@ -206,8 +206,9 @@ fn draw(drawn: &Drawn<'_>, narrow: bool) -> Drawing {
     scale.grid(&mut drawing);
     let many = drawn.many();
     let paths = drawn.curves.iter().enumerate();
-    let paths = paths.map(|(i, curve)| (format!("line {}", colour(i, many)), path(drawn, curve)));
-    drawing.marks.push(Mark::Lines {
+    let paths =
+        paths.map(|(i, curve)| Path::line(format!("line {}", colour(i, many)), path(drawn, curve)));
+    drawing.marks.push(Mark::Paths {
         y: Px(TOP),
         height: Px(scale.height),
         paths: paths.collect(),

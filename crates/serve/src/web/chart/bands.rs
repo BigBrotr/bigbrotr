@@ -5,7 +5,8 @@ use bigbrotr_core::doc::Window;
 use bigbrotr_core::{Method, session::Status};
 
 use super::axis::Tick;
-use super::draw::{Anchor, Drawing, Form, HATCH_MIN, Mark, Pc, Px, Text};
+use super::draw::{Drawing, Form, HATCH_MIN, Mark, Pc, Px};
+use super::strips::{names, strips};
 use super::{Cell, Frame, Head, figure, key, no_rows, table};
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
@@ -56,12 +57,20 @@ struct Span {
 pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"<div class="strips">{% for (relay, method, covered, line) in rows %}<div class="strip"><p class="strip-l">{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}<code>{{ method }}</code> {{ covered }} covered</p>{{ line }}</div>{% endfor %}<div class="strip"><p class="strip-l"></p>{{ years }}</div></div><p class="chart-x"><code>created_at</code> (UTC), <span class="d nowrap">{{ from }}</span> to <span class="d nowrap">{{ to }}</span></p>"#,
+        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}<code>{{ method }}</code> {{ covered }} covered"#,
         ext = "html"
     )]
-    struct Strips {
-        rows: Vec<(Option<String>, &'static str, Html, Html)>,
-        years: Html,
+    struct Words {
+        relay: Option<String>,
+        method: &'static str,
+        covered: Html,
+    }
+    #[derive(Template)]
+    #[template(
+        source = r#"<code>created_at</code> (UTC), <span class="d nowrap">{{ from }}</span> to <span class="d nowrap">{{ to }}</span>"#,
+        ext = "html"
+    )]
+    struct Below {
         from: String,
         to: String,
     }
@@ -70,15 +79,18 @@ pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Html {
     }
     let drawn = band_lines(frame, axis, bands);
     let rows = bands.iter().zip(drawn.lines).map(|(band, line)| {
-        let relay = band.relay.map(fmt::visible);
-        (relay, band.method.as_str(), fmt::share(band.covered), line)
+        let words = Words {
+            relay: band.relay.map(fmt::visible),
+            method: band.method.as_str(),
+            covered: fmt::share(band.covered),
+        };
+        (Html::of(&words), line)
     });
-    let body = Html::of(&Strips {
-        rows: rows.collect(),
-        years: drawn.years,
+    let below = Html::of(&Below {
         from: fmt::day(day(axis.0)),
         to: fmt::day(day(axis.1)),
     });
+    let body = strips(rows.collect(), drawn.years, below);
     figure(frame, drawn.key, body, drawn.numbers)
 }
 
@@ -129,7 +141,7 @@ pub fn band_lines(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Ba
     Bands {
         key: key(frame, parts.map(|(f, w)| (f, w.to_owned())).collect()),
         lines,
-        years: years(&ticks),
+        years: names(&ticks, SMALLEST),
         numbers: table(
             frame,
             head.map(|name| Head::Words(name.to_owned())).collect(),
@@ -260,38 +272,6 @@ fn ticks(axis: (u64, u64)) -> Vec<Tick> {
         })
     });
     ticks.collect()
-}
-
-/// The names of the ticks under the bands, or over them in the head of a column. The words of the chart say the axis to
-/// a reader who does not see it.
-fn years(ticks: &[Tick]) -> Html {
-    #[derive(Template)]
-    #[template(
-        source = r#"<svg class="ch ch-yticks" width="100%" height="16" aria-hidden="true">{% for text in texts %}<text x="{{ text.x }}" y="{{ text.y }}" class="{{ text.class }}"{% if text.anchor == Anchor::Middle %} text-anchor="middle"{% else if text.anchor == Anchor::End %} text-anchor="end"{% endif %}>{% for (_, words) in text.parts %}{{ words }}{% endfor %}</text>{% endfor %}</svg>"#,
-        ext = "html"
-    )]
-    struct Years {
-        texts: Vec<Text>,
-    }
-    let texts = ticks.iter().map(|tick| {
-        let parts = vec![("tick", tick.label.clone())];
-        let half = super::draw::width(&parts) / 2.0;
-        Text {
-            x: Pc(tick.at),
-            dx: Px(0.0),
-            y: Px(12.0),
-            anchor: match tick.at * SMALLEST {
-                x if x < half => Anchor::Start,
-                x if x > SMALLEST - half => Anchor::End,
-                _ => Anchor::Middle,
-            },
-            class: "tick",
-            parts,
-        }
-    });
-    Html::of(&Years {
-        texts: texts.collect(),
-    })
 }
 
 /// The day of a `created_at`, since 1970-01-01.

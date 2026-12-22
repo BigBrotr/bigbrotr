@@ -2,7 +2,7 @@
 
 use super::axis::{centre, index};
 use super::draw::{
-    Across, Anchor, Drawing, FIELD, Mark, Part, Pc, Px, Scale, Text, cut, spread, width,
+    Across, Anchor, Drawing, FIELD, Mark, Part, Path, Pc, Px, Scale, Text, cut, spread, width,
 };
 use super::{
     Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
@@ -122,12 +122,18 @@ pub(super) fn draw(
     for (i, points) in points.iter().enumerate() {
         let class = colour(i, many);
         if !many {
-            paths.push((format!("area {class}"), path(points, n, scale.top, true)));
+            paths.push(Path::line(
+                format!("area {class}"),
+                path(points, n, scale.top, true),
+            ));
         }
-        paths.push((format!("line {class}"), path(points, n, scale.top, false)));
+        paths.push(Path::line(
+            format!("line {class}"),
+            path(points, n, scale.top, false),
+        ));
     }
-    paths.retain(|(_, d)| !d.is_empty());
-    drawing.marks.push(Mark::Lines {
+    paths.retain(|path| !path.d.is_empty());
+    drawing.marks.push(Mark::Paths {
         y: Px(TOP),
         height: Px(scale.height),
         paths,

@@ -1,7 +1,7 @@
 <p class="chart-y">{{ unit }}; each chart has a scale of its own from 0</p><div class="ch-mults">
 {%- for chart in charts -%}
-<div class="mult"><p class="mult-h"><b class="strip-l">{{ chart.name }}</b> <span class="d">{{ chart.last }}</span></p>{{ chart.svg }}<p class="mult-x"><span class="d">{{ ends.0 }}</span>
-{%- if let Some((most, period)) = chart.largest -%}<span>largest <span class="d">{{ most }}</span>, <span class="d nowrap">{{ period }}</span></span>{%- endif -%}
+<div class="mult"><p class="mult-h"><b class="strip-l">{{ chart.name }}</b> <span>{{ chart.last }}</span></p>{{ chart.svg }}<p class="mult-x"><span class="d">{{ ends.0 }}</span>
+{%- if let Some((most, period)) = chart.largest -%}<span>largest {{ most }}, <span class="d nowrap">{{ period }}</span></span>{%- endif -%}
 <span class="d">{{ ends.1 }}</span></p></div>
 {%- endfor -%}
-</div>
+</div><p class="chart-x">{{ below }}</p>

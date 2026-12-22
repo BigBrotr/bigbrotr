@@ -18,6 +18,7 @@ mod multiples;
 mod ranked;
 mod spark;
 mod stacked;
+mod strips;
 mod timeline;
 
 use askama::Template;
@@ -348,14 +349,9 @@ fn plotted(
 ) -> Html {
     parts.extend(hatches(&forms));
     let forms = forms.map(|drawing| {
-        let above = if drawing.scale.is_empty() {
-            plot.unit.to_owned()
-        } else {
-            format!("{}; {}", plot.unit, drawing.scale)
-        };
         vec![Panel {
             what: frame.what.to_owned(),
-            above: Html::text(&above),
+            above: drawing.above(plot.unit),
             drawing,
         }]
     });

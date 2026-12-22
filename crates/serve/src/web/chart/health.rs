@@ -3,11 +3,14 @@
 use askama::Template;
 
 use super::axis::{centre, index};
-use super::columns::{BAR, slot};
-use super::draw::{Anchor, Drawing, Form, HATCH, HATCH_MIN, Mark, Part, Pc, Px, Text, portions};
+use super::columns::BAR;
+use super::draw::{
+    Anchor, Drawing, Form, HATCH, Mark, Part, Path, Pc, Px, Text, block, portions, width,
+};
+use super::strips::{names, strips};
 use super::{
     Axis, Cell, Column, Frame, Head, Panel, Plot, Value, both, draw_gaps, figure, hatches, key,
-    lines, no_rows, table,
+    lines, no_rows, run, table,
 };
 use crate::web::fmt;
 use crate::web::html::Html;
@@ -27,6 +30,8 @@ const OUTCOMES: [(&str, &str, f64, Form); 5] = [
     ("unknown", "hatchbox", 4.0, HATCH),
 ];
 
+/// The smallest strip of a relay under others: a column of a page at 320 px.
+const SMALLEST: f64 = 236.0;
 /// The height of a day in its strip: all rounds of the day.
 const STRIP: f64 = 40.0;
 
@@ -73,7 +78,8 @@ pub struct Health<'a> {
 
 /// The `n` UTC days from `first` (days since 1970-01-01) of each relay as a strip, under each other on one time axis:
 /// a day is a column of its rounds by outcome, and a day with no round is the hatch. One relay has the daily medians
-/// of its open and read checks under its strip.
+/// of its open and read checks under its strip. The numbers of a day are in the table, and the drawing does not repeat
+/// them, so that four relays leave the page its room (docs/spec/web.md#speed).
 pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_>]) -> Html {
     let plot = Plot {
         x: Axis::Days { first },
@@ -94,57 +100,82 @@ pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_
             (0..n).map(of).collect()
         })
         .collect();
-    let medians = match days.as_slice() {
-        [days] => medians(days),
-        _ => None,
-    };
-    let labels = days.iter().map(|days| latest(&plot, days));
-    let labels: Vec<Option<[Vec<Part>; 2]>> = labels.collect();
-    let widest = labels.iter().flatten().flatten();
-    let widest = widest
-        .map(|label| super::draw::width(label))
-        .fold(0.0, f64::max);
-    let forms = [false, true].map(|narrow| {
-        // the labels of a narrow box stand in the words over each strip
-        let room = if narrow { 0.0 } else { widest + 12.0 };
-        let under = medians
-            .as_ref()
-            .map(|medians| lines::draw(&plot, medians, n, narrow, room));
-        // one place for a day in every drawing
-        let sides = under
-            .as_ref()
-            .map_or((8.0, room.max(8.0)), |d| (d.left, d.right));
-        let mut panels = Vec::new();
-        for (i, ((relay, days), label)) in relays.iter().zip(&days).zip(&labels).enumerate() {
-            let last = under.is_none() && i + 1 == relays.len();
-            let mut drawing = Drawing::new(narrow, "ch-rh", sides.0, sides.1);
-            strip(&mut drawing, &plot, days, last);
-            if let Some(label) = label.as_ref().filter(|_| !narrow) {
-                write_beside(&mut drawing, label);
-            }
-            let name = (relays.len() > 1).then(|| fmt::visible(relay.relay));
-            panels.push(Panel {
-                what: match &name {
-                    Some(name) => format!("{}: {name}", frame.what),
-                    None => format!("{}: rounds per day by outcome", frame.what),
-                },
-                above: above(name, label.as_ref().filter(|_| narrow)),
-                drawing,
-            });
-        }
-        panels.extend(under.map(|drawing| Panel {
-            what: format!("{}: open and read, median per day", frame.what),
-            above: Html::text("open and read, median per day, in ms"),
-            drawing,
-        }));
-        panels
-    });
     let outcomes = OUTCOMES.map(|(name, _, _, form)| (form, name.to_owned()));
-    let hatched = hatches(forms.iter().flatten().map(|panel| &panel.drawing));
-    let key = key(frame, outcomes.into_iter().chain(hatched).collect());
+    let key = |drawings: &mut dyn Iterator<Item = &Drawing>| {
+        key(
+            frame,
+            outcomes.into_iter().chain(hatches(drawings)).collect(),
+        )
+    };
     let below = plot.x.words(plot.period, n);
-    let numbers = numbers(frame, &plot, relays, &days);
-    figure(frame, key, both(frame, forms, &below), numbers)
+    let (key, body) = if let [days] = days.as_slice() {
+        let forms = [false, true].map(|narrow| alone(frame, &plot, days, narrow));
+        let key = key(&mut forms.iter().flatten().map(|panel| &panel.drawing));
+        (key, both(frame, forms, &below))
+    } else {
+        let drawings: Vec<Drawing> = days.iter().map(|days| small(&plot, days)).collect();
+        let named = relays.iter().zip(&days).zip(&drawings).enumerate();
+        let rows = named.map(|(i, ((relay, days), drawing))| {
+            let name = fmt::visible(relay.relay);
+            let id = format!("{}-{i}", frame.id);
+            let svg = drawing.svg(frame, &id, &format!("{}: {name}", frame.what));
+            (above(Some(name), latest(&plot, days).as_ref()), svg)
+        });
+        let axis = names(&plot.x.ticks(n, SMALLEST), SMALLEST);
+        let body = strips(rows.collect(), axis, below);
+        (key(&mut drawings.iter()), body)
+    };
+    figure(frame, key, body, numbers(frame, &plot, relays, &days))
+}
+
+/// One relay: its strip, and the medians under it.
+fn alone(
+    frame: &Frame<'_>,
+    plot: &Plot<'_>,
+    days: &[Option<&Day<'_>>],
+    narrow: bool,
+) -> Vec<Panel> {
+    let label = latest(plot, days);
+    // the label of a narrow box stands in the words over the strip
+    let beside = label.as_ref().filter(|_| !narrow);
+    let widest = beside.into_iter().flatten();
+    let widest = widest.map(|label| width(label)).fold(0.0, f64::max);
+    let room = if narrow { 0.0 } else { widest + 12.0 };
+    let n = days.len();
+    let under = medians(days).map(|medians| lines::draw(plot, &medians, n, narrow, room));
+    // one place for a day in both drawings
+    let (left, right) = under
+        .as_ref()
+        .map_or((8.0, room.max(8.0)), |d| (d.left, d.right));
+    let mut drawing = Drawing::new(narrow, "ch-rh", left, right);
+    strip(&mut drawing, plot, days, TOP);
+    if let Some(label) = beside {
+        write_beside(&mut drawing, label);
+    }
+    if under.is_some() {
+        drawing.height = Px(TOP + STRIP + 4.0);
+    } else {
+        plot.x.draw(&mut drawing, n, TOP + STRIP);
+    }
+    let strip = Panel {
+        what: format!("{}: rounds per day by outcome", frame.what),
+        above: above(None, label.as_ref().filter(|_| narrow)),
+        drawing,
+    };
+    let under = under.map(|drawing| Panel {
+        what: format!("{}: open and read, median per day", frame.what),
+        above: drawing.above("open and read, median per day, in ms"),
+        drawing,
+    });
+    [strip].into_iter().chain(under).collect()
+}
+
+/// The strip of a relay under others: the words of a gap stand in the key.
+fn small(plot: &Plot<'_>, days: &[Option<&Day<'_>>]) -> Drawing {
+    const TOP: f64 = 2.0;
+    let mut drawing = Drawing::bare("ch-rh", SMALLEST, TOP + STRIP + 2.0);
+    strip(&mut drawing, plot, days, TOP);
+    drawing
 }
 
 /// The medians as two lines; none where no day has one.
@@ -192,7 +223,7 @@ fn latest(plot: &Plot<'_>, days: &[Option<&Day<'_>>]) -> Option<[Vec<Part>; 2]> 
     Some([rounds, day])
 }
 
-/// The room over a strip, for the words of a gap.
+/// The room over the strip of one relay, for the words of a gap.
 const TOP: f64 = 24.0;
 
 /// Two lines at the right of a strip.
@@ -209,60 +240,77 @@ fn write_beside(drawing: &mut Drawing, label: &[Vec<Part>; 2]) {
     }
 }
 
-/// The days of one relay. `axis`: under its last strip, a chart has the days.
-fn strip(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>], axis: bool) {
+/// The days of one relay from `top` on. Each outcome is one path of all its days.
+fn strip(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>], top: f64) {
     let n = days.len();
+    let column = |k: usize| {
+        let half = BAR / 2.0 / index(n);
+        (centre(k, n) - half, centre(k, n) + half)
+    };
     let rounds = |day: &Option<&Day<'_>>| match day {
         Some(day) => Value::Whole(fmt::float(day.all())),
         None => Value::None(STOPPED),
     };
-    let column = [(String::new(), days.iter().map(rounds).collect())];
-    draw_gaps(drawing, plot, &column, n, (TOP, STRIP));
+    let all = [(String::new(), days.iter().map(rounds).collect())];
+    draw_gaps(drawing, plot, &all, n, (top, STRIP));
+
+    let mut paths = OUTCOMES.map(|(name, class, ..)| Path {
+        class: class.to_owned(),
+        d: String::new(),
+        title: name,
+    });
+    let mut unknown: Vec<(usize, f64)> = Vec::new();
     for (k, day) in days.iter().enumerate() {
         let Some(day) = day else { continue };
-        let rounds = day.rounds();
-        let words: Vec<String> = OUTCOMES
-            .iter()
-            .zip(rounds)
-            .map(|((name, ..), count)| format!("{name} {}", fmt::count(count.into())))
+        let parts = OUTCOMES.iter().zip(day.rounds());
+        let parts: Vec<(f64, f64)> = parts
+            .map(|((_, _, least, _), n)| (n.into(), *least))
             .collect();
-        let title = format!("{} · {}", plot.x.key(k), words.join(" · "));
-        let parts: Vec<(f64, f64)> = OUTCOMES
-            .iter()
-            .zip(rounds)
-            .map(|((_, _, least, _), count)| (count.into(), *least))
-            .collect();
-        let mut floor = TOP + STRIP;
-        for ((_, class, ..), height) in OUTCOMES.iter().zip(portions(&parts, STRIP)) {
-            floor -= height;
+        let mut floor = 1.0;
+        for (path, height) in paths.iter_mut().zip(portions(&parts, STRIP)) {
             if height == 0.0 {
                 continue;
             }
-            if *class == "hatchbox" {
-                let half = BAR / 2.0 / index(n);
-                let across = (centre(k, n) - half, centre(k, n) + half);
-                let form = [(*class, floor, height)];
-                drawing.span(across, HATCH_MIN, (floor, height), &form, &title);
-            } else {
-                drawing.marks.push(Mark::Rect {
-                    x: slot(k, n, BAR),
-                    y: Px(floor),
-                    height: Px(height),
-                    class,
-                    title: title.clone(),
-                });
+            if path.class == "hatchbox" {
+                unknown.push((k, height));
+                continue;
             }
+            let above = floor - height / STRIP;
+            path.d.push_str(&block(column(k), (above, floor)));
+            floor = above;
         }
     }
+    // a path is stretched with the box and would stretch its hatch, so neighbours with unknown rounds have one hatch, as
+    // high as the highest of them needs, and the ground covers it where another needs less
+    let mut ground = String::new();
+    for days in unknown.chunk_by(|a, b| a.0 + 1 == b.0) {
+        let (Some((first, _)), Some((last, _))) = (days.first(), days.last()) else {
+            continue;
+        };
+        let most = days.iter().map(|(_, height)| *height).fold(0.0, f64::max);
+        let title = format!("unknown rounds · {}", run(plot, *first, *last));
+        let across = (column(*first).0, column(*last).1);
+        drawing.hatch(across, (top, most), title);
+        for (k, height) in days.iter().filter(|(_, height)| *height < most) {
+            let day = (index(*k) / index(n), index(k + 1) / index(n));
+            ground.push_str(&block(day, (height / STRIP, most / STRIP)));
+        }
+    }
+    let ground = Path {
+        class: "plate".to_owned(),
+        d: ground,
+        title: "",
+    };
+    let paths = [ground].into_iter().chain(paths);
+    drawing.marks.push(Mark::Paths {
+        y: Px(top),
+        height: Px(STRIP),
+        paths: paths.filter(|path| !path.d.is_empty()).collect(),
+    });
     drawing.marks.push(Mark::Horizontal {
-        y: Px(TOP + STRIP + 0.5),
+        y: Px(top + STRIP + 0.5),
         class: "axis",
     });
-    if axis {
-        plot.x.draw(drawing, n, TOP + STRIP);
-    } else {
-        drawing.height = Px(TOP + STRIP + 4.0);
-    }
 }
 
 fn numbers(

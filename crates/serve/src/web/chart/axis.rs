@@ -116,7 +116,8 @@ impl Axis {
         draw(drawing, ticks, y);
     }
 
-    fn ticks(&self, n: usize, plot: f64) -> Vec<Tick> {
+    /// The ticks of `n` periods whose names have room in a plot of `plot` pixels.
+    pub(super) fn ticks(&self, n: usize, plot: f64) -> Vec<Tick> {
         let step = plot / index(n.max(1));
         let tick = |k: usize, label: String| Tick {
             at: centre(k, n),
