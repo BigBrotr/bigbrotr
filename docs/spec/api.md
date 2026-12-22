@@ -39,7 +39,7 @@ pub struct Filter {
     pub addresses: Vec<Coordinate>,           // naddr1 or kind:pubkey:d at the edge; the current version
     pub authors: Vec<PubKey>,                 // hex, npub1 or nprofile1 at the edge; at most 1,000
     pub kinds: Vec<u16>,
-    pub tags: BTreeMap<char, Vec<String>>,    // single-letter tags only, as NIP-01; at most 1,000 values
+    pub tags: BTreeMap<char, Vec<String>>,    // single-letter tags only, as NIP-01; at most 1,000 values and 128 KiB
     pub since: Option<u64>,                   // created_at, seconds, inclusive
     pub until: Option<u64>,                   // created_at, seconds, inclusive
     pub relay: Option<RelayUrl>,              // extension: only events seen on this relay
@@ -47,15 +47,17 @@ pub struct Filter {
     pub order: Order,                         // Created (newest first, default) or Arrival (insert epoch, oldest first)
     pub limit: u16,                           // default 100, at most 500
 }
-pub struct Budget { pub max_rows_to_read: u64, pub max_time: Duration, pub max_memory: u64 }
+pub struct Budget { pub max_rows_to_read: u64, pub max_time: Duration } // memory: the profile of the user (#budget)
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next: Option<Cursor>,                 // stateless keyset cursor, bound to the filter hash
     pub plan: Plan,                           // the read path the core chose (informative)
-    pub as_of: Watermark,                     // last acknowledged epoch: data is complete up to here
+    pub as_of_ms: i64,                        // W: every row received before it is in the answer
 }
-pub async fn events(q: &Query, f: &Filter, after: Option<Cursor>, b: Budget) -> Result<Page<EventView>, ReadError>;
+impl Query { pub async fn events(&self, f: &Filter, after: Option<&Cursor>, b: Budget) -> Result<Page<Event>, ReadError>; }
 ```
+
+The values of one tag go to ClickHouse as one query parameter, a form field of at most 131,072 bytes (`http_max_field_value_size`, the default of the engine) once escaped: a tag whose values pass it gets `400 invalid-filter` naming the tag. A statement with parameters is a multipart form, and its own text is such a field too (measured on 26.8.59: "Field value too long" for 1,000 ids and 1,000 authors as literals).
 
 The core applies the read rules on every surface: "index incomplete" instead of "not found" while an insert day is marked for rebuild; deletion (NIP-09), vanish (NIP-62) and expiry (NIP-40) marks at read time; storage levels as `null` fields; the four presence words with their proofs ([Presence](#presence)); the denominator of every count that depends on what was asked ([Denominators](#denominators)). The crate boundary is in [code.md](code.md#interfaces).
 
@@ -105,11 +107,11 @@ Release: v0.3 (the `ids` and `addresses` paths behind `event`); v0.4 (every othe
 <a id="budget"></a>
 ## Budget per request
 
-Every request through the core has a budget: rows to read, time, memory. The core compares the estimate with the budget before it runs; ClickHouse enforces the same values as hard limits (`max_rows_to_read`, `read_overflow_mode = 'throw'`, `max_execution_time`, `timeout_overflow_mode = 'throw'`, `max_memory_usage`). For an operator request the core sends these settings with the query (the profile `bb_reader` has `readonly = 2`, which allows it; the profiles of both users pin every overflow mode to `'throw'` with `CONST`, and a `CONST` setting accepts its own value). For an anonymous request the values are fixed in the profile `bb_public` with `CONST`, and `serve` sends no setting: the limit holds even when the estimate is wrong or skipped ([The reader users](#sql-limits)). A request over the budget gets `422 query-too-broad` with the estimate, the budget and the fields to add. The core never returns partial results that look complete.
+Every request through the core has a budget: rows to read, time, memory. The core compares the estimate with the budget before it runs; ClickHouse enforces the same values as hard limits (`max_rows_to_read`, `read_overflow_mode = 'throw'`, `max_execution_time`, `timeout_overflow_mode = 'throw'`, `max_memory_usage`). For an operator request the core sends the row and time settings with each statement (the profile `bb_reader` has `readonly = 2`, which allows it; the profiles of both users pin every overflow mode to `'throw'` with `CONST`, and a `CONST` setting accepts its own value); the row limit goes only with a statement that reads, because the engine refuses to plan an `EXPLAIN ESTIMATE` whose range is over it. Memory is the `max_memory_usage` of the profile `bb_reader`, 4 GB with `CONST`, and the core sends no memory setting: a statement of `reader` cannot change it (measured on 26.8.59: `max_memory_usage = 2000000000` as `reader` fails with code 452, `SETTING_CONSTRAINT_VIOLATION`). For an anonymous request the values are fixed in the profile `bb_public` with `CONST`, and `serve` sends no setting: the limit holds even when the estimate is wrong or skipped ([The reader users](#sql-limits)). A request over the budget gets `422 query-too-broad` with the estimate, the budget and the fields to add. The core never returns partial results that look complete.
 
 | Caller | ClickHouse user | max_rows_to_read | max_time | max_memory | Queries at once | Queue in `serve` |
 |---|---|---|---|---|---|---|
-| operator: CLI reads of a resource, requests with a token | `reader` | 200 M rows (start value) | 10 s (start value) | 2 GB (start value) | 16 (start value) | 64 (start value) |
+| operator: CLI reads of a resource, requests with a token | `reader` | 200 M rows (start value) | 10 s (start value) | 4 GB (the profile `bb_reader`) | 16 (start value) | 64 (start value) |
 | operator: SQL (`bigbrotr sql`, any ClickHouse client) | `reader` | no limit | 600 s; a session may set up to 3,600 s | 4 GB | the same 16 | — |
 | anonymous request in `public` mode | `reader_public` | 20 M rows (start value) | 5 s (start value) | 1 GB (start value) | 8 (start value) | 64 (start value) |
 
@@ -331,7 +333,7 @@ Every list is a page:
 { "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "missing": {}, "next": "eyJrIjpb…" , "plan": "events_key", "as_of_ms": 1796812937104 }
 ```
 
-- `next` is a stateless keyset cursor: base64url, with no padding, of `{"k": <sort key of the last row>, "f": <filter hash>}`. The filter hash is the first 8 bytes of BLAKE3 over the canonical JSON of the filter, written as 16 lower-case hex characters. Every list of every surface uses this one form, and the CLI prints and takes the same string (`--cursor`). The cursor of the example of [Event list](#res-events) reads `{"k":[1795874591,"9d2dc522…f06b"],"f":"44e0c1f9a2b7d356"}`, the id in full. The server keeps no cursor state; a restart invalidates nothing.
+- `next` is a stateless keyset cursor: base64url, with no padding, of `{"k": <sort key of the last row>, "f": <filter hash>}`. The filter hash is the first 8 bytes of BLAKE3 over the canonical JSON of the filter, written as 16 lower-case hex characters. The canonical JSON leaves out `limit`: a walk may change its page size and keep its cursor ([Following new data](#arrival)). Every list of every surface uses this one form, and the CLI prints and takes the same string (`--cursor`). The cursor of the example of [Event list](#res-events) reads `{"k":[1795874591,"9d2dc522…f06b"],"f":"44e0c1f9a2b7d356"}`, the id in full. The server keeps no cursor state; a restart invalidates nothing.
 - A cursor sent with another filter gets `400 cursor-filter-mismatch`.
 - Fixed order per object: events by (`created_at` DESC, `id` ASC), or with `order=arrival` by (insert epoch ASC, `id` ASC); sightings by (`first_seen` ASC, relay URL ASC); relays by the `sort` parameter, then URL; checks and sessions by time DESC.
 - `limit`: default 100, maximum 500.
