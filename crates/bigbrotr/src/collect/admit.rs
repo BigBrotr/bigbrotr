@@ -25,7 +25,7 @@ use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
-use bigbrotr_net::actor::{Fingerprints, Report, SessionEnd, SessionOpen};
+use bigbrotr_net::actor::{Fingerprints, Report, SessionEnd, SessionOpen, Skipped};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item};
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
@@ -332,10 +332,12 @@ impl Hub {
         }
     }
 
-    /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
+    /// Gives `t` to the runner when it runs `session`: else nobody waits for it. The end of a body request goes
+    /// also when its session has ended: the runner sent the request to a holder that it holds busy until that end, as
+    /// `Runner::stop_relay` ends a session of the stopped relay while its request is open at another relay.
     fn give(&self, session: SessionId, t: Toward) {
         let s = self.state();
-        if !s.closed && s.sessions.contains(&session) {
+        if !s.closed && (s.sessions.contains(&session) || matches!(t, Toward::Fetched { .. })) {
             // A runner that has ended reads nothing.
             let _ = self.tx.send(t);
         }
@@ -722,6 +724,7 @@ impl Stage {
     async fn report(&mut self, r: Report) -> Result<(), Closed> {
         match r {
             Report::Copy { copy, permit } => self.copy(copy, permit).await,
+            Report::Skipped(k) => self.skipped(k).await,
             Report::Need { session, ids } => {
                 let wanted = self.need(session, ids).await;
                 self.give(session, Toward::Needed { session, wanted });
@@ -918,6 +921,27 @@ impl Stage {
         }
         open.pending += 1;
         self.queue_or_wait(p).await
+    }
+
+    /// A copy of a stored kind at `skip`: its id holds 48 h as skipped when it is the SHA-256 of its content, so the
+    /// need split of a NIP-77 session counts it as present (docs/spec/collect.md#dedupe-map, fill rule 4). The
+    /// `wanted` rows of its id go as those of a body (`came`), with no sighting (`bodies`); for a body request of a
+    /// session the runner gives them with its final row (`Runner::fetched`). Its permit drops here.
+    async fn skipped(&mut self, k: Skipped) -> Result<(), Closed> {
+        let fresh = {
+            let mut map = write_map(&self.map);
+            let fresh = !map.skipped(&k.event.id);
+            if !map.skip(&k.event, k.recv_ms) {
+                return Ok(());
+            }
+            fresh
+        };
+        let body = Body {
+            id: k.event.id,
+            server: k.relay,
+            at_ms: k.recv_ms,
+        };
+        self.came(body, k.session, fresh).await
     }
 
     /// The need list of a piece of a NIP-77 session (docs/spec/collect.md#nip77, "need"): an id whose body is stored or
@@ -1207,17 +1231,23 @@ impl Stage {
             p.copy.session(),
         );
         self.send(Item::Copy(p.copy, seen, p.permit)).await?;
+        self.came(Body { id, server, at_ms }, session, fresh).await
+    }
+
+    /// The rows of a body that came on `session` after its copy went to the chain, or after its id became skipped
+    /// (`Report::Skipped`): with the next batch of the sweep when the sweep asked it, at once when it is `fresh` and
+    /// arrives for an open NEG session (`send_copy`), else with the final row of the session that fetched it.
+    async fn came(&mut self, body: Body, session: SessionId, fresh: bool) -> Result<(), Closed> {
         let Some(hub) = self.hub.clone() else {
             return Ok(());
         };
-        let body = Body { id, server, at_ms };
         let (swept, arrives) = {
             let mut s = hub.state();
             if s.sweeps.contains(&session) {
                 s.swept.push(body.clone());
                 (s.swept.len(), false)
             } else {
-                let arrives = fresh && !s.tallies.holds(session) && s.tallies.is_open(&id);
+                let arrives = fresh && !s.tallies.holds(session) && s.tallies.is_open(&body.id);
                 if arrives {
                     s.sending += 1;
                 }
@@ -1421,6 +1451,9 @@ impl Stage {
     /// makes a later announcement a `KnownId` with no row, and `need` runs on this task, so each row that it wrote is
     /// on disk before this read.
     ///
+    /// A body of a kind at `skip` that the map holds as skipped has no sighting at all: only its rows go
+    /// (docs/spec/collect.md#dedupe-map, fill rule 4).
+    ///
     /// An announcer whose row is void gets no sighting, only the delete (`Hub::void`). The void rows are read before
     /// the announcers: a void that ends between the two reads had its rows deleted first, so a row that the read
     /// after it returns is a claim written since, and a row that the runner deletes after the read is void at the
@@ -1428,17 +1461,25 @@ impl Stage {
     /// with that end (`spot::Claims::hold`), so a relay that fails its samples gets no `neg` sighting from a body of
     /// another relay.
     async fn bodies(&mut self, bodies: Vec<Body>) -> Vec<Item> {
-        let known: Vec<(Body, KnownId)> = {
+        let (mut known, mut skipped) = (Vec::new(), Vec::new());
+        {
             let map = read_map(&self.map);
-            bodies
-                .into_iter()
-                .filter_map(|b| map.known_id(&b.id).map(|k| (b, k)))
-                .collect()
-        };
-        if known.is_empty() {
+            for b in bodies {
+                match map.known_id(&b.id) {
+                    Some(k) => known.push((b, k)),
+                    None if map.skipped(&b.id) => skipped.push(b.id),
+                    None => {}
+                }
+            }
+        }
+        if known.is_empty() && skipped.is_empty() {
             return Vec::new();
         }
-        let ids: Vec<EventId> = known.iter().map(|(b, _)| b.id).collect();
+        let ids: Vec<EventId> = known
+            .iter()
+            .map(|(b, _)| b.id)
+            .chain(skipped.iter().copied())
+            .collect();
         let void = self.voided(&ids);
         let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
         for (id, relay) in (self.announcers)(ids).await {
@@ -1461,6 +1502,11 @@ impl Stage {
                     });
                 }
                 deletes.entry(relay).or_default().push(b.id);
+            }
+        }
+        for id in skipped {
+            for relay in holders.remove(&id).unwrap_or_default() {
+                deletes.entry(relay).or_default().push(id);
             }
         }
         items.extend(deletes.into_iter().map(|(relay, wanted)| {
@@ -1559,13 +1605,12 @@ impl Stage {
             started_ms: e.started_ms,
             ended_ms: e.ended_ms,
             found: e.found.saturating_sub(u64::from(dropped)),
-            // The unserved ids of a `neg` row, as `scheduler::unserved` ended it. The size of the relay's set and the
-            // pages come with history (v0.2).
+            // The unserved ids of a `neg` row, as `scheduler::unserved` ended it.
             missing: e.missing,
-            remote_ids: 0,
+            remote_ids: e.remote_ids,
             bytes: e.bytes,
             messages: e.messages,
-            pages: 0,
+            pages: u32::try_from(e.pages).unwrap_or(u32::MAX),
             rejected: rejected.into_iter().collect(),
             unserved: e.unserved,
             tls: self.tls(e.relay),

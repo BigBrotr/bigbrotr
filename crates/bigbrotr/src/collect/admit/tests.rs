@@ -731,6 +731,60 @@ async fn void_ends_while_announcers_are_read() {
     );
 }
 
+/// A copy of `e`, of a kind at `skip`, that net reports (`Report::Skipped`).
+fn skipped_copy(e: &Event, relay: RelayId, session: u64, recv_ms: i64) -> Report {
+    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+    Report::Skipped(Skipped {
+        relay,
+        session: SessionId(session),
+        event: e.clone(),
+        recv_ms,
+        permit: pool.try_take(PoolKind::Live, 1).unwrap(),
+    })
+}
+
+// Property: a copy of a kind at `skip` makes its id skipped only when the id is the SHA-256 of its content
+// (docs/spec/collect.md#dedupe-map, fill rule 4), so a need list counts a true skipped id as present and still
+// wants the event whose id a relay named under a skipped kind; and a skipped copy that arrives on another socket
+// while a NEG session wants its id deletes the rows of its id with no `neg` sighting. Hostile: F names the id of
+// the kept event K under kind 7. Race: S2 is wanted by the open session D, and its copy comes on a live socket of
+// R before D ends. Source of truth: `Event::computed_id` (NIP-01), the rule of fill rule 4 by hand, and the items
+// this test reads off the chain's channel.
+#[tokio::test]
+async fn skipped_forged_id_not_held() {
+    let events = synthetic(3);
+    let kept = &events[0];
+    let skipped = as_kind(&events[1], 7);
+    let late = as_kind(&events[2], 7);
+    let mut forged = as_kind(kept, 7);
+    forged.id = kept.id;
+    let names = [kept.clone(), skipped.clone(), late.clone()];
+    let (d, r) = (RelayId(2), RelayId(5));
+    let map: SharedMap = Arc::default();
+    let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![d]);
+    let now = now_ms();
+    assert!(s.report(skipped_copy(&forged, r, 1, now)).await.is_ok());
+    assert!(s.report(skipped_copy(&skipped, r, 1, now)).await.is_ok());
+    assert!(
+        !read_map(&map).skipped(&kept.id),
+        "a forged id never enters"
+    );
+    assert!(read_map(&map).known_id(&kept.id).is_none());
+    assert!(read_map(&map).skipped(&skipped.id));
+
+    neg_session(&mut s, &hub, 8, d).await;
+    need_of(&mut s, 8, &[kept.id, skipped.id, late.id]).await;
+    {
+        let state = hub.state();
+        assert!(state.tallies.is_open(&kept.id), "K is wanted and fetched");
+        assert!(!state.tallies.is_open(&skipped.id), "S is present");
+    }
+    assert_eq!(seen(&mut chain, Vec::new(), &names), Vec::<String>::new());
+    assert!(s.report(skipped_copy(&late, r, 1, now)).await.is_ok());
+    assert!(read_map(&map).skipped(&late.id));
+    assert_eq!(seen(&mut chain, Vec::new(), &names), ["move 2 [2]"]);
+}
+
 // Property: the end of a NEG session of the runner that failed a check, which the actor reports after the runner
 // has ended, is written `interrupted` with an empty window, never with the status of the failed check: the runner
 // deletes none of its `wanted` rows, and a final row with that status goes only after the delete. Race: the stop
@@ -1881,10 +1935,14 @@ impl Actors {
     ) -> RelayId {
         let url = format!("ws://r{i}.replay.test:{}", net.addr(i).port());
         let id = relay(db, &url).await;
+        let stored = actor::Stored {
+            gap_from_ms,
+            ..actor::Stored::default()
+        };
         self.handles.push(actor::spawn(
             id,
             canonical(&url).unwrap(),
-            gap_from_ms,
+            stored,
             self.shared.clone(),
             self.pool.clone(),
             self.sink.clone(),

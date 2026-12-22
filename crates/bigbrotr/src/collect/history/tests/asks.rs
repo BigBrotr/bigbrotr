@@ -710,14 +710,14 @@ async fn runner_alone(
     let (sink, reports) = mpsc::channel(512);
     let spawn: Spawn = {
         let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
-        Box::new(move |id, url| {
-            actor::spawn(id, url, None, shared.clone(), pool.clone(), sink.clone())
+        Box::new(move |id, url, stored| {
+            actor::spawn(id, url, stored, shared.clone(), pool.clone(), sink.clone())
         })
     };
     let actors: Actors = Arc::new(RwLock::new(
         relays
             .iter()
-            .map(|(id, url)| (*id, spawn(*id, url.clone())))
+            .map(|(id, url)| (*id, spawn(*id, url.clone(), actor::Stored::default())))
             .collect(),
     ));
     let board = Board::default();
@@ -753,6 +753,7 @@ async fn runner_alone(
             networks: vec![Network::Clearnet],
             since,
             provenance: true,
+            kinds: None,
             every: Duration::from_millis(200),
             clock: Arc::new(std::time::SystemTime::now),
         },

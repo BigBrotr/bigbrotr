@@ -51,8 +51,8 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::permit::Credit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
-use bigbrotr_core::{Class, EventId, Method, RelayId, SessionId, Window, refusal};
-use bigbrotr_net::actor::{Handle, Ids, LocalSet, Report, SessionEnd, Stop};
+use bigbrotr_core::{Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
+use bigbrotr_net::actor::{Handle, Ids, LocalSet, Report, SessionEnd, Stop, Stored};
 use bigbrotr_net::addr::Table;
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
@@ -108,8 +108,9 @@ const PROBE_BEFORE_S: u64 = 3_600;
 /// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
 const PROBE_READS: usize = 4;
 
-/// What the role starts a new actor with: the relay of a registry row that became `active`.
-pub(super) type Spawn = Box<dyn Fn(RelayId, RelayUrl) -> Handle + Send + Sync>;
+/// What the role starts a new actor with: the relay of a registry row that became `active`, and what collect stored of
+/// it.
+pub(super) type Spawn = Box<dyn Fn(RelayId, RelayUrl, Stored) -> Handle + Send + Sync>;
 
 /// The clock of the plan, the ladder and the probes, read once at each step: the wall clock in the role. The rows
 /// keep the wall clock.
@@ -124,6 +125,10 @@ pub(super) struct Setup {
     /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
     pub(super) since: Option<u64>,
     pub(super) provenance: bool,
+    /// The kinds of the history sessions when they are listed (`net::live::Kinds::history`), `None` for every kind: a
+    /// NIP-77 session asks only them (docs/spec/config.md#filters), so its local set holds only them, else each local
+    /// id of another kind would be a `have` id.
+    pub(super) kinds: Option<Arc<[Kind]>>,
     /// `READ_EVERY` in the role.
     pub(super) every: Duration,
     pub(super) clock: Clock,
@@ -193,6 +198,9 @@ struct Run {
     wanted: Vec<EventId>,
     /// Each body that came for this session: the relay that served it and when its request ended, in ms.
     arrived: BTreeMap<EventId, (RelayId, i64)>,
+    /// Each asked id that came as a copy of a kind at `skip` and that the map holds as skipped, as `arrived`: no body
+    /// to store, only its rows go (`admit::Stage::bodies`).
+    skipped: BTreeMap<EventId, (RelayId, i64)>,
     /// The end the actor reported, once it did: the session then waits on its wanted ids, since `waits_ms`.
     ended: Option<SessionEnd>,
     waits_ms: i64,
@@ -386,6 +394,29 @@ impl Runner {
         for stop in registry::stops(&running, &states, at_u) {
             self.stop_relay(stop).await;
         }
+        let new: Vec<RelayId> = {
+            let actors = read_actors(&self.parts.actors);
+            start
+                .iter()
+                .map(|(relay, ..)| *relay)
+                .filter(|relay| !actors.contains_key(relay))
+                .collect()
+        };
+        // A relay that becomes `active` starts with no gap of its own (docs/spec/collect.md#relays), and with the flag
+        // of its last probe: a relay flagged `broad filters refused` gets no live subscription until a probe clears it
+        // (docs/spec/collect.md#class).
+        let flagged: HashSet<RelayId> = if new.is_empty() {
+            HashSet::new()
+        } else {
+            self.parts
+                .store
+                .probes(&new)
+                .await?
+                .into_iter()
+                .filter(|p| p.probe.broad_filters_refused == Some(true))
+                .map(|p| p.relay)
+                .collect()
+        };
         for (relay, url, host) in start {
             let mut actors = self
                 .parts
@@ -396,7 +427,11 @@ impl Runner {
                 tracing::info!(relay = relay.0, url = %url, "relay active: its actor starts");
                 // The URL first: a refusal of the new actor finds the host of its pause.
                 self.parts.board.add(relay, url.clone(), host);
-                free.insert((self.parts.spawn)(relay, url));
+                let stored = Stored {
+                    gap_from_ms: None,
+                    broad_filters_refused: flagged.contains(&relay),
+                };
+                free.insert((self.parts.spawn)(relay, url, stored));
             }
         }
         let active: HashSet<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
@@ -756,14 +791,20 @@ impl Runner {
         let map_id = self.windows[at].map;
         let local = if class == Class::Nip77 {
             let held = super::admit::read_map(&self.parts.map).local_set(map_id, relay);
-            Some(match held {
+            let mut set = match held {
                 Some(set) => set,
                 // The plan's window was loaded before this relay had a session in it.
                 None => {
                     let (store, map) = (&self.parts.store, &self.parts.map);
                     relay_set(store, map, window, relay, self.setup.provenance).await?
                 }
-            })
+            };
+            if let Some(kinds) = &self.setup.kinds {
+                // The map holds the kind of each id of a loaded window; an id of no known kind stays, as before.
+                let map = super::admit::read_map(&self.parts.map);
+                set.retain(|(_, id)| map.known_id(id).is_none_or(|k| kinds.contains(&k.kind())));
+            }
+            Some(set)
         } else {
             None
         };
@@ -793,6 +834,7 @@ impl Runner {
                 window,
                 wanted: Vec::new(),
                 arrived: BTreeMap::new(),
+                skipped: BTreeMap::new(),
                 ended: None,
                 waits_ms: 0,
                 own_close: false,
@@ -1065,6 +1107,7 @@ impl Runner {
         let bodies: Vec<Body> = run
             .arrived
             .iter()
+            .chain(&run.skipped)
             .map(|(id, &(server, at_ms))| Body {
                 id: *id,
                 server,
@@ -1213,22 +1256,30 @@ impl Runner {
         let Some(req) = self.asked.remove(&relay) else {
             return;
         };
+        // An id that came as a copy of a kind at `skip`, whose id the map holds now, is no failed attempt: for `Fetch`
+        // it came, and only its rows go (docs/spec/collect.md#dedupe-map, fill rule 4). Its copy came before this end.
+        let (skipped, missed): (Vec<EventId>, Vec<EventId>) = {
+            let map = super::admit::read_map(&self.parts.map);
+            missed.iter().partition(|id| map.skipped(id))
+        };
+        let missed = &missed[..];
         self.fetch.report(req.no, missed, unsent, refused);
         if budget && !unsent.is_empty() {
             self.fetch.stop(req.session, fetch::End::Budget);
         }
-        let (miss, gone): (HashSet<&EventId>, HashSet<&EventId>) =
-            (missed.iter().collect(), unsent.iter().collect());
+        let not_come: HashSet<&EventId> = missed.iter().chain(unsent).chain(&skipped).collect();
         let at_ms = now_ms();
         let came = req
             .ids
             .iter()
-            .filter(|id| !miss.contains(id) && !gone.contains(id))
+            .filter(|id| !not_come.contains(id))
             .map(|id| (*id, (relay, at_ms)));
         // A body of the sweep needs no session: the stage deletes its rows as it comes.
         let fetched = if let Some(run) = self.runs.get_mut(&session) {
             let before = run.arrived.len();
             run.arrived.extend(came);
+            run.skipped
+                .extend(skipped.iter().map(|id| (*id, (relay, at_ms))));
             if !unsent.is_empty() && relay == run.relay && !refused && !budget {
                 run.own_close = true;
             }
@@ -1475,8 +1526,9 @@ async fn session_wanted(
         .filter(|id| seen.insert(**id))
         .filter_map(|id| {
             // Its body came since: nothing to fetch. Its row goes with its sighting, which can still wait for the
-            // samples of the session (`spot::Claims::hold`), so the row can still be there.
-            if map.known_id(id).is_some() {
+            // samples of the session (`spot::Claims::hold`), so the row can still be there. So does a copy of a kind
+            // at `skip` with its id: present, as at the need split (docs/spec/collect.md#dedupe-map, fill rule 4).
+            if map.known_id(id).is_some() || map.skipped(id) {
                 return None;
             }
             let attempts = match attempts.get(id) {
