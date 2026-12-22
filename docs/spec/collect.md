@@ -939,6 +939,8 @@ Why one stable key and not a key per session or per relay: on a relay that accep
 
 collect answers a challenge only after a `CLOSED` with `auth-required:` or `restricted:`; a challenge alone does not stop public reads. Then it re-sends only the refused request, as a new session with `access = auth`. Copies seen only behind AUTH never mix with anonymous ones in presence answers. collect never pays a relay.
 
+One socket sends at most one `AUTH`, for the newest challenge that came on it before the refusal; the `OK` comes within 10 s (start value), or the relay did not accept it. `OK false`, no `OK`, no challenge or a second refusal: nothing is sent again, and the status stays `refused_auth`. The `OK true` holds for the whole socket, so from it on every session on that socket has `access = auth`: an anonymous live session that runs ends `ok` and the next one starts at the same instant, with no gap, and an anonymous recovery that runs is asked again. A history window is asked again from its top, and its socket closes at the end of the window: the next window reads anonymously first.
+
 ```
 ← ["AUTH","b1d9e7…"]                                   // challenge after the socket opens
 → ["REQ","L1",{"limit":0}]

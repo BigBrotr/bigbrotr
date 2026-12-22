@@ -256,7 +256,7 @@ mod auth {
         net.publish(0, private(1));
         net.publish(0, plain.clone());
         copy(&mut run, &plain, first.session).await;
-        assert_eq!(sent(&tap, 0, "AUTH"), [] as [String; 0]);
+        assert_eq!(sent(&tap, 0, "AUTH").len(), 0);
 
         net.closed(0, "restricted: members only");
         ended(&run.end().await, &first, Status::RefusedAuth);
@@ -322,7 +322,7 @@ mod auth {
         };
         assert_eq!(missed, [id]);
         assert_eq!(sent(&tap, 2, "REQ").len(), 1);
-        assert_eq!(sent(&tap, 2, "AUTH"), [] as [String; 0]);
+        assert_eq!(sent(&tap, 2, "AUTH").len(), 0);
     }
 
     /// Without a signer an `AuthRead` relay gets no `AUTH`: the live session and the window end `refused_auth`, and
