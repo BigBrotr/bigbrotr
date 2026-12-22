@@ -881,7 +881,7 @@ def context(p):
     when = p.as_of_words or f"data as of {p.as_of or asof()}"
     if p.operator:
         cfg = S.CONFIG_OF.get(p.file) or (S.CONFIG_PUBLIC if p.public else S.CONFIG)    # access is a key of the file: a public installation has its own hash
-        # a role that runs another hash than the file says so (config.md: "file changed, not applied")
+        # a role that runs another hash than serve is named (web.md#context)
         behind = S.CONFIG_BEHIND.get(p.file)
         lag = f"{SEP}{behind[0]} runs {d(behind[1])}" if behind else ""
         left = f'<span class="v">BigBrotr {d(p.version or S.VERSION)}{SEP}config {d(cfg)}{lag}{SEP}{when}</span>'
@@ -967,7 +967,7 @@ def nip_whole(body):
     parts = re.split(r"(<pre[\s\S]*?</pre>|<[^>]+>)", body)
     body = "".join(s if s.startswith("<") else re.sub(r"\bNIP-(\d{2,3})\b", r'<span class="nowrap">NIP-\1</span>', s)
                    for s in parts)
-    # a short command or setting in a sentence stays on one line ("docker compose restart collect", since = "all")
+    # a short command or setting in a sentence stays on one line ("bigbrotr config check", since = "all")
     return re.sub(r"<code>([^<]{1,32})</code>",
                   lambda m: f'<code class="nowrap">{m.group(1)}</code>' if " " in m.group(1) else m.group(0), body)
 

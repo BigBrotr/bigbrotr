@@ -41,7 +41,7 @@ DIR_CURSOR = W.cursor([round(reach_share(_LAST_DIR["url"]), 4), _LAST_DIR["url"]
 # the census is off (web.md#states): the words of /v1/meta, and the commands that start the census again
 CENSUS_OFF = ('The census is off (<code>surfaces.census</code> is <code>"off"</code> in <code>/v1/meta</code>): the '
               "<code>census</code> role does not run, so no relay is checked from here.")
-CENSUS_WAYS = ["docker compose up -d census", "bigbrotr census status"]
+CENSUS_WAYS = ["docker compose up -d census", "bigbrotr status census"]
 KNOWN_QUERY = "view=collection&scope=known&network=tor&sort=url"
 SORT_UNEXPLAINED = f"/relays?view=collection&{BASE_Q}&state=active&sort=unexplained_share"
 MATCH = S.COLLECTED - 5                     # the collected relays on clearnet and Tor: not the 4 i2p and 1 loki
@@ -610,7 +610,7 @@ def census_stopped():
                     f"interval ({q(1, 'h')} {q(30, 'min')}). A health word that old is not shown as current: it reads "
                     "<code>unknown</code> with a grey lens until a new check runs. Collection goes on: the events seen and "
                     "the history are current.",
-                    ways=["bigbrotr census status", "docker compose ps census"])
+                    ways=["bigbrotr status census", "docker compose ps census"])
     body = (head(COLL_JSON, f"{COLL_JSON}&format=csv") + note + '<div class="listpage">' + presets("collection")
             + phone_filters("Collection, collected, active, clearnet and tor")
             + filter_rows("collection", "collected", current=COLL_CURRENT, directory_fields=False)

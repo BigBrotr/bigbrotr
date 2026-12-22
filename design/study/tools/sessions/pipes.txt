@@ -18,11 +18,11 @@ $ bigbrotr relay show relay.damus.io --json | jq .
   "type": "/docs/problems#store-unavailable",
   "title": "ClickHouse does not answer",
   "status": 503,
-  "detail": "http://clickhouse:8123 refused the connection, 3 tries in 6 s. PostgreSQL answers.",
+  "detail": "connection refused, 3 tries in 6 s",
+  "engine": "clickhouse",
   "fix": [
     "docker compose ps clickhouse",
     "docker compose logs clickhouse --tail 50",
-    "bigbrotr status",
     "bigbrotr doctor"
   ]
 }

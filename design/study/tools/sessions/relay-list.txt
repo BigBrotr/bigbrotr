@@ -1,5 +1,5 @@
 $ bigbrotr relay list --limit 8
-URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D
+URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 wss://relay.damus.io        active  {ok}●{/} up        nip77    88 ms  52,204,118
 wss://nos.lol               active  {ok}●{/} up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  {ok}●{/} up        paged    71 ms  44,880,417
@@ -14,7 +14,7 @@ known 24,118 {dim}·{/} paused (rate limit) 12 {dim}·{/} refuse this installati
 next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3M6…
 
 $ bigbrotr relay list --network tor --limit 4
-URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D
+URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x6r…  active  {ok}●{/} up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3dho…  active  {ok}●{/} up        paged 4,800 ms     932,310
 ws://h2kvj72ceuvw75efr6ed…  active  {warn}◐{/} flaky     nip77 2,604 ms     282,300

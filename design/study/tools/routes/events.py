@@ -103,14 +103,14 @@ def events_table(rows, with_author=True, with_kind=True):
     return W.table(cols, out, size="wide")
 
 
-def order_field(current="created"):
-    opts = [("created", "newest first"), ("arrival", "by arrival")]
-    radios = "".join(f'<label class="opt"><input type="radio" name="order" value="{v}"{" checked" if v == current else ""}> '
+def order_field(current="created_at"):
+    opts = [("created_at", "newest first"), ("arrived_ms", "by arrival")]
+    radios = "".join(f'<label class="opt"><input type="radio" name="sort" value="{v}"{" checked" if v == current else ""}> '
                      f"{w} <code>{v}</code></label>" for v, w in opts)
-    return f'<fieldset class="f order"><legend>Order <code>order</code></legend>{radios}</fieldset>'
+    return f'<fieldset class="f order"><legend>Order <code>sort</code></legend>{radios}</fieldset>'
 
 
-def filter_form(values, order="created"):
+def filter_form(values, order="created_at"):
     v = values
     tag = next((k for k in v if k.startswith("#")), "#t")       # the tag letter of the filter, #t when it has none
     fields = [
@@ -136,7 +136,7 @@ def filter_form(values, order="created"):
         shown = f"{val[:17]}…{val[-7:]}" if len(val) > 40 else val.replace(", ", ",\u00a0")
         return f'<span class="nowrap"><code>{W.esc(k)}</code> {d(W.esc(shown))}</span>'      # a key never parts from its value
     active = [one(k, val) for k, val in v.items()]
-    active.append(f'<span class="nowrap"><code>order</code> {d(order)}</span>')
+    active.append(f'<span class="nowrap"><code>sort</code> {d(order)}</span>')
     summary = "Filter: " + SEP.join(active)
     return (f'<details class="filters"><summary>{summary}</summary>'
             + W.form("/events", fields, "Show events") + "</details>")
@@ -188,7 +188,7 @@ ARRIVAL = [
 # arrived_ms of each row (api.md#arrival): the time w of the epoch of its by_arrival row; epochs of 2 s
 ARRIVED = [(1290439, "2026-12-09 10:42:12.104Z"), (1290439, "2026-12-09 10:42:12.104Z"), (1290440, "2026-12-09 10:42:14.104Z"),
            (1290440, "2026-12-09 10:42:14.104Z"), (1290441, "2026-12-09 10:42:16.104Z")]
-ARR_QS = "kinds=1&order=arrival"
+ARR_QS = "kinds=1&sort=arrived_ms"
 ARR_HASH = "b71c04d2e9a3f185"      # the filter hash of kinds 1 (api.md#arrival)
 ARR_CURSOR = W.cursor([ARRIVED[-1][0], ARRIVAL[-1][0]], ARR_HASH)     # the last row (epoch, full id) and the filter hash
 ARR_PAGE = W.cursor([1290436, hid("a0")], ARR_HASH)     # the cursor that asked for this page: the last row of the page before
@@ -220,9 +220,9 @@ def arrival_page():
                   aside=f"insert epoch, then id{SEP}oldest first",
                   source=W.src([], words="the <code>by_arrival</code> locator", json=f"/v1/events?{ARR_QS}&cursor={ARR_PAGE}"))
     body = (W.title("Events", None, json=f"/v1/events?{ARR_QS}&cursor={ARR_PAGE}", sub=["order: by arrival", "the fields of a NIP-01 filter", "the URL is the filter"])
-            + "\n" + filter_form({"kinds": "1"}, order="arrival") + "\n" + blk)
+            + "\n" + filter_form({"kinds": "1"}, order="arrived_ms") + "\n" + blk)
     return W.Page("events-arrival.html", f"/events?{ARR_QS}&cursor=…", "Events by arrival", body, place="Events",
-                  json=f"/v1/events?{ARR_QS}&cursor={ARR_PAGE}", cli=f"bigbrotr query '{{\"kinds\":[1]}}' --order arrival --cursor {ARR_PAGE}",
+                  json=f"/v1/events?{ARR_QS}&cursor={ARR_PAGE}", cli=f"bigbrotr query '{{\"kinds\":[1]}}' --sort arrived_ms --cursor {ARR_PAGE}",
                   state="by arrival, the last page: the link that checks for new events keeps the cursor")
 
 
