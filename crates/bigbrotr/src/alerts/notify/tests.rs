@@ -284,10 +284,10 @@ fn bodies(got: &mut mpsc::UnboundedReceiver<Got>) -> Vec<(Kind, String)> {
 // each body carries the time of its change (`at`). `InsertRejected` fires at t and ends at t+10 s; the webhook answers
 // 503 to the first post and 200 after: the `resolved` post goes at t+10 s and the waiting retry of `firing` is dropped,
 // so no tick at 1, 5 or 15 min sends `firing` again and the receiver's last word is `resolved`; the answer of the old
-// post keeps its own time in the row, before the end, so a process that dies now posts the end after its start. With the `firing` post still in flight (a webhook that holds it),
-// the `resolved` post waits at its tick and goes at the first tick after the answer. Source of truth:
-// docs/spec/flow.md#alerts (a post when an alert starts and when it ends; retries after 1, 5 and 15 min), the review of
-// PR #2052 (must-fix 2), the bodies the receiver read.
+// post keeps its own time in the row, before the end, so a process that dies now posts the end after its start. With
+// the `firing` post still in flight (a webhook that holds it), the `resolved` post waits at its tick and goes at the
+// first tick after the answer. Source of truth: docs/spec/flow.md#alerts (a post when an alert starts and when it ends;
+// retries after 1, 5 and 15 min), the bodies the receiver read.
 #[tokio::test]
 async fn notify_keeps_the_order() {
     let fire = |n: u64| Inputs {

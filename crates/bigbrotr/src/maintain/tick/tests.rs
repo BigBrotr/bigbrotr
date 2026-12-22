@@ -731,6 +731,8 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     let targets = || courier(Some(hook.clone()), Some(beats.clone()));
     let mut m = maintain(&db, &url, targets()).await;
     m.tick(at(NOW)).await;
+    assert_eq!(firing(&db).await, ["RoleDown"]);
+    assert!(stored(&db).await.iter().all(|r| r.alert != "heartbeat"));
     let d = doc(&got.recv().await.unwrap());
     assert_eq!(
         (d.alert.as_str(), d.kind, Some(d.value.as_str())),

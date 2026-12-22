@@ -715,7 +715,7 @@ const INPUTS: [(&str, Edit, Edit, Edit); 15] = [
 // is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
 // fire starts at no such tick. Every rule is in the table but three: the rows of `RefusedHigh` and `ListedRelayDown`
 // always hold a value, and `RoleDown` has `a_restart_of_maintain_ends_no_restarts_alert`. Source of truth:
-// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert"), the review of these inputs.
+// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
 #[test]
 fn a_reading_that_fails_ends_no_alert() {
     let mut names: Vec<&str> = INPUTS.iter().map(|r| r.0).collect();

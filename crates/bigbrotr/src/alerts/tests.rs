@@ -903,7 +903,7 @@ fn rules_file_matches_code() {
 // Property: `ListedRelayDown` names each listed relay that is `flaky` or `down` by its id and health, and no input of the
 // rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte; an `up` or
 // `unknown` relay holds nothing. Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
-// docs/spec/flow.md#alerts (`ListedRelayDown`), the review of PR #2052 (must-fix 3).
+// docs/spec/flow.md#alerts (`ListedRelayDown`).
 #[test]
 fn listed_relay_down_names_the_id() {
     use bigbrotr_core::doc::Health;
