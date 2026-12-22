@@ -33,7 +33,8 @@ open PR never holds back a start.
 
 Read `tools/status`, no code, no plan; 2 to 20 minutes between turns, at most 5 while a start line meets a free worker.
 A `model=` on a line is the model and effort to pass to that agent
-(`tools/project.json`).
+(`tools/project.json`). On a fix line of round 2 or later the escalation model
+means "may escalate": the escalation row of `DECISIONS.md` says when; else the fix runs with the model of its role.
 
 | Line | Action |
 |---|---|
