@@ -1534,14 +1534,12 @@ mod tests {
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
         let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
         let pg = db.postgres_url();
+        let kinds = Arc::new(policy(&config.kinds).unwrap());
         let inputs = Inputs {
             ch: &ch,
             pg: &pg,
             urls: Vec::new(),
-            admitting: (
-                Limits::start(512 * 1024),
-                Arc::new(policy(&config.kinds).unwrap()),
-            ),
+            admitting: (Limits::start(512 * 1024), Arc::clone(&kinds)),
             pools: (
                 flow::pools(&derived, &handles.core),
                 flow::limits(&derived, config.disk_free_min),
@@ -1553,6 +1551,7 @@ mod tests {
                 networks: config.networks.clone(),
                 since: None,
                 provenance: true,
+                kinds: bigbrotr_net::live::Kinds::history(&kinds).asked(),
                 every: history::READ_EVERY,
                 clock: Arc::new(SystemTime::now),
             },
