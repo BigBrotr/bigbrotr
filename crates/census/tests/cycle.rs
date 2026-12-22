@@ -15,6 +15,8 @@ use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -26,7 +28,7 @@ use bigbrotr_store::migrations::{
     self as store_migrations, CLICKHOUSE, Files, Migration, Options, POSTGRES, SchemaLock,
 };
 use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::CensusEpoch;
+use bigbrotr_store::writer::{CensusEpoch, CheckKind, CheckRow, Round, RoundRow};
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -1529,4 +1531,237 @@ async fn a_list_holds_for_its_run() {
     let last = upgrades();
     assert_eq!(last[0], first[0], "{last:?}");
     assert!(last[1] >= 1 && last[2] >= 1, "{last:?}");
+}
+
+/// Of round `round`: its `subjects`, the distinct relays of its census `open` rows, those of the rows that ran (not
+/// `skip`), and the distinct hosts of its `open` rows, as SQL reads them from `rounds` and `checks`.
+async fn subjects(db: &TempDb, round: u32) -> (u32, u64, u64, u64) {
+    let ch = db.clickhouse();
+    let stored: u32 = ch
+        .query("SELECT subjects FROM rounds WHERE round = ?")
+        .bind(round)
+        .fetch_one()
+        .await
+        .unwrap();
+    let (open, ran, hosts): (u64, u64, u64) = ch
+        .query(
+            "SELECT uniqExact(relay), uniqExactIf(relay, status != 'skip'), uniqExact(host) FROM checks \
+             WHERE method < 128 AND type = 'open' AND round = ?",
+        )
+        .bind(round)
+        .fetch_one()
+        .await
+        .unwrap();
+    (stored, open, ran, hosts)
+}
+
+// Property: a round that checks 5 relays on 2 hosts stores `subjects` 5, the number of distinct relays of its `open`
+// rows: three relays on one host, checked one after the other, and two on another, one of which refuses the TCP
+// connection, whose `open` row `fail` is still a check that ran. Source of truth: docs/spec/data.md#census-tables
+// (`subjects`: the relays whose `open` check the round ran), docs/spec/census.md#check-result (`fail`: the check
+// ran); the rows read with SQL.
+#[tokio::test]
+async fn round_subjects() {
+    let db = TempDb::new().await;
+    // Relays 0 to 2 on one listener of host `a`; 3 and 4 on listeners of their own on host `b`, 4 with its port closed.
+    let paths = vec![
+        (At::Exact("/1".into()), 0),
+        (At::Exact("/2".into()), 1),
+        (At::Exact("/3".into()), 2),
+    ];
+    let relays = Server::spawn_with_paths(replay(5, Vec::new()), vec![paths])
+        .await
+        .unwrap();
+    relays.kill(4).await;
+    let a = relays.addr(0).port();
+    for url in [
+        format!("ws://a.test:{a}/1"),
+        format!("ws://a.test:{a}/2"),
+        format!("ws://a.test:{a}/3"),
+        format!("ws://b.test:{}", relays.addr(3).port()),
+        format!("ws://b.test:{}", relays.addr(4).port()),
+    ] {
+        // `active` `unknown`: each is due at once, in the first round.
+        relay(&db, &url, "active", "unknown").await;
+    }
+    let clock = Manual::new(T0);
+    let run = Run::start_with(&db, &clock, CensusMetrics::default(), names(&["a", "b"])).await;
+    close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
+    run.stop().await.unwrap();
+
+    assert_eq!(subjects(&db, 1).await, (5, 5, 5, 2));
+    let statuses: Vec<String> = census_rows(&db)
+        .await
+        .into_iter()
+        .filter(|r| r.2 == "open")
+        .map(|r| r.3)
+        .collect();
+    assert_eq!(statuses, ["ok", "ok", "ok", "ok", "fail"]);
+}
+
+// Property: the subjects of a round are its relays whose `open` check ran, each once, whatever the round is judged:
+// a round stored `unknown` with `canary` `fail` keeps the relays of its `open` rows that ran, the `fail` row that the
+// canary stores `unknown` `monitor` too; a relay whose check is made again inside the round counts once; a relay of a
+// paused host, whose rows are `skip` `monitor`, is no subject, nor a row that the epoch refuses (a relay with no
+// registry row: it is not stored). No canary exists before #1759: the test writes the round as the canary of
+// docs/spec/census.md#canary would (its census `fail` rows `unknown` `monitor`, the round `unknown`), through
+// `Held::epoch` and the census writer. Source of truth: docs/spec/data.md#census-tables (`subjects`),
+// docs/spec/census.md#check-result (`skip`: the check did not run; `unknown`: the round failed the canary), #canary;
+// the rows read with SQL.
+#[tokio::test]
+async fn round_subjects_unknown() {
+    let db = TempDb::new().await;
+    // 0 answers, 1 has its port closed, 2 is on a host that collect paused.
+    let relays = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    relays.kill(1).await;
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let url = format!("ws://r{i}.test:{}", relays.addr(i).port());
+        ids.push(relay(&db, &url, "active", "unknown").await);
+    }
+    let at = |ms: i64| std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap());
+    Coordination::connect(&db.postgres_url())
+        .await
+        .unwrap()
+        .pause_host(ids[2], at(T0), at(T0 + 2 * MIN), 120)
+        .await
+        .unwrap();
+    let clock = Manual::new(T0);
+    let store = db.store_as("census").await;
+    let held = cycle::start(&store, &clock).await.unwrap();
+    let net = dialer(&db, names(&["r0", "r1", "r2"])).await;
+    let mut rows = Checks::new(&net, None)
+        .round(&store, &clock, T0, T0 + SLICE_MS)
+        .await
+        .unwrap()
+        .rows;
+    for row in rows.iter_mut().filter(|r| r.status == CheckStatus::Fail) {
+        row.status = CheckStatus::Unknown;
+        row.reason = Some(CheckReason::Monitor);
+    }
+    let again: Vec<CheckRow> = rows
+        .iter()
+        .filter(|r| r.relay == ids[0].0)
+        .map(|r| CheckRow {
+            at_ms: r.at_ms + 1_000,
+            ..r.clone()
+        })
+        .collect();
+    rows.extend(again);
+    // A relay whose registry row is gone by the time of the epoch: the epoch refuses its row, which is no subject.
+    let open = rows
+        .iter()
+        .find(|r| r.relay == ids[0].0 && r.kind == CheckKind::Open)
+        .unwrap();
+    let gone = CheckRow {
+        relay: 999_999,
+        ..open.clone()
+    };
+    rows.push(gone);
+    let round = Round::open(held.first(), cycle::MONITOR);
+    let (mut epoch, subjects_of) = held.epoch(&round, rows).await.unwrap();
+    epoch.push_round(
+        round,
+        RoundRow {
+            started_ms: T0,
+            finished_ms: T0 + SLICE_MS,
+            canary_ok: false,
+            unknown: true,
+            subjects: subjects_of,
+            families: None,
+            vantage: String::new(),
+            vantage_asn: None,
+        },
+    );
+    db.census_writer()
+        .await
+        .commit_census(&mut epoch)
+        .await
+        .unwrap();
+
+    assert_eq!(subjects(&db, 1).await, (2, 3, 2, 3));
+    let open: Vec<(u32, String)> = census_rows(&db)
+        .await
+        .into_iter()
+        .filter(|r| r.2 == "open")
+        .map(|r| (r.0, r.3))
+        .collect();
+    let row = |id: RelayId, status: &str| (id.0, status.to_owned());
+    assert_eq!(
+        open,
+        [
+            row(ids[0], "ok"),
+            row(ids[0], "ok"),
+            row(ids[1], "unknown"),
+            row(ids[2], "skip")
+        ]
+    );
+    let stored = &rounds(&db).await[0];
+    assert_eq!((stored.4.as_str(), stored.5.as_str()), ("fail", "unknown"));
+}
+
+// Property: a round with no relay in scope stores `subjects` 0, and so does a round whose slice holds only rows of
+// collect (a `live` row and an `open` row of its own connection) for a relay in scope that is not due; each run ends
+// with no error. Source of truth: docs/spec/data.md#census-tables (`subjects`: relays whose `open` check the round
+// ran; `method` from 128 is collect), docs/spec/census.md#cadence (a `dormant` relay at its `recheck_at`); the rows
+// written and read with SQL.
+#[tokio::test]
+async fn round_subjects_empty() {
+    let db = TempDb::new().await;
+    let clock = Manual::new(T0);
+    let run = Run::start(&db, &clock).await;
+    close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
+    run.stop().await.unwrap();
+    assert_eq!(subjects(&db, 1).await, (0, 0, 0, 0));
+
+    // A relay in the list of the next run, `dormant` with its re-check in a week, and the rows of collect in the slice
+    // of that run's first round, as collect writes them: `round` 0, `method` 128.
+    let id = relay(&db, "ws://quiet.test:7777", "dormant", "down").await;
+    let recheck = std::time::UNIX_EPOCH
+        + Duration::from_millis(u64::try_from(T0 + 7 * 24 * 60 * MIN).unwrap());
+    db.postgres()
+        .execute("UPDATE relay SET recheck_at = $1", &[&recheck])
+        .await
+        .unwrap();
+    let host: u32 = db
+        .postgres()
+        .query_one(
+            "SELECT host FROM relay WHERE id = $1",
+            &[&i32::try_from(id.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .get::<_, i32>(0)
+        .unsigned_abs();
+    for kind in ["live", "open"] {
+        db.clickhouse()
+            .query(
+                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+                 SELECT ?, ?, ?, fromUnixTimestamp64Milli(?), 0, 1, 128, 'ok'",
+            )
+            .bind(kind)
+            .bind(host)
+            .bind(id.0)
+            .bind(T0 + 2 * SLICE_MS + MIN)
+            .execute()
+            .await
+            .unwrap();
+    }
+    clock.set(T0 + 2 * SLICE_MS);
+    let run = Run::start(&db, &clock).await;
+    close_at(&clock, T0 + 3 * SLICE_MS, T0 + 4 * SLICE_MS).await;
+    run.stop().await.unwrap();
+    assert_eq!(subjects(&db, 2).await, (0, 0, 0, 0));
+    let collect: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT count() FROM checks WHERE method >= 128 \
+             AND at >= fromUnixTimestamp64Milli(?) AND at < fromUnixTimestamp64Milli(?)",
+        )
+        .bind(T0 + 2 * SLICE_MS)
+        .bind(T0 + 3 * SLICE_MS)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(collect, 2);
 }

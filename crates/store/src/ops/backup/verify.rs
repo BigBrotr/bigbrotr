@@ -924,8 +924,10 @@ mod tests {
     use crate::testkit::TempDb;
 
     // Property (docs/spec/deploy.md#upgrade): in the scratch schema of the PostgreSQL proof only the trigger
-    // `batch_fence` is off; every other trigger of the schema acts on the copy as on the live tables. Source of truth:
-    // `pg_trigger` of the live schema of the same database, which `migrate` made, less that one name.
+    // `batch_fence` is off. Every other trigger of the schema is on and acts on the copy alone: a row in the copy of
+    // `wanted` is counted in the copy of `wanted_count`, never in the live one, which the governor reads. Source of
+    // truth: `pg_trigger` of the live schema of the same database, which `migrate` made, less that one name; the counts
+    // read by SQL.
     #[tokio::test]
     async fn only_the_fence_is_off_in_the_scratch_schema() {
         let db = TempDb::new().await;
@@ -952,7 +954,22 @@ mod tests {
             .find(|(name, _)| name == "batch.batch_fence")
             .unwrap();
         fence.1 = false;
+        assert!(
+            want.iter()
+                .any(|(name, on)| *on && name == "wanted.wanted_added")
+        );
         assert_eq!(triggers(PG_SCRATCH).await, want);
+        pg.batch_execute(
+            "ALTER TABLE wanted DROP CONSTRAINT wanted_relay_fkey; \
+             INSERT INTO wanted (id, relay, at) VALUES ('\\x01', 7, now())",
+        )
+        .await
+        .unwrap();
+        for (schema, counted) in [(PG_SCRATCH, 1), (live.as_str(), 0)] {
+            let sql = format!("SELECT count(*) FROM {schema}.wanted_count");
+            let rows: i64 = pg.query_one(&sql, &[]).await.unwrap().get(0);
+            assert_eq!(rows, counted, "{schema}");
+        }
         pg.batch_execute("ROLLBACK").await.unwrap();
     }
 

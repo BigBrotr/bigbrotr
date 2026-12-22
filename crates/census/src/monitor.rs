@@ -152,8 +152,11 @@ fn open_row(o: &Open, mut r: CheckRow) -> CheckRow {
         // No connection was made: a pace decision of this installation, no relay evidence.
         DialError::Paused(_) | DialError::Revisit => (CheckStatus::Skip, CheckReason::Monitor),
         DialError::NotApplicable => (CheckStatus::Skip, CheckReason::NotApplicable),
-        // No route for any family on this host: a local fault (docs/spec/census.md#refused, "Local faults").
-        DialError::Monitor => (CheckStatus::Unknown, CheckReason::Monitor),
+        // No route for any family on this host, or no proxy: a local fault (docs/spec/census.md#refused, "Local
+        // faults").
+        DialError::Monitor | DialError::ProxyUnreachable => {
+            (CheckStatus::Unknown, CheckReason::Monitor)
+        }
         other => (CheckStatus::Fail, other.reason()),
     };
     (r.status, r.reason) = (status, Some(reason));
@@ -571,6 +574,11 @@ mod tests {
         for (e, status, reason) in [
             (
                 DialError::Monitor,
+                CheckStatus::Unknown,
+                CheckReason::Monitor,
+            ),
+            (
+                DialError::ProxyUnreachable,
                 CheckStatus::Unknown,
                 CheckReason::Monitor,
             ),

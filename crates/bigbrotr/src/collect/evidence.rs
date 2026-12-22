@@ -203,7 +203,7 @@ impl Evidence {
             };
         }
         let peer = match &d.outcome {
-            Ok(o) => Some(o.peer),
+            Ok(o) => o.peer,
             Err(u) => u.peer,
         };
         let cdn = peer.and_then(|p| self.table.cdn(p.ip()));
@@ -232,7 +232,7 @@ pub(super) fn open_row(d: &Dial, host: u32, cdn: Option<&str>) -> CheckRow {
     let open = match &d.outcome {
         Ok(o) => Open {
             phases: o.phases,
-            peer: Some(o.peer.ip()),
+            peer: o.peer.map(|p| p.ip()),
             cdn: cdn.map(str::to_owned),
             host_sockets,
             ..Open::default()
@@ -334,8 +334,8 @@ mod tests {
 
     fn opened(ip: [u8; 4]) -> Opened {
         Opened {
-            peer: SocketAddr::from((ip, 443)),
-            family: Family::V4,
+            peer: Some(SocketAddr::from((ip, 443))),
+            family: Some(Family::V4),
             phases: Phases {
                 dns_ms: Some(4),
                 tcp_ms: Some(10),
@@ -406,6 +406,23 @@ mod tests {
         e.dial(&dial(Kind::Other, Ok(opened([203, 0, 113, 9]))), 5);
         assert_eq!(e.answered(RelayId(7), 5, Some(1), &FirstAnswer::Eose), None);
 
+        // A proxy that is down is a local fault, no evidence about the relay (docs/spec/census.md#refused).
+        let proxy_down = Err(Unopened {
+            reason: DialError::ProxyUnreachable,
+            kept: Kept::default(),
+            phases: Phases::default(),
+            peer: None,
+        });
+        let r = e.dial(&dial(Kind::Live, proxy_down), 5);
+        assert_eq!(
+            (r.status, r.reason, r.reason_text.as_str()),
+            (
+                CheckStatus::Unknown,
+                Some(CheckReason::Monitor),
+                "tor: proxy not reachable"
+            )
+        );
+
         // A refusal keeps its status, its headers and the address it reached; an IPv6 peer gives v6.
         let refused = Err(Unopened {
             reason: DialError::Http(429),
@@ -436,8 +453,8 @@ mod tests {
             (Some(RowFamily::V6), Some(Ipv6Addr::LOCALHOST))
         );
         let v6 = Ok(Opened {
-            peer: SocketAddr::from((Ipv6Addr::LOCALHOST, 443)),
-            family: Family::V6,
+            peer: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 443))),
+            family: Some(Family::V6),
             phases: Phases::default(),
         });
         assert_eq!(
