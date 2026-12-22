@@ -228,7 +228,7 @@ The `--json` documents, `/v1`, the views and the configuration format are settle
 | 8 | NIP-85 daily change on staging ([nip85.md](spec/nip85.md#signing)) | reported, no pass value: the signed assertions, deletions and bytes of 3 runs in a row on staging after the first run (which signs the whole floor set and does not count), written in the close and in nip85.md; the runs start as soon as staging runs the rank with NIP-85, not at the close, and count by the check and the paths of [Early proofs](#early-proofs) | `v0.10-nip85-change.sh` |
 | 9 | Security exit tests of v0.10 ([security.md](spec/security.md#exit-tests)) | each passes in `tools/gate full` | gate |
 | 10 | One schema file per engine ([data.md](spec/data.md#fold)) | `users::earlier_objects_take_the_file` and `schema_md_is_fresh` pass; `schema::tables_match_data_md` and `schema::frozen_ddl_hash` pass, with the logical, the physical and the census value pinned | gate |
-| 11 | Nothing built on the way leaves a trail ([README.md](spec/README.md#no-trail)) | `schema::no_trail` passes: one migration file per engine with no statement for an earlier state, no version mark above 1, no word of the list, no unused table | gate |
+| 11 | Nothing built on the way leaves a trail ([README.md](spec/README.md#no-trail)) | `schema::no_trail` passes: one migration file per engine with no statement for an earlier state, no version mark above 1, no word of the list, no allowed dead code, no unused table | gate |
 
 <a id="v1.0"></a>
 ## v1.0 validate

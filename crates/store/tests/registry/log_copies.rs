@@ -280,7 +280,7 @@ async fn each_row_once() {
 // Property: every row not yet copied goes into the epoch of the copy, before that epoch's rounds row
 // (docs/spec/statistics.md#reach-cut, "after that no row with at before {t1} can arrive": the rows of rounds up to
 // {R}, and the rows with round = 0, "written at once"), however many rows sort before it: a backlog of an import
-// (round 0) or of the first copy after migration 0010 (rows of rounds) puts no row after the rounds row. Hostile
+// (round 0) or of a census that was late (rows of rounds) puts no row after the rounds row. Hostile
 // input, each larger than or equal to one read: 10,000 rows of a relay with no host and the lowest id, which have no
 // census copy and stay unmarked; 10,000 rows of round 0 and 10,001 rows of round 6 of a relay with a lower id; one
 // row of round 7 of a relay with a higher id. The last two rows of round 6 are equal in one ms and fall in two reads;
@@ -654,7 +654,7 @@ async fn mark_killed() {
 }
 
 // Property: every copy passes as the ClickHouse user census, and the user reader may insert none
-// (docs/spec/deploy.md#services: cli has only reader and admin; migrations/clickhouse/0003_census.sql: only census
+// (docs/spec/deploy.md#services: cli has only reader and admin; migrations/clickhouse/0001_record.sql: only census
 // inserts into relays, hosts and relay_state_log). The census store and writer as census copy a host, a relay and a
 // log row; the same inserts as reader are refused by the engine, and so is a log row as collect. Source of truth:
 // the engine's refusal (ACCESS_DENIED, code 497) and the rows read as the admin of the test.

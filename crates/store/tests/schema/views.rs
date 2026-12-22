@@ -416,7 +416,7 @@ async fn locator_rows(db: &TempDb) -> u64 {
 /// stream of the read in key order (measured 2: the block in the merge of the parts and the block that waits before
 /// it). A stream is a part, and 4 more because the 4 threads of reader split a large part. A part smaller than the 4
 /// blocks is read whole, so each copy of the newest rows counts. Source: the parts of by_time, and the granule of
-/// 1,024 rows of both tables (0001_record.sql, 0002_keep.sql).
+/// 1,024 rows of both tables (0001_record.sql).
 async fn feed_bound(db: &TempDb) -> u64 {
     let locators: u64 = db
         .clickhouse()
