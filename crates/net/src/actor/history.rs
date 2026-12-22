@@ -13,7 +13,7 @@
 mod probe;
 mod sync;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
@@ -580,6 +580,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut s = self
             .ctx
             .running(session, Access::Anon, Method::Req, Filter::default(), at);
+        s.bad = Some(HashMap::new());
         let mut once = HashSet::with_capacity(ids.len());
         let ids: Vec<EventId> = ids.iter().copied().filter(|id| once.insert(*id)).collect();
         let mut sub = self.sub();
@@ -610,51 +611,39 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Err(_) => return,
             };
             let ids = chunk.clone();
-            // What came for each id: nothing, a copy (`true`), or an event of a kind at `skip` (`false`).
-            let mut came: Vec<Option<bool>> = vec![None; chunk.len()];
+            // The ids that nothing came for, and those that came as a kind at `skip`: no body of them is kept.
+            let (mut left, mut skipped) = (chunk.clone(), Vec::new());
             let answer = self
                 .ask(
                     |sub| ClientMsg::ReqIds { sub, ids },
                     &mut sub,
                     &mut s,
                     &mut reserve,
-                    |copy| {
-                        let id = match copy {
-                            Ok(copy) => copy.event().id,
-                            Err(Reject::Skipped { id, .. }) => id,
-                            // A body that fails verification answers nothing.
-                            Err(_) => return Fate::Out,
-                        };
-                        // Nor does an id not asked.
-                        let Some(i) = chunk.iter().position(|asked| *asked == id) else {
-                            return Fate::Out;
-                        };
-                        if copy.is_ok() {
-                            came[i] = Some(true);
+                    // An id not asked, or a body that fails verification, answers nothing.
+                    |copy| match copy {
+                        Ok(copy) if chunk.contains(&copy.event().id) => {
+                            left.retain(|id| *id != copy.event().id);
+                            skipped.retain(|id| *id != copy.event().id);
                             Fate::New
-                        } else {
-                            // Its id was not verified, so it takes no copy back.
-                            came[i].get_or_insert(false);
+                        }
+                        Err(Reject::Skipped { id, .. }) => {
+                            skipped.extend(left.extract_if(.., |asked| *asked == id));
                             Fate::Out
                         }
+                        _ => Fate::Out,
                     },
                 )
                 .await;
-            let with = |keep: fn(Option<bool>) -> bool| -> Vec<EventId> {
-                let ids = chunk.iter().zip(&came);
-                ids.filter(|(_, came)| keep(**came))
-                    .map(|(id, _)| *id)
-                    .collect()
-            };
-            let left = with(|came| came.is_none());
-            let rest = with(|came| came != Some(true));
-            match answer {
+            if matches!(answer, Answer::Eose) && (1..chunk.len()).contains(&left.len()) {
                 // Some of its ids and not all: the relay can have cut the answer at its own limit. Each such answer
                 // leaves fewer ids, so the requests end.
-                Answer::Eose if (1..chunk.len()).contains(&left.len()) => {
-                    missed.extend(with(|came| came == Some(false)));
-                    requests.push_front(left);
-                }
+                missed.extend(skipped);
+                requests.push_front(left);
+                continue;
+            }
+            let rest = left.into_iter().chain(skipped);
+            match answer {
+                // The relay answered the request: the next one goes on the same socket.
                 Answer::Eose | Answer::Closed(_) => missed.extend(rest),
                 Answer::Lost => {
                     missed.extend(rest);

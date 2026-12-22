@@ -943,7 +943,8 @@ mod fetch {
         run.actor.fetch(asked.clone(), SESSION);
         let (copies, got) = fetched(&mut run).await;
         assert_eq!(copies, [asked[0]]);
-        // Each copy that answers nothing is counted in the report, twice: X as `out_of_filter`, C as `bad_sig`.
+        // Each copy that answers nothing is counted in the report: X as `out_of_filter`, C as `bad_sig`, once for its
+        // two requests.
         assert_eq!(
             got,
             Fetched {
@@ -952,7 +953,7 @@ mod fetch {
                 unsent: Vec::new(),
                 refused: false,
                 budget: false,
-                rejected: BTreeMap::from([("bad_sig".into(), 2), ("out_of_filter".into(), 2)]),
+                rejected: BTreeMap::from([("bad_sig".into(), 1), ("out_of_filter".into(), 2)]),
                 violation: false,
             }
         );
@@ -1142,16 +1143,120 @@ mod fetch {
         );
     }
 
+    /// Property: a bad body counts once in a fetch, over all its requests (docs/spec/collect.md#verification, "The 1%
+    /// rule"): an answer that gives 495 or 491 of 500 ids and a bad signature for each of the others can be a cut, so
+    /// those are asked and sent once more, and the relay stays inside the rule: no `violation`, the 5 or 9 ids `missed`,
+    /// counted 5 or 9 times in `rejected`. Restricted: a relay with a `max_limit` of 200 (NIP-11) whose 3 newest events
+    /// are bad sends them with each of 4 answers, and they count 3. Source of truth: the corpus and the bound of the
+    /// rule (more than 1% and at least 10), written here; the number of ids in each request of the relay's log.
+    #[tokio::test(start_paused = true)]
+    async fn bad_body_counts_once() {
+        let cases = [
+            (500, 495..500, vec![500, 5]),
+            (500, 491..500, vec![500, 9]),
+            (200, 0..3, vec![500, 303, 106, 3]),
+        ];
+        for (max, bad, asked) in cases {
+            let mut corpus = fixtures::synthetic(500);
+            corpus.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
+            for e in &mut corpus[bad.clone()] {
+                e.sig[0] ^= 1;
+            }
+            let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+            let tap = Tap::play(net.addr(0), Play::stated(max, max)).await;
+            let mut run = spawn_at(Some(tap.addr), None);
+            assert_eq!(run.open().await.method, Method::Live);
+            run.actor.fetch(ids(&corpus), SESSION);
+            let (copies, got) = fetched(&mut run).await;
+            assert_eq!(copies.len(), 500 - bad.len(), "{bad:?}");
+            assert_eq!(
+                got,
+                Fetched {
+                    missed: ids(&corpus[bad.clone()]),
+                    rejected: BTreeMap::from([(
+                        "bad_sig".into(),
+                        u32::try_from(bad.len()).unwrap()
+                    )]),
+                    ..Fetched::default()
+                },
+                "{bad:?}"
+            );
+            let sizes: Vec<usize> = history_reqs(&net).iter().map(Vec::len).collect();
+            assert_eq!(sizes, asked, "{bad:?}");
+        }
+    }
+
+    /// Hostile: only the first copy of a bad body in a repeat is the one that the fetch asked for again; every other
+    /// copy counts, so a relay that sends one bad body over and over is still past the rule at its tenth. The relay
+    /// gives one of 2 ids and `first` bad copies of the other, then answers the request of the id left with `second` bad
+    /// copies: both sides of the bound, in the first answer and in the repeat. Source of truth: the bound of the rule
+    /// (more than 1% and at least 10) and the count of each case, written here.
+    #[tokio::test(start_paused = true)]
+    async fn repeated_bad_body_is_violation() {
+        let corpus = fixtures::synthetic(2);
+        let mut bad = corpus[1].clone();
+        bad.sig[0] ^= 1;
+        let good = String::from_utf8(corpus[0].to_json()).unwrap();
+        let bad = String::from_utf8(bad.to_json()).unwrap();
+        // The bad copies of each answer, those that count, and whether they are a violation.
+        let cases = [
+            (1, 9, 9, false),
+            (1, 10, 10, true),
+            (9, 1, 9, false),
+            (10, 0, 10, true),
+        ];
+        for (first, second, counted, violation) in cases {
+            let net = replay(config(Vec::new(), 1, Vec::new())).await;
+            let (good, bad, nth) = (good.clone(), bad.clone(), AtomicUsize::new(0));
+            let play = Play {
+                up: Box::new(move |text| {
+                    if !text.contains(r#""ids":"#) {
+                        return Up::Pass(text.to_owned());
+                    }
+                    let sub = text.split('"').nth(3).unwrap();
+                    let event = |body: &str| format!(r#"["EVENT","{sub}",{body}]"#);
+                    let mut answer = Vec::new();
+                    let copies = if nth.fetch_add(1, Ordering::SeqCst) == 0 {
+                        answer.push(event(&good));
+                        first
+                    } else {
+                        second
+                    };
+                    answer.extend((0..copies).map(|_| event(&bad)));
+                    answer.push(format!(r#"["EOSE","{sub}"]"#));
+                    Up::Later(answer.into_iter().map(|t| (Duration::ZERO, t)).collect())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = spawn_at(Some(tap.addr), None);
+            assert_eq!(run.open().await.method, Method::Live);
+            run.actor.fetch(ids(&corpus), SESSION);
+            let (copies, got) = fetched(&mut run).await;
+            assert_eq!(copies, [corpus[0].id]);
+            assert_eq!(
+                got,
+                Fetched {
+                    missed: vec![corpus[1].id],
+                    rejected: BTreeMap::from([("bad_sig".into(), counted)]),
+                    violation,
+                    ..Fetched::default()
+                },
+                "{first} bad copies, then {second}"
+            );
+        }
+    }
+
     /// Property: the 1% rule counts over all the copies of one fetch, as over those of a session
-    /// (docs/spec/collect.md#verification): 20 bad signatures in 2,000 copies are 1%, not more, and the fetch ends
-    /// with no `violation`; 20 in 1,999 are more than 1%, and it reports `violation`. Each counts its 20 bad copies in
-    /// `rejected` and names their 10 ids `missed`, as no admitted copy answered them. The fetch asks the ids newest
-    /// first, so its fourth filter gets the oldest, the oldest 10 are the bad ones, and that answer left them, so they
-    /// are asked and sent once more: the rule holds at no copy before the last. Source of truth: the order of the replay
-    /// server's answer (newest first, then the lowest id; NIP-01) and the bound of the rule, written here.
+    /// (docs/spec/collect.md#verification): 10 bad signatures in 1,000 copies are 1%, not more, and the fetch ends
+    /// with no `violation`; 10 in 999 are more than 1%, and it reports `violation`. Each counts its 10 bad copies in
+    /// `rejected` and names their ids `missed`, as no admitted copy answered them. The fetch asks the ids newest first,
+    /// so its second filter gets the oldest, and the bad ones, the oldest 10, are the last copies of the fetch: the rule
+    /// holds at no copy before them. Source of truth: the order of the replay server's answer (newest first, then the
+    /// lowest id; NIP-01) and the bound of the rule, written here.
     #[tokio::test(start_paused = true)]
     async fn one_percent_rule() {
-        for (n, violation) in [(1_990, false), (1_989, true)] {
+        for (n, violation) in [(1_000, false), (999, true)] {
             let mut corpus = fixtures::synthetic(n);
             corpus.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
             let bad: Vec<EventId> = corpus[n - 10..]
@@ -1166,18 +1271,19 @@ mod fetch {
             assert_eq!(run.open().await.method, Method::Live);
             run.actor.fetch(ids(&corpus), SESSION);
             let (copies, got) = fetched(&mut run).await;
-            assert_eq!(copies, ids(&corpus[..n - 10]), "{n} ids");
+            assert_eq!(copies, ids(&corpus[..n - 10]), "{n} copies");
             assert_eq!(
                 got,
                 Fetched {
                     missed: bad,
-                    rejected: BTreeMap::from([("bad_sig".into(), 20)]),
+                    rejected: BTreeMap::from([("bad_sig".into(), 10)]),
                     violation,
                     ..Fetched::default()
                 },
-                "{n} ids"
+                "{n} copies"
             );
-            assert_eq!(history_reqs(&net).len(), 5);
+            // The rule ends the second case in its second request; in the first, the bad ids are asked once more.
+            assert_eq!(history_reqs(&net).len(), if violation { 2 } else { 3 });
         }
     }
 }
