@@ -134,3 +134,5 @@ pub struct Received {
     pub recv_ms: i64,
     pub permit: permit::Permit,
 }
+
+// Scratch line of the proof of the hosted check pr-tests: never merged.
