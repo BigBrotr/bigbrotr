@@ -206,9 +206,7 @@ services:
   cli:                              # v0.3
     <<: *bb
     profiles: [cli]                 # only for: docker compose run --rm cli ...
-    volumes:
-      - ".:/work"
-      - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}   # a missing file stops the run, never a folder of root
+    volumes: [".:/work", "./bigbrotr.toml:/etc/bigbrotr/bigbrotr.toml:ro"]
     working_dir: /work              # writes deploy/, .env block, secrets/, compose.yaml, *.restored
     environment: {<<: *bbenv, BIGBROTR_SECRETS_DIR: /work/secrets,   # every engine password, from secrets/ (#secrets)
                   LANG: "${LANG:-}", LC_ALL: "${LC_ALL:-}", LC_CTYPE: "${LC_CTYPE:-}", TERM: "${TERM:-}"}   # the host terminal: cli.md#output
