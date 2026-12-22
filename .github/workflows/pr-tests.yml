@@ -25,7 +25,7 @@ name: pr-tests
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    branches: [dev]
+    branches: [dev, scratch-pr-tests-base]
 
 concurrency:
   group: pr-tests-${{ github.event.pull_request.number }}
