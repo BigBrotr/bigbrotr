@@ -339,7 +339,8 @@ def kinds_rows(kinds, withheld, npub, operator):
     return rows
 
 
-KIND_COLS = [C("Kind", "key"), C("Events", "num", r=True, k="events"), C("Level", "val"), C("What is kept", "words", k="kept")]
+# read as a list, "kept without content" needs no label: the words say what they are
+KIND_COLS = [C("Kind", "key"), C("Events", "num", r=True, k="events"), C("Level", "val"), C("What is kept", "words", k="")]
 
 
 def kinds_block(operator=False, kinds=KINDS, withheld=WITHHELD, npub=S.NPUB, pubkey=S.PUBKEY, json=JSON, total=None, span=7, extra=""):
