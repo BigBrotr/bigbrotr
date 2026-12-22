@@ -77,7 +77,8 @@ impl Failure {
 /// After an `EVENT` of `SUB` or an `AUTH` challenge the socket is read on to `EOSE` or `CLOSED`, at most to the end
 /// of `READ_TIMEOUT`, so that a forged event after a valid one is seen. A refusal pauses the host in `table`
 /// (`Table::refused`) as one of collect would; a pass ends the run of refusals of the host. The `REQ` goes out with
-/// a request slot of the host ceiling. An overlay URL is refused before any dial.
+/// a request slot of the host ceiling, taken after the open; the dial waits for its room before the open
+/// (`Table::request_room`). An overlay URL is refused before any dial.
 pub async fn attempt(
     url: &RelayUrl,
     guard: &Guard,
@@ -91,6 +92,8 @@ pub async fn attempt(
     if let Some(pause) = table.paused(url) {
         return Validation::Paused(pause);
     }
+    // The room of the `REQ` before the open, its slot after it: the socket does not wait idle for the slot.
+    table.request_room(url).await;
     let mut socket = match dial::dial(url, guard, resolver, table, Kind::Other, MESSAGE_MAX).await {
         Ok(dialed) => dialed.socket,
         Err(failed) => return dial_failed(url, table, &failed),
