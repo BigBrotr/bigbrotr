@@ -350,7 +350,7 @@ fn merged(windows: impl Iterator<Item = Window>) -> Vec<Window> {
 /// The newest stretch of the union of `asked` that no covered window touches, whole: from its top down to the next
 /// covered window or the bottom of its part of `asked`. History walks from the newest month back
 /// (docs/spec/collect.md#scheduler).
-fn newest_gap(asked: &[Window], covered: &[Window]) -> Option<Window> {
+pub(crate) fn newest_gap(asked: &[Window], covered: &[Window]) -> Option<Window> {
     let covered = merged(covered.iter().copied());
     for part in merged(asked.iter().copied()).iter().rev() {
         let mut top = part.t_to;

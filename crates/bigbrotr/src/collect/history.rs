@@ -785,13 +785,12 @@ impl Runner {
                 .into_iter()
                 .chain(self.pos.get(&relay).copied())
                 .min()
-                // A failed window held the cursor back before a restart (`Ladder::failed_above`): a session covered a
-                // window that no live recovery asked, and moved nothing. The range goes up to the clock again, also when
-                // an older window was refused.
+                // A failed window held the cursor back before a restart (`Ladder::failed_above`): a session covered
+                // seconds that no live recovery asked, and moved nothing. The range goes up to the clock again, also
+                // when an older window was refused.
                 .or_else(|| {
                     let asked = recovered.get(&relay).map_or(&[][..], Vec::as_slice);
-                    let walked = |w: &Window| !asked.iter().any(|r| holds(r, w));
-                    covered.get(&relay)?.iter().any(walked).then_some(clock)
+                    plan::newest_gap(covered.get(&relay)?, asked).map(|_| clock)
                 });
             if let Some(c) = cursor {
                 self.pos.insert(relay, c);

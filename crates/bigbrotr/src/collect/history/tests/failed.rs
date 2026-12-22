@@ -91,12 +91,12 @@ async fn other_windows_first() {
     assert_eq!(asked(&db, r).await, want);
 }
 
-/// The row of a closed session of `relay`.
+/// The row of a closed session of `relay` that asked from `since`.
 fn closed(
     id: u64,
     relay: RelayId,
     method: SessionMethod,
-    (t_from, t_to): (u64, u64),
+    (since, t_from, t_to): (u64, u64, u64),
     started_ms: u64,
     status: Status,
 ) -> SessionRow {
@@ -106,7 +106,7 @@ fn closed(
         relay,
         access: bigbrotr_core::Access::Anon,
         method,
-        filter: format!("{{\"since\":{NOV_1}}}"),
+        filter: format!("{{\"since\":{since}}}"),
         t_from,
         t_to,
         started_ms,
@@ -126,9 +126,10 @@ fn closed(
 
 // failed::no_cursor_after_a_restart (#2513). Property: a relay whose first session, on its newest window, failed its
 // check has no cursor, whatever it covered below; a start then asks the newest window again, also when an older window
-// was refused. A relay with the same rows whose covered window is that of a live recovery had its first session refused:
-// it gets nothing above the refused window. Both covered 2023-11 and were refused at its bottom. Oracles: the rows
-// written here; docs/spec/collect.md#history-wait, #recovery-windows (the top of a range with no cursor).
+// was refused. A relay with the same rows whose covered window is that of two live recoveries, which overlap, had its
+// first session refused: it gets nothing above the refused window. Both covered 2023-11 and were refused at its bottom.
+// Oracles: the rows written here; docs/spec/collect.md#history-wait, #recovery-windows (the top of a range with no
+// cursor).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_cursor_after_a_restart() {
     let db = TempDb::new().await;
@@ -156,26 +157,29 @@ async fn no_cursor_after_a_restart() {
         push(
             relay,
             SessionMethod::Neg,
-            (NOV_1, DEC_1),
+            (NOV_1, NOV_1, DEC_1),
             start_ms - 60_000,
             Status::Ok,
         );
         push(
             relay,
             SessionMethod::Neg,
-            (NOV_1, NOV_1),
+            (OCT_1, NOV_1, NOV_1),
             start_ms - 30_000,
             Status::RefusedAge,
         );
     }
-    // A live recovery starts inside the second of its `t_to`.
-    push(
-        recovered,
-        SessionMethod::Req,
-        (DEC_1, DEC_1),
-        DEC_1 * 1_000 - 500,
-        Status::Ok,
-    );
+    let middle = NOV_1 + 15 * 86_400;
+    for (since, t_to) in [(NOV_1, middle + 120), (middle, DEC_1)] {
+        // A live recovery starts inside the second of its `t_to`.
+        push(
+            recovered,
+            SessionMethod::Req,
+            (since, t_to, t_to),
+            t_to * 1_000 - 500,
+            Status::Interrupted,
+        );
+    }
     let mut writer = db.writer().await;
     let start_ms = i64::try_from(start_ms).unwrap();
     testkit::seal(&mut epoch, start_ms, start_ms);
