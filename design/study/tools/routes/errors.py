@@ -50,8 +50,10 @@ def not_found_body():
                 ("·", [W.a("/relays", "Relays") + ": every relay, with filters; a relay page is "
                        "<code>/relays/wss/</code> and its host"]),
                 ("·", [W.a("/events", "Events") + ": events by filter; one event is <code>/events/</code> and any id form"]),
-                ("·", [W.a("/stats", "Statistics") + ": one page per question"]),
-                ("·", ["The box at the top opens any event, author or relay by its identifier."])]))
+                ("·", [W.a("/stats", "Statistics") + ": one page per question, by theme"]),
+                ("·", [W.a("/kinds", "Kinds") + ": one page per kind, <code>/kinds/</code> and its number"]),
+                ("·", [W.a("/about", "About") + ": who runs this installation, and how a number is counted"]),
+                ("·", ["The box at the top opens an event, an author, a relay or a kind by its identifier."])]))
             + problem({"type": "/docs/problems#not-found", "title": "No page has this address", "status": 404,
                        "detail": f"no route {path}", "fix": []})
             + "</div>")
