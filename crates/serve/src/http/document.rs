@@ -57,9 +57,9 @@ struct Facts {
     of_a_cut: bool,
 }
 
-/// The `etag` of a JSON object, and the point in time that it states. The tag is weak: two bodies with one tag state the same facts and
-/// differ in the volatile keys. It is computed from the body that this caller gets, so a body that hides something
-/// from a class of callers has a tag of its own.
+/// The `etag` of a JSON object, and the point in time that it states. The tag is weak: two bodies with one tag state
+/// the same facts and differ in the volatile keys. It is computed from the body that this caller gets, so a body that
+/// hides something from a class of callers has a tag of its own.
 fn facts(body: &[u8]) -> Result<Facts, serde_json::Error> {
     let object: BTreeMap<String, &RawValue> = serde_json::from_slice(body)?;
     let mut hash = blake3::Hasher::new();
