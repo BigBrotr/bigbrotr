@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,8 +32,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::clock::Virtual;
 use crate::common::Canaries;
-use crate::wait::LongWait;
 
 /// 2026-12-09 00:00:00 UTC: a day, an hour and a slice boundary.
 pub(crate) const T0: i64 = 1_796_774_400_000;
@@ -67,35 +66,6 @@ impl Hosts {
 impl Resolve for Hosts {
     async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
         self.0.lock().unwrap().get(host).cloned().ok_or(Dns::NoName)
-    }
-}
-
-/// The clock of the dialers: the time of the rounds plus each wait of the table and of the checks, which ends at once.
-#[derive(Clone)]
-struct Virtual {
-    rounds: Manual,
-    waited_ms: Arc<AtomicU64>,
-    /// The longest wait that ends; a longer one is a `LongWait`.
-    longest: Duration,
-}
-
-impl Clock for Virtual {
-    fn now(&self) -> Duration {
-        let ms = u64::try_from(self.rounds.now() - T0).unwrap();
-        Duration::from_millis(ms + self.waited_ms.load(Ordering::SeqCst))
-    }
-
-    fn unix_ms(&self) -> i64 {
-        self.rounds.now() + i64::try_from(self.waited_ms.load(Ordering::SeqCst)).unwrap()
-    }
-
-    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        if wait > self.longest {
-            return Box::pin(LongWait::default());
-        }
-        let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
-        self.waited_ms.fetch_add(ms, Ordering::SeqCst);
-        Box::pin(async {})
     }
 }
 
@@ -147,11 +117,7 @@ impl World {
         let clock = Manual::new(T0);
         let hosts = Hosts::default();
         // The stand-in for collect makes more connections in an hour than the budget lets it, so it waits for the next.
-        let net = Virtual {
-            rounds: clock.clone(),
-            waited_ms: Arc::default(),
-            longest: Duration::MAX,
-        };
+        let net = Virtual::new(&clock);
         let collect = Collect {
             writer: db.writer().await,
             epochs: 0,
@@ -227,12 +193,8 @@ impl World {
     }
 
     /// The dialer of a census, paced at the census gap of the default key: 200 ms (docs/spec/census.md#pace, rule 6).
-    /// Its longest wait is the minute of the requests of a host: no dial of the census waits for the next hour.
     pub(crate) async fn dialer(&self) -> Net<Hosts> {
-        let clock: Arc<dyn Clock> = Arc::new(Virtual {
-            longest: Duration::from_secs(60),
-            ..self.net.clone()
-        });
+        let clock: Arc<dyn Clock> = Arc::new(self.net.no_hour());
         Net::new(
             Guard::default(),
             self.hosts.clone(),
