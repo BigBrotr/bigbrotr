@@ -94,7 +94,10 @@ pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> Strin
         .unwrap()
 }
 
-fn wanted_rows(db: &TempDb, relay: RelayId) -> impl std::future::Future<Output = i64> + '_ {
+pub(super) fn wanted_rows(
+    db: &TempDb,
+    relay: RelayId,
+) -> impl std::future::Future<Output = i64> + '_ {
     pg_count(db, "SELECT count(*) FROM wanted WHERE relay = $1", relay)
 }
 

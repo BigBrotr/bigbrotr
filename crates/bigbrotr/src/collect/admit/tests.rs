@@ -775,6 +775,37 @@ async fn void_ends_while_announcers_are_read() {
     );
 }
 
+// Property: a session is ending from the runner's end of it until the stage has read the announcers of its bodies,
+// and the delivery of another session does not make it so: a window that waited for each delivery of the stage would
+// stay open on a busy one. Race: the read of the announcers, which finds the bodies by their ids in the map, runs.
+// Source of truth: docs/spec/collect.md#dedupe-map ("The ids of a closed window").
+#[tokio::test]
+async fn ending_until_its_bodies_are_delivered() {
+    let events = synthetic(2);
+    let map: SharedMap = Arc::default();
+    let both = |hub: &Hub| [7, 8].map(|n| hub.ending(SessionId(n)));
+    let reads: Arc<std::sync::Mutex<Vec<[bool; 2]>>> = Arc::default();
+    let at_read = {
+        let reads = Arc::clone(&reads);
+        move |hub: &Hub| reads.lock().unwrap().push(both(hub))
+    };
+    let (a, d) = (RelayId(1), RelayId(2));
+    let (mut s, _chain, hub, _toward) = hub_stage_read(&map, vec![a, d], at_read);
+    known(&map, &events);
+    neg_session(&mut s, &hub, 7, a).await;
+    neg_session(&mut s, &hub, 8, d).await;
+    assert_eq!(both(&hub), [false, false], "they run");
+    hub.end(SessionId(7), Vec::new(), vec![body_of(&events[0], a)]);
+    hub.end(SessionId(8), Vec::new(), vec![body_of(&events[1], d)]);
+    assert_eq!(both(&hub), [true, true], "their final rows wait");
+    s.w_ms = i64::MAX;
+    assert!(s.report(neg_end(7, a, Status::Ok)).await.is_ok());
+    assert_eq!(both(&hub), [false, true]);
+    assert!(s.report(neg_end(8, d, Status::Ok)).await.is_ok());
+    assert_eq!(both(&hub), [false, false]);
+    assert_eq!(*reads.lock().unwrap(), [[true, true], [false, true]]);
+}
+
 /// A copy of `e`, of a kind at `skip`, that net reports (`Report::Skipped`).
 fn skipped_copy(e: &Event, relay: RelayId, session: u64, recv_ms: i64) -> Report {
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
