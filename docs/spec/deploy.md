@@ -704,7 +704,7 @@ Before v1.0 a tag and its release notes say "for trying the stage", and the bina
 
 The release notes have four sections: what you can do now, upgrade (migrations with type and estimate, new keys, Compose changes, which roles restart, "downgrade: restore the backup taken before the upgrade"), measured (the close numbers with their marks), known limits. They are written by hand. A release title is the number and the name of the release (`v1.0.0 · validate`); the tag is `v1.0.0`, and the program prints only the number (`bigbrotr 1.0.0`).
 
-Release: v0.1 (forward-only migrations), v0.3 (`upgrade`, the schema lock and `migration_announce`, the backup check, background heavy migrations, each with its fast proof); v0.2 (one schema file per engine, edited in place until the tag `0.10.0`); v1.0 (the upgrade promise, the upgrade and rollback with data kept from the v0.10 tag)
+Release: v0.1 (forward-only migrations), v0.3 (`upgrade`, the schema lock and `migration_announce`, the backup check, each with its fast proof); v0.2 (one schema file per engine, edited in place until the tag `0.10.0`); v0.10 (background heavy migrations, with their fast proof on a test file); v1.0 (the upgrade promise, the upgrade and rollback with data kept from the v0.10 tag)
 
 <a id="power-loss"></a>
 ## After a power loss

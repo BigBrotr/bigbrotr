@@ -493,7 +493,7 @@ notify    on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off
 | wanted | ids announced by NIP-77 whose body is still missing |
 | disk | the data folder's file system; the free space where history stops, and the days left at the growth of the last 7 days |
 | keep removes | on the maintain line from v0.4: the month that `keep` removes next, when, and the value that chose it, announced 24 h before ([config.md#keep](config.md#keep)); no text while none is announced |
-| migration | a heavy migration whose rewrite waits for `bigbrotr migrate --confirm=<migration>`, with its partitions and bytes; while maintain runs it, the partitions done ([migrate](#migrate)); no line when none is queued |
+| migration | from v0.10: a heavy migration whose rewrite waits for `bigbrotr migrate --confirm=<migration>`, with its partitions and bytes; while maintain runs it, the partitions done ([migrate](#migrate)); no line when none is queued |
 | backup | the target kind, the last good backup, the verify cycle ([deploy.md#backup-verify](deploy.md#backup-verify)) |
 | alerts | each firing alert with its fix and docs link |
 | notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert and heartbeat sent; `off` is a setup gap, never a warning |
@@ -548,7 +548,7 @@ $ ./bigbrotr status --json
   "warnings": [] }
 ```
 
-Release: v0.2 (collect lines), v0.3 (verdict, `setup`, every role, disk, backup, alerts, notify), v0.6 (serve line)
+Release: v0.2 (collect lines), v0.3 (verdict, `setup`, every role, disk, backup, alerts, notify), v0.6 (serve line), v0.10 (the line `migration`)
 
 <a id="relay"></a>
 ## relay
@@ -1421,7 +1421,7 @@ The text says "nothing to apply" only when nothing was applied and nothing is pe
 
 Migration names, numbers and versions in these examples are made up and fix nothing: each file takes the next free number of its engine when its pull request merges ([data.md#migrations](data.md#migrations)), and `--confirm` takes the full name that `--plan` prints. A test finds a migration by its name part (`tags_codec`), never by its number.
 
-Release: v0.1 (`migrate`), v0.3 (`--plan`, `--confirm`, `--no-backup`, the schema lock)
+Release: v0.1 (`migrate`), v0.3 (`--plan`, `--confirm`, `--no-backup`, the schema lock), v0.10 (the `job` row of a heavy migration from `migrate`, with `confirmed`, and its rewrite by maintain)
 
 <a id="short-commands"></a>
 ## Roles and short commands

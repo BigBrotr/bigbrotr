@@ -1,9 +1,9 @@
 Title: A heavy migration waits in its job row: status shows it with its size, migrate --confirm consents, and maintain rewrites it one partition at a time under the governor
 Type: Feature
 Labels: critical
-Milestone: v0.3
+Milestone: v0.10
 Lane: store-schema, store, app
-Depends on: #625
+Depends on: #625, #1005, #2166
 
 **Goal.** A heavy migration that waits for consent shows in `status`; after `--confirm` maintain rewrites it partition by partition.
 
