@@ -739,7 +739,7 @@ At start each role compares the last migration applied in each engine, and the f
 | State | What the role does |
 |---|---|
 | equal | starts |
-| database older, or a migration announced | waits for `migrate` |
+| database older, or a migration announced | waits for `migrate`; on an older database collect waits before it takes its lock, because the take writes tables that `migrate` makes ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 2) |
 | database newer | exits 2: "schema is newer than this binary … use bigbrotr 0.N.0 or newer, or restore the backup tagged before the upgrade" |
 | fingerprint differs | exits 2 and names the migration; never runs on a schema it does not know |
 

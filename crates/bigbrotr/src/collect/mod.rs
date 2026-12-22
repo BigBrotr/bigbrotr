@@ -754,9 +754,9 @@ impl governor::Clock for Until {
 }
 
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
-/// takes the collect lock outside the pause of a prune (`collect_lock`), then the schema lock in shared mode
-/// (`schema`); step 3 is `repair`; step 4 loads the dedupe map; the actors dial at 4 opens per second per address in
-/// `net::addr` (step 5); for step 6 `stored` gives each relay the live `pos` from which its actor asks its gap, and the
+/// waits for the tables of this binary (`migrated`), takes the collect lock outside the pause of a prune
+/// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 loads the dedupe map;
+/// the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 `stored` gives each relay the live `pos` from which its actor asks its gap, and the
 /// flag that keeps its live part closed. A resume after a pause runs the same steps, so its map is loaded after the
 /// prune. After step 3 each start, a resume too, writes the `config_log` row of `logged` with its own time
 /// (docs/spec/data.md#small-record): only the holder of the collect lock writes one, so each row is the start of a
@@ -769,6 +769,7 @@ async fn start(
     metrics: &StoreMetrics,
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
+    migrated(&store).await?;
     let lock = collect_lock(&store, || connect(ch, pg)).await?;
     let schema = schema(&store).await?;
     let mut writer = store
@@ -964,6 +965,31 @@ async fn connect(ch: &str, pg: &str) -> Result<Store, Error> {
                 tokio::time::sleep(ENGINES_RETRY).await;
             }
         }
+    }
+}
+
+/// Start step 2 before the first take of the collect lock: the take writes `collect_fence` and `collect_stop`, which a
+/// database has only once `migrate` applied the files of this binary. So collect waits here on an older database and
+/// holds no lock between two reads. Each read is under the schema lock: in the middle of an apply a ledger can hold the
+/// mark of a file that this binary does not know, which is no database to build again. An announcement does not wait
+/// here but in `schema`, under the collect lock, so a second collect still ends at once.
+async fn migrated(store: &Store) -> Result<(), Error> {
+    let mut said = false;
+    loop {
+        let lock = SchemaLock::read(store, flow::ROLE).await?;
+        let pending = migrations::migrate(store, Mode::Check).await?;
+        lock.release().await?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        if !said {
+            tracing::warn!(
+                why = "the schema is older than this binary",
+                "collect waits for migrate"
+            );
+            said = true;
+        }
+        tokio::time::sleep(SCHEMA_WAIT).await;
     }
 }
 
