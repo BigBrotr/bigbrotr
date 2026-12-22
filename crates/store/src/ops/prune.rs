@@ -23,12 +23,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
-use self::level::Rewrite;
 use super::{Hooks, LOCATORS, Marks, gigabytes, queue, thousands};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats;
+use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
 
 pub use crate::calendar::Month;
@@ -72,7 +72,7 @@ impl Poorer {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         level_name(self.level())
     }
 }
@@ -1515,7 +1515,7 @@ async fn queue_rebuilds(
 
 /// The `created_at` of the partition `p` of `events` and `sightings`: before 2020, from 2040, or one month
 /// (docs/spec/data.md#partitions).
-fn window(p: u32) -> String {
+pub(crate) fn window(p: u32) -> String {
     match p {
         BEFORE_2020 => "created_at < 1577836800".to_owned(),
         FROM_2040 => "created_at >= 2208988800".to_owned(),
