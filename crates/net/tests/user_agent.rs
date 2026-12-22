@@ -122,7 +122,7 @@ mod net {
 
     /// Property: every upgrade and every HTTP request that reaches a relay carries the `User-Agent` and no other
     /// header beyond the request's own: a dial of its own, a validation (the census and `relay add`), the NIP-11 GET,
-    /// and the live and the history socket of an actor (collect, `relay probe`, `relay sync`). The header is the
+    /// and the live and the history socket of an actor (collect, `relay check`, `relay sync`). The header is the
     /// first line of the spec, and the second one, with the contact, only from a guard with `[identity] contact`.
     /// Source of truth: the request heads that the replay relay read.
     #[tokio::test(start_paused = true)]

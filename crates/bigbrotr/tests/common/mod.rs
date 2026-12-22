@@ -1,4 +1,5 @@
-//! The fixtures of the process tests: the seed list (`seed_list`), the roles (`role`) and the schemas (`schema`).
+//! The fixtures of the process tests: the seed list (`seed_list`), the roles (`role`), the schemas (`schema`) and a
+//! terminal (`terminal`).
 #![allow(dead_code, clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
@@ -8,6 +9,7 @@ use std::sync::Mutex;
 pub(crate) mod role;
 pub(crate) mod schema;
 pub(crate) mod seed_list;
+pub(crate) mod terminal;
 
 /// The rates whose fixture this process wrote.
 static WRITTEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());

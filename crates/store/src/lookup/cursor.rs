@@ -1,4 +1,4 @@
-//! The cursor of docs/spec/api.md#pagination, one form for every page of the lookups: base64url with no padding of
+//! The cursor of docs/spec/api.md#pagination, one form for every page of a list: base64url with no padding of
 //! `{"k": <the sort key of the last item given>, "f": <the hash of the filter>}`. A page reads only a cursor whose
 //! hash is the one of its own filter.
 
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A filter as its hash reads it: each field that the caller gave, by name. The map writes the keys in their order.
-pub(super) type Fields = BTreeMap<&'static str, Value>;
+pub(crate) type Fields = BTreeMap<&'static str, Value>;
 
 #[derive(Serialize, Deserialize)]
 struct Cursor<K> {
@@ -19,21 +19,21 @@ struct Cursor<K> {
 
 /// The first 8 bytes of BLAKE3 over the canonical JSON of `filter` (keys in their order, no space), as 16 lower-case
 /// hex characters.
-pub(super) fn hash(filter: &Fields) -> String {
+pub(crate) fn hash(filter: &Fields) -> String {
     // a map of strings, numbers and arrays of them: serde_json has no error to give for it
     let json = serde_json::to_vec(filter).unwrap_or_default();
     hex::encode(blake3::hash(&json).as_bytes().get(..8).unwrap_or_default())
 }
 
 /// `next`: the cursor of the item of key `k` on a page of the filter of hash `f`.
-pub(super) fn next<K: Serialize>(k: K, f: &str) -> String {
+pub(crate) fn next<K: Serialize>(k: K, f: &str) -> String {
     let c = Cursor { k, f: f.to_owned() };
     // numbers, strings and arrays of them: serde_json has no error to give for them
     b64url(&serde_json::to_vec(&c).unwrap_or_default())
 }
 
 /// The key of `cursor` when it is a cursor of the filter of hash `f`; `None` for any other text.
-pub(super) fn key<K: DeserializeOwned>(cursor: &str, f: &str) -> Option<K> {
+pub(crate) fn key<K: DeserializeOwned>(cursor: &str, f: &str) -> Option<K> {
     let c: Cursor<K> = from_b64url(cursor).and_then(|json| serde_json::from_slice(&json).ok())?;
     (c.f == f).then_some(c.k)
 }

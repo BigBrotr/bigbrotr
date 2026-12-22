@@ -490,7 +490,7 @@ async fn backup_verify_restores_counts() {
                 clickhouse: &clickhouse,
                 postgres: POSTGRES,
             },
-            plan: true,
+            dry_run: true,
             backup: Some(&unread),
             ..Options::new()
         },
@@ -1040,7 +1040,8 @@ async fn command(store: &Store, args: &[&str], facts: &Facts) -> Result<OpsRepor
     match &mut cmd {
         StoreCmd::Ops(OpsCmd::Restore(a)) => a.facts = facts.clone(),
         StoreCmd::Ops(
-            OpsCmd::Backup(backup::BackupCmd::List { facts: f }) | OpsCmd::Doctor { facts: f, .. },
+            OpsCmd::Backup(backup::BackupCmd::List { facts: f, .. })
+            | OpsCmd::Doctor { facts: f, .. },
         ) => *f = facts.clone(),
         _ => {}
     }

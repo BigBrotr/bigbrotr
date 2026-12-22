@@ -17,6 +17,7 @@ use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::{
     BackupCmd, ConfigFile, Expired, Point, Report, Run, run, run_with,
 };
+use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::{Checked, Facts, Hooks};
 use bigbrotr_store::testkit::TempDb;
 use bytes::Bytes;
@@ -2559,6 +2560,7 @@ async fn credentials_refused(db: &TempDb, target: &Target, facts: &Facts, rule: 
         (
             "backup list",
             BackupCmd::List {
+                page: Page::default(),
                 facts: facts.clone(),
             },
         ),

@@ -1,5 +1,5 @@
 //! The operations commands on the engines of compose.yaml (lane store-ops): `backup`, compaction, `doctor`, `prune`,
-//! `maintain rebuild`, `reconcile`, the repair after an unclean stop and `scrub`. The faults are planted with SQL
+//! `rebuild`, `reconcile`, the repair after an unclean stop and `scrub`. The faults are planted with SQL
 //! written here. The checks read the documents of the commands, and for `reconcile`, the repair and the rebuilds also
 //! SQL written here from the rules of docs/spec/data.md.
 #![allow(clippy::unwrap_used, clippy::panic)]

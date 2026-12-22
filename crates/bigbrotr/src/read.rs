@@ -94,7 +94,7 @@ fn in_order(range: &Range) -> Result<(), Failure> {
 }
 
 /// Refuses `since` after `until` (docs/spec/api.md#time-values); `names` are the two parameters.
-fn starts_before_end(
+pub(crate) fn starts_before_end(
     since: Option<Time>,
     until: Option<Time>,
     names: [&str; 2],
