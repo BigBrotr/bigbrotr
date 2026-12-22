@@ -13,7 +13,7 @@ use super::stages::{
 use super::{RelayDoc, Variant, View};
 use crate::cli::Style;
 use crate::render::form::{
-    DASH, bytes, count as n, float, labelled, or_dash, percent as pct, ratio, second, whole,
+    DASH, DOT, bytes, count as n, float, labelled, or_dash, percent as pct, ratio, second, whole,
 };
 use crate::render::inert;
 
@@ -104,6 +104,7 @@ fn lines(view: &View, style: &Style) -> String {
             "collect",
             "no state: no collect has given the governor its tick",
         );
+        notify(&mut s, view, style);
         return s;
     };
     let r = &role.relays;
@@ -217,7 +218,16 @@ fn lines(view: &View, style: &Style) -> String {
             used(&m.postgres)
         ),
     );
+    notify(&mut s, view, style);
     s
+}
+
+/// The line of the two alert targets, once maintain has said which are on.
+fn notify(s: &mut String, view: &View, style: &Style) {
+    if view.doc.notify.is_some() {
+        let parts = crate::render::status::notify(style, &view.doc);
+        row(s, style, "notify", &parts.join(DOT));
+    }
 }
 
 fn ratio_f(a: f64, b: f64) -> f64 {

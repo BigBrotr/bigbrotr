@@ -4,6 +4,7 @@
 
 use std::fmt::Write;
 
+use bigbrotr_core::doc::SetupGap;
 use serde::Serialize;
 
 use super::inert::inert_line;
@@ -130,6 +131,11 @@ pub(crate) fn word<T: Serialize>(value: &T) -> String {
         Ok(other) => other.to_string(),
         Err(_) => DASH.to_owned(),
     }
+}
+
+/// A setup gap in the words of the `setup` line: `backup none`, `notify off`.
+pub(crate) fn gap(g: &SetupGap) -> String {
+    format!("{} {}", word(&g.id), word(&g.state))
 }
 
 /// The day of a time in ms: `2026-12-09`.

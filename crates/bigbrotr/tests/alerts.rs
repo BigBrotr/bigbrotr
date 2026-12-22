@@ -1,0 +1,241 @@
+//! The two alert targets through the binary on the engines of compose.yaml (docs/spec/flow.md#alerts,
+//! docs/spec/security.md#secrets): `bigbrotr maintain` reaches both, every surface says that they are on, and none
+//! holds a byte of their URLs.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::testkit::TempDb;
+use serde_json::json;
+
+mod common;
+
+use common::role::{Collect, clickhouse_admin_url, env, wait_until};
+
+/// A local HTTP/1 server that answers each request with `code`; its port and the request lines that it read.
+fn receiver(code: u16) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&got);
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let (mut first, mut length) = (String::new(), 0);
+            reader.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            sink.lock().unwrap().push(first);
+            let answer =
+                format!("HTTP/1.1 {code} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            socket.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    (port, got)
+}
+
+/// A secret file of mode 0600 with `url` on its line.
+fn secret(dir: &Path, name: &str, url: &str) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, format!("{url}\n")).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+    path.display().to_string()
+}
+
+/// The `governor` row of a collect that ticks now, with 1.25% repeated bodies: `RepeatedBodies` fires at once, and
+/// its severity `warn` keeps the heartbeat.
+async fn collect_ticks(db: &TempDb) {
+    let now = SystemTime::now();
+    let ms = i64::try_from(now.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    let collect = json!({
+        "at_ms": ms, "since_ms": 1_700_000_000_000_i64,
+        "relays": { "live": 1, "beyond_live_budget": 0, "connecting": 0, "backoff": 0, "paused": 0, "refusing": 0,
+                    "history": 1, "history_done": 0 },
+        "ingest": { "events_per_s": 6.4, "copies_per_s": 43.1, "dedupe_hit_ratio": 0.997,
+                    "repeated_bodies_ratio": 0.0125 },
+        "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
+        "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
+        "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-01" },
+        "stages": {
+            "sockets": { "live": 1, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
+                         "history_requests": 1, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
+            "hosts": { "paused": 0, "refusing_24h": 0, "hosts": 1, "holding": 0 },
+            "permits": { "live_bytes": 1_000_000u64, "history_bytes": 10_000_000u64 },
+            "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "copies_per_s": 43.1, "new_ratio": 0.15,
+                           "verify_busy_ratio": 0.01 },
+            "dedupe": { "fallback": 0, "oldest_ms": 0 },
+            "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64 },
+            "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
+            "derived": { "tables": [], "oldest_ms": 0 }
+        }
+    });
+    let g = Governor {
+        at: now,
+        credit: 1 << 29,
+        cap: 1 << 30,
+        epoch_ms: 2000,
+        live: Live::Reading,
+        bulk: Bulk::MayStart,
+        guard: Guard::None,
+        p: Some(7.0),
+        m: Some(0.03),
+        l: Some(0.04),
+        delayed: 0,
+        rejected: 0,
+        disk_free: 212_118_002_176,
+        wanted: 0,
+        reason: "calm: credit up".to_owned(),
+        stages: json!({ "transfer": {}, "collect": collect,
+                        "store": { "record_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
+                                   "disk_free_min_bytes": 10_000_000_000u64 } }),
+    };
+    row::upsert(db.postgres(), &g).await.unwrap();
+}
+
+/// Every row of every PostgreSQL table as text: a backup holds each of these tables whole (docs/spec/deploy.md#backup),
+/// and maintain writes what it knows of the targets into them alone.
+async fn every_row(db: &TempDb) -> String {
+    let pg = db.postgres();
+    let tables = "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' ORDER BY 1";
+    let mut text = String::new();
+    for table in pg.query(tables, &[]).await.unwrap() {
+        let table: String = table.get(0);
+        let sql = format!("SELECT t::text FROM \"{table}\" t");
+        for r in pg.query(&sql, &[]).await.unwrap() {
+            text.push_str(&format!("{table}: {}\n", r.get::<_, String>(0)));
+        }
+    }
+    text
+}
+
+// alert_urls_never_printed, alerts::targets_never_printed. Property: with a URL in each secret file that holds a name,
+// a password, a path and a query, `bigbrotr maintain` posts to the first (which answers 503) and sends the heartbeat to
+// the second. `config check` and `status` say that both are on, `status` since when the posts fail. No byte of either
+// URL is in the output of `config check`, `status` and `doctor`, as text or as JSON, in the log of maintain at its most
+// verbose level through a failed post and a clean stop, or in a row of a PostgreSQL table, which a backup copies.
+// Source of truth: docs/spec/security.md#secrets and #outbound (the test of that name), the markers written here, the
+// requests that the receivers read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alert_urls_never_printed() {
+    let db = TempDb::new().await;
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("alerts")
+        .join(db.name());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (hook, posts) = receiver(503);
+    let (dead_man, beats) = receiver(200);
+    let url = |port: u16, m: &str| {
+        format!("http://user-{m}:word-{m}@127.0.0.1:{port}/path-{m}?token=query-{m}")
+    };
+    let mut env = env(&db, &["wss://relay.example.org".to_owned()]);
+    env.retain(|(k, _)| *k != "BIGBROTR_CLICKHOUSE_URL" && *k != "BB_TEST_HOSTS");
+    env.extend([
+        ("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)),
+        (
+            "BIGBROTR_NOTIFY_URL_FILE",
+            secret(&dir, "notify_url", &url(hook, "5d2b81e0")),
+        ),
+        (
+            "BIGBROTR_HEARTBEAT_URL_FILE",
+            secret(&dir, "heartbeat_url", &url(dead_man, "7f3a9c1e")),
+        ),
+    ]);
+    collect_ticks(&db).await;
+    let maintain = Collect::role("maintain", &env, &["-vv"], Stdio::null());
+    wait_until("the failed post and the heartbeat are stored", &maintain, || async {
+        collect_ticks(&db).await;
+        let sql = "SELECT (SELECT count(*) FROM alert_state WHERE notify_error = 'HTTP 503') \
+                     * (SELECT count(*) FROM alert_state WHERE alert = 'heartbeat' AND notified_at IS NOT NULL)";
+        let n: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
+        n > 0 && !beats.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        posts.lock().unwrap()[0].trim(),
+        "POST /path-5d2b81e0?token=query-5d2b81e0 HTTP/1.1"
+    );
+    assert_eq!(
+        beats.lock().unwrap()[0].trim(),
+        "GET /path-7f3a9c1e?token=query-7f3a9c1e HTTP/1.1"
+    );
+
+    let mut texts = Vec::new();
+    for args in [
+        &["config", "check"][..],
+        &["config", "check", "--json"],
+        &["status"],
+        &["status", "--json"],
+        &["status", "-q"],
+        &["doctor"],
+        &["doctor", "--json"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (*k, v)))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stdout.is_empty(), "{args:?}: {text}");
+        texts.push((args.join(" "), text));
+    }
+    let of = |command: &str| &texts.iter().find(|(c, _)| c == command).unwrap().1;
+    let check = of("config check");
+    assert!(
+        check.contains("\nalerts\tnotify on · heartbeat on\n"),
+        "{check}"
+    );
+    let status = of("status");
+    let line = status.lines().find(|l| l.starts_with("notify\t")).unwrap();
+    assert!(
+        line.starts_with("notify\ton · last alert failed since ")
+            && line.contains(" UTC error: HTTP 503 · heartbeat on · last heartbeat sent "),
+        "{line}"
+    );
+
+    let (ended, log) = maintain.term().await;
+    assert_eq!(ended.code(), Some(0), "{log}");
+    assert!(
+        log.contains("\"alert_target\":\"notify\"") && log.contains("HTTP 503"),
+        "the failed post is in the log: {log}"
+    );
+    texts.push(("the log of maintain".to_owned(), log));
+    let rows = every_row(&db).await;
+    assert!(rows.contains("alert_state: (RepeatedBodies,"), "{rows}");
+    texts.push(("the PostgreSQL tables".to_owned(), rows));
+    let markers = [
+        "5d2b81e0".to_owned(),
+        "7f3a9c1e".to_owned(),
+        format!("127.0.0.1:{hook}"),
+        format!("127.0.0.1:{dead_man}"),
+    ];
+    for (what, text) in &texts {
+        for marker in &markers {
+            assert!(
+                !text.contains(marker.as_str()),
+                "{marker} in {what}: {text}"
+            );
+        }
+    }
+}

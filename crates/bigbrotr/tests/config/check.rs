@@ -1332,10 +1332,17 @@ fn check_origins() {
         line,
         "setup\theartbeat off (secret file heartbeat_url: deploy.md#monitoring)"
     );
+    let alerts = |shown: &str| {
+        let line = shown.lines().find_map(|l| l.strip_prefix("alerts\t"));
+        line.map(str::to_owned)
+    };
+    assert_eq!(alerts(&shown).as_deref(), Some("notify on · heartbeat off"));
     assert!(!shown.contains("secret-path"), "{shown}");
     let (setup, shown) = run(true);
     assert_eq!(setup, serde_json::json!([]));
     assert!(!shown.lines().any(|l| l.starts_with("setup")), "{shown}");
+    assert_eq!(alerts(&shown).as_deref(), Some("notify on · heartbeat on"));
+    assert!(!shown.contains("secret-path"), "{shown}");
 
     // provenance = "off": a warning, so --strict exits 3.
     let off = named(

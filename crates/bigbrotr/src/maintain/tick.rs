@@ -7,22 +7,25 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::migrations::{self, SchemaLock};
-use bigbrotr_store::ops::repair;
+use bigbrotr_store::ops::{doctor, repair};
+use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
+use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
-use crate::alerts::{self, Backup, Beside, Evaluation, Previous};
+use crate::alerts::{self, Backup, Beside, Change, Evaluation, Previous};
 use crate::config::Derived;
 use crate::date::unix_ms;
+use crate::status::{SETUP, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
 /// The longest wait for the schema lock in a tick: a `migrate` that applies holds it, and the tick never waits for it.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(1);
+const DAY_MS: i64 = 86_400_000;
 
 /// What maintain keeps from one tick to the next.
 pub(crate) struct Maintain<'a> {
@@ -37,8 +40,16 @@ pub(crate) struct Maintain<'a> {
     /// The boot id of the host; `None` when this host gives none, so the repair check does not run.
     pub(crate) boot_id: Option<String>,
     pub(crate) since: SystemTime,
+    /// The state of the rules after the last evaluation, and the targets of their posts.
     pub(crate) previous: Previous,
     pub(crate) courier: Courier,
+    /// `previous` holds what `alert_state` held at the start. Before a tick read it no rule is evaluated, so no blank
+    /// state is ever written over it.
+    pub(crate) loaded: bool,
+    /// The changes of an earlier process that no post delivered: they go out with the first evaluation.
+    pub(crate) undelivered: Vec<Change>,
+    /// The UTC day, in days since 1970, whose size of the tables is written (docs/spec/flow.md#growth).
+    pub(crate) disk_day: Option<i64>,
     /// The shared schema lock; `None` while a `migrate` is announced, or before the first tick took it.
     pub(crate) lock: Option<SchemaLock>,
     /// The longest wait for the lock in one tick (`LOCK_WAIT`).
@@ -63,41 +74,44 @@ impl Maintain<'_> {
                 }
             }
         }
-        let evaluation = match self.evaluate(now_ms).await {
+        self.answers();
+        let evaluation = match self.evaluate(now).await {
             Ok(e) => Some(e),
             Err(why) => {
                 tracing::warn!(error = %why, "the alert rules were not evaluated; the next tick evaluates them");
                 None
             }
         };
-        let answers = match &evaluation {
-            Some(e) => {
-                for c in &e.changes {
-                    let state = if c.row.resolved_at.is_some() {
-                        "resolved"
-                    } else {
-                        "firing"
-                    };
-                    // No value names a relay but by its id (`alerts::RULES`), so the line holds no relay byte
-                    // (docs/spec/security.md#logs).
-                    tracing::warn!(
-                        alert = c.rule.name,
-                        state,
-                        value = c.row.value.as_deref().unwrap_or_default(),
-                        "alert"
-                    );
-                }
-                self.previous = e.next.clone();
-                self.courier.tick(Some((&e.changes, &e.verdict)), now_ms)
+        if let Some(e) = &evaluation {
+            for c in &e.changes {
+                let state = if c.row.resolved_at.is_some() {
+                    "resolved"
+                } else {
+                    "firing"
+                };
+                // No value names a relay but by its id (`alerts::RULES`), so the line holds no relay byte
+                // (docs/spec/security.md#logs).
+                tracing::warn!(
+                    alert = c.rule.name,
+                    state,
+                    value = c.row.value.as_deref().unwrap_or_default(),
+                    "alert"
+                );
             }
-            None => self.courier.tick(None, now_ms),
-        };
-        for a in &answers {
-            if let Sent::Notify { doc, change_ms, .. } = &a.sent {
-                self.previous
-                    .delivered(&doc.alert, *change_ms, a.at_ms, a.error.clone());
-            }
+            self.previous = e.next.clone();
         }
+        let verdict = evaluation.as_ref().map(|e| &e.verdict);
+        let beat = self.courier.beats(verdict, now_ms);
+        // The state goes first: a process that dies between the two sends its posts again after the start, and sends no
+        // second heartbeat. A state that PostgreSQL does not take holds back no post: the alert may be about it.
+        self.write_alerts().await;
+        let mut changes = Vec::new();
+        if let Some(e) = &evaluation {
+            changes.append(&mut self.undelivered);
+            changes.extend(e.changes.iter().cloned());
+        }
+        self.courier
+            .send(verdict.map(|v| (&changes[..], v)), beat, now_ms);
         match disk::apply_engine_setting(self.store, self.disk_free_min).await {
             Ok(tables) if !tables.is_empty() => {
                 tracing::info!(?tables, "engine refusal of disk_free_min written")
@@ -147,8 +161,99 @@ impl Maintain<'_> {
         }
     }
 
-    /// The rules on the rows at `now_ms`.
-    async fn evaluate(&mut self, now_ms: i64) -> Result<Evaluation, String> {
+    /// The clean stop at `now`: the answers of the targets that came back go into the alert state, and the status row
+    /// says `stopped`. A post still on its way goes again after the next start.
+    pub(crate) async fn stop(&mut self, now: SystemTime) {
+        self.answers();
+        self.write_alerts().await;
+        self.status(now, State::Stopped).await;
+    }
+
+    /// Keeps the answer of each post that came back in the row of its rule.
+    fn answers(&mut self) {
+        for a in self.courier.answers() {
+            if let Sent::Notify { doc, change_ms, .. } = a.sent {
+                self.previous
+                    .delivered(&doc.alert, change_ms, a.at_ms, a.error);
+            }
+        }
+    }
+
+    /// Writes the state of the rules and the last heartbeat request into `alert_state`. A write that fails is written
+    /// whole at the next tick.
+    async fn write_alerts(&self) {
+        if !self.loaded {
+            return;
+        }
+        let rows: Vec<Alert> = self
+            .previous
+            .rows()
+            .into_iter()
+            .cloned()
+            .chain(self.courier.heartbeat_row())
+            .collect();
+        if let Err(e) = self.coordination.put_alerts(&rows).await {
+            tracing::warn!(error = %e, "the alert state was not written; the next tick writes it");
+        }
+    }
+
+    /// Takes the state that an earlier process left in `alert_state`, once.
+    async fn load(&mut self) -> Result<(), Error> {
+        if !self.loaded {
+            let stored = self.coordination.alerts().await?;
+            self.courier.restore(&stored);
+            self.previous = Previous::restore(stored);
+            self.undelivered = self.previous.undelivered();
+            self.loaded = true;
+        }
+        Ok(())
+    }
+
+    /// The facts of the backup rules at `now`; `None` without a target.
+    async fn backup(&self, now: SystemTime) -> Result<Option<Backup>, Error> {
+        if !self.target {
+            return Ok(None);
+        }
+        if let Err(e) = self.coordination.backup_target_seen(now).await {
+            tracing::warn!(error = %e, "the first sight of the backup target was not written; the next tick writes it");
+        }
+        let facts = self.coordination.backup_facts().await?;
+        Ok(Some(Backup {
+            age_ms: facts
+                .done_at
+                .or(facts.target_at)
+                .map(|t| unix_ms(now).saturating_sub(unix_ms(t))),
+            chain_bad: Some(facts.bad_chains),
+        }))
+    }
+
+    /// The growth of the last 7 days at `now`, after the first tick of a UTC day wrote the size of the tables.
+    async fn growth(&mut self, now: SystemTime) -> Result<Option<u64>, Error> {
+        let today = unix_ms(now).div_euclid(DAY_MS);
+        if self.disk_day != Some(today) {
+            let written = match disk::partitions(self.store).await {
+                Ok(parts) => {
+                    let bytes = parts
+                        .iter()
+                        .fold(0, |sum: u64, p| sum.saturating_add(p.bytes));
+                    self.coordination.put_disk_day(now, bytes).await
+                }
+                Err(e) => Err(e),
+            };
+            match written {
+                Ok(_) => self.disk_day = Some(today),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the size of the tables was not written; the next tick writes it")
+                }
+            }
+        }
+        self.coordination.growth_per_day(now).await
+    }
+
+    /// The rules on the rows at `now`.
+    async fn evaluate(&mut self, now: SystemTime) -> Result<Evaluation, String> {
+        self.load().await.map_err(|e| e.to_string())?;
+        let now_ms = unix_ms(now);
         let rows = crate::status::read(&mut self.coordination)
             .await
             .map_err(|e| e.to_string())?;
@@ -170,12 +275,20 @@ impl Maintain<'_> {
                 .map(|r| (r.id.0, r.health))
                 .collect(),
         };
-        // The backup facts and the growth wait for the doors of #2042; the broken parts and the scrub result are read
-        // with the rest of #558 and #625 (their doors are in `ops`). Until then no rule holds on them.
         let beside = Beside {
-            backup: self.target.then(Backup::default),
+            backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
-            ..Beside::default()
+            // ClickHouse alone gives the parts: with it down the rules of the PostgreSQL rows still fire.
+            record_parts_broken: match doctor::broken_parts(self.store).await {
+                Ok(n) => Some(n),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the broken parts were not read; the next tick reads them");
+                    None
+                }
+            },
+            // The daily scrub sample comes with its job (#625).
+            scrub_failed: None,
+            growth_per_day: self.growth(now).await.map_err(|e| e.to_string())?,
         };
         let inputs = alerts::inputs(&rows, &relays, &self.derived, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
@@ -186,6 +299,9 @@ impl Maintain<'_> {
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
         let mut fields = serde_json::Map::new();
         fields.insert("next".into(), serde_json::Value::Array(Vec::new()));
+        let (notify, heartbeat) = self.courier.on();
+        let gaps = setup_gaps(self.target, notify, heartbeat);
+        fields.insert(SETUP.into(), serde_json::json!(gaps));
         let row = RoleStatus {
             role: Role::Maintain,
             at: now,

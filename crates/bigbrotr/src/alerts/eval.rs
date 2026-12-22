@@ -10,6 +10,9 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
 use super::{Inputs, RESTARTS_MS, RULES, Rule, Severity, rule};
 
+/// The rule that compares an engine counter with its last reading, which its row keeps.
+const COUNTED: &str = "InsertRejected";
+
 /// What the evaluation keeps from one tick to the next: per rule the onset of its condition and its row, the last
 /// reading of the engine counter of rejected inserts, and the starts of each role.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,6 +64,53 @@ pub(crate) struct Evaluation {
 }
 
 impl Previous {
+    /// What an earlier process left in the `alert_state` rows `stored`: the row of each rule, and the reading of
+    /// `InsertRejected`. The row of a name that is no rule of this build is not taken. A condition that had not fired
+    /// yet has no onset in its row, so its hold time starts again.
+    pub(crate) fn restore(stored: Vec<Alert>) -> Previous {
+        let mut previous = Previous::default();
+        for row in stored {
+            let Some(r) = rule(&row.alert) else { continue };
+            if r.name == COUNTED {
+                previous.rejected = row.reading.and_then(|n| u64::try_from(n).ok());
+            }
+            previous.rules.insert(
+                r.name,
+                Held {
+                    onset: None,
+                    row: Some(row),
+                },
+            );
+        }
+        previous
+    }
+
+    /// The changes whose post an earlier process did not deliver, for the posts of the first tick after a start: a
+    /// rule that fires and whose `firing` post got no 2xx answer, and a rule that ended when a post went out for its
+    /// start and none was answered for its end. A rule that ended with no post for its start (`notify_url` was off)
+    /// needs none.
+    pub(crate) fn undelivered(&self) -> Vec<Change> {
+        RULES
+            .iter()
+            .filter_map(|r| {
+                let row = self.rules.get(r.name)?.row.as_ref()?;
+                let delivered = row.notify_error.is_none()
+                    && row
+                        .notified_at
+                        .is_some_and(|t| crate::date::unix_ms(t) >= change_ms(row));
+                let told = row.state == State::Firing
+                    || row
+                        .since
+                        .zip(row.notified_at)
+                        .is_some_and(|(since, sent)| sent >= since);
+                (told && !delivered).then(|| Change {
+                    rule: r,
+                    row: row.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// The `alert_state` row of each rule that exists here or fired here, in the order of `RULES`: what maintain
     /// writes at each tick.
     pub(crate) fn rows(&self) -> Vec<&Alert> {
@@ -72,7 +122,8 @@ impl Previous {
 
     /// The answer of the post of the change of `alert` at `change_ms`, sent at `at_ms`: `notified_at` and
     /// `notify_error` of its row, the last delivery to `notify_url` (docs/spec/flow.md#alerts, the alert state). The
-    /// answer of a post of an older change of the alert is not the delivery of the row's change, and is not kept.
+    /// post of the start of a rule that has ended since counts too: its time is before the end, so the end still
+    /// counts as not delivered. The post of an earlier firing of the rule does not.
     pub(crate) fn delivered(
         &mut self,
         alert: &str,
@@ -84,7 +135,10 @@ impl Previous {
             .rules
             .get_mut(alert)
             .and_then(|held| held.row.as_mut())
-            .filter(|row| self::change_ms(row) == change_ms)
+            .filter(|row| {
+                let start = row.since.map(crate::date::unix_ms);
+                self::change_ms(row) == change_ms || start == Some(change_ms)
+            })
         {
             row.notified_at = Some(at(at_ms));
             row.notify_error = error;
@@ -122,7 +176,7 @@ impl Previous {
 }
 
 /// The instant of `alert_state` at Unix ms `ms`.
-fn at(ms: i64) -> SystemTime {
+pub(super) fn at(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
@@ -136,15 +190,20 @@ fn severity(r: &Rule) -> alert_state::Severity {
 /// Every rule on `i` at `now_ms` after `prev` (docs/spec/flow.md#alerts). A condition fires its rule once it has held
 /// for the hold time of the rule, a clause `at_once` at once; a firing rule ends at the first tick its condition does
 /// not hold. `since` is the instant the rule fired and never moves while it fires; `resolved_at` the instant it ended.
-/// A rule that does not exist here (a backup rule with no target) has no row, and ends when it fired before. The
-/// verdict: `fail` when a `critical` rule fires (a stale role is `RoleDown`), `warn` when any other rule or warning
-/// fires, else `ok`; its reason is the first firing `critical` rule in the order of `RULES`, else the first firing one.
+/// A rule that does not exist here (a backup rule with no target) has no row, and ends when it fired before. A rule
+/// whose own reading failed at this tick keeps its state: a value not read ends no alert. The verdict: `fail` when a
+/// `critical` rule fires (a stale role is `RoleDown`), `warn` when any other rule or warning fires, else `ok`; its
+/// reason is the first firing `critical` rule in the order of `RULES`, else the first firing one.
 pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
     let (i, mut next) = prev.count(i, now_ms);
     let hold_ms = |r: &Rule| i64::try_from(r.hold_s.saturating_mul(1000)).unwrap_or(i64::MAX);
     let mut changes = Vec::new();
     for r in RULES {
         let held = next.rules.remove(r.name).unwrap_or_default();
+        if held.row.is_some() && !(r.read)(&i) {
+            next.rules.insert(r.name, held);
+            continue;
+        }
         let exists = (r.exists)(&i);
         let holds = if exists { (r.condition)(&i) } else { None };
         let onset = holds.as_ref().map(|_| held.onset.unwrap_or(now_ms));
@@ -206,6 +265,13 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
                 reading: None,
             }),
         };
+        let row = row.map(|w| Alert {
+            reading: next
+                .rejected
+                .filter(|_| r.name == COUNTED)
+                .and_then(|n| i64::try_from(n).ok()),
+            ..w
+        });
         next.rules.insert(r.name, Held { onset, row });
     }
     let verdict = verdict(&next.rows());

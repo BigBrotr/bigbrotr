@@ -205,6 +205,14 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         for n in &doc.notes {
             labelled(&mut s, style, LABEL, "note", n);
         }
+        // What is on: the `setup` line names what is off, so with both targets off it says all.
+        let on = |target: &str| !doc.setup.iter().any(|gap| gap.starts_with(target));
+        let (notify, heartbeat) = (on("notify"), on("heartbeat"));
+        if notify || heartbeat {
+            let word = |on: bool| if on { "on" } else { "off" };
+            let text = format!("notify {} · heartbeat {}", word(notify), word(heartbeat));
+            labelled(&mut s, style, LABEL, "alerts", &text);
+        }
         if !doc.setup.is_empty() {
             labelled(
                 &mut s,

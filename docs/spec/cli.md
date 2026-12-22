@@ -495,7 +495,7 @@ notify    on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off
 | keep removes | on the maintain line from v0.4: the month that `keep` removes next, when, and the value that chose it, announced 24 h before ([config.md#keep](config.md#keep)); no text while none is announced |
 | backup | the target kind, the last good backup, the verify cycle ([deploy.md#backup-verify](deploy.md#backup-verify)) |
 | alerts | each firing alert with its fix and docs link |
-| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert and heartbeat sent; `off` is a setup gap, never a warning |
+| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert and heartbeat sent, or since when they fail with the HTTP status (`last alert failed since 2027-05-11 09:52 UTC ✗ HTTP 503`); `off` is a setup gap, never a warning; no line before maintain has run |
 
 Variants: `--watch` redraws every 2 s; `--why credit` explains which governor input keeps the credit low, or that the total cold quota holds history ([flow.md#cold-quota](flow.md#cold-quota)); `--why disk` gives thresholds, growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)); `--why relays` lists the relays without a live socket (beyond the live budget or the per-address cap, read by the daily `req` revisit), the hosts paused for a refusal, and the relays in backoff, each with its reason; `--why backup` gives the target, the last backup and its error, the verify cycle and the last failure, and the commands to go on; `--stages` shows each stage of the flow and names the bottleneck ([flow.md#status](flow.md#status)); `status relay <url>` shows what the sockets of one relay do now: sockets and address, live rate, history credit, the host line (requests and new connections against the per-relay and per-host budget, refusals today, the pause) and the checks line (spot checks today, broad filters) (example in [flow.md#status](flow.md#status)); `--json` prints `bigbrotr.status/1`.
 
@@ -516,7 +516,8 @@ $ ./bigbrotr status --json
 { "format": "bigbrotr.status/1", "bigbrotr": "0.5.0", "as_of_ms": 1810112043000,
   "verdict": { "state": "warn", "reason": "BackupLate", "fix": ["bigbrotr backup run"] },
   "setup": [ { "id": "heartbeat", "state": "off",
-               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "docker compose up -d"] } ],
+               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "bigbrotr config env",
+                       "docker compose up -d"] } ],
   "config_hash": "5e1d07c2", "config_applied": true, "generated_current": true,
   "schema": { "clickhouse": 14, "postgres": 9 },
   "roles": {

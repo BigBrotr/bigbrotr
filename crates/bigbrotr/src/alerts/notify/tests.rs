@@ -15,16 +15,16 @@ use crate::status::tests::{NOW, derived, governor, hostile_relay, part};
 
 /// One request that the receiver got: method, path, `User-Agent`, body.
 #[derive(Debug)]
-struct Got {
-    method: String,
+pub(crate) struct Got {
+    pub(crate) method: String,
     path: String,
     user_agent: String,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
 /// How the receiver answers each request.
 #[derive(Clone)]
-enum Answering {
+pub(crate) enum Answering {
     Status(u16),
     /// Reads the request and never answers.
     Never,
@@ -39,7 +39,7 @@ const NO_BOUND: Duration = Duration::from_secs(86_400);
 
 /// A local HTTP/1 receiver on a port of its own: each request it reads goes to the channel. The URL has a secret in
 /// its path and query, as a webhook URL does.
-async fn receiver(answering: Answering) -> (Uri, mpsc::UnboundedReceiver<Got>) {
+pub(crate) async fn receiver(answering: Answering) -> (Uri, mpsc::UnboundedReceiver<Got>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = mpsc::unbounded_channel();
@@ -118,19 +118,29 @@ async fn receiver(answering: Answering) -> (Uri, mpsc::UnboundedReceiver<Got>) {
     (url, rx)
 }
 
+/// Nothing waits to go out and no post is on its way.
+pub(crate) fn idle(c: &Courier) -> bool {
+    c.queue.is_empty() && c.in_flight.is_empty()
+}
+
 /// A courier with `notify` and `heartbeat` as its targets.
-fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
+pub(crate) fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
     let targets = Targets {
-        notify: notify.map(|url| Target {
-            name: "notify_url",
-            url,
-        }),
+        notify: notify.map(|url| Target { name: NOTIFY, url }),
         heartbeat: heartbeat.map(|url| Target {
-            name: "heartbeat_url",
+            name: HEARTBEAT,
             url,
         }),
     };
     Courier::new(targets, "attic".to_owned(), NO_BOUND).unwrap()
+}
+
+/// One tick of maintain on the courier: the answers first, then what goes out. The answers that it took.
+fn tick(c: &mut Courier, evaluated: Option<(&[Change], &Verdict)>, now_ms: i64) -> Vec<Answer> {
+    let taken = c.answers();
+    let beat = c.beats(evaluated.map(|(_, verdict)| verdict), now_ms);
+    c.send(evaluated, beat, now_ms);
+    taken
 }
 
 // alerts::notify_delivers. Property: a local webhook receives one `bigbrotr.notify/1` POST with `firing` when a rule
@@ -148,7 +158,10 @@ async fn notify_delivers() {
     let mut i = calm();
     i.record_parts_broken = Some(1);
     let e = evaluate(&i, &Previous::default(), NOW);
-    assert_eq!(c.tick(Some((&e.changes, &e.verdict)), NOW), Vec::new());
+    assert_eq!(
+        tick(&mut c, Some((&e.changes, &e.verdict)), NOW),
+        Vec::new()
+    );
     assert_eq!(c.answer().await.error, None);
     let firing = got.recv().await.unwrap();
     assert_eq!(
@@ -192,7 +205,7 @@ async fn notify_delivers() {
 
     i.record_parts_broken = Some(0);
     let e = evaluate(&i, &e.next, NOW + 10_000);
-    c.tick(Some((&e.changes, &e.verdict)), NOW + 10_000);
+    tick(&mut c, Some((&e.changes, &e.verdict)), NOW + 10_000);
     assert_eq!(c.answer().await.error, None);
     let resolved: NotifyDoc = serde_json::from_slice(&got.recv().await.unwrap().body).unwrap();
     assert_eq!(
@@ -217,17 +230,17 @@ async fn notify_delivers() {
     let mut i = calm();
     i.record_parts_broken = Some(1);
     let e = evaluate(&i, &Previous::default(), NOW);
-    c.tick(Some((&e.changes, &e.verdict)), NOW);
+    tick(&mut c, Some((&e.changes, &e.verdict)), NOW);
     let mut sent = Vec::new();
     for due in [60_000, 300_000, 900_000] {
         let a = c.answer().await;
         assert_eq!(a.error.as_deref(), Some("HTTP 503"));
         sent.push(a.at_ms - NOW);
         // No tick before the due time sends it again.
-        c.tick(Some((&[], &e.verdict)), NOW + due - 1);
+        tick(&mut c, Some((&[], &e.verdict)), NOW + due - 1);
         assert_eq!(c.queue.len(), 1);
         assert_eq!(c.queue[0].0, NOW + due);
-        c.tick(Some((&[], &e.verdict)), NOW + due);
+        tick(&mut c, Some((&[], &e.verdict)), NOW + due);
         assert!(c.queue.is_empty());
     }
     let last = c.answer().await;
@@ -236,7 +249,7 @@ async fn notify_delivers() {
     assert!(matches!(last.sent, Sent::Notify { tries: 3, .. }));
     assert_eq!(c.failed, 4);
     assert!(c.queue.is_empty(), "a fourth retry");
-    c.tick(Some((&[], &e.verdict)), NOW + 3_600_000);
+    tick(&mut c, Some((&[], &e.verdict)), NOW + 3_600_000);
     for _ in 0..4 {
         assert_eq!(seen.recv().await.unwrap().method, "POST");
     }
@@ -245,10 +258,16 @@ async fn notify_delivers() {
     // A webhook that never answers: two ticks go by while the request waits in its task.
     let (hung, mut held) = receiver(Answering::Never).await;
     let mut c = courier(Some(hung), None);
-    c.tick(Some((&e.changes, &e.verdict)), NOW);
+    tick(&mut c, Some((&e.changes, &e.verdict)), NOW);
     held.recv().await.unwrap();
-    assert_eq!(c.tick(Some((&[], &e.verdict)), NOW + 10_000), Vec::new());
-    assert_eq!(c.tick(Some((&[], &e.verdict)), NOW + 20_000), Vec::new());
+    assert_eq!(
+        tick(&mut c, Some((&[], &e.verdict)), NOW + 10_000),
+        Vec::new()
+    );
+    assert_eq!(
+        tick(&mut c, Some((&[], &e.verdict)), NOW + 20_000),
+        Vec::new()
+    );
 }
 
 /// The bodies that the receiver got so far, as (type, `at`), in the order it read them.
@@ -265,7 +284,7 @@ fn bodies(got: &mut mpsc::UnboundedReceiver<Got>) -> Vec<(Kind, String)> {
 // each body carries the time of its change (`at`). `InsertRejected` fires at t and ends at t+10 s; the webhook answers
 // 503 to the first post and 200 after: the `resolved` post goes at t+10 s and the waiting retry of `firing` is dropped,
 // so no tick at 1, 5 or 15 min sends `firing` again and the receiver's last word is `resolved`; the answer of the old
-// post is not kept as the delivery of the new row. With the `firing` post still in flight (a webhook that holds it),
+// post keeps its own time in the row, before the end, so a process that dies now posts the end after its start. With the `firing` post still in flight (a webhook that holds it),
 // the `resolved` post waits at its tick and goes at the first tick after the answer. Source of truth:
 // docs/spec/flow.md#alerts (a post when an alert starts and when it ends; retries after 1, 5 and 15 min), the review of
 // PR #2052 (must-fix 2), the bodies the receiver read.
@@ -279,7 +298,7 @@ async fn notify_keeps_the_order() {
     let mut c = courier(Some(url), None);
     let base = evaluate(&fire(5), &Previous::default(), NOW - 10_000).next;
     let fired = evaluate(&fire(6), &base, NOW);
-    c.tick(Some((&fired.changes, &fired.verdict)), NOW);
+    tick(&mut c, Some((&fired.changes, &fired.verdict)), NOW);
     let a = c.answer().await;
     assert_eq!(a.error.as_deref(), Some("HTTP 503"));
     let ended = evaluate(&fire(6), &fired.next, NOW + 10_000);
@@ -295,10 +314,18 @@ async fn notify_keeps_the_order() {
     };
     assert_eq!(
         (row(&prev).notified_at, row(&prev).notify_error),
-        (None, None),
-        "the old answer kept on the new row"
+        (
+            Some(crate::status::tests::at(NOW)),
+            Some("HTTP 503".to_owned())
+        )
     );
-    c.tick(Some((&ended.changes, &ended.verdict)), NOW + 10_000);
+    let again = Previous::restore(vec![row(&prev)]).undelivered();
+    assert_eq!(
+        again.iter().map(Change::at_ms).collect::<Vec<_>>(),
+        [NOW + 10_000],
+        "the old answer taken as the delivery of the end"
+    );
+    tick(&mut c, Some((&ended.changes, &ended.verdict)), NOW + 10_000);
     let a = c.answer().await;
     assert_eq!(a.error, None);
     prev.delivered("InsertRejected", NOW + 10_000, a.at_ms, None);
@@ -307,7 +334,7 @@ async fn notify_keeps_the_order() {
         Some(crate::status::tests::at(NOW + 10_000))
     );
     for later in [60_000, 300_000, 900_000] {
-        c.tick(Some((&[], &ended.verdict)), NOW + later);
+        tick(&mut c, Some((&[], &ended.verdict)), NOW + later);
     }
     assert!(c.queue.is_empty() && c.in_flight.is_empty());
     assert_eq!(c.failed, 1);
@@ -323,9 +350,9 @@ async fn notify_keeps_the_order() {
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let (url, mut got) = receiver(Answering::Gate(Arc::clone(&gate))).await;
     let mut c = courier(Some(url), None);
-    c.tick(Some((&fired.changes, &fired.verdict)), NOW);
+    tick(&mut c, Some((&fired.changes, &fired.verdict)), NOW);
     let first = got.recv().await.unwrap();
-    c.tick(Some((&ended.changes, &ended.verdict)), NOW + 10_000);
+    tick(&mut c, Some((&ended.changes, &ended.verdict)), NOW + 10_000);
     assert_eq!(
         c.queue.len(),
         1,
@@ -333,7 +360,7 @@ async fn notify_keeps_the_order() {
     );
     gate.add_permits(1);
     assert_eq!(c.answer().await.error, None);
-    c.tick(Some((&[], &ended.verdict)), NOW + 20_000);
+    tick(&mut c, Some((&[], &ended.verdict)), NOW + 20_000);
     assert!(c.queue.is_empty());
     let second = got.recv().await.unwrap();
     gate.add_permits(1);
@@ -386,9 +413,13 @@ async fn heartbeat_stops_when_unhealthy() {
                 "tick {k}"
             );
         }
-        let before = c.last_heartbeat_ms;
-        c.tick(e.as_ref().map(|e| (&e.changes[..], &e.verdict)), now);
-        if c.last_heartbeat_ms != before {
+        let before = c.beat.clone();
+        tick(
+            &mut c,
+            e.as_ref().map(|e| (&e.changes[..], &e.verdict)),
+            now,
+        );
+        if c.beat != before {
             let a = c.answer().await;
             assert_eq!((a.sent, a.error), (Sent::Heartbeat, None));
             let g = got.recv().await.unwrap();
@@ -407,12 +438,67 @@ async fn heartbeat_stops_when_unhealthy() {
     let (dead, mut seen) = receiver(Answering::Status(500)).await;
     let mut c = courier(None, Some(dead));
     let e = evaluate(&ok, &Previous::default(), NOW);
-    c.tick(Some((&e.changes, &e.verdict)), NOW);
+    tick(&mut c, Some((&e.changes, &e.verdict)), NOW);
     assert_eq!(c.answer().await.error.as_deref(), Some("HTTP 500"));
     seen.recv().await.unwrap();
-    c.tick(Some((&e.changes, &e.verdict)), NOW + 10_000);
+    tick(&mut c, Some((&e.changes, &e.verdict)), NOW + 10_000);
     assert!(c.queue.is_empty());
     assert_eq!(c.failed, 0);
+}
+
+// alerts::heartbeat_row. Property: the row `heartbeat` of `alert_state` holds the last request from the tick that sends
+// it, before any answer: a process that dies then sends no second one after its start. It keeps the error of the last
+// answer until the next one: HTTP 503, then none. After a start the next request goes 5 min after the stored one and
+// not 1 ms before; a stored request in the future (the clock of the host was set back) holds back none; the row of
+// another rule is no request. With no target, no request goes and no row is written. Source of truth:
+// docs/spec/flow.md#alerts (the row `heartbeat`: the time and error of the last request; one every 5 min).
+#[tokio::test]
+async fn heartbeat_row() {
+    let ok = evaluate(&calm(), &Previous::default(), NOW).verdict;
+    let (dead, _seen) = receiver(Answering::FailFirst(1)).await;
+    let mut c = courier(None, Some(dead.clone()));
+    assert_eq!(c.heartbeat_row(), None);
+    let row = |c: &Courier| {
+        let r = c.heartbeat_row().unwrap();
+        (r.alert, r.notified_at.map(unix_ms), r.notify_error)
+    };
+    let of = |at_ms: i64, error: Option<&str>| {
+        (
+            "heartbeat".to_owned(),
+            Some(at_ms),
+            error.map(str::to_owned),
+        )
+    };
+    assert!(c.beats(Some(&ok), NOW));
+    assert_eq!(row(&c), of(NOW, None));
+    c.send(None, true, NOW);
+    c.answer().await;
+    assert_eq!(row(&c), of(NOW, Some("HTTP 503")));
+    let next = NOW + HEARTBEAT_MS;
+    tick(&mut c, Some((&[], &ok)), next);
+    assert_eq!(row(&c), of(next, Some("HTTP 503")));
+    c.answer().await;
+    assert_eq!(row(&c), of(next, None));
+
+    let stored = c.heartbeat_row().unwrap();
+    let other = Alert {
+        alert: "DiskLow".to_owned(),
+        ..stored.clone()
+    };
+    for (rows, now_ms, beats) in [
+        (vec![stored.clone()], next + HEARTBEAT_MS - 1, false),
+        (vec![stored.clone()], next + HEARTBEAT_MS, true),
+        (vec![stored.clone()], next - 1, true),
+        (vec![other], next + 1, true),
+        (Vec::new(), next + 1, true),
+    ] {
+        let mut c = courier(None, Some(dead.clone()));
+        c.restore(&rows);
+        assert_eq!(c.beats(Some(&ok), now_ms), beats, "{rows:?} at {now_ms}");
+    }
+    let mut off = courier(None, None);
+    assert!(!off.beats(Some(&ok), NOW));
+    assert_eq!(off.heartbeat_row(), None);
 }
 
 // notify_has_no_relay_bytes. Property: with markers in a relay URL (host, path and query), in its last error (a NOTICE
@@ -449,7 +535,7 @@ async fn notify_has_no_relay_bytes() {
     assert_eq!(names, ["SoleSourceHigh", "BackupLate"]);
     let (url, mut got) = receiver(Answering::Status(503)).await;
     let mut c = courier(Some(url.clone()), Some(url));
-    c.tick(Some((&e.changes, &e.verdict)), NOW);
+    tick(&mut c, Some((&e.changes, &e.verdict)), NOW);
     let mut texts = vec![format!("{:?}", c.targets)];
     for _ in 0..3 {
         let a = c.answer().await;
@@ -534,7 +620,7 @@ fn targets_load_under_the_file_rules() {
     assert!(on.notify.is_some() && on.heartbeat.is_none());
     assert_eq!(
         format!("{on:?}"),
-        "Targets { notify: Some(notify_url), heartbeat: None }"
+        "Targets { notify: Some(notify), heartbeat: None }"
     );
     for off in [dir.join("missing"), write("empty", "\n", 0o600)] {
         assert!(load(&off).unwrap().notify.is_none(), "{}", off.display());
@@ -600,7 +686,7 @@ async fn notify_has_no_secrets() {
     ] {
         let mut c = courier(notify, heartbeat);
         texts.push(format!("{:?}", c.targets));
-        c.tick(Some((&e.changes, &e.verdict)), NOW);
+        tick(&mut c, Some((&e.changes, &e.verdict)), NOW);
         let a = c.answer().await;
         assert!(a.error.is_some());
         texts.push(format!("{a:?}"));

@@ -6,17 +6,19 @@ pub(crate) mod stages;
 mod text;
 
 use bigbrotr_core::doc::{
-    CollectRelays, CollectStatus, Governor as GovernorDoc, Lag, Memory, MemoryUse, RoleState,
-    Roles, SchemaVersions, StatusDoc, StatusFormat, Verdict, VerdictState,
+    CollectRelays, CollectStatus, Delivery, Governor as GovernorDoc, Lag, Memory, MemoryUse,
+    RoleState, Roles, SchemaVersions, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat,
+    Verdict, VerdictState,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::{self, Guards};
+use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::Governor;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
-use bigbrotr_store::pg::rows::role_status::RoleStatus;
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +43,8 @@ pub(crate) struct Rows {
     pub(crate) postgres_schema: Option<i32>,
     /// The `role_status` row of each role but collect that ever ran.
     pub(crate) roles: Vec<RoleStatus>,
+    /// The `alert_state` rows of the last tick of maintain.
+    pub(crate) alerts: Vec<Alert>,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -68,7 +72,77 @@ pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
         marked_days: s.marked_days.len(),
         postgres_schema,
         roles: s.roles,
+        alerts: c.alerts().await?,
     })
+}
+
+/// The key of the setup gaps in `fields` of the `role_status` row of maintain, the role that reads the backup target
+/// and the two alert targets.
+pub(crate) const SETUP: &str = "setup";
+/// The `alert_state` row of the last heartbeat request.
+pub(crate) const HEARTBEAT: &str = "heartbeat";
+
+/// The parts of the installation that are not set up, from those that are (docs/spec/deploy.md#setup-gaps): the one
+/// list of `config check`, of the status row of maintain and of `status`. A gap never sets the verdict.
+pub(crate) fn setup_gaps(backup: bool, notify: bool, heartbeat: bool) -> Vec<SetupGap> {
+    let secret = |file: &str| {
+        vec![
+            format!("write the secret file {file} (deploy.md#monitoring)"),
+            "bigbrotr config env".to_owned(),
+            "docker compose up -d".to_owned(),
+        ]
+    };
+    let gap = |id, state, fix| SetupGap { id, state, fix };
+    [
+        (!backup).then(|| {
+            let fix = [
+                "set BIGBROTR_BACKUP_URL in .env",
+                "bigbrotr config env",
+                "docker compose up -d",
+            ];
+            gap(
+                SetupId::Backup,
+                SetupState::None,
+                fix.map(str::to_owned).to_vec(),
+            )
+        }),
+        (!notify).then(|| gap(SetupId::Notify, SetupState::Off, secret("notify_url"))),
+        (!heartbeat).then(|| gap(SetupId::Heartbeat, SetupState::Off, secret("heartbeat_url"))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The setup gaps that maintain wrote into its row; `None` when it never ran, or wrote no list that parses.
+fn setup(roles: &[RoleStatus]) -> Option<Vec<SetupGap>> {
+    let row = roles.iter().find(|r| r.role == Role::Maintain)?;
+    serde_json::from_value(row.fields.get(SETUP)?.clone()).ok()
+}
+
+/// The last delivery to an alert target that is `on`, from the rows of its requests: the newest request when it was
+/// answered; else the oldest change that no request delivered since the last one that was answered, so the time says
+/// since when the target fails. A target that is off shows no delivery.
+fn delivery<'a>(on: bool, rows: impl Iterator<Item = &'a Alert>) -> Delivery {
+    let sent: Vec<(i64, &Alert)> = rows
+        .filter(|_| on)
+        .filter_map(|r| Some((unix_ms(r.notified_at?), r)))
+        .collect();
+    let answered = sent
+        .iter()
+        .filter(|(_, r)| r.notify_error.is_none())
+        .map(|(t, _)| *t)
+        .max();
+    let failed = sent
+        .iter()
+        .filter(|(t, r)| r.notify_error.is_some() && answered.is_none_or(|ok| *t > ok))
+        .map(|(t, r)| (r.resolved_at.or(r.since).map_or(*t, unix_ms).min(*t), *r))
+        .min_by_key(|(t, _)| *t);
+    Delivery {
+        on,
+        last_sent_ms: failed.map(|(t, _)| t).or(answered),
+        last_error: failed.and_then(|(_, r)| r.notify_error.clone()),
+    }
 }
 
 /// What every variant renders: the document, and the values of `--stages` and `--why` that it does not carry.
@@ -235,11 +309,22 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         }
     });
     let stale = role.as_ref().is_some_and(|r| r.state == RoleState::Stale);
+    let setup = setup(&rows.roles);
+    let target = |id: SetupId| {
+        let on = !setup.as_ref()?.iter().any(|g| g.id == id);
+        let beat = id == SetupId::Heartbeat;
+        let requests = rows
+            .alerts
+            .iter()
+            .filter(|r| (r.alert == HEARTBEAT) == beat);
+        Some(delivery(on, requests))
+    };
+    let (notify, heartbeat) = (target(SetupId::Notify), target(SetupId::Heartbeat));
     let doc = StatusDoc {
         format: StatusFormat::V1,
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
         as_of_ms: now_ms,
-        // The alerts and the setup gaps come with v0.3 (#637); until then a stale collect is the one reason.
+        // The alerts come with v0.3 (#637); until then a stale collect is the one reason.
         verdict: if stale {
             Verdict {
                 state: VerdictState::Fail,
@@ -253,8 +338,8 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
                 fix: Vec::new(),
             }
         },
-        // No PostgreSQL row carries these yet (docs/spec/api.md#res-status); `setup` comes with v0.3.
-        setup: None,
+        setup,
+        // No PostgreSQL row carries these yet (docs/spec/api.md#res-status).
         config_hash: None,
         config_applied: None,
         generated_current: None,
@@ -301,8 +386,8 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         },
         // Their sources come with v0.3 (#637).
         backup: None,
-        notify: None,
-        heartbeat: None,
+        notify,
+        heartbeat,
         alerts: None,
         warnings: None,
     };
