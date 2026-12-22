@@ -1,0 +1,116 @@
+//! The slices of a fill (docs/spec/statistics.md#slices): ranges of `created_at` with at most K rows each, so the keys
+//! of one statement fit the memory of the jobs whatever a day or a month holds.
+
+use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+
+use super::{Job, rows};
+use crate::Error;
+use crate::stats::sql;
+
+/// The widths of the cells that a count gives, in seconds: an hour, a minute, a second.
+const WIDTHS: [u64; 3] = [3600, 60, 1];
+
+/// The rows of a fill per cell of `created_at`, each cell by its first second: every hour with a row, the minutes of
+/// each hour above K, the seconds of each minute above K. The rows of two tables that one fill reads add up in a cell.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub hours: BTreeMap<u64, u64>,
+    pub minutes: BTreeMap<u64, u64>,
+    pub seconds: BTreeMap<u64, u64>,
+}
+
+/// One slice: the rows with `created_at BETWEEN a AND b`. Both ends are in it: a relay can send `created_at` = 2^64 − 1
+/// (docs/spec/data.md#conventions), which no `UInt64` is above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slice {
+    pub a: u64,
+    pub b: u64,
+}
+
+/// Packs the counted cells into slices of at most `k` rows, the oldest first: whole hours; an hour above `k` by its
+/// minutes, a minute above `k` by its seconds; a second above `k` is one slice. The slices do not overlap and hold
+/// every counted row. A cell above `k` whose parts `counts` lacks stays whole: no row is lost, and the slice is wide.
+pub fn slices(counts: &Counts, k: u64) -> Vec<Slice> {
+    let mut packed: Vec<(Slice, u64)> = Vec::new();
+    let levels = [&counts.hours, &counts.minutes, &counts.seconds];
+    cells(
+        &levels,
+        0..=u64::MAX,
+        k,
+        &mut |cell, n| match packed.last_mut() {
+            Some((slice, sum)) if sum.saturating_add(n) <= k => {
+                slice.b = cell.b;
+                *sum += n;
+            }
+            _ => packed.push((cell, n)),
+        },
+    );
+    packed.into_iter().map(|(slice, _)| slice).collect()
+}
+
+/// Gives each cell of `levels[0]` that begins in `range` to `each`, in order, and in the place of a cell above `k` the
+/// cells of the next level inside it.
+fn cells(
+    levels: &[&BTreeMap<u64, u64>],
+    range: RangeInclusive<u64>,
+    k: u64,
+    each: &mut impl FnMut(Slice, u64),
+) {
+    let Some((level, finer)) = levels.split_first() else {
+        return;
+    };
+    let width = WIDTHS[WIDTHS.len() - levels.len()];
+    for (&a, &n) in level.range(range) {
+        let b = a.saturating_add(width - 1);
+        match finer.first() {
+            Some(parts) if n > k && parts.range(a..=b).next().is_some() => {
+                cells(finer, a..=b, k, each);
+            }
+            _ => each(Slice { a, b }, n),
+        }
+    }
+}
+
+/// Counts the rows of a fill for `slices`: the rows of the record tables `tables` that the fill reads, with an insert
+/// day of `d1` to `d2` and `created_at` in `range`, which begins and ends with an hour. One statement per table and
+/// range counts the hours, then each hour above `k` by minute and each minute above `k` by second.
+pub async fn count(
+    job: Job<'_>,
+    tables: &[&str],
+    (d1, d2): (u16, u16),
+    range: RangeInclusive<u64>,
+    k: u64,
+) -> Result<Counts, Error> {
+    const FILE: &str = "count_rows";
+    let sql = sql::load(FILE)?;
+    let mut counts = Counts::default();
+    let mut ranges = vec![range];
+    for (width, level) in
+        WIDTHS
+            .into_iter()
+            .zip([&mut counts.hours, &mut counts.minutes, &mut counts.seconds])
+    {
+        for range in &ranges {
+            for &tbl in tables {
+                let params = [
+                    ("tbl", tbl.into()),
+                    ("width", width.into()),
+                    ("d1", d1.into()),
+                    ("d2", d2.into()),
+                    ("a", (*range.start()).into()),
+                    ("b", (*range.end()).into()),
+                ];
+                for (cell, n) in rows::<(u64, u64)>(job, sql, &params, FILE).await? {
+                    *level.entry(cell).or_default() += n;
+                }
+            }
+        }
+        ranges = level
+            .iter()
+            .filter(|&(_, &n)| n > k)
+            .map(|(&a, _)| a..=a.saturating_add(width - 1))
+            .collect();
+    }
+    Ok(counts)
+}

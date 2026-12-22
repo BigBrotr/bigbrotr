@@ -16,9 +16,9 @@
 //! waits for. With `relays = "discovered"` it validates the due candidates beside the rounds (`validate::pass`), then
 //! runs step 1 of the alias test on the due endpoints (`catch_all`): at its start and after each stored epoch, so one
 //! pass of each a round, each one after the passes before have ended. The two passes run one after the other, so with
-//! a round the census holds at most 2 connections to one host (docs/spec/census.md#pace, rule 2). With a list its
-//! rounds check only the listed relays, the candidates wait, and no endpoint is tested: a random path is no listed
-//! relay (docs/spec/census.md#scope).
+//! a round the census holds at most 2 connections to one host (docs/spec/census.md#pace, rule 2). With a list the run
+//! first enters its URLs into the registry (`enter`); its rounds check only the listed relays, the candidates wait, and
+//! no endpoint is tested: a random path is no listed relay (docs/spec/census.md#scope).
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): a run holds the schema lock in shared mode
 //! on a connection named `bigbrotr census`, and reads the announcement of a `migrate` on it at each governor tick. A
@@ -259,7 +259,8 @@ async fn schema(store: &Store, clock: &dyn Clock) -> Result<SchemaLock, bigbrotr
 /// chain on the writer of `store`, and sets the census metrics: the registry counts from a read at the start and one
 /// after each stored epoch. A read runs beside the rounds, which never wait for it, and it has no timer: an epoch
 /// stored while a read still runs drops that read for a new one. `listed` is the list of `[collect] relays`, read at
-/// the start of the run (docs/spec/census.md#scope): the rounds check only its relays, and the candidates wait. With
+/// the start of the run (docs/spec/census.md#scope): the run enters its URLs into the registry before the first round
+/// (`enter`; `Err(Store)` when one is not entered), the rounds check only its relays, and the candidates wait. With
 /// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass, then a pass
 /// of step 1 of the alias test (`catch_all::Tester::pass`), on `net` run beside them, at the start and after each
 /// stored epoch once the passes before have ended. After the stop the chain commits the last closed round, then the run
@@ -295,6 +296,14 @@ pub async fn run<R: Resolve + Sync>(
     // Kept over a pause, as the checks are: the waits of the endpoints with no result.
     let tester = Tester::new(net);
     let mut held = held;
+    if let Some(urls) = listed {
+        tokio::select! {
+            entered = enter(store, urls) => entered?,
+            () = &mut stop => return Ok(()),
+            () = held.lock.lost() => return Err(Error::LockLost),
+            () = held.schema.lost() => return Err(Error::SchemaLost),
+        }
+    }
     loop {
         let paused = stretch(
             store,
@@ -336,6 +345,20 @@ pub async fn run<R: Resolve + Sync>(
             "the census goes on after the migration announcement"
         );
     }
+}
+
+/// Enters the URLs of the list of `[collect] relays` into the registry, as the start of collect does: the list is the
+/// user's permission (docs/spec/census.md#scope). A URL with no relay row becomes an `active` relay; a row that exists
+/// keeps its state. It waits for another writer of the same URL (`Store::relay_id`), and stops at the first URL that is
+/// not entered.
+async fn enter(store: &Store, urls: &[RelayUrl]) -> Result<(), Error> {
+    for url in urls {
+        store
+            .relay_id(url, "operator")
+            .await
+            .map_err(Error::Store)?;
+    }
+    Ok(())
 }
 
 /// The run of `held` from its start, or from the end of a pause, to a stop or a pause (`run`), on a census chain of its

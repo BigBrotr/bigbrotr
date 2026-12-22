@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::{Engine, Error, migrations};
+
 /// A partition gets a new base piece when its chain reaches this many pieces, so a restore reads a bounded chain
 /// (start value, docs/spec/deploy.md#backup).
 pub const MAX_CHAIN: usize = 30;
@@ -29,6 +31,12 @@ pub struct Manifest {
     /// (`system.backups.compressed_size`, without the files of a base), the PostgreSQL files and the config files.
     pub bytes_written: u64,
     pub schema: SchemaVersions,
+    /// The schema files that made the database: `restore` and `backup verify` take the backup only when they are the
+    /// files of their own binary. Empty in a manifest of a build before this key, which no build restores.
+    // `default`: a manifest with no such key, of a build before it, still reads, so `same_schema_files` refuses it
+    // with a message that names its build, and no command takes it for a file that is no manifest.
+    #[serde(default)]
+    pub schema_files: SchemaFiles,
     pub epoch: Cut,
     pub tables: Vec<TableEntry>,
     pub postgres: Vec<PostgresFile>,
@@ -47,6 +55,55 @@ pub enum ManifestFormat {
 pub struct SchemaVersions {
     pub clickhouse: u32,
     pub postgres: u32,
+}
+
+/// The fingerprint of each applied migration file of an engine, in the order of the versions: the `sha256` column of
+/// its ledger (docs/spec/data.md#migrations).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SchemaFiles {
+    pub clickhouse: Vec<String>,
+    pub postgres: Vec<String>,
+}
+
+impl Manifest {
+    /// Refuses a backup that other schema files made. `restore` and `backup verify` build the tables from the files of
+    /// this binary, and a load into other tables stops half way or fills the wrong columns: the PostgreSQL `COPY`
+    /// names no column. So the fingerprint of each file of the backup must be the one of this binary's file of that
+    /// number, before anything is written (docs/spec/data.md#earlier-database). A backup of a newer build of the same
+    /// files passes here: `restore` then refuses it by its schema number, and `backup verify` builds its scratch schema
+    /// from the files that it has.
+    pub fn same_schema_files(&self) -> Result<(), Error> {
+        for (engine, last, files) in [
+            (
+                Engine::ClickHouse,
+                self.schema.clickhouse,
+                &self.schema_files.clickhouse,
+            ),
+            (
+                Engine::Postgres,
+                self.schema.postgres,
+                &self.schema_files.postgres,
+            ),
+        ] {
+            let same = u32::try_from(files.len()) == Ok(last)
+                && files
+                    .iter()
+                    .zip(migrations::list(engine))
+                    .all(|(sha256, m)| *sha256 == m.sha256());
+            if !same {
+                return Err(Error::BackupRefused {
+                    reason: format!(
+                        "backup {} was made by bigbrotr {} with other schema files: the fingerprints of \
+                         migrations/{engine}/ in its manifest are not those of this binary",
+                        self.id, self.bigbrotr
+                    ),
+                    fix: "restore with the build that made the backup: no other build can"
+                        .to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The last acknowledged epoch and its insert day; `null` before the first epoch.
@@ -197,6 +254,7 @@ mod tests {
                 clickhouse: 1,
                 postgres: 1,
             },
+            schema_files: SchemaFiles::default(),
             epoch: Cut {
                 last_acked: None,
                 ins: None,

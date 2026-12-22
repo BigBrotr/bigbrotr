@@ -2,6 +2,7 @@
 //! subscription, the 60 s restart after a pause, the 24 h renewal, the recovery `REQ`, and the requests that wait for
 //! their slot or for the end of a pause of the host.
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bigbrotr_core::refusal::Pause;
@@ -16,7 +17,7 @@ use crate::actor::status::Socket as SocketState;
 use crate::actor::unix_s;
 use crate::addr::RequestSlot;
 use crate::dial::Resolve;
-use crate::live::Pass;
+use crate::live::{Pass, Stored};
 use crate::msg::Filter;
 
 impl<R: Resolve + Send + Sync + 'static> Actor<R> {
@@ -141,10 +142,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.live.session = Some(self.announce(c, live).await);
     }
 
-    /// The 24 h renewal, now that its `REQ` has a slot: the live session ends `ok` at the last instant read, `CLOSE`,
-    /// and the filter of the new `REQ`; a recovery of the switch follows it. A relay that ignored `limit:0` got a
-    /// filter from a time: the new one is from now. `Err` when the `CLOSE` fails.
-    pub(super) async fn renewal(&mut self, c: &mut Conn) -> Result<Filter, ()> {
+    /// The 24 h renewal, now that its `REQ` has a slot: the live session ends `ok` at the last instant read, and
+    /// `CLOSE`; the new `REQ` and a recovery of the switch follow it. `Err` when the `CLOSE` fails.
+    pub(super) async fn renewal(&mut self, c: &mut Conn) -> Result<(), ()> {
         let at = self.read_until(c);
         let live = c.live.session.take();
         self.stage_next_live(c, at).await;
@@ -152,10 +152,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         self.end_live(c, live, Status::Ok, at, Cause::Stop).await;
         close_live_sub(c).await?;
         c.want_gap = self.gap_from_ms.is_some();
-        Ok(Filter {
-            since: c.live.filter.since.map(|_| unix_s(at)),
-            ..c.live.filter.clone()
-        })
+        Ok(())
     }
 
     /// `CLOSE` for the live subscription: its session ends `interrupted` at the last instant read; the socket stays.
@@ -226,20 +223,21 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         slot: Result<RequestSlot, Pause>,
     ) -> Result<(), ()> {
         let Ok(slot) = slot else {
-            return self.wait_pause(c).await;
+            self.wait_pause(c);
+            return Ok(());
         };
         // The flag came while the slot waited: the read loop ends the socket at its next turn.
         if *self.ctx.broad.borrow() {
             return Ok(());
         }
-        if let Some(filter) = c.want_live.take() {
+        if let Some(mut filter) = c.want_live.take() {
             // Only the 24 h renewal asks a live `REQ` while a live session runs.
-            let renews = c.live.session.is_some();
-            let filter = if renews {
-                self.renewal(c).await?
-            } else {
-                filter
-            };
+            if c.live.session.is_some() {
+                self.renewal(c).await?;
+            }
+            // A relay that ignores `limit:0` would answer with its page again.
+            let ignored = self.ctx.limit_zero_ignored.load(Ordering::Relaxed);
+            filter.since = ignored.then(|| unix_s(self.ctx.shared.clock.unix_ms()));
             // After a `CLOSE` of the actor, an id of its own.
             if std::mem::take(&mut c.live.closed) {
                 let sub = sub_id(LIVE, c.live.subs);
@@ -251,17 +249,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             req(c, slot, &sub, filter.clone()).await?;
             c.live.unanswered = 1;
             c.live.asked_at = self.ctx.shared.clock.now();
+            c.live.stored = Stored::default();
             c.live.awaits = self.ctx.shared.evidence.then(|| Awaits {
                 asked_ms: self.ctx.shared.clock.unix_ms(),
                 unread: Duration::ZERO,
             });
             c.live.filter = filter;
             c.live.refused = false;
-            // A `REQ` after a `CLOSE` (the renewal) or with no subscription out is a new subscription; the one that
-            // replaces a subscription that ignored `limit:0` continues it.
-            if renews || !c.live.subscribed {
-                self.live_sub += 1;
-            }
+            self.live_sub += 1;
             c.live.subscribed = true;
             return Ok(());
         }
@@ -306,22 +301,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         Ok(())
     }
 
-    /// The pause of the host keeps the waiting requests from going out: they are asked again at its end. A live `REQ`
-    /// that was to replace a subscription that ignored `limit:0` is a refused request: the `req` session of that
-    /// subscription ends `refused` now, and the subscription closes. A renewal waits with them: its session reads on.
-    /// `Err` when the `CLOSE` fails.
-    pub(super) async fn wait_pause(&mut self, c: &mut Conn) -> Result<(), ()> {
+    /// The pause of the host keeps the waiting requests from going out: they are asked again at its end. A renewal waits
+    /// with them: its session reads on.
+    pub(super) fn wait_pause(&mut self, c: &mut Conn) {
         c.want_gap = false;
+        c.want_live = None;
         self.hold_for_pause(c);
-        if c.want_live.take().is_some()
-            && let Some(early) = c.live.early.take()
-        {
-            let at = self.ctx.shared.clock.unix_ms();
-            self.end(c, early, Status::Refused, at).await;
-            c.live.subscribed = false;
-            return close_live_sub(c).await;
-        }
-        Ok(())
     }
 
     /// The pause of the host holds the live requests: they go out at its end (`resubscribe_at`), and until then the

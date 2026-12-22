@@ -29,8 +29,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    Control, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, request,
-    stop_signal, write,
+    Control, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, report_ends,
+    request, stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
 use crate::auth::{self, Nip42};
@@ -99,8 +99,8 @@ pub(super) struct History<R> {
     /// The history permit of the local set of the running NIP-77 session, with the answers of its samples until its
     /// spot checks take them (`sync`).
     local: Option<Permit>,
-    /// What the history socket received in the bucket that runs (`Report::Delivered`).
-    delivered: Deliveries,
+    /// What the history socket received in the bucket that runs (`Report::Delivered`), shared with `report_ends`.
+    delivered: Arc<watch::Sender<Deliveries>>,
     /// The NIP-42 state of the history socket: new with each dial.
     nip42: Nip42,
 }
@@ -133,7 +133,7 @@ enum Read {
 
 /// How one request ended.
 enum Answer {
-    /// `EOSE`: the subscription stays open on the relay until its `CLOSE`.
+    /// `EOSE`, or the end of `Running::within`: the subscription stays open on the relay until its `CLOSE`.
     Eose,
     /// `CLOSED`, with the relay's text: the relay ended the subscription.
     Closed(String),
@@ -205,13 +205,28 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
             local: None,
-            delivered: Deliveries::default(),
+            delivered: Arc::default(),
             nip42: Nip42::default(),
         }
     }
 
+    /// The work until its end, and beside it the report of each bucket at its end: a walk can wait past it for
+    /// credit, a request slot, a permit or a frame.
+    pub(super) async fn run(self) {
+        let delivered = Arc::clone(&self.delivered);
+        let (clock, sink) = (Arc::clone(&self.ctx.shared.clock), self.ctx.sink.clone());
+        let work = self.work();
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            () = &mut work => {}
+            // Collect stops: the work sees it and ends.
+            () = report_ends(&delivered, &*clock, &sink) => work.await,
+        }
+    }
+
     /// Takes the work in turn until `stop`, the end of the `Handle`, or the end of collect.
-    pub(super) async fn run(mut self) {
+    async fn work(mut self) {
         loop {
             let open = self.socket.is_some();
             let work = tokio::select! {
@@ -242,7 +257,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// The bucket in progress to collect (`Report::Delivered`).
     async fn deliveries_done(&mut self) {
-        if let Some(done) = self.delivered.0.take() {
+        let mut done = None;
+        self.delivered.send_if_modified(|d| {
+            done = d.0.take();
+            false
+        });
+        if let Some(done) = done {
             self.ctx.report(Report::Delivered(done)).await;
         }
     }
@@ -259,7 +279,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Some(Some(event)) => event,
             Some(None) => return,
         };
-        if let Some(done) = self.delivered.add(self.ctx.relay, at, event) {
+        let mut done = None;
+        self.delivered.send_if_modified(|d| {
+            let before = d.ends_ms();
+            done = d.add(self.ctx.relay, at, event);
+            // Another bucket: `report_ends` waits for its end.
+            d.ends_ms() != before
+        });
+        if let Some(done) = done {
             let before = self.ctx.shared.clock.now();
             self.ctx.report(Report::Delivered(done)).await;
             *deadline += self.ctx.shared.clock.now().saturating_sub(before);
@@ -795,12 +822,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut deadline = self.deadline();
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
         let mut answered = false;
+        let within = s.within.map(|within| clock.now() + within);
+        let over = || within.is_some_and(|end| clock.now() >= end);
         loop {
             let (text, permit, at) = match self
                 .read(&mut socket, Some(s), reserve, &mut deadline)
                 .await
             {
                 Read::Text(text, permit, at) => (text, permit, at),
+                Read::Silent if answered && over() => {
+                    self.keep(socket);
+                    return Answer::Eose;
+                }
                 Read::Silent => {
                     self.ctx.silence();
                     return Answer::Lost;
@@ -816,6 +849,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s.frame(text.len());
             match RelayMsg::parse(&text) {
                 Ok(RelayMsg::Event { sub: of, event }) if of == sub => {
+                    // A busy relay gives the read no silent moment.
+                    if over() {
+                        self.keep(socket);
+                        return Answer::Eose;
+                    }
                     answered = true;
                     let r = Received {
                         relay: self.ctx.relay,
@@ -854,6 +892,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     // collect for room in its channel is not silence (rule 7). No other frame moves the deadline
                     // (docs/spec/collect.md#req-walk, rule 8).
                     deadline = self.deadline();
+                    if let Some(end) = within {
+                        deadline = deadline.min(end);
+                    }
                 }
                 Ok(RelayMsg::Eose { sub: of }) if of == sub => {
                     s.pages += 1;

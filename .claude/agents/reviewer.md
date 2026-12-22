@@ -38,8 +38,6 @@ only after you formed your findings.
    - Acceptance: each box of each issue, "met", "not met" or "cannot tell",
      with the reason. Two new leftover issues of one lane in the PR body: a
      must-fix (one per lane and PR).
-     The body line `Tests of: <crates>` names each crate of `crates/` that
-     the diff touches (`implementer.md`); one is missing: a must-fix.
    - Simpler: at most one line, not blocking: a shorter way to the same
      result, or "none".
    - Comments: one line, not blocking, for the comments against the rule

@@ -1,0 +1,91 @@
+//! The one runner of the job statements (docs/spec/statistics.md#limits, #slices, #in-place). The bulk door sets the
+//! limits of a statement, so nothing here and no SQL file names one.
+//!
+//! A step of a table: `place::next` makes `<table>_next`, one `statement` after the other, one per slice, fills it (its
+//! SQL file names `<table>_next`), then `place::attach`, `replace_partition` or `exchange` puts it in place. The caller
+//! holds the job lock of the table meanwhile: two steps of one table would fill the same `<table>_next`.
+
+pub mod place;
+mod slices;
+
+use std::time::Duration;
+
+use bigbrotr_store::Store;
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::{self, Bulk};
+use clickhouse::query::Query;
+use clickhouse::{RowOwned, RowRead};
+use serde_json::Value;
+
+use crate::Error;
+
+pub use slices::{Counts, Slice, count, slices};
+
+/// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
+const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
+
+/// What the blocks of a job run on.
+#[derive(Clone, Copy)]
+pub struct Job<'s> {
+    pub store: &'s Store,
+    /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
+    /// go-ahead while collect does not run (docs/spec/flow.md#governor).
+    pub disk_free_min: DiskFreeMin,
+}
+
+/// The named parameters of a statement: `("d", 20_796.into())` is `{d:UInt16}` in its SQL. The type is the one that
+/// the SQL names; a list is an `Array`. The engine refuses a value of more than 128 KiB as text
+/// (`http_max_field_value_size`), about 20,000 relay ids: a longer list is a table that the SQL reads.
+pub type Params<'a> = &'a [(&'a str, Value)];
+
+/// Runs one block of a job: waits until the governor gives bulk work the go-ahead, then sends `sql`, an
+/// `INSERT … SELECT`, and returns when the engine has ended it. `kind` names the statement in its query id: the name of
+/// its SQL file. A block that fails wrote whole parts or nothing, into a `<table>_next` that the next run makes new.
+pub async fn statement(
+    job: Job<'_>,
+    sql: &str,
+    params: Params<'_>,
+    kind: &str,
+) -> Result<(), Error> {
+    let query = open(job.store, sql, params, kind)?;
+    may_start(job).await;
+    query.execute().await.map_err(failed(kind))
+}
+
+/// The rows of `sql`, a `SELECT`, sent as a block (`statement`).
+pub async fn rows<T: RowOwned + RowRead>(
+    job: Job<'_>,
+    sql: &str,
+    params: Params<'_>,
+    kind: &str,
+) -> Result<Vec<T>, Error> {
+    let query = open(job.store, sql, params, kind)?;
+    may_start(job).await;
+    query.fetch_all().await.map_err(failed(kind))
+}
+
+/// The wait before a block that is not one statement of this module: a file of `export`, a block of `import`, a month of
+/// `keep`.
+pub async fn may_start(job: Job<'_>) {
+    while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
+        tokio::time::sleep(GO_AHEAD_POLL).await;
+    }
+}
+
+/// `sql` on the bulk door with its parameters, not sent yet. A `?` of the SQL stays a `?`: the values of a job
+/// statement have names.
+fn open(store: &Store, sql: &str, params: Params<'_>, kind: &str) -> Result<Query, Error> {
+    let query = store.job_query(&sql.replace('?', "??"), kind)?;
+    Ok(params
+        .iter()
+        .fold(query, |query, (name, value)| query.param(name, value)))
+}
+
+fn failed(kind: &str) -> impl FnOnce(clickhouse::error::Error) -> Error {
+    move |source| {
+        Error::Store(bigbrotr_store::Error::ClickHouse {
+            at: format!("run the job statement {kind}"),
+            source,
+        })
+    }
+}

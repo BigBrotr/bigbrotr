@@ -1,0 +1,78 @@
+//! The rows of a step go in place whole (docs/spec/statistics.md#in-place): a step fills `<table>_next`, and one
+//! statement puts it in place, so a reader sees the table before the step or after it, never between. A failure before
+//! that statement leaves the table as it was, and the step runs again from `next`.
+//!
+//! No statement here waits for the go-ahead: each moves parts and reads at most one row, and between the mark of a `sum`
+//! table and its checkpoint no pause may fall (docs/spec/statistics.md#sum-once).
+
+use bigbrotr_store::Store;
+
+use super::{failed, open};
+use crate::Error;
+
+/// Every statement that can remove a partition or a table passes the engine's drop limits
+/// (docs/spec/data.md#drop-limits).
+const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
+
+/// The `<table>_next` that `next` made for one step. Each way to put it in place takes it, so a step never begins on
+/// the rows of an earlier one, and its rows go in place once.
+#[derive(Debug)]
+#[must_use = "the rows of a step are in the table only once `<table>_next` is put in place"]
+pub struct Next {
+    table: &'static str,
+}
+
+/// Makes `<table>_next` new for a step of `table`: with the columns, the engine and the settings that `table` has now,
+/// and no row of an earlier step. The name is one of the program, never an input: the engine takes no parameter as the
+/// source table of `CREATE TABLE … AS` or of `ALTER TABLE … FROM`.
+pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
+    let drop = format!("DROP TABLE IF EXISTS {table}_next {NO_DROP_LIMIT}");
+    run(store, &drop, table, "drop_next").await?;
+    let create = format!("CREATE TABLE {table}_next AS {table}");
+    run(store, &create, table, "create_next").await?;
+    Ok(Next { table })
+}
+
+/// The step of an insert day: adds the rows of `<table>_next` to the table, which has no partition key. An empty
+/// `<table>_next` changes nothing.
+pub async fn attach(store: &Store, next: Next) -> Result<(), Error> {
+    let table = next.table;
+    let attach = format!("ALTER TABLE {table} ATTACH PARTITION tuple() FROM {table}_next");
+    run(store, &attach, table, "attach").await
+}
+
+/// The run of a month of a monthly table (`PARTITION BY month`, `YYYYMM`): the rows of `month` in `<table>_next`
+/// replace those of the table. With no such row the month of the table is dropped: the engine refuses to replace a
+/// partition from an empty one (docs/spec/statistics.md#month-replace).
+pub async fn replace_partition(store: &Store, next: Next, month: u32) -> Result<(), Error> {
+    let table = next.table;
+    let kind = format!("{table}.month");
+    let sql = format!("SELECT 1 FROM {table}_next WHERE _partition_id = {{m:String}} LIMIT 1");
+    let new = open(store, &sql, &[("m", month.to_string().into())], &kind)?
+        .fetch_optional::<u8>()
+        .await
+        .map_err(failed(&kind))?;
+    let change = if new.is_some() {
+        format!("REPLACE PARTITION ID '{month}' FROM {table}_next")
+    } else {
+        format!("DROP PARTITION ID '{month}'")
+    };
+    let sql = format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}");
+    run(store, &sql, table, "replace").await
+}
+
+/// The step of a whole table: `<table>_next` becomes the table, and the old table `<table>_next`, which the next step
+/// drops.
+pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
+    let table = next.table;
+    let swap = format!("EXCHANGE TABLES {table}_next AND {table}");
+    run(store, &swap, table, "exchange").await
+}
+
+async fn run(store: &Store, sql: &str, table: &str, what: &str) -> Result<(), Error> {
+    let kind = format!("{table}.{what}");
+    open(store, sql, &[], &kind)?
+        .execute()
+        .await
+        .map_err(failed(&kind))
+}

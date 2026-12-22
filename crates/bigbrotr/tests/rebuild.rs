@@ -1,42 +1,70 @@
 //! `bigbrotr maintain rebuild <table>` through the binary on the engines of compose.yaml (docs/spec/cli.md#rebuild):
-//! the refusal of a table that is no locator, a locator built again from `events`, and a second runner while the job
-//! lock is held. The record is written here with SQL, so the chain wrote no locator row for it.
+//! the refusal of a table that is no locator and of a run without a checked file, a locator built again from `events`,
+//! the guards of the file with collect stopped, and a second runner while the job lock is held. The record is written
+//! here with SQL, so the chain wrote no locator row for it.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod common;
+
 use std::collections::BTreeSet;
-use std::process::{Command, Output};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
+use common::role::DEADLINE;
+
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
-/// `bigbrotr <args>` on the test database `name`: a name, not the `TempDb`, so a run can go to a thread of its own.
-fn bigbrotr(name: &str, args: &[&str]) -> Output {
-    as_user("bigbrotr", name, args)
+/// The file of `-c` for the runs on `db`, with `disk_free_min` as written (`None`: no key, so `"auto"`). It passes its
+/// check with the seed list of `command`, but for a malformed value.
+fn config(db: &TempDb, disk_free_min: Option<&str>) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("rebuild");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}.toml", db.name()));
+    let key = disk_free_min.map_or(String::new(), |v| format!("disk_free_min = \"{v}\"\n"));
+    std::fs::write(
+        &path,
+        format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\n{key}"
+        ),
+    )
+    .unwrap();
+    path
 }
 
-/// `bigbrotr <args>` as the ClickHouse user `user`, which has the password of the admin URL (a user that a migration
-/// made, as the test kit says).
-fn as_user(user: &str, name: &str, args: &[&str]) -> Output {
+/// `bigbrotr -c <file> <args>` on the test database `name`: a name, not the `TempDb`, so a run can go to a thread of
+/// its own.
+fn bigbrotr(name: &str, file: &Path, args: &[&str]) -> Output {
+    command("bigbrotr", name, file, args).output().unwrap()
+}
+
+/// The command `bigbrotr -c <file> <args>` as the ClickHouse user `user`, which has the password of the admin URL (a
+/// user that a migration made, as the test kit says).
+fn command(user: &str, name: &str, file: &Path, args: &[&str]) -> Command {
     let ch = std::env::var("BB_TEST_CLICKHOUSE")
         .unwrap_or_else(|_| CLICKHOUSE.to_owned())
         .replacen("://bigbrotr:", &format!("://{user}:"), 1);
     let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
     let pg_base = pg.rsplit_once('/').unwrap().0;
-    Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+    command
+        .arg("-c")
+        .arg(file)
         .args(args)
         .env_remove("BIGBROTR_CONFIG")
+        .env("BIGBROTR_SEEDS", common::seeds(3_000_000))
         .env(
             "BIGBROTR_CLICKHOUSE_URL",
             format!("{}/{name}", ch.trim_end_matches('/')),
         )
-        .env("BIGBROTR_POSTGRES_URL", format!("{pg_base}/{name}"))
-        .output()
-        .unwrap()
+        .env("BIGBROTR_POSTGRES_URL", format!("{pg_base}/{name}"));
+    command
 }
 
 fn stderr(out: &Output) -> String {
@@ -149,13 +177,18 @@ fn go_ahead() -> Governor {
     }
 }
 
-/// `bigbrotr <args>` while the `governor` row is written again each second, as collect's tick does: a row older
-/// than 30 s is no go-ahead (docs/spec/flow.md#governor), and the rebuild reads it before each month. The renewal is
-/// collect's tick, not a wait: no assertion reads a clock.
-async fn with_go_ahead(db: &TempDb, args: &'static [&'static str]) -> Output {
+/// `bigbrotr <args>` with a checked file while the test stands for collect: it holds the collect lock (with no session
+/// on it the rebuild ticks itself and does not read the row) and writes the `governor` row again each second, as
+/// collect's tick does: a row older than 30 s is no go-ahead (docs/spec/flow.md#governor), and the rebuild reads it
+/// before each month. The renewal is collect's tick, not a wait: no assertion reads a clock.
+async fn with_go_ahead(
+    db: &TempDb,
+    _collect: &CollectLock,
+    args: &'static [&'static str],
+) -> Output {
     row::upsert(db.postgres(), &go_ahead()).await.unwrap();
-    let name = db.name().to_owned();
-    let run = tokio::task::spawn_blocking(move || bigbrotr(&name, args));
+    let (name, file) = (db.name().to_owned(), config(db, None));
+    let run = tokio::task::spawn_blocking(move || bigbrotr(&name, &file, args));
     tokio::pin!(run);
     loop {
         tokio::select! {
@@ -179,6 +212,7 @@ async fn refuses_what_is_no_locator() {
     let planted = stray(&db).await;
     let before = state(&db).await;
     assert!(before.1.contains(&planted));
+    let file = config(&db, None);
     for args in [
         &["maintain", "rebuild", "events"][..],
         &["maintain", "rebuild", "sightings", "--drop-removed"],
@@ -187,22 +221,133 @@ async fn refuses_what_is_no_locator() {
         &["maintain", "rebuild", "id_index; TRUNCATE TABLE events"],
         &["maintain", "rebuild", "ID_INDEX"],
     ] {
-        let out = bigbrotr(db.name(), args);
+        let out = bigbrotr(db.name(), &file, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
         let reason = bigbrotr_store::ops::rebuild::locator(args[2]).unwrap_err();
         assert!(stderr(&out).contains(&reason), "{args:?}: {}", stderr(&out));
         assert_eq!(state(&db).await, before, "{args:?}");
     }
-    // The refusal comes before the engines: without their addresses it is the same.
-    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-        .args(["maintain", "rebuild", "events", "--json"])
-        .env_remove("BIGBROTR_CLICKHOUSE_URL")
-        .env_remove("BIGBROTR_POSTGRES_URL")
-        .output()
-        .unwrap();
+    // The refusal comes before the file and the engines: without the file and their addresses it is the same.
+    let missing = file.with_extension("missing");
+    let out = command(
+        "bigbrotr",
+        db.name(),
+        &missing,
+        &["maintain", "rebuild", "events", "--json"],
+    )
+    .env_remove("BIGBROTR_CLICKHOUSE_URL")
+    .env_remove("BIGBROTR_POSTGRES_URL")
+    .output()
+    .unwrap();
     assert_eq!(out.status.code(), Some(2));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["type"], "/docs/problems#usage");
+}
+
+// Property (restricted): `maintain rebuild id_index` with a file that does not exist, and with a file whose
+// `disk_free_min` has no unit, exits 2 with the reason and the fix, before any engine: without the engine addresses the
+// answer is the same. No `job` row and no `governor` row is written, and the record, `id_index` and `derived` stay as
+// they were. Source of truth: docs/spec/cli.md#rebuild (the reason, word for word, and "before any engine is reached"),
+// docs/spec/config.md#resources (`disk_free_min` is `"auto"`, a size or a percent), the rows by SQL.
+#[tokio::test]
+async fn refused_without_a_checked_file() {
+    let db = TempDb::new().await;
+    record(&db).await;
+    stray(&db).await;
+    let before = state(&db).await;
+    let malformed = config(&db, Some("200"));
+    for file in [malformed.with_extension("missing"), malformed] {
+        for engines in [true, false] {
+            let args = ["maintain", "rebuild", "id_index", "--json"];
+            let mut run = command("bigbrotr", db.name(), &file, &args);
+            if !engines {
+                run.env_remove("BIGBROTR_CLICKHOUSE_URL")
+                    .env_remove("BIGBROTR_POSTGRES_URL");
+            }
+            let out = run.output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{file:?}: {}", stderr(&out));
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["type"], "/docs/problems#config", "{doc}");
+            assert_eq!(
+                doc["detail"],
+                "maintain rebuild needs disk_free_min of [resources], and the configuration file was not read or did \
+                 not pass its check",
+                "{doc}"
+            );
+            assert!(
+                doc["fix"][0].as_str().unwrap().contains("-c <file>"),
+                "{doc}"
+            );
+        }
+    }
+    let jobs: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM job", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(jobs, 0);
+    assert_eq!(row::read(db.postgres()).await.unwrap(), None);
+    assert_eq!(state(&db).await, before);
+}
+
+// Property: with no session on the collect lock, `maintain rebuild id_index` asks for the go-ahead with a governor tick
+// of its own under the `disk_free_min` of the file of `-c`: a value above the free space puts the tick under the
+// collection guard, so the process writes a `governor` row with that guard, `bulk = stop` and no `collect` key, and
+// rebuilds no month: the table is empty and the run has printed only its first line when the test ends the process. The
+// guards of `"auto"` would let it run on this disk. Source of truth: docs/spec/flow.md#governor (the tick of a job, "the
+// `disk_free_min` of the configuration file") and #disk (the collection guard at 4/3 of it), the free space of
+// `system.disks` read here, the row and the table by SQL.
+#[tokio::test]
+async fn alone_ticks_with_the_file_value() {
+    let db = TempDb::new().await;
+    record(&db).await;
+    stray(&db).await;
+    assert!(!db.store().collect_locked().await.unwrap());
+    assert_eq!(row::read(db.postgres()).await.unwrap(), None);
+    let free: u64 = db
+        .clickhouse()
+        .query("SELECT min(free_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    let file = config(
+        &db,
+        Some(&format!("{}GB", free.div_ceil(1_000_000_000).max(1))),
+    );
+    let mut child = command(
+        "bigbrotr",
+        db.name(),
+        &file,
+        &["maintain", "rebuild", "id_index"],
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    // The row of the first tick, or nothing when the process ends without one.
+    let row = tokio::time::timeout(DEADLINE, async {
+        while child.try_wait().unwrap().is_none() {
+            if let Some(row) = row::read(db.postgres()).await.unwrap() {
+                return Some(row);
+            }
+        }
+        None
+    })
+    .await;
+    child.kill().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let Ok(Some(row)) = row else {
+        panic!("no governor row: {:?} {}", out.status, stderr(&out));
+    };
+    assert_eq!((row.guard, row.bulk), (Guard::Collection, Bulk::Stop));
+    assert!(row.stages.get("collect").is_none(), "{}", row.stages);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "id_index · from events, one created_at month at a time\n"
+    );
+    assert_eq!(id_index(&db).await, BTreeSet::new());
+    assert_eq!(state(&db).await.2, ["id_index/rebuilding"]);
 }
 
 // Property: `maintain rebuild id_index` on a record of three months and both overflow partitions, with a stray row in
@@ -213,13 +358,14 @@ async fn refuses_what_is_no_locator() {
 #[tokio::test]
 async fn rebuilds_id_index() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let months = record(&db).await;
     let planted = stray(&db).await;
     let want = expected(&db).await;
     assert_eq!(want.len(), 6);
     assert_eq!(id_index(&db).await, BTreeSet::from([planted]));
 
-    let out = with_go_ahead(&db, &["maintain", "rebuild", "id_index"]).await;
+    let out = with_go_ahead(&db, &collect, &["maintain", "rebuild", "id_index"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(id_index(&db).await, want);
     let text = String::from_utf8(out.stdout).unwrap();
@@ -239,6 +385,7 @@ async fn rebuilds_id_index() {
 
     let out = with_go_ahead(
         &db,
+        &collect,
         &[
             "maintain",
             "rebuild",
@@ -279,6 +426,7 @@ async fn rebuilds_id_index() {
 #[tokio::test]
 async fn second_runner_exits() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     let planted = stray(&db).await;
     let held = db
@@ -291,7 +439,12 @@ async fn second_runner_exits() {
         .unwrap();
     assert!(held.get::<_, bool>(0));
     let before = state(&db).await;
-    let out = with_go_ahead(&db, &["maintain", "rebuild", "id_index", "--json"]).await;
+    let out = with_go_ahead(
+        &db,
+        &collect,
+        &["maintain", "rebuild", "id_index", "--json"],
+    )
+    .await;
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
         stderr(&out).contains("a rebuild of id_index runs in another process"),
@@ -310,27 +463,31 @@ async fn second_runner_exits() {
         )
         .await
         .unwrap();
-    let out = with_go_ahead(&db, &["maintain", "rebuild", "id_index"]).await;
+    let out = with_go_ahead(&db, &collect, &["maintain", "rebuild", "id_index"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(id_index(&db).await, expected(&db).await);
 }
 
 // Property (restricted): as the SQL user `census`, which may not write the locators or `derived_state`, `maintain
-// rebuild id_index` exits 2 with the privilege problem (a retry without a change fails again), and `id_index` and the
-// `derived` rows stay as they were. Source of truth: the grants of the migrations (the store test
+// rebuild id_index` with a checked file exits 2 with the privilege problem (a retry without a change fails again), and
+// `id_index` and the `derived` rows stay as they were. Source of truth: the grants of the migrations (the store test
 // `rebuild_as_the_sql_users`), docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn restricted_user_changes_nothing() {
     let db = TempDb::new().await;
+    let _collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     stray(&db).await;
     let before = state(&db).await;
     row::upsert(db.postgres(), &go_ahead()).await.unwrap();
-    let out = as_user(
+    let out = command(
         "census",
         db.name(),
+        &config(&db, None),
         &["maintain", "rebuild", "id_index", "--json"],
-    );
+    )
+    .output()
+    .unwrap();
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["type"], "/docs/problems#store-privilege", "{doc}");

@@ -87,7 +87,6 @@ if [ "$SELF" = 1 ]; then
     ch "$(sed -n "/^CREATE TABLE IF NOT EXISTS $t (/,/;\$/p" "$root/migrations/clickhouse/0001_record.sql" \
       | sed -e "1s/IF NOT EXISTS $t/$sdb.$t/" -e 's/ *--.*$//')" > /dev/null
   done
-  ch "$(sed -n 's/^ALTER TABLE sessions /ALTER TABLE '"$sdb"'.sessions /p' "$root/migrations/clickhouse/0002_keep.sql")" > /dev/null
   echo "--- an empty record has no day"
   if r=$("$0" --source "$SOURCE" --db "$sdb" --ready) || [ "$r" != "days 0" ]; then fail "self-test: an empty record: $r"; fi
   t0="toDateTime64(toDate(now(), 'UTC') - 5, 3, 'UTC') + INTERVAL 12 HOUR"
