@@ -18,6 +18,8 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use tokio::sync::{mpsc, watch};
 
+use crate::statistics::STATISTICS;
+
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`.
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
@@ -113,6 +115,59 @@ async fn census_cannot_insert_events() {
 #[tokio::test]
 async fn collect_never_writes_relay_state() {
     grants("collect", &["relay_state_log"], &["checks"]).await;
+}
+
+// Property: collect writes by_arrival and retention, and both rows read back; census and the reader are refused both,
+// and every statistics table, the working tables and imports too, and no row lands. Source of truth:
+// docs/spec/code.md#roles and docs/spec/security.md ("census INSERT only on its tables; reader SELECT only"), and the
+// count that the test makes itself as the user of the engine URL.
+#[tokio::test]
+async fn v04_grants() {
+    const EPOCH_ROW: &str = "INSERT INTO by_arrival VALUES (12, unhex('0102030405060708'), 1, 1700000000, unhex('0a0b0c0d'))";
+    const HORIZON_ROW: &str =
+        "INSERT INTO retention VALUES (7, now64(3), 9, 'anon', 1700000000, 1710000000, 3)";
+    let db = TempDb::new().await;
+    let rows = |table: &'static str| {
+        db.clickhouse()
+            .query(&format!("SELECT count() FROM {table}"))
+            .fetch_one::<u64>()
+    };
+    let refused = |e: Option<clickhouse::error::Error>, what: String| {
+        let e = e.map(|e| e.to_string());
+        assert!(
+            e.as_deref().is_some_and(|e| e.contains("ACCESS_DENIED")),
+            "{what}: {e:?}"
+        );
+    };
+    for user in ["census".to_owned(), db.reader().await] {
+        let ch = db.clickhouse_as(&user);
+        for row in [EPOCH_ROW, HORIZON_ROW] {
+            refused(
+                ch.query(row).execute().await.err(),
+                format!("{user}: {row}"),
+            );
+        }
+        // The engine checks the grant before it reads: the source needs no row.
+        for table in STATISTICS
+            .into_iter()
+            .chain(["day_events", "day_new", "day_pairs", "imports"])
+        {
+            let sql = format!("INSERT INTO {table} SELECT * FROM {table}");
+            refused(
+                ch.query(&sql).execute().await.err(),
+                format!("{user}: {sql}"),
+            );
+        }
+    }
+    assert_eq!(rows("by_arrival").await.unwrap(), 0);
+    assert_eq!(rows("retention").await.unwrap(), 0);
+
+    let collect = db.clickhouse_as("collect");
+    for row in [EPOCH_ROW, HORIZON_ROW] {
+        collect.query(row).execute().await.unwrap();
+    }
+    assert_eq!(rows("by_arrival").await.unwrap(), 1);
+    assert_eq!(rows("retention").await.unwrap(), 1);
 }
 
 /// `table: <role> <privilege>` of each grant on a table of the schema `public` to a role that does not own the

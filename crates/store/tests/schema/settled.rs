@@ -384,12 +384,43 @@ const V03: [&str; 14] = [
     "sessions.missing_known",
 ];
 
+/// The tables of v0.4 that the schema files hold. Source of truth: the release lines of docs/spec/statistics.md (the
+/// day job and the first set) and of docs/spec/data.md (#transitions, #small-record, #locators).
+const V04: [&str; 26] = [
+    "active_authors",
+    "author_day",
+    "author_kind",
+    "author_relay",
+    "by_arrival",
+    "coverage_month",
+    "coverage_span",
+    "current",
+    "day_events",
+    "day_new",
+    "day_pairs",
+    "deletion",
+    "follows",
+    "imports",
+    "kind_day",
+    "overlap",
+    "relay_day",
+    "relay_declared",
+    "relay_kind_month",
+    "relay_list",
+    "relay_span",
+    "replication",
+    "replication_month",
+    "retention",
+    "seen_only_here",
+    "write_relay_span",
+];
+
 // Property: the tables and dictionaries that the migrations build equal their DDL in the spec: engine, keys, partition
 // expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
-// dictionary whole; and every v0.3 object is there. The PostgreSQL tables and sequences equal the PostgreSQL block of
+// dictionary whole; and every v0.3 object and v0.4 table is there. The PostgreSQL tables and sequences equal the PostgreSQL block of
 // docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, every check, key, foreign
-// key and index, every sequence; and every v0.3 table, the two relay_status columns and the samples columns of
-// epoch_journal are there. Source of truth: the `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks
+// key and index, every sequence; and every v0.3 table, the two relay_status columns, the samples columns of
+// epoch_journal and the sequence import_id of v0.4 are there. Source of truth: the `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks
 // of docs/spec/data.md and statistics.md, and the PostgreSQL block, each built by its engine in a database of its own
 // and read from the catalog. A copy of the spec with one type, codec, partition, setting, key, check, default, null
 // rule, sequence or dictionary source changed is found by that item.
@@ -408,7 +439,7 @@ async fn tables_match_data_md() {
         .fetch_all()
         .await
         .unwrap();
-    for name in V03 {
+    for name in V03.iter().chain(&V04) {
         assert!(objects.iter().any(|o| o == name), "{name} is not migrated");
     }
 
@@ -500,6 +531,37 @@ async fn tables_match_data_md() {
             ],
         ),
         (
+            "  bytes UInt64,           -- sum of content_len",
+            "  bytes UInt32,           -- sum of content_len",
+            &["kind_day.bytes: type UInt64 in the migrated table, UInt32 in data.md"],
+        ),
+        (
+            "ENGINE = MergeTree PARTITION BY month ORDER BY (r1, month, r2)",
+            "ENGINE = MergeTree ORDER BY (r1, month, r2)",
+            &["overlap: partition expression month in the migrated table,  in data.md"],
+        ),
+        (
+            "ORDER BY (created_at, id, x) SETTINGS",
+            "ORDER BY (created_at, id) SETTINGS",
+            &[
+                "day_events: sorting key created_at, id, x in the migrated table, created_at, id in data.md",
+                "day_events: primary key created_at, id, x in the migrated table, created_at, id in data.md",
+            ],
+        ),
+        (
+            "SETTINGS non_replicated_deduplication_window = 10000,",
+            "SETTINGS non_replicated_deduplication_window = 100,",
+            &[
+                "retention: setting non_replicated_deduplication_window: 10000 in the migrated table, 100 in data.md",
+            ],
+        ),
+        (
+            "SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,\n         \
+             storage_policy = 'derived'",
+            "SETTINGS index_granularity = 1024, fsync_after_insert = 1,\n         storage_policy = 'derived'",
+            &["by_arrival: setting fsync_part_directory: 1 in the migrated table, none in data.md"],
+        ),
+        (
             "SOURCE(CLICKHOUSE(USER 'canon_loader'",
             "SOURCE(CLICKHOUSE(USER 'reader'",
             &[
@@ -519,7 +581,7 @@ async fn tables_match_data_md() {
     // PostgreSQL: the same, from the catalog of both databases.
     assert_eq!(pg_differences(&db, &md).await, Vec::<String>::new());
     let migrated = pg_tables(db.postgres()).await;
-    for name in V03_PG {
+    for name in V03_PG.into_iter().chain(["import_id"]) {
         let found = match name.split_once('.') {
             Some((table, column)) => migrated
                 .get(table)
@@ -590,6 +652,16 @@ async fn tables_match_data_md() {
                 "session_id: sequence bigint start 1 min 1 max 9223372036854775807 increment 1 cycle f cache 1 \
                  in the migrated table only",
                 "session_id: sequence bigint start 1 min 1 max 65535 increment 1 cycle f cache 1 in data.md only",
+            ],
+        ),
+        (
+            "CREATE SEQUENCE import_id MAXVALUE 65535;",
+            "CREATE SEQUENCE import_id;",
+            &[
+                "import_id: sequence bigint start 1 min 1 max 65535 increment 1 cycle f cache 1 in the migrated \
+                 table only",
+                "import_id: sequence bigint start 1 min 1 max 9223372036854775807 increment 1 cycle f cache 1 \
+                 in data.md only",
             ],
         ),
         (
