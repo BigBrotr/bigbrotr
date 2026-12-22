@@ -145,6 +145,12 @@ impl Board {
             .insert(relay, rows);
     }
 
+    /// The `wanted` rows of `relay` as the runner counted them last; 0 before the first count.
+    pub(super) fn wanted_rows(&self, relay: RelayId) -> u64 {
+        let rows = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        rows.get(&relay).copied().unwrap_or(0)
+    }
+
     /// The actor of `relay` ended with `last`: the next tick writes it, so the row of a removed relay shows how it
     /// ended.
     pub(super) fn ended(&self, relay: RelayId, last: Status) {

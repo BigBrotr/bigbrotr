@@ -552,7 +552,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{ATTEMPTS, End, Fetch, IDS_PER_REQUEST, Request, Wanted};
-    use crate::collect::scheduler::plan::WANTED_CAP;
+    use crate::config::WantedRows;
 
     const A: RelayId = RelayId(1);
     const B: RelayId = RelayId(2);
@@ -1007,7 +1007,7 @@ mod tests {
     #[test]
     fn relays_take_turns() {
         let (served, actors) = (none(), all());
-        let cap = u32::try_from(WANTED_CAP).unwrap();
+        let cap = u32::try_from(WantedRows::of(u64::MAX).per_relay).unwrap();
         let backlog: Vec<Wanted> = (0..cap).map(|n| wanted(n, &[A], 0)).collect();
         let mut fetch = Fetch::default();
         fetch.add(S1, A, &backlog);
@@ -1293,7 +1293,7 @@ mod tests {
         // The restricted case: A holds the cap of wanted ids, 500 in its open request and the others in its queue,
         // and loses its actor with no `stop_relay`. One step takes the queue away; the session ends when the open
         // request is back, and nothing stays in RAM.
-        let cap = u32::try_from(WANTED_CAP).unwrap();
+        let cap = u32::try_from(WantedRows::of(u64::MAX).per_relay).unwrap();
         let backlog: Vec<Wanted> = (0..cap).map(|n| wanted(n, &[A, B], 0)).collect();
         let mut fetch = Fetch::default();
         fetch.add(S1, A, &backlog);

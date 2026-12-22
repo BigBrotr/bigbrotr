@@ -182,10 +182,12 @@ async fn guard_closes_subscriptions() {
         floor: 30,
     });
     let mut registry = Registry::default();
+    let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
     let admission = Admission {
         read: admit::read_of(Arc::clone(&store)),
-        want: admit::want_of(Arc::clone(&store)),
-        announcers: admit::announcers_of(Arc::clone(&store)),
+        want,
+        announcers,
+        bounds: admit::Bounds::default(),
         metrics: metrics::register(&mut registry),
         queue_max: fallback::BATCH,
         map: Arc::clone(&map),
@@ -886,10 +888,12 @@ impl Role {
         if let Some((table, clock)) = wiring.table {
             (shared.table, shared.clock) = (table, clock);
         }
+        let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
-            want: admit::want_of(Arc::clone(&store)),
-            announcers: admit::announcers_of(Arc::clone(&store)),
+            want,
+            announcers,
+            bounds: admit::Bounds::default(),
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
@@ -939,7 +943,7 @@ impl Role {
         let store_metrics = StoreMetrics::default();
         let gauges = BigbrotrMetrics::default();
         let flow = super::super::governed_flow(
-            limits,
+            (limits, governor::WANTED_MAX),
             Arc::clone(&actors),
             shares,
             (out, epoch, neg_tx),

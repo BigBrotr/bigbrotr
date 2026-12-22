@@ -3,6 +3,7 @@
 //! window of each live recovery. The record is read with the SQL of this file, the requests from the request log of
 //! each replay relay.
 
+use super::neg::lone;
 use super::*;
 
 /// The class of `relay`, probed at the plan's first instant with page 500 and no flag, so the role does not probe it.
@@ -250,7 +251,7 @@ async fn refused_size_window_goes_to_req() {
 // (`neg` is `hold`), a NIP-77 relay still gets the paged `REQ` of its `refused_size` window, which covers it, and no
 // NEG session. A NIP-77 replay relay holds 10 events near the top of a window that it refused for its size before this
 // start (its `neg` row, written by the test); `since` is 2023-11-01, so November below that window needs NIP-77 and
-// waits. Two `wanted` rows of a relay with no actor, which no sweep takes away, keep the governor of bound 1 in `hold`
+// waits. Two `wanted` rows of a relay in its host pause, which no sweep takes away, keep the governor of bound 1 in `hold`
 // for the whole test. `sessions` holds the `refused_size` row and the `req` row `ok` from 2023-12-01 to its top, and
 // after 10 more plan steps nothing else. Failing input: a runner that takes the held NIP-77 relays out of the plan
 // never asks the window. Restricted: the relay refuses every set with an event. Race: the governor ticks beside the
@@ -273,17 +274,14 @@ async fn refused_size_window_asked_in_the_hold() {
     })
     .await
     .unwrap();
-    let relays = relays(&db, &net).await;
+    let mut relays = relays(&db, &net).await;
     let relay = relays[0].0;
     write_class(&db, relay, Class::Nip77).await;
-    let gone = db
-        .store()
-        .relay_id(&canonical("ws://gone.replay.test").unwrap(), "operator")
-        .await
-        .unwrap();
+    let (paused, url) = lone(&db).await;
+    relays.push((paused, url.clone()));
     db.store()
         .want(
-            gone,
+            paused,
             SystemTime::now(),
             &[EventId([7; 32]), EventId([8; 32])],
         )
@@ -319,6 +317,7 @@ async fn refused_size_window_asked_in_the_hold() {
 
     let wiring = Wiring {
         plan_net: true,
+        paused: vec![url],
         wanted_max: Some(1),
         ..Wiring::default()
     };
@@ -342,7 +341,7 @@ async fn refused_size_window_asked_in_the_hold() {
 }
 
 /// The closed live sessions of `relay`, as their `ended` in Unix ms, oldest first.
-async fn live_ends(db: &TempDb, relay: RelayId) -> Vec<i64> {
+pub(super) async fn live_ends(db: &TempDb, relay: RelayId) -> Vec<i64> {
     db.clickhouse()
         .query(
             "SELECT toUnixTimestamp64Milli(ended) FROM sessions FINAL \
@@ -856,6 +855,7 @@ pub(super) async fn runner_alone(
             every: Duration::from_millis(200),
             clock: Arc::new(std::time::SystemTime::now),
             room: ROOM,
+            wanted: WantedRows::of(u64::MAX),
         },
     );
     (

@@ -24,8 +24,6 @@ use crate::date::Date;
 pub(crate) const HISTORY_MONTHS: usize = 4;
 /// A window with no running session closes this many seconds after its last session and its last final row (rule 2).
 pub(crate) const CLOSE_AFTER_S: u64 = 600;
-/// A relay with this many `wanted` rows gets no NIP-77 credit until they go down (docs/spec/collect.md#limits).
-pub(crate) const WANTED_CAP: u64 = 1_000_000;
 /// A range is cut only while the open windows leave this part of their share free (`floor`).
 const CUT_PART: u64 = 16;
 /// Below that part a range is cut again this long after the last cut: three times `CLOSE_AFTER_S`, so what still holds
@@ -102,6 +100,8 @@ pub(crate) struct Inputs {
     /// New NIP-77 sessions may start: the governor's `neg` is `may_start` (docs/spec/flow.md#neg). With `false` a
     /// NIP-77 relay gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row.
     pub(crate) nip77: bool,
+    /// A relay with this many `wanted` rows or more starts no NIP-77 session (docs/spec/collect.md#limits).
+    pub(crate) wanted_start: u64,
     /// The bytes of the collector share that the open windows leave free (docs/spec/collect.md#dedupe-map).
     pub(crate) memory: u64,
     /// With less `memory` than this no range is cut: it opens whole or not at all (`floor`).
@@ -173,7 +173,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
         .iter()
         .filter(|r| match r.class {
             Class::Live => false,
-            Class::Nip77 => r.wanted < WANTED_CAP,
+            Class::Nip77 => r.wanted < inputs.wanted_start,
             Class::Paged => true,
         })
         .collect();
@@ -640,6 +640,7 @@ mod tests {
             credit: 1 << 30,
             slots: 100,
             nip77: true,
+            wanted_start: 1_000_000,
             memory: u64::MAX,
             floor: 0,
             density: Vec::new(),
@@ -964,6 +965,7 @@ mod tests {
                     credit: if draw(&mut rng).is_multiple_of(8) { 0 } else { 1 << 30 },
                     slots: usize::try_from(draw(&mut rng) % 6).unwrap(),
                     nip77: !draw(&mut rng).is_multiple_of(4),
+                    wanted_start: 1_000_000,
                     memory,
                     floor: if draw(&mut rng).is_multiple_of(2) { 0 } else { draw(&mut rng) % 200_000_000 },
                     density: density.clone(),
@@ -2438,6 +2440,7 @@ mod tests {
         let relays = vec![size, neg, paged];
         let held = Inputs {
             nip77: false,
+            wanted_start: 1_000_000,
             slots: 2,
             ..inputs(relays.clone())
         };
