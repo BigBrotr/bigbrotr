@@ -1043,8 +1043,9 @@ fn refused_login_names_the_url() {
 #[tokio::test]
 async fn missing_grant_names_the_grant_and_migrate() {
     let db = TempDb::new().await;
+    let user = db.user("collect");
     db.clickhouse()
-        .query(&format!("REVOKE SELECT ON {}.* FROM collect", db.name()))
+        .query(&format!("REVOKE SELECT ON {}.* FROM {user}", db.name()))
         .execute()
         .await
         .unwrap();
@@ -1052,7 +1053,7 @@ async fn missing_grant_names_the_grant_and_migrate() {
     let (scheme, rest) = ch.split_once("://").unwrap();
     let (head, host) = rest.split_once('@').unwrap();
     let (_, password) = head.split_once(':').unwrap();
-    let ch = format!("{scheme}://collect:{password}@{host}");
+    let ch = format!("{scheme}://{user}:{password}@{host}");
     let out = bigbrotr(
         &["migrate", "--json"],
         &[
@@ -1812,7 +1813,8 @@ async fn maintain_finishes_a_stopped_prune() {
                 .await
                 .unwrap();
             // collect may not drop: refused, the row stays.
-            let refused = env(&ch.replacen("//bigbrotr:", "//collect:", 1));
+            let refused =
+                env(&ch.replacen("//bigbrotr:", &format!("//{}:", db.user("collect")), 1));
             let refused: Vec<(&str, &str)> =
                 refused.iter().map(|(k, v)| (*k, v.as_str())).collect();
             let out = bigbrotr(&["maintain", "--json"], &refused);
