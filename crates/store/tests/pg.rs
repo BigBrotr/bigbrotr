@@ -342,7 +342,7 @@ async fn want_survives_a_kill() {
     assert_eq!(rows(&db, a).await, want);
 }
 
-// Property: the door works for the store of collect, opened as its ClickHouse user `collect`; PostgreSQL has one role,
+// Property: the door works in a second store of the database and asks nothing of ClickHouse; PostgreSQL has one role,
 // so the engine refuses the door only by a refusal of the table, and then no row of the call is written.
 // Source of truth: docs/spec/code.md#isolation (the one PostgreSQL role) and the rows read here with SQL.
 #[tokio::test]
@@ -375,7 +375,7 @@ async fn wanted_rows(db: &TempDb, relay: RelayId) -> u64 {
     u64::try_from(n).unwrap()
 }
 
-// Property: `Store::wanted_count` is the number of `wanted` rows of the relay, as the store of collect reads it: 0 for
+// Property: `Store::wanted_count` is the number of `wanted` rows of the relay, as a second store reads it: 0 for
 // a relay with none, for a relay that is not in the registry, and again after its last row left; the rows of another
 // relay never count; an id dropped at its third failed fetch leaves the count. A count while another connection
 // adds or deletes rows in an open transaction reads the committed rows only, and the change after its commit; a
@@ -458,8 +458,8 @@ async fn wanted_by_key(db: &TempDb) -> BTreeMap<wanted::Key, (SystemTime, i16)> 
 // their time and attempts, also when the relay has 1,000,000 rows: 10 of its ids give their 10 rows. An id with a row
 // of another relay only, an id with no row, an id named twice and an empty list add no row; 25,000 ids named twice,
 // over the ends of the statements, give their rows once each, in id order; a relay id outside the key range is refused
-// as no relay. Read by the SQL user collect, with its real grants. Source of truth: the rows that the test wrote by
-// SQL, each value a function of its id, and the key (id, relay) of docs/spec/data.md#postgresql.
+// as no relay. Source of truth: the rows that the test wrote by SQL, each value a function of its id, and the key
+// (id, relay) of docs/spec/data.md#postgresql.
 #[tokio::test]
 async fn wanted_gives_the_rows_of_given_ids() {
     let db = TempDb::postgres_only().await;
@@ -538,8 +538,7 @@ async fn wanted_gives_the_rows_of_given_ids() {
 // holds an open transaction gives the committed rows: a row that it deleted still comes, one that it added does not.
 // Ids of 31 and 33 bytes never come and hold no page back: 9 of them in a row, more than a page, between the rows of
 // id(4) and id(5), so a statement reads only such rows; the page with them still has 7 rows, up to id(6). A limit of 0
-// gives no row. Read by the SQL user collect. Source of truth: the rows by SQL, and the key order of
-// docs/spec/data.md#postgresql.
+// gives no row. Source of truth: the rows by SQL, and the key order of docs/spec/data.md#postgresql.
 #[tokio::test]
 async fn wanted_after_pages_each_row_once() {
     let db = TempDb::postgres_only().await;
@@ -699,7 +698,7 @@ async fn plan_of_last(
 // a page after a key. The table holds 100,000 rows in random key order with fresh statistics, so a page of 8,000 (the
 // page of the sweep of collect) is 8% of it, and a statement that the planner cannot run on the key order is planned
 // as a scan of the whole table and a sort: so it was with the test of the id length in the statement (#1931; 5.27 M
-// rows: 423 MB read and up to 887 ms a page). The two pages are the first 16,000 keys. Read by the SQL user collect.
+// rows: 423 MB read and up to 887 ms a page). The two pages are the first 16,000 keys.
 // Source of truth: the plan of PostgreSQL (`EXPLAIN`) for the text that `pg_stat_activity` shows for the connection
 // of the store, with the values of the call; the keys by SQL.
 #[tokio::test]
@@ -908,7 +907,7 @@ async fn read_hosts(store: &Store) -> BTreeMap<i32, u32> {
 // Property: the host of a relay as collect reads it, at its start (`relay_host`, `relay_id`) and in each registry read
 // (`relays`), is the host of the relay's row: two relays on one host give the id of that host, a relay on another host
 // the id of its own, and the `import` pseudo relay, which has no host, gives 0. A second call for a listed URL gives the
-// same pair, and `relay_id` its relay. Both reads run on a store of collect, as collect opens it.
+// same pair, and `relay_id` its relay.
 // Source of truth: `SELECT id, host FROM relay` and `SELECT id FROM host WHERE name = ...`, written here
 // (docs/spec/data.md#postgresql: `relay.host` references `host(id)` and is NULL for import pseudo relays).
 #[tokio::test]
@@ -1592,10 +1591,9 @@ async fn deletes(db: &TempDb) -> i64 {
 // row of another relay with a named id stays, an id with no row deletes nothing, and the same call again deletes
 // nothing. 1,200 ids that have rows, named in reverse order and twice, delete their 1,200 rows once in three
 // statements (each id once, 500 keys a statement), and the same ids of another relay keep their rows. A relay id
-// outside the key range is refused as no relay, deletes nothing and sends no statement. Called by the store of
-// collect, with its real grants. Source of truth: the rows that the test wrote and read with SQL, the statements
-// counted by a trigger of the test, the key (id, relay) of docs/spec/data.md#postgresql, and the 500 keys a
-// statement of docs/spec/flow.md#wanted-delete.
+// outside the key range is refused as no relay, deletes nothing and sends no statement. Source of truth: the rows
+// that the test wrote and read with SQL, the statements counted by a trigger of the test, the key (id, relay) of
+// docs/spec/data.md#postgresql, and the 500 keys a statement of docs/spec/flow.md#wanted-delete.
 #[tokio::test]
 async fn unwant_deletes_only_named_rows() {
     let db = TempDb::postgres_only().await;

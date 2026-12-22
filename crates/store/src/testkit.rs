@@ -48,8 +48,8 @@ const OWN: [&str; 2] = ["collect", "census"];
 /// pair, its companions (`<name>_verify` of `backup verify`), the users of the pair, and the grants on all of them,
 /// never a shared user or a role. Then it removes a few leftovers of killed tests (`leftovers`). All that is done before
 /// it returns with no runtime around it, before the runtime ends inside one (`Removal`). It holds one PostgreSQL
-/// connection and one ClickHouse client; the admin connections live only while the pair is made or removed, so a test
-/// holds at most 2 connections per engine.
+/// connection and one ClickHouse client; the admin connections live only while the pair is made or removed. So a test
+/// holds at most 2 connections per engine, and more only while `without_fsync` changes its tables (`ALTERS_AT_ONCE`).
 pub struct TempDb {
     name: String,
     store: Store,
@@ -379,7 +379,8 @@ impl TempDb {
     }
 
     /// A store of this pair as `user` in ClickHouse, as the role of that user opens it: its reads pass only with the
-    /// grants of the user. It has its own PostgreSQL connection: with the store's connection, the 2 of a test.
+    /// grants of the user (none passes in a pair of `postgres_only`). It has its own PostgreSQL connection: with the
+    /// store's connection, the 2 of a test.
     pub async fn store_as(&self, user: &str) -> Store {
         self.store_on(user, &self.postgres_url()).await
     }

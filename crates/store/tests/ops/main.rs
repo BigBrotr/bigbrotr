@@ -19,9 +19,6 @@ mod scrub;
 mod unmigrated;
 mod verify;
 
-#[path = "../common/cases.rs"]
-mod cases;
-
 use std::sync::OnceLock;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};

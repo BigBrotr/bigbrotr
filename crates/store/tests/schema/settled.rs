@@ -6,12 +6,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::Engine;
 use bigbrotr_store::migrations::{Files, Migration, Options, Target, list, run, statements};
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
-use crate::cases::Cases;
 use crate::statistics::{STATISTICS, WORKING};
 
 /// The tables of the logical model settled at the v0.2 close: the record tables of v0.1 (docs/spec/data.md#freeze).
@@ -685,7 +685,6 @@ async fn tables_match_data_md() {
     let copy = plant(&md, &planted);
     let found = pg_differences(&db, &changed, &copy).await;
     judge(&mut t, &planted, found);
-    t.end();
 }
 
 /// A change planted in the spec: its text, the text in its place, and the lines of the differences that it makes.

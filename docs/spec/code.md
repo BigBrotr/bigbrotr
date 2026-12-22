@@ -663,7 +663,7 @@ Release: v0.1.
 
 Load, speed, a flaky result or a clash with another test is never a reason for a test of the gate to start an engine of its own: on the shared pair each one is a defect of the test or of the product ([test groups](#test-groups)). The rules for each container and Compose project that such a test or measurement starts:
 
-- Properties that need the same server are the cases of one test (`bigbrotr_replay::cases::Cases`): each case prints its name, a failed one does not stop those after it, and the test fails with the name of each failed one. A case that leaves the server changed comes last, or it has a server of its own.
+- Properties that need the same server, or on the shared pair the same fixture, are the cases of one test (`bigbrotr_replay::cases::Cases`): each case prints its name, a failed one does not stop those after it, and the test fails with the name of each failed one. A case that leaves the server changed comes last, or it has a server of its own.
 - A service that runs an engine server (ClickHouse, PostgreSQL) runs the image that `compose.yaml` names for it.
 - The name of a Compose project, or of a container that outlives one foreground command (`docker run -d`), starts with `t_<unix>_`, the unix seconds of its start, as the name of a test database does. The one exception is the BuildKit builder that `deploy/staging/install` starts for the project of a test (`docker buildx create --name <project>`): buildx names its container `buildx_buildkit_<project>0` and its named volume `buildx_buildkit_<project>0_state`, and `docker buildx rm --force <project>` removes both.
 - A container that runs the server of an engine image (its default command) runs under a memory limit from its start: the `mem_limit` of the Compose file it runs, or, for a container of the image alone, at most the `mem_limit` of its service in `compose.yaml`. A lower limit of a target (case 3) is set on the running container (`docker update`), with memory and swap as the target's Compose file gives them, and read back from its cgroup (`memory.max`).
@@ -689,7 +689,7 @@ A test that a kill ends before its `Drop` leaves its containers, volumes and bui
 async fn failure_at_each_step_acknowledges_nothing() {
     let (db, twin) = tokio::join!(TempDb::without_fsync(), TempDb::without_fsync());
     let (mut w, mut whole) = (db.writer().await, twin.writer().await);
-    let mut t = Cases::default();
+    let mut t = Cases::default();                   // its drop fails with every wrong case, not with the first
     for (n, step) in (1..).zip(V03_STEPS) {
         t.case(step);                               // the output names the case
         let epoch = epoch_of(n);                    // 40 events, 3 copies each, new to both pairs
@@ -702,7 +702,6 @@ async fn failure_at_each_step_acknowledges_nothing() {
         w.commit(&epoch).await.unwrap();            // the same epoch again
         t.eq(added(&db, n).await, added(&twin, n).await);
     }
-    t.end();                                        // fails with every wrong case, not with the first
 }
 ```
 

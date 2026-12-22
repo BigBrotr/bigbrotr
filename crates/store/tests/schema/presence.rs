@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::testkit::TempDb;
 
-use crate::cases::Cases;
 use crate::fixture::{self, AT, C1, E1, E2, E4, E5, E7, E8, F1, HOUR, INS, S0};
 
 /// One answer: relay, presence, reason, absent_as_of in ms, proof.
@@ -650,7 +650,6 @@ async fn presence_by_session_and_prune() {
         let cases = beside_a_prune(&db, state).await;
         judge(&db, &mut t, &cases).await;
     }
-    t.end();
 }
 
 async fn session_parts(db: &TempDb) -> u64 {

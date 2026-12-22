@@ -14,6 +14,7 @@ use bigbrotr_core::verify::admit;
 use bigbrotr_core::{
     Access, Event, EventId, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId,
 };
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
@@ -21,7 +22,6 @@ use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, Change, CursorMove, SessionMethod, SessionRow, Stream};
 use sha2::{Digest, Sha256};
 
-use chain_common::cases::Cases;
 use chain_common::*;
 
 /// The log lines of the writer, read by the subscriber of this test binary: each line with its level, its message, its
@@ -221,7 +221,6 @@ async fn ack_line_follows_the_transaction() {
         let ack = w.commit(&epoch).await.unwrap();
         t.eq(log::take_acknowledged(), [ack_line(&db, &ack).await]);
     }
-    t.end();
 }
 
 // Property: the inserts of one commit run in the order of the chain: hosts and relays, then one events insert per

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::migrations::{
@@ -23,7 +24,6 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 
 use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
-use super::cases::Cases;
 use super::governor::with_go_ahead;
 use super::record;
 
@@ -648,7 +648,6 @@ async fn refuses_non_empty() {
         "{fix}"
     );
     clean(&target).await;
-    t.end();
 }
 
 // Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no sighting, as one written
@@ -855,7 +854,6 @@ async fn rows_written_during_the_backup() {
         "{inv:?}"
     );
     clean(&target).await;
-    t.end();
 }
 
 // Property: a restore that cannot write `bigbrotr.toml.restored` stops while the engines are empty, so the same command
@@ -937,7 +935,6 @@ async fn unwritable_config_stops_before_the_engines() {
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
     t.ok(user.logs_in(&user.password).await, "the user has no login");
     clean(&target).await;
-    t.end();
 }
 
 // Property (hostile): a backup whose `config/bigbrotr.toml` is gone at the target restores all the same: `ok`, each
