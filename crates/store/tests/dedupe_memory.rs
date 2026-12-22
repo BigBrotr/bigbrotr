@@ -4,11 +4,16 @@
 //! test allocates beside it, and no memory that an earlier measure freed is used again unseen.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+#[path = "common/cases.rs"]
+mod cases;
+
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_store::dedupe::Map;
 use bigbrotr_store::testkit::TempDb;
+
+use cases::Cases;
 
 /// The id count of a measure, set only in the process that measures.
 const MEASURE: &str = "BB_DEDUPE_MEMORY_IDS";
@@ -105,12 +110,12 @@ async fn start_load(ids: u64) -> u64 {
 /// had a table of its own.
 const FULL: (u64, u64) = (917_504, 72);
 
-/// The failure of a peak above `bound`.
-fn at_most(ids: u64, peak: u64, bound: u64) {
-    assert!(
+/// Judges the peak of `ids` ids against `bound`.
+fn at_most(t: &mut Cases, ids: u64, peak: u64, bound: u64) {
+    t.case(format!("{ids} ids, at most {bound} B"));
+    t.ok(
         peak <= bound,
-        "{ids} ids: peak {peak} B, {} B per id, the bound is {bound} B",
-        peak / ids
+        format!("peak {peak} B, {} B per id", peak / ids),
     );
 }
 
@@ -127,11 +132,17 @@ async fn map_costs_64_bytes_per_id_at_any_count() {
         return;
     }
     let counts = [FULL.0, (1 << 20) + 1, (1 << 21) + 1];
-    let peaks = measure("map_costs_64_bytes_per_id_at_any_count", &counts);
-    at_most(FULL.0, peaks[0].1, FULL.0 * FULL.1);
-    for (ids, peak) in peaks {
-        at_most(ids, peak, MAP_PER_ID * ids + FIXED);
+    let mut t = Cases::default();
+    for (ids, peak) in measure("map_costs_64_bytes_per_id_at_any_count", &counts) {
+        // At `FULL` its own bound is the lower one.
+        let full = if ids == FULL.0 {
+            FULL.1 * ids
+        } else {
+            u64::MAX
+        };
+        at_most(&mut t, ids, peak, full.min(MAP_PER_ID * ids + FIXED));
     }
+    t.end();
 }
 
 /// A copy of kind 20000 (a kind at `skip` in the test) whose id is the hash of its content, as `Map::skip` takes it.
@@ -168,7 +179,9 @@ async fn a_flood_of_ids_costs_64_bytes_per_id() {
         return;
     }
     let counts = [(1 << 20) + 1, 3 << 20];
+    let mut t = Cases::default();
     for (ids, peak) in measure("a_flood_of_ids_costs_64_bytes_per_id", &counts) {
-        at_most(ids, peak, MAP_PER_ID * ids + FIXED);
+        at_most(&mut t, ids, peak, MAP_PER_ID * ids + FIXED);
     }
+    t.end();
 }

@@ -1,6 +1,9 @@
 //! The named cases of one test on one fixture. A wrong case does not hide the ones after it: each prints its name, and
 //! `end` fails with every wrong one.
 
+// Each test binary uses a part of this module.
+#![allow(dead_code)]
+
 use std::fmt::{Debug, Display};
 
 #[derive(Default)]

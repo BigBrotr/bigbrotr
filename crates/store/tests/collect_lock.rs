@@ -3,6 +3,8 @@
 //! manual ("Advisory locks": a bigint key is `classid`, the high half, and `objid`, the low half, with `objsubid` 1).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+// `seed` stays unused: the race draws no random input.
+#[allow(dead_code)]
 #[path = "../../replay/tests/common/rounds.rs"]
 mod rounds;
 
