@@ -42,14 +42,15 @@ fn hidden(kinds: &[u16]) -> Vec<Event> {
     out
 }
 
-/// A replay server whose first `announcers` relays announce `corpus` and serve none of it by id, and whose last relay
+/// A replay server whose first relays announce `corpus` and serve none of it by id, each by its mode of `announcers`
+/// (`AdvertisePopular`, which holds none of it, or `AuthIds`, which refuses each request by id), and whose last relay
 /// holds it out of its NIP-77 set and serves on its live socket what the test publishes; the relays with their ids.
 async fn announcers_and_source(
     db: &TempDb,
     corpus: Vec<Event>,
-    announcers: usize,
+    announcers: &[Hostile],
 ) -> (bigbrotr_replay::Handle, Vec<(RelayId, RelayUrl)>) {
-    let mut hostile = vec![Hostile::AdvertisePopular; announcers];
+    let mut hostile = announcers.to_vec();
     hostile.push(Hostile::HideFromSet { broad_req: false });
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus,
@@ -150,7 +151,8 @@ fn pages_by_step(pages: &[(u64, u64, u64)]) -> BTreeMap<u64, usize> {
 async fn unserved_race_end_to_end() {
     let db = TempDb::new().await;
     let e = hidden(&[1]).remove(0);
-    let (net, relays) = announcers_and_source(&db, vec![e.clone()], 1).await;
+    let (net, relays) =
+        announcers_and_source(&db, vec![e.clone()], &[Hostile::AdvertisePopular]).await;
     let (r, d) = (relays[0].0, relays[1].0);
     let wiring = Wiring {
         hold_fetched: Some((e.id, 3)),
@@ -470,7 +472,8 @@ async fn failed_delete_stopped() {
 async fn held_body_left_by_the_sweep() {
     let db = TempDb::new().await;
     let e = hidden(&[1]).remove(0);
-    let (net, relays) = announcers_and_source(&db, vec![e.clone()], 1).await;
+    let (net, relays) =
+        announcers_and_source(&db, vec![e.clone()], &[Hostile::AdvertisePopular]).await;
     let (r, q) = (relays[0].0, relays[1].0);
     let mut role = Role::start(&db, &relays, NOV_1).await;
     role.hold_neg_end.send_replace(true);
@@ -549,7 +552,8 @@ async fn held_body_left_by_the_sweep() {
 async fn unserved_reverse_order() {
     let db = TempDb::new().await;
     let e = hidden(&[1]).remove(0);
-    let (net, relays) = announcers_and_source(&db, vec![e.clone()], 1).await;
+    let (net, relays) =
+        announcers_and_source(&db, vec![e.clone()], &[Hostile::AdvertisePopular]).await;
     let (r, d) = (relays[0].0, relays[1].0);
     let wiring = Wiring {
         hold_fetched: Some((e.id, 3)),
@@ -604,7 +608,8 @@ async fn unserved_reverse_order() {
 async fn unserved_kept_row() {
     let db = TempDb::new().await;
     let e = hidden(&[1]).remove(0);
-    let (net, relays) = announcers_and_source(&db, vec![e.clone()], 1).await;
+    let (net, relays) =
+        announcers_and_source(&db, vec![e.clone()], &[Hostile::AdvertisePopular]).await;
     let r = relays[0].0;
     let wiring = Wiring {
         hold_fetched: Some((e.id, 3)),
@@ -688,7 +693,8 @@ async fn ok_neg_rows(db: &TempDb) -> Vec<OkNeg> {
 // each need id of its session has a sighting on its relay or is in `unserved`, and `missing` is at least the need ids
 // without one; an id that no relay serves counts in the rows of both its announcers, also in the row of a session
 // whose actor still reconciled when the id failed. Three NIP-77 replay relays: H and A announce the same 6 ids of
-// 2023-11 (5 of them, one of kind 1059, published later; F never) and serve none by id; B holds them out of its NIP-77
+// 2023-11 (5 of them, one of kind 1059, published later; F never) and serve none by id: H holds them and answers each
+// request by id with `CLOSED auth-required:` (`Hostile::AuthIds`), A holds none; B holds them out of its NIP-77
 // set. The tap holds the ends of both NEG sessions; the 5 bodies come on B's live socket in an order drawn from a
 // seed: some while both sessions wait, some while the first body request of H's session is held, the rest after H's
 // session ended. A's session end stays held until then, so F and the late ids fail while its actor has ended and its
@@ -696,15 +702,13 @@ async fn ok_neg_rows(db: &TempDb) -> Vec<OkNeg> {
 // waits for its end only at that end, which passes its samples (docs/spec/collect.md#nip77, "Announced is not
 // served"). As the user `collect`. Oracles: the need lists that the tap saw,
 // `sightings` and `sessions FINAL`, read with SQL of this test; the rule of docs/spec/collect.md#nip77.
-//
-// Not here: a relay that answers the by-id requests with `CLOSED auth-required:`; the replay server has no such mode,
-// and the actor reports that answer as an `EOSE` without the ids (`missed`), so the role sees the same report.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn need_ids_sighted_or_counted() {
     let db = TempDb::new().await;
     let corpus = hidden(&[1, 1059, 7, 1, 6, 1]);
     let (xs, f) = (corpus[..5].to_vec(), corpus[5].clone());
-    let (net, relays) = announcers_and_source(&db, corpus.clone(), 2).await;
+    let announcers = [Hostile::AuthIds { hide: false }, Hostile::AdvertisePopular];
+    let (net, relays) = announcers_and_source(&db, corpus.clone(), &announcers).await;
     let (h, a, b) = (relays[0].0, relays[1].0, relays[2].0);
     let wiring = Wiring {
         hold_fetched: Some((f.id, 1)),
