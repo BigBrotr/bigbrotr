@@ -141,6 +141,8 @@ pub(super) fn place(candidates: &[Candidate], budget: usize, per_address: usize)
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use std::net::Ipv4Addr;
 
     use super::*;
@@ -308,6 +310,28 @@ mod tests {
         }
         assert_eq!(LiveBudget.as_str(), "live budget");
         assert_eq!(AddressCap.as_str(), "address cap");
+    }
+
+    // Property: at "8GB", 5 MB/s and 1,812 active relays, the first 806 of the seed list hold a live socket beside a
+    // history pool of 20, and each other relay is in `revisit` for the live budget. The `config check` half at "6GB" is
+    // in tests/config/check.rs. Source of truth: the worked case "a shared machine, discovered" and the test sentence of
+    // docs/spec/config.md#shares, by hand. Restricted: a machine that holds less than half of the relays live.
+    #[test]
+    fn live_first_under_memory() {
+        let share = config::Split::of(8_000_000_000).collect;
+        let auto = config::Connections::Auto;
+        let share = config::Collect::of(share, 1_812, 3_000_000, Some(5_000_000), auto);
+        let sockets = Sockets::of(&share).split(1_812);
+        assert_eq!((sockets.live, sockets.history), (806, 20));
+        // The registry ids go against the order of the seed list.
+        let relays: Vec<Candidate> = (1..=1_812)
+            .map(|line| free(2_000 - u32::try_from(line).unwrap(), 0.0, Some(line)))
+            .collect();
+        let placed = place(&relays, sockets.live, 32);
+        let first: BTreeSet<RelayId> = relays[..806].iter().map(|c| c.relay).collect();
+        assert_eq!(placed.live, first);
+        assert_eq!(placed.revisit.len(), 1_006);
+        assert!(placed.revisit.values().all(|r| *r == Reason::LiveBudget));
     }
 
     // Property: with more relays in the registry than the configuration counted, live takes sockets of the history pool

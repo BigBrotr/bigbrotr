@@ -29,6 +29,8 @@ mod flow;
 mod history;
 #[path = "collect/pause.rs"]
 mod pause;
+#[path = "collect/relays.rs"]
+mod relays;
 #[path = "collect/served.rs"]
 mod served;
 #[path = "collect/start.rs"]

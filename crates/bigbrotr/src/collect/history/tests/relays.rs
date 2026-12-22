@@ -284,7 +284,10 @@ async fn gap_of_a_relay_that_comes_back() {
         .await;
     role.steps_on().await;
     assert_eq!(live_pos(&db, relay).await, pos, "no answer clears no gap");
+    // The recovery that got no answer ends with its socket; the next one asks the same gap.
     net.set_hostile(0, None).unwrap();
+    net.kill(0).await;
+    net.restart(0).await.unwrap();
     role.until("the gap answered", || async {
         live_pos(&db, relay).await.is_none()
     })

@@ -581,6 +581,46 @@ fn sole_source_of_the_last_24_hours() {
     assert!(Shares::default().above(SOLE_SOURCE_HIGH, start).is_empty());
 }
 
+// Property: the share of the 7 days counts the bodies created in those 7 days, by whatever method they came: a relay
+// with no live socket has a share; an older body counts for nobody, so the relay whose history is read first gains
+// nothing; a copy of another relay ends the share of that body; what arrived 7 days ago leaves the sum; and under 1,000 sampled
+// ids no relay has a share. Source of truth: docs/spec/collect.md#relays, rule 2 (the copies that no other collected
+// relay sent in the last 7 days); the counts by hand. Hostile: a relay that floods its own history of a year ago.
+#[test]
+fn share_of_the_last_7_days() {
+    let (hour, day) = (3_600_000, 86_400_000);
+    let now = 20_000 * day;
+    let s = |ms: i64| Some(u64::try_from(ms / 1_000).unwrap());
+    let shares = Shares::new(SAMPLE, Sample { every: 1, floor: 1 });
+    for n in 0..6 {
+        shares.copy(RelayId(1), &id(n), Method::Req, s(now - 6 * day), now);
+    }
+    for n in 6..10 {
+        shares.copy(RelayId(2), &id(n), Method::Live, s(now), now);
+    }
+    // Relay 3 gives two of relay 1's; its own are a year old, and one is exactly 7 days old.
+    for n in 0..2 {
+        shares.copy(RelayId(3), &id(n), Method::Neg, None, now);
+    }
+    for n in 100..200 {
+        shares.copy(RelayId(3), &id(n), Method::Req, s(now - 365 * day), now);
+    }
+    shares.copy(RelayId(3), &id(200), Method::Req, s(now - 7 * day), now);
+    let want = HashMap::from([(RelayId(1), 0.4), (RelayId(2), 0.4)]);
+    assert_eq!(shares.week(now), Some(want));
+    // Parts of 6 h: the part of `now` is in the sum for 27 more and leaves with the 28th.
+    let last = now + 7 * day - 6 * hour;
+    assert!(shares.week(last).unwrap().contains_key(&RelayId(1)));
+    assert_eq!(shares.week(now + 7 * day), None, "nothing in 7 days");
+
+    let few = Shares::default();
+    for n in 0..100_000 {
+        few.copy(RelayId(1), &id(n), Method::Req, s(now), now);
+    }
+    // 100,000 / 512 = 195 sampled ids, far under 1,000.
+    assert_eq!(few.week(now), None);
+}
+
 /// Session ids from a counter: no PostgreSQL connection, so an actor opens its sessions while PostgreSQL refuses
 /// connections. Two roles of one test count from other values.
 struct Counter(AtomicU64);

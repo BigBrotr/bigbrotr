@@ -73,7 +73,7 @@ async fn upgrades(key: usize) -> Vec<i64> {
         })
         .collect();
     drop((sink, shared));
-    loop {
+    for poll in 0.. {
         // tokio polls the sockets once in 61 polls of tasks: so many for one read of the counters of every relay.
         for _ in 0..61 {
             tokio::task::yield_now().await;
@@ -86,6 +86,10 @@ async fn upgrades(key: usize) -> Vec<i64> {
             break;
         }
         let (waiting, next) = turns.waiting();
+        assert!(
+            poll < 1_000_000,
+            "no turn comes: {upgraded} upgraded, {eoses} EOSE, {waiting} waiting"
+        );
         if let Some(next) = next
             && upgraded == eoses
             && waiting + upgraded == RELAYS

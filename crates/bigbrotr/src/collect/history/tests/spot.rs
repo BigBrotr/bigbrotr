@@ -12,10 +12,12 @@ use super::*;
 
 /// A relay of the registry that no actor runs: the record holds bodies from it, so they are held elsewhere.
 async fn elsewhere(db: &TempDb) -> RelayId {
-    db.store()
-        .relay_id(&canonical("wss://x.example").unwrap(), "operator")
-        .await
-        .unwrap()
+    registered(db, "wss://x.example").await
+}
+
+async fn registered(db: &TempDb, url: &str) -> RelayId {
+    let url = canonical(url).unwrap();
+    db.store().relay_id(&url, "operator").await.unwrap()
 }
 
 /// The events that `Hostile::HideFromSet` leaves out: those whose id starts with an even byte (the rule of the replay
@@ -721,11 +723,7 @@ async fn absent_elsewhere_served_is_inconsistent() {
     let relays = relays(&db, &net).await;
     let [n, p] = [relays[0].0, relays[1].0];
     let x = elsewhere(&db).await;
-    let y = db
-        .store()
-        .relay_id(&canonical("wss://y.example").unwrap(), "operator")
-        .await
-        .unwrap();
+    let y = registered(&db, "wss://y.example").await;
     let (left_out, shown): (Vec<&Event>, Vec<&Event>) = events.iter().partition(|e| hidden(e));
     assert!(left_out.len() > 20 && shown.len() > 20);
     let held: Vec<(&Event, RelayId)> = shown
@@ -981,9 +979,9 @@ async fn depth_limit_keeps_class() {
 // spot::late_event_not_asked. Property: an event that reaches a relay after its walk asked for the window, and before
 // the check of that walk, fails no check: an id is asked only when its `created_at` is at least 1 h before the start of
 // the session. The plan's clock starts at the wall clock. P (paged) has 5 events of the last day; the tap holds its
-// reports from the check of the stretch that holds now − 30 min on. Then P gets an event of now − 1 min, which X gave
-// this installation too, and the check runs. The record also holds one event of now − 2 h from X that P does not have:
-// that one is asked (the control). Race: the event reaches P between the last page and the check. Oracles: the request
+// reports from the check of the stretch that holds now − 30 min on. Then Q, which collect reads too, pushes an event of
+// now − 1 min, P gets it as well, and the check runs. The record also holds one event of now − 2 h from X that P does not
+// have: that one is asked (the control). Race: the event reaches P between the last page and the check. Oracles: the request
 // log of P and `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("Only settled ids").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn late_event_not_asked() {
@@ -991,16 +989,16 @@ async fn late_event_not_asked() {
     let now = unix_s(SystemTime::now());
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic_at(5, now - 80_000),
-        relays: 1,
+        relays: 2,
         rate: Rate::off(),
         hostile: Vec::new(),
-        classes: vec![ReplayClass::Paged],
+        classes: vec![ReplayClass::Paged; 2],
         served_log: None,
     })
     .await
     .unwrap();
     let relays = relays(&db, &net).await;
-    let p = relays[0].0;
+    let [p, q] = [relays[0].0, relays[1].0];
     let x = elsewhere(&db).await;
     let (late, control) = (hidden_at(now - 60), hidden_at(now - 7_200));
     sightings_by_writer_as(&db, &[(&control, x)], Method::Live).await;
@@ -1020,8 +1018,15 @@ async fn late_event_not_asked() {
             .any(|(_, r)| matches!(r, Report::Checkpoint { .. }))
     })
     .await;
+    role.until("Q live", || async { net.live_subscriptions(1) == 1 })
+        .await;
+    net.publish(1, late.clone());
+    let of_q = BTreeSet::from([(q.0, "live".to_owned())]);
+    role.until("the late event from Q in the record", || async {
+        sightings_of(&db, &late.id).await == of_q
+    })
+    .await;
     net.publish(0, late.clone());
-    sightings_by_writer_as(&db, &[(&late, x)], Method::Live).await;
     role.release(p);
     role.until("the walk closed", || async {
         !asked_at(&db, p, "req", half_hour).await.is_empty()
@@ -1083,8 +1088,8 @@ fn november(relay: RelayId, neg: bool, full: u64) -> admit::SpotCheck {
 async fn own_sighting_in_an_open_epoch() {
     let db = TempDb::new().await;
     let events = synthetic(2);
-    let r = elsewhere(&db).await;
-    let x = RelayId(r.0 + 1);
+    let r = registered(&db, "wss://r.example").await;
+    let x = elsewhere(&db).await;
     sightings_by_writer_as(&db, &[(&events[0], x), (&events[1], x)], Method::Live).await;
     let map = admit::SharedMap::default();
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
@@ -1132,8 +1137,9 @@ async fn pool_read_past_unclaimed_ids() {
             )
         })
         .collect();
-    let r = elsewhere(&db).await;
-    let [x, y] = [RelayId(r.0 + 1), RelayId(r.0 + 2)];
+    let r = registered(&db, "wss://r.example").await;
+    let x = elsewhere(&db).await;
+    let y = registered(&db, "wss://y.example").await;
     let held: Vec<(&Event, RelayId)> = popular
         .iter()
         .flat_map(|e| [(e, x), (e, y)])

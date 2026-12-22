@@ -39,7 +39,8 @@ impl Resolve for Loopback {
 type Sleep = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// The clock of the table of collect: the hours are those of the test's clock. The wait for a turn of the address
-/// ends at once and moves only the time of the turns; a longer wait, for the next hour, never ends.
+/// ends at once and moves only the time of the turns (about 1 s at most); a longer wait, for the next hour, never ends:
+/// the last read of an hour is `READ_MS` before its end.
 struct OfCollect {
     time: Manual,
     waited_ms: AtomicI64,
@@ -57,7 +58,7 @@ impl Clock for OfCollect {
 
     fn sleep(&self, wait: Duration) -> Sleep {
         let ms = i64::try_from(wait.as_millis()).unwrap().max(1);
-        if ms > READ_MS {
+        if ms >= READ_MS {
             return Box::pin(std::future::pending());
         }
         self.waited_ms.fetch_add(ms, Ordering::SeqCst);
