@@ -57,6 +57,25 @@ impl Play {
             down: Box::new(|text| Some(text.to_owned())),
         }
     }
+
+    /// A relay that states `default_limit` and `max_limit` (NIP-11): a `REQ` with no `limit` gets the first, and the
+    /// second lowers every `limit`.
+    pub(crate) fn stated(default_limit: u64, max_limit: u64) -> Self {
+        Self {
+            up: Box::new(move |text| {
+                let text = match text.strip_suffix("}]") {
+                    Some(filter)
+                        if text.starts_with(r#"["REQ""#) && !text.contains(r#""limit":"#) =>
+                    {
+                        format!(r#"{filter},"limit":{default_limit}}}]"#)
+                    }
+                    _ => text.to_owned(),
+                };
+                Up::Pass(lower_limit(&text, max_limit))
+            }),
+            ..Self::pass()
+        }
+    }
 }
 
 /// The time the tap got the history request that `Play::unanswered` keeps from the relay.

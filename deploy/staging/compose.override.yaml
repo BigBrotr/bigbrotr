@@ -10,8 +10,11 @@ name: bigbrotr-staging
 x-staging-image: &staging-image
   image: bigbrotr-staging/bigbrotr:${BIGBROTR_STAGING_SHA:?run deploy/staging/install}
   # The commit of the build in the label that the release image has (ci.yml) and that the start of a run reads as its
-  # RUN_COMMIT (docs/spec/code.md#acceptance). Compose adds it to the `build: .` of compose.yaml.
-  build: {labels: {org.opencontainers.image.revision: "${BIGBROTR_STAGING_SHA}"}}
+  # RUN_COMMIT (docs/spec/code.md#acceptance), and in the version that the binary prints and sends to relays
+  # (docs/spec/collect.md#user-agent). Compose adds both to the `build: .` of compose.yaml.
+  build:
+    labels: {org.opencontainers.image.revision: "${BIGBROTR_STAGING_SHA}"}
+    args: {BIGBROTR_BUILD_COMMIT: "${BIGBROTR_STAGING_SHA}"}
   cpuset: "24-27"
 
 services:

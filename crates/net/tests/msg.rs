@@ -306,7 +306,7 @@ mod msg {
             }
             .encode(),
             format!(
-                r#"["REQ","history",{{"ids":["{}0a","{}"]}}]"#,
+                r#"["REQ","history",{{"ids":["{}0a","{}"],"limit":2}}]"#,
                 "00".repeat(31),
                 "ff".repeat(32)
             )
