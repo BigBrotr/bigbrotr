@@ -47,7 +47,7 @@ SELECT intDiv(created_at, 3600) AS h, count() AS n FROM bigbrotr.sightings WHERE
 SELECT intDiv(created_at, 3600) AS h, count() AS n FROM bigbrotr.events    WHERE ins = {d} GROUP BY h ORDER BY h;
 ```
 
-The job packs whole hours into slices, the oldest first, and splits an hour above K by minute, then by second; a second above K is one slice. Each statement of the pass reads one slice `[{a}, {b})`, so its key set holds at most K keys. A key took 150 to 220 B (measured, 4 threads, a month of 29.6 M rows: the pass of 1.32 M keys took 287 MiB in key order and 1.22 GiB with a hash `GROUP BY`). So a history day of 91 M events is 20 to 45 slices, not one set of 13 to 20 GB (estimate).
+The job packs whole hours into slices, the oldest first, and splits an hour above K by minute, then by second; a second above K is one slice. Each statement of the pass reads one slice `[{a}, {b}]`, so its key set holds at most K keys. Both ends are in the slice: a relay can send `created_at` = 2^64 − 1 ([data.md#conventions](data.md#conventions)), and no `UInt64` end is above it. A key took 150 to 220 B (measured, 4 threads, a month of 29.6 M rows: the pass of 1.32 M keys took 287 MiB in key order and 1.22 GiB with a hash `GROUP BY`). So a history day of 91 M events is 20 to 45 slices, not one set of 13 to 20 GB (estimate).
 
 A day costs what it changed. Live data touches the newest one or two months and a few late rows: the late-row test read one month in 0.67 s (measured). A day with rows spread over every month (a history import, from v0.5 every audit day) reads every granule that holds one of its keys, at most the whole `sightings` table: 3.23 G rows in 20.9 s per test corpus day (measured), about 10.5 to 22 min at 10 G events (estimate, linear). The job cannot skip old months: a late row in any month changes its statistics.
 
@@ -90,7 +90,7 @@ CREATE TABLE bigbrotr.day_new (
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 ```
 
-One slice `[{a}, {b})` of the pass. `{keys}` is, in the day job, `AND (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d} AND created_at >= {a} AND created_at < {b})`, and `{new_keys}` the same on the full `events` key with `FROM bigbrotr.events`; a rebuild leaves both out. `mon(t)` is the partition value of [data.md#conventions](data.md#conventions):
+One slice `[{a}, {b}]` of the pass. `{keys}` is, in the day job, `AND (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d} AND created_at >= {a} AND created_at <= {b})`, and `{new_keys}` the same on the full `events` key with `FROM bigbrotr.events`; a rebuild leaves both out. `mon(t)` is the partition value of [data.md#conventions](data.md#conventions):
 
 ```sql
 INSERT INTO bigbrotr.day_pairs
@@ -104,11 +104,11 @@ FROM (SELECT created_at, id,
              minIf(ins, method IN ('live', 'live_auth') AND src = 0) AS ll,
              has({removed_sg}, mon(created_at)) AS readded
       FROM bigbrotr.sightings
-      WHERE created_at >= {a} AND created_at < {b} {keys} AND ins <= {d2}
+      WHERE created_at >= {a} AND created_at <= {b} {keys} AND ins <= {d2}
         AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')   -- pseudo relays
       GROUP BY created_at, id, canon) AS p
 LEFT JOIN (SELECT created_at, id, any(pubkey) AS pubkey FROM bigbrotr.events        -- the authors of the slice
-           WHERE created_at >= {a} AND created_at < {b} {keys} AND ins <= {d2} GROUP BY created_at, id) AS a
+           WHERE created_at >= {a} AND created_at <= {b} {keys} AND ins <= {d2} GROUP BY created_at, id) AS a
        ON a.created_at = p.created_at AND a.id = p.id
 SETTINGS optimize_aggregation_in_order = 1;   -- the pairs stream in the order of the sightings key
 
@@ -121,7 +121,7 @@ SELECT created_at, id, kind, x,
        if(empty(lv), 0, lv[1].4)
 FROM (SELECT created_at, id, any(kind) AS kind, groupArray((mi, fs, fl, relay, ll)) AS ps
       FROM bigbrotr.day_pairs
-      WHERE readded = 0 AND created_at >= {a} AND created_at < {b} GROUP BY created_at, id)
+      WHERE readded = 0 AND created_at >= {a} AND created_at <= {b} GROUP BY created_at, id)
 ARRAY JOIN arrayDistinct(arrayFilter(m -> m BETWEEN {d1} AND {d2}, arrayMap(t -> t.1, ps))) AS x;
 
 -- New in d1..d2: the first body row of the key has ins = fi. Checked on the body store, never on sightings
@@ -134,11 +134,11 @@ FROM (SELECT kind, pubkey, created_at, id, any(content_len) AS content_len, max(
                 argMax(events.tags, events.level), []) AS tgs,
              min(ins) AS fi                                  -- a key stored on an earlier day is not new
       FROM bigbrotr.events
-      WHERE created_at >= {a} AND created_at < {b} {new_keys} AND ins <= {d2}
+      WHERE created_at >= {a} AND created_at <= {b} {new_keys} AND ins <= {d2}
       GROUP BY kind, pubkey, created_at, id
       HAVING fi BETWEEN {d1} AND {d2}) AS e
 LEFT JOIN (SELECT created_at, id, x, fs FROM bigbrotr.day_events
-           WHERE created_at >= {a} AND created_at < {b}) AS de
+           WHERE created_at >= {a} AND created_at <= {b}) AS de
        ON de.created_at = e.created_at AND de.id = e.id AND de.x = e.fi;
 ```
 
