@@ -9,16 +9,23 @@ import re
 
 # the key pages: file, a heading, words under the heading, the frames (kind, theme)
 FRAMES = [
-    ("index.html", "The home", "What a token holder sees first: the figures of the record, the relays, the status line.",
-     [("wide", "dark"), ("narrow", "light")]),
+    ("home-public.html", "The home", "What a visitor sees first: whose page this is, the headline numbers of the last complete month "
+     "with their change, what changed, and where to go.",
+     [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
     ("event.html", "The event page", "The page that only this product has: the event, then where, when and how BigBrotr "
      "saw it, where it is absent with its proof, and where it cannot say. In both themes.",
      [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
-    ("relay.html", "The relay page", "One relay: its state and its health, the checks of the census, what was collected.",
+    ("relays.html", "The relay list", "The directory: what each relay offers, for a person who chooses one. A box to tick per relay "
+     "leads to the comparison.",
+     [("wide", "light"), ("narrow", "light")]),
+    ("relay.html", "The relay page", "One relay, for the person who chooses it and for the person who runs it: one line of answer, "
+     "four figures, the fact sheet, and what this installation asks of the relay.",
      [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
-    ("status.html", "The operator view", "The verdict, the roles, the alerts and the setup gaps. In both themes.",
+    ("status.html", "The operator view", "The verdict, then the first screen of `bigbrotr status` in its order and its words, "
+     "then the parts. In both themes.",
      [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
-    ("stats-events.html", "A statistics question", "Events per day and kind: one question, its chart, its table and its source.",
+    ("stats-replication.html", "A statistics question", "One question on the template: the question as the title, the answer with "
+     "its change, the chart with its numbers, how it is counted, and how to use the numbers.",
      [("wide", "light"), ("narrow", "dark")]),
 ]
 SCALES = ('<span class="at"><span class="s88">, shown at 88 %</span><span class="s78">, shown at 78 %</span>'

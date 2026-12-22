@@ -26,6 +26,7 @@ socket2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 # The TLS handshake of a `wss` dial, over the socket that the dial guard opened, apart from the upgrade.
 tokio-rustls.workspace = true
+tokio-socks.workspace = true
 # __rustls-tls: the `MaybeTlsStream::Rustls` variant that carries the handshake of tokio-rustls into the upgrade;
 # never `connect`, which resolves and dials by itself and so would bypass the guard (docs/spec/collect.md#dial-guard).
 tokio-tungstenite = { workspace = true, features = ["__rustls-tls"] }

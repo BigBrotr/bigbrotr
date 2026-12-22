@@ -20,7 +20,7 @@ The registry: every relay BigBrotr knows, with its state and its health.
       --health <H>    up, flaky, down, unknown
       --network <N>   clearnet, tor, i2p, loki
       --nip <N>       Only relays that support this NIP
-      --sort <S>      events_30d, url, open_ms_p50, last_check
+      --sort <S>      events_30d, url, open_p50_ms, last_check
       --limit <N>     Rows per page, at most 500 [default: 100]
       --cursor <C>    The next page: the cursor printed under the last one
 

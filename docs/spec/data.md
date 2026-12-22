@@ -82,7 +82,7 @@ Release: v0.1
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
 | `host`, `endpoint`, `relay`, `candidate` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
 | `cursor`, `batch` | PostgreSQL | coordination | where one stream got to; one acknowledged epoch | — | — | v0.1 |
-| `wanted` | PostgreSQL | coordination | a NIP-77 id whose body is missing | transient | — | v0.2 |
+| `wanted`, `wanted_count` | PostgreSQL | coordination | a NIP-77 id whose body is missing; the number of these ids by relay ([#wanted-count](#wanted-count)) | transient | — | v0.2 |
 | `epoch_journal`, `chain_token` | PostgreSQL | coordination | the sightings and, from v0.3, the samples of one epoch of collect that is not acknowledged ([flow.md#epoch](flow.md#epoch)); the token that ends every chain query id of collect ([#writer-stopped](#writer-stopped)) | transient; 1 row | — | v0.2 |
 | `job`, `derived`, `marked_day`, `level_raise` | PostgreSQL | coordination | a job; a checkpoint of a derived table; an insert day to rebuild; a derived table to rebuild after a level raise ([statistics.md#level-raise](statistics.md#level-raise)) | — | — | v0.1, v0.3, v0.2, v0.3 |
 | `collect_fence` | PostgreSQL | coordination | the token that a writer of collect compares when it takes its lock again ([collect.md#collect-fence](collect.md#collect-fence)) | 1 row | — | v0.3 |
@@ -107,7 +107,7 @@ CREATE TABLE bigbrotr.events (
   created_at  UInt64               CODEC(Delta, ZSTD(3)),
   id          FixedString(32)      CODEC(NONE),      -- sha256: does not compress
   sig         FixedString(64)      CODEC(ZSTD(1)),   -- zeros at meta
-  tags        Array(Array(String)) CODEC(ZSTD(6)),   -- [] at meta
+  tags        Array(Array(String)) CODEC(ZSTD(6)),   -- at meta only d and expiration (#levels)
   content     String               CODEC(ZSTD(6)),   -- '' at lean and meta
   content_len UInt32               CODEC(ZSTD(3)),   -- bytes of content as received, at every level
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) CODEC(ZSTD(1)),
@@ -134,7 +134,7 @@ From v0.9 the table also has `INDEX content_text content TYPE text(tokenizer = '
 | `created_at` | 64 bits, so any signed value enters. `Delta` because it grows inside an author. |
 | `id` | The full id is the event key. There is no sequence number. |
 | `sig` | Kept at `full` and `lean`. Zeros at `meta`: `ZSTD(1)` makes them almost free and costs nothing on real signatures. |
-| `tags` | The exact NIP-01 form, so the id can be computed again from the fields. |
+| `tags` | The exact NIP-01 form, so the id can be computed again from the fields. At `meta` two tags stay ([#levels](#levels)). |
 | `content` | The heaviest column. |
 | `content_len` | Byte statistics per kind stay exact at every level. |
 | `level` | The storage level of the row. Surfaces show it under the same name. |
@@ -168,12 +168,20 @@ The installer sets a level per kind in `bigbrotr.toml` ([config.md#levels](confi
 |---|---|---|---|---|---|---|
 | `full` | 30 | kept | kept | kept | yes, yes | 447.1 (measured, test corpus) |
 | `lean` | 20 | `''` | kept | kept | yes, yes | about 169 (estimate: 447.1 measured minus the 278.4 of `content`) |
-| `meta` | 10 | `''` | `[]` | zeros | no, yes | about 42 (estimate: id 31.9 + pubkey 7.1 + created_at 2.2 + small columns 0.7) |
+| `meta` | 10 | `''` | only `d` (addressable kinds) and `expiration` | zeros | only `d`, yes | about 42 (estimate: id 31.9 + pubkey 7.1 + created_at 2.2 + small columns 0.7), and the `d` of an addressable event: 40 B on average before compression (measured, 109,954 events of bucket 00) |
 | `skip` | — | not written | — | — | no, no | 0; the session counts the event (`skipped` in `sessions.rejected`) |
 
 The level of each kind comes from `[collect.kinds]` with the precedence kind > range > `encrypted` > class > `default` ([config.md#kinds](config.md#kinds)). The defaults: `encrypted = "lean"` (the kinds whose content is ciphertext by their NIP, [config.md#encrypted](config.md#encrypted)), `default = "full"`, ephemeral kinds (20000 to 29999) `skip`. An ephemeral kind that a rule names by number or range is stored live only; its coverage is always `unknown`.
 
 Why `lean` keeps the signature: if the content comes back later from another source, the id and the signature can be checked without trust. The signature is not stored a second time anywhere: the dedupe map in RAM keeps only its fingerprint, the first 8 bytes of SHA-256 over the 64 signature bytes, so a later copy with another signature gets a full check ([collect.md#dedupe-map](collect.md#dedupe-map), [collect.md#verification](collect.md#verification)).
+
+Why `meta` keeps two tags: the first `d` tag of an addressable event is a part of its address, and the first `expiration` tag is its mark `expired`; each stays as its first two elements, so a `["d"]` with no value stays `["d"]`. Without them a `meta` row shows an expired event, or one deleted by its address, with no mark, and the current version of the address falls back to an older one. In SQL:
+
+```sql
+arrayMap(n -> arraySlice(arrayFirst(t -> t[1] = n, tags), 1, 2),
+         arrayFilter(n -> has(arrayMap(t -> t[1], tags), n),
+                     if(kind BETWEEN 30000 AND 39999, ['d', 'expiration'], ['expiration'])))
+```
 
 What a level change does to stored rows:
 
@@ -203,7 +211,7 @@ The `encrypted` shares agree with the 9.8% of events and 43.5% of raw content by
 
 <a id="kind-group-ids"></a>**The groups that the estimate uses.** Every stored kind is in one group: `encrypted` (the list of [config.md#encrypted](config.md#encrypted)), `app` (30078, 1000, 334), `social` (0, 1, 3, 5, 6, 7, 9735, 10002), `other` (every other kind). Ephemeral kinds are `skip` at the default levels and in no group. The bytes per event of a group are the bytes on disk of its `events` rows over its events: the rows of the group's kinds copied into a scratch table with the DDL of `events`, merged with `OPTIMIZE FINAL`, and `sum(bytes_on_disk)` of its active parts over its rows. The bytes per event in total are `sum(bytes_on_disk)` of the active parts of every table of the database `bigbrotr` over the distinct events. The header of the seed list ([census.md#seeds](census.md#seeds)), the `init` estimate ([cli.md#init](cli.md#init)) and the check of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 4 all use this definition.
 
-Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 67 B (52.1 measured plus about 15 B for millisecond times: 9.69 × 1.53 B, [#codecs](#codecs)), locators and statistics 117 B (80 B at `meta`, no `tags` rows), other record rows 15 B:
+Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 67 B (52.1 measured plus about 15 B for millisecond times: 9.69 × 1.53 B, [#codecs](#codecs)), locators and statistics 117 B (80 B at `meta`: of `tags` only the `d` rows of addressable events), other record rows 15 B:
 
 | What is kept | `events` per event | Total per event |
 |---|---|---|
@@ -476,7 +484,19 @@ Every answer carries its proof: the sighting (method, `src`, `first_seen`), the 
 
 Absence holds for one access class only. No session proves absence of a kind of the `restricted` set (kinds 4, 1059, 78, 30078, [collect.md#restricted](collect.md#restricted)), anonymous or authenticated: relays serve those kinds only to a party of the event (NIP-17, NIP-78, and common relay software for kind 4), and the installation's keys are never a party. The set is part of the logical model ([#freeze](#freeze)). The `encrypted` group of [config.md#encrypted](config.md#encrypted) is a storage group only and plays no part here.
 
-**Removed data.** When `prune` or `keep` removed the sightings or the body of E for a window, the answer for that window is `unknown` with the reason `removed` and the `prune_log` row as its proof, never `absent` ([#prune](#prune)). Sessions are never pruned, so without this rule a pruned month would read "covered, not seen". A sighting of E on R written after the prune (its `ins` is after the day of the `prune_log` row) wins over the marker: the answer is `served` or `announced`, with that sighting as its proof. A row of the form `months` names its months in `arg` as a JSON array of `mon(created_at)` values, for example `[202410, 202411]`; a row is a marker from its step 0, so a `running` row counts.
+**Removed data.** When `prune` or `keep` removed the sightings or the body of E for a window, the answer for that window is `unknown` with the reason `removed` and the `prune_log` row as its proof, never `absent` ([#prune](#prune)). Sessions are never pruned, so without this rule a pruned month would read "covered, not seen". A row is a marker from its step 0, so a `running` row counts. The window of a row, by its `what` (`arg`: [#small-record](#small-record)):
+
+| `what` | Events whose answer is `removed` |
+|---|---|
+| `months`, `provenance`, `keep` | every event whose `mon(created_at)` is in the list |
+| `kind` | the events of its kinds with a `created_at` before the month `before`; with no `before`, those up to the start of the action (`at`) |
+| `author` | the events of the author with a `created_at` up to `at` |
+| `id` | the events of its list |
+| `level` | none: every sighting stays |
+
+An event with no body here was removed, so `kind` and `author` hold for it also with a later `created_at` (a date in the future). Once maintain has built `id_index` again ([#locators](#locators)), only an `id` row still tells that such an event was here; any other is an id that the record does not know, and `bb.presence` has no row for it.
+
+A sighting of E on R written after the prune wins over the marker: the answer is `served` or `announced`, with that sighting as its proof. A `done` action has deleted every sighting that it removes, so each one that the record still holds was written after it, also on the same day; beside a `running` row only a sighting with an `ins` after the day of its `at` counts. Test: `views::presence_reads_prune_forms`.
 
 **Known limit before v0.5.** An event that a paged relay served and later deleted stays `served` there: absence from a session holds only when R has no sighting of E before `ended`, and only from v0.5 does a spot check that finds a known id not served write its `gone` row ([#transitions](#transitions)).
 
@@ -643,7 +663,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 **The `config_log` row.** collect writes one row at each start, a resume after a pause too, once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, as `{"7":"full","default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file; `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. Test: `collect::tests::config_log_row_is_normalized`; the rows of two starts: `admit::provenance_off`.
 
-**The `prune_log` row.** `arg` is JSON with no spaces, one shape per `what`: `months` and `provenance` the months removed, as partition values in order (`[202411,202412]`; 0 is every `created_at` before 2020); `kind` `{"kinds":[4],"before":202501}` and `level` `{"kinds":[4],"to":"lean","before":202501}`, with `before` the partition value of the month of `--before` and only with it; `author` the pubkey as a JSON string of 64 lowercase hex; `id` the ids as a JSON array of such strings. A reader of a removed window reads `arg` by `what` ([#presence](#presence)). `tables` names the record tables the action changes: `sightings` for `provenance`, `sightings` and `events` for `kind`, `author` and `id`, `events` for `level`. Test: `prune::removed_marker`.
+**The `prune_log` row.** `arg` is JSON with no spaces, one shape per `what`: `months`, `provenance` and `keep` the months removed, as partition values in order (`[202411,202412]`; 0 is every `created_at` before 2020); `kind` `{"kinds":[4],"before":202501}` and `level` `{"kinds":[4],"to":"lean","before":202501}`, with `before` the partition value of the month of `--before` and only with it; `author` the pubkey as a JSON string of 64 lowercase hex; `id` the ids as a JSON array of such strings. A reader of a removed window reads `arg` by `what` ([#presence](#presence)). `tables` names the record tables the action changes: `sightings` for `provenance`, `sightings` and `events` for `kind`, `author` and `id`, `events` for `level`. Test: `prune::removed_marker`.
 
 `config_log` lets every surface tell "this kind was `skip`" or "provenance was off" from "nothing was there". `prune_log` lets `doctor`, the presence rule and the views tell removed data from missing data ([#presence](#presence)); readers read it with `FINAL`, and a `running` row already marks its windows removed. `prune_keys` is a working table: a run deletes its rows when it ends. `imports.id` is a `UInt16` because it is the `src` of the import's sightings: an installation has at most 65,535 import runs.
 
@@ -869,7 +889,7 @@ SETTINGS index_granularity = 1024, storage_policy = 'derived';
 Rules:
 
 - **Written in the chain.** The four locators above are written in the parallel step of the write chain, for every body row of the epoch, a richer row of a stored id (a level raise) included, with a 2 s deadline, and skipped when the table has more than 300 parts in a partition ([flow.md#epoch](flow.md#epoch)). `by_arrival` is never skipped (below). A skipped insert marks its insert day in `marked_day`; `maintain` rebuilds that day from `events` with `ins = d`. While a mark is open, an id not found in `id_index` answers "index incomplete", never "not found". Why in the chain and not in the daily job: a feed must show the last minutes, and the direct feed read is the one that slows the writer under load.
-- **Levels.** `tags` has no rows for `meta` events (their tags are `[]`). The other three cover every level.
+- **Levels.** `tags` holds the single-letter tags that the row keeps: of a `meta` event only the `d` of an addressable kind. The other three cover every level.
 - **`tags` holds single-letter tags only.** Multi-letter tags (`expiration`, `client`, `bolt11`) are read from the body. The third element of a tag (NIP-10 marker, relay hint) stays in the body: a thread is a multi-hop read anyway.
 - **Prefix collisions.** A prefix only narrows the range. `pk4` collides (about 11,600 pairs at 10 M authors, estimate), so the full pubkey and id in `events` decide.
 
@@ -1065,6 +1085,11 @@ CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
   PRIMARY KEY (id, relay)
 );
 
+CREATE TABLE wanted_count (              -- the rows of wanted, by relay: the sum of n over the rows of the relay (#wanted-count)
+  relay integer NOT NULL,
+  n     bigint NOT NULL                  -- the rows that one statement added (above 0) or deleted (below 0), or the sum of such rows
+);
+
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>', 'sync:<relay>', 'backup', 'keep', 'canon'
   id         bigserial PRIMARY KEY,
   name       text NOT NULL,
@@ -1141,7 +1166,7 @@ CREATE TABLE marked_day (                -- an insert day whose locator rows wer
 );
 
 CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind from meta
-  tbl        text,                       -- 'current' or 'deletion' (statistics.md#level-raise)
+  tbl        text,                       -- 'deletion', or another table of statistics.md#level-raise
   kind       integer,
   raised     timestamptz NOT NULL,       -- the config_log time of the raise
   state      text NOT NULL CHECK (state IN ('waiting', 'rebuilding', 'done')),
@@ -1274,6 +1299,13 @@ Rules:
 - `governor` and `relay_status` let `status` work when ClickHouse is down and show the last state when collect is stopped ([flow.md#status](flow.md#status)). They are state, not history: metrics keep the history. `relay_status.sole_source` is the sole-source share of [flow.md#sole-source](flow.md#sole-source): of the bodies that live copies made new in the last 24 h, the share that only this relay gave, counted on a sample of 1 id in 64; NULL while the sample holds fewer than 1,000 ids.
 - **`role_status`.** census and maintain from v0.3, and serve from v0.6 (the release of the role, [code.md](code.md#roles)), each upsert their one row at each 10 s tick through `store::Coordination`, in one statement that replaces every column: the heartbeat `at`, the `state` (`running`, `idle`, or `stopped` at a clean stop), the start of the run `since`, and `fields`. A role that never ran has no row. collect has no row here: its heartbeat is `at_ms` of the `collect` part of the `governor` row ([flow.md#status](flow.md#status)), so one row per role holds each heartbeat. A reader judges `stale` from `at`: older than 3 ticks (30 s), the role is down (`RoleDown`, [flow.md#alerts](flow.md#alerts)), but for a row that says `stopped`: its operator stopped the role, and the row stays until the role runs again. `status` reads every row in the one snapshot that reads the `governor` row, so all roles come from one committed state ([api.md#res-status](api.md#res-status)).
 - `wanted`: a relay with 1 M rows or more starts no new NIP-77 session (its NIP-77 credit, [collect.md#limits](collect.md#limits)); a session that runs keeps every new pair, also above 1 M, so no announced id is lost; after 3 attempts the id leaves and counts in the session's `missing` ([collect.md#nip77](collect.md#nip77)).
+- <a id="wanted-count"></a>**`wanted_count`: the number of `wanted` rows, beside the table.** The number of a relay is the sum of `n` over its rows, and the number of all ids is the sum over all rows. The governor reads the second at each tick ([flow.md#governor](flow.md#governor)) and the history plan reads the first for each NIP-77 relay, against the two caps, so neither reads a row of `wanted`.
+  - *Written by triggers.* `wanted_added` and `wanted_gone` run after each statement that adds or deletes rows of `wanted` and add one row for each relay that the statement touched, in its transaction. So the numbers are those of the committed rows after a commit, a rollback, a lost answer, a restart and a crash, whatever wrote the rows. The key of a `wanted` row never changes, so an `UPDATE` of its attempts writes no count. A `TRUNCATE` runs neither trigger: only `restore` makes one, and it empties both tables.
+  - *One row per statement, never an `UPDATE` of one row per relay.* The epoch transaction deletes rows of many relays and would hold their counts until its `COMMIT`; each other writer of such a relay would wait for it, or end in a deadlock.
+  - *Folded.* Each governor tick replaces the rows of a relay by their sum, in one statement on the rows it deletes, so a count that commits beside it stays.
+  - *Counted new once per start.* The first tick of a collect counts the rows of `wanted` in one read of the whole table and writes the table new, in one snapshot. Why: `restore` loads both tables, and its load of `wanted` runs the triggers, so the counts of a restored database are double until then. The tick of a job while collect is stopped takes the counts as they are.
+  - *Why not `count(*)`, and why not an index.* Measured with 5,000,000 rows of 67 relays on a PostgreSQL with the limits of staging (205 MB, `shared_buffers` 32 MB), pages of 8 kB: `count(*)` of all rows or of one relay read the whole table, 51,547 pages in 1.0 to 1.5 s. With an index on `relay` (33 MB) the count of all rows read 4,589 pages in 0.2 s just after a `VACUUM`; but the bodies that arrive delete rows on random pages, and an index read visits each page that changed since: with 1 row in 64 deleted it read 48,442 pages in 3.8 s, more than the scan. The sum over `wanted_count` read 134 pages in 2.3 ms with 24,750 rows never folded; a tick leaves one row per relay. The triggers cost no more than the noise of the measurement: an insert of 10,000 ids took 410 and 425 ms with them, 347 and 417 ms without; a delete of 500 keys 8 and 12 ms with them, 8 ms without (59 ms in the first run of all).
+  - Tests: `governor::wanted_counts_read_no_row_of_the_table`, `governor::wanted_counts_are_the_committed_rows`, `rows::wanted_recount_beside_a_fold`.
 - **The trigger `batch_fence`** (v0.3, `migrations/postgres/0001_record.sql`) on `batch`: before each insert, its function takes the schema lock in shared mode for the transaction, with no wait; while a `migrate` holds it in exclusive mode the row is refused (SQLSTATE 55P03), so the epoch is not acknowledged and is sent again ([deploy.md#upgrade](deploy.md#upgrade), "Two versions never write at the same time"). A transaction that wrote the row holds the shared mode to its end, so a `migrate` takes the lock only after it. The trigger runs at an insert, not when its file runs, so the file keeps the rule "Search path only" of [the migrations](#migrations); step 3 of `backup verify` turns off the user triggers of its scratch tables (`ALTER TABLE ... DISABLE TRIGGER USER`) before it loads them, because a scratch copy is no live table and the fence would take the schema lock of the live database ([deploy.md#backup-verify](deploy.md#backup-verify)).
 - `derived.done_ins` and `derived.epoch` are copied to the ClickHouse table `derived_state` after each job, so SQL readers see how fresh a table is ([statistics.md#checkpoint](statistics.md#checkpoint)).
 - **Day counters.** `conns_day`, `requests_day`, `refusals_day`, `refused_after_success` and `spot_checks_day` start again at 0 when `day` changes. The refusal share of a relay on a day is the sum of `refusals_day` over `conns_day`. The connection and refusal counters are written from v0.3 (`DECISIONS.md`, the day counters row): the connection budget statement writes `conns_day` with `conns_hour`, and collect and the census count each request and each refusal; at v0.2 nothing writes them. collect writes `spot_checks_day` from v0.2 ([collect.md#spot-checks](collect.md#spot-checks)). From v0.3 the `checks` rows of collect and census also hold every new connection ([#census-tables](#census-tables)), and the refusal measure reads those ([collect.md#limits](collect.md#limits)).
@@ -1296,7 +1328,7 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: the cursors stay behind and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`own_events`, `own_event_send`)
+Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `wanted_count`, `governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`own_events`, `own_event_send`)
 
 `host` holds only its identity columns, and its key (`id`) and `name` are settled at the tag `0.10.0` and frozen at v1.0. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 
@@ -1553,10 +1585,10 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 
 | View | Type | Columns | Rules |
 |---|---|---|---|
-| `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, sig, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `sig` in lower-case hex, NULL at `meta`; `tags` is `[]` at `meta`; the three marks from [#current-state](#current-state) (v0.4) |
+| `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, sig, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `sig` in lower-case hex, NULL at `meta`; at `meta` `tags` holds the two tags that the level keeps ([#levels](#levels)); the three marks from [#current-state](#current-state) (v0.4) |
 | `bb.sighting` | scan | `id, created_at, kind, relay_url, method, access, src, first_seen, ins` | one row per (id, canonical relay, method, access, `src`), `min(first_seen)` over the addresses mapped to the relay; `method` is the base method (`live`, `req`, `neg`, `import`) and `access` is `anon` or `auth` (from the `*_auth` values); `src = 0` is local, any other value names the import |
 | `bb.relay` | scan | `relay_id, url, canonical_url, network, state, state_reason, health, round_outcome, alias_of_url, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (state `''` when the relay has no log row, such as an import pseudo relay); `state_reason` is the reason of the latest row that changed the state (`down-7d` or `refused-30d` for a `dormant` relay); `canonical_url` from the loaded relay map |
-| `bb.coverage(relay_url, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a removed window is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there) |
+| `bb.coverage(relay_url, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a month that a `months`, `provenance` or `keep` row removed is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there); the other forms remove some events of a window, and it stays covered |
 | `bb.relay_check_latest` | scan | `relay_url, type, at, status, reason, ms, health` | from `relay_latest`; host checks joined to each relay of the host |
 | `bb.relay_health_day` | scan | `relay_url`, then the columns of `relay_health_day` after `relay` | from `relay_health_day`, the relay as canonical URL (v0.5) |
 | `bb.event_by_id(id)` | lookup | as `bb.event` | through `id_index` (up to 8 rows of one 8-byte prefix), then the `events` key range of each row (kind, `pk4` as the pubkey prefix, `created_at`); the full id decides |
@@ -1628,7 +1660,7 @@ COMMENT 'One row per event, canonical relay, method, access and source; first_se
 
 CREATE VIEW bb.current_profile AS
 SELECT lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at, lower(hex(e.id)) AS id,
-       (toString(e.id), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')
+       (substring(e.id, 1, 32), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')   -- toString drops trailing zero bytes
          OR (a.target != '' AND a.del_ca >= e.created_at) AS deleted,
        if(e.level = 'full', e.content, NULL) AS content, e.tags AS tags
 FROM bigbrotr.events AS e FINAL
@@ -1666,7 +1698,7 @@ Every version is kept and marked. The views show the current version.
 | Vanish (kind 62) | NIP-62: the request names the relays it is for in `relay` tags, or `ALL_RELAYS`. With `ALL_RELAYS` it marks every event of that author with `created_at` at or before the request (`vanished`). With a list of relays it marks those events only in the reads about those relays (presence and deletion compliance), never for the whole archive. A request with no `relay` tag is invalid (NIP-62: it "MUST include at least one `relay` value") and marks nothing. `deletion` keeps the scope of each request ([statistics.md#deletion](statistics.md#deletion)). |
 | Expiration (NIP-40) | Marks the event when its `expiration` tag is in the past at read time. A huge value never wraps: it is read as `UInt64`, saturated. |
 | Order | Winner first, then deletion and expiration marks. Marks are computed at read time; nothing is deleted. |
-| Levels | Replaceable coordinates work at every level. Addressable coordinates need `d`, so they need `lean` or `full`. Deletion marks need kind 5 (and vanish marks kind 62) at `lean` or `full`; `config check` warns when either is below `lean` while replaceable or addressable kinds are kept ([config.md#config-check](config.md#config-check)). |
+| Levels | Coordinates and the mark `expired` work at every level: `meta` keeps the tags `d` and `expiration` ([#levels](#levels)). Deletion marks need kind 5 (and vanish marks kind 62) at `lean` or `full`; `config check` warns when either is below `lean` while replaceable or addressable kinds are kept ([config.md#config-check](config.md#config-check)). |
 | Where marks show | `bb.event`, `bb.event_by_id` and every export carry `deleted`, `expired` and `vanished` (v0.4). |
 
 Two paths:

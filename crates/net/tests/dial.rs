@@ -274,13 +274,44 @@ mod dial {
 
     #[tokio::test]
     async fn vector_overlay_never_resolved() {
-        // Before v0.5 an overlay URL is refused before any dial; its name never reaches a resolver.
+        // The guard gives an overlay name no address, and its name never reaches a resolver.
         let table = Table::new(&[(ONION, &["93.184.215.14"])]);
         for scheme in ["ws", "wss"] {
             let got = resolve(&Guard::strict(), &format!("{scheme}://{ONION}"), &table).await;
             assert_eq!(got, Err(DialError::NotApplicable));
         }
         assert_eq!(table.asked(ONION), 0);
+    }
+
+    /// The row "`x.onion` with Tor off" of census.md#dial-guard: not dialled. The resolver would answer with the
+    /// address of a listener, which gets no connection, and the budget counts none.
+    #[tokio::test]
+    async fn onion_with_tor_off() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (table, budget) = (Table::new(&[(ONION, &["127.0.0.1"])]), budget());
+        let mut counted = budget.new_connections();
+        for scheme in ["ws", "wss"] {
+            let relay = url(&format!("{scheme}://{ONION}:{port}"));
+            for kind in [Kind::Live, Kind::Other] {
+                let failed = dial(
+                    &relay,
+                    &Guard::default(),
+                    &table,
+                    &budget,
+                    kind,
+                    MESSAGE_MAX,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(failed.reason, DialError::NotApplicable);
+                assert_eq!(failed.reason.reason(), CheckReason::NotApplicable);
+                assert_eq!((failed.phases, failed.at_ms), (Default::default(), None));
+            }
+        }
+        assert_eq!(table.asked(ONION), 0);
+        assert!(counted.try_recv().is_err(), "a connection was counted");
+        no_more_connections(listener);
     }
 
     // The three NIP-11 redirect rows (v0.5). Between two requests `fetch` runs `HttpUrl::redirect` on the answer,
@@ -819,7 +850,7 @@ mod dial {
         .await
         .unwrap()
         .socket;
-        assert_eq!(socket.peer, at);
+        assert_eq!(socket.peer, Some(at));
         // The send buffer of docs/spec/flow.md#path, step 2: 1 MiB, never the unbounded library default.
         assert_eq!(socket.ws.get_config().max_write_buffer_size, 1024 * 1024);
         socket.ws.close(None).await.unwrap();
@@ -1024,8 +1055,8 @@ mod dial {
         )
         .await
         .unwrap();
-        assert_eq!(dialed.family, Family::V4);
-        assert_eq!(dialed.socket.peer, v4);
+        assert_eq!(dialed.family, Some(Family::V4));
+        assert_eq!(dialed.socket.peer, Some(v4));
         let phases = dialed.phases;
         assert!(phases.dns_ms.is_some(), "{phases:?}");
         assert_eq!(phases.tls_ms, None, "ws has no TLS");
@@ -1298,7 +1329,7 @@ mod dial {
         let guard = Guard::default().with_roots(common::tls::roots());
         let (got, front, _net, corpus) = dial_the_front(&guard).await;
         let mut socket = got.unwrap().socket;
-        assert_eq!(socket.peer, front.addr);
+        assert_eq!(socket.peer, Some(front.addr));
         assert!(
             matches!(socket.ws.get_ref().get_ref(), MaybeTlsStream::Rustls(_)),
             "not a TLS socket"
