@@ -5,9 +5,9 @@ use bigbrotr_store::testkit::TempDb;
 use crate::fixture::{self, AT, C1, E1, E2, E4, E5, E7, E8, F1, HOUR, INS, S0};
 
 /// One answer: relay, presence, reason, absent_as_of in ms, proof.
-type Answer = (String, String, String, Option<i64>, String);
+pub(crate) type Answer = (String, String, String, Option<i64>, String);
 
-async fn presence_of(db: &TempDb, id: &str, at: i64) -> Vec<Answer> {
+pub(crate) async fn presence_of(db: &TempDb, id: &str, at: i64) -> Vec<Answer> {
     db.clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             db,
@@ -21,7 +21,7 @@ async fn presence_of(db: &TempDb, id: &str, at: i64) -> Vec<Answer> {
         .unwrap()
 }
 
-async fn presence(db: &TempDb, relay: &str, id: &str, at: i64) -> Vec<Answer> {
+pub(crate) async fn presence(db: &TempDb, relay: &str, id: &str, at: i64) -> Vec<Answer> {
     db.clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             db,
@@ -35,7 +35,7 @@ async fn presence(db: &TempDb, relay: &str, id: &str, at: i64) -> Vec<Answer> {
         .unwrap()
 }
 
-fn answer(
+pub(crate) fn answer(
     relay: &str,
     presence: &str,
     reason: &str,
@@ -613,5 +613,101 @@ async fn presence_reads_kind_runs() {
             answer(&url, "unknown", "not_provable", None, &proof)
         };
         assert_eq!(presence(&db, &url, E1, AT).await, [want], "{note}");
+    }
+}
+
+/// The proof of a removal, as the views write it: the `prune_log` row `id`, started at `at` ms.
+pub(crate) fn removal(id: u64, what: &str, at: i64) -> String {
+    format!(r#"{{"prune":{{"id":{id},"what":"{what}","at_ms":{at}}}}}"#)
+}
+
+/// A version of the `prune_log` row `id`, started at `at` ms: `running` at step 2, then `done`, which wins the merge.
+async fn prune_row(db: &TempDb, id: u64, at: i64, what: &str, arg: &str, state: &str) {
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO prune_log VALUES ({id}, fromUnixTimestamp64Milli({at}), '{what}', {arg}, ['sightings'], \
+             '{state}', if('{state}' = 'done', 3, 2), 1, \
+             fromUnixTimestamp64Milli({at} + if('{state}' = 'done', 2, 1)))"
+        ))
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property (race): beside a `running` row of a window, a sighting of its start day is `removed`, as the action can
+// still delete it, and one of a later insert day is served. Once the row is `done`, each sighting that the record
+// still holds was written after the delete, so one of the start day is served too; a relay with none stays `removed`.
+// E1, of 2026-11, has a sighting on a of the insert day INS, one on b of the day after, and none on c, whose session
+// covered it. Source of truth: docs/spec/data.md#presence (removed data), the fixture and the rows written here.
+#[tokio::test]
+async fn presence_beside_a_running_prune() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    let at = i64::from(INS) * 86_400_000 + HOUR;
+    let relays = ["wss://a.example", "wss://b.example", "wss://c.example"];
+    let removed = |relay| answer(relay, "unknown", "removed", None, &removal(2, "keep", at));
+    let served = |relay, method, first_seen| {
+        answer(relay, "served", "", None, &sighting(method, 0, first_seen))
+    };
+    let [a, b, c] = relays;
+    for (state, on_a) in [("running", removed(a)), ("done", served(a, "live", F1))] {
+        prune_row(&db, 2, at, "keep", "'[202611]'", state).await;
+        let mut rows = presence_of(&db, E1, AT).await;
+        rows.retain(|r| relays.contains(&r.0.as_str()));
+        assert_eq!(
+            rows,
+            [on_a, served(b, "req", F1 + 2_000), removed(c)],
+            "{state}"
+        );
+    }
+}
+
+// Property (hostile, restricted): the views find an id at each end of a list of 100,000 ids, and a kind in a list of
+// 65,532, as `reader` with its limits; an event whose id and kind the lists lack keeps its answer; and an id parameter
+// that is no id, but is a part of the text of `arg`, names no event. Source of truth: the arg shapes of
+// docs/spec/data.md#small-record and the lists written here.
+#[tokio::test]
+async fn presence_reads_large_prune_lists() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    reader_with_its_profile(&db).await;
+    let at = AT - HOUR;
+    let c = "wss://c.example";
+    let before = presence(&db, c, E2, AT).await;
+    let ids = format!(
+        "concat('[\"', arrayStringConcat(arrayPushBack(arrayMap(n -> lower(hex(SHA256(toString(n)))), \
+         range(99999)), '{E1}'), '\",\"'), '\"]')"
+    );
+    prune_row(&db, 2, at, "id", &ids, "done").await;
+    let kinds = "concat('{\"kinds\":', toString(range(4, 65536)), ',\"before\":202612}')";
+    prune_row(&db, 3, at, "kind", kinds, "done").await;
+
+    assert_eq!(
+        presence(&db, c, E1, AT).await,
+        [answer(c, "unknown", "removed", None, &removal(2, "id", at))]
+    );
+    assert_eq!(
+        presence(&db, c, E4, AT).await,
+        [answer(
+            c,
+            "unknown",
+            "removed",
+            None,
+            &removal(3, "kind", at)
+        )]
+    );
+    assert_eq!(presence(&db, c, E2, AT).await, before);
+    let first = "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9";
+    assert_eq!(
+        presence(&db, c, first, AT).await,
+        [answer(c, "unknown", "removed", None, &removal(2, "id", at))],
+        "SHA-256 of 0, the first id of the list, which the record does not hold"
+    );
+    for text in ["", "\",\"", &first[..62], &format!("{first}\",\"")] {
+        assert_eq!(
+            presence_of(&db, text, AT).await,
+            Vec::<Answer>::new(),
+            "{text}"
+        );
     }
 }
