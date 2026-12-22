@@ -565,6 +565,7 @@ async fn unserved_id_covers_window() {
         credit: 1,
         slots: 1,
         memory: u64::MAX,
+        floor: 0,
         density: Vec::new(),
     };
 

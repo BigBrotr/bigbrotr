@@ -18,6 +18,7 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
 use super::backup::{DEC, clean, files, id_of, insert, plan, start, target};
+use super::compact::ROOM;
 use super::doctor::within;
 use super::governor::with_go_ahead;
 use super::record;
@@ -368,6 +369,7 @@ async fn cancelled_piece_read_starts_no_base() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_verify_step_proves_nothing() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     insert(&db, DEC, 2_000, 0).await;
     run(db.store(), &target, plan(start())).await.unwrap();
@@ -377,6 +379,7 @@ async fn cancelled_verify_step_proves_nothing() {
     let work = Box::pin(verify::run(&store, &target, None, Scope::Next, &step));
     let (ended, found, left) = Box::pin(with_go_ahead(
         &db,
+        &collect,
         cancel_during(&db, &store, "verify", work),
     ))
     .await;
@@ -392,6 +395,7 @@ async fn cancelled_verify_step_proves_nothing() {
     assert_eq!(proofs, 0);
     let again = with_go_ahead(
         &db,
+        &collect,
         verify::run(db.store(), &target, None, Scope::Next, &v()),
     )
     .await
@@ -430,16 +434,17 @@ fn kind_of(query: &str) -> Option<&'static str> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_bulk_statement_has_an_id() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     record(&db, &synthetic(20)).await;
     run(db.store(), &target, plan(start())).await.unwrap();
-    with_go_ahead(&db, async {
+    with_go_ahead(&db, &collect, async {
         verify::run(db.store(), &target, None, Scope::All, &v())
             .await
             .unwrap()
             .into_doc()
             .unwrap();
-        rebuild::run(db.store(), Locator::Tags, &mut |_| {})
+        rebuild::run(db.store(), Locator::Tags, ROOM, &mut |_| {})
             .await
             .unwrap();
     })

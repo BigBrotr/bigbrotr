@@ -269,8 +269,8 @@ struct Tapped {
     /// Each page of the sweep that the runner read (its event `sweep page`): the plan step, the rows read, the ids
     /// that it gave the fetch.
     pages: Vec<(u64, u64, u64)>,
-    /// Each other log line of the runner: its message and its number fields.
-    log: Vec<(String, BTreeMap<&'static str, u64>)>,
+    /// Each other log line of the runner: the plan step, its message and its number fields.
+    log: Vec<(u64, String, BTreeMap<&'static str, u64>)>,
 }
 
 /// Gives `Tapped::pages` each `sweep page` event of the runner, with the plan step at that event, and `Tapped::log`
@@ -297,12 +297,12 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Pages {
         }
         let mut f = Fields::default();
         event.record(&mut f);
+        let step = self.steps.load(Ordering::SeqCst);
         let mut tapped = self.tapped.lock().unwrap();
         if f.0 == "sweep page" {
-            let step = self.steps.load(Ordering::SeqCst);
             tapped.pages.push((step, f.1["rows"], f.1["given"]));
         } else {
-            tapped.log.push((f.0, f.1));
+            tapped.log.push((step, f.0, f.1));
         }
     }
 }
@@ -386,6 +386,8 @@ struct Role {
     /// The relays whose host pause runs at each step, by step, on the clock of that step.
     paused_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
+    /// The permit pool of the actors.
+    pool: Pool,
     /// The history credit of the pool: at 0 the plan starts no session.
     credit: bigbrotr_core::permit::Credit,
     runner_stop: oneshot::Sender<()>,
@@ -456,7 +458,7 @@ impl Role {
         let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
-        let (hub, toward) = Hub::new();
+        let (hub, toward, checks) = Hub::new();
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
@@ -796,7 +798,7 @@ impl Role {
             tapped: Arc::clone(&tapped),
             steps: Arc::clone(&steps),
         });
-        let runner = tokio::spawn(runner.run(runner_stopped).with_subscriber(pages));
+        let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(pages));
         Role {
             acks,
             keys: waiting,
@@ -814,6 +816,7 @@ impl Role {
             paused_at,
             actors,
             credit: pool.credit(),
+            pool,
             runner_stop,
             runner,
             stopping,

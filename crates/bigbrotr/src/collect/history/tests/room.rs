@@ -6,16 +6,21 @@
 use bigbrotr_core::Class;
 use bigbrotr_replay::fixtures;
 
-use super::asks::{covered_from, steps_on, write_class};
+use super::asks::{covered_from, runner_alone, steps_on, write_class};
 use super::*;
 
 const DAY: u64 = 86_400;
+/// 2023-11-16 00:00 UTC: the middle of the month.
+const NOV_16: u64 = NOV_1 + 15 * DAY;
 /// What an id of a loaded window takes: 64 B in the map and 48 B in the list (docs/spec/collect.md#dedupe-map).
 const ID: u64 = 112;
 /// What an id of a day takes in the two reads that the sessions of a window can run beside it: 48 B in each list.
 const READ: u64 = 96;
 /// The events of one day of `november`.
 const A_DAY: u64 = 20;
+/// Half of `november` with the two reads of a day: a day more than the reads take, as the runner takes the ids of one
+/// of its counts as evenly spread.
+const HALF: u64 = 15 * A_DAY * ID + (A_DAY + 1) * READ;
 
 fn event(created_at: u64, n: u64) -> Event {
     let keys = fixtures::keys();
@@ -60,15 +65,28 @@ async fn two_relays(
     (net, relays)
 }
 
+/// The log lines `what` of the runner so far, in order: the plan step and the number fields.
+fn lines(role: &Role, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
+    let tapped = role.tapped.lock().unwrap();
+    let of_it = tapped.log.iter().filter(|(_, message, _)| message == what);
+    of_it.map(|(step, _, f)| (*step, f.clone())).collect()
+}
+
 /// The windows of history that the runner opened and closed so far, in order: `(opened, t_from, t_to)`.
 fn windows(role: &Role) -> Vec<(bool, u64, u64)> {
     let tapped = role.tapped.lock().unwrap();
-    let of = |(what, f): &(String, BTreeMap<&str, u64>)| match what.as_str() {
+    let of = |(_, what, f): &(u64, String, BTreeMap<&str, u64>)| match what.as_str() {
         "history window opens" => Some((true, f["t_from"], f["t_to"])),
         "history window closes" => Some((false, f["t_from"], f["t_to"])),
         _ => None,
     };
     tapped.log.iter().filter_map(of).collect()
+}
+
+/// The windows that `log` opened in 2023-11, in order.
+fn opened_in_november(log: &[(bool, u64, u64)]) -> Vec<(u64, u64)> {
+    let opened = log.iter().filter(|(o, from, _)| *o && *from < DEC_1);
+    opened.map(|&(_, from, to)| (from, to)).collect()
 }
 
 /// The most bytes that the windows of `log` held at one time, for the ids of `events`, with two reads of the fullest
@@ -97,25 +115,16 @@ fn most_held(log: &[(bool, u64, u64)], events: &[Event]) -> u64 {
     most
 }
 
-/// Runs history over 2023-11 on two relays with `left` bytes for the open windows, until each relay has a closed
-/// session over every second of the month and a sighting of each event. Returns the log of the windows, the written
-/// windows of the sessions of each relay in the month, and the events.
-async fn walk_november(left: u64) -> (Vec<(bool, u64, u64)>, Vec<Vec<(u64, u64)>>, Vec<Event>) {
-    let db = TempDb::new().await;
-    let events = november();
-    stored_elsewhere(&db, &events).await;
-    let (_net, relays) = two_relays(&db, &events).await;
-    let wiring = Wiring {
-        room: Room {
-            // The ids of a closed window that the stage saw stay 48 h in the map, as arrivals.
-            arrival: u64::try_from(events.len()).unwrap() * 64,
-            windows: left,
-        },
-        ..Wiring::default()
-    };
-    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+/// Waits until each relay has a closed session over every second of 2023-11 and a sighting of each event, and stops
+/// the role. Returns the written windows of the sessions of each relay in the month.
+async fn covered_november(
+    db: &TempDb,
+    mut role: Role,
+    relays: &[(RelayId, RelayUrl)],
+    events: &[Event],
+) -> (Vec<(bool, u64, u64)>, Vec<Vec<(u64, u64)>>) {
     role.until("a session over each second of the month", || async {
-        let written = written(&db).await;
+        let written = written(db).await;
         relays.iter().all(|(r, _)| {
             written
                 .get(&r.0)
@@ -123,18 +132,18 @@ async fn walk_november(left: u64) -> (Vec<(bool, u64, u64)>, Vec<Vec<(u64, u64)>
         })
     })
     .await;
-    let ids = hex_ids(&events);
+    let ids = hex_ids(events);
     role.until("a sighting of each event on each relay", || async {
         let mut all = true;
-        for (r, _) in &relays {
-            all &= sighted(&db, *r).await == ids;
+        for (r, _) in relays {
+            all &= sighted(db, *r).await == ids;
         }
         all
     })
     .await;
     let log = windows(&role);
     role.stop().await;
-    let written = written(&db).await;
+    let written = written(db).await;
     let sessions = relays
         .iter()
         .map(|(r, _)| {
@@ -142,35 +151,122 @@ async fn walk_november(left: u64) -> (Vec<(bool, u64, u64)>, Vec<Vec<(u64, u64)>
             ws.copied().collect()
         })
         .collect();
-    (log, sessions, events)
+    (log, sessions)
 }
 
-// scheduler::windows_fit_the_map. Property: with less memory left than the load of a month, the plan opens the month
-// in smaller windows, never holds more than that memory with a read of a session start and one of a spot check beside
-// them, and the sessions of a paged and of a NIP-77 relay still cover the whole month, each second once. Race: windows
-// close and open while sessions of the other relay run. Sources of truth: docs/spec/collect.md#dedupe-map (64 B and
-// 48 B an id; a window that does not fit is split), the seconds of the events of the test, `sessions FINAL`.
+/// The role on `relays` from 2023-11-01 with `windows` bytes for the open windows. The map holds no other id: a copy of
+/// a history session holds its id only by the window. The paged relay stays in its session over 2023-11-30, so in the
+/// window of it, until the test releases it.
+async fn held_in_november(
+    db: &TempDb,
+    relays: &[(RelayId, RelayUrl)],
+    step_s: u64,
+    windows: u64,
+) -> Role {
+    let wiring = Wiring {
+        step_s,
+        hold_from: vec![(relays[0].0, Trigger::Check(DEC_1 - DAY))],
+        room: Room {
+            arrival: 0,
+            windows,
+        },
+        ..Wiring::default()
+    };
+    Role::start_with(db, relays, NOV_1, wiring).await
+}
+
+// scheduler::windows_fit_the_map. Property: with memory left for half of a month, the plan opens the month in two
+// windows, one after the other. While the first one is open the relay that is done with it waits, with one log line,
+// and no window opens beside it; when it closes, the second opens whole at once, in the memory of the ids that the
+// first gave back. The sessions of a paged and of a NIP-77 relay cover the whole month, each second once. Race: the
+// NIP-77 relay needs the second below the window that the paged relay still holds. Sources of truth:
+// docs/spec/collect.md#dedupe-map (64 B and 48 B an id; "The memory left"), the seconds of the events of the test,
+// `sessions FINAL`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn windows_fit_the_map() {
-    let left = 20_000;
-    let (log, sessions, events) = walk_november(left).await;
-    let month = u64::try_from(events.len()).unwrap() * ID;
-    assert!(month > 3 * left);
-    assert!(most_held(&log, &events) <= left, "{log:?}");
-    assert!(most_held(&log, &events) > 0, "{log:?}");
-    let opened: Vec<_> = log.iter().filter(|(o, ..)| *o).collect();
-    for ws in &sessions {
-        assert!(ws.len() >= 4, "{ws:?}");
-        for pair in ws.windows(2) {
-            assert_eq!(pair[0].1, pair[1].0, "{ws:?}");
-        }
-        for (from, to) in ws {
-            assert!(
-                opened.iter().any(|(_, f, t)| f <= from && to <= t),
-                "the session {from}..{to} is in no window of {opened:?}"
-            );
-        }
+    let db = TempDb::new().await;
+    let events = november();
+    stored_elsewhere(&db, &events).await;
+    let (_net, relays) = two_relays(&db, &events).await;
+    let mut role = held_in_november(&db, &relays, STEP_S, HALF).await;
+    let waiting = |role: &Role| lines(role, "history waits for memory of the dedupe map");
+    let lines_of = Arc::clone(&role.tapped);
+    role.until("a relay waits for memory", || {
+        let tapped = lines_of.lock().unwrap();
+        let waits = tapped.log.iter().any(|(_, _, f)| f.contains_key("second"));
+        async move { waits }
+    })
+    .await;
+    steps_on(&mut role, 5).await;
+    assert_eq!(opened_in_november(&windows(&role)), [(NOV_16, DEC_1)]);
+    let told = waiting(&role);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let line = &told[0].1;
+    assert_eq!(line["relay"], u64::from(relays[1].0.0));
+    assert_eq!((line["second"], line["bytes"]), (NOV_16 - 1, ID));
+    assert!(line["left"] < ID, "{line:?}");
+
+    role.release(relays[0].0);
+    let (log, sessions) = covered_november(&db, role, &relays, &events).await;
+    let in_november: Vec<_> = log.iter().filter(|(_, from, _)| *from < DEC_1).collect();
+    let [first, second] = [(NOV_16, DEC_1), (NOV_1, NOV_16)];
+    assert_eq!(
+        in_november[..3],
+        [
+            &(true, first.0, first.1),
+            &(false, first.0, first.1),
+            &(true, second.0, second.1)
+        ]
+    );
+    assert!((1..=HALF).contains(&most_held(&log, &events)), "{log:?}");
+    assert_eq!(sessions, [[second, first], [second, first]]);
+}
+
+// scheduler::cut_waits_for_the_floor. Property: while a window holds all but less than 1/16 of the memory, a relay that
+// is ahead gets no run of ever smaller windows: a range is cut at most once in 30 min of the plan's clock. It does not
+// wait for ever either: after that time it gets a window that fits in what is left, though nothing was freed. The log
+// names the 1/16 that it waits for. Source of truth: docs/spec/collect.md#dedupe-map ("The least size of a cut"), with
+// 1/16 and 1,800 s by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cut_waits_for_the_floor() {
+    let db = TempDb::new().await;
+    let events = november();
+    stored_elsewhere(&db, &events).await;
+    let (_net, relays) = two_relays(&db, &events).await;
+    // Beside the window of the paged relay: room for about half a day, and less than 1/16.
+    let room = HALF + 1_500;
+    let mut role = held_in_november(&db, &relays, 60, room).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until(
+        "two windows beside the held one, and a wait for the floor",
+        || {
+            let tapped = tapped.lock().unwrap();
+            let below = |f: &BTreeMap<&str, u64>| f.get("t_to").is_some_and(|&to| to <= NOV_16);
+            let opens = |what: &str, f| what == "history window opens" && below(f);
+            let beside = tapped
+                .log
+                .iter()
+                .filter(|(_, what, f)| opens(what, f))
+                .count();
+            let told = tapped.log.iter().any(|(_, _, f)| {
+                f.contains_key("second") && f["bytes"] == room / 16 && f["left"] < room / 16
+            });
+            async move { beside >= 2 && told }
+        },
+    )
+    .await;
+    let opened: Vec<(u64, u64)> = lines(&role, "history window opens")
+        .into_iter()
+        .filter(|(_, f)| f["t_from"] < DEC_1)
+        .map(|(step, f)| (role.plan_s(step), f["t_to"] - f["t_from"]))
+        .collect();
+    assert_eq!(opened[0].1, 15 * DAY, "{opened:?}");
+    for pair in opened.windows(2) {
+        assert!(pair[1].0 - pair[0].0 >= 1_800, "{opened:?}");
+        assert!(pair[1].1 >= DAY / 4, "{opened:?}");
     }
+    role.release(relays[0].0);
+    role.stop().await;
 }
 
 // scheduler::whole_month_when_it_fits. Property: with memory left for the load of a month and the two reads of a day
@@ -178,17 +274,28 @@ async fn windows_fit_the_map() {
 // month but not for the reads, it opens more than one. Sources of truth: as `windows_fit_the_map`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn whole_month_when_it_fits() {
-    let month = u64::try_from(november().len()).unwrap() * ID;
-    // A day more than the reads take: the runner takes the ids of one of its counts as evenly spread.
-    let reads = (A_DAY + 1) * READ;
-    let (fits, less) = tokio::join!(walk_november(month + reads), walk_november(month));
-    let of_november = |log: &[(bool, u64, u64)]| -> Vec<(u64, u64)> {
-        let opened = log.iter().filter(|(o, from, _)| *o && *from < DEC_1);
-        opened.map(|&(_, from, to)| (from, to)).collect()
+    let walk = |windows| async move {
+        let db = TempDb::new().await;
+        let events = november();
+        stored_elsewhere(&db, &events).await;
+        let (_net, relays) = two_relays(&db, &events).await;
+        let wiring = Wiring {
+            room: Room {
+                arrival: 0,
+                windows,
+            },
+            ..Wiring::default()
+        };
+        let role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+        let (log, sessions) = covered_november(&db, role, &relays, &events).await;
+        assert!(most_held(&log, &events) <= windows, "{log:?}");
+        (opened_in_november(&log), sessions)
     };
-    assert_eq!(of_november(&fits.0), [(NOV_1, DEC_1)]);
+    let month = 30 * A_DAY * ID;
+    let (fits, less) = tokio::join!(walk(month + (A_DAY + 1) * READ), walk(month));
+    assert_eq!(fits.0, [(NOV_1, DEC_1)]);
     assert_eq!(fits.1, [[(NOV_1, DEC_1)], [(NOV_1, DEC_1)]]);
-    assert!(of_november(&less.0).len() > 1, "{:?}", less.0);
+    assert!(less.0.len() > 1, "{:?}", less.0);
 }
 
 // scheduler::full_second_stops_no_other_relay. Property: hostile: one second of 2023-11 has more ids than the memory
@@ -207,7 +314,7 @@ async fn full_second_stops_no_other_relay() {
     let left = 60 * (ID + READ) - 1;
     let wiring = Wiring {
         room: Room {
-            arrival: 60 * 64,
+            arrival: 0,
             windows: left,
         },
         ..Wiring::default()
@@ -228,8 +335,11 @@ async fn full_second_stops_no_other_relay() {
     );
     let told: Vec<BTreeMap<&str, u64>> = {
         let tapped = role.tapped.lock().unwrap();
-        let of_it = tapped.log.iter().filter(|(_, f)| f.contains_key("second"));
-        of_it.map(|(_, f)| f.clone()).collect()
+        let of_it = tapped
+            .log
+            .iter()
+            .filter(|(_, _, f)| f.contains_key("second"));
+        of_it.map(|(_, _, f)| f.clone()).collect()
     };
     let line = BTreeMap::from([
         ("relay", u64::from(stopped.0)),
@@ -261,4 +371,50 @@ fn two_reads_of_the_densest_day() {
     assert_eq!(beside(&[(w(5, 6), 7 * ID)], w(0, 31 * DAY)), 7 * READ);
     assert_eq!(beside(&[(w(0, DAY), 0)], w(0, DAY)), 0);
     assert_eq!(beside(&[], w(0, DAY)), 0);
+}
+
+// Property: the other entries of the map lower the memory left by 64 B each above the 48 h part of the share, by nothing
+// up to it, and never below 0. Source of truth: docs/spec/collect.md#dedupe-map ("The memory left").
+#[tokio::test]
+async fn other_entries_lower_the_memory_left() {
+    let db = TempDb::new().await;
+    let (net, _) = two_relays(&db, &[]).await;
+    let (mut runner, _reports, _) = runner_alone(&db, &net, None).await;
+    runner.setup.room = Room {
+        arrival: 10 * 64,
+        windows: 1_000,
+    };
+    let mut entries = 0;
+    for (up_to, left) in [(0, 1_000), (10, 1_000), (11, 936), (14, 744), (40, 0)] {
+        while entries < up_to {
+            let id = event(NOV_1, entries);
+            assert!(admit::write_map(&runner.parts.map).skip(&id, now_ms()));
+            entries += 1;
+        }
+        assert_eq!(runner.memory_left(), left, "{up_to} entries");
+    }
+}
+
+// Property: what the role gives the runner is two rows of the collector share: the 48 h map, and what the pools leave of
+// the rest. Source of truth: the column "Load test machine" of docs/spec/flow.md#permits, in MB: 1,280 of map; a rest of
+// 2,150 less 34, 269 and 269 gives the 1.58 GB "left for open windows".
+#[test]
+fn room_of_the_collector_share() {
+    let share = config::Collect {
+        socket_room: 3_600,
+        live: 2_000,
+        history_pool: 1_600,
+        events_per_day: 10_000_000,
+        map_bytes: 1_280,
+        rest: 2_150,
+        live_bytes: 34,
+        history_cap: 269,
+        cold_total: 269,
+        cold_per_relay: 32,
+    };
+    let room = Room {
+        arrival: 1_280,
+        windows: 1_578,
+    };
+    assert_eq!(Room::of(&share), room);
 }

@@ -1,7 +1,7 @@
 //! The live filter and the brakes of a live socket as pure state on an injected clock (docs/spec/collect.md#live):
-//! the kinds that the live `REQ` asks for, the token bucket of a relay, and the spans in which the actor did not read
-//! the socket, with the pause limit and the 60 s restart. No socket, no task: the actor gives each the time of its
-//! clock (`addr::Clock::now`) and asks what to do.
+//! the kinds that the live `REQ` asks for, whether an answer to `limit:0` is a page of the store, the token bucket of a
+//! relay, and the spans in which the actor did not read the socket, with the pause limit and the 60 s restart. No
+//! socket, no task: the actor gives each the time of its clock (`addr::Clock::now`) and asks what to do.
 
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
@@ -18,6 +18,32 @@ pub const KEPT_MAX: usize = 64;
 /// absence unknown, never a skipped kind as kept. So the note is at most 907 B: 64 runs of at most 13 B
 /// (`[65534,65535]`), 63 commas, 2 brackets and the 10 B of `"skipped":`.
 pub const RUNS_MAX: usize = 64;
+
+/// An event of an answer to `{"limit":0}` created more than this before it arrives counts as one of the store of the
+/// relay (start value).
+pub const STORED_AGE_S: u64 = 120;
+/// With this many such events in the first 30 s of the answer, the relay sent a page of its store (start value). Fewer
+/// show nothing: a relay that obeys can send its `EOSE` late or never and pass on live events meanwhile, old ones too.
+pub const STORED_EVENTS: u64 = 200;
+
+/// The old events of one answer to `{"limit":0}`, which show whether the relay ignores the `limit`
+/// (docs/spec/collect.md#live). The caller gives it only the events of the first 30 s after the request.
+#[derive(Debug, Default)]
+pub struct Stored(u64);
+
+impl Stored {
+    /// An event created at `created_at` (`None`: not known, as it failed admission) that arrived at `now_s`.
+    pub fn event(&mut self, created_at: Option<u64>, now_s: u64) {
+        if created_at.is_some_and(|at| at.saturating_add(STORED_AGE_S) < now_s) {
+            self.0 = self.0.saturating_add(1);
+        }
+    }
+
+    /// The relay ignores `limit:0`.
+    pub fn is_page(&self) -> bool {
+        self.0 >= STORED_EVENTS
+    }
+}
 
 /// What a `REQ` asks for, by the kind policy (docs/spec/collect.md#live, "The filter"), and the note of the `filter`
 /// column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions): `of` for the requests of the live

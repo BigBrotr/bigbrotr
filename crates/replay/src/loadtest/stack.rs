@@ -577,7 +577,7 @@ impl Stack {
     }
 
     /// The ClickHouse of the stack as `reader`, whose password migrate sets to the one of its engine URL when no
-    /// secret file names another (migrations/clickhouse/0006_reader.sql).
+    /// secret file names another (migrations/clickhouse/0001_record.sql).
     pub fn reader_url(&self) -> String {
         format!("http://reader:bigbrotr@127.0.0.1:{}", self.ch_port)
     }

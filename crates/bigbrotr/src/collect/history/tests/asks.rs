@@ -680,14 +680,14 @@ async fn recovery_window_hostile() {
 
 /// A runner with no task of its own on the relays of `net`, each with its actor, and `since`: the test runs its steps.
 /// The reports of the actors wait unread in the returned channel.
-async fn runner_alone(
+pub(super) async fn runner_alone(
     db: &TempDb,
     net: &bigbrotr_replay::Handle,
     since: Option<u64>,
 ) -> (Runner, mpsc::Receiver<Report>, Vec<RelayId>) {
     let relays = super::relays(db, net).await;
     let map = admit::SharedMap::default();
-    let (hub, toward) = Hub::new();
+    let (hub, toward, _) = Hub::new();
     let ids: Arc<dyn Ids> = Arc::new(StoreIds {
         block: tokio::sync::Mutex::new(db.writer().await.session_ids()),
     });

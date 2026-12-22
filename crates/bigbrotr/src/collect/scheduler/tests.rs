@@ -110,6 +110,7 @@ async fn overflow_window_covers() {
             credit: 1,
             slots: 2,
             memory: u64::MAX,
+            floor: 0,
             density: Vec::new(),
         });
         if open.is_empty() && steps.is_empty() {

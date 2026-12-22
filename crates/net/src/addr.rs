@@ -341,8 +341,10 @@ struct Host {
     requests: Window,
     connections: Hourly,
     ceiling: Ceiling,
-    /// The last pause; its `wait_s` is the wait of the run of refusals, 0 after a success.
+    /// The last pause; its `wait_s` is the wait of the run of refusals.
     pause: Option<Pause>,
+    /// A request to the host succeeded since that pause began (`Table::on_success`).
+    answered: bool,
     /// The host counts in `bb_net_hosts_paused`.
     counted: bool,
     /// Live connections that wait for room on this host: the host keeps that many places from other connections.
@@ -360,6 +362,7 @@ impl Default for Host {
                 since: Duration::ZERO,
             },
             pause: None,
+            answered: false,
             counted: false,
             live_waiting: 0,
         }
@@ -376,6 +379,20 @@ impl Host {
                 since: now,
             };
         }
+    }
+
+    /// The wait that a refusal at `unix_ms`, with no pause running, doubles; 0: it starts a new run. A run ends when a
+    /// request succeeded since its last pause began and the wait of that pause has passed after it with no refusal
+    /// (docs/spec/collect.md#backoff).
+    fn run_wait_s(&self, unix_ms: i64) -> u32 {
+        let Some(last) = self.pause else { return 0 };
+        let quiet_ms = last
+            .until_ms
+            .saturating_add(i64::from(last.wait_s).saturating_mul(1000));
+        if self.answered && unix_ms >= quiet_ms {
+            return 0;
+        }
+        last.wait_s
     }
 
     /// The rest of the refusal pause at `unix_ms`, if any.
@@ -457,6 +474,10 @@ impl State {
     ) -> bool {
         let host = self.host(relay, unix_ms, metrics);
         let moved = !host.counted || host.pause.is_none_or(|p| p.until_ms != pause.until_ms);
+        // A pause that begins, not one that a late refusal makes longer.
+        if host.paused_for(unix_ms).is_none() {
+            host.answered = false;
+        }
         host.pause = Some(pause);
         if !host.counted {
             host.counted = true;
@@ -930,7 +951,7 @@ impl Table {
                 }
             }
             _ => {
-                let prev = host.pause.map_or(0, |p| p.wait_s);
+                let prev = host.run_wait_s(unix_ms);
                 host.halve(now, part);
                 Pause::next(refusal, own_s, prev, unix_ms, spread)
             }
@@ -941,28 +962,26 @@ impl Table {
         pause
     }
 
-    /// A successful request to `relay` (docs/spec/collect.md#backoff): the next refusal of its host starts a new run
-    /// at the first wait. A pause that runs stays.
+    /// A successful request to `relay` (docs/spec/collect.md#backoff): the run of refusals of its host ends once the
+    /// host has also been quiet for the wait of its last pause (`Host::run_wait_s`). A pause that runs stays.
     pub fn on_success(&self, relay: &RelayUrl) {
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
-        if let Some(p) = state
-            .host(relay, unix_ms, &self.inner.metrics)
-            .pause
-            .as_mut()
-        {
-            p.wait_s = 0;
-        }
+        state.host(relay, unix_ms, &self.inner.metrics).answered = true;
     }
 
     /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`,
-    /// whatever budget is left.
-    pub fn pause(&self, relay: &RelayUrl, pause: Pause) {
+    /// whatever budget is left. The pause comes from another role, which counts a run of refusals of its own: its wait
+    /// can raise the wait of the run here and never lowers it (docs/spec/collect.md#backoff).
+    pub fn pause(&self, relay: &RelayUrl, mut pause: Pause) {
         let unix_ms = self.inner.clock.unix_ms();
-        let moved = self
-            .inner
-            .state()
-            .set_pause(relay, pause, unix_ms, &self.inner.metrics);
+        let mut state = self.inner.state();
+        let run = state
+            .host(relay, unix_ms, &self.inner.metrics)
+            .run_wait_s(unix_ms);
+        pause.wait_s = pause.wait_s.max(run);
+        let moved = state.set_pause(relay, pause, unix_ms, &self.inner.metrics);
+        drop(state);
         if moved {
             self.inner.room.notify_waiters();
         }

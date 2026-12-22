@@ -284,6 +284,7 @@ mod tests {
                 credit: 1 << 30,
                 slots,
                 memory: u64::MAX,
+                floor: 0,
                 density: Vec::new(),
             };
             for step in plan::next(&input) {
@@ -483,6 +484,7 @@ mod tests {
             credit: 1,
             slots: 1,
             memory: u64::MAX,
+            floor: 0,
             density: Vec::new(),
         };
         assert!(
