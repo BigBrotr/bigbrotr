@@ -370,16 +370,16 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 
 | Earlier name (in an example, in a text or in the code) | Name | Where | The issue that changes it |
 |---|---|---|---|
-| `ins` | `insert_day`, a date | `bigbrotr.event/1`; every `bb.*` view; the export files | #2387; #2385; #691 |
-| `cut.ins_max` (a date in a document, a day number in the manifest); `done_ins` | `cut.as_of`, a date everywhere; `as_of` in the views | the statistics documents, `bigbrotr.count/1`; `MANIFEST.json`; `bb.derived_state` | #2393; #691; #2385 |
+| `ins` | `insert_day`, a date | `bigbrotr.event/1`; the export files | #2387; #691 |
+| `cut.ins_max` (a date in a document, a day number in the manifest) | `cut.as_of`, a date everywhere | the statistics documents, `bigbrotr.count/1`; `MANIFEST.json` | #2393; #691 |
 | `as_of_ms` on a statistics document; the key order of a v0.8 and of a v0.10 page | no `as_of_ms`: the numbers are complete to `cut.as_of`; the one order of [Statistics](#res-stats) | every `bigbrotr.stats.*` document | #2393 |
 | a `cut` with no source; a `cite` that starts with `bigbrotr <version>` and holds `cut ins ≤ <ins_max>` | `cut.source {name, npub}`; a `cite` that starts with the source and holds `as of insert day <as_of>` ([Citing a number](#cut)) | every statistics document, `bigbrotr.count/1`; the `cite` lines of [cli.md#stats](cli.md#stats) | #2393 (the type and the line); #2394 (the name and the `npub`); #702 (the read commands pass them to the core) |
 | `422 invalid-filter` for an `as_of` that is not kept | `422 cut-not-kept` | the statistics reads; [cli.md#stats](cli.md#stats), [statistics.md](statistics.md), [web.md](web.md) | #2396 |
 | `src` (`0`: this installation); `"session": 0` of an imported sighting; `address`; `transitions[].state` | `import_id` (`null`: this installation); `"session": null`; `alias` (absent when the relay's own URL produced the sighting); `change` | an item of `bigbrotr.sightings/1`, which becomes `bigbrotr.event_relays/1` | #2395 |
 | `bigbrotr.sightings/1`; `GET /v1/events/{id}/sightings`; `links.sightings`; `event --absence` | `bigbrotr.event_relays/1`; `GET /v1/events/{id}/relays`; `links.relays`; `event --relays` | [Relays of an event](#res-event-relays) | #2395 |
-| `src`, `relay_url`, `canonical_url`, `alias_of_url`; `relay` as a number; `content_len`; `state` of `bb.transition`; `n` of `bb.retention`; `tbl` of `bb.derived_state`; `bb.sample` | `import_id`, `relay`, `relay`, `alias_of`; `relay_id`; `content_bytes`; `change`; `gone_events`; `table_name`; `bb.spot_check` | the base `bb.*` views ([data.md#views](data.md#views)); the recipes; the export files | #2385; #691 (the files) |
+| `src`, `relay_url`, `content_len` | `import_id`, `relay`, `content_bytes`: the columns of the `bb.*` views ([data.md#views](data.md#views)) | the export files | #691 |
 | `k`, `n`, `b`, `bytes`, `relay_url` and `r2_url`, `first_ca`, `last_ca`, `posts`, `ins`, a month as `YYYYMM`, in the column lists of the views in `statistics.md` | `relays`, `events`, a bucket as its two bounds (`*_min` and `*_max` for a closed range of a count, `from_*` and `to_*` for a range of a measure), `content_bytes`, `relay_a` and `relay_b`, `first_created_at`, `last_created_at`, `notes`, `insert_day`, a month as the `Date` of its first day | the statistics views ([data.md#views](data.md#views), the row `bb.<statistics table>`) | #692 (the views of v0.4); a view of v0.8 or v0.10 takes the names with the issue that builds it |
-| `marks.deleted`, `marks.vanished`; the columns `deleted`, `vanished` | `marks.deletion_requested`, `marks.vanish_requested`; the same column names | `bigbrotr.event/1`; an item of `bigbrotr.events/1`; `bb.event`, `bb.current_*`; the events files | #2387; #2393; #2385, #692; #691 |
+| `marks.deleted`, `marks.vanished`; the columns `deleted`, `vanished` | `marks.deletion_requested`, `marks.vanish_requested`; the same column names | `bigbrotr.event/1`; an item of `bigbrotr.events/1`; `bb.event`, `bb.current_*`; the events files | #2387; #2393; #692; #691 |
 | `presence.stopped`, `stopped_by_cause` | `presence.gone`, `gone_by_cause` | `bigbrotr.event/1`, the page of its relays | #2387 |
 | `copies {d1, total, rejected, announced {d1, total}}` | `received {last_24h, total, rejected, announced {last_24h, total}}` | `bigbrotr.relay/1` | #2387 |
 | `"window": "7d"`, `"window": "24h"` | `"last": "7d"`, `"last": "24h"` | `refused`, `limited`, `latency`, `open_success` of `bigbrotr.relay/1` | #2387 |
@@ -401,7 +401,6 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 | `bigbrotr.backup.list/1`, `bigbrotr.key.show/1` | `bigbrotr.backups/1`, `bigbrotr.keys/1` | the documents of `backup list` and `key show` | #2386 |
 | `last_ok_at`, `last_failure_at`, `snapshot_at` (RFC 3339 text); `epoch.ins` (a day number) | `last_ok_ms`, `last_failure_ms`, `snapshot_ms`; `epoch.insert_day`, a date | `bigbrotr.doctor/1`; `bigbrotr.backup/1` (`BACKUP.json`) | #2386 |
 | `bigbrotr.census.status/1`, `census status` | `bigbrotr.status.census/1`, `status census`: a part of the family `status` | [cli.md#census](cli.md#census) | #2410 |
-| `relay_status.sole_source`, the alert `SoleSourceHigh`, the step `sole_closed` | `seen_on_no_other`, `SeenOnNoOtherHigh`, `no_other_closed` | [flow.md#sole-source](flow.md#sole-source), [flow.md#alerts](flow.md#alerts), `alerts` of `bigbrotr.relay/1` | #2392 |
 | `created`, `schema_version`, `cut.ins_max`, `cut.as_of_ms`, `filter.ins_after`, `collect[].from`, `blake3`; the files `events-*.jsonl.zst` and `sightings.jsonl.zst` | `created_ms`, `schema`, `cut.as_of`, no key, `cut.after`, `from_ms`, no key; the tree of a Parquet folder | `MANIFEST.json` and the JSONL form ([data.md#export](data.md#export)) | #691 (the format); #712 (the command) |
 | `GET /v1/count`; `…/-/docs`, `links.docs` | `GET /v1/events/count`; `…/-/nip11`, `links.nip11` | the example of [Counts](#counts); `bigbrotr.relay/1` and the example of [census.md#reading](census.md#reading) | #787; #2324 |
 | `rank_state` and `surfaces.rank` as sentences (`"no seeds"`); `surfaces.nip85` (`"served and pushed"`) | tokens: `ready`, `no_seeds`, `no_converged_run`, `over_memory_bound`, `not_in_graph`; `off`, `served`, `pushed`, `served_and_pushed` | [Author](#res-author), [Meta](#res-meta) | `v06-serve-route-names-meta` |
@@ -593,7 +592,7 @@ x-bigbrotr-as-of-ms: 1796812937104
 - `write_relays` answers the question a person has first: is the event on the relays where its author said they write? It reads the author's kind 10002 version that held at the event's `created_at` (the relays with no marker or the `write` marker; [statistics.md#write-relay-span](statistics.md#write-relay-span)), never the current one, and gives the presence word of the event on each. `relay_list` is the id of that version and `list_created_at` its `created_at`. It is `null` when no stored version held that time, or that version is stored at `meta`. A declared relay that is not collected counts `unknown`. Only the versions that this installation stored count, and the page says so. At v0.3 the core reads the versions from the `events` key (kind 10002, the author), with the rules of [data.md#current-state](data.md#current-state); from v0.4 it reads `write_relay_span`.
 - `versions` counts every stored version of the event's coordinate ([data.md#current-state](data.md#current-state)), this one included, so it is never 0; the CLI prints it as "current version of 3" ([cli.md#event](cli.md#event)). It is `null` for a kind that is neither replaceable nor addressable.
 - `references`: exact counts of stored events that cite this event with an `e` tag, through `tags`: `cited_by_notes` (kind 1 events that tag the id: replies, mentions and quotes alike, because the NIP-10 marker stays in the body), reactions (kind 7), reposts (kinds 6 and 16), zaps (kind 9735). They are counted inside the request budget; when a count does not fit, `references` is `null`, never an inexact number.
-- `ins`: the insert day of the first copy, the same value as the column `ins` of `bb.event` and of the export ([data.md#events](data.md#events)).
+- `ins`: the insert day of the first copy, the same day as the column `insert_day` of `bb.event` and the column `ins` of the export ([data.md#events](data.md#events)).
 - `deletion_request` and `vanish_request` (v0.4) say which request marks the event: `{"id", "created_at"}` of the newest valid request of the author, `null` when there is none. The time is the one that `deletion` keeps ([statistics.md#deletion](statistics.md#deletion)); the id is one read of `tags`. Only the event document has them: an item of a list has the marks.
 - `marks.deleted`: a kind 5 by the same author targets it (`e` or `a`). `marks.vanished`: a kind 62 of the author covers it for the relays it names, or for all relays with `ALL_RELAYS` (rules in [data.md#current-state](data.md#current-state)). `marks.expired`: a NIP-40 `expiration` in the past. `marks.replaced`: a newer version of a replaceable or addressable event exists. The direct current-state path gives `replaced` from v0.3; the other marks need the `current` and `deletion` tables and are `null` before v0.4. `bb.event` and the export carry `deleted`, `expired` and `vanished` ([data.md#views](data.md#views)); `replaced` is not a column there, because the current version is the read of `bb.current_*` and of the `addresses` path.
 - Provenance `off` for the event's insert period: `"provenance": "off"`, `sightings`, `presence` and `write_relays` are `null`, and `missing` names each of them with `not recorded` ([Missing words](#conventions)). The surface says "not recorded", never "0 relays". The insert period is read from `config_log` and the insert day `ins`: it is `off` when a row with provenance `off` holds some instant of that day (the newest row at or before the start of the day, or a row inside it) and no sighting of this installation (`src = 0`) was written on that day; a day with a change of provenance and a recorded sighting reads `all`.
@@ -879,7 +878,7 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
 - `pace` gives the interval of the `open` + `read` check of this relay and the facts that set it ([census.md#pace](census.md#pace), step 2): `interval_s`; `base_interval_s`, the interval that [census.md#cadence](census.md#cadence) gives the relay before the host ceiling (1800 for an `active` relay that is up or flaky, the step of the retry ladder for a `down` one, 86400 for a `dormant` relay and for an `active` one that refuses with HTTP 403 for 7 days); `stretched`, true exactly when the host ceiling of the connection budget lengthened it, so `interval_s` is above `base_interval_s`; `host`, the host whose connections the budget counts; `host_active_relays`, its `active` relays; `host_ceiling_per_h`, the new connections per host in an hour from all roles together. The surfaces print the pace line of [census.md#reading](census.md#reading) when `stretched` is true. A `down` relay that collect reads keeps its `pace`: the census makes no check of its own for it, and collect's reconnects are its `open` + `read` rows ([census.md#cadence](census.md#cadence), [collect.md#backoff](collect.md#backoff)). Its `interval_s` and `base_interval_s` are the larger of 900 and the nominal wait after the relay's last failed connection: `core::retry::failure` of the failures of that run and the time from the first of them to the last, with no spread (900 in the first hour of the run, then 3600, then 21600). The run is the failed connections to the relay of both roles in a row, the `open` + `read` checks of the census and the connections of collect, up to that connection and with no answered connection between them. Each connection is judged alone, as a fresh connection of the census with no live socket and no earlier answer (the code: `failed_run`, through `relay_state::judge`): it is answered when its `REQ` got a valid answer, and failed when its `open` failed with a relay reason that is no refusal ([census.md#refusals](census.md#refusals)) or its `REQ` got no valid answer within the read timeout (10 s) ([census.md#health-evidence](census.md#health-evidence)). So no connection of the run is `limited`, and a refused or unknown connection, as a round stored `unknown`, neither counts nor ends the run. Its time is the `at` of its `open` row. So the reconnect that passes 24 h holds 21600, not the 3600 that ended at it, and a relay that collect begins to read when it is `down` keeps the value that the census's checks gave it. An answered reconnect ends the run and does not change the value: while the relay is `down`, until the census judges that round ([census.md#life-cycle](census.md#life-cycle)), `pace` holds the value of the run that just ended. `stretched` is false: the ladder has no stretch. 900 is the largest wait of the first hour, so the value holds through the doubling steps of that hour. The stale rule of [Conventions](#conventions) does not read `pace`: for a `down` relay it takes at least 6 h, the last step of the ladder, because the relay list reads no failure run. collect's own ladder starts again at 2 when it begins to read the relay or restarts, so its wait is never longer than this value. `pace` is `null` for a relay with no `open` + `read` rounds: an alias, a blocked relay, and a relay outside `[collect] relays` ([census.md#scope](census.md#scope)).
 - `live` is the collect side of the relay at the time of the read: `socket`, its socket state from its `relay_status` row ([data.md#postgresql](data.md#postgresql)); `sockets`, the live and history subscriptions open to it, counted from its open sessions (the `sessions` rows with `ended = 0`; at most one of each per relay, [collect.md#limits](collect.md#limits)); `session` and `since_ms`, the id and start of its open live session. `session` is `null` when no live session is open; `live` is `null` for a relay that is not collected.
 - `copies` counts the copies the relay sent, from its closed sessions ([data.md#sessions](data.md#sessions)): `d1`, the `found` of its `live` and `req` sessions that ended in the last 24 h; `total`, the `found` of all its `live` and `req` sessions (sessions are never pruned); `rejected`, the sum of `rejected` over all its sessions (bad signatures, out of filter, skipped kinds). `announced` holds the `found` of its `neg` sessions, `d1` and `total` the same way: ids that a NIP-77 set listed (audit passes included), which the relay did not send, so they are counted apart and never as copies. An open session counts when it ends. No field says which events reached this installation first from this relay: no table keeps it.
-- `alerts` lists the alert facts about this relay, each with `name`, `since_ms` and `value`: from v0.3 the firing rules of [flow.md#alerts](flow.md#alerts) whose subject is this relay (`SoleSourceHigh` from `relay_status.sole_source`, `ListedRelayDown` from its health); from v0.5 the census facts of [census.md#reading](census.md#reading) (the certificate expiry from `latest.ssl`, a changed NIP-11 document from `-/nip11`). `[]` when there is none.
+- `alerts` lists the alert facts about this relay, each with `name`, `since_ms` and `value`: from v0.3 the firing rules of [flow.md#alerts](flow.md#alerts) whose subject is this relay (`SeenOnNoOtherHigh` from `relay_status.seen_on_no_other`, `ListedRelayDown` from its health); from v0.5 the census facts of [census.md#reading](census.md#reading) (the certificate expiry from `latest.ssl`, a changed NIP-11 document from `-/nip11`). `[]` when there is none.
 - `write` holds the three facts of the write probe (`retained`, `accepted`, `stored`) when the probe is on ([census.md](census.md#write-probe)): each is the latest row of its check type (`retained`; `write` for `accepted`; `stored`) with `at_ms`, `status`, `ms`, `probe_event`, `probe_slot` and `probe_age_s` (the age of the event that `retained` found, `null` for the other two), and `null` when that check has no row yet.
 - `open_success` gives counts (census rounds attempted, ok; `limited`, refused and unknown left out of any judgement), never an uptime percentage. One round every 30 min (start value) gives 336 rounds in 7 days. `latency` gives the medians of the census checks of 24 h, from this installation; reachable time over days is `/v1/stats/relay-reach`. `latency.vantage` says where these values are measured from, from the latest `rounds` row ([census.md#canary](census.md#canary)): `families`, the address families whose canary passed (v0.3); `geohash`, the 2-character geohash of `[census.publish] vantage` (`rounds.vantage`, `null` when unknown or turned off); `asn`, the AS number of the egress address (`rounds.vantage_asn`, `null` without `asn_database`); the place and the AS are filled from v0.5. The surfaces print it as "v4 and v6 · g u0 · AS 24940" ([census.md#reading](census.md#reading)).
 - `asked` (from the issue that builds it: the example above gains the key with the type and its golden document) is what this installation asked of the relay on the current UTC day, from the relay's status row ([data.md#postgresql](data.md#postgresql)): `day`, `connections` (`conns_day`: the new connection attempts of every role and of the CLI), `requests` (`requests_day`), `history_bytes` (`served_today`), `refusals` (`refusals_day`, by answer) and `refused_after_success`; `null` for an alias and for a relay with no count of that day. `relay show` prints it as the line `asked`; the relay page takes it with the review of the web pages. Why: it is the answer to a relay operator who asks what an installation does to a relay ([census.md#operators](census.md#operators)), and the one place where the installer reads it.
@@ -1859,14 +1858,14 @@ Release: v0.3 (`reader`, the workloads); v0.6 (`reader_public`).
 
 Three families. Statistics views answer counts in milliseconds. Lookup views are parametric views: they take an id, an author or a tag in hex, convert it once and hit the key. Scan views count and group over the record; they show hex ids and readable columns, and they are slow without a kind and a `created_at` range. A `WHERE id = '…'` on a scan view works but reads everything; the comment at the top of each view says so.
 
-The list of views, their columns, their rules and the two example definitions (`bb.event`, a scan view, and `bb.sightings_of`, a lookup view with `access`, `src` and the relay map) are in [data.md#views](data.md#views); that section is the contract, and this file keeps no second copy.
+The list of views, their columns, their rules and the two example definitions (`bb.event`, a scan view, and `bb.sightings_of`, a lookup view with `access`, `import_id` and the relay map) are in [data.md#views](data.md#views); that section is the contract, and this file keeps no second copy.
 
 Rules:
 
 - Every scan view runs `FINAL` per partition (`do_not_merge_across_partitions_select_final = 1`), so its memory is bounded by the largest month, not by the table. A test runs `SELECT kind, count() FROM bb.event GROUP BY kind` and the same on `bb.sighting` as `reader` under the profile limits on the full-density month, and records the time and the peak memory; a run over 4 GB fails the test. It runs on the month of the full-density study when that exists, and it is a row of [../EXIT.md#v1.0](../EXIT.md#v1.0); no stage waits for it.
-- View and column comments are the only schema text. `bigbrotr schema docs` renders them into the reference and `SCHEMA.md`; a test checks that the file is fresh.
+- The comments of the views and columns and the list `bb.help` are the only schema text. `bigbrotr schema docs` renders them into the reference and `SCHEMA.md`; a test checks that the file is fresh.
 - **A view has the names and the types of the documents.** A column is named as the field of the JSON item that holds the same value (`relay`, `insert_day`, `events`, `relays`, `content_bytes`, `first_seen`), never as the storage key of the table behind it (`ins`, `src`, `n`, `k`, `b`). A day is a `Date`; a month is the `Date` of its first day, so it compares with a date and stands on a chart axis; a share is 0 to 1. Where a document has `null`, the view has `NULL`, never an empty string, a zero or the year 1970. So a reader who learned a name from a document writes it in SQL, and a query written on the instance runs on an export ([data.md#views](data.md#views), [#names](#names)).
-- **The views describe themselves.** `bb.help` has one row per view: `view`, `family` (`lookup`, `statistics`, `scan`), `parameters`, `answers` (the question in one sentence), `cost` and `example` (a query that runs). It is generated from the same list as `schema docs`. A lookup view takes parameters and so shows no column in `system.columns`: `SELECT * FROM bb.help` is the first query of a notebook and of an agent.
+- **The views describe themselves.** `bb.help` has one row per view: `view`, `family` (`lookup`, `statistics`, `scan`), `parameters`, `answers` (the question in one sentence), `cost` and `example` (a query that runs). `schema docs` prints the same row in the section of the view. A lookup view takes parameters and so shows no column in `system.columns`: `SELECT * FROM bb.help` is the first query of a notebook and of an agent.
 - The views are a public interface from v0.3, settled at the tag `0.10.0` and frozen at v1.0 ([Versioning](#versioning)). The raw tables are not: they change with migrations.
 - Every view has a test on real engines, and the same test runs on the DuckDB form of the views over an export ([Export files](#export)).
 - A view must stay within 1.2 times the time of the raw-table query on the recipe queries; a test measures it.
@@ -1897,13 +1896,13 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Where an author's events are found; follows; declared relays now and at a past instant | `bb.author_relay`, `bb.follows`, `bb.relay_list`, `bb.write_relay_span` | ms | v0.4 |
 | Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; one row per transition: `bb.transition` | ms | v0.5 |
 | RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
-| Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.sample` | ms | v0.8 |
+| Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
 | Relay reach | `bb.relay_reach(days)` | ms | v0.5 |
 | Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | ms | v0.10 |
 | Checks of one relay over time | `bb.relay_check_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms | v0.3 |
 | One event by id | `bb.event_by_id(id)` | ms | v0.3 |
 | Which relays had an event, first seen when | `bb.sightings_of(id)` | ms | v0.3 |
-| Did relay R have event E at instant T | `bb.presence(relay_url, id, at)` | ms | v0.3 |
+| Did relay R have event E at instant T | `bb.presence(relay, id, at)` | ms | v0.3 |
 | Everything of one author; events with a tag | `bb.events_of(author, kinds)`, `bb.tagged(name, value)` | ms | v0.3 |
 | The current profile, follow list, relay list | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | ms | v0.4 |
 | Events in the record that requests mark; active authors or the overlap of two relays at an earlier cut | `bb.event`, `bb.sighting` (recipes 11 to 13) | slow: always with a kind and a `created_at` range | v0.4 |
@@ -1915,8 +1914,6 @@ Release: v0.4 (the page); the rows from the release in the table.
 <a id="sql-recipes"></a>
 ### Recipes
 
-**Earlier names.** The text and the example of this section print some names as the binary has them today; [The names that change with their issue](#names) gives each its name and the issue that changes it.
-
 The documentation ships SQL recipes: the fourteen questions below and the reference analyses ([A01 to A08](#reference-analyses)). Each recipe runs in a test against a test database. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers on two installations after an export of one and its import into the other ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3). At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
 
 ```sql
@@ -1925,7 +1922,7 @@ SELECT id, pubkey, kind, created_at, level, substring(content, 1, 48) AS content
 FROM bb.event_by_id(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b');
 
 -- 2. Which relays had it, seen when (q-31, q-32)
-SELECT relay_url, method, first_seen, round(delay_ms / 1000, 2) AS delay_s
+SELECT relay, method, first_seen, round(delay_ms / 1000, 2) AS delay_s
 FROM bb.sightings_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b')
 ORDER BY first_seen LIMIT 6;
 
@@ -1951,21 +1948,21 @@ WHERE created_at >= 1796083200 AND created_at < 1796774400
 GROUP BY day ORDER BY day;
 
 -- 7. On how many relays an event was seen at any time, by kind, in one month (q-64); its denominator is recipe 9 for that month
-SELECT kind, k AS relays, n AS events
+SELECT kind, relays, events
 FROM bb.replication
-WHERE month = 202611 AND kind IN (0, 1, 3, 7, 10002)
-ORDER BY kind, k;
+WHERE month = '2026-11-01' AND kind IN (0, 1, 3, 7, 10002)
+ORDER BY kind, relays;
 
 -- 8. Publication delay, live sightings only, by kind, gift wraps left out (q-67)
 SELECT kind, round(quantile(0.5)(d), 2) AS p50_s, round(quantile(0.95)(d), 1) AS p95_s,
        countIf(d < -60) AS future_dated, count() AS events
 FROM (SELECT id, kind, (toUnixTimestamp64Milli(min(first_seen)) - any(created_at) * 1000) / 1000 AS d
-      FROM bb.sighting WHERE method = 'live' AND src = 0 AND kind != 1059 AND created_at >= 1796083200 AND created_at < 1796774400 GROUP BY id, kind)
+      FROM bb.sighting WHERE method = 'live' AND import_id IS NULL AND kind != 1059 AND created_at >= 1796083200 AND created_at < 1796774400 GROUP BY id, kind)
 GROUP BY kind ORDER BY events DESC LIMIT 5;
 
 -- 9. Coverage of a relay's history, per month (q-53, q-58): a month without an ok session is unknown, not empty
 SELECT month, method, covered_s / window_s AS covered, statuses
-FROM bb.coverage_month WHERE relay_url = 'wss://relay.primal.net'
+FROM bb.coverage_month WHERE relay = 'wss://relay.primal.net'
 ORDER BY month DESC, method LIMIT 12;
 
 -- 10. A substring search in the content (q-88): always with a kind and a time range
@@ -1974,40 +1971,41 @@ FROM bb.event WHERE kind = 1 AND created_at >= 1790812800
   AND positionCaseInsensitive(content, 'negentropy') > 0;
 
 -- 11. Events of one month in the record that a deletion (NIP-09) or vanish (NIP-62) request marks (q-29)
-SELECT kind, countIf(deleted) AS deleted, countIf(vanished) AS vanished, count() AS events
+SELECT kind, countIf(deletion_requested) AS deletion_requested, countIf(vanish_requested) AS vanish_requested,
+       count() AS events
 FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200
 GROUP BY kind ORDER BY events DESC LIMIT 10;
 
--- 12. Monthly active authors of 2026-11 as of the end of insert day 2026-12-01 (q-78): ins is the first insert day, a day number; gift wraps are not authors
+-- 12. Monthly active authors of 2026-11 as of the end of insert day 2026-12-01 (q-78); gift wraps are not authors
 SELECT uniqExact(pubkey) AS authors
 FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200 AND kind != 1059
-  AND ins <= toUInt16(toDate('2026-12-01'));
+  AND insert_day <= '2026-12-01';
 
 -- 13. Events of 2026-11 held by two relays, as of the end of insert day 2026-12-01 (q-72)
 SELECT count() AS shared FROM (
   SELECT id FROM bb.sighting
-  WHERE created_at >= 1793491200 AND created_at < 1796083200 AND src = 0 AND ins <= toUInt16(toDate('2026-12-01'))
-    AND relay_url IN ('wss://relay.damus.io', 'wss://nos.lol')
-  GROUP BY id HAVING uniqExact(relay_url) = 2);
+  WHERE created_at >= 1793491200 AND created_at < 1796083200 AND import_id IS NULL AND insert_day <= '2026-12-01'
+    AND relay IN ('wss://relay.damus.io', 'wss://nos.lol')
+  GROUP BY id HAVING uniqExact(relay) = 2);
 -- 14. Relays that serve restricted kinds to an anonymous reader (collect.md#restricted): local sightings by live or req, without AUTH, per relay and kind
-SELECT relay_url, kind, uniqExact(id) AS events, min(first_seen) AS first, max(first_seen) AS last
+SELECT relay, kind, uniqExact(id) AS events, min(first_seen) AS first, max(first_seen) AS last
 FROM bb.sighting
-WHERE kind IN (4, 78, 1059, 30078) AND access = 'anon' AND method IN ('live', 'req') AND src = 0
+WHERE kind IN (4, 78, 1059, 30078) AND access = 'anon' AND method IN ('live', 'req') AND import_id IS NULL
   AND created_at >= 1793491200 AND created_at < 1796083200
-GROUP BY relay_url, kind
-ORDER BY relay_url, kind;
+GROUP BY relay, kind
+ORDER BY relay, kind;
 ```
 
 Live `first_seen` is the local receive time: the clock offset alert `ClockOffset` (above 100 ms, [flow.md](flow.md)) bounds the error of recipe 8. Recipe 7 reads the statistics table in milliseconds (all months 19 ms, measured); the raw form over `bb.sighting` reads one month in about 6 min (estimate) and is kept only as the test that the table is right. A recipe over a whole archive with no kind and no range hits the profile time limit by design. The view names of recipes 7 and 9 are those of [data.md#views](data.md#views). Recipe 14 shows which relays serve the restricted kinds to a reader without AUTH; that is itself an observation, and collection never leaves these kinds out ([collect.md#restricted](collect.md#restricted)). It scans one month of `bb.sighting`, like recipe 13.
 
 <a id="reference-analyses"></a>
-**The reference analyses A01 to A08.** They are the eight query shapes of the project's first analysis, exposed private keys (the string `nsec1` in events). They read only `bb.event`, `bb.sighting`, `bb.current_profile` and `bb.current_follows`, which an export folder holds in its DuckDB form, so each runs in ClickHouse and in DuckDB. They count no `bb.relay` row and never split sightings by `method` or `src`, because an import changes both by design ([data.md#import](data.md#import)). The set `S` is the authors of the events that A02 or A03 find. `T` is the end of the cut of the export (the first second after the day `cut.as_of` of its manifest), so a run gives the same numbers on both sides; a script puts `T` in place of the number 1796813892 in A08. Each analysis has one result: its rows in the order of its `ORDER BY`. Two runs agree when each of A01 to A08 returns the same rows.
+**The reference analyses A01 to A08.** They are the eight query shapes of the project's first analysis, exposed private keys (the string `nsec1` in events). They read only `bb.event`, `bb.sighting`, `bb.current_profile` and `bb.current_follows`, which an export folder holds in its DuckDB form, so each runs in ClickHouse and in DuckDB. They count no `bb.relay` row and never split sightings by `method` or `import_id`, because an import changes both by design ([data.md#import](data.md#import)). The set `S` is the authors of the events that A02 or A03 find. `T` is the end of the cut of the export (the first second after the day `cut.as_of` of its manifest), so a run gives the same numbers on both sides; a script puts `T` in place of the number 1796813892 in A08. Each analysis has one result: its rows in the order of its `ORDER BY`. Two runs agree when each of A01 to A08 returns the same rows.
 
 ```sql
 -- A01. Snapshot counts: events, relays with a sighting, event-relay pairs
 SELECT (SELECT count(*) FROM bb.event) AS events,
-       (SELECT count(DISTINCT relay_url) FROM bb.sighting) AS relays_with_events,
-       (SELECT count(*) FROM (SELECT DISTINCT id, relay_url FROM bb.sighting)) AS event_relay_pairs;
+       (SELECT count(DISTINCT relay) FROM bb.sighting) AS relays_with_events,
+       (SELECT count(*) FROM (SELECT DISTINCT id, relay FROM bb.sighting)) AS event_relay_pairs;
 
 -- A02. Events whose content holds the string nsec1, by kind
 SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors
@@ -2022,7 +2020,7 @@ GROUP BY kind ORDER BY kind;
 -- A04. On how many relays the events of A02 and A03 were seen
 WITH hits AS (SELECT id FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
 SELECT relays, count(*) AS events
-FROM (SELECT id, count(DISTINCT relay_url) AS relays FROM bb.sighting
+FROM (SELECT id, count(DISTINCT relay) AS relays FROM bb.sighting
       WHERE id IN (SELECT id FROM hits) GROUP BY id)
 GROUP BY relays ORDER BY relays;
 
@@ -2048,7 +2046,7 @@ GROUP BY t[2] ORDER BY pubkey;
 
 -- A07. The current profile of each key of S
 WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
-SELECT pubkey, created_at, id, CAST(deleted AS INTEGER) AS deleted
+SELECT pubkey, created_at, id, CAST(deletion_requested AS INTEGER) AS deletion_requested
 FROM bb.current_profile WHERE pubkey IN (SELECT pubkey FROM s)
 ORDER BY pubkey;
 

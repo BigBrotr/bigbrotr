@@ -105,6 +105,7 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
     let tick = Tick {
         socket: Socket::Connected,
         live_rate: Some(412.0),
+        seen_on_no_other: Some(0.31),
         ..Tick::new(i32::try_from(id).unwrap())
     };
     relay_status::upsert_changed(db.postgres(), at, &[tick])
@@ -149,7 +150,7 @@ fn assert_valid(doc: &Value) {
 // values written here.
 #[tokio::test]
 async fn document_matches_schema() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
     let pg = db.postgres_url();
@@ -184,7 +185,7 @@ async fn document_matches_schema() {
 // the last state when collect is stopped").
 #[tokio::test]
 async fn works_without_clickhouse() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     let stopped = ms(now) - 600_000;
     rows(&db, now - Duration::from_secs(300), stopped).await;
@@ -227,6 +228,10 @@ async fn works_without_clickhouse() {
             relay.starts_with("wss://relay.example.org · relay "),
             "{relay}"
         );
+        assert!(
+            relay.contains("no other\t31.0 % of the bodies that live made new"),
+            "{relay}"
+        );
         let doc: Value = serde_json::from_str(&stdout(&bigbrotr(
             &["status", "relay", "wss://relay.example.org", "--json"],
             &env,
@@ -244,6 +249,7 @@ async fn works_without_clickhouse() {
                 Some("connected")
             )
         );
+        assert_eq!(doc["seen_on_no_other"], json!(0.31), "{doc}");
     }
     let after = db
         .postgres()
@@ -277,7 +283,7 @@ fn problem(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, Value) 
 // Source of truth: docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn problems_when_rows_cannot_answer() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
     let (code, kind, _) = problem(&["status"], &env);
@@ -451,7 +457,7 @@ fn relay_url_same_as_relay_commands() {
 // for another. Source of truth: docs/spec/api.md#errors (`not-found` exits 4) and the registry written here.
 #[tokio::test]
 async fn relay_url_valid_unchanged() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
     let pg = db.postgres_url();
@@ -551,7 +557,7 @@ async fn not_read_is_null() {
         ))
     };
 
-    let with_part = TempDb::new().await;
+    let with_part = TempDb::postgres_only().await;
     row::upsert(with_part.postgres(), &unread_row(now, Some(part(ms(now)))))
         .await
         .unwrap();
@@ -575,7 +581,7 @@ async fn not_read_is_null() {
         assert!(line.contains("not read"), "{input}: {text}");
     }
 
-    let no_part = TempDb::new().await;
+    let no_part = TempDb::postgres_only().await;
     row::upsert(no_part.postgres(), &unread_row(now, None))
         .await
         .unwrap();
@@ -611,7 +617,7 @@ async fn not_read_is_null() {
     assert!(credit(&no_part).starts_with("governor  credit not read"));
 
     for key in ["record_bytes", "volume_bytes", "disk_free_min_bytes"] {
-        let db = TempDb::new().await;
+        let db = TempDb::postgres_only().await;
         let mut g = unread_row(now, Some(part(ms(now))));
         g.stages["store"].as_object_mut().unwrap().remove(key);
         row::upsert(db.postgres(), &g).await.unwrap();
@@ -715,7 +721,7 @@ fn last_postgres_migration() -> u64 {
 // the files of migrations/postgres/, the output of `bigbrotr config check --json`, docs/spec/api.md#res-status.
 #[tokio::test]
 async fn schema_and_memory_keys() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
     let pg = db.postgres_url();
@@ -797,7 +803,7 @@ async fn schema_and_memory_keys() {
 // tick") and docs/spec/api.md#res-status ("Not read is null").
 #[tokio::test]
 async fn delayed_inserts_not_read_without_key() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
     let pg = db.postgres_url();
@@ -867,7 +873,7 @@ async fn delayed_inserts_not_read_without_key() {
 // `config check --json` of the same file.
 #[tokio::test]
 async fn shows_pace_and_relay_quota() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
     let pg = db.postgres_url();

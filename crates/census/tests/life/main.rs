@@ -5,12 +5,12 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod canary;
+#[path = "../common/clock.rs"]
+mod clock;
 #[path = "../common/mod.rs"]
 mod common;
 mod cycle;
 #[allow(dead_code, reason = "the tests of `net` use the rest of it")]
 #[path = "../../../net/tests/common/log.rs"]
 mod log;
-#[path = "../common/wait.rs"]
-mod wait;
 mod world;

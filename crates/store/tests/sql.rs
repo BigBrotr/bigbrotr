@@ -773,7 +773,8 @@ async fn describe(db: &TempDb, statement: &str) -> Vec<(String, String)> {
 // Property: `--out x.parquet` of 10,000 `bb.event` rows is ClickHouse's own Parquet: read back by ClickHouse as admin
 // from the file bytes (`input` with `FORMAT Parquet`, the structure of the view), it gives the same rows with the
 // types of the view; the schema of the file, as ClickHouse reads it, has the type of each column, but `level`, an
-// Enum8 whose names Parquet keeps as an ENUM byte array, which reads as String. Race: the file appears whole: a
+// Enum8 whose names Parquet keeps as an ENUM byte array, which reads as String, and `insert_day`, a Date, which
+// Parquet keeps as its one DATE of 32 bits, which reads as Date32. Race: the file appears whole: a
 // statement that fails leaves the file that was there and no new file beside it, one that passes replaces it.
 // Hostile: a missing folder, a FORMAT clause and a statement with no result set are refused (exit 2), with no file.
 // Source of truth: the view read by admin, `DESCRIBE` of the statement, and the Parquet magic `PAR1` (the Parquet
@@ -885,7 +886,11 @@ async fn parquet_out_equals_rows() {
     let want: Vec<(String, String)> = columns
         .into_iter()
         .map(|(n, t)| {
-            let t = if n == "level" { "String".to_owned() } else { t };
+            let t = match n.as_str() {
+                "level" => "String".to_owned(),
+                "insert_day" => "Date32".to_owned(),
+                _ => t,
+            };
             (n, t)
         })
         .collect();

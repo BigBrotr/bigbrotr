@@ -101,7 +101,7 @@ pub struct Guards {
     pub refuse: u64,
     /// × 4/3: below it every live subscription closes.
     pub collection: u64,
-    /// × 5/3: below it history stops and the relays above the sole-source value close.
+    /// × 5/3: below it history stops and the relays above the seen-on-no-other value close.
     pub history: u64,
     /// × 2: below it `DiskLow` fires (v0.3).
     pub alert: u64,
