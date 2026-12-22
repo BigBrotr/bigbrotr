@@ -2,7 +2,7 @@
 //! `bb.presence_of` (every relay that collect read up to the instant) and `bb.presence` (one relay), the rows of
 //! `bb.sightings_of`, and the session of each sighting.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
     AbsentWord, Missing, MissingWord, Presence, PresenceCounts, Proof, ProofSession, Provenance,
@@ -12,7 +12,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, EventId, Method};
 use serde::{Deserialize, Serialize};
 
-use super::{Body, LookupError, Reads, cursor};
+use super::{Body, LookupError, Reads, cursor, lists};
 use crate::{Error, ch_error};
 
 /// The items of a page: by default the relays that served or announced the event, else the absent or the unknown
@@ -321,24 +321,29 @@ async fn sessions(reads: &Reads<'_>, items: &[Item]) -> Result<Vec<u64>, Error> 
     ) else {
         return Ok(Vec::new());
     };
-    let relays: Vec<&str> = items.iter().map(|i| i.relay.as_str()).collect();
-    let rows: Vec<(String, String, u64, i64, i64, bool)> = reads
-        .query(
-            "SELECT r.url, toString(s.method), s.id, toUnixTimestamp64Milli(s.started), \
-               toUnixTimestamp64Milli(s.ended), s.status = 'open' \
-             FROM bigbrotr.sessions AS s FINAL \
-             INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r \
-                     ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
-             WHERE has(?, r.url) AND s.started <= fromUnixTimestamp64Milli(?) \
-               AND (s.status = 'open' OR s.ended >= fromUnixTimestamp64Milli(?)) \
-             SETTINGS do_not_merge_across_partitions_select_final = 1",
-        )
-        .bind(relays)
-        .bind(to)
-        .bind(from)
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the sessions of the sightings"))?;
+    let relays: BTreeSet<&str> = items.iter().map(|i| i.relay.as_str()).collect();
+    let mut rows: Vec<(String, String, u64, i64, i64, bool)> = Vec::new();
+    for list in lists(relays) {
+        rows.extend(
+            reads
+                .query(
+                    "SELECT r.url, toString(s.method), s.id, toUnixTimestamp64Milli(s.started), \
+                       toUnixTimestamp64Milli(s.ended), s.status = 'open' \
+                     FROM bigbrotr.sessions AS s FINAL \
+                     INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r \
+                             ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
+                     WHERE has(?, r.url) AND s.started <= fromUnixTimestamp64Milli(?) \
+                       AND (s.status = 'open' OR s.ended >= fromUnixTimestamp64Milli(?)) \
+                     SETTINGS do_not_merge_across_partitions_select_final = 1",
+                )
+                .bind(list)
+                .bind(to)
+                .bind(from)
+                .fetch_all::<(String, String, u64, i64, i64, bool)>()
+                .await
+                .map_err(ch_error("read the sessions of the sightings"))?,
+        );
+    }
     Ok(items
         .iter()
         .map(|i| {

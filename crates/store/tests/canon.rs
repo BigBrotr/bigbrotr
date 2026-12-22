@@ -681,6 +681,20 @@ async fn log_rows(db: &TempDb, relay: RelayId) -> Vec<LogRow> {
         .collect()
 }
 
+/// The log row of the entry of a listed URL, from the registry row it had before any decision: from no state to
+/// `active` with health `unknown`, reason `listed` (docs/spec/data.md#relays, docs/spec/census.md#scope). The store
+/// takes its time from the wall clock, so it is later than every time of the clock of a test here.
+fn entry(entered: &AliasRow) -> LogRow {
+    (
+        entered.5,
+        None,
+        "active".to_owned(),
+        Some("unknown".to_owned()),
+        None,
+        "listed".to_owned(),
+    )
+}
+
 /// Every row of `relay` and `relay_state_log` as JSON text, in key order: what "changes nothing" compares.
 async fn registry_text(db: &TempDb) -> Vec<String> {
     let mut out = Vec::new();
@@ -700,12 +714,12 @@ fn pg_id(r: RelayId) -> i32 {
 }
 
 // Property: `alias(A, B)` writes the registry alone: A is `alias` of B with `alias_method = operator`, `alias_at` and
-// `state_at` at the time of the clock, health `unknown`, and one log row `operator` from `active`; `relay_canon` does
-// not change. The next `daily`, one day after the last reload, writes version 2 with A -> B in one row (trigger 4),
-// version 1 stays, the dictionary applies it, and the step after it finds the map equal. A later import decision
-// within the 7 days waits: only a decision of the user newer than the loaded version reloads early. Source of truth:
-// the rows read by SQL and through the dictionary, docs/spec/census.md#life-cycle (the row of `relay alias --of`) and
-// docs/spec/data.md#canonical (trigger 4; every version stays).
+// `state_at` at the time of the clock, health `unknown`, and one log row `operator` from `active` beside the row of
+// its entry; `relay_canon` does not change. The next `daily`, one day after the last reload, writes version 2 with A
+// -> B in one row (trigger 4), version 1 stays, the dictionary applies it, and the step after it finds the map equal.
+// A later import decision within the 7 days waits: only a decision of the user newer than the loaded version reloads
+// early. Source of truth: the rows read by SQL and through the dictionary, docs/spec/census.md#life-cycle (the row of
+// `relay alias --of`) and docs/spec/data.md#canonical (trigger 4; every version stays).
 #[tokio::test]
 async fn alias_writes_version() {
     let db = TempDb::new().await;
@@ -729,6 +743,7 @@ async fn alias_writes_version() {
         canon::daily(store, at(T0)).await.unwrap(),
         Daily::Reloaded { version: 1, .. }
     ));
+    let entered = entry(&alias_row(&db, a).await);
     let clock = Manual::new(T0 + DAY_MS);
     let decided = canon::alias(
         &co,
@@ -760,14 +775,17 @@ async fn alias_writes_version() {
     );
     assert_eq!(
         log_rows(&db, a).await,
-        [(
-            T0 + DAY_MS,
-            Some("active".to_owned()),
-            "alias".to_owned(),
-            Some("unknown".to_owned()),
-            Some(pg_id(b)),
-            "operator".to_owned()
-        )]
+        [
+            (
+                T0 + DAY_MS,
+                Some("active".to_owned()),
+                "alias".to_owned(),
+                Some("unknown".to_owned()),
+                Some(pg_id(b)),
+                "operator".to_owned()
+            ),
+            entered
+        ]
     );
     assert_eq!(canon::version(store).await.unwrap(), (1, Some(T0)));
     assert_eq!(
@@ -979,7 +997,8 @@ async fn sightings_sums(db: &TempDb) -> ((u64, u64), Vec<(String, String)>) {
 // an alias of A, `alias(A, B)` maps C -> B and C keeps `alias_of = A`; `unalias(A)` makes A `active` with health
 // `unknown` and `recheck_at` at the time of the decision, and maps C -> A again. Two steps deep: after o -> r, r -> t,
 // t -> u, o counts under u; `unalias(r)` makes o count under r. Each map comes from the next `daily` inside the 7 days
-// (trigger 4), and `sightings` keeps the same rows and the same part checksums through it all. Source of truth: the
+// (trigger 4), and `sightings` keeps the same rows and the same part checksums through it all. The entry row of each
+// relay is later than every decision here (`entry`): the map follows the decisions alone. Source of truth: the
 // expected maps written here from the rule of docs/spec/data.md#canonical (follow `alias_of` to the first relay that
 // is not an alias), the example of docs/spec/census.md#alias-test, the cases of `cycle::operator_alias_pair`, and the
 // rows of `sightings` read before and after.
@@ -1054,9 +1073,14 @@ async fn chain_after_decision() {
         (undone.0.as_str(), undone.1.as_str(), undone.2),
         ("active", "unknown", None)
     );
-    // The undo of A was the third decision: its time is the time of `recheck_at`, and of its log row.
-    let at_undo = log_rows(&db, a).await.last().unwrap().0;
-    assert_eq!(undone.6, Some(at_undo));
+    // The undo of A was the third decision, 2,001 s on the clock of the test: the time of `recheck_at`, and of the
+    // newest log row of the user's decisions about A (reason `operator`, docs/spec/census.md#life-cycle).
+    let log = log_rows(&db, a).await;
+    let logged = log.iter().rfind(|l| l.5 == "operator").map(|l| l.0);
+    assert_eq!(
+        (undone.6, logged),
+        (Some(T0 + 2_001_000), Some(T0 + 2_001_000))
+    );
     assert_eq!(alias_row(&db, r[2]).await.2, Some(pg_id(a)));
     assert_eq!(alias_row(&db, r[3]).await.2, Some(pg_id(r[4])));
     assert_eq!(sightings_sums(&db).await, sums);
@@ -1238,7 +1262,7 @@ async fn alias_reads_the_target_again() {
         (&Decision::Refused(Refusal::TargetAlias), 2)
     );
     assert_eq!(alias_row(&db, r[1]).await, before);
-    assert_eq!(log_rows(&db, r[1]).await, []);
+    assert_eq!(log_rows(&db, r[1]).await, [entry(&before)]);
     assert_eq!(alias_row(&db, r[2]).await.2, Some(pg_id(r[0])));
 }
 

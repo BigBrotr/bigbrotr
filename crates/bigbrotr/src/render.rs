@@ -671,7 +671,7 @@ mod tests {
     use bigbrotr_store::ops::prune::{PruneDoc, PruneFormat};
     use bigbrotr_store::ops::scrub::{ScrubDoc, ScrubFormat};
 
-    use super::{doctor, prune, scrub, thousands};
+    use super::{doctor, prune, scrub};
     use crate::cli::Style;
 
     const TERMINAL: Style = Style {
@@ -1006,13 +1006,5 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             format!("error:\t167425709\t1\t0\n{id}\n")
         );
         assert_eq!(scrub(&bad, &quiet(PIPE)), scrub(&bad, &PIPE));
-    }
-
-    #[test]
-    fn thousands_groups_by_three() {
-        assert_eq!(thousands(0), "0");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(2212), "2,212");
-        assert_eq!(thousands(167_425_709), "167,425,709");
     }
 }

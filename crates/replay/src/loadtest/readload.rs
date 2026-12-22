@@ -16,10 +16,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::doc::thousands;
 use serde_json::json;
 
 use super::ch::Ch;
-use super::report::{Measure, thousands};
+use super::report::Measure;
 use super::{
     Args, CORPUS_R, HARNESS, LIVE_BUDGET, PG_FROM_CH, RELAYS, Relays, Run, Source, Stack, Step,
     export, feed_step, float, judge_step, now_ms, on_stack, pass, report_doc, round, row0,

@@ -1621,3 +1621,88 @@ fn client_opens_as_reader() {
         assert!(!text.contains(marker));
     }
 }
+
+/// The output of `wait`, or a panic that says `what` did not happen: a hang guard only, never a measure.
+async fn within<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(600), wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: not in 600 s"))
+}
+
+/// The statements of `ctrl_c_leaves_no_file` with `marker` that the server runs now, as the admin user reads
+/// `system.processes`. The text starts as the statement: the check of its form, which holds the statement as a
+/// literal, runs before the handler of Ctrl-C is ready.
+async fn running(db: &TempDb, marker: &str) -> u64 {
+    db.clickhouse()
+        .query(
+            "SELECT count() FROM system.processes WHERE user = 'reader' \
+             AND startsWith(query, 'SELECT number FROM numbers(600)') AND position(query, ?) > 0",
+        )
+        .bind(marker)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: Ctrl-C while `--out` waits for its statement exits 130 and says what it wrote: nothing. The new file goes,
+// the file that was at the target stays as it was, no other file is left in the folder, and the closed connection
+// ends the statement on the server. The race: the signal comes while the statement runs, after the handler is ready.
+// Source of truth: docs/spec/cli.md#exit-codes (130, "the command says what it already wrote") and #sql ("a statement
+// that fails leaves no file and the file that was there"); the folder and the bytes that the test wrote first, and
+// `system.processes` read as admin.
+#[tokio::test]
+async fn ctrl_c_leaves_no_file() {
+    let db = TempDb::new().await;
+    let secrets = reader_secrets(&db);
+    for name in ["x.csv", "x.parquet"] {
+        let marker = fresh_name();
+        // 60 s of rows in blocks of 1 s: the server runs it until the test stops it.
+        let statement = format!(
+            "SELECT number FROM numbers(600) WHERE sleepEachRow(0.1) = 0 /* {marker} */ \
+             SETTINGS max_block_size = 10"
+        );
+        let dir = folder();
+        let target = dir.join(name);
+        std::fs::write(&target, b"the file of an earlier run").unwrap();
+        let out = target.to_str().unwrap();
+        let args = [statement.as_str(), "--out", out];
+        let mut run = std::pin::pin!(sql(&db, &secrets, &args));
+        within("the statement runs", async {
+            loop {
+                tokio::select! {
+                    ended = &mut run => panic!("{name}: ended before Ctrl-C: {ended:?}"),
+                    n = running(&db, &marker) => if n == 1 { break },
+                }
+            }
+        })
+        .await;
+        let kill = std::process::Command::new("kill")
+            .args(["-INT", &std::process::id().to_string()])
+            .status()
+            .unwrap();
+        assert!(kill.success());
+        let e = within("the run ends", run).await.unwrap_err();
+        let (exit, text) = (e.exit_code(), e.to_string());
+        assert_eq!(exit, 130, "{name}: {text}");
+        assert_eq!(
+            text,
+            format!(
+                "Ctrl-C stopped sql before its rows were written: nothing was written to {out}, and a file that was \
+                 there is as it was"
+            )
+        );
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [name], "{name}");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"the file of an earlier run"
+        );
+        within("the server ends the statement", async {
+            while running(&db, &marker).await != 0 {}
+        })
+        .await;
+    }
+}

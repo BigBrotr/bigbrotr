@@ -15,8 +15,9 @@ use serde::Serialize;
 
 use super::evidence::{self, Facts};
 use super::registry::{self, Collect, Registered};
-use super::relay::relay_path;
+use super::relay::{self, relay_path};
 use super::{LookupError, Reads, address_counts, cursor};
+use crate::pg::rows::relay_status::Socket;
 use crate::{Store, count};
 
 /// Which relays a list holds.
@@ -45,16 +46,31 @@ pub enum Sort {
     LastCheck,
 }
 
+/// What a relay asks of a client before it serves (`requires`, docs/spec/api.md#res-relays).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Requires {
+    /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
+    Auth,
+    /// The relay asks for a payment: its NIP-11 document says so, read from v0.5 (docs/spec/census.md#checks), so
+    /// before it no relay matches, as with `software`.
+    Payment,
+}
+
 /// The filters of `GET /v1/relays` and `relay list`; an empty set and `None` filter nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelayFilter {
     pub scope: Scope,
     pub state: Vec<RelayState>,
     pub health: Vec<Health>,
+    /// The socket state of collect (docs/spec/collect.md#backoff); a relay with no status row of collect yet is
+    /// `probe`, the state a relay starts in.
+    pub socket: Vec<Socket>,
     pub network: Vec<Network>,
     /// A NIP of `TESTED` by `tested_nips`, any other by `declared_nips`.
     pub nip: Option<u16>,
     pub software: Option<String>,
+    pub requires: Option<Requires>,
     /// A substring of the URL, in any case.
     pub q: Option<String>,
     pub sort: Sort,
@@ -83,8 +99,17 @@ impl RelayFilter {
         if let Some(n) = self.nip {
             f.insert("nip", n.into());
         }
+        let mut socket: Vec<&str> = self.socket.iter().map(|s| s.as_str()).collect();
+        socket.sort_unstable();
+        socket.dedup();
+        if !socket.is_empty() {
+            f.insert("socket", socket.into());
+        }
         if let Some(s) = &self.software {
             f.insert("software", s.as_str().into());
+        }
+        if let Some(r) = self.requires {
+            f.insert("requires", word(&r));
         }
         if let Some(q) = &self.q {
             f.insert("q", q.as_str().into());
@@ -92,10 +117,15 @@ impl RelayFilter {
         cursor::hash(&f)
     }
 
-    fn matches(&self, i: &RelayItem) -> bool {
+    /// Whether the item `i` of the relay `r` passes the filter.
+    fn matches(&self, r: &Registered, i: &RelayItem) -> bool {
         (self.scope == Scope::Known || i.collected)
             && any(&self.state, &i.state)
             && any(&self.health, &i.health)
+            && any(&self.socket, &r.socket.unwrap_or(Socket::Probe))
+            && self
+                .requires
+                .is_none_or(|q| q == Requires::Auth && r.auth_required)
             && any(&self.network, &i.network)
             && self.nip.is_none_or(|n| {
                 if TESTED.contains(&n) {
@@ -180,10 +210,19 @@ pub(super) async fn relays(
         .collect();
     let as_of_ms = reads.as_of().await?;
     let counts = counts(store, collect, &registry, candidates, now_ms).await?;
+    let mut active_on: HashMap<u32, u64> = HashMap::new();
+    for r in registry.iter().filter(|r| r.state == RelayState::Active) {
+        *active_on.entry(r.host.0).or_default() += 1;
+    }
     let mut items: Vec<RelayItem> = registry
         .iter()
-        .map(|r| item(r, facts.get(&r.id), collect))
-        .filter(|i| filter.matches(i))
+        .filter_map(|r| {
+            let facts = facts.get(&r.id);
+            let host_active = active_on.get(&r.host.0).copied().unwrap_or(0);
+            let health = relay::health(r, facts, host_active, now_ms);
+            let i = item(r, health, facts, collect);
+            filter.matches(r, &i).then_some(i)
+        })
         .collect();
     let matching = count(items.len());
     items.sort_by(|a, b| filter.order(&filter.key(a), &filter.key(b)));
@@ -254,9 +293,10 @@ async fn counts(
     })
 }
 
-/// The item of one relay. The fields of the record are `null` before v0.4 (`events_30d`, `seen_only_here`) and v0.5
-/// (`removals`, NIP-11 and `geo`), and for a relay that is not collected, with `missing` "not collected".
-fn item(r: &Registered, facts: Option<&Facts>, collect: &Collect) -> RelayItem {
+/// The item of one relay, with the `health` that the list shows. The fields of the record are `null` before v0.4
+/// (`events_30d`, `seen_only_here`) and v0.5 (`removals`, NIP-11 and `geo`), and for a relay that is not collected,
+/// with `missing` "not collected".
+fn item(r: &Registered, health: Health, facts: Option<&Facts>, collect: &Collect) -> RelayItem {
     let collected = collect.collects(r);
     let missing = if collected {
         Vec::new()
@@ -271,7 +311,7 @@ fn item(r: &Registered, facts: Option<&Facts>, collect: &Collect) -> RelayItem {
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
-        health: r.health,
+        health,
         collected,
         class: r.class,
         software: None,
