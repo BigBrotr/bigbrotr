@@ -5,8 +5,10 @@ One binary, `bigbrotr`, does two jobs. The roles (`collect`, `census`, `serve`, 
 
 ```
 $ ./bigbrotr --version
-bigbrotr 0.5.0 (a41c9e2 2027-04-28) · schema ch 0014 pg 0009 · x86_64-linux-musl
+bigbrotr 0.5.0 · schema ch 0014 pg 0009 · x86_64-linux-musl
 ```
+
+A build that is not a release has its commit in the version, `0.5.0+a41c9e2`, as relays see it ([collect.md#user-agent](collect.md#user-agent)).
 
 The `cli` service has the same image and secrets as the roles and the whole `bigbrotr.toml`, no restart and no dependencies, so it works with the roles stopped (a restore needs that), and the CLI version always matches the schema. It mounts the install folder read-write, because `config env`, `upgrade`, `init --secrets`, the `key` commands and `restore` write files there; each role mounts only its own file of `deploy/roles/`, read-only, which `config env` writes from `bigbrotr.toml` ([config.md#reload](config.md#reload)). Every operator flow exists as a command with `--json` before a web page shows it ([web.md](web.md)).
 
