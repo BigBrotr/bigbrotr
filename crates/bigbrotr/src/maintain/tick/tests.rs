@@ -1,9 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId, verify};
+use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::role_status::{Role, State};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 
 use super::*;
 use crate::alerts::notify::tests::{Answering, Got, courier, idle, receiver};
@@ -368,17 +372,32 @@ async fn backup_rules_read_the_jobs() {
     unlock(m).await;
 }
 
+/// Writes one event and its sighting through the writer, the one door to these tables: one acknowledged epoch.
+async fn sighting(db: &TempDb) {
+    let raw = synthetic_at(1, 1_780_000_000)[0].to_json();
+    let received = Received {
+        relay: RelayId(1),
+        session: SessionId(1),
+        method: Method::Live,
+        raw: raw.into(),
+        recv_ms: NOW,
+        permit: Pool::new(1 << 20, 1 << 20, 1 << 20)
+            .try_take(PoolKind::Live, 1)
+            .unwrap(),
+    };
+    let policy = KindPolicy::all(Level::Full);
+    let copy = verify::admit(&received, &policy, 512 << 10, |_| None).unwrap();
+    let mut epoch = testkit::epoch(1);
+    epoch.push(copy, Seen::New);
+    testkit::seal(&mut epoch, NOW, NOW);
+    db.writer().await.commit(&epoch).await.unwrap();
+}
+
 /// Cuts a file of the first active part of `sightings` inside the ClickHouse container of compose.yaml, which its host
 /// name names, and loads the table again, as a server start after a lost write does: the engine sets the part aside.
 async fn break_a_sightings_part(db: &TempDb) {
     let ch = db.clickhouse();
-    ch.query(
-        "INSERT INTO sightings (created_at, id, relay, method, kind) \
-         VALUES (1780000000, unhex(repeat('aa', 32)), 1, 'live', 1)",
-    )
-    .execute()
-    .await
-    .unwrap();
+    sighting(db).await;
     let (host, path): (String, String) = ch
         .query(
             "SELECT hostName(), path FROM system.parts \
@@ -473,11 +492,7 @@ async fn growth_feeds_disk_low() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
     let pg = db.postgres();
-    db.clickhouse()
-        .query("INSERT INTO sightings (created_at, id, relay, method, kind) VALUES (1780000000, 'a', 1, 'live', 1)")
-        .execute()
-        .await
-        .unwrap();
+    sighting(&db).await;
     let run = async |m: &mut Maintain<'_>, ms: i64| {
         row::upsert(pg, &collect(ms, ms)).await.unwrap();
         m.tick(at(ms)).await;
