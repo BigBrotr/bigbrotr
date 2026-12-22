@@ -52,24 +52,29 @@ fn steps(report: &Report) -> Vec<(i32, Vec<&'static str>)> {
 /// An event for every table on the insert day `day`: a note, a profile, a follow list, a relay list and a deletion of
 /// the author `n`, each with a key of its own.
 fn one_of_each(day: i32, n: u64) -> Vec<Ev> {
-    let author = hex32(1, n);
+    // `author_day` keeps the first 8 bytes of a key, so two authors differ there.
+    let author = hex32(u8::try_from(n).unwrap(), n);
     let at = u64::try_from(day).unwrap() * DAY + n;
     let id = |kind: u16| hex32(u8::try_from(kind % 251).unwrap(), at);
     let ev = |kind: u16| Ev::new(kind, &author, at, &id(kind), day);
     vec![
         ev(1),
         ev(0),
-        ev(3).tag(&["p", &hex32(2, n)]),
+        ev(3).tag(&["p", &hex32(0xab, n)]),
         ev(10_002).tag(&["r", A]),
         ev(5).tag(&["e", &id(1)]),
     ]
 }
 
-/// The rows of every table of the job, as the engine keeps them now: a row added twice shows, merged or not.
+/// A checksum of the rows of every table of the job, as a reader sees them, and the sums of the two `sum` tables, which
+/// a day added twice changes.
 async fn content(rig: &Rig) -> Vec<String> {
     let mut out = Vec::new();
     for table in TABLES {
-        let sum = format!("SELECT '{table}', count(), sum(cityHash64(*)) FROM {table} FINAL");
+        // The two whole tables have no merge that folds rows, so `FINAL` is an error on them.
+        let whole = ["follows", "relay_list"].contains(&table);
+        let merged = if whole { "" } else { "FINAL" };
+        let sum = format!("SELECT '{table}', count(), sum(cityHash64(*)) FROM {table} {merged}");
         out.extend(rig.read(&sum).await);
     }
     out.extend(
@@ -81,7 +86,7 @@ async fn content(rig: &Rig) -> Vec<String> {
 
 /// The kinds of the statements that the bulk door sent, in the order in which the server began them, at least `n`.
 async fn sent(rig: &Rig, n: usize) -> Vec<String> {
-    let rows: Vec<(String, u64)> = rig
+    let rows: Vec<(String, i64)> = rig
         .db
         .query_log(
             "SELECT extract(query_id, '^bulk:[^:]+:(.+)[.][0-9a-f]{16}$') AS k, \
@@ -145,8 +150,8 @@ async fn steps_in_order() {
     assert_eq!(versions, ["6"], "kinds 0, 3 and 10002 of two authors");
     let rows = "SELECT (SELECT count() FROM author_day), (SELECT count() FROM active_authors), \
                 (SELECT count() FROM deletion), (SELECT count() FROM follows), (SELECT count() FROM relay_list), \
-                (SELECT sum(n) FROM author_relay)";
-    assert_eq!(one(rows).await, ["2 3 2 2 2 10"]);
+                (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors)";
+    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6"]);
 
     let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
     let rows = rig.db.postgres().query(kept, &[]).await.unwrap();
@@ -235,10 +240,15 @@ async fn days_oldest_first() {
 
 /// What the pass wrote: every row of the three working tables.
 async fn working(rig: &Rig) -> [Vec<String>; 3] {
+    let rows = async |table: &str| {
+        let columns = "* REPLACE (hex(id) AS id, hex(pubkey) AS pubkey)";
+        rig.read(&format!("SELECT {columns} FROM {table} ORDER BY ALL"))
+            .await
+    };
     [
-        rig.read("SELECT * FROM day_pairs ORDER BY ALL").await,
-        rig.read("SELECT * FROM day_events ORDER BY ALL").await,
-        rig.read("SELECT * FROM day_new ORDER BY ALL").await,
+        rows("day_pairs").await,
+        rows("day_events").await,
+        rows("day_new").await,
     ]
 }
 
@@ -355,7 +365,8 @@ async fn slices_equal_one_pass() {
     assert_eq!(rig.read(all).await, [rows.to_string()]);
 }
 
-/// The one range of `created_at` that `query` names, however the engine writes it.
+/// The one range of `created_at` that every read of `query` names. The log holds the value of a parameter as
+/// `_CAST(1796779920, 'UInt64')`.
 fn bounds(query: &str) -> (u64, u64) {
     let number = |text: &str| -> u64 {
         let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
@@ -366,7 +377,7 @@ fn bounds(query: &str) -> (u64, u64) {
         ends.dedup();
         ends
     };
-    let (a, b) = (ends("created_at >= "), ends("created_at <= "));
+    let (a, b) = (ends("created_at >= _CAST("), ends("created_at <= _CAST("));
     assert_eq!((a.len(), b.len()), (1, 1), "{query}");
     (a[0], b[0])
 }
