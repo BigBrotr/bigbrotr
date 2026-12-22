@@ -251,7 +251,7 @@ Release: v0.1
 ## JSON contract
 
 - A command that reads a resource prints the document of that resource as [api.md#documents](api.md#documents) defines it, equal to the HTTP body (the comparison test is in [api.md#documents](api.md#documents)): `bigbrotr status --json` is the body of `/v1/status`, `bigbrotr event <ref> --json` the body of `/v1/events/{id}`, `bigbrotr relay list --json` a `bigbrotr.relays/1` page. `api.md` owns these shapes; this file shows the same examples. Before v0.6 the documents exist only in the CLI; their shapes are already those of `api.md`.
-- A command that is not a resource (`doctor`, `init`, `config check`, `config env`, `upgrade`, `key show`, `status census`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `refetch`, `migrate`) prints its own document `bigbrotr.<command>/1`, with `"format"` first and then `"ok"`. The name is the command words joined with dots: `bigbrotr.config.check/1`, `bigbrotr.backup.list/1`, `bigbrotr.key.show/1`. Its list form is a page as in the API: `{"format", "ok", "items", "next"}`.
+- A command that is not a resource (`doctor`, `init`, `config check`, `config env`, `upgrade`, `key show`, `status census`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `refetch`, `migrate`) prints its own document `bigbrotr.<command>/1`, with `"format"` first and then `"ok"`. The name is the command words joined with dots: `bigbrotr.config.check/1`, `bigbrotr.backup.list/1`, `bigbrotr.key.show/1`; the two documents that keep an older name are in [status](#status), "The document". Its list form is a page as in the API: `{"format", "ok", "items", "next"}`.
 - Every document starts with `"format"`; one schema name per shape, the same in `openapi.json`, in `bigbrotr schema json` and in this file.
 - Inside a major version only additions: new keys, and new values of an enum documented as open. From v1.0, removing, renaming, changing a type or a meaning makes the next major version, and for two releases after it `--json-format <name>/1` still prints the form before. Before v1.0 the name stays `/1` and a plan pull request changes it with every consumer ([README.md#no-trail](README.md#no-trail)). Readers ignore unknown keys.
 - Types: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; `null` for "not measured".
@@ -545,7 +545,7 @@ collect   ● running   1,642 of 1,812 relays live · 155 in backoff
 census    ● running   last check 12 min ago
                       up 1,641 · flaky 41 · down 127 · refuse 3
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
-seen      about 1.71 billion events · 16.2 billion sightings
+seen      about 857 M events · 8.30 billion sightings
           on 1,688 relays · today 1.2 M events new · yesterday 3.0 M
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
@@ -1189,7 +1189,7 @@ bigbrotr 0.5.0 · config 5e1d07c2 · 2027-05-18 07:40:12 UTC
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
 ✓ config      valid · applied to every role · generated files current
               bind folders owned by uid 1000
-  data        events 1,712,408,113 · sightings 16,203,557,004
+  data        events 857,204,118 · sightings 8,301,557,004
               relays with sightings 1,688 · in ./data
 ✓ invariants  checked to insert day 2027-05-17, open day now
               sightings without event 0
@@ -1225,7 +1225,7 @@ $ ./bigbrotr doctor --json
   "engines": { "clickhouse": { "reachable": true, "version": "26.8.59.11" }, "postgres": { "reachable": true, "version": "18.1" } },
   "schema": { "clickhouse": { "applied": 14, "expected": 14, "hashes_match": true },
               "postgres": { "applied": 9, "expected": 9, "hashes_match": true } },
-  "data": { "events": 1712408113, "sightings": 16203557004, "relays_with_sightings": 1688,
+  "data": { "events": 857204118, "sightings": 8301557004, "relays_with_sightings": 1688,
             "first_seen_min": "2027-05-12T09:11:41Z", "first_seen_max": "2027-05-18T07:40:09Z", "span_s": 512308 },
   "invariants": { "sightings_without_event": 0, "events_without_sighting": 0, "sessions_beyond_data": 0,
                   "cursors_beyond_acknowledged": 0, "relays_missing_in_clickhouse": 0, "identity_sequences_behind_data": 0 },

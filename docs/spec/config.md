@@ -1021,6 +1021,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | edit, `config env`, then a restart of the same container | B | A | B | `not applied: <roles>` | the one way |
 | edit, a restart of the same container, the edit taken back (the file is A) | B | A | A | `not applied: <roles>` | `--force-recreate` alone |
 | edit, both commands, the edit taken back (the file is A) | B | B | B | `not applied: <roles>` · `generated files stale` | the one way |
+| edit, `config env`, a restart of the same container, the edit taken back (the file is A) | B | A | B | `not applied: <roles>` · `generated files stale` | the one way, then `--force-recreate` |
 | a line of `.env` or a secret file changed | A | A | old | `applied` · `generated files stale` | the one way |
 | the role is stopped | — | — | — | not compared; its line says `stopped` | — |
 

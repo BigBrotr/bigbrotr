@@ -13,7 +13,7 @@ Depends on: v03-app-status-parts, v03-app-status-first-screen
 
 **Acceptance**
 - [ ] `render::status_collect_of_flow_md`: the stage document of `docs/spec/flow.md#status` renders to its example, line by line and space by space
-- [ ] `render::part_screens_of_the_spec`: the documents of `status history`, `status disk`, `status census` and `status relay` render to their examples, each in at most 80 columns
+- [ ] `render::part_screens_of_the_spec`: the documents of `status history`, `status disk`, `status census` and `status relay` render to their examples, each in at most 80 columns (`status census`: its v0.3 lines: the loop, the registry, the vantage, the canary)
 - [ ] `render::first_screen_fits` holds for `status collect` with a derived cell of four table names and counts of 13 digits
 - [ ] `render::stage_cells_never_touch`: in every line of the table two cells have at least one space between them
 - [ ] `status::uptime_and_rate_words`: a start 31 minutes ago prints `up 31 min`; no text of `status` holds `cps`
