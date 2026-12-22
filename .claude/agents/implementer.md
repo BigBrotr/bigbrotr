@@ -34,9 +34,10 @@ one: merge it in), or a PR number and a reason. Nothing else.
    repair in test files of another lane (call sites of a changed test
    helper): repair them here, `Other lane: <path>: follow-up: <what>`, never
    a new issue.
-   A wrong spec: the hard rule of `AGENTS.md`. Before its `Spec conflict:`
-   PR push what you have; the reason has numbers or a failing case.
-3. A parked issue (`AGENTS.md`) is not yours: end and say so.
+   A second exception, the erratum path: the hard rule of `AGENTS.md` on a
+   wrong spec. For its `Spec conflict:` line: push what you have first, and
+   the reason has numbers or a failing case.
+3. A parked issue (`AGENTS.md`, "Build phase") is not yours: end and say so.
 4. Leftovers: never drop one. A new issue (one cause, one issue:
    `AGENTS.md`; `gh issue create`, your milestone, the `Lane:` line of its
    lane; one per lane and PR, a box per leftover)
@@ -73,8 +74,8 @@ one: merge it in), or a PR number and a reason. Nothing else.
 **A fix** (a PR number and the reason: the end of the gate log, "conflict",
 the must-fix list of the reviewer, "box names no open issue", or "spec
 answer": read the last `Spec answer:` comment, remove the `Spec conflict:`
-line and the label `blocked`, then finish the issue on the answered text).
-Every push gets a review of its diff.
+line and the label `blocked`, then finish the issue on the answered text). The caller
+chooses your model. Every push gets a review of its diff.
 
 1. Read `gh pr view <N> --json closingIssuesReferences,headRefName`,
    `gh issue view <each issue>`, `gh pr diff <N>`. Read the PR comments only for

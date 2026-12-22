@@ -29,7 +29,7 @@
     "light": "opus/medium",
     "critical": "opus/xhigh",
     "sweeper": "opus/high",
-    "escalation": "fable/high"
+    "escalation": "fable/xhigh"
   },
   "review": "every",
   "close": [

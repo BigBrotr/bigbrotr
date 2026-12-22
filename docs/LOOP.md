@@ -67,9 +67,9 @@ An instruction the owner gives in chat is written in the same turn: a
 the phase `build` only (`AGENTS.md`, "Build phase"):
 
 - `tools/next` parks the "Hardening", "Close", `Run:` and `Study:` issues and
-  the label `harden` (the `parked` line); there is no `study`, `close`,
-  `record` or `plan` line. Every other issue up to the stage `through`
-  starts by its dependencies, lanes and locks.
+  the label `harden` (the `parked` line): none starts, and there is no
+  `study`, `close`, `record` or `plan` line. Every other issue up to the
+  stage `through` starts by its dependencies, lanes and locks.
 - The `sweep` line names `simplify` and `tests`, in turn.
 - Before you claim a `correctness` issue of the `start` line, read it
   (`gh issue view N`). It shows in normal use, or it is a flaky test or a
@@ -91,7 +91,8 @@ the session (C = 1):
 - 6 hours, or 100 turns that started an agent or posted a comment, since the
   session started;
 - a merge that changed `AGENTS.md`, `docs/LOOP.md` or `.claude/` (a running
-  session does not see it).
+  session does not see it);
+- a milestone close.
 
 Never hold starts to reach one: free workers cost more than a late restart. With none 3 hours after the
 first reason, restart anyway at the end of a train: a worker in flight keeps its pushed branch.

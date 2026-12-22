@@ -167,10 +167,10 @@ def self_test():
     other = screen("bbbbbbbb", runs, None, prs + [plan], "idle", "tools/hooks", ["v0.0"], wave, prof)
     assert other[1].startswith("main   none") and other[4] == "run    v0.0  complete: the current milestone is v0.1", "\n".join(other)
     assert other[7].endswith("Plan the wave v0.2 mode=plan model=opus/xhigh") and not any(l.startswith("plan") for l in other), "\n".join(other)
-    every = dict(prof, review="every", models={"deep": "opus/high", "escalation": "fable/high"})
-    rounds = screen("bbbbbbbb", runs, None, [prs[0], dict(prs[1], escalate=""), dict(prs[1], number=11, round=4, escalate="escalation"), plan],
+    every = dict(prof, review="every", models={"deep": "opus/high", "escalation": "fable/xhigh"})
+    rounds = screen("bbbbbbbb", runs, None, [prs[0], dict(prs[1], round=2, escalate=""), dict(prs[1], number=11, escalate="escalation"), plan],
                     "idle", "tools/hooks", ["v0.1"], wave, every)
-    assert rounds[6].endswith("(gate failure, round 3) agent=implementer") and rounds[7].endswith("(gate failure, round 4) agent=implementer model=fable/high"), "\n".join(rounds)
+    assert rounds[6].endswith("(gate failure, round 2) agent=implementer") and rounds[7].endswith("(gate failure, round 3) agent=implementer model=fable/xhigh"), "\n".join(rounds)
     assert rounds[8].endswith("Plan the wave v0.2 mode=plan model=opus/high"), "the escalate role of the row names the model; none: no model"
     phased = lambda phase: screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1"], wave, dict(prof, phase=phase))[3]
     assert phased({"name": "build", "through": "v0.10"}) == "profile medium/mid/normal  phase build through v0.10  workers 2 (3 while READY issues wait); signals: none"
