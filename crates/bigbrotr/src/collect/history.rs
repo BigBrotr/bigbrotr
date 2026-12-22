@@ -38,7 +38,8 @@
 //! is of an earlier run.
 //!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
-//! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
+//! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session,
+//! and puts a window that failed its check after the others of its relay (`Ladder::turn`).
 //!
 //! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) also reads its
 //! history sessions that ended refused or covered a window and the asked windows of its closed live recoveries: from
@@ -1713,7 +1714,7 @@ impl Runner {
     /// session of one of its relays, which may want it; to the fetch that holds it; and to a delete on the way
     /// (`Hub::leave`): so the sweep asks no body twice for one row. A page ends before its last id, whose rows may go
     /// on in the next one; a short page ends the pass, and the next one may rest first (`SWEEP_REST`). The rows of an
-    /// id that no relay collected by collect announced go (`delete_unread`).
+    /// id that only relays announced which collect does not read go (`delete_unread`).
     async fn sweep_page(&mut self) -> bool {
         let Some(after) = self.sweep.at else {
             return false;

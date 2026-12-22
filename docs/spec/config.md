@@ -607,6 +607,8 @@ Release: per row
 | `"16GB"` | 2.15 GB | 8.59 GB | 3.88 GB | 0.97 GB | 0.42 GB |
 | `"32GB"` | 2.15 GB | 18.51 GB | 8.36 GB | 2.09 GB | 0.90 GB |
 
+The PostgreSQL share also gives the bound on `wanted`, the ids that wait for a body: 642,086 rows at `"6GB"`, 2,308,752 at `"16GB"`, 5,000,000 from `"33GB"` on ([flow.md#wanted-share](flow.md#wanted-share)).
+
 The collect share holds the sockets, the large-message pool, the dedupe map, working memory and a pool floor ([flow.md#permits](flow.md#permits)). Live sockets come first: live is the only data that cannot be fetched again with its arrival time. History takes what remains, never less than the history floor, so that the daily `req` revisit of the relays out of live still runs.
 
 ```
@@ -811,7 +813,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | Keepalive | a ping every 60 s on each live socket; two missed answers close it | a dead socket must not look like coverage |
 | Socket buffers, message limit | `SO_RCVBUF` 128 KiB, read 128 KiB, message reserve 128 KiB; a message above it borrows from the shared 64 MiB pool; message limit `max_event_size` + 1 KiB (513 KiB at the default; 2 MiB in a NIP-77 session) | they give the reserve of 576 KiB per socket |
 | History pool | 80 sockets per MB/s of `bandwidth`, at most one per relay, from what the live sockets leave; never below the history floor of 20 sockets | history is capped by bandwidth; more sockets only hold memory; the floor keeps the daily revisit of the relays out of live running |
-| Wanted ids without a body | 1 M per relay; above 5 M in total no new NIP-77 session starts, and the body fetch keeps the credit; 3 attempts | a relay that announces ids it does not serve must not stop the others |
+| Wanted ids without a body | the rows that the PostgreSQL share holds, at most 5 M in total, and a fifth of that per relay ([flow.md#wanted-share](flow.md#wanted-share)); above the total no new NIP-77 session starts, and the body fetch keeps the credit; 3 attempts | a relay that announces ids it does not serve must not stop the others |
 | NIP-77 sample proof | 20 random announced ids fetched per session, and 20 ids of the `have` list | a relay can announce ids it does not hold, and leave out ids it holds |
 | Governor | every 10 s; parts > 300, merges > 0.9 or chain > 50% of the epoch: credit halved; parts > 600: credit 0 | thresholds from the load test, not taste |
 | Hot months | 6: the two current months and at most four from history | each hot month is one more synced part per epoch |

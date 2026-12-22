@@ -730,9 +730,9 @@ pub(super) fn shared<R>(
 }
 
 /// The governor of the role over the credit of the pool of `summary`, with its limits and the bound on `wanted`, and its
-/// inputs: the cold bytes, the
-/// acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits),
-/// and its `neg` goes to the history runner on `neg` at each tick (docs/spec/flow.md#neg).
+/// inputs: the cold bytes, the acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0
+/// (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at each tick
+/// (docs/spec/flow.md#neg).
 /// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names, and reads `schema`
 /// at its tick. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row
 /// at each tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of

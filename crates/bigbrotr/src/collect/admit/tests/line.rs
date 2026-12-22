@@ -1,4 +1,4 @@
-//! The line of the stage on PostgreSQL (docs/spec/collect.md#nip77, "What waits for PostgreSQL"): its order, and the
+//! The line of the stage on PostgreSQL (docs/spec/collect.md#wanted-line): its order, and the
 //! bounds on what a NIP-77 session adds to `wanted`.
 
 use bigbrotr_store::governor::Neg;
@@ -103,8 +103,7 @@ fn ids(from: u8, to: u8) -> Vec<EventId> {
 // nothing, so a later one asks its window again; one that needs no more than the room covers its window. An id whose
 // body the map holds takes no room. Restricted: each cap reached, exactly and by one id. Race: the governor holds
 // between two pieces of a session that runs, and lets go before the third: the third adds rows, the session still
-// covers nothing. Source of truth: the numbers of each case, by hand from docs/spec/collect.md#nip77 ("When `wanted`
-// has no room").
+// covers nothing. Source of truth: the numbers of each case, by hand from docs/spec/collect.md#wanted-room.
 #[tokio::test]
 async fn need_ids_past_the_room_are_not_kept() {
     let (a, b) = (RelayId(1), RelayId(2));

@@ -15,7 +15,7 @@
 //! sightings when the samples passed, else drops them (docs/spec/collect.md#spot-checks, `spot::Claims`).
 //!
 //! No report waits for PostgreSQL: the statements on `wanted` go one at a time through a line of their own beside the
-//! reports (`Step`, docs/spec/collect.md#nip77, "What waits for the row").
+//! reports (`Step`, docs/spec/collect.md#wanted-line).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -477,8 +477,7 @@ fn interrupted(mut e: SessionEnd) -> SessionEnd {
     e
 }
 
-/// The bounds on what the need ids of the NIP-77 sessions add to `wanted` (docs/spec/collect.md#nip77, "When `wanted`
-/// has no room").
+/// The bounds on what the need ids of the NIP-77 sessions add to `wanted` (docs/spec/collect.md#wanted-room).
 #[derive(Clone)]
 pub(super) struct Bounds {
     /// The most rows of one relay, and the most need ids of all sessions that wait for PostgreSQL in the stage.
