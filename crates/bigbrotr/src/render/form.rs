@@ -93,8 +93,8 @@ fn thousands_of(n: usize) -> String {
     thousands(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
-/// `text` in lines of at most `width` characters, broken at its spaces; a word that is wider, such as a path, stays
-/// whole.
+/// `text` in lines of at most `width` characters, broken at its spaces; a word that is wider, such as a path, goes on
+/// in the next line, so no character is lost.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     let mut column = 0;
@@ -104,13 +104,19 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
             lines.push(String::new());
             column = 0;
         }
-        if let Some(line) = lines.last_mut() {
-            if column > 0 {
-                line.push(' ');
-                column += 1;
+        if let Some(line) = lines.last_mut().filter(|_| column > 0) {
+            line.push(' ');
+            column += 1;
+        }
+        for c in word.chars() {
+            if column == width {
+                lines.push(String::new());
+                column = 0;
             }
-            line.push_str(word);
-            column += chars;
+            if let Some(line) = lines.last_mut() {
+                line.push(c);
+            }
+            column += 1;
         }
     }
     lines
@@ -488,12 +494,15 @@ mod tests {
     }
 
     // Property: a line holds at most `width` characters and the lines joined with spaces are the text; a word wider than
-    // a line is alone on its line, whole. A list shows its count and at most three items, each cut at 60 characters.
-    // Source of truth: docs/spec/cli.md#first-screen, rule 1 and its example, counted by hand.
+    // a line starts on a line of its own and goes on in the next ones, with every character. A list shows its count and
+    // at most three items, each cut at 60 characters. Source of truth: docs/spec/cli.md#first-screen, rule 1 and its
+    // example, counted by hand.
     #[test]
     fn lines_and_lists_fit() {
         assert_eq!(wrap("a → bc de", 6), ["a → bc", "de"]);
-        assert_eq!(wrap("a /long/path b", 5), ["a", "/long/path", "b"]);
+        assert_eq!(wrap("a /long/paths b", 5), ["a", "/long", "/path", "s b"]);
+        assert_eq!(wrap("abcde f", 5), ["abcde", "f"]);
+        assert_eq!(wrap("àèìòù→", 5), ["àèìòù", "→"]);
         assert_eq!(wrap("", 5), [""]);
         assert_eq!(first_items("relay", &["a"]), "1 relay: a");
         assert_eq!(first_items("relay", &["a", "b", "c"]), "3 relays: a, b, c");

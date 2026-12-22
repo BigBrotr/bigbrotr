@@ -1040,7 +1040,7 @@ warning: bigbrotr.toml:9:1: default = "skip" keeps replaceable kinds 0, 3,
 
 `--json` prints one `bigbrotr.config.check/1` document ([cli.md#json-contract](cli.md#json-contract)); each value carries `origin`. `--strict` treats warnings as errors (exit 3). `--kinds <list>` explains the level of each kind of the list ([Kinds](#kinds)). `-q` prints only warnings and errors.
 
-A file that is refused prints its errors, its warnings and the count line, and nothing that the file would have decided (no value, no `relays see` line, no `setup` line). A message that is longer than a line goes on at column 2. A file that is not there is one error with the two ways to name a file:
+A file that is refused prints its errors, its warnings and the count line, and nothing that the file would have decided (no value, no `relays see` line, no `setup` line). A message that is longer than a line goes on at column 2, and so does a word that is wider than a line, such as a URL or a path: nothing of it is cut. A file that is not there is one error with the two ways to name a file:
 
 ```
 $ bigbrotr config check

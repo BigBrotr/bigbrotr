@@ -1283,7 +1283,8 @@ fn default_example() {
 
 /// Property: the default file, a file with 200 relays and each example file print at most 80 columns, a list as its
 /// count and its first three items, and `--json` and a pipe hold every relay; so do a relay URL and a file name that
-/// are longer than their columns, whose line number stays. Source of truth: rule 1 of docs/spec/cli.md#first-screen
+/// are longer than their columns, whose line number stays, and a refused URL and a missing path that are longer than a
+/// line, whole on the lines that hold them. Source of truth: rule 1 of docs/spec/cli.md#first-screen
 /// and the files of docs/spec/config.md#examples, read from the spec text without the lines of later releases.
 #[test]
 fn text_fits_80_columns() {
@@ -1348,6 +1349,24 @@ fn text_fits_80_columns() {
         since.contains("180 days → from ") && since.ends_with(".toml:3"),
         "{since}"
     );
+
+    // A finding is cut nowhere: the pieces of a word that is wider than a line are the word.
+    let refused = format!("wss://10.0.0.1/{}", "a".repeat(180));
+    let wide = named(
+        "wide",
+        &format!("[collect]\nrelays = [\"{refused}\"]\n[resources]\nmemory = \"6GB\"\n"),
+    );
+    let missing = PathBuf::from(format!("/nonexistent/{}/bigbrotr.toml", "b".repeat(148)));
+    for (path, word) in [
+        (&wide, refused.as_str()),
+        (&missing, missing.to_str().unwrap()),
+    ] {
+        let (doc, tty) = on_terminal(path, &[]);
+        assert_eq!(doc.exit(), 2);
+        assert!(tty.replace("\n  ", "").contains(word), "{tty}");
+        let (_, pipe) = self::shown(path, &[]);
+        assert!(pipe.lines().next().unwrap().contains(word), "{pipe}");
+    }
 }
 
 /// Property: a refused file prints its findings and their count and nothing that the file would have decided, exit 2.
@@ -1400,6 +1419,37 @@ fn refused_file_prints_only_errors() {
         tty.ends_with("\n1 error, 0 warnings in bigbrotr.toml. Nothing was started.\n"),
         "{tty}"
     );
+
+    // A secret file that breaks a file rule beside a valid file: the checks ran. Beside an error of a key they did not.
+    use std::os::unix::fs::PermissionsExt;
+    let open = file("refused-secret", "https://example.com/hook\n");
+    std::fs::set_permissions(&open, PermissionsExt::from_mode(0o644)).unwrap();
+    let env: &[(&str, &Path)] = &[("BIGBROTR_NOTIFY_URL_FILE", &open)];
+    let valid = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = ";
+    for (case, memory, count) in [
+        ("valid", "\"6GB\"", "1 error, 0 warnings"),
+        ("type", "6", "2 errors, 0 warnings"),
+    ] {
+        let path = named(
+            &format!("refused-secret-{case}"),
+            &format!("{valid}{memory}\n"),
+        );
+        let (code, text) = run(&path, &[], false, &Host { env, ..PLAIN });
+        let skipped = if case == "valid" {
+            ""
+        } else {
+            " Checks across keys did not run."
+        };
+        let last = format!(
+            "{count} in {}.{skipped} Nothing was started.",
+            path.display()
+        );
+        assert_eq!(
+            (code, text.lines().last()),
+            (2, Some(last.as_str())),
+            "{text}"
+        );
+    }
 }
 
 fn doc_json(doc: &ConfigCheckDoc) -> String {

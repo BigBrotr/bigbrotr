@@ -48,12 +48,10 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         );
         if refused {
             let _ = write!(count, " in {}.", file(doc, style));
-            // `collect-share` comes from the checks across keys and `this-build` after them: both mean they ran.
-            if doc
-                .errors
-                .iter()
-                .any(|f| f.rule != "collect-share" && f.rule != "this-build")
-            {
+            // The checks across keys give `collect-share`, `this-build` comes after them, and `secret-file` is no error
+            // of the file: with these alone they ran.
+            let ran = ["collect-share", "this-build", "secret-file"];
+            if doc.errors.iter().any(|f| !ran.contains(&f.rule.as_str())) {
                 count.push_str(" Checks across keys did not run.");
             }
             count.push_str(" Nothing was started.");
@@ -475,32 +473,29 @@ fn finding(
     doc: &ConfigCheckDoc,
     f: &Finding,
 ) {
-    let head = format!("{mark} ");
-    if f.rule == NO_FILE {
-        let _ = writeln!(
-            s,
-            "{head}{}\n  in an install folder: ./bigbrotr config check\n  another file:         bigbrotr config check \
-             <FILE>",
-            f.message
-        );
-        return;
-    }
+    let no_file = f.rule == NO_FILE;
     let file = file(doc, style);
     let place = match (f.line, f.column) {
-        (Some(l), Some(c)) => format!("{file}:{l}:{c}"),
-        _ => file.to_owned(),
+        _ if no_file => String::new(),
+        (Some(l), Some(c)) => format!("{file}:{l}:{c}: "),
+        _ => format!("{file}: "),
     };
     // The first line holds the mark too, whose color codes take no column.
-    let text = format!("{word} {place}: {}", f.message);
-    if !style.tty {
-        let _ = writeln!(s, "{text}");
-        return;
-    }
-    for (i, line) in wrap(&text, WIDTH - 2).iter().enumerate() {
+    let text = format!("{word} {place}{}", f.message);
+    let lines = if style.tty {
+        wrap(&text, WIDTH - 2)
+    } else {
+        vec![text]
+    };
+    for (i, line) in lines.iter().enumerate() {
         let _ = match line.strip_prefix(word).filter(|_| i == 0) {
             Some(rest) => writeln!(s, "{mark}{rest}"),
             None => writeln!(s, "  {line}"),
         };
+    }
+    if no_file {
+        s.push_str("  in an install folder: ./bigbrotr config check\n");
+        s.push_str("  another file:         bigbrotr config check <FILE>\n");
     }
 }
 
