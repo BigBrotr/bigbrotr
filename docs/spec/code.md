@@ -301,8 +301,8 @@ pub enum Report {
                                   // reading stopped in between (census.md#check-result); the 30 s of Silence
                                   // count only the time the socket was read; a socket that ends first gives none
     Delivered(Delivered),         // with Shared::evidence: what one socket part (live, history) received in one bucket;
-                                  // live at the bucket end, history at its next message or the end of its work item,
-                                  // each at the end of its socket or of the actor; two of one relay and bucket add up
+                                  // each at the bucket end, live also at the end of its socket, history at the end of a
+                                  // work item; two of one relay and bucket add up
     SessionOpen(SessionOpen),     // the row at open: relay, method, filter, started (collect.md#sessions)
                                   // `retries`: the refused history session whose window this one asks once more
                                   // after AUTH (collect.md#auth); None for every other session
