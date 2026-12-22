@@ -93,6 +93,10 @@ pub async fn may_start(job: Job<'_>) {
     }
 }
 
+/// The prune actions that remove a month whole from `events`, and those that remove one from `sightings`.
+pub(crate) const FROM_EVENTS: &[&str] = &["months", "keep"];
+pub(crate) const FROM_SIGHTINGS: &[&str] = &["months", "keep", "provenance"];
+
 /// The months, as partition values, that the prune actions `what` removed whole, each with the first action that did. A
 /// `running` action marks its months already (docs/spec/data.md#small-record).
 pub(crate) async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<(u32, u64)>, Error> {

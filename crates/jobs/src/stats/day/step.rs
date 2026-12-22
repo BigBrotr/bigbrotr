@@ -6,13 +6,14 @@ use bigbrotr_store::pg::rows::derived::State;
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
+use super::pass::{EVENTS, NEW, PAIRS};
 use crate::Error;
 use crate::stats::run::{self, Job, Params, Session, place};
 use crate::stats::sql;
 
 /// How the rows of `<table>_next` go in place (docs/spec/statistics.md#in-place).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Place {
+pub(in crate::stats) enum Place {
     /// The rows of the day are added. The same rows added again change no answer of the table.
     Attach,
     /// The rows of the day are added to a `sum` table, once (docs/spec/statistics.md#sum-once).
@@ -42,91 +43,163 @@ enum Fill {
 
 /// One table of the day job.
 #[derive(Debug)]
-pub(super) struct Step {
-    pub(super) table: &'static str,
+pub(in crate::stats) struct Step {
+    pub(in crate::stats) table: &'static str,
+    /// The working tables that hold what the step reads, with those that they are made from.
+    pub(in crate::stats) pass: &'static [&'static str],
+    /// The rows are counts per canonical relay, so another relay map gives other rows.
+    pub(in crate::stats) relays: bool,
+    /// The month of `created_at` that a row is of, as a partition value; `None`: a row has no such time.
+    pub(in crate::stats) month: Option<&'static str>,
     /// The tables that the step reads, so their steps of the day come first.
-    pub(super) after: &'static [&'static str],
-    pub(super) place: Place,
+    pub(in crate::stats) after: &'static [&'static str],
+    pub(in crate::stats) place: Place,
     fill: Fill,
 }
 
 impl Step {
     /// Whether the step reads the working tables.
     pub(super) fn reads_pass(&self) -> bool {
-        self.place != Place::Whole && !matches!(self.fill, Fill::Sessions(_))
+        !self.pass.is_empty()
+    }
+
+    /// Whether a rebuild fills the table one month of `created_at` at a time: the working tables give all of its rows.
+    /// A table that is made from another one is made from the whole of it.
+    pub(in crate::stats) fn by_month(&self) -> bool {
+        self.reads_pass() && self.after.is_empty()
     }
 }
 
+/// The rows that one fill of a step writes, and where.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::stats) struct Rows<'a> {
+    /// The insert days. From the day 0 on: every row up to the last day, whatever the days of the working tables.
+    pub(in crate::stats) days: (u16, u16),
+    /// The table that gets them: `<table>_next`, or the `<table>_part` of a rebuild.
+    pub(in crate::stats) into: &'a str,
+    /// The removed months, as partition values, whose rows the fill leaves out (`rebuild --drop-removed`).
+    pub(in crate::stats) without: &'a [u32],
+}
+
+const OF_DAY: &str =
+    "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
+const OF_MONTH: &str = "multiIf(month < 202001, 0, month >= 204001, 1, month)";
+
 /// Every step, each one below the steps of `after`.
-pub(super) const STEPS: &[Step] = &[
+pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "kind_day",
+        pass: &[NEW],
+        relays: false,
+        month: Some(OF_DAY),
         after: &[],
         place: Place::Attach,
         fill: Fill::File("kind_day"),
     },
     Step {
         table: "relay_day",
+        pass: &[PAIRS],
+        relays: true,
+        month: Some(OF_DAY),
         after: &[],
         place: Place::Attach,
         fill: Fill::File("relay_day"),
     },
     Step {
         table: "relay_kind_month",
+        pass: &[PAIRS],
+        relays: true,
+        month: Some(OF_MONTH),
         after: &[],
         place: Place::Attach,
         fill: Fill::File("relay_kind_month"),
     },
     Step {
         table: "relay_span",
+        pass: &[PAIRS],
+        relays: true,
+        month: None,
         after: &[],
         place: Place::Attach,
         fill: Fill::File("relay_span"),
     },
     Step {
+        table: "replication",
+        pass: &[PAIRS, EVENTS],
+        relays: true,
+        month: Some(OF_MONTH),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("replication"),
+    },
+    Step {
         table: "author_kind",
+        pass: &[NEW],
+        relays: false,
+        month: None,
         after: &[],
         place: Place::Once,
         fill: Fill::File("author_kind"),
     },
     Step {
         table: "coverage_span",
+        pass: &[],
+        relays: true,
+        month: None,
         after: &[],
         place: Place::Attach,
         fill: Fill::Sessions("coverage_span"),
     },
     Step {
         table: "coverage_month",
+        pass: &[],
+        relays: true,
+        month: None,
         after: &[],
         place: Place::Attach,
         fill: Fill::Sessions("coverage_month"),
     },
     Step {
         table: "author_day",
+        pass: &[NEW],
+        relays: false,
+        month: Some(OF_DAY),
         after: &[],
         place: Place::Attach,
         fill: Fill::File("author_day"),
     },
     Step {
         table: "active_authors",
+        pass: &[NEW],
+        relays: false,
+        month: None,
         after: &["author_day"],
         place: Place::Attach,
         fill: Fill::Periods("active_authors"),
     },
     Step {
         table: "current",
+        pass: &[PAIRS, EVENTS, NEW],
+        relays: false,
+        month: None,
         after: &[],
         place: Place::Once,
         fill: Fill::File("current"),
     },
     Step {
         table: "deletion",
+        pass: &[NEW],
+        relays: false,
+        month: None,
         after: &[],
         place: Place::Attach,
         fill: Fill::Deletion,
     },
     Step {
         table: "follows",
+        pass: &[],
+        relays: false,
+        month: None,
         after: &["current"],
         place: Place::Whole,
         fill: Fill::Chunks {
@@ -136,24 +209,36 @@ pub(super) const STEPS: &[Step] = &[
     },
     Step {
         table: "relay_list",
+        pass: &[],
+        relays: false,
+        month: None,
         after: &["current"],
         place: Place::Whole,
         fill: Fill::RelayList,
     },
     Step {
         table: "write_relay_span",
+        pass: &[],
+        relays: false,
+        month: None,
         after: &["current"],
         place: Place::Whole,
         fill: Fill::WriteRelays,
     },
     Step {
         table: "author_relay",
+        pass: &[PAIRS],
+        relays: true,
+        month: None,
         after: &[],
         place: Place::Attach,
         fill: Fill::File("author_relay"),
     },
     Step {
         table: "relay_declared",
+        pass: &[],
+        relays: true,
+        month: None,
         after: &["relay_list", "author_relay"],
         place: Place::Whole,
         fill: Fill::File("relay_declared"),
@@ -193,7 +278,12 @@ async fn in_place(
     let next = place::next(job.store, step.table).await?;
     // A whole table reads its rows up to `done`, as far as the tables of `after` go.
     let last = u16::try_from(done).map_err(|_| Error::NoInsertDay { day: done })?;
-    fill(job, session, step.fill, (day, last)).await?;
+    let rows = Rows {
+        days: (day, last),
+        into: &format!("{}_next", step.table),
+        without: &[],
+    };
+    fill(job, session, step, rows).await?;
     // The rows go in place only while the locks are held: another run could fill the same `<table>_next`.
     match step.place {
         Place::Attach => {
@@ -219,18 +309,24 @@ async fn in_place(
         .await
 }
 
-async fn fill(
+/// Writes `rows` of the table of `step`.
+pub(in crate::stats) async fn fill(
     job: Job<'_>,
     session: &Session,
-    fill: Fill,
-    (d1, d2): (u16, u16),
+    step: &Step,
+    rows: Rows<'_>,
 ) -> Result<(), Error> {
+    let (d1, d2) = rows.days;
     let days = [("d1", d1.into()), ("d2", d2.into())];
-    match fill {
-        Fill::File(file) => send(job, session, file, &days).await,
+    match step.fill {
+        Fill::File(file) => {
+            let params = [&days[..], &[("into", rows.into.into())]].concat();
+            send(job, session, file, &params).await
+        }
         Fill::Periods(file) => {
+            let every = [("every", (d1 == 0).into()), ("without", rows.without.into())];
             for period in ["day", "week", "month"] {
-                let params = [&days[..], &[("period", period.into())]].concat();
+                let params = [&days[..], &every, &[("period", period.into())]].concat();
                 send(job, session, file, &params).await?;
             }
             Ok(())

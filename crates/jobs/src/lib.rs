@@ -23,12 +23,26 @@ pub enum Error {
     NoInsertDay {
         day: i32,
     },
+    /// No insert day is closed yet, so a rebuild has no day to read up to.
+    NoClosedDay,
     /// The number is no partition value of `created_at` (docs/spec/data.md#conventions, `mon`).
     NoMonth {
         month: u32,
     },
+    /// `overlap` did not run for the month, so its content groups are not known.
+    NoOverlap {
+        month: u32,
+    },
     /// `crates/jobs/sql/` has no file of this name: a bug of the caller.
     NoSql {
+        name: String,
+    },
+    /// The rebuild of `table` failed, so that of a table that reads it did not run.
+    NotRebuilt {
+        table: String,
+    },
+    /// The name is of no statistics table.
+    NoTable {
         name: String,
     },
     /// The session of a job does not hold its job lock `name` any more.
@@ -44,8 +58,12 @@ impl std::fmt::Display for Error {
             Error::Json(e) => write!(f, "read or write the JSON of a job: {e}"),
             Error::NoCheckpoint { table } => write!(f, "{table} has no derived row"),
             Error::NoInsertDay { day } => write!(f, "{day} is no insert day"),
+            Error::NoClosedDay => f.write_str("no insert day is closed yet"),
             Error::NoMonth { month } => write!(f, "{month} is no month of created_at"),
+            Error::NoOverlap { month } => write!(f, "overlap has no run of the month {month}"),
             Error::NoSql { name } => write!(f, "no job SQL file is named {name:?}"),
+            Error::NotRebuilt { table } => write!(f, "it reads {table}, whose rebuild failed"),
+            Error::NoTable { name } => write!(f, "no statistics table is named {name:?}"),
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
             Error::Store(e) => std::fmt::Display::fmt(e, f),
         }
@@ -59,8 +77,12 @@ impl std::error::Error for Error {
             Error::Json(e) => Some(e),
             Error::NoCheckpoint { .. }
             | Error::NoInsertDay { .. }
+            | Error::NoClosedDay
             | Error::NoMonth { .. }
+            | Error::NoOverlap { .. }
             | Error::NoSql { .. }
+            | Error::NotRebuilt { .. }
+            | Error::NoTable { .. }
             | Error::LostLock { .. } => None,
         }
     }
