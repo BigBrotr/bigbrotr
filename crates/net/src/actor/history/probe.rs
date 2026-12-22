@@ -42,8 +42,8 @@ static EVERY_KIND: LazyLock<Arc<KindPolicy>> =
 struct NoResult;
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
-    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flags before it answers; without one,
-    /// `reply` drops and the actor keeps what it had.
+    /// Steps 1 to 5. With a result, the actor takes its page, its frame limit and its flags before it answers; without
+    /// one, `reply` drops and the actor keeps what it had.
     pub(super) async fn probe(&mut self, ids: &[EventId], reply: oneshot::Sender<Probed>) {
         let Ok((steps, stored)) = self.steps(ids).await else {
             return;
@@ -51,8 +51,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if let Some(stored) = stored {
             self.ctx.limit_zero_ignored.store(stored, Ordering::Relaxed);
         }
-        let page = u32::try_from(self.page).unwrap_or(u32::MAX);
-        let probe = probe::classify(&Answers::of(&steps), page);
+        let probe = probe::classify(&Answers::of(&steps));
+        self.ctx.page.store(probe.page, Ordering::Relaxed);
         self.frame_limit = usize::try_from(probe.frame_limit).unwrap_or(usize::MAX);
         self.ctx.broad.send_replace(probe.broad_filters_refused);
         let broad = probe.broad_filters_refused;

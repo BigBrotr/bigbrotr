@@ -297,6 +297,160 @@ mod cycle {
     }
 }
 
+mod role_status {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// The length of a round: a slice of the clock (docs/spec/census.md#canary).
+    const SLICE_MS: i64 = 300_000;
+
+    /// The row of the census in `role_status`.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Row {
+        state: String,
+        at_ms: i64,
+        since_ms: i64,
+        fields: Value,
+    }
+
+    async fn row(db: &TempDb) -> Option<Row> {
+        let row = db
+            .postgres()
+            .query_opt(
+                "SELECT state, (extract(epoch FROM at) * 1000)::bigint, \
+                   (extract(epoch FROM since) * 1000)::bigint, fields::text FROM role_status WHERE role = 'census'",
+                &[],
+            )
+            .await
+            .unwrap()?;
+        Some(Row {
+            state: row.get(0),
+            at_ms: row.get(1),
+            since_ms: row.get(2),
+            fields: serde_json::from_str(row.get(3)).unwrap(),
+        })
+    }
+
+    /// The first row of `role` for which `holds`.
+    async fn row_that(what: &str, db: &TempDb, role: &Role, holds: impl Fn(&Row) -> bool) -> Row {
+        let first = Instant::now();
+        loop {
+            assert!(!role.ended(), "the census ended:\n{}", role.log());
+            match row(db).await {
+                Some(r) if holds(&r) => return r,
+                r => assert!(first.elapsed() < DEADLINE, "{what}: {r:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The `fields` of the census by the registry and `relay_latest`: the `active` relays by health; no relay here has
+    /// an address or a run of refused rounds.
+    async fn counted(db: &TempDb) -> Value {
+        let mut relays = json!({"up": 0, "flaky": 0, "down": 0, "unknown": 0, "refusing": 0, "addresses": 0,
+                                "addresses_cdn": 0});
+        let sql = "SELECT health, count(*) FROM relay WHERE state = 'active' GROUP BY 1";
+        for r in db.postgres().query(sql, &[]).await.unwrap() {
+            relays[r.get::<_, &str>(0)] = r.get::<_, i64>(1).into();
+        }
+        let last: Option<i64> = db
+            .clickhouse()
+            .query("SELECT toUnixTimestamp64Milli(maxOrNull(at)) FROM relay_latest WHERE type IN ('open', 'read')")
+            .fetch_one()
+            .await
+            .unwrap();
+        json!({"last_check_ms": last, "relays": relays})
+    }
+
+    /// Announces a `migrate` that waits (docs/spec/deploy.md#upgrade, step 1): its row, and its key "bbmigrat"
+    /// (`LOCK` of crates/store/src/migrations/mod.rs) held by the session of `db`, which began before the row.
+    async fn announce(db: &TempDb) {
+        db.postgres()
+            .batch_execute(
+                "SELECT pg_advisory_lock(x'62626d6967726174'::bigint); \
+                 INSERT INTO migration_announce (id, version, at) VALUES (1, '9999_next', now())",
+            )
+            .await
+            .unwrap();
+    }
+
+    // Property: from its start on, before its first round closes, the census has a `running` row whose `at` and
+    // `since` are of this start; a later tick moves `at` while the same round is open (both times are in one slice of
+    // the clock), and `fields` holds the counts of the registry. SIGTERM (exit 0) and SIGINT (exit 130) leave the row
+    // `stopped` with the `since` of the run, and a new start makes it `running` with a new `since`. A census that
+    // waits for an announced `migrate` goes on with its row, and a stop in that wait leaves it `stopped`.
+    // Source of truth: docs/spec/data.md#postgresql (`role_status`), docs/spec/deploy.md#upgrade (step 2),
+    // docs/spec/api.md#res-status (`roles.census`); the clock of this host; the SQL of `counted`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn running_at_each_tick_then_stopped() {
+        let db = TempDb::new().await;
+        seed(&db).await;
+        let mut before = record::now_ms();
+        for (signal, code) in [("TERM", 0), ("INT", 130)] {
+            let role = census(&db);
+            let first = row_that("the first row", &db, &role, |r| r.since_ms >= before).await;
+            assert_eq!(first.state, "running");
+            assert!(first.since_ms <= first.at_ms && first.at_ms <= record::now_ms());
+            let closed: u64 = db
+                .clickhouse()
+                .query(
+                    "SELECT count() FROM rounds WHERE finished > fromUnixTimestamp64Milli(?) \
+                     AND finished <= fromUnixTimestamp64Milli(?)",
+                )
+                .bind(first.since_ms)
+                .bind(first.at_ms)
+                .fetch_one()
+                .await
+                .unwrap();
+            assert_eq!(closed, 0);
+
+            // Two rows in one slice: at a boundary of the clock the second one is of the next tick but one.
+            let slice = |r: &Row| r.at_ms.div_euclid(SLICE_MS);
+            let mut earlier = first.clone();
+            let later = loop {
+                let next = row_that("a later tick", &db, &role, |r| r.at_ms > earlier.at_ms).await;
+                if slice(&next) == slice(&earlier) {
+                    break next;
+                }
+                earlier = next;
+            };
+            assert_eq!(
+                (later.state.as_str(), later.since_ms),
+                ("running", first.since_ms)
+            );
+            until("the counts of the registry", async || {
+                row(&db).await.unwrap().fields == counted(&db).await
+            })
+            .await;
+
+            if signal == "INT" {
+                announce(&db).await;
+                until("the census pauses", async || {
+                    role.count("the census pauses for a migration") == 1
+                })
+                .await;
+                let paused = record::now_ms();
+                let ticked = row_that("a tick in the wait", &db, &role, |r| r.at_ms > paused).await;
+                assert_eq!(
+                    (ticked.state.as_str(), ticked.since_ms),
+                    ("running", first.since_ms)
+                );
+            }
+            let (status, log) = role.signal(signal).await;
+            assert_eq!(status.code(), Some(code), "{log}");
+            let stopped = row(&db).await.unwrap();
+            assert_eq!(
+                (stopped.state.as_str(), stopped.since_ms),
+                ("stopped", first.since_ms)
+            );
+            assert!(stopped.at_ms >= later.at_ms);
+            assert!(stopped.fields["relays"].is_object(), "{stopped:?}");
+            before = record::now_ms();
+        }
+    }
+}
+
 mod status {
     use bigbrotr_census::cycle;
 
