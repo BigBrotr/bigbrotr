@@ -6,7 +6,7 @@ use axum::routing::get as on_get;
 use bigbrotr_core::PubKey;
 use bigbrotr_serve::http::{App, Asked, Problem, Routes};
 use bigbrotr_serve::web::blocks::{Notice, Source, Title, Tone};
-use bigbrotr_serve::web::chart::{self, Axis, Frame, Line, Plot, Tables, Value};
+use bigbrotr_serve::web::chart::{self, Axis, Frame, Plot, Series, Tables, Value};
 use bigbrotr_serve::web::{self, Html, Page, Place, Reader, avatar, fmt, state};
 use bigbrotr_store::testkit::TempDb;
 
@@ -90,11 +90,11 @@ fn blocks(written: &Written, reader: Reader) -> Html {
             unit: &name,
         },
         &[
-            Line {
+            Series {
                 name: &written.name,
                 values: vec![Value::Whole(3.0), Value::None("not recorded")],
             },
-            Line {
+            Series {
                 name: &written.url,
                 values: vec![Value::Part(4.0, name.clone()), Value::Whole(5.0)],
             },

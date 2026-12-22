@@ -3,7 +3,9 @@
 //! method here gives it the limits of the request and turns its refusal into an error of the core.
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{ChecksDoc, EventDoc, ProblemField, RelayDoc, RelaysDoc, SessionsDoc};
+use bigbrotr_core::doc::{
+    ChecksDoc, EventDoc, ProblemField, RelayDoc, RelaysDoc, SessionsDoc, Sought,
+};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{
@@ -24,7 +26,7 @@ impl Query {
         lookup::event_scan(&self.store, id, since, None, Wall.now_ms())
             .await
             .map(|found| found.doc)
-            .map_err(|e| refused(e, None, vec!["a later since".to_owned()]))
+            .map_err(|e| refused(e, Sought::Event, None, vec!["a later since".to_owned()]))
     }
 
     /// The relay of `url`, any address of it (docs/spec/api.md#res-relay).
@@ -47,7 +49,7 @@ impl Query {
         let door = self.door(budget);
         lookup::relays(door, &self.collect, filter, limit, after, Wall.now_ms())
             .await
-            .map_err(|e| refused(e, Some(budget), vec![USE_SQL.to_owned()]))
+            .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
     /// The page of the checks of the relay of `url`, newest first (`-/checks`, docs/spec/api.md#res-relay).
@@ -117,18 +119,23 @@ fn rows(limit: u16) -> Result<usize, ReadError> {
 fn of_relay(e: LookupError, url: &RelayUrl, budget: Budget, fix: Vec<String>) -> ReadError {
     match e {
         LookupError::NoRelay => ReadError::NoRelay { url: url.clone() },
-        e => refused(e, Some(budget), fix),
+        e => refused(e, Sought::Relay, Some(budget), fix),
     }
 }
 
-/// The error of a lookup that ran under `budget` (`None`: under the limits of SQL). `fix` is for a read that did not
-/// fit it.
-pub(crate) fn refused(e: LookupError, budget: Option<Budget>, fix: Vec<String>) -> ReadError {
+/// The error of a lookup of `what` that ran under `budget` (`None`: under the limits of SQL). `fix` is for a read that
+/// did not fit it.
+pub(crate) fn refused(
+    e: LookupError,
+    what: Sought,
+    budget: Option<Budget>,
+    fix: Vec<String>,
+) -> ReadError {
     let cause = match e.limit() {
         Some(Limit::Rows) => TooBroad::RowLimit(None),
         Some(Limit::Time) => TooBroad::Time(None),
         Some(Limit::Memory) => TooBroad::Memory(None),
-        None => return from_lookup(e),
+        None => return from_lookup(e, what),
     };
     ReadError::QueryTooBroad { budget, cause, fix }
 }

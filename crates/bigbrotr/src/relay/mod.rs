@@ -8,7 +8,7 @@ mod normalize;
 #[cfg(test)]
 mod tests;
 
-use bigbrotr_core::doc::{self as d, RelayState};
+use bigbrotr_core::doc::{self as d, RelayState, Sought};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
@@ -115,8 +115,8 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         sort: match args.sort {
             Some(Sort::Events30d) | None => lookup::Sort::Events30d,
             Some(Sort::Url) => lookup::Sort::Url,
-            Some(Sort::OpenMsP50) => lookup::Sort::OpenMsP50,
-            Some(Sort::LastCheck) => lookup::Sort::LastCheck,
+            Some(Sort::OpenP50Ms) => lookup::Sort::OpenP50Ms,
+            Some(Sort::LastCheckMs) => lookup::Sort::LastCheckMs,
         },
     }
 }
@@ -247,6 +247,7 @@ pub(crate) async fn shown(
 fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
     match e {
         LookupError::NoRelay => Failure::not_found(
+            Sought::Relay,
             "not found: no relay with this URL in the registry".into(),
             url.map_or_else(String::new, |u| {
                 format!("{} is no relay of the registry", inert_line(u.as_str()))
@@ -298,8 +299,8 @@ pub(crate) struct BlockPlan {
     pub(crate) health: d::Health,
     /// The sockets that collect has open to the relay, live and history.
     pub(crate) sockets: u32,
-    /// The copies that the relay sent in all its sessions: they stay in the record.
-    pub(crate) copies: u64,
+    /// The events that the relay sent in all its sessions: they stay in the record.
+    pub(crate) received: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -439,7 +440,7 @@ fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
                 sockets: r.live.map_or(0, |live| {
                     u32::from(live.sockets.live) + u32::from(live.sockets.history)
                 }),
-                copies: r.copies.total,
+                received: r.received.total,
             }),
         })
     })
@@ -467,7 +468,7 @@ fn question(doc: &BlockDoc) -> String {
     format!(
         "Block {url} (relay {relay}, {state})?\n{sockets}.\ncensus stops checking it; nothing new is stored from it.\n\
          Its {} copies in all sessions stay in the record.\n",
-        render::form::thousands(plan.copies)
+        render::form::thousands(plan.received)
     )
 }
 

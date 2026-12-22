@@ -29,6 +29,10 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// The time of the data of an answer, from its `as_of_ms`.
 pub(super) const AS_OF: HeaderName = HeaderName::from_static("x-bigbrotr-as-of-ms");
 
+/// On an answer whose document has a `cut` and no `as_of_ms`: a statistic (docs/spec/api.md#cut).
+#[derive(Clone)]
+pub(super) struct OfACut;
+
 /// The paths that hold a relay URL below them (docs/spec/api.md#relay-path).
 const RELAY_PREFIXES: [&str; 3] = ["/v1/relays/", "/v1/stats/relays/", "/relays/"];
 /// The one segment that stands for the relay when the router matches: `/v1/relays/{relay}/-/checks`.
@@ -46,7 +50,7 @@ impl<S: Sync> FromRequestParts<S> for Relay {
             .extensions
             .get::<Relay>()
             .cloned()
-            .ok_or_else(|| Problem::not_found("the path names no relay URL"))
+            .ok_or_else(|| Problem::no_route("the path names no relay URL"))
     }
 }
 
@@ -125,6 +129,7 @@ impl Caller {
             }
             None => response,
         };
+        let of_a_cut = response.extensions().get::<OfACut>().is_some();
         let headers = response.headers_mut();
         headers.extend(HeaderValue::from_str(id).ok().map(|v| (REQUEST_ID, v)));
         headers.insert(
@@ -145,8 +150,9 @@ impl Caller {
         if html {
             web::secure(headers);
         }
-        // Every answer of the API, also one that read nothing: then it is the time of the request.
-        if self.api {
+        // Every answer of the API, also one that read nothing: then it is the time of the request. Not one with a cut:
+        // its numbers are of an insert day, and the time of the request would say that they are of now.
+        if self.api && !of_a_cut {
             headers.entry(AS_OF).or_insert_with(|| now_ms().into());
         }
         response
@@ -231,7 +237,7 @@ fn take_relay(request: &mut Request) -> Option<Problem> {
     if !(tail.starts_with("ws/") || tail.starts_with("wss/")) {
         return None;
     }
-    let absent = || Some(Problem::not_found("the path holds no canonical relay URL"));
+    let absent = || Some(Problem::no_route("the path holds no canonical relay URL"));
     let Some((relay, sub)) = relay_path::split(tail) else {
         return absent();
     };

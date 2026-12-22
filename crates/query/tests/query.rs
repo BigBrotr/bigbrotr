@@ -143,10 +143,10 @@ async fn relay_doors_equal_lookup() {
         of(4).await.unwrap(),
         of(5).await.unwrap(),
     );
-    assert_eq!((main.latency.checks, main.copies.total), (4, 49));
+    assert_eq!((main.latency.checks, main.received.total), (4, 49));
     assert_eq!(alias.alias_of.as_deref(), Some(urls[0].as_str()));
     assert!(main.collected && !left.collected);
-    assert!(idle.latest.open.is_none() && idle.copies.total == 0);
+    assert!(idle.latest.open.is_none() && idle.received.total == 0);
 
     let of = |edit: fn(&mut RelayFilter)| {
         let mut f = RelayFilter::default();
@@ -163,7 +163,12 @@ async fn relay_doors_equal_lookup() {
         f.scope = Scope::Known;
     }
     for scope in [Scope::Collected, Scope::Known] {
-        for sort in [Sort::Events30d, Sort::Url, Sort::OpenMsP50, Sort::LastCheck] {
+        for sort in [
+            Sort::Events30d,
+            Sort::Url,
+            Sort::OpenP50Ms,
+            Sort::LastCheckMs,
+        ] {
             filters.push(RelayFilter {
                 scope,
                 sort,

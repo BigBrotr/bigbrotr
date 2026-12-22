@@ -36,7 +36,7 @@ use seeds::Seeds;
 pub(crate) use size::GB;
 use size::{KIB, SizeError};
 
-/// The release whose keys this binary reads.
+/// The last release whose every key this binary reads; `[identity]` is read ahead of the rest of v0.4.
 const RELEASE: &str = "v0.3";
 
 const SMALLEST_MEMORY: u64 = 6 * GB;
@@ -68,6 +68,7 @@ pub(crate) struct Config {
     /// `default` and `[collect.kinds]`.
     pub(crate) kinds: Kinds,
     pub(crate) max_event_size: u64,
+    pub(crate) identity: Identity,
     /// `[census] canary`; empty: the pool of the census (docs/spec/census.md#canary).
     pub(crate) canary: Vec<RelayUrl>,
     pub(crate) memory: u64,
@@ -79,6 +80,14 @@ pub(crate) struct Config {
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: usize,
+}
+
+/// `[identity]`: who runs this installation. An empty text is a key that is not set, as in the file of `init`.
+#[derive(Debug, Default)]
+pub(crate) struct Identity {
+    pub(crate) name: Option<String>,
+    /// An SPDX identifier: what an export folder says about the observations of this installation.
+    pub(crate) licence: Option<String>,
 }
 
 /// `since` as written (docs/spec/config.md#time-window).
@@ -190,7 +199,7 @@ pub(crate) struct Finding {
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
-    /// `deletions`, `toml`, `file`, `this-build`, `secret-file`.
+    /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `this-build`, `secret-file`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -336,7 +345,7 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, 
     (gaps, errors)
 }
 
-/// The `User-Agent` that relays see (docs/spec/config.md#identity): no operator contact before `[identity]`.
+/// The `User-Agent` that relays see (docs/spec/config.md#identity): no operator contact before `[identity] contact`.
 pub(crate) fn relays_see() -> String {
     format!("{}, no operator contact", bigbrotr_net::USER_AGENT)
 }
@@ -357,12 +366,7 @@ struct File {
 
 /// Tables of later releases: an error that names the release, not an unknown key (docs/spec/config.md#errors). An
 /// empty one sets nothing, so it is no error: `init` of a later release writes them with commented keys only.
-const LATER_TABLES: &[(&str, &str)] = &[
-    ("identity", "v0.5"),
-    ("rank", "v0.10"),
-    ("serve", "v0.6"),
-    ("search", "v0.9"),
-];
+const LATER_TABLES: &[(&str, &str)] = &[("rank", "v0.10"), ("serve", "v0.6"), ("search", "v0.9")];
 const COLLECT_KEYS: &[&str] = &[
     "relays",
     "networks",
@@ -373,6 +377,12 @@ const COLLECT_KEYS: &[&str] = &[
     "kinds",
 ];
 const COLLECT_LATER: &[(&str, &str)] = &[("keep", "v0.4"), ("auth", "v0.5")];
+const IDENTITY_KEYS: &[&str] = &["name", "licence"];
+const IDENTITY_LATER: &[(&str, &str)] = &[("contact", "v0.5"), ("nip05", "v0.5")];
+/// The most characters of `[identity] name`.
+const NAME_MAX: usize = 64;
+/// One identifier a line, after the line that names the list.
+const LICENCES: &str = include_str!("licences.txt");
 const CENSUS_KEYS: &[&str] = &["canary"];
 const CENSUS_LATER: &[(&str, &str)] = &[
     ("directories", "v0.5"),
@@ -523,25 +533,31 @@ impl File {
     fn phase_one(&mut self, root: &Table<'_>) -> Option<Config> {
         self.alert_targets(root, "");
         let mut collect = None;
+        let mut identity = None;
         let mut census = None;
         let mut resources = None;
         for (key, item) in root.iter() {
             let at = key.span().start;
             match key.get_ref().as_ref() {
                 "collect" => collect = self.table("collect", item),
+                "identity" => identity = self.table("identity", item),
                 "census" => census = self.table("census", item),
                 "resources" => resources = self.table("resources", item),
                 "alerts" => {} // alert_targets reported it
                 k => match LATER_TABLES.iter().find(|(t, _)| *t == k) {
                     Some(_) if is_empty_table(item) => {}
                     Some((t, release)) => self.later(&format!("[{t}]"), at, release),
-                    None => {
-                        self.unknown(k, "the top level", &["collect", "census", "resources"], at)
-                    }
+                    None => self.unknown(
+                        k,
+                        "the top level",
+                        &["collect", "identity", "census", "resources"],
+                        at,
+                    ),
                 },
             }
         }
         let collect = self.collect(collect);
+        let identity = identity.map_or_else(Identity::default, |t| self.identity(t));
         let canary = census.map_or_else(|| Some(Vec::new()), |t| self.census(t));
         let resources = self.resources(resources);
         let kinds = self.kinds(&collect);
@@ -552,6 +568,7 @@ impl File {
             provenance: collect.provenance,
             kinds: kinds?,
             max_event_size: collect.max_event_size,
+            identity,
             canary: canary?,
             memory: resources.memory?,
             disk_free_min: resources.disk_free_min,
@@ -618,6 +635,87 @@ impl File {
             }
         }
         keys
+    }
+
+    /// A refused key is an error of the file, so what stands for it here is never used.
+    fn identity(&mut self, table: &Table<'_>) -> Identity {
+        let mut keys = Identity::default();
+        for (key, item) in table.iter() {
+            let name = key.get_ref().as_ref();
+            if IDENTITY_KEYS.contains(&name) {
+                self.origins
+                    .insert(format!("identity.{name}"), item.span().start);
+            }
+            match name {
+                "name" => keys.name = self.identity_name(item),
+                "licence" => keys.licence = self.licence(item),
+                k => self.other_key(
+                    k,
+                    "identity",
+                    IDENTITY_KEYS,
+                    IDENTITY_LATER,
+                    key.span().start,
+                ),
+            }
+        }
+        keys
+    }
+
+    fn identity_name(&mut self, item: &Item<'_>) -> Option<String> {
+        let at = item.span().start;
+        let DeValue::String(name) = item.get_ref() else {
+            let message = format!(
+                "name = {}: wrong type; write the name in quotes",
+                self.written(item)
+            );
+            self.error_at("identity.name", at, "type", message);
+            return None;
+        };
+        let length = name.chars().count();
+        if length > NAME_MAX {
+            let message = format!(
+                "name has {length} characters; the most is {NAME_MAX}, as it stands in every line that cites a \
+                 number; write a shorter one"
+            );
+            self.error_at("identity.name", at, "identity-name", message);
+        } else if name.chars().any(char::is_control) {
+            let message = "name holds a line break or another control character; it stands in every line that cites a \
+                           number; write one line of text"
+                .to_owned();
+            self.error_at("identity.name", at, "identity-name", message);
+        }
+        Some(name.trim().to_owned()).filter(|n| !n.is_empty())
+    }
+
+    fn licence(&mut self, item: &Item<'_>) -> Option<String> {
+        let written = self.written(item);
+        let at = item.span().start;
+        let DeValue::String(id) = item.get_ref() else {
+            let message =
+                format!("licence = {written}: wrong type; write an SPDX identifier in quotes");
+            self.error_at("identity.licence", at, "type", message);
+            return None;
+        };
+        if id.is_empty() {
+            return None;
+        }
+        let mut list = LICENCES.lines().skip(1);
+        match list.find(|known| known.eq_ignore_ascii_case(id)) {
+            Some(known) if known == id.as_ref() => Some(known.to_owned()),
+            Some(known) => {
+                let message = format!("licence = {written}: did you mean \"{known}\"?");
+                self.error_at("identity.licence", at, "licence", message);
+                None
+            }
+            None => {
+                let message = format!(
+                    "licence = {written} is no SPDX identifier (https://spdx.org/licenses/); write one, for example \
+                     \"CC0-1.0\" or \"CC-BY-4.0\", or remove the line"
+                );
+                self.error_at("identity.licence", at, "licence", message);
+                None
+            }
+        }
     }
 
     fn census(&mut self, table: &Table<'_>) -> Option<Vec<RelayUrl>> {

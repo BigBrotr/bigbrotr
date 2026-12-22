@@ -12,7 +12,7 @@ mod walk;
 
 use std::time::Duration;
 
-use bigbrotr_core::doc::{EventBody, EventDoc, ProblemField, Stored};
+use bigbrotr_core::doc::{EventBody, EventDoc, ProblemField, Sought, Stored};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Wall};
@@ -156,7 +156,11 @@ impl Query {
     /// (docs/spec/api.md#res-event).
     pub async fn event(&self, input: &Input, budget: Budget) -> Result<EventDoc, ReadError> {
         let door = self.door(budget);
-        let refused = |e| doors::refused(e, Some(budget), vec![doors::USE_SQL.to_owned()]);
+        let what = match input {
+            Input::Address(_) => Sought::Coordinate,
+            _ => Sought::Event,
+        };
+        let refused = |e| doors::refused(e, what, Some(budget), vec![doors::USE_SQL.to_owned()]);
         match lookup::event(door, input, None, Wall.now_ms()).await {
             Ok(found) => Ok(found.doc),
             Err(LookupError::IndexIncomplete) => {
@@ -210,11 +214,13 @@ impl Query {
     }
 }
 
-/// The answer of a lookup of the store as an error of the core.
-fn from_lookup(e: LookupError) -> ReadError {
+/// The answer of a lookup of `what` as an error of the core.
+fn from_lookup(e: LookupError, what: Sought) -> ReadError {
     match e {
-        LookupError::NotFound => ReadError::NotFound { what: "event" },
-        LookupError::NoRelay => ReadError::NotFound { what: "relay" },
+        LookupError::NotFound => ReadError::NotFound { what },
+        LookupError::NoRelay => ReadError::NotFound {
+            what: Sought::Relay,
+        },
         LookupError::NotAnEvent => invalid(vec![ProblemField::new(
             "id",
             "an author reference names no event".to_owned(),

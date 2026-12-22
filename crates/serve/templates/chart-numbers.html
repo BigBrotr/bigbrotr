@@ -1,23 +1,24 @@
 <details class="chart-nums" id="nums-{{ id }}"{% if open %} open{% endif %}><summary>The numbers</summary><div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr>
-{%- for name in head -%}
-<th{% if !loop.first && !(noted && loop.last) %} class="num"{% endif %}>{{ name }}</th>
+{%- for head in head -%}
+{%- match head -%}
+{%- when Head::Words(name) -%}<th>{{ name }}</th>
+{%- when Head::Number(name) -%}<th class="num">{{ name }}</th>
+{%- endmatch -%}
 {%- endfor -%}
 </tr></thead><tbody>
 {%- for row in rows -%}
-{%- match row -%}
-{%- when Row::Gap(key, words) -%}
-<tr class="unrec"><td>{{ key }}</td><td colspan="{{ head.len() - 1 }}" class="hatch"><span class="on-hatch">{{ crate::web::state::unknown(words) }}</span></td></tr>
-{%- when Row::Values(key, cells, note) -%}
-<tr><td>{{ key }}</td>
-{%- for cell in cells -%}
+<tr{% if crate::web::chart::unrecorded(row) %} class="unrec"{% endif %}>
+{%- for cell in row -%}
 {%- match cell -%}
+{%- when Cell::Text(text) -%}<td>{{ text }}</td>
+{%- when Cell::Name(name) -%}<td class="wrap">{{ name }}</td>
 {%- when Cell::Number(number) -%}<td class="num">{{ number }}</td>
-{%- when Cell::Share(share) -%}<td class="num">{{ share }}</td>
-{%- when Cell::Words(words) -%}<td class="w unk">{{ words }}</td>
+{%- when Cell::Quantity(quantity) -%}<td class="num">{{ quantity }}</td>
+{%- when Cell::Missing(words) -%}<td class="w unk">{{ words }}</td>
+{%- when Cell::Note(note) -%}<td class="w muted">{{ note }}</td>
+{%- when Cell::Gap(columns, words) -%}<td{% if *columns > 1 %} colspan="{{ columns }}"{% endif %} class="hatch"><span class="on-hatch">{{ crate::web::state::unknown(words) }}</span></td>
 {%- endmatch -%}
 {%- endfor -%}
-{%- if noted -%}<td class="w muted">{{ note }}</td>{%- endif -%}
 </tr>
-{%- endmatch -%}
 {%- endfor -%}
 </tbody></table></div></details>

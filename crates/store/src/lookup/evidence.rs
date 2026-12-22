@@ -339,11 +339,11 @@ impl Facts {
             .filter(|r| !r.is_empty())
     }
 
-    pub(super) fn open_ms_p50(&self) -> Option<u64> {
+    pub(super) fn open_p50_ms(&self) -> Option<u64> {
         (self.opens > 0).then(|| u64::from(self.open_p50))
     }
 
-    pub(super) fn read_ms_p50(&self) -> Option<u64> {
+    pub(super) fn read_p50_ms(&self) -> Option<u64> {
         (self.reads > 0).then(|| u64::from(self.read_p50))
     }
 }
@@ -494,7 +494,7 @@ pub(super) fn judge(
         ..Relay::validated(rounds.first().map_or(now_ms, |r| r.started_ms))
     };
     let mut success = OpenSuccess {
-        window: "7d".to_owned(),
+        last: "7d".to_owned(),
         attempted: 0,
         ok: 0,
         limited: 0,
@@ -502,7 +502,7 @@ pub(super) fn judge(
         unknown: 0,
     };
     let mut limited = LimitedRounds {
-        window: "24h".to_owned(),
+        last: "24h".to_owned(),
         count: 0,
         answer: None,
     };

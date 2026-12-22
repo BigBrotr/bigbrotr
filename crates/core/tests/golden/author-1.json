@@ -42,44 +42,50 @@
   ],
   "follows": 412,
   "gift_wrap_key": false,
+  "last": "90d",
   "relay_list": [
     {
-      "url": "wss://relay.damus.io",
+      "relay": "wss://relay.damus.io",
       "marker": "",
-      "seen_90d": 59,
-      "expected_90d": 61,
-      "share_90d": 0.97,
-      "reason": null
+      "seen": 59,
+      "expected": 61,
+      "share": 0.97,
+      "reason": null,
+      "declared_since": 1672531201
     },
     {
-      "url": "wss://inbox.example.org",
+      "relay": "wss://inbox.example.org",
       "marker": "read",
-      "seen_90d": null,
-      "expected_90d": null,
-      "share_90d": null,
-      "reason": "not_declared_for_writes"
+      "seen": null,
+      "expected": null,
+      "share": null,
+      "reason": "not_declared_for_writes",
+      "declared_since": null
     },
     {
-      "url": "wss://paid.example.net",
+      "relay": "wss://paid.example.net",
       "marker": "write",
-      "seen_90d": 0,
-      "expected_90d": 0,
-      "share_90d": null,
-      "reason": "not_covered"
+      "seen": 0,
+      "expected": 0,
+      "share": null,
+      "reason": "not_covered",
+      "declared_since": 1780272000
     }
   ],
   "found_on": [
     {
-      "url": "wss://relay.damus.io",
+      "relay": "wss://relay.damus.io",
       "events": 1771,
       "declared": true,
-      "declared_share": 0.62
+      "declared_share": 0.62,
+      "first_insert_day": "2026-10-02"
     },
     {
-      "url": "wss://relay.example.net",
+      "relay": "wss://relay.example.net",
       "events": 1102,
       "declared": false,
-      "declared_share": 0.41
+      "declared_share": 0.41,
+      "first_insert_day": "2026-10-03"
     }
   ],
   "months": [
@@ -126,7 +132,7 @@
     "muted_by": 12,
     "reports_recd": 3,
     "reports_sent": 0,
-    "posts": 1102,
+    "notes": 1203,
     "replies": 101,
     "reactions_recd": 4210,
     "first_created_at": 1672531201

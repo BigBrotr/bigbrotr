@@ -1,0 +1,14 @@
+<p class="chart-key">
+{%- for (form, words) in parts -%}
+{%- let pattern = loop.index -%}
+<span class="kp"><svg class="ch ch-key" width="14" height="14" aria-hidden="true">
+{%- for (class, y, height) in form.iter() -%}
+{%- if class.starts_with("hatchbox") -%}
+<defs><pattern id="pat-{{ id }}k{{ pattern }}" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs><rect x="0" y="{{ y }}" width="14" height="{{ height }}" class="{{ class }}" fill="url(#pat-{{ id }}k{{ pattern }})"/>
+{%- else -%}
+<rect x="0" y="{{ y }}" width="14" height="{{ height }}" class="{{ class }}"/>
+{%- endif -%}
+{%- endfor -%}
+</svg>{{ words }}</span>
+{%- endfor -%}
+</p>
