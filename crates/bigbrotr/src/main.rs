@@ -262,7 +262,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
         let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
         let report = cmd.run(&store).await.map_err(UserError::Engine)?;
         if users {
-            set_users(&store, &Facts::default().secrets, &USERS).await?;
+            set_users(&store, &Facts::default().secrets, &USERS, None).await?;
         }
         Ok(report)
     });
@@ -514,6 +514,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "another prune runs on this database".into(),
             409,
             "bigbrotr doctor",
+        ),
+        Error::PruneNoRoom { fix, .. } => (
+            "prune-no-room",
+            "the disk has no room for this prune".into(),
+            507,
+            fix.as_str(),
         ),
         Error::SchemaHeld { .. } => (
             "schema-locked",

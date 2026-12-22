@@ -40,16 +40,19 @@ mod coverage;
 mod cut;
 mod event;
 mod events;
+mod meta;
 mod page;
 mod presence;
 mod problem;
+mod rank;
 mod relay;
 mod stats;
 mod status;
 
 pub use author::{
-    AuthorDoc, AuthorEvents, AuthorFormat, DeclaredRelay, DeclaredRelayFields, FoundOn, KindEvents,
-    Marker, MonthEvents, OutboxError, OutboxReason, Profile,
+    AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorRank, AuthorRankRun, DeclaredRelay,
+    DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError,
+    OutboxReason, Profile, RankState,
 };
 pub use count::{CountDoc, CountFormat};
 pub use coverage::{
@@ -65,6 +68,7 @@ pub use event::{
     TransitionState, UnknownReason, UnknownWord, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
+pub use meta::{Nip85Surface, RankSurface};
 pub use page::Page;
 pub use presence::{
     CountError, Presence, PresenceCounts, StoppedByCause, UnknownByReason, WriteRelayCounts,
@@ -72,6 +76,10 @@ pub use presence::{
 };
 use presence::{add_up, sum};
 pub use problem::{Budget, Estimate, ProblemDoc, ProblemField, ProblemFormat};
+pub use rank::{
+    EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
+    RankFormat, RankedKey, RankedRun,
+};
 pub use relay::{
     AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, Copies,
     DayEvents, Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency,
@@ -94,11 +102,13 @@ pub use stats::{
     MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft, NoHolderLeftDoc,
     NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams,
     NotRecorded, NotStored, OverlapDoc, OverlapFormat, OverlapPair, PageItem, Period, RelayOverlap,
-    Replication, ReplicationDoc, ReplicationFormat, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
-    SelectiveAbsenceParams, SpreadBounds, SpreadBucket, StatedLimit, StatedLimitFields,
-    StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat, StatsRelayDoc,
-    StatsRelayFormat, Targets,
+    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning,
+    RelayReachParams, Replication, ReplicationDoc, ReplicationFormat, SelectiveAbsence,
+    SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem,
+    SelectiveAbsenceMeaning, SelectiveAbsenceParams, SpreadBounds, SpreadBucket, StatedLimit,
+    StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
+    StatsRelayDoc, StatsRelayFormat, Targets, Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc,
+    ZapsDocFields, ZapsFormat, ZapsMeaning,
 };
 pub use status::{
     AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,
@@ -240,6 +250,21 @@ pub const DOCUMENTS: &[Document] = &[
         major: 1,
         schema: schema_of::<SelectiveAbsenceDoc>,
     },
+    Document {
+        name: "stats.relay_reach",
+        major: 1,
+        schema: schema_of::<RelayReachDoc>,
+    },
+    Document {
+        name: "stats.zaps",
+        major: 1,
+        schema: schema_of::<ZapsDoc>,
+    },
+    Document {
+        name: "rank",
+        major: 1,
+        schema: schema_of::<RankDoc>,
+    },
 ];
 
 fn schema_of<T: JsonSchema>() -> Schema {
@@ -323,10 +348,6 @@ pub enum Provenance {
     All,
     Off,
 }
-
-/// A value whose shape comes with its source in a later stage: always `null` until then. No value of it exists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum Later {}
 
 /// Who is contacted (docs/spec/api.md#conventions, "Relay words").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
