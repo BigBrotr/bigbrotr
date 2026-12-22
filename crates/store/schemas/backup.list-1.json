@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ListDoc",
-  "description": "`bigbrotr.backup.list/1`: a page of the list form (docs/spec/cli.md#json-contract), with every backup on one page.",
+  "description": "`bigbrotr.backup.list/1`: a page of the list form (docs/spec/cli.md#json-contract).",
   "type": "object",
   "properties": {
     "format": {
@@ -14,7 +14,7 @@
       }
     },
     "next": {
-      "description": "No next page: the list is whole.",
+      "description": "The `--cursor` of the next page; `null` on the last one.",
       "type": [
         "string",
         "null"

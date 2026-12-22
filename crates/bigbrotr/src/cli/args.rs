@@ -3,13 +3,19 @@
 
 use std::path::PathBuf;
 
-use clap::builder::NonEmptyStringValueParser;
+use bigbrotr_store::ops::page::Page;
 use clap::{ArgGroup, Subcommand, ValueEnum};
 
 use crate::date::Date;
 
 /// `event <ref> [--at T] [--raw] [--absence] [--scan --since D]` (docs/spec/cli.md#event).
 #[derive(clap::Args, Debug)]
+#[command(
+    mut_arg("limit", |a| a.requires("absence")),
+    mut_arg("cursor", |a| a.requires("absence")),
+    mut_arg("all", |a| a.requires("absence")),
+    after_help = "Examples:\n  bigbrotr event note1… --absence --json --all | jq -c '.items[]'"
+)]
 pub(crate) struct EventArgs {
     /// hex, note1…, nevent1…, naddr1… or kind:pubkey:d
     // Text, not a parsed value: clap repeats a refused value in its error, and the input can be an nsec1… key. The
@@ -31,10 +37,13 @@ pub(crate) struct EventArgs {
     /// The oldest created_at that --scan reads: a day, a month or a duration (24h, 180d)
     #[arg(long, value_name = "D", value_parser = parse_since, requires = "scan")]
     pub(crate) since: Option<Time>,
+    #[command(flatten)]
+    pub(crate) page: Page,
 }
 
 /// `relay list` (docs/spec/cli.md#relay): the filters and the order of `GET /v1/relays` (docs/spec/api.md).
 #[derive(clap::Args, Debug)]
+#[command(after_help = "Examples:\n  bigbrotr relay list --json --all | jq -c '.items[]'")]
 pub(crate) struct RelayListArgs {
     /// collected: the relays that collect reads; known: every relay of the registry
     #[arg(long, value_enum)]
@@ -73,25 +82,20 @@ pub(crate) struct RelayListArgs {
     pub(crate) aliases: bool,
 }
 
-/// `--limit` and `--cursor` of a page (docs/spec/api.md#conventions: default 100, at most 500).
-#[derive(clap::Args, Debug)]
-pub(crate) struct Page {
-    /// Rows of one page, 1 to 500
-    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=500))]
-    pub(crate) limit: Option<u16>,
-    /// The next value of the page before
-    // An empty value is a script whose page before had no `next`: never the first page again.
-    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
-    pub(crate) cursor: Option<String>,
-}
-
 /// `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]]`.
 #[derive(clap::Args, Debug)]
+#[command(
+    group(ArgGroup::new("listed").args(["sessions", "checks"])),
+    mut_arg("limit", |a| a.requires("listed")),
+    mut_arg("cursor", |a| a.requires("listed")),
+    mut_arg("all", |a| a.requires("listed")),
+    after_help = "Examples:\n  bigbrotr relay show nos.lol --checks --json --all | jq -c '.items[]'"
+)]
 pub(crate) struct RelayShowArgs {
     /// A URL, a host (read as wss://) or a relay number
     pub(crate) relay: String,
     /// List the sessions of the relay, newest first
-    #[arg(long, conflicts_with = "checks")]
+    #[arg(long)]
     pub(crate) sessions: bool,
     /// List the checks of the relay, newest first
     #[arg(long)]
@@ -493,6 +497,35 @@ mod tests {
         assert_eq!(month, window("--since 2026-11-01 --until 2026-11-30"));
         assert_eq!(month, window("--since 2026-11 --until 2026-11"));
         assert_eq!(parsed("--window 2026-11").unwrap_err().exit_code(), 2);
+    }
+
+    // Property: the help of each command that prints a list ends with an example of `--all`, and the example parses as
+    // that command. Source of truth: docs/spec/cli.md#command-tree ("one to three examples under `Examples`").
+    #[test]
+    fn list_examples_parse() {
+        use clap::{CommandFactory, Parser};
+        for path in [
+            &["relay", "list"][..],
+            &["relay", "show"],
+            &["event"],
+            &["backup", "list"],
+        ] {
+            let mut root = crate::cli::Cli::command();
+            let command = path
+                .iter()
+                .fold(&mut root, |c, name| c.find_subcommand_mut(name).unwrap());
+            let help = command.render_long_help().to_string();
+            let (_, examples) = help.split_once("\nExamples:\n").unwrap();
+            for example in examples.lines() {
+                let line = example.trim().split(" | ").next().unwrap();
+                assert!(line.contains("--all"), "{line}");
+                assert!(
+                    line.starts_with(&format!("bigbrotr {}", path.join(" "))),
+                    "{line}"
+                );
+                crate::cli::Cli::try_parse_from(line.split(' ')).unwrap();
+            }
+        }
     }
 
     // Property: a day and a month start at their first millisecond and end at their last, on the last day of the

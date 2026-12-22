@@ -101,6 +101,19 @@ impl Failure {
         }
     }
 
+    /// A `--cursor` that no page of this list printed.
+    pub(crate) fn cursor() -> Failure {
+        Failure::new(
+            Class::Usage,
+            "cursor-filter-mismatch",
+            "the cursor is not one of this list".into(),
+            400,
+            "a cursor holds the filter of its list: give the filters of the page that printed it"
+                .into(),
+            vec!["run the command again without --cursor".into()],
+        )
+    }
+
     /// The object is not there and the index is complete (docs/spec/api.md#errors, `not-found`).
     pub(crate) fn not_found(title: String, detail: String, fix: Vec<String>) -> Failure {
         Failure::new(Class::NotFound, "not-found", title, 404, detail, fix)

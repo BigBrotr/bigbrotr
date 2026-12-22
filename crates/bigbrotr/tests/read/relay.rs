@@ -1,5 +1,8 @@
-//! How the `relay` commands and `status relay` name a relay, and what a command that changes one asks
-//! (docs/spec/cli.md#grammar, docs/spec/cli.md#relay).
+//! How the `relay` commands and `status relay` name a relay, what a command that changes one asks, and every page of
+//! its lists (docs/spec/cli.md#grammar, #relay, #output).
+
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
 
 use bigbrotr_replay::{Config, Rate, Server};
 use bigbrotr_store::testkit::TempDb;
@@ -7,8 +10,8 @@ use serde_json::Value;
 
 use super::common::role::{RELAYS_AT, hosts, urls};
 use super::common::terminal;
-use super::record::{self, DAY, HOUR, R};
-use super::{bigbrotr, config, env, problem, text};
+use super::record::{self, DAY, HOUR, MIN, R};
+use super::{bigbrotr, config, env, pages, problem, text};
 
 /// The relays of the host `nos.lol`, each a relay of its own, and one of another host.
 fn registry() -> [R; 4] {
@@ -20,7 +23,8 @@ fn registry() -> [R; 4] {
     ]
 }
 
-/// A database with `registry` and rounds of the census, and the environment of a command on it.
+/// A database with `registry` and rounds of the census, and the environment of a command on it. No census runs, so each
+/// active relay shows the health `unknown` (docs/spec/api.md#conventions, "Relay words").
 async fn installed() -> (TempDb, Vec<(&'static str, String)>) {
     let db = record::database().await;
     let now = record::now_ms();
@@ -173,7 +177,7 @@ async fn header_names_url_and_number() {
         assert_eq!(code, Some(2), "{question}");
         assert_eq!(
             first(question),
-            "Block wss://nos.lol:8080 (relay 18, active, up)?"
+            "Block wss://nos.lol:8080 (relay 18, active, unknown)?"
         );
     }
     let block = run(&["relay", "block", "18", "--confirm=nos.lol"], &env);
@@ -331,7 +335,7 @@ async fn block_refusal_and_dry_run() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "Block wss://nos.lol (relay 17, active, up)?\n\
+        "Block wss://nos.lol (relay 17, active, unknown)?\n\
          collect closes its 2 sockets at its next registry read.\n\
          census stops checking it; nothing new is stored from it.\n\
          Its 3 copies in all sessions stay in the record.\n\
@@ -342,7 +346,7 @@ async fn block_refusal_and_dry_run() {
         doc,
         serde_json::json!({
             "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay": 17, "was": "active",
-            "changed": false, "dry_run": true, "plan": {"health": "up", "sockets": 2, "copies": 3}
+            "changed": false, "dry_run": true, "plan": {"health": "unknown", "sockets": 2, "copies": 3}
         })
     );
     let out = bigbrotr(
@@ -440,4 +444,175 @@ fn normalize_in_words() {
         shown.contains("lower case (R2) · no final slash (R7)"),
         "{shown}"
     );
+}
+
+// Property: `relay list --all` gives each of 250 relays once: as URLs with `-q`, as 3 page documents with `--json
+// --limit 100`, as rows in a pipe, and on a terminal as one table with one header and one footer. A count that is an
+// exact multiple of the page has no empty page at the end, a list with no row is one page, and the `next` of a page of
+// the walk is the cursor of the same page by hand. A cursor of another list exits 2. Source of truth:
+// docs/spec/cli.md#output and docs/spec/api.md#pagination, and the 250 relays written here.
+#[tokio::test]
+async fn list_all_pages() {
+    let (_db, env) = pages::installed(250, record::now_ms()).await;
+    let urls: Vec<String> = pages::relays(250).into_iter().map(|r| r.url).collect();
+    let list = ["relay", "list", "--sort", "url"];
+
+    let shown = pages::printed(&[&list[..], &["--all", "-q"]].concat(), &env);
+    assert_eq!(shown.lines().collect::<Vec<_>>(), urls);
+    let mut shown: Vec<String> = pages::printed(&["relay", "list", "--all", "-q"], &env)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    shown.sort();
+    assert_eq!(shown, urls);
+
+    let limit = |n: &'static str| [&list[..], &["--limit", n]].concat();
+    let walk = pages::pages(&limit("100"), &env, "bigbrotr.relays/1");
+    assert_eq!(pages::sizes(&walk), [100, 100, 50]);
+    let listed: Vec<Value> = pages::items(&walk)
+        .iter()
+        .map(|i| i["url"].clone())
+        .collect();
+    assert_eq!(listed, urls);
+    assert_eq!(pages::items(&walk), pages::by_hand(&limit("100"), &env));
+    assert_eq!(
+        pages::sizes(&pages::pages(&limit("125"), &env, "bigbrotr.relays/1")),
+        [125, 125]
+    );
+    let none = [&list[..], &["--state", "blocked"]].concat();
+    assert_eq!(
+        pages::sizes(&pages::pages(&none, &env, "bigbrotr.relays/1")),
+        [0]
+    );
+    assert_eq!(
+        pages::printed(&[&none[..], &["--all", "-q"]].concat(), &env),
+        ""
+    );
+
+    let rows = pages::printed(&[&list[..], &["--all"]].concat(), &env);
+    assert_eq!(rows.lines().count(), 250);
+    for (row, url) in rows.lines().zip(&urls) {
+        assert!(row.starts_with(&format!("{url}\tactive\t")), "{row}");
+    }
+    let args = [&list[..], &["--all"]].concat();
+    let (code, shown) = terminal::run(&args, "", |c| {
+        c.envs(env.iter().map(|(k, v)| (*k, v)));
+    });
+    assert_eq!(code, Some(0), "{shown}");
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines.len(), 252, "{shown}");
+    assert!(lines[0].starts_with("URL "), "{shown}");
+    assert!(
+        lines[1].starts_with("wss://r001.example ")
+            && lines[250].starts_with("wss://r250.example ")
+    );
+    assert!(lines[251].starts_with("250 matching"), "{shown}");
+
+    let next = walk[0]["next"].as_str().unwrap();
+    let out = bigbrotr(&["relay", "list", "--json", "--cursor", next], &env, "");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
+}
+
+// Property: a walk reads its next page only when the reader took the one before, so a relay that enters while the
+// reader holds the pipe is in the walk when its URL is after the cursor and not when it is before, and each relay that
+// was there is in it once. A reader that closes the pipe ends the command with exit 0 and no word on stderr. Race: the
+// new relays are written after the first page is read, when the walk cannot have ended, because its 250 pages do not
+// fit the 64 KiB of a pipe. Source of truth: docs/spec/api.md#pagination (the cursor is the key of the last item) and
+// pipe(7).
+#[tokio::test]
+async fn a_row_enters_between_two_pages() {
+    let now = record::now_ms();
+    let (db, env) = pages::installed(250, now).await;
+    let args = [
+        "relay", "list", "--scope", "known", "--sort", "url", "--json", "--all", "--limit", "1",
+    ];
+    let walk = || {
+        Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (*k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut child = walk();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    let new = [
+        R::active(900, "wss://a.example", 900, "up"),
+        R::active(901, "wss://z.example", 901, "up"),
+    ];
+    record::registry(&db, &new, now).await;
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert!(first.len() + rest.len() > 2 * 64 * 1024);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    let walked: Vec<Value> = std::iter::once(first.as_str())
+        .chain(rest.lines())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let walked: Vec<Value> = pages::items(&walked)
+        .iter()
+        .map(|i| i["url"].clone())
+        .collect();
+    let mut want: Vec<String> = pages::relays(250).into_iter().map(|r| r.url).collect();
+    want.push("wss://z.example".to_owned());
+    assert_eq!(walked, want);
+
+    let mut child = walk();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    out.read_line(&mut first).unwrap();
+    drop(out);
+    let ended = child.wait_with_output().unwrap();
+    assert_eq!(ended.status.code(), Some(0));
+    assert_eq!(text(&ended.stderr), "");
+}
+
+// Property: `relay show <relay> --sessions --all` and `--checks --all` give every row once, in the order of the pages
+// that a caller gets by hand, newest first, also when the last page is full. Source of truth: docs/spec/cli.md#relay,
+// and the 4 sessions and the 6 checks written here.
+#[tokio::test]
+async fn sessions_and_checks_all() {
+    let now = record::now_ms();
+    let (db, env) = pages::installed(2, now).await;
+    let day = u64::try_from(now / DAY).unwrap() * 86_400;
+    for id in 1..=4u32 {
+        let from = day - u64::from(id) * 86_400;
+        let ended = now - i64::from(id) * HOUR;
+        record::session(&db, id.into(), 1, (from, from + 86_400), ended).await;
+    }
+    record::session(&db, 9, 2, (day - 86_400, day), now - MIN).await;
+    let checks: Vec<_> = (1..=3)
+        .flat_map(|i| record::answered(1, 1, now - i * HOUR))
+        .chain(record::answered(2, 2, now - MIN))
+        .collect();
+    record::checks(&db, &checks).await;
+
+    for (flag, format, limit, want, key) in [
+        ("--sessions", "bigbrotr.sessions/1", "2", vec![2, 2], "id"),
+        ("--sessions", "bigbrotr.sessions/1", "3", vec![3, 1], "id"),
+        ("--checks", "bigbrotr.checks/1", "4", vec![4, 2], "at_ms"),
+        ("--checks", "bigbrotr.checks/1", "3", vec![3, 3], "at_ms"),
+    ] {
+        let args = ["relay", "show", "1", flag, "--limit", limit];
+        let walk = pages::pages(&args, &env, format);
+        assert_eq!(pages::sizes(&walk), want, "{args:?}");
+        let rows = pages::items(&walk);
+        assert_eq!(rows, pages::by_hand(&args, &env), "{args:?}");
+        for (i, row) in rows.iter().enumerate() {
+            assert!(!rows[..i].contains(row), "{args:?}: twice {row}");
+        }
+        if key == "id" {
+            let ids: Vec<u64> = rows.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+            assert_eq!(ids, [1, 2, 3, 4], "{args:?}");
+        } else {
+            let at: Vec<i64> = rows.iter().map(|r| r["at_ms"].as_i64().unwrap()).collect();
+            assert!(at.is_sorted_by(|a, b| a >= b), "{args:?}: {at:?}");
+        }
+        let text = pages::printed(&[&args[..], &["--all"]].concat(), &env);
+        assert_eq!(text.lines().count(), rows.len(), "{args:?}: {text}");
+    }
 }

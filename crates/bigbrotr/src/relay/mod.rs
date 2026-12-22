@@ -23,15 +23,13 @@ pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
 use crate::cli::args::{CheckType, Health, Network, Scope, Sort, State};
 use crate::cli::{
-    Action, Class, Confirm, Failure, Global, Out, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
+    Action, Confirm, Failure, Global, Out, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
     RelayShowArgs, RelaySyncArgs, Style, relay_reference, shell_word,
 };
 use crate::config::{self, Relays};
 use crate::render;
+use crate::render::form::Listing;
 use crate::render::inert::inert_line;
-
-/// The rows of a page when `--limit` is not given (docs/spec/api.md#conventions).
-const PAGE: usize = 100;
 
 /// What `[collect] relays` of the file of `-c` says of the relays: collect runs in every v0.3 installation (a
 /// monitor-only installation comes with v0.5, docs/spec/census.md#scope).
@@ -59,9 +57,9 @@ fn file(
     )
 }
 
-/// `relay list`: one page of `bigbrotr.relays/1` (docs/spec/api.md#res-relays). The flags that this command
-/// does not map to the lookup yet (`--socket`, `--requires`, `--candidates`) refuse, so no list says less than it was
-/// asked.
+/// `relay list`: the pages of `bigbrotr.relays/1` (docs/spec/api.md#res-relays), all at one instant. The flags that
+/// this command does not map to the lookup yet (`--socket`, `--requires`, `--candidates`) refuse, so no list says less
+/// than it was asked.
 pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     let unread = [
         (!args.socket.is_empty(), "relay list --socket"),
@@ -76,24 +74,21 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     let filter = filter(args);
-    let limit = args.page.limit.map_or(PAGE, usize::from);
-    let read = with_store(out, |store| async move {
-        let doc = lookup::relays(
-            &store,
-            &collect(&config.relays),
-            &filter,
-            limit,
-            args.page.cursor.as_deref(),
-            crate::date::now_ms(),
+    crate::with_store(out, async |store| {
+        let (collect, now_ms) = (collect(&config.relays), crate::date::now_ms());
+        out.pages(
+            &args.page,
+            async |cursor| {
+                lookup::relays(&store, &collect, &filter, args.page.rows(), cursor, now_ms)
+                    .await
+                    .map_err(|e| refused(&e, None))
+            },
+            |page| page.next.as_ref(),
+            render::relay::relays,
         )
         .await
-        .map_err(|e| refused(&e, None))?;
-        Ok(doc)
-    });
-    match read {
-        Ok(doc) => out.document(&doc, |style| render::relay::relays(&doc, style)),
-        Err(code) => code,
-    }
+    })
+    .unwrap_or_else(|code| code)
 }
 
 /// The filter of the lookup from the arguments; `--aliases` lists the relays in state `alias` of the whole registry.
@@ -154,7 +149,8 @@ fn network(n: Network) -> d::Network {
 }
 
 /// What `relay show` read: the relay document, or a page of its sessions or of its checks.
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
 pub(crate) enum Shown {
     Relay(Box<d::RelayDoc>),
     Sessions(Box<d::SessionsDoc>),
@@ -177,25 +173,49 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
             Err(code) => return code,
         }
     };
-    let read = with_store(out, |store| async move {
-        shown(&store, &url, args, relays.as_ref(), crate::date::now_ms()).await
-    });
-    match read {
-        Ok(shown) => print_shown(&shown, out),
-        Err(code) => code,
+    crate::with_store(out, async |store| {
+        let now_ms = crate::date::now_ms();
+        // The relay document is a list of one page: clap takes the page flags with `--sessions` and `--checks` only.
+        out.pages(
+            &args.page,
+            async |cursor| shown(&store, &url, args, relays.as_ref(), now_ms, cursor).await,
+            Shown::next,
+            Shown::text,
+        )
+        .await
+    })
+    .unwrap_or_else(|code| code)
+}
+
+impl Shown {
+    fn next(&self) -> Option<&String> {
+        match self {
+            Shown::Relay(_) => None,
+            Shown::Sessions(page) => page.next.as_ref(),
+            Shown::Checks(page) => page.next.as_ref(),
+        }
+    }
+
+    pub(crate) fn text(&self, style: &Style, listing: &mut Listing) -> String {
+        match self {
+            Shown::Relay(doc) => render::relay::relay(doc, style),
+            Shown::Sessions(page) => render::relay::sessions(page, style, listing),
+            Shown::Checks(page) => render::relay::checks(page, style, listing),
+        }
     }
 }
 
-/// The document of `relay show` with `args`, at `now_ms`; `relays` is `[collect] relays` for the relay document.
+/// The document of `relay show` with `args`, at `now_ms`; `relays` is `[collect] relays` for the relay document,
+/// `cursor` the place of the page.
 pub(crate) async fn shown(
     store: &Store,
     url: &RelayUrl,
     args: &RelayShowArgs,
     relays: Option<&Relays>,
     now_ms: i64,
+    cursor: Option<&str>,
 ) -> Result<Shown, Failure> {
-    let limit = args.page.limit.map_or(PAGE, usize::from);
-    let cursor = args.page.cursor.as_deref();
+    let limit = args.page.rows();
     // No check is older than 1970.
     let second = |ms: i64| u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
     let shown = if args.sessions {
@@ -223,16 +243,6 @@ pub(crate) async fn shown(
     shown.map_err(|e| refused(&e, Some(url)))
 }
 
-pub(crate) fn print_shown(shown: &Shown, out: &Out) -> u8 {
-    match shown {
-        Shown::Relay(doc) => out.document(doc.as_ref(), |style| render::relay::relay(doc, style)),
-        Shown::Sessions(doc) => {
-            out.document(doc.as_ref(), |style| render::relay::sessions(doc, style))
-        }
-        Shown::Checks(doc) => out.document(doc.as_ref(), |style| render::relay::checks(doc, style)),
-    }
-}
-
 /// The failure of a lookup; `url` is the relay that the command named.
 fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
     match e {
@@ -246,35 +256,10 @@ fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
                 None => "bigbrotr relay list --scope known".into(),
             }],
         ),
-        LookupError::Cursor => Failure::new(
-            Class::Usage,
-            "cursor-filter-mismatch",
-            "the cursor is not one of this list".into(),
-            400,
-            "a cursor holds the filter of its list: give the filters of the page that printed it"
-                .into(),
-            vec!["run the command again without --cursor".into()],
-        ),
+        LookupError::Cursor => Failure::cursor(),
         LookupError::Store(e) => Failure::store(e),
         _ => Failure::internal("a lookup gave no document".into(), e.to_string()),
     }
-}
-
-/// Runs `work` on a store of the engines of the environment; `Err` is the exit code after the problem.
-fn with_store<T, F, Fut>(out: &Out, work: F) -> Result<T, u8>
-where
-    F: FnOnce(Store) -> Fut,
-    Fut: std::future::Future<Output = Result<T, Failure>>,
-{
-    let ((ch, pg), runtime) = crate::engines_and_runtime(out)?;
-    runtime
-        .block_on(async {
-            let store = Store::connect(&ch, &pg)
-                .await
-                .map_err(|e| Failure::store(&e))?;
-            work(store).await
-        })
-        .map_err(|failure| failure.print(out))
 }
 
 /// Runs `work` on a coordination connection of `BIGBROTR_POSTGRES_URL`: a user transition writes PostgreSQL only.
@@ -430,7 +415,7 @@ const UNKNOWN: &str = "unknown";
 /// What `relay block` would end for `url`: nothing is written. The sockets and the copies are those that `relay show`
 /// prints.
 fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
-    with_store(out, |store| async move {
+    crate::with_store(out, async |store| {
         // Which relays collect reads says nothing of a socket that is open now, so the file is not needed.
         let collect = collect(&Relays::Discovered);
         let read = lookup::relay(&store, url, &collect, crate::date::now_ms()).await;

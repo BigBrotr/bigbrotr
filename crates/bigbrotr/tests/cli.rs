@@ -2551,3 +2551,40 @@ mod host {
         assert_eq!(checks, 0);
     }
 }
+
+// Property: `--all` reads every page, so a list refuses it beside `--cursor`, which asks for one page: exit 2, before
+// any engine is read. `relay show` and `event` print a list only with their list flags, so without one each page flag
+// exits 2; a page size out of 1 to 500 and an empty cursor exit 2 also with `--all` near. Source of truth:
+// docs/spec/cli.md#command-tree and #exit-codes, docs/spec/api.md#conventions (at most 500 rows).
+#[test]
+fn all_conflicts_with_cursor() {
+    let id = "9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b";
+    let lists = [
+        &["relay", "list"][..],
+        &["relay", "show", "nos.lol", "--sessions"],
+        &["relay", "show", "nos.lol", "--checks"],
+        &["event", id, "--absence"],
+        &["backup", "list"],
+    ];
+    let refused = |args: &[&str], with: &[&str], word: &str| {
+        let out = bigbrotr(&[args, with].concat(), &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {with:?}: {said}");
+        assert!(said.contains(word), "{args:?} {with:?}: {said}");
+        assert!(out.stdout.is_empty(), "{args:?} {with:?}");
+    };
+    for list in lists {
+        refused(list, &["--all", "--cursor", "x"], "cannot be used with");
+        refused(list, &["--cursor", "x", "--all"], "cannot be used with");
+        refused(list, &["--all", "--limit", "0"], "1..=500");
+        refused(list, &["--all", "--limit", "501"], "1..=500");
+        refused(list, &["--cursor", ""], "a value is required");
+    }
+    for one in [&["relay", "show", "nos.lol"][..], &["event", id]] {
+        for flag in [&["--all"][..], &["--limit", "5"], &["--cursor", "x"]] {
+            refused(one, flag, "required arguments were not provided");
+        }
+    }
+    let both = ["--sessions", "--checks"];
+    refused(&["relay", "show", "nos.lol"], &both, "cannot be used with");
+}

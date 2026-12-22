@@ -215,6 +215,8 @@ Release: v0.1 (0 to 3), v0.3 (4)
 
 By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. A command that runs for minutes or hours in the foreground (`import`, `export`, `restore`, `backup verify --all`, `scrub`, `rebuild`, `doctor --full`) says in its plan whether a person may stop it, on a line `stop`: `safe: the same command goes on at the next month`, or `do not stop: a restore starts again at zero`. So a lost SSH session is no guess. `-q` prints the result only; `-v` and `-vv` add detail and engine queries.
 
+**Every page of a list.** With `--all` a command reads its list page after page, `--limit` items each (default 100), until `next` is `null`, and prints each page as it reads it, so the memory holds one page: on a terminal one table with one header, and the footer after the last page; in a pipe the rows; with `--json` one page document per line, each with its own `next` (`bigbrotr relay list --json --all | jq -c '.items[]'`). `--all` and `--cursor` exclude each other. A row that enters while the command runs is in the list when its place is after the last page read; a row whose place does not change is there once. A page that fails ends the command with its error, after the pages before it.
+
 <a id="first-screen"></a>**The first screen.** What a command prints on a terminal before a person adds a flag follows four rules. An example that the line `Built today:` precedes still has the shape that the binary prints, and the issue that the line names redraws it; each other example that is wider than 80 columns (`#backup` with `restore`, `#prune`, the stage table and the relay example of `flow.md#status`, the text of `census.md#reading`) takes the shape in the pull request that changes its renderer:
 
 1. **At most 80 columns** on a terminal of 80 columns. A wider terminal gets more columns of a table, never longer lines. A long value is cut at its end with `…`, and a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`); `--json` and a pipe are never cut.
@@ -794,7 +796,7 @@ refused   blocked by the CDN's bot protection since 2026-10-02 (HTTP 403, cf-mit
 
 A relay whose run of refused rounds is 7 days or more shows "refuses this installation" in place of its health word, and before that "paused (rate limit)" in its `refused` line beside the health word ([census.md#refusals](census.md#refusals)). `down` reads "unreachable from this installation".
 
-`--sessions` lists the relay's sessions, newest first, as a `bigbrotr.sessions/1` page (the body of `GET /v1/relays/{relay}/-/sessions`). `--checks` lists its checks, newest first, as a `bigbrotr.checks/1` page (the body of `GET /v1/relays/{relay}/-/checks`), with `--type`, `--since`, `--until` and `--limit`; it is the CLI path of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). At v0.3 and v0.4 the page holds the `open` and `read` checks; from v0.5 every check.
+`--sessions` lists the relay's sessions, newest first, as a `bigbrotr.sessions/1` page (the body of `GET /v1/relays/{relay}/-/sessions`). `--checks` lists its checks, newest first, as a `bigbrotr.checks/1` page (the body of `GET /v1/relays/{relay}/-/checks`), with `--type`, `--since` and `--until`; it is the CLI path of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). At v0.3 and v0.4 the page holds the `open` and `read` checks; from v0.5 every check.
 
 ```
 $ ./bigbrotr relay show wss://relay.primal.net --sessions --limit 2
@@ -911,10 +913,11 @@ cited by 2 notes · reactions 14 · reposts 1 · zaps 0   (bigbrotr query '{"#e"
 `--at <time>` gives the presence at an earlier instant (a day, a month or an RFC 3339 time, UTC; the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page. The example is the page of [api.md#res-sightings](api.md#res-sightings): a later audit found the event gone from the first relay (v0.5), and an `ok` session covered its time on the second without it. From v0.4 `--relays` gives the page `bigbrotr.event_relays/1` (`api.md#res-event-relays`), one row per collected relay: `--presence <list>` takes the four words (the default is `served,announced`), and `--relay <relay>` gives the one row of that relay, whatever its word. It replaces `--absence`, which is `--relays --presence absent`. In the text the word for a relay that stopped serving the event is `gone` (`presence.gone`, `gone_by_cause`), a mark reads `deletion requested 2026-12-01` (`marks.deletion_requested`), an imported sighting reads `imported (import 3)` from `import_id`, and the name of a replaceable or addressable event is its `coordinate`.
 
 ```
-$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence
+$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence --limit 2
 RELAY                            PRESENCE  AS OF (UTC)       PROOF
 wss://relay.snort.social         absent    2026-12-02 15:10  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)
 wss://nostr.einundzwanzig.space  absent    2026-12-03 13:00  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
+next: --cursor eyJrIjoid3NzOi8vbm9zdHIuZWludW5kendhbnppZy5zcGFjZSIsImYiOiIzZjFjOGE2ZTUyZDkwYjQ3In0
 ```
 
 The third proof (v0.5) is a retention horizon ([api.md#res-sightings](api.md#res-sightings)): the audit session found that the relay holds nothing with `created_at` in `[t_from, t_min)`, and the event's `created_at` is in that range. Its PROOF prints `t_min` to the second, as the `created` line prints `created_at`, because the event and the horizon can fall on the same day: "served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)". With `served_before` `null` (the relay never served the event: `absent`, not `stopped`) the part up to the comma is left out: "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".
@@ -1375,6 +1378,10 @@ restore      into bigbrotr_verify · base 2027-04-01T0910Z + 15 increments · 26
 events       rows 74,118,904 = manifest ✓ · sample 10,000: id ✓ signature ✓
 postgres     14 tables · rows = manifest ✓
 ✓ restorable · scratch table dropped · 9 min 12 s · cycle 42 of 112 partitions
+$ ./bigbrotr backup list
+backups at file:///mnt/usb/bigbrotr-backups
+BACKUP            TAG  WRITTEN  PIECES  SHARED  VERIFIED
+2027-05-16T0911Z  —     612 MB      31       4  42 of 112
 $ ./bigbrotr backup list --json
 {"format":"bigbrotr.backup.list/1","ok":true,"target":"file:///mnt/usb/bigbrotr-backups","next":null,
  "items":[{"id":"2027-05-16T0911Z","tag":null,"bytes_written":612004118,"pieces":31,"pieces_shared":4,

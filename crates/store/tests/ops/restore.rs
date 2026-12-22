@@ -1083,7 +1083,8 @@ async fn command(store: &Store, args: &[&str], facts: &Facts) -> Result<OpsRepor
     match &mut cmd {
         StoreCmd::Ops(OpsCmd::Restore(a)) => a.facts = facts.clone(),
         StoreCmd::Ops(
-            OpsCmd::Backup(backup::BackupCmd::List { facts: f }) | OpsCmd::Doctor { facts: f, .. },
+            OpsCmd::Backup(backup::BackupCmd::List { facts: f, .. })
+            | OpsCmd::Doctor { facts: f, .. },
         ) => *f = facts.clone(),
         _ => {}
     }

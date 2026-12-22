@@ -9,10 +9,12 @@ use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_store::StoreCmd;
+use bigbrotr_store::ops::page::Page;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::render;
+use crate::render::form::Listing;
 
 pub(crate) mod args;
 mod fail;
@@ -389,6 +391,39 @@ impl Out {
         };
         let mut out = std::io::stdout().lock();
         out.write_all(text.as_bytes()).and_then(|()| out.flush())
+    }
+
+    /// A list (docs/spec/cli.md#output): the page that `page` names or, with `--all`, page after page until `next` is
+    /// null, each printed as it is read, so the memory holds one page. A page that fails ends the walk with its
+    /// problem after the pages before it.
+    pub(crate) async fn pages<D: Serialize>(
+        &self,
+        page: &Page,
+        mut read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
+        next: impl Fn(&D) -> Option<&String>,
+        text: impl Fn(&D, &Style, &mut Listing) -> String,
+    ) -> Result<u8, Failure> {
+        let mut listing = Listing::new(page);
+        let mut cursor = page.cursor.clone();
+        loop {
+            let doc = read(cursor.as_deref()).await?;
+            cursor = next(&doc).filter(|_| page.all).cloned();
+            listing.more = cursor.is_some();
+            let text = if self.json {
+                json_line(&doc).map_err(|e| {
+                    Failure::internal("a page cannot be written as JSON".into(), e.to_string())
+                })?
+            } else {
+                text(&doc, &self.style, &mut listing)
+            };
+            match self.part(&text) {
+                Ok(()) if cursor.is_some() => {}
+                Ok(()) => return Ok(0),
+                // A closed pipe (`| head`) is the reader's choice: no further page is read.
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(0),
+                Err(_) => return Ok(1),
+            }
+        }
     }
 
     /// Text that is the result as it is (a JSON Schema).

@@ -30,7 +30,10 @@ use std::process::ExitCode;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
-use bigbrotr_store::ops::{Facts, OpsCmd};
+use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
+use bigbrotr_store::ops::backup::{self, BackupCmd};
+use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
@@ -108,6 +111,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
+        Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { page, facts }))) => {
+            backup_list(&page, &facts, out)
+        }
         Command::Store(cmd) => store(
             with_disk_free_min(cmd, global, config::seeds::Seeds::load),
             out,
@@ -318,6 +324,39 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
     }
 }
 
+/// `backup list`: the command of the store once a page (docs/spec/cli.md#backup).
+fn backup_list(page: &Page, facts: &Facts, out: &Out) -> u8 {
+    fn listed(report: &OpsReport) -> Option<&ListDoc> {
+        match report {
+            OpsReport::Backup(backup::Report::List(doc)) => Some(doc),
+            _ => None,
+        }
+    }
+    with_store(out, async |store| {
+        out.pages(
+            page,
+            async |cursor| {
+                let page = Page {
+                    cursor: cursor.map(str::to_owned),
+                    ..page.clone()
+                };
+                let facts = facts.clone();
+                OpsCmd::Backup(BackupCmd::List { page, facts })
+                    .run(&store)
+                    .await
+                    .map_err(|e| Failure::store(&e))
+            },
+            |report| listed(report)?.next.as_ref(),
+            |report, style, listing| {
+                listed(report)
+                    .map_or_else(String::new, |doc| render::backup::list(doc, style, listing))
+            },
+        )
+        .await
+    })
+    .unwrap_or_else(|code| code)
+}
+
 /// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`, whose user needs only the
 /// grants of `reader`; `BIGBROTR_POSTGRES_URL` gives the schema lock and the ledger (docs/spec/cli.md#short-commands).
 fn schema_docs(out: &Out) -> u8 {
@@ -426,6 +465,19 @@ fn engines_and_runtime(out: &Out) -> Result<((String, String), tokio::runtime::R
     Ok((urls, runtime(out)?))
 }
 
+/// Runs `work` on a store of the engines of the environment; `Err` is the exit code after the problem.
+fn with_store<T>(out: &Out, work: impl AsyncFnOnce(Store) -> Result<T, Failure>) -> Result<T, u8> {
+    let ((ch, pg), runtime) = engines_and_runtime(out)?;
+    runtime
+        .block_on(async {
+            let store = Store::connect(&ch, &pg)
+                .await
+                .map_err(|e| Failure::store(&e))?;
+            work(store).await
+        })
+        .map_err(|failure| failure.print(out))
+}
+
 /// The exit code of a store error. A refused login or a missing grant fails again on a retry without a change: 2
 /// (docs/spec/cli.md#exit-codes); the rest takes `Error::exit_code`.
 fn store_exit(e: &Error) -> u8 {
@@ -529,6 +581,9 @@ fn store_problem(e: &Error) -> ProblemDoc {
             409,
             "bigbrotr doctor",
         ),
+        Error::BackupRefused { reason, .. } if reason == NOT_ITS_CURSOR => {
+            return *Failure::cursor().problem;
+        }
         Error::BackupRefused { fix, .. } => (
             "backup-refused",
             "the backup was refused".into(),

@@ -4,11 +4,12 @@
 
 use bigbrotr_core::doc::{CountBy as Counted, Question};
 use bigbrotr_core::session::Status;
+use bigbrotr_store::ops::page::Page;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clap::{Subcommand, ValueEnum};
 
 use super::args::{
-    Network, Page, State, Time, parse_arrived, parse_arrived_until, parse_month, parse_until,
+    Network, State, Time, parse_arrived, parse_arrived_until, parse_month, parse_until,
 };
 use crate::date::Date;
 
@@ -102,7 +103,7 @@ pub(crate) struct QueryArgs {
     #[command(flatten)]
     pub(crate) page: Page,
     /// Print the exact count of the filter in place of the events
-    #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor"])]
+    #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor", "all"])]
     pub(crate) count: bool,
 }
 
