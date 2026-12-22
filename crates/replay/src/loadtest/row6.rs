@@ -1,4 +1,4 @@
-//! Load test row 6 (docs/spec/code.md#load-row6): `bigbrotr maintain rebuild id_index` (docs/spec/cli.md#rebuild)
+//! Load test row 6 (docs/spec/code.md#load-row6): `bigbrotr rebuild id_index` (docs/spec/cli.md#rebuild)
 //! while the fed relays feed 10 × live, on the stack of the steps. Its measures: the live p95 over the rebuild, the
 //! writer rate over live in that window, and whether the window holds the whole rebuild.
 
@@ -69,7 +69,6 @@ pub(super) async fn run(run: &mut Run<'_>, source: &mut Source, step_s: u64) -> 
             "--name",
             &name,
             "migrate",
-            "maintain",
             "rebuild",
             "id_index",
         ])

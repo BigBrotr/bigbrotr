@@ -1,4 +1,4 @@
-//! Calendar days in UTC: the dates of `since` (docs/spec/config.md#time-window) and of `--window`
+//! Calendar days in UTC: the dates of `since` (docs/spec/config.md#time-window) and of the time arguments
 //! (docs/spec/cli.md#grammar). Days since 1970-01-01 by the civil-calendar algorithm of H. Hinnant
 //! (http://howardhinnant.github.io/date_algorithms.html), so no date crate is needed for this one use. Also the
 //! conversions of a system time to Unix milliseconds and seconds.
@@ -88,10 +88,6 @@ impl Date {
             month,
             day: 1,
         }
-    }
-
-    pub(crate) fn next_day(self) -> Date {
-        Date::from_days(self.days() + 1)
     }
 
     /// Days since 1970-01-01.
