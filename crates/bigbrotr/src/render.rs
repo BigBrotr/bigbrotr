@@ -402,8 +402,28 @@ pub(crate) fn ops(report: &OpsReport, style: &Style) -> String {
 
 /// `prune` (docs/spec/cli.md#prune): the text of the store, with `✓` and `✗` on a terminal and words in a pipe.
 pub(crate) fn prune(doc: &PruneDoc, style: &Style) -> String {
+    marked(style, |marks| doc.render(marks))
+}
+
+/// The plan of a prune, before its question.
+pub(crate) fn prune_plan(plan: &OpsReport, style: &Style) -> String {
+    match plan {
+        OpsReport::Prune(doc) => marked(style, |marks| doc.plan(marks)),
+        _ => ops(plan, style),
+    }
+}
+
+/// The end of a prune whose plan was read at the question.
+pub(crate) fn prune_result(report: &OpsReport, style: &Style) -> String {
+    match report {
+        OpsReport::Prune(doc) => marked(style, |marks| doc.result(marks)),
+        _ => ops(report, style),
+    }
+}
+
+fn marked(style: &Style, text: impl FnOnce(Marks) -> String) -> String {
     let (ok, error) = (style.ok(), style.fail());
-    doc.render(Marks {
+    text(Marks {
         ok: &ok,
         error: &error,
     })
@@ -943,10 +963,8 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             ok: true,
             what: "months".into(),
             before: Some("2025-01".into()),
-            kind: None,
+            kinds: Vec::new(),
             to: None,
-            from: Vec::new(),
-            stores: None,
             author: None,
             event: None,
             dry_run: false,

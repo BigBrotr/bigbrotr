@@ -25,7 +25,7 @@ use clap::Parser;
 
 use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
 use super::governor::with_go_ahead;
-use super::record;
+use super::{random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
@@ -142,22 +142,7 @@ async fn seeded() -> TempDb {
         ch.query(&sql).execute().await.unwrap();
     }
     for table in RANDOM {
-        let structure: String = ch
-            .query(
-                "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', type)), ', ') FROM system.columns \
-                 WHERE database = currentDatabase() AND table = ? AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
-            )
-            .bind(table)
-            .fetch_one()
-            .await
-            .unwrap();
-        ch.query(&format!(
-            "INSERT INTO {table} SELECT * FROM generateRandom('{}', 618, 8, 2) LIMIT 3",
-            structure.replace('\'', "\\'")
-        ))
-        .execute()
-        .await
-        .unwrap();
+        random_rows(&a, table).await;
     }
     a
 }

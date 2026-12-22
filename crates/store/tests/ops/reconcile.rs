@@ -640,7 +640,7 @@ async fn ended_session_opens_again() {
     let plan = Args {
         before: Month::parse("2020-01").ok(),
         provenance: false,
-        kind: None,
+        kinds: None,
         to: None,
         author: None,
         id: None,

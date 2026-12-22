@@ -1965,16 +1965,16 @@ async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
     (levels, sightings, log)
 }
 
-/// Property: `prune` passes the facts of the file of `-c` to the forms of v0.5. `--kind N` reads the level of kind N
-/// by the precedence of `[collect.kinds]`: a number rule `"4" = "lean"` lets `--kind 4 --to lean --dry-run` print
-/// its plan with `check    bigbrotr.toml stores kind 4 as lean`; `"4" = "full"` exits 2 with the fix `"4" =
+/// Property: `prune` passes the facts of the file of `-c` to the forms of v0.5. `--kinds N` reads the level of
+/// kind N by the precedence of `[collect.kinds]`: a number rule `"4" = "lean"` lets `--kinds 4 --to lean --dry-run`
+/// print its plan with `check    bigbrotr.toml stores kind 4 as lean`; `"4" = "full"` exits 2 with the fix `"4" =
 /// "lean"`; with no rule kind 4 takes the `encrypted` group (`lean` by default) and kind 1 the `default` (`full`).
 /// `--provenance --before 2025-01` with `since = "all"` is refused while `provenance = "all"` and drops the sightings
-/// of 2024-12 with `provenance = "off"`, the events staying. On a terminal the question of `--kind 4` is
-/// `Type the kind to confirm: `: an input that ends there and the answer `5` change nothing and exit 2, the answer `4`
+/// of 2024-12 with `provenance = "off"`, the events staying. On a terminal the question of `--kinds 4` is
+/// `Type the kinds to confirm: `: an input that ends there and the answer `5` change nothing and exit 2, the answer `4`
 /// rewrites kind 4 at `lean`. Each refusal and dry run changes nothing. Source of truth: docs/spec/config.md#prune (the
 /// three refusals), #kinds and #encrypted (the precedence, `encrypted = "lean"` by default), docs/spec/cli.md#prune
-/// (the plan of `--kind 4 --to lean` and its question), the planted rows.
+/// (the plan of `--kinds 4 --to lean` and its question), the planted rows.
 #[tokio::test]
 async fn prune_reads_the_file() {
     let db = TempDb::new().await;
@@ -2008,7 +2008,7 @@ async fn prune_reads_the_file() {
             "-c",
             file,
             "prune",
-            "--kind",
+            "--kinds",
             kind,
             "--to",
             "lean",
@@ -2081,18 +2081,21 @@ async fn prune_reads_the_file() {
     );
     assert_eq!(forms(&db).await, dropped);
 
-    let kind = ["-c", lean.as_str(), "prune", "--kind", "4", "--to", "lean"];
+    let kind = ["-c", lean.as_str(), "prune", "--kinds", "4", "--to", "lean"];
     let terminal =
         |args: &[&str], input| common::terminal::run(args, input, |script| only(script, &env));
     let (code, text) = terminal(&kind, "");
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains(check), "{text}");
-    assert!(text.contains("Type the kind to confirm: "), "{text}");
-    assert!(text.contains("prune needs the kind to go on"), "{text}");
+    assert!(text.contains("Type the kinds to confirm: "), "{text}");
+    assert!(text.contains("prune needs the kinds to go on"), "{text}");
     assert_eq!(forms(&db).await, dropped);
     let (code, text) = terminal(&kind, "5\n");
     assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("--confirm=5 is not the kind 4"), "{text}");
+    assert!(
+        text.contains("--confirm=5 does not name the kinds 4"),
+        "{text}"
+    );
     assert_eq!(forms(&db).await, dropped);
     let (code, text) = terminal(&kind, "4\n");
     assert_eq!(code, Some(0), "{text}");

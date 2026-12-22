@@ -33,7 +33,7 @@ use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats;
 use crate::writer::Rewrite;
-use crate::{Error, Store, ch_error, pg_error};
+use crate::{Error, Store, ch_error};
 
 pub use self::kinds::KindList;
 pub use crate::calendar::Month;
@@ -490,7 +490,7 @@ async fn act(
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let finished = finish_earlier(store, &lock, &hooks).await?;
+    let finished = finish_earlier(store, &lock, hooks.bound).await?;
     let mut plans = action.plans(store).await?;
     let stopped = carry_out(store, &lock, &mut plans, &mut hooks).await?;
     lock.release().await?;
@@ -531,19 +531,11 @@ pub async fn keep(store: &Store, month: Month) -> Result<Kept, Error> {
 
 /// `keep` with the hooks of a test at the steps, as `before_with`.
 #[cfg(feature = "testkit")]
-pub async fn keep_with(
-    store: &Store,
-    month: Month,
-    hooks: Hooks<'_, u8>,
-) -> Result<Kept, Error> {
+pub async fn keep_with(store: &Store, month: Month, hooks: Hooks<'_, u8>) -> Result<Kept, Error> {
     keep_hooked(store, month, hooks).await
 }
 
-async fn keep_hooked(
-    store: &Store,
-    month: Month,
-    mut hooks: Hooks<'_, u8>,
-) -> Result<Kept, Error> {
+async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> Result<Kept, Error> {
     let today = Month::of_day(u64::try_from(now_ms()).unwrap_or(0) / 86_400_000);
     let stored = parts(store, &["events", "sightings"]).await?;
     let first = first_kept(today, stored.iter().map(|p| p.value));
@@ -556,18 +548,9 @@ async fn keep_hooked(
             fix: "a longer or a larger keep in bigbrotr.toml".to_owned(),
         });
     }
-    let readers = readers(store).await?;
-    if !readers.is_empty() {
-        return Err(Error::PruneRunning {
-            detail: format!(
-                "keep does not remove {month} while a job reads the record by month: {}",
-                readers.join(", ")
-            ),
-        });
-    }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let finished = finish_earlier(store, &lock, &hooks).await?;
+    let finished = finish_earlier(store, &lock, hooks.bound).await?;
     let mut plans = [Plan::keep(store, month).await?];
     // A drop runs under every guard, so it never stops for room.
     carry_out(store, &lock, &mut plans, &mut hooks).await?;
@@ -579,28 +562,6 @@ async fn keep_hooked(
         bytes: plan.bytes,
         finished,
     })
-}
-
-/// The jobs that read or write the record month by month now, in any process: each holds the lock of its name. A month
-/// that goes under one of them would be missing from its copy or its counts. A row `running` whose lock nobody holds is
-/// of a dead process (docs/spec/data.md#postgresql, "Job lock").
-async fn readers(store: &Store) -> Result<Vec<String>, Error> {
-    let at = "read the jobs that read the record";
-    let sql = format!(
-        "SELECT DISTINCT j.name FROM ( \
-           SELECT name FROM job WHERE state = 'running' \
-             AND (name = 'backup' OR name LIKE 'rebuild:%' OR name LIKE 'import:%') \
-           UNION ALL SELECT 'day_pass') j WHERE {} ORDER BY 1",
-        lock::held_sql("hashtext(j.name)::bigint")
-    );
-    store
-        .postgres()
-        .query(&sql, &[])
-        .await
-        .map_err(pg_error(at))?
-        .iter()
-        .map(|r| r.try_get(0).map_err(pg_error(at)))
-        .collect()
 }
 
 /// The first of the months that `keep` never removes, at the month `today`, with `stored` the partitions of the record:
@@ -617,17 +578,14 @@ fn first_kept(today: Month, stored: impl Iterator<Item = u32>) -> Month {
     newest.map_or(calendar, |v| calendar.min(Month::of_value(*v)))
 }
 
-/// Finishes the actions that stopped in the middle, with the wait bound of `hooks` and none of its halts: those are for
-/// the action of the caller.
+/// Finishes the actions that stopped in the middle, with the wait `bound` of a test and none of its halts: those are
+/// for the action of the caller.
 async fn finish_earlier(
     store: &Store,
     lock: &Lock,
-    hooks: &Hooks<'_, u8>,
+    bound: Option<Duration>,
 ) -> Result<Vec<u64>, Error> {
-    let mut hooks = Hooks {
-        bound: hooks.bound,
-        halt: None,
-    };
+    let mut hooks = Hooks { bound, halt: None };
     finish_locked(store, lock, &mut hooks).await
 }
 
@@ -773,11 +731,7 @@ fn refuse(action: &Action, confirm: Option<&str>, dry_run: bool) -> Result<(), E
             to,
             ref stores,
             ..
-        } => still_stored(
-            list.kinds(),
-            stores,
-            to.map_or(Level::Skip, Poorer::level),
-        )?,
+        } => still_stored(list.kinds(), stores, to.map_or(Level::Skip, Poorer::level))?,
         Action::Author(_) | Action::Id(_) => {}
     }
     let name = action.name();
@@ -785,7 +739,10 @@ fn refuse(action: &Action, confirm: Option<&str>, dry_run: bool) -> Result<(), E
         return Err(Error::PruneRefused {
             reason: match confirm {
                 None => format!("prune deletes; outside a terminal it needs --confirm={name}"),
-                Some(other) => format!("--confirm={other} is not the {} {name}", action.object()),
+                Some(other) => format!(
+                    "--confirm={other} does not name the {} {name}",
+                    action.object()
+                ),
             },
             fix: format!("bigbrotr prune {} --confirm={name}", action.flags()),
         });
@@ -1029,7 +986,8 @@ impl Plan {
     }
 
     /// One plan per kind of `list`, in its order. The kinds with a stored row are found first, so a range of thousands
-    /// of kinds that the record does not hold costs one read of the first key column.
+    /// of kinds that the record does not hold costs one read of the first key column. The query names the ends of the
+    /// list, not its kinds: a list of every kind is longer than the statement that ClickHouse takes.
     async fn kinds(
         store: &Store,
         list: &KindList,
@@ -1038,8 +996,9 @@ impl Plan {
     ) -> Result<Vec<Plan>, Error> {
         let stored: Vec<u16> = store
             .clickhouse()
-            .query("SELECT DISTINCT kind FROM events WHERE has(?, kind)")
-            .bind(list.kinds())
+            .query("SELECT DISTINCT kind FROM events WHERE kind BETWEEN ? AND ?")
+            .bind(list.kinds().iter().min())
+            .bind(list.kinds().iter().max())
             .fetch_all()
             .await
             .map_err(ch_error("read the stored kinds of the list"))?;
@@ -1461,7 +1420,9 @@ impl Form {
     fn parse(what: &str, arg: &str) -> Option<Form> {
         match what {
             "months" => serde_json::from_str(arg).ok().map(Form::Months),
-            "keep" => serde_json::from_str(arg).ok().map(|[month]: [u32; 1]| Form::Keep(month)),
+            "keep" => serde_json::from_str(arg)
+                .ok()
+                .map(|[month]: [u32; 1]| Form::Keep(month)),
             "provenance" => serde_json::from_str(arg).ok().map(Form::Provenance),
             "level" => Rewrite::parse(arg).map(Form::Level),
             _ => Select::parse(what, arg).map(Form::Keys),
@@ -1923,13 +1884,17 @@ fn span(months: &[u32]) -> String {
 impl PruneDoc {
     /// The text for people (docs/spec/cli.md#prune): the plan, then the result.
     pub fn render(&self, marks: Marks) -> String {
-        format!("{}{}", self.plan(marks), self.result(marks))
+        if !self.found() {
+            return self.result(marks);
+        }
+        self.plan(marks) + &self.result(marks)
     }
 
-    /// The lines of the plan; none with nothing to remove, which is a result.
-    fn plan(&self, marks: Marks) -> String {
+    /// The lines of the plan, which a person reads before the question; with nothing to remove, that.
+    pub fn plan(&self, marks: Marks) -> String {
         let mut s = String::new();
         if !self.found() {
+            let _ = writeln!(s, "{} {}", marks.ok, self.nothing());
             return s;
         }
         match self.what.as_str() {
@@ -1940,8 +1905,7 @@ impl PruneDoc {
         s
     }
 
-    /// What the command did, or that a dry run did nothing: the lines after the plan, and all that is left to print
-    /// once a person has read the plan at the question.
+    /// What the command did, or that a dry run did nothing: all that is left to print once a person has read the plan.
     pub fn result(&self, marks: Marks) -> String {
         let mut s = String::new();
         for id in &self.finished {
@@ -1992,9 +1956,15 @@ impl PruneDoc {
             }
             ("id", _, _, Some(id)) => format!("nothing to remove: no stored event {id}"),
             (_, Some(to), ..) => {
-                format!("nothing to rewrite: no row of {} above {to}", kinds::named(&kinds))
+                format!(
+                    "nothing to rewrite: no row of {} above {to}",
+                    kinds::named(&kinds)
+                )
             }
-            _ => format!("nothing to remove: no stored event of {}", kinds::named(&kinds)),
+            _ => format!(
+                "nothing to remove: no stored event of {}",
+                kinds::named(&kinds)
+            ),
         }
     }
 
@@ -2088,8 +2058,15 @@ impl PruneDoc {
             s,
             "frees",
             &[
-                format!("about {} (estimate), as maintain compacts", gigabytes(self.bytes)),
-                format!("{} ({}),", partitions(self.months.len()), span(&self.months)),
+                format!(
+                    "about {} (estimate), as maintain compacts",
+                    gigabytes(self.bytes)
+                ),
+                format!(
+                    "{} ({}),",
+                    partitions(self.months.len()),
+                    span(&self.months)
+                ),
                 "one at a time at its daily heavy hour, above the history guard".to_owned(),
                 "statistics keep these rows until the next rebuild".to_owned(),
             ],
@@ -2231,7 +2208,11 @@ mod tests {
     #[test]
     fn newest_months_of_keep() {
         for (today, stored, first) in [
-            ("2027-05", &[202_701, 202_702, 202_703, 202_704, 202_705][..], "2027-03"),
+            (
+                "2027-05",
+                &[202_701, 202_702, 202_703, 202_704, 202_705][..],
+                "2027-03",
+            ),
             ("2027-01", &[202_610, 202_611, 202_612, 202_701], "2026-11"),
             ("2027-05", &[202_411, 202_412, 202_501, 202_502], "2024-12"),
             ("2027-05", &[202_705, 203_001, 203_002, 203_003], "2027-03"),
@@ -2441,7 +2422,14 @@ mod tests {
             &["--provenance", "--before", "2025-01"],
             &["--kinds", "4"],
             &["--kinds", "4,1059", "--to", "lean"],
-            &["--kinds", "30000-30099", "--to", "meta", "--before", "2025-01"],
+            &[
+                "--kinds",
+                "30000-30099",
+                "--to",
+                "meta",
+                "--before",
+                "2025-01",
+            ],
             &["--author", "npub1x"],
             &["--id", "note1x"],
         ] {
@@ -2467,7 +2455,10 @@ mod tests {
         }
         let mut args = parse(&["--kinds", "4,7", "--to", "lean", "--before", "2025-01"]).unwrap();
         assert_eq!(args.name(), "4,7");
-        assert!(args.action().is_err(), "the levels of the file were not read");
+        assert!(
+            args.action().is_err(),
+            "the levels of the file were not read"
+        );
         args.stores = Some(vec![Level::Lean]);
         assert!(args.action().is_err(), "the level of one kind was not read");
         args.stores = Some(vec![Level::Lean; 2]);

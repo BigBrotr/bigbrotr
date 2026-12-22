@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::{EventId, Level, PubKey};
-use bigbrotr_store::ops::prune::{self, Action, History, Month, Poorer};
+use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture::{
@@ -989,15 +989,15 @@ async fn presence_reads_prune_forms() {
     }
     assert_eq!(all_words(&db, &events).await, want);
 
-    let kind = |kind, before: Option<&str>, to| Action::Kind {
-        kind,
+    let kind = |kind: u16, before: Option<&str>, to: Option<_>| Action::Kinds {
+        list: KindList::parse(&kind.to_string()).unwrap(),
         to,
         before: before.map(|m| Month::parse(m).unwrap()),
-        stores: if to.is_some() {
+        stores: vec![if to.is_some() {
             Level::Lean
         } else {
             Level::Skip
-        },
+        }],
     };
     let november = Action::Provenance {
         month: Month::parse("2024-11").unwrap(),
@@ -1022,7 +1022,8 @@ async fn presence_reads_prune_forms() {
         (kind(30, None, Some(Poorer::Lean)), "level", &[]),
     ];
     for (n, (action, what, gone)) in (1..).zip(forms) {
-        let doc = prune::apply(db.store(), action, Some(&action.name()), false)
+        let name = action.name();
+        let doc = prune::apply(db.store(), action, Some(&name), false)
             .await
             .unwrap();
         assert_eq!((doc.id, doc.what.as_str()), (Some(n), what));
