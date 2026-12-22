@@ -150,8 +150,10 @@ async fn steps_in_order() {
     assert_eq!(versions, ["6"], "kinds 0, 3 and 10002 of two authors");
     let rows = "SELECT (SELECT count() FROM author_day), (SELECT count() FROM active_authors), \
                 (SELECT count() FROM deletion), (SELECT count() FROM follows), (SELECT count() FROM relay_list), \
-                (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors)";
-    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6"]);
+                (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors), \
+                (SELECT sum(n) FROM kind_day), (SELECT sum(n) FROM relay_day), \
+                (SELECT sum(n) FROM relay_kind_month), (SELECT count() FROM relay_span)";
+    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6 10 10 10 1"]);
 
     let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
     let rows = rig.db.postgres().query(kept, &[]).await.unwrap();
@@ -187,18 +189,13 @@ async fn stopped_run_goes_on() {
     rig.write(&one_of_each(D, 1)).await;
     rig.run(D).await;
     let whole = content(&rig).await;
-    let left = [
-        "active_authors",
-        "deletion",
-        "follows",
-        "relay_list",
-        "author_relay",
-    ];
-    for table in left {
+    let done = ["author_kind", "author_day", "current"];
+    let left: Vec<&str> = TABLES.into_iter().filter(|t| !done.contains(t)).collect();
+    for table in &left {
         rig.checkpoint(table, D - 1, "ok").await;
     }
     let report = rig.run(D).await;
-    assert_eq!(steps(&report), [(D, left.to_vec())]);
+    assert_eq!(steps(&report), [(D, left)]);
     assert!(report.days[0].pass.is_some());
     assert_eq!(content(&rig).await, whole);
 
@@ -493,7 +490,8 @@ async fn marked_sum_table_is_rebuilt() {
     let sent_before = sent(&rig, 40).await.len();
 
     let report = rig.run(D + 1).await;
-    assert_eq!(steps(&report), [(D + 1, TABLES[1..].to_vec())]);
+    let others = TABLES.into_iter().filter(|&t| t != "author_kind").collect();
+    assert_eq!(steps(&report), [(D + 1, others)]);
     let marked = [("author_kind", D - 1, "failed")];
     assert_eq!(rig.checkpoints().await, all_but(D + 1, &marked));
     rig.run(D + 1).await;

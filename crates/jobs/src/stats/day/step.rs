@@ -49,6 +49,30 @@ pub(super) struct Step {
 /// Every step, each one below the steps of `after`.
 pub(super) const STEPS: &[Step] = &[
     Step {
+        table: "kind_day",
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("kind_day"),
+    },
+    Step {
+        table: "relay_day",
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("relay_day"),
+    },
+    Step {
+        table: "relay_kind_month",
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("relay_kind_month"),
+    },
+    Step {
+        table: "relay_span",
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("relay_span"),
+    },
+    Step {
         table: "author_kind",
         after: &[],
         place: Place::Once,

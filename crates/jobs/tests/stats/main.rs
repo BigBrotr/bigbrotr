@@ -9,4 +9,5 @@ mod authors;
 mod current;
 mod day_job;
 mod monthly;
+mod relays;
 mod rig;
