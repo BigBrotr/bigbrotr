@@ -160,10 +160,10 @@ fn crates_are_members() {
 
     let planted = with_row(
         &text,
-        "| Planted | `jobs::stats` | `crates/jobs/src/stats.rs` | data | #938 |",
+        "| Planted | `nosuch` | `crates/nosuch/src/lib.rs` | data | #938 |",
     );
     assert_eq!(
         non_members(&planted, &members),
-        vec!["Planted: crates/jobs".to_owned()]
+        vec!["Planted: crates/nosuch".to_owned()]
     );
 }
