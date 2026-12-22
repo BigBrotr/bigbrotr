@@ -162,14 +162,14 @@ def anon_block(public=False):
          "never: <code>/v1/status</code>, <code>/v1/config</code>, <code>/metrics</code>, SQL, a token or another credential"),
         ("the record", "as it is stored: every kind at its level, and an event that its author asked to delete or to vanish, or "
                        "that expired, with its mark",
-         f"a kind at level <code>lean</code> has no content for any reader: the encrypted kinds, and kind {d(7)}"),
+         f"a kind at level <code>lean</code> has no content for any reader: the encrypted kinds, and kind {d(7)}; "
+         "<code>[collect] marked</code> is <code>full</code>: a mark takes nothing away"),
         ("one request", f"at most {q(20, 'M')} rows read{SEP}{q(5, 's')}{SEP}{q(1, 'GB')} of memory",
          f"{n(8)} anonymous queries at once; a wider question answers <code>422</code>, a full queue <code>503 busy</code>"),
         ("one address", f"{q(200, 'M')} rows read a minute{SEP}{n(4)} requests at once",
          "an IPv4 address or an IPv6 /64. A page is one request; the rows of its reads count against the quota. Above "
          "it: <code>429 rate-limited</code>"),
         ("all anonymous readers", f"{q(2, 'billion')} rows read a minute, together", "so that many addresses cannot take more than this share"),
-        ("marked events", "served as they are stored, with their marks", "deleted, vanished or expired; <code>[collect] marked</code> is <code>full</code>: kept whole"),
         ("relay interface", "<code>off</code>", "<code>[serve] surfaces</code> has no <code>relay</code>: no Nostr client can read this installation"),
         ("contact", f'<a href="{IDENTITY[1]}"><code>{IDENTITY[1]}</code></a>',
          f'set: About, each relay page and the <code>User-Agent</code> show it ({a("/about", "About")})'),
