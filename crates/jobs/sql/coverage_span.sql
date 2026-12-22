@@ -15,7 +15,7 @@ WITH
            JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept,
            -- with a list of kept kinds, the skipped ones are the kinds between its runs
            if(JSONHas(filter, 'kept'),
-              arrayFilter(r -> r.1 <= r.2, arrayMap((a, b) -> (a, b), arrayPushFront(arrayMap(r -> r.2 + 1, kept), 0),
+              arrayFilter(r -> r.1 <= r.2, arrayZip(arrayPushFront(arrayMap(r -> r.2 + 1, kept), 0),
                                                     arrayPushBack(arrayMap(r -> r.1 - 1, kept), 65535))),
               JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped,
            arrayFilter(x -> t_from <= x AND x < t_to,

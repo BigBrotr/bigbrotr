@@ -295,6 +295,7 @@ name = "bigbrotr-jobs"
 version = "0.1.0"
 dependencies = [
  "bigbrotr-core",
+ "bigbrotr-net",
  "bigbrotr-replay",
  "bigbrotr-store",
  "clap",

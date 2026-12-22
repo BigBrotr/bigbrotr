@@ -12,12 +12,12 @@ WITH
            toStartOfMonth(toDate(toUInt16(least(intDiv(JSONExtractUInt(filter, 'since'), 86400), 49709)))) AS asked_from,
            toDate(toUInt16(if(JSONHas(filter, 'until'), least(intDiv(JSONExtractUInt(filter, 'until'), 86400), 49709),
                               49709))) AS asked_to,
-           JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept,
+           JSONExtract(filter, 'kept', 'Array(Tuple(Int64, Int64))') AS kept,
            -- with a list of kept kinds, the skipped ones are the kinds between its runs
            if(JSONHas(filter, 'kept'),
-              arrayFilter(r -> r.1 <= r.2, arrayMap((a, b) -> (a, b), arrayPushFront(arrayMap(r -> r.2 + 1, kept), 0),
+              arrayFilter(r -> r.1 <= r.2, arrayZip(arrayPushFront(arrayMap(r -> r.2 + 1, kept), 0),
                                                     arrayPushBack(arrayMap(r -> r.1 - 1, kept), 65535))),
-              JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped
+              JSONExtract(filter, 'skipped', 'Array(Tuple(Int64, Int64))')) AS skipped
     FROM sessions FINAL
     WHERE method IN ('req', 'neg') AND status != 'open' AND ended < cut
       AND canonical IN (SELECT canonical FROM sessions
@@ -31,7 +31,9 @@ WITH
            greatest(t_from, m_from) AS a, least(t_to, m_to) AS b
     FROM read),
   months AS (
-    SELECT r, access, method, month, any(m_from) AS m_from, any(m_to) AS m_to,
+    SELECT r, access, method, month,
+           greatest(any(m_from), {since:UInt64}) AS w_from,
+           least(any(m_to), toUInt64(toUnixTimestamp(cut))) AS w_to,
            sum(greatest(0, toInt64(b) - toInt64(greatest(a, reach)))) AS covered_s,
            groupUniqArrayArrayIf(skipped, a < b) AS runs,
            sumMap(map(st, toUInt32(1))) AS statuses
@@ -40,18 +42,12 @@ WITH
                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
       FROM parts)
     GROUP BY r, access, method, month
-    HAVING max(due)),
-  -- a kind is skipped in a month when one of its sessions skipped it: the runs cut at every end of one, then joined
-  joined AS (
-    SELECT *, arraySort(arrayDistinct(arrayConcat(runs.1, arrayMap(k -> k + 1, runs.2)))) AS ends,
-           arrayFilter(k -> arrayExists(run -> run.1 <= k.1 AND k.2 <= run.2, runs),
-                       arrayMap((x, y) -> (x, y - 1), arrayPopBack(ends), arrayPopFront(ends))) AS parts,
-           arrayMap(g -> (g[1].1, g[-1].2),
-                    arraySplit((k, before) -> k.1 != before.2 + 1, parts,
-                               arrayPopBack(arrayPushFront(parts, parts[1])))) AS kinds
-    FROM months)
-SELECT r, toYYYYMM(month), access, method, covered_s,
-       greatest(0, toInt64(least(m_to, toUInt64(toUnixTimestamp(cut))))
-                   - toInt64(least(greatest(m_from, {since:UInt64}), m_to))),
-       kinds, statuses, {d2:UInt16}
-FROM joined
+    HAVING max(due))
+SELECT r, toYYYYMM(month), access, method, covered_s, if(w_from < w_to, w_to - w_from, 0),
+       -- a kind is skipped in a month when one of its sessions skipped it: the union of their runs
+       arrayFold((acc, k) -> if(notEmpty(acc) AND k.1 <= acc[-1].2 + 1,
+                                arrayPushBack(arrayPopBack(acc), (acc[-1].1, greatest(acc[-1].2, k.2))),
+                                arrayPushBack(acc, k)),
+                 arraySort(runs), CAST([], 'Array(Tuple(Int64, Int64))')),
+       statuses, {d2:UInt16}
+FROM months

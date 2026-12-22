@@ -34,12 +34,12 @@ pub async fn denominators(
         return Ok(None);
     };
     let params = [
-        ("month", month.into()),
+        ("M", month.into()),
         ("any", kind.is_none().into()),
-        ("kind", kind.unwrap_or(0).into()),
-        ("cut", cut.into()),
+        ("K", kind.unwrap_or(0).into()),
+        ("T", cut.into()),
         ("since", asked.since.into()),
-        ("skipped", asked.skipped.into()),
+        ("cfg_skipped", asked.skipped.into()),
     ];
     let rows = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
     Ok(rows.first().copied())
