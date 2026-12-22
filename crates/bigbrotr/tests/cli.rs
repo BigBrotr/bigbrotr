@@ -2250,7 +2250,7 @@ mod doc {
     /// docs/spec/deploy.md#backup, and the key file written here.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lists_are_named_for_things() {
-        let db = TempDb::unmigrated().await;
+        let db = TempDb::new().await;
         s3();
         let secrets = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(db.name());
         std::fs::create_dir(&secrets).unwrap();
