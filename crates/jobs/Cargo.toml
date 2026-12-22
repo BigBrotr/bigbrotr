@@ -24,8 +24,6 @@ tokio = { workspace = true, features = ["rt", "time"] }
 tokio-postgres.workspace = true
 
 [dev-dependencies]
-# The note of a history session, which the skipped kinds of a configuration must equal.
-bigbrotr-net.workspace = true
 # Signed events for the epochs of the closure test.
 bigbrotr-replay.workspace = true
 # TempDb (docs/spec/code.md#integration).

@@ -143,7 +143,7 @@ pub(super) struct Setup {
     /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
     pub(super) since: Option<u64>,
     pub(super) provenance: bool,
-    /// The kinds of the history sessions when they are listed (`net::live::Kinds::history`), `None` for every kind: a
+    /// The kinds of the history sessions when they are listed (`core::policy::Kinds::history`), `None` for every kind: a
     /// NIP-77 session asks only them (docs/spec/config.md#filters), so its local set holds only them, else each local
     /// id of another kind would be a `have` id.
     pub(super) kinds: Option<Arc<[Kind]>>,

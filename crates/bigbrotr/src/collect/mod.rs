@@ -156,7 +156,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let history_kinds = bigbrotr_net::live::Kinds::history(&policy).asked();
+    let history_kinds = bigbrotr_core::policy::Kinds::history(&policy).asked();
     let admitting = (limits, policy);
     let pools = (
         pool,
@@ -1568,7 +1568,7 @@ mod tests {
                 networks: config.networks.clone(),
                 since: None,
                 provenance: true,
-                kinds: bigbrotr_net::live::Kinds::history(&kinds).asked(),
+                kinds: bigbrotr_core::policy::Kinds::history(&kinds).asked(),
                 every: history::READ_EVERY,
                 clock: Arc::new(SystemTime::now),
                 room: history::Room::of(&derived.collect),
