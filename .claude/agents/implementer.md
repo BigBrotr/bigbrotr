@@ -16,10 +16,8 @@ Before a push: `tools/gate fast` and the tests of your change (the test
 binaries you touched or that cover your code); a whole crate only by
 `cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
 never a plain `cargo test -p` (the test groups of `.config/nextest.toml`).
-After a push the hosted check `pr-tests` runs every test of each crate the
-diff touches: read `gh pr view <N> --json statusCheckRollup` until it has a
-result; red: fix the test that `gh run view <run> --log-failed` names,
-push again. Report its state.
+The hosted check `pr-tests` then runs every test of the crates the diff
+touches: do not wait; a red one comes back as a fix.
 
 **Issues.**
 
@@ -83,7 +81,9 @@ push again. Report its state.
    it. The PR body names it under "Left for the harden phase".
 
 **A fix** (a PR number and the reason: the end of the gate log, "conflict",
-the must-fix list of the reviewer, "box names no open issue", or "spec
+the must-fix list of the reviewer, "pr-tests red: <jobs>" (the tests:
+`gh run list --workflow pr-tests.yml --branch <headRefName> --limit 1`, then
+`gh run view <id> --log-failed`), "box names no open issue", or "spec
 answer": read the last `Spec answer:` comment, remove the `Spec conflict:`
 line and the label `blocked`, then finish the issue on the answered text). The caller
 chooses your model. Every push gets a review of its diff.
@@ -98,8 +98,7 @@ chooses your model. Every push gets a review of its diff.
    must-fix, add the reviewer's failing input as a test; a defect in your
    diff is fixed here, never a new issue. An open box:
    do it, or name its open leftover issue on the box line.
-5. Run `tools/gate fast` and the test that failed. Push once, then
-   `pr-tests` as above:
+5. Run `tools/gate fast` and the test that failed. Push once:
    `git push origin HEAD:<headRefName>`.
 6. The cause is outside the PR (a flaky test, the gate, the host): say so in
    one PR comment, then `git commit --allow-empty -m "Retry the gate"` and

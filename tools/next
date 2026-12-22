@@ -91,7 +91,7 @@ start   = RED and READY issues a worker starts now: up to the workers of tools/p
           (more while READY issues wait). A FLIGHT worker is in flight while an agent works on it: it has no PR yet
           (claimed: an implementer builds it), or one of its PRs is at step review or fix of tools/merge-train
           ("tools/merge-train --steps", read once; a PR with no row there counts as at work; with --repo no step is
-          read and every PR counts). A PR at step train, wait, owner or blocked has no agent on it: it holds no
+          read and every PR counts). A PR at step train, wait, check, owner or blocked has no agent on it: it holds no
           worker place, and the line ends ", N with a waiting PR" (the owner, 2026-12-19: 14 FLIGHT workers held the
           11 places while 2 agents ran). A FLIGHT study of the next stage with no open PR is a planner run that holds
           its worker: it counts in flight; any other study does not. RED always starts. "model=" on a light issue (no
