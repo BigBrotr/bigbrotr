@@ -31,8 +31,8 @@ const DAILY_S: u32 = 86_400;
 const HOST_CEILING_PER_H: u32 = 60;
 /// The census does not run when its heartbeat is older than 3 of its ticks (docs/spec/flow.md#status).
 const CENSUS_STALE_MS: i64 = 30_000;
-/// `SoleSourceHigh` fires above this share (start value, docs/spec/flow.md#alerts).
-const SOLE_SOURCE_HIGH: f32 = 0.25;
+/// `SeenOnNoOtherHigh` fires above this share (start value, docs/spec/flow.md#alerts).
+const SEEN_ON_NO_OTHER_HIGH: f32 = 0.25;
 /// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
 const LISTED_DOWN_HOLD_MS: i64 = 300_000;
 
@@ -376,12 +376,12 @@ async fn alerts(
     now_ms: i64,
 ) -> Result<Vec<RelayAlert>, Error> {
     let mut out = Vec::new();
-    if let Some(share) = r.sole_source.filter(|s| *s > SOLE_SOURCE_HIGH) {
+    if let Some(share) = r.seen_on_no_other.filter(|s| *s > SEEN_ON_NO_OTHER_HIGH) {
         // the status row holds the share since its last write
         out.push(RelayAlert {
-            name: "SoleSourceHigh".to_owned(),
+            name: "SeenOnNoOtherHigh".to_owned(),
             since_ms: r.status_at_ms.unwrap_or_default(),
-            value: format!("sole source {:.1}%", share * 100.0),
+            value: format!("seen on no other {:.1}%", share * 100.0),
         });
     }
     let listed = matches!(collect.relays, Relays::List(_)) && collect.holds(&r.url);

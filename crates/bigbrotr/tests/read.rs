@@ -389,6 +389,52 @@ async fn terminal_output_is_inert() {
     );
 }
 
+// Property: `relay show --json` of a relay whose share of the bodies that no other relay gave is above 25% lists the
+// alert `SeenOnNoOtherHigh` with the share, also with no live socket; with no share, or with exactly 25%, it lists
+// none. Source of truth: docs/spec/api.md#res-relay (`alerts`), docs/spec/flow.md#alerts, the rows written here.
+#[tokio::test]
+async fn show_lists_seen_on_no_other() {
+    let db = record::database().await;
+    let now = record::now_ms();
+    let shares = [(1, "0.31"), (2, "NULL"), (3, "0.25")];
+    let relays = shares.map(|(id, _)| (id, format!("wss://r{id}.example")));
+    let rows: Vec<R> = relays
+        .iter()
+        .map(|(id, url)| R::active(*id, url, *id, "up"))
+        .collect();
+    record::registry(&db, &rows, now).await;
+    for (id, share) in shares {
+        db.postgres()
+            .execute(
+                &format!(
+                    "INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) \
+                     VALUES ({id}, now(), 'backoff', 3, {share})"
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    let file = config(&db, "alerts", &["wss://listed.example.net"], None);
+    let env = env(&db, &file).await;
+    let mut got = Vec::new();
+    for (_, url) in &relays {
+        let out = bigbrotr(&["relay", "show", url, "--json"], &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let alerts = inert_json(&out)["alerts"].take();
+        got.push(
+            alerts
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| (a["name"].clone(), a["value"].clone()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    let fires = ("SeenOnNoOtherHigh".into(), "seen on no other 31.0%".into());
+    assert_eq!(got, [vec![fires], vec![], vec![]]);
+}
+
 // Property: `relay add <url>` validates a replay relay in the CLI process: it becomes an `active` relay with a
 // `validated` log row and source `operator`, with no census running; a second add of it is `known` and writes nothing.
 // `relay block` then `relay unblock` leave it `dormant` with the same id. With `[resources] new_connections_per_second

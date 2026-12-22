@@ -102,6 +102,7 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
     let tick = Tick {
         socket: Socket::Connected,
         live_rate: Some(412.0),
+        seen_on_no_other: Some(0.31),
         ..Tick::new(i32::try_from(id).unwrap())
     };
     relay_status::upsert_changed(db.postgres(), at, &[tick])
@@ -224,6 +225,10 @@ async fn works_without_clickhouse() {
             relay.starts_with("wss://relay.example.org · relay "),
             "{relay}"
         );
+        assert!(
+            relay.contains("no other\t31.0 % of the bodies that live made new"),
+            "{relay}"
+        );
         let doc: Value = serde_json::from_str(&stdout(&bigbrotr(
             &["status", "relay", "wss://relay.example.org", "--json"],
             &env,
@@ -241,6 +246,7 @@ async fn works_without_clickhouse() {
                 Some("connected")
             )
         );
+        assert_eq!(doc["seen_on_no_other"], json!(0.31), "{doc}");
     }
     let after = db
         .postgres()

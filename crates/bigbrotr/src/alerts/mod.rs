@@ -155,9 +155,9 @@ pub(crate) struct Inputs {
     /// The offset of the host clock, seconds. No status row carries it yet (a finding on #600), so `inputs` gives
     /// `None` and `ClockOffset` does not hold.
     pub(crate) clock_offset_s: Option<f64>,
-    /// The relay with the highest sole-source share (docs/spec/flow.md#sole-source), and that share; `None` while no
-    /// relay has one.
-    pub(crate) sole_source: Option<(i32, f64)>,
+    /// The relay with the highest seen-on-no-other share (docs/spec/flow.md#seen-on-no-other), and that share; `None`
+    /// while no relay has one.
+    pub(crate) seen_on_no_other: Option<(i32, f64)>,
     /// The hosts refused more than once on the day of the counters, and the hosts with a status row of that day.
     pub(crate) refused_hosts: (u32, u32),
     /// Each role with a status row: collect from the part of the `governor` row, the others from `role_status`.
@@ -288,11 +288,14 @@ pub(crate) const RULES: &[Rule] = &[
     // The relay by its id alone: its URL holds bytes that a relay list chose, and no notification carries them
     // (docs/spec/security.md#outbound, `notify_has_no_relay_bytes`).
     Rule {
-        name: "SoleSourceHigh",
+        name: "SeenOnNoOtherHigh",
         severity: Severity::Warn,
         condition: |i| {
-            let (relay, share) = i.sole_source.filter(|(_, s)| *s > 0.25)?;
-            Some(format!("relay {relay}: sole source {:.1}%", share * 100.0))
+            let (relay, share) = i.seen_on_no_other.filter(|(_, s)| *s > 0.25)?;
+            Some(format!(
+                "relay {relay}: seen on no other {:.1}%",
+                share * 100.0
+            ))
         },
         hold_s: 0,
         at_once: None,
@@ -590,9 +593,9 @@ pub(crate) fn inputs(
         growth_per_day: beside.growth_per_day,
         clock_offset_s: None,
         // A share that is not a number is no share: it never hides the share of another relay.
-        sole_source: relays
+        seen_on_no_other: relays
             .iter()
-            .filter_map(|l| Some((l.row.tick.relay, f64::from(l.row.tick.sole_source?))))
+            .filter_map(|l| Some((l.row.tick.relay, f64::from(l.row.tick.seen_on_no_other?))))
             .filter(|(_, share)| share.is_finite())
             .max_by(|a, b| a.1.total_cmp(&b.1)),
         refused_hosts: refused_hosts(relays, now_ms),
