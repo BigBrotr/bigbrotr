@@ -4,10 +4,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bigbrotr_store::migrations::{CLICKHOUSE, statements};
+use bigbrotr_store::Store;
+use bigbrotr_store::migrations::users::{USERS, set_users};
+use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, statements};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
+use crate::users::{OwnClickHouse, admin, secret_file, secrets};
 
 /// The error of `sql` as `reader` in `db`, or `None` when it runs.
 async fn as_reader(db: &TempDb, sql: &str) -> Option<String> {
@@ -421,4 +424,116 @@ async fn workloads_split_the_cores() {
         resource,
         "CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)"
     );
+}
+
+/// The reader limits as the engine holds them: the memory of one query, of all queries of a reader user and the
+/// concurrency of `bb_reader`, each with its writability, and the workload `reads`.
+type Held = (Vec<(String, String, String)>, String);
+
+async fn held(ch: &clickhouse::Client) -> Held {
+    let profile = ch
+        .query(
+            "SELECT assumeNotNull(setting_name), assumeNotNull(value), toString(assumeNotNull(writability)) \
+             FROM system.settings_profile_elements \
+             WHERE profile_name = 'bb_reader' AND setting_name IN \
+               ('max_memory_usage', 'max_memory_usage_for_user', 'max_concurrent_queries_for_user') \
+             ORDER BY setting_name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let workload = ch
+        .query("SELECT create_query FROM system.workloads WHERE name = 'reads'")
+        .fetch_one()
+        .await
+        .unwrap();
+    (profile, workload)
+}
+
+/// `Held` of the values (memory of one query, of all queries, concurrency, CPU share of reads), written here.
+fn want(query_bytes: u64, user_bytes: u64, queries: u64, threads: u64) -> Held {
+    let row = |name: &str, value: u64| (name.to_owned(), value.to_string(), "CONST".to_owned());
+    (
+        vec![
+            row("max_concurrent_queries_for_user", queries),
+            row("max_memory_usage", query_bytes),
+            row("max_memory_usage_for_user", user_bytes),
+        ],
+        format!(
+            "CREATE WORKLOAD reads IN `all` SETTINGS priority = 1, max_concurrent_threads = {threads}"
+        ),
+    )
+}
+
+// Property: the user step of `migrate` writes the reader limits of the machine at each start, after it made the users
+// again, and a start with other values replaces them: at the ClickHouse shares of `memory = "6GB"` (2,388,560,138 B)
+// and `"24GB"` (13,548,560,138 B), with 4 and 28 cores, `system.settings_profile_elements` holds the memory of one
+// query min(4 GB, share / 4), of all queries share / 2 and the concurrency all / 256 MiB from 4 to 16, each CONST,
+// and `system.workloads` the CPU share max(1, cores / 2); the user `reader` then runs with them. A start with no share
+// from the binary keeps the profile of `0006_reader.sql`. Source of truth: the formulas of
+// docs/spec/flow.md#reader-limits and the shares of docs/spec/config.md#shares, worked by hand, against the system
+// tables of the engine and the settings of a reader session. On a server of its own: the profile and the workload are
+// global, and every test of the shared server reads through them (docs/spec/code.md#own-engine, case 1).
+#[tokio::test]
+async fn limits_follow_the_machine() {
+    let own = OwnClickHouse::start();
+    let db = TempDb::unmigrated().await;
+    let dir = secrets(&db);
+    for user in USERS {
+        secret_file(
+            &dir,
+            &format!("ch_{user}"),
+            format!("{user}-1\n").as_bytes(),
+            0o600,
+        );
+    }
+    let url = own.url();
+    let store = Store::connect(
+        &(url.replace("http://", "http://bigbrotr:bigbrotr@") + "/bigbrotr"),
+        &db.postgres_url(),
+    )
+    .await
+    .unwrap();
+    let start = async |machine: Option<Machine>| {
+        migrations::run(&store, &Options::new()).await.unwrap();
+        set_users(&store, &dir, &USERS, machine).await.unwrap();
+    };
+    let small = 2_388_560_138;
+    let large = 13_548_560_138;
+    for (clickhouse_share, cores, values) in [
+        (small, 4, want(597_140_034, 1_194_280_069, 4, 2)),
+        (small, 28, want(597_140_034, 1_194_280_069, 4, 14)),
+        (large, 28, want(3_387_140_034, 6_774_280_069, 16, 14)),
+        (large, 4, want(3_387_140_034, 6_774_280_069, 16, 2)),
+    ] {
+        start(Some(Machine {
+            clickhouse_share,
+            cores,
+        }))
+        .await;
+        assert_eq!(
+            held(&admin(&url)).await,
+            values,
+            "share {clickhouse_share}, cores {cores}"
+        );
+    }
+    let reader = clickhouse::Client::default()
+        .with_url(&url)
+        .with_user("reader")
+        .with_password("reader-1");
+    let session: (u64, u64, u64) = reader
+        .query(
+            "SELECT toUInt64(getSetting('max_memory_usage')), toUInt64(getSetting('max_memory_usage_for_user')), \
+             toUInt64(getSetting('max_concurrent_queries_for_user'))",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(session, (3_387_140_034, 6_774_280_069, 16));
+
+    // No share: the profile of the file, with no memory of all queries; the workload as the last start left it.
+    start(None).await;
+    let (mut profile, workload) = want(4_000_000_000, 0, 16, 2);
+    profile.retain(|(name, ..)| name != "max_memory_usage_for_user");
+    assert_eq!(held(&admin(&url)).await, (profile, workload));
 }

@@ -1343,6 +1343,130 @@ async fn pre_backup_required() {
     assert_eq!(doc.applied[0].name, "probe_three");
 }
 
+/// The rows of `migration_announce` as text, read with SQL of this test.
+async fn announce_rows(db: &TempDb) -> Vec<String> {
+    db.postgres()
+        .query("SELECT t::text FROM migration_announce t ORDER BY 1", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+// Property: a build whose version has a suffix asks for the backup of its version without the suffix, the tag that
+// `upgrade` takes: `0.2.0-next` needs `pre-0.2.0`, and so does `0.2.0-rc-1` (the part before the first `-`). Hostile:
+// a complete backup tagged with the suffix, `pre-0.2.0-next`, is not that backup: the pending migration exits 2, names
+// `bigbrotr backup run --tag pre-0.2.0`, and leaves the ledgers, the tables and the announcement as they were. With a
+// backup tagged `pre-0.2.0`, `--plan` finds it and the migration applies; a newer backup tagged `pre-0.2.0-rc` is not
+// the one of `0.2.0-rc-1`. Sources of truth: docs/spec/deploy.md#upgrade and docs/spec/cli.md#upgrade (the tag
+// without the suffix), the manifests written here, and the ledgers, tables and announcement read with SQL of this
+// test.
+#[tokio::test]
+async fn pre_backup_suffix() {
+    let db = TempDb::new().await;
+    let folder = Folder::new(&db);
+    let target = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
+    let extra = [after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)];
+    let chain = with(&extra);
+    let run = async |release: &'static str, n: usize, plan: bool| -> Result<MigrateDoc, Error> {
+        let o = Options {
+            files: files(&chain[..CLICKHOUSE.len() + n]),
+            backup: Some(&target),
+            release,
+            plan,
+            ..Options::new()
+        };
+        migrations::run(db.store(), &o).await
+    };
+    let state = async || {
+        (
+            ch_ledger(&db).await,
+            pg_ledger(&db).await,
+            tables(&db).await,
+            announce_rows(&db).await,
+        )
+    };
+    db.clickhouse()
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}')")
+        .execute()
+        .await
+        .unwrap();
+
+    // a. Only the tag with the suffix: refused, nothing written.
+    folder.manifest(
+        "2026-12-18T0900Z",
+        &manifest("2026-12-18T0900Z", Some("pre-0.2.0-next")),
+    );
+    let before = state().await;
+    let e = run("0.2.0-next", 1, false).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    assert!(
+        e.to_string()
+            .contains("run bigbrotr backup run --tag pre-0.2.0 first"),
+        "{e}"
+    );
+    assert!(
+        matches!(&e, Error::MigrateRefused { fix, .. } if fix.starts_with("bigbrotr backup run --tag pre-0.2.0;")),
+        "{e}"
+    );
+    assert_eq!(state().await, before);
+    let plan = run("0.2.0-next", 1, true).await.unwrap();
+    assert_eq!(
+        (plan.backup.result, plan.backup.tag.as_str()),
+        (BackupResult::Missing, "pre-0.2.0")
+    );
+
+    // b. The tag without the suffix: found, and the migration applies.
+    folder.manifest(
+        "2026-12-18T1000Z",
+        &manifest("2026-12-18T1000Z", Some("pre-0.2.0")),
+    );
+    let plan = run("0.2.0-next", 1, true).await.unwrap();
+    assert_eq!(
+        (
+            plan.backup.result,
+            plan.backup.tag.as_str(),
+            plan.backup.id.as_deref()
+        ),
+        (BackupResult::Found, "pre-0.2.0", Some("2026-12-18T1000Z"))
+    );
+    assert_eq!(state().await, before, "--plan writes nothing");
+    let doc = run("0.2.0-next", 1, false).await.unwrap();
+    assert_eq!(doc.backup.result, BackupResult::Found);
+    assert_eq!(
+        doc.applied
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>(),
+        ["probe"]
+    );
+    assert!(has_table(&db, "probe").await);
+
+    // c. A version with two dashes: the part before the first one.
+    folder.manifest(
+        "2026-12-18T1100Z",
+        &manifest("2026-12-18T1100Z", Some("pre-0.2.0-rc")),
+    );
+    let plan = run("0.2.0-rc-1", 2, true).await.unwrap();
+    assert_eq!(
+        (
+            plan.backup.result,
+            plan.backup.tag.as_str(),
+            plan.backup.id.as_deref()
+        ),
+        (BackupResult::Found, "pre-0.2.0", Some("2026-12-18T1000Z"))
+    );
+    let doc = run("0.2.0-rc-1", 2, false).await.unwrap();
+    assert_eq!(
+        doc.applied
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>(),
+        ["probe_two"]
+    );
+}
+
 // Property: a ledger row whose SHA-256 differs from the file makes migrate exit 2 with a message that names the
 // migration and the data folder BIGBROTR_DATA, before it writes anything, also with a file pending. Source of truth:
 // the file names of migrations/ and docs/spec/deploy.md#upgrade.

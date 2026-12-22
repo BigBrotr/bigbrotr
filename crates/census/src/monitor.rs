@@ -47,7 +47,8 @@ pub struct Open {
     pub phases: Phases,
     /// The settled TCP outcome of each family.
     pub families: Outcomes,
-    /// The address of the socket; `None` for a failed dial, whose address `net::dial` does not report.
+    /// The address that the dial reached, also when it failed after TCP connected (`dial::Failed::peer`); `None` when
+    /// no TCP connection was made.
     pub peer: Option<IpAddr>,
     /// The kept headers of an answer other than `101`.
     pub kept: Kept,

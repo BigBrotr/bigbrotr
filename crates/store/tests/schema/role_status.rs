@@ -4,7 +4,7 @@
 //! the rows with SQL written here, never with the functions under test.
 
 use std::pin::pin;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use bigbrotr_store::Error;
 use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Mode, Options, POSTGRES};
@@ -12,14 +12,10 @@ use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
-use tokio::time::timeout;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::pg::{dump, second, sqlstate, until_blocked};
 use crate::rows::{DAY_START, gov, t};
-
-/// A hang guard of the migration, never a measure.
-const HANG: Duration = Duration::from_secs(120);
 
 /// The row of `role` written at the tick `at`, by the run that started at `since`.
 fn row(role: Role, at: u64, state: State, since: u64, fields: Value) -> RoleStatus {
@@ -356,10 +352,28 @@ async fn list_reads_the_snapshot_of_status() {
     tx.commit().await.unwrap();
 }
 
+/// Whether a backend of this database waits on a lock that the backend `pid` holds: `pg_blocking_pids`, read from the
+/// lock manager at the time of the query, so each call is a new reading. Only of a backend that waits on a lock: each
+/// call of `pg_blocking_pids` takes the lock manager in exclusive mode, and the loop of the test calls it at once again.
+async fn waits_on(watch: &Client, pid: i32) -> bool {
+    watch
+        .query_one(
+            "SELECT count(*) > 0 FROM pg_stat_activity WHERE datname = current_database() \
+               AND CASE WHEN wait_event_type = 'Lock' THEN $1 = ANY(pg_blocking_pids(pid)) ELSE false END",
+            &[&pid],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
 // Property: a reader that races the migration of the table never gets a wrong row. Before the migration its read is
 // an error, the missing table (42P01), not an empty list; a status snapshot opened before the migration does not hold
-// the migration back and reads no row, also after a role wrote one; a read after both gives that row. Source of
-// truth: the files of the ledger that the test applies, and the row written here.
+// the migration back: while the migration runs, no backend of the database waits on the backend of the snapshot
+// (`pg_blocking_pids`, read again until the migration ends, so a migration that waited on it fails the test instead of
+// hanging it). The snapshot reads no row, also after a role wrote one; a read after both gives that row. No wall-clock
+// bound: the setup migration is not the property, and a loaded host makes it slow (#2196). Source of truth: the files
+// of the ledger that the test applies, the lock manager of PostgreSQL, and the row written here.
 #[tokio::test]
 async fn read_across_the_migration() {
     let db = TempDb::unmigrated().await;
@@ -374,21 +388,30 @@ async fn read_across_the_migration() {
         },
         ..Options::new()
     };
-    timeout(HANG, migrations::run(db.store(), &earlier))
-        .await
-        .unwrap()
-        .unwrap();
+    migrations::run(db.store(), &earlier).await.unwrap();
 
     let mut reader = second(&db).await;
     let missing = role_status::list(&reader).await;
     assert_eq!(sqlstate(&missing).as_deref(), Some("42P01"), "{missing:?}");
+    let pid: i32 = reader
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
 
     let tx = snapshot(&mut reader).await;
     assert_eq!(governor::read(&tx).await.unwrap(), None);
-    let applied = timeout(HANG, migrations::migrate(db.store(), Mode::Apply))
-        .await
-        .unwrap()
-        .unwrap();
+    let watch = second(&db).await;
+    let applied = {
+        let mut migration = pin!(migrations::migrate(db.store(), Mode::Apply));
+        loop {
+            tokio::select! {
+                biased;
+                applied = migration.as_mut() => break applied.unwrap(),
+                held = waits_on(&watch, pid) => assert!(!held, "the migration waits on the status snapshot"),
+            }
+        }
+    };
     // The files from role_status on: those after it in the ledger come with it.
     assert_eq!(
         applied.iter().map(|s| s.name).collect::<Vec<_>>(),
