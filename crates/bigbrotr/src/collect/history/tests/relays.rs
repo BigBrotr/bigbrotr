@@ -1,0 +1,333 @@
+//! Which relays collect reads and which of them hold a live socket (docs/spec/collect.md#relays), through the role: the
+//! runner starts every actor from the registry, as with `relays = "discovered"`. The live subscriptions are those that
+//! each replay relay counts; the sessions and the cursors are read with the SQL of this file.
+
+use bigbrotr_replay::fixtures;
+
+use super::*;
+
+/// `relays = "discovered"` with a live budget of `live` and the history floor.
+fn discovered(live: usize) -> Wiring {
+    Wiring {
+        sockets: Sockets { live, history: 20 },
+        runner_starts: true,
+        discovered: true,
+        ..Wiring::default()
+    }
+}
+
+/// `relays` replay relays of `class` with `corpus`.
+async fn replay(relays: usize, corpus: Vec<Event>, class: ReplayClass) -> bigbrotr_replay::Handle {
+    bigbrotr_replay::Server::spawn(Config {
+        corpus,
+        relays,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![class],
+        served_log: None,
+    })
+    .await
+    .unwrap()
+}
+
+/// The state of `relay` in the registry, as the census or the user sets it.
+pub(super) async fn set_state(db: &TempDb, relay: RelayId, state: &str) {
+    db.postgres()
+        .execute(
+            &format!("UPDATE relay SET state = '{state}' WHERE id = $1"),
+            &[&i32::try_from(relay.0).unwrap()],
+        )
+        .await
+        .unwrap();
+}
+
+/// The socket state of each of `relays`; `None`: no actor.
+pub(super) fn sockets(role: &Role, relays: &[(RelayId, RelayUrl)]) -> Vec<Option<Socket>> {
+    let actors = read_actors(&role.actors);
+    relays
+        .iter()
+        .map(|(r, _)| actors.get(r).map(|a| a.status().socket))
+        .collect()
+}
+
+impl Role {
+    /// Waits for 3 more steps: the state that the first of them read holds in the two after it.
+    pub(super) async fn steps_on(&mut self) {
+        let (steps, from) = (Arc::clone(&self.steps), self.steps());
+        self.until("3 more steps", || async {
+            steps.load(Ordering::SeqCst) >= from + 3
+        })
+        .await;
+    }
+}
+
+/// The live sessions of `relay`, oldest first: status, start and end in Unix ms (0: open).
+async fn live_sessions(db: &TempDb, relay: RelayId) -> Vec<(String, i64, i64)> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(status), toUnixTimestamp64Milli(started), \
+             if(status = 'open', 0, toUnixTimestamp64Milli(ended)) \
+             FROM sessions FINAL WHERE relay = ? AND method = 'live' ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The live `pos` of `relay`: the start of its gap; `None`: none.
+async fn live_pos(db: &TempDb, relay: RelayId) -> Option<i64> {
+    db.postgres()
+        .query_opt(
+            "SELECT pos FROM cursor WHERE relay = $1 AND stream = 'live'",
+            &[&i32::try_from(relay.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .and_then(|r| r.get(0))
+}
+
+// Property: with more active relays than live places, the places go in the order of the seed list, and nothing
+// rotates: a relay that enters later takes no place in use, whatever its line; the place of a relay that leaves goes to
+// the next one in the order; and that relay, back again, finds no place. A relay with no place is in socket state
+// `revisit`, has no live subscription and gets its history. Source of truth: docs/spec/collect.md#relays, rules 1 to 3;
+// the live subscriptions that the replay relays count and the sessions by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_rotation() {
+    use Socket::{Connected, Revisit};
+    let db = TempDb::new().await;
+    let net = replay(4, synthetic(20), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    let [a, out, b, later] = [0, 1, 2, 3].map(|i: usize| relays[i].0);
+    set_state(&db, later, "dormant").await;
+    let wiring = Wiring {
+        seeds: [2, 0, 3].map(|i: usize| relays[i].1.clone()).to_vec(),
+        ..discovered(2)
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let live = || [0, 1, 2, 3].map(|i| net.live_subscriptions(i));
+    role.until("the two places in use", || async { live() == [1, 0, 1, 0] })
+        .await;
+    assert_eq!(
+        sockets(&role, &relays),
+        [Some(Connected), Some(Revisit), Some(Connected), None]
+    );
+    role.until("the history of the relay with no live socket", || async {
+        written(&db).await.contains_key(&out.0)
+    })
+    .await;
+
+    // The first line of the seed list is no reason to take a place in use.
+    set_state(&db, later, "active").await;
+    role.steps_on().await;
+    let full = [
+        Some(Connected),
+        Some(Revisit),
+        Some(Connected),
+        Some(Revisit),
+    ];
+    assert_eq!(sockets(&role, &relays), full);
+    assert_eq!(live(), [1, 0, 1, 0]);
+
+    set_state(&db, a, "dormant").await;
+    role.until(
+        "the free place goes to the next line of the list",
+        || async { live() == [0, 0, 1, 1] },
+    )
+    .await;
+    set_state(&db, a, "active").await;
+    role.steps_on().await;
+    assert_eq!(
+        sockets(&role, &relays),
+        [
+            Some(Revisit),
+            Some(Revisit),
+            Some(Connected),
+            Some(Connected)
+        ]
+    );
+    assert_eq!(live(), [0, 0, 1, 1]);
+    role.stop().await;
+    let rows = live_sessions(&db, b).await;
+    assert_eq!(rows.len(), 1, "a live socket that nothing took: {rows:?}");
+    assert!(live_sessions(&db, out).await.is_empty());
+}
+
+// Property: a relay whose address has its 32 live sockets gets none, whatever the budget: it is in socket state
+// `revisit`; a live place that ends on the address goes to it. Source of truth: docs/spec/collect.md#limits (32 live
+// sockets of one address that is no CDN) and #relays, rule 3 (`address cap`); the live subscriptions that the replay
+// relays count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn full_address_waits_for_a_place() {
+    let db = TempDb::new().await;
+    let net = replay(33, Vec::new(), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    // No history: `since` is the clock of the plan.
+    let mut role = Role::start_with(&db, &relays, START_S, discovered(1_000)).await;
+    let live = || -> BTreeSet<usize> {
+        (0..33)
+            .filter(|&i| net.live_subscriptions(i) == 1)
+            .collect()
+    };
+    let actors = Arc::clone(&role.actors);
+    let waiting = || {
+        let actors = read_actors(&actors);
+        actors.values().filter(|a| !a.has_live()).count()
+    };
+    role.until("32 live and one with no live part", || async {
+        live().len() == 32 && waiting() == 1
+    })
+    .await;
+    let all = sockets(&role, &relays);
+    let last = all
+        .iter()
+        .position(|s| *s == Some(Socket::Revisit))
+        .unwrap();
+    assert!(!live().contains(&last));
+    role.steps_on().await;
+    assert!(!live().contains(&last) && live().len() == 32);
+
+    let leaves = *live().first().unwrap();
+    set_state(&db, relays[leaves].0, "blocked").await;
+    role.until("the relay takes the place that ended", || async {
+        let live = live();
+        live.contains(&last) && live.len() == 32 && !live.contains(&leaves)
+    })
+    .await;
+    role.stop().await;
+}
+
+// Property: with a history pool of one socket, one relay at a time has a probe or a history session, and every relay
+// gets its history. Source of truth: docs/spec/flow.md#permits (the sockets of the history pool are those that the
+// share holds); the sessions by SQL: none starts before the one before it ended. Restricted: the smallest pool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_history_socket_serves_all() {
+    let db = TempDb::new().await;
+    let net = replay(4, synthetic(20), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    let wiring = Wiring {
+        sockets: Sockets {
+            live: 4,
+            history: 1,
+        },
+        ..discovered(4)
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let nov_14 = fixtures::SYNTHETIC_BASE;
+    role.until("2023-11 of every relay", || async {
+        let windows = written(&db).await;
+        relays.iter().all(|(r, _)| {
+            windows
+                .get(&r.0)
+                .is_some_and(|w| w.iter().any(|(f, t)| *f <= nov_14 && nov_14 < *t))
+        })
+    })
+    .await;
+    role.stop().await;
+    let rows: Vec<(u32, i64, i64)> = db
+        .clickhouse()
+        .query(
+            "SELECT relay, toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(ended) FROM sessions FINAL \
+             WHERE method = 'req' ORDER BY started, ended",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(rows.len() >= 8, "{rows:?}");
+    for pair in rows.windows(2) {
+        assert!(pair[0].2 <= pair[1].1, "two at once: {pair:?}");
+    }
+}
+
+// Property: a relay that leaves the registry and comes back in the same run starts from the gap that its first actor
+// left: its live `pos` is the end of the last live session, the first recovery asks from it − 120 s, and `pos` stays
+// until that recovery gets its `EOSE`. Source of truth: docs/spec/collect.md#live ("Recovery after a gap", "A relay has
+// one actor at a time"); the end of the live session and `cursor` by SQL, the `REQ` that the replay relay read.
+// Hostile: at its return the relay answers no `REQ` with an `EOSE`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gap_of_a_relay_that_comes_back() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    let mut role = Role::start_with(&db, &relays, START_S, discovered(1)).await;
+    role.until("the live session", || async {
+        live_sessions(&db, relay).await.len() == 1 && net.live_subscriptions(0) == 1
+    })
+    .await;
+    set_state(&db, relay, "dormant").await;
+    role.until("the live session ended, with its gap", || async {
+        live_pos(&db, relay).await.is_some()
+    })
+    .await;
+    let rows = live_sessions(&db, relay).await;
+    let [(status, _, ended)] = &rows[..] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(status, "interrupted");
+    let pos = live_pos(&db, relay).await;
+    assert_eq!(pos, Some(*ended));
+    assert_eq!(net.live_subscriptions(0), 0);
+
+    net.set_hostile(0, Some(Hostile::NoEose)).unwrap();
+    set_state(&db, relay, "active").await;
+    let since = u64::try_from(ended / 1_000).unwrap() - 120;
+    let asked = || {
+        net.counters(0)
+            .reqs
+            .iter()
+            .flat_map(|r| &r.filters)
+            .filter(|f| f.since == Some(since))
+            .count()
+    };
+    role.until("the recovery from the gap", || async { asked() == 1 })
+        .await;
+    role.steps_on().await;
+    assert_eq!(live_pos(&db, relay).await, pos, "no answer clears no gap");
+    net.set_hostile(0, None).unwrap();
+    role.until("the gap answered", || async {
+        live_pos(&db, relay).await.is_none()
+    })
+    .await;
+    assert!(
+        asked() >= 2,
+        "every recovery asks from the start of the gap"
+    );
+    role.stop().await;
+}
+
+// Property: a relay has one actor at a time: one that leaves the registry and comes back at each read, while its
+// sessions open, never has two live sessions at one time, and has one at the end. Source of truth:
+// docs/spec/collect.md#live ("A relay has one actor at a time"); the live sessions by SQL. Race: the relay is `active`
+// again before its actor has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_actor_at_a_time() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    let mut role = Role::start_with(&db, &relays, START_S, discovered(1)).await;
+    let actors = Arc::clone(&role.actors);
+    let runs = || read_actors(&actors).contains_key(&relay);
+    for round in 0..4 {
+        role.until("the actor runs", || async { runs() }).await;
+        if round == 3 {
+            break;
+        }
+        set_state(&db, relay, "blocked").await;
+        while runs() {
+            tokio::task::yield_now().await;
+        }
+        set_state(&db, relay, "active").await;
+    }
+    role.until("the live subscription", || async {
+        net.live_subscriptions(0) == 1
+    })
+    .await;
+    role.stop().await;
+    let rows = live_sessions(&db, relay).await;
+    assert!(!rows.is_empty());
+    for pair in rows.windows(2) {
+        assert!(pair[0].2 <= pair[1].1, "two at once: {pair:?}");
+    }
+}

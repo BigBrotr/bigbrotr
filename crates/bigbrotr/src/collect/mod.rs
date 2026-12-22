@@ -228,9 +228,9 @@ struct Started {
     store: Store,
     writer: Writer,
     schema: SchemaLock,
-    /// The live `pos` of each `active` relay of the registry that has one: the start of the gap that its first live
+    /// The live `pos` of each `active` relay of the registry, when it has one: the start of the gap that its first live
     /// subscription asks.
-    gaps: HashMap<RelayId, i64>,
+    gaps: Vec<(RelayId, Option<i64>)>,
     map: Map,
 }
 
@@ -399,7 +399,7 @@ impl Inputs<'_> {
         let unserved = admission.metrics.unserved_ids.clone();
         tracing::info!(relays = gaps.len(), "collect starts");
         for (relay, from) in gaps {
-            board.gap(relay, Some(from));
+            board.gap(relay, from);
         }
         let actors: flow::Actors = Arc::default();
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
@@ -412,13 +412,15 @@ impl Inputs<'_> {
             chain_out.cold.clone(),
         )
         .await;
-        // Before any actor dials too: the table reports each new connection from here on.
-        let budget = budget::Budget::new(
+        // Before any actor dials too.
+        let budget = budget::Budget::start(
             of_budget,
             shared.table.clone(),
             Arc::clone(&shared.clock),
             board.clone(),
-        );
+        )
+        .await;
+        let told = budget.told();
         let (budget_stop, budget_stopped) = oneshot::channel();
         let budget = tokio::spawn(budget.run(budget_stopped));
         let (flow_stop, flow_stopped) = oneshot::channel();
@@ -453,6 +455,7 @@ impl Inputs<'_> {
                 spawn: {
                     let (shared, pool, reports) = (shared.clone(), pool.clone(), reports.clone());
                     Box::new(move |id, url, stored| {
+                        told.tell([&url]);
                         let (shared, pool, sink) = (shared.clone(), pool.clone(), reports.clone());
                         match stored {
                             Some(stored) => flow::Acting::with_live(actor::spawn(
@@ -821,7 +824,11 @@ async fn start(
         .filter(|r| r.state == State::Active)
         .map(|r| r.id)
         .collect();
-    let gaps = writer.live_gaps(&active).await?;
+    let from: HashMap<RelayId, i64> = writer.live_gaps(&active).await?.into_iter().collect();
+    let gaps = active
+        .into_iter()
+        .map(|relay| (relay, from.get(&relay).copied()))
+        .collect();
     Ok(Started {
         store,
         writer,

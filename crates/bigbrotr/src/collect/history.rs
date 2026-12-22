@@ -1566,7 +1566,9 @@ impl Runner {
     /// final row waits for their delete (docs/spec/collect.md#sessions, the status `violation`).
     fn pump(&mut self) {
         let actors: BTreeSet<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
-        let slots = FETCH_SLOTS.min(self.setup.sockets.history);
+        let slots = FETCH_SLOTS
+            .saturating_sub(self.asked.len())
+            .min(self.history_room());
         let step = self.fetch.step(&self.served, &actors, slots);
         // Fetch fails an id also without a count of the store: a row at the last attempt when its session came, or
         // a count that the store did not write. `fetched` gives the hub the failures that the store counted.

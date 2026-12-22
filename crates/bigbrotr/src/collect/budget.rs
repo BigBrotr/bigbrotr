@@ -8,10 +8,10 @@
 //! too: collect stops that much before the ceiling, and the sum stays under it with no lock across processes.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, NewConnection, Table};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::Listed;
@@ -27,21 +27,14 @@ const READ_EVERY: Duration = Duration::from_secs(10);
 /// before the census opens them.
 const CENSUS_PER_RELAY: usize = 2;
 /// What the census opens to one host between two reads, at most: it starts one connection a second to a host
-/// (docs/spec/census.md#pace, rule 2).
+/// (docs/spec/census.md#pace, rule 2). Only a host with more than 4 relays has a host ceiling below those of its relays.
 const CENSUS_PER_READ: usize = 10;
 
 /// The new connections of the others in one hour, by relay URL and by host.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Others {
     relays: HashMap<String, usize>,
-    hosts: HashMap<String, Host>,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Host {
-    connections: usize,
-    /// The rows of the host: the census opens at most `CENSUS_PER_RELAY` an hour to each.
-    relays: usize,
+    hosts: HashMap<String, usize>,
 }
 
 impl Others {
@@ -53,14 +46,12 @@ impl Others {
             let Ok(url) = canonical(&l.url) else {
                 continue;
             };
-            let host = others.hosts.entry(url.host().to_owned()).or_default();
-            host.relays += 1;
             if l.row.hour_start.map(unix_ms) != Some(hour_ms) {
                 continue;
             }
             let all = usize::try_from(l.row.conns_hour).unwrap_or(0);
             let of_others = all.saturating_sub(written.of(url.as_str(), hour_ms));
-            host.connections += of_others;
+            *others.hosts.entry(url.host().to_owned()).or_default() += of_others;
             others.relays.insert(url.as_str().to_owned(), of_others);
         }
         others
@@ -68,13 +59,11 @@ impl Others {
 
     /// What the table counts for the others at `url` on `host`: the relay, then the host.
     fn told(&self, url: &str, host: &str) -> (usize, usize) {
-        let relay = self.relays.get(url).copied().unwrap_or(0);
-        let (connections, relays) = self
-            .hosts
-            .get(host)
-            .map_or((0, 1), |h| (h.connections, h.relays.max(1)));
-        let more = relays.saturating_mul(CENSUS_PER_RELAY).min(CENSUS_PER_READ);
-        (relay.max(CENSUS_PER_RELAY), connections + more)
+        let of = |m: &HashMap<String, usize>, name| m.get(name).copied().unwrap_or(0);
+        (
+            of(&self.relays, url).max(CENSUS_PER_RELAY),
+            of(&self.hosts, host) + CENSUS_PER_READ,
+        )
     }
 }
 
@@ -99,11 +88,41 @@ impl Written {
     }
 }
 
-pub(super) struct Budget {
-    coordination: Coordination,
+/// What the others opened, as the last read left it, for the table: a relay is told before its first dial.
+#[derive(Clone)]
+pub(super) struct Told {
     table: Table,
     /// The clock of the table: its UTC hours are those of the budget.
     clock: Arc<dyn Clock>,
+    /// With the hour in which it counts.
+    others: Arc<Mutex<(i64, Others)>>,
+}
+
+impl Told {
+    /// The start of the current UTC hour.
+    fn hour(&self) -> i64 {
+        let now = self.clock.unix_ms();
+        now - now.rem_euclid(HOUR_MS)
+    }
+
+    /// Tells the table of the others at each of `urls`. The table drops their counts when an hour ends; before the
+    /// first read of an hour it is told what they can open until then.
+    pub(super) fn tell<'a>(&self, urls: impl IntoIterator<Item = &'a RelayUrl>) {
+        let hour_ms = self.hour();
+        let mut others = self.others.lock().unwrap_or_else(PoisonError::into_inner);
+        if others.0 != hour_ms {
+            *others = (hour_ms, Others::default());
+        }
+        for url in urls {
+            let (relay, host) = others.1.told(url.as_str(), url.host());
+            self.table.others(url, hour_ms, relay, host);
+        }
+    }
+}
+
+pub(super) struct Budget {
+    coordination: Coordination,
+    told: Told,
     /// The relays that collect dials.
     board: Board,
     opened: mpsc::UnboundedReceiver<NewConnection>,
@@ -114,33 +133,49 @@ pub(super) struct Budget {
 }
 
 impl Budget {
-    /// From here on the table reports each new connection, so it is called before any actor dials.
-    pub(super) fn new(
+    /// From here on the table reports each new connection, so it is called before any actor dials; it has read the
+    /// counts of the others, those of a collect before this one with them.
+    pub(super) async fn start(
         coordination: Coordination,
         table: Table,
         clock: Arc<dyn Clock>,
         board: Board,
     ) -> Budget {
         let opened = table.new_connections();
-        Budget {
+        let mut budget = Budget {
             coordination,
-            table,
-            clock,
+            told: Told {
+                table,
+                clock,
+                others: Arc::default(),
+            },
             board,
             opened,
             written: Written::default(),
             waiting: VecDeque::new(),
-        }
+        };
+        budget.read().await;
+        budget
+    }
+
+    pub(super) fn told(&self) -> Told {
+        self.told.clone()
     }
 
     /// Runs until `stop`, which comes once no actor dials any more; then it writes the connections that it has not
-    /// counted yet.
+    /// counted yet. Each hour is read at its start.
     pub(super) async fn run(mut self, mut stop: oneshot::Receiver<()>) {
         let mut tick = tokio::time::interval(READ_EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let clock = Arc::clone(&self.told.clock);
+        let mut hour = clock.sleep(self.hour_left());
         loop {
             tokio::select! {
                 _ = &mut stop => break,
+                () = &mut hour => {
+                    self.read().await;
+                    hour = clock.sleep(self.hour_left());
+                }
                 Some(new) = self.opened.recv() => self.count(new).await,
                 _ = tick.tick() => self.read().await,
             }
@@ -153,7 +188,7 @@ impl Budget {
     /// Writes one connection into the row of its relay, in the hour in which the table counted it.
     async fn count(&mut self, new: NewConnection) {
         let last = new.hour_ms + HOUR_MS - 1;
-        let at = time(self.clock.unix_ms().clamp(new.hour_ms, last));
+        let at = at(self.told.clock.unix_ms().clamp(new.hour_ms, last));
         match self.coordination.count_url(&new.relay, at).await {
             Ok(_) => self.written.add(new.relay.as_str(), new.hour_ms),
             Err(e) => {
@@ -166,7 +201,8 @@ impl Budget {
     /// Reads what the others counted and tells the table. While the rows cannot be read the table keeps the counts of
     /// the last read; the others open nothing then, as each reads the same rows before it dials.
     async fn read(&mut self) {
-        let hour_ms = self.hour();
+        self.told.tell(&self.board.all());
+        let hour_ms = self.told.hour();
         for new in std::mem::take(&mut self.waiting) {
             if new.hour_ms == hour_ms {
                 self.count(new).await;
@@ -180,19 +216,21 @@ impl Budget {
             }
         };
         let others = Others::of(&rows, hour_ms, &self.written);
-        for url in self.board.all() {
-            let (relay, host) = others.told(url.as_str(), url.host());
-            self.table.others(&url, hour_ms, relay, host);
-        }
+        *self
+            .told
+            .others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = (hour_ms, others);
+        self.told.tell(&self.board.all());
     }
 
-    fn hour(&self) -> i64 {
-        let now = self.clock.unix_ms();
-        now - now.rem_euclid(HOUR_MS)
+    fn hour_left(&self) -> Duration {
+        let left = self.told.hour() + HOUR_MS - self.told.clock.unix_ms();
+        Duration::from_millis(u64::try_from(left).unwrap_or(0).max(1))
     }
 }
 
-fn time(unix_ms: i64) -> SystemTime {
+fn at(unix_ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(unix_ms).unwrap_or(0))
 }
 

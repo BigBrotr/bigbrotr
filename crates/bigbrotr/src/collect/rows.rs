@@ -543,25 +543,36 @@ impl Rows {
     }
 
     /// The hosts of the 403 rule at `at`, from the pauses of `rows`. A host whose rows no longer hold the pause that a
-    /// read before saw running got an answer that is no 403: the census took the pause out of the rows, so it ends in
-    /// the table too, before `write_pauses` could write it back.
+    /// read before saw running got an answer that is no 403: the census took the pause out of the rows, so the table
+    /// takes the one that they hold now, or none, before `write_pauses` could write the old one back.
     fn bar(&self, rows: &[Listed], at: SystemTime) {
         let now = unix_ms(at);
         let mut hosts: HashMap<String, (i64, RelayUrl)> = HashMap::new();
+        let mut shorter: HashMap<String, Pause> = HashMap::new();
         for l in rows {
             let (Some(until), Some(wait)) = (l.row.refused_until.map(unix_ms), l.row.refused_wait)
             else {
                 continue;
             };
-            if wait <= BARRED_ABOVE_S || until + BARRED_REST_MS <= now {
-                continue;
-            }
             let Ok(url) = canonical(&l.url) else {
                 continue;
             };
             let host = url.host().to_owned();
-            let h = hosts.entry(host).or_insert((until, url));
-            h.0 = h.0.max(until);
+            if wait <= BARRED_ABOVE_S {
+                let pause = shorter.entry(host).or_insert(Pause {
+                    until_ms: now,
+                    wait_s: 0,
+                });
+                if until > pause.until_ms {
+                    *pause = Pause {
+                        until_ms: until,
+                        wait_s: u32::try_from(wait).unwrap_or(0),
+                    };
+                }
+            } else if until + BARRED_REST_MS > now {
+                let h = hosts.entry(host).or_insert((until, url));
+                h.0 = h.0.max(until);
+            }
         }
         let before = std::mem::replace(&mut self.board.barred().hosts, hosts.clone());
         for (host, (until, url)) in before {
@@ -570,13 +581,12 @@ impl Rows {
                     host,
                     "the 403 pause of a host ended: its relays are read again"
                 );
-                self.table.pause(
-                    &url,
-                    Pause {
-                        until_ms: now,
-                        wait_s: 0,
-                    },
-                );
+                let none = Pause {
+                    until_ms: now,
+                    wait_s: 0,
+                };
+                self.table
+                    .pause(&url, shorter.get(&host).copied().unwrap_or(none));
             }
         }
     }

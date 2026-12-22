@@ -422,6 +422,10 @@ struct Role {
     /// The relays whose host pause runs at each step, by step, on the clock of that step.
     paused_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
+    /// The table of the actors, the shares of the stage and the cold bytes of the chain, for `Rows`.
+    table: Table,
+    shares: flow::Shares,
+    cold: watch::Receiver<bigbrotr_store::writer::ColdBytes>,
     /// The permit pool of the actors.
     pool: Pool,
     /// The history credit of the pool: at 0 the plan starts no session.
@@ -518,7 +522,7 @@ impl Role {
             evidence: None,
             provenance: true,
             clock: Arc::new(chain::Wall),
-            cold,
+            cold: cold.clone(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (verdicts, stage_board) = (admission.metrics.clone(), admission.board.clone());
@@ -740,8 +744,15 @@ impl Role {
         let finals_task = {
             let (tapped, stage_tx, steps) =
                 (Arc::clone(&tapped), stage_tx.clone(), Arc::clone(&steps));
+            let sink = sink.clone();
             tokio::spawn(async move {
                 while let Some(r) = finals_rx.recv().await {
+                    // The runner asks for the echo behind the last report of an actor (`Runner::end_actor`): it goes the
+                    // way of those reports.
+                    if matches!(r, Report::Samples { .. }) {
+                        let _ = sink.send(r).await;
+                        continue;
+                    }
                     if let Report::SessionEnd(e) = &r {
                         let step = steps.load(Ordering::SeqCst);
                         tapped.lock().unwrap().ended.push((e.relay, e.status, step));
@@ -813,7 +824,7 @@ impl Role {
                     })
                 },
                 lookup: Arc::new(|_| Box::pin(async { vec![LOOPBACK] })),
-                shares,
+                shares: shares.clone(),
                 ids,
                 map,
                 credit: pool.credit(),
@@ -866,6 +877,9 @@ impl Role {
             actors_at,
             paused_at,
             actors,
+            table: shared.table,
+            shares,
+            cold,
             credit: pool.credit(),
             pool,
             runner_stop,
@@ -2470,6 +2484,8 @@ async fn broad_flag_after_restart() {
 
 mod asks;
 mod neg;
+mod relays;
+mod retry;
 mod room;
 mod spot;
 mod stages;
