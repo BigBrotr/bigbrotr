@@ -72,9 +72,10 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
         Budget::Paused(until) => return Outcome::Later(until),
         Budget::Late => return Outcome::Late,
     }
-    // The attempt is one open of the census to its host: it holds the turn of the host to its end.
-    let step = turn.open(steps::attempt(url, &net.guard, &net.resolver, &net.table));
-    match step.await {
+    // The attempt is one open of the census to its host: it holds the turn of the host to its end. On the heap: the
+    // future of a dial is large, and each caller would hold it.
+    let step = Box::pin(steps::attempt(url, &net.guard, &net.resolver, &net.table));
+    match turn.open(step).await {
         Step::Pass => Outcome::Passed,
         Step::Fail(f) if f.reason == CheckReason::Monitor => again,
         Step::Fail(f) => Outcome::Failed(f),
