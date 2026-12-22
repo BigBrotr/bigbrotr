@@ -340,7 +340,7 @@ impl File {
         };
         let setting = |key: &str, value: Value, origin: String| Setting {
             key: key.to_owned(),
-            not_applied: build::not_applied(key, &value).map(str::to_owned),
+            not_applied: build::not_applied(key).map(str::to_owned),
             value,
             origin,
         };

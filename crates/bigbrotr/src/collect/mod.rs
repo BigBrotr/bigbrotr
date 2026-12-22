@@ -360,6 +360,8 @@ impl Inputs<'_> {
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let (hub, toward) = admit::Hub::new();
         let board = rows::Board::default();
+        let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
+        evidence.after_restart(&store).await;
         let admission = admit::Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
@@ -372,7 +374,7 @@ impl Inputs<'_> {
             refused: Some(refused),
             board: board.clone(),
             tally: tally.clone(),
-            evidence: Some(evidence::Evidence::new(shared.table.clone())),
+            evidence: Some(evidence),
             provenance,
             clock: Arc::new(chain::Wall),
             cold: chain_out.cold.clone(),
@@ -685,7 +687,8 @@ pub(super) fn shared<R>(
 /// and its `neg` goes to the history runner on `neg` at each tick (docs/spec/flow.md#neg).
 /// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names, and reads `schema`
 /// at its tick. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row
-/// at each tick from `summary` (docs/spec/flow.md#status).
+/// at each tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of
+/// `summary` give them, go into its monthly transfer before each tick (docs/spec/flow.md#transfer).
 fn governed_flow(
     limits: governor::Limits,
     actors: flow::Actors,
@@ -703,10 +706,12 @@ fn governed_flow(
     let (chain_times, chain_times_rx) = flow::chain_times();
     // No value before the first tick of collect: the governor writes no `collect` key until then.
     let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
+    let received = Received::default();
+    let transfer = flow::Transfer::new(received.clone(), &summary.net);
     let governor = Governor::new(
         wanted.clone(),
         limits,
-        Received::default(),
+        received,
         chain_times_rx,
         chain.running.clone(),
         epoch,
@@ -724,6 +729,7 @@ fn governed_flow(
         refused,
         schema,
         summary,
+        transfer,
         dedupe_entries: metrics.dedupe_entries.clone(),
         map_entries: None,
         collect,
