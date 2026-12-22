@@ -19,7 +19,7 @@ Terminal output in this file is plain text: it fixes the content of each command
 - Text for people on a terminal; with `--json`, one JSON document. The text of a command is a rendering of its JSON document and nothing more: every fact a person sees is a field a script can read. A test renders the text of each command from its JSON document and compares.
 - A command that reads a resource prints the same JSON document as the HTTP API for that resource ([api.md#documents](api.md#documents)).
 - One exit code per outcome, the same in every command ([Exit codes](#exit-codes)).
-- No questions outside a terminal. Each question has a flag. An action that deletes data, changes what is collected or changes the installation's identity asks for the object name on a terminal and `--confirm=<name>` in a script.
+- No questions outside a terminal. Each question has a flag. An action that deletes data, changes what is collected or makes a new identity key asks for the object name on a terminal and `--confirm=<name>` in a script. `key import identity <file>` asks nothing: the file that the operator names is the choice, and the old key file stays ([key](#key)).
 - Each error says what happened with the numbers, the commands to go on, and the state the system stays in.
 - No command writes `bigbrotr.toml`. Only `init` creates it, and `init` never overwrites a file. `restore` writes `bigbrotr.toml.restored` beside it.
 - English only, Simple Technical English.
@@ -99,7 +99,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `reconcile` | rebuild cursors and identity sequences from the record | v0.2 |
 | `scrub [--sample N]` | compute ids and verify signatures of stored events again | v0.1 |
 | `maintain rebuild <table> [--drop-removed]` | rebuild one derived table from the record now ([maintain rebuild](#rebuild)) | v0.3 |
-| `schema json <command>` · `schema docs` | print the JSON Schema of a `--json` document; print the schema reference | v0.1 |
+| `schema json <command>` · `schema metrics` · `schema docs` · `schema openapi` | print the JSON Schema of a `--json` document; print the metrics reference ([code.md#metrics](code.md#metrics)); print the schema reference; print the OpenAPI document that `/openapi.json` serves ([api.md#openapi](api.md#openapi)) | v0.1; `schema openapi` v0.6 |
 
 Global options: `-c, --config <FILE>` (env `BIGBROTR_CONFIG`, default `/etc/bigbrotr/bigbrotr.toml`), `--json`, `-q, --quiet`, `-v, --verbose` (repeatable; `-vv` adds the engine queries), `--color auto|always|never` (`NO_COLOR` is respected), `-h`, `--help`, `-V, --version`.
 
@@ -154,7 +154,7 @@ Maintenance:
   reconcile  Rebuild cursors and identities from the record
   scrub      Compute ids and verify signatures of stored events again
   maintain rebuild <table>  Rebuild one derived table from the record
-  schema     json | docs
+  schema     json | metrics | docs
 
 Exit codes: 0 ok · 1 runtime error · 2 usage or configuration · 3 a check found a problem · 4 not found
 Docs: https://bigbrotr.com/docs/0.6/
@@ -289,7 +289,7 @@ The default installation, Enter at every question (v0.5.0; at v0.3 and v0.4 ques
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
 bigbrotr init 0.5.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr and README in /work
-this machine   16 cores · 64.0 GB RAM, 58.2 GB available · Docker 27.4
+this machine   16 cores · 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
 network rate   3.0 M new events a day (staging instance, 2027-04; seeds.txt header)
 Four questions. Enter keeps the default. Every answer has a flag.
@@ -347,7 +347,7 @@ A machine where the need does not fit (8 GB of RAM, a 500 GB disk with 466 GB fr
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
 bigbrotr init 0.5.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr and README in /work
-this machine   4 cores · 8.0 GB RAM, 6.9 GB available · Docker 27.4
+this machine   4 cores · 8.0 GB RAM, 6.9 GB available
 data folder    ./data on /dev/sda2 (ext4, SSD) · 466 GB free
 network rate   3.0 M new events a day (staging instance, 2027-04; seeds.txt header)
 Four questions. Enter keeps the default. Every answer has a flag.
@@ -409,7 +409,7 @@ A machine below the smallest supported memory (4 GB of RAM):
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
 bigbrotr init 0.5.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr and README in /work
-this machine   2 cores · 4.0 GB RAM, 3.4 GB available · Docker 27.4
+this machine   2 cores · 4.0 GB RAM, 3.4 GB available
 ✗ BigBrotr does not run on this machine: 3.4 GB available, and the smallest supported memory is 6GB.
   The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD (config.md#defaults).
   to prepare the files here for another host: add --force
@@ -627,12 +627,12 @@ alerts      none
 | nip11, ssl, dns · http | `latest.nip11` (with `declared_nips`, `limitation`, `retention`), `tested_nips`, `latest.ssl`, `latest.dns`, `latest.http`; for an address in the CDN ranges `dns · http` adds "behind CDN <provider>" and `geo · net` prints the ASN as "edge network" | v0.5 |
 | alerts | `alerts` | v0.3 (`SoleSourceHigh`, `ListedRelayDown`); census facts v0.5 |
 
-No line says which events reached this installation first from a relay: no table keeps it. For an alias the document holds `alias_of` and no measurements, and so does the text:
+No line says which events reached this installation first from a relay: no table keeps it. For an alias the document holds `alias_of` and no measurements, and so does the text. `alias_of` is the decided target. The relay map counts the sightings of the alias under the target while the target is not an alias; when the target later becomes an alias itself, under the end of the chain, the first relay that is not an alias, and under the alias itself for a cycle or a chain over 8 steps ([census.md](census.md), "No alias points to an alias when it is decided"; [data.md#canonical](data.md#canonical)). The document has no field for that end, so the text names the target with that condition; `bigbrotr relay show <target>` shows the next step, and the `aliases` line of the end lists the alias:
 
 ```
 $ ./bigbrotr relay show wss://relay.example.com/inbox
 wss://relay.example.com/inbox · clearnet · state alias of wss://relay.example.com
-no measurements: its sightings count under wss://relay.example.com
+no measurements: while its target is not an alias itself, its sightings count under wss://relay.example.com
 $ ./bigbrotr relay show wss://paid.example.org
 wss://paid.example.org · clearnet · state active · refuses this installation · class paged
 refused   refuses this installation since 2026-11-02 (HTTP 429 with Retry-After; host paused until 14:32:10)
@@ -756,7 +756,7 @@ unknown   not asked: no ok session covers that time yet · refused: the relay re
 cited by 2 notes · reactions 14 · reposts 1 · zaps 0   (bigbrotr query '{"#e":["a095f20f…"]}')
 ```
 
-"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the summary says "absent at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the presence line adds `stopped` among `absent`, with its removal causes ("absent at the last check on 61, stopped 1: unexplained 1"). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
+"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the summary says "absent at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the presence line adds `stopped` among `absent`, with its removal causes ("absent at the last check on 61, stopped 1: unexplained 1"): the causes that hold a relay, in the order of [statistics.md#removal-causes](statistics.md#removal-causes), each word with a space for "_", a comma between them ("stopped 3: retention 2, unexplained 1"); "stopped 0" when it is 0; no `stopped` part when `stopped` is `null` (no audit). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
 
 `--at <time>` gives the presence at an earlier instant (a day, a month or an RFC 3339 time, UTC; the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page. The example is the page of [api.md#res-sightings](api.md#res-sightings): a later audit found the event gone from the first relay (v0.5), and an `ok` session covered its time on the second without it.
 
@@ -766,6 +766,8 @@ RELAY                            PRESENCE  AS OF (UTC)       PROOF
 wss://relay.snort.social         absent    2026-12-02 15:10  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)
 wss://nostr.einundzwanzig.space  absent    2026-12-03 13:00  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
 ```
+
+The third proof (v0.5) is a retention horizon ([api.md#res-sightings](api.md#res-sightings)): the audit session found that the relay holds nothing with `created_at` in `[t_from, t_min)`, and the event's `created_at` is in that range. Its PROOF prints `t_min` to the second, as the `created` line prints `created_at`, because the event and the horizon can fall on the same day: "served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)". With `served_before` `null` (the relay never served the event: `absent`, not `stopped`) the part up to the comma is left out: "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".
 
 `--raw` prints the signed event as one JSON line that any Nostr tool can verify. For a `lean` or `meta` event `--raw` refuses (exit 2), because the stored row no longer matches its id; `--json` gives the row.
 
@@ -805,7 +807,7 @@ $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf
 {"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"stopped":1,"unknown":252,"stopped_by_cause":{"retention":0,"superseded":0,"deleted":0,"expired":0,"not_classifiable":0,"unexplained":1},"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
 ```
 
-Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`stopped`, `stopped_by_cause`)
+Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`stopped`, `stopped_by_cause`, the retention proof)
 
 <a id="author-coverage-query"></a>
 ## author, coverage, query
@@ -1358,7 +1360,7 @@ Release: v0.3 (the command with `<version>` and `--from <dir>`, with a fast proo
 <a id="rebuild"></a>
 ## maintain rebuild
 
-`bigbrotr maintain rebuild <table>` rebuilds one derived table from the record: a locator (`id_index`, `tags`, `by_time`, `by_author`) or a statistics table ([statistics.md#rebuild](statistics.md#rebuild)). It runs that procedure: a new table `<table>_next` filled one `created_at` month at a time, in slices, by the files of the day job up to the last closed insert day, `EXCHANGE TABLES` with the old one, then the daily job continues. It runs in the foreground with a progress line per month, takes the job lock of that table and then the lock `day_pass` of the day job, for which it waits with one line while a day runs ([statistics.md#rebuild](statistics.md#rebuild)), and waits for the governor between months (rebuilds stop at the history guard, [flow.md#disk](flow.md#disk)). Until it ends, reads of the table answer "rebuilding" with the age of the last good state. A record table is refused with exit 2. A statistics table keeps the rows of the months whose record rows `prune` or `keep` removed (statistics count what was observed); `--drop-removed` leaves them out, so the table counts only the record as it is. The entity tables (`relay_span`, `author_kind`, `author_relay`) never have removed months to keep: after any rebuild they cover the months still in the record ([statistics.md#rebuild](statistics.md#rebuild)). A rebuild of a statistics table with a relay column first reloads the relay map when changes wait, and the reload rebuilds every relay table ([data.md#canonical](data.md#canonical)).
+`bigbrotr maintain rebuild <table>` rebuilds one derived table from the record: a locator (`id_index`, `tags`, `by_time`, `by_author`) or a statistics table ([statistics.md#rebuild](statistics.md#rebuild)). It runs that procedure: a new table `<table>_next` filled one `created_at` month at a time, in slices, by the files of the day job up to the last closed insert day, `EXCHANGE TABLES` with the old one, then the daily job continues. It runs in the foreground with a progress line per month, takes the job lock of that table and then the lock `day_pass` of the day job, for which it waits with one line while a day runs ([statistics.md#rebuild](statistics.md#rebuild)), and waits for the governor between months (rebuilds stop at the history guard, [flow.md#disk](flow.md#disk)). It takes `disk_free_min` from the configuration file, as `backup verify` does ([deploy.md#backup](deploy.md#backup)): while no session holds the collect lock, its wait is one governor tick of its own before each month, under the guards of that value ([flow.md#governor](flow.md#governor)). Without it the command is refused with exit 2, after the check of the table name and before any engine is reached: `maintain rebuild needs disk_free_min of [resources], and the configuration file was not read or did not pass its check`. Until it ends, reads of the table answer "rebuilding" with the age of the last good state. A record table is refused with exit 2. A statistics table keeps the rows of the months whose record rows `prune` or `keep` removed (statistics count what was observed); `--drop-removed` leaves them out, so the table counts only the record as it is. The entity tables (`relay_span`, `author_kind`, `author_relay`) never have removed months to keep: after any rebuild they cover the months still in the record ([statistics.md#rebuild](statistics.md#rebuild)). A rebuild of a statistics table with a relay column first reloads the relay map when changes wait, and the reload rebuilds every relay table ([data.md#canonical](data.md#canonical)).
 
 ```
 $ ./bigbrotr maintain rebuild relay_day
@@ -1378,7 +1380,7 @@ id_index rebuilt · 43 months · 2 min 11 s
 
 A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run; `--drop-removed` changes nothing for it. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.maintain.rebuild/1`: the table, each month with `took_s`, and `elapsed_s`.
 
-Release: v0.3 (locators), v0.4 (statistics tables)
+Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, for the tick with collect stopped)
 
 <a id="migrate"></a>
 ## migrate
@@ -1388,16 +1390,17 @@ Migrations go forward only and are numbered in both engines. Each binary knows t
 ```
 $ ./bigbrotr migrate --plan
 schema  clickhouse 0012 → 0014 · postgres 0008 → 0009
-  ch 0013_checks_profile   add column to checks              online  < 1 s
-  ch 0014_tags_codec       codec of the derived table tags   heavy   88 partitions, 0.31 TB, about 50 min
-                           needs 6 GB free at most, one partition at a time · free now 2.3 TB ✓
-  pg 0009_own_events       new tables own_events, own_event_send  online  < 1 s
+  ch 0013_checks_profile  online  < 1 s
+  ch 0014_tags_codec      heavy   88 partitions, 1,412,000,000 rows, 310.00 GB, about 51 min 40 s
+                          needs 6.00 GB free at most, one partition at a time · free now 2.30 TB ✓
+  pg 0009_own_events      online  < 1 s
 config  new keys: [identity] · removed keys: none
 backup  pre-0.5.0 of 2027-05-18T0911Z ✓
 at start: online migrations; the rewrite of 0014 waits for bigbrotr migrate --confirm=0014_tags_codec
           while collection runs on the new schema
 $ ./bigbrotr migrate --confirm=0014_tags_codec
-✓ 0014_tags_codec queued · maintain rewrites 88 partitions under the governor · progress: bigbrotr status
+rewrite 0014_tags_codec queued · maintain rewrites it under the governor · progress: bigbrotr status
+✓ nothing to apply · schema clickhouse 0014 · postgres 0009
 $ ./bigbrotr status      # an old binary after the new migrate ran
 error: schema is newer than this binary: clickhouse 0014, postgres 0009
 bigbrotr 0.4.0 knows up to clickhouse 0012 and postgres 0008, and never runs on a schema it does not know.
@@ -1406,6 +1409,8 @@ bigbrotr 0.4.0 knows up to clickhouse 0012 and postgres 0008, and never runs on 
 $ echo $?
 2
 ```
+
+The text says "nothing to apply" only when nothing was applied and nothing is pending. A pipe or a file gets the same lines, with the words of the symbols and bare counts: the plan is read by a person before an upgrade.
 
 Migration names, numbers and versions in these examples are made up and fix nothing: each file takes the next free number of its engine when its pull request merges ([data.md#migrations](data.md#migrations)), and `--confirm` takes the full name that `--plan` prints. A test finds a migration by its name part (`tags_codec`), never by its number.
 
@@ -1424,9 +1429,9 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | `health <role>` | nothing when ready; one line with the reason on stderr when not. At v0.1 `health collect` reads the two engines and the newest `batch` row directly; from v0.3 it is the same check as `/readyz` ([deploy.md#monitoring](deploy.md#monitoring)) | 0 ready; 1 not ready or not reachable |
 | `reconcile` | one line per step: cursors rebuilt from sessions (how many moved back), relay rows copied between the engines (a relay row rebuilt in PostgreSQL keeps its id and the host id of its copy), relay, host and session sequences moved above the maximum in ClickHouse and PostgreSQL ([collect.md#start-stop-crash](collect.md#start-stop-crash)); never deletes a row. A copy whose URL or host has another id in PostgreSQL is not copied; the line names its id. collect runs its cursor part by itself at start after an unclean stop. `--json` prints `bigbrotr.reconcile/1` with `cursors` (`checked`, `moved_back`), `relays` (`to_clickhouse`, `to_postgres`, `conflicts`: those ids) and `sequences` (one `name`, `from`, `to` per sequence moved, as the next value) | 0; 1 engine unreachable; 3 a schema older than this binary: nothing runs, and the problem is the one `doctor` gives for it, fix `bigbrotr migrate` (with `--json` a `bigbrotr.problem/1`) |
 | `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then `checked N · bad id N · bad signature N` and the first 100 bad ids. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). `--sample 0` is a usage error: it would check nothing. | 0 all good; 3 at least one bad row, or a schema older than this binary as for `reconcile`; 2 `--sample 0`; 1 engine unreachable |
-| `schema json <command>` · `schema docs` | the JSON Schema of the `--json` document of a command; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`) | 0; 2 for an unknown command |
+| `schema json <command>` · `schema metrics` · `schema docs` · `schema openapi` | the JSON Schema of the `--json` document of a command; the name, type, unit and help text of every metric, as Markdown; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`); the OpenAPI document, the bytes that `/openapi.json` serves | 0; 2 for an unknown command |
 
-Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`), v0.6 (`open`)
+Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`), v0.6 (`open`, `schema openapi`)
 
 <a id="errors"></a>
 ## Errors under stress

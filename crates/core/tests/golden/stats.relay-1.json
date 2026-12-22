@@ -36,8 +36,34 @@
       "low_coverage": false
     }
   ],
-  "arrival_delay": null,
-  "removals": null,
+  "arrival_delay": [
+    {
+      "month": "2026-11",
+      "from_ms": 0,
+      "to_ms": 1,
+      "events": 1120044
+    },
+    {
+      "month": "2026-11",
+      "from_ms": 512,
+      "to_ms": 1024,
+      "events": 4410982
+    }
+  ],
+  "removals": [
+    {
+      "month": "2026-11",
+      "retention": 0,
+      "superseded": 2611,
+      "deleted": 340,
+      "expired": 41,
+      "not_classifiable": 0,
+      "unexplained": 112,
+      "back": 12,
+      "audited": 1220400,
+      "unexplained_share": 0.000092
+    }
+  ],
   "overlap": [
     {
       "month": "2026-11",

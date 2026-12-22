@@ -369,8 +369,8 @@ impl Out {
         text: impl FnOnce(&Style) -> String,
     ) -> u8 {
         if self.json {
-            match serde_json::to_string(doc) {
-                Ok(json) => self.stdout(&format!("{json}\n")),
+            match json_line(doc) {
+                Ok(line) => self.stdout(&line),
                 Err(e) => {
                     self.stderr(&format!(
                         "{} the document cannot be written as JSON: {e}\n",
@@ -413,8 +413,9 @@ impl Out {
     }
 
     /// One part of a result that is printed as it comes (`sql`, docs/spec/cli.md#sql), so no command holds a result
-    /// of any size: text for people in the ASCII form when the terminal wants it, JSON as it is. `Err` when stdout
-    /// takes no more; a closed pipe (`| head`) is `BrokenPipe`.
+    /// of any size: text for people in the ASCII form when the terminal wants it, JSON as it is (`sql` writes each
+    /// character of a row outside printable ASCII as its JSON escape, so the part holds no hidden character). `Err`
+    /// when stdout takes no more; a closed pipe (`| head`) is `BrokenPipe`.
     pub(crate) fn part(&self, text: &str) -> std::io::Result<()> {
         let text = if self.json {
             Cow::Borrowed(text)
@@ -435,9 +436,9 @@ impl Out {
     pub(crate) fn problem(&self, problem: &ProblemDoc, exit: u8) -> u8 {
         self.stderr(&self.people(render::problem(problem, &self.stderr_style)));
         if self.json
-            && let Ok(json) = serde_json::to_string(problem)
+            && let Ok(line) = json_line(problem)
         {
-            self.stdout(&format!("{json}\n"));
+            self.stdout(&line);
         }
         exit
     }
@@ -492,9 +493,17 @@ fn answer(prompt: &str, input: &mut impl BufRead, output: &mut impl Write) -> Op
 
 /// A usage error under `--json`: clap wrote the text on stderr, so only the document goes out, before `Out` exists.
 pub(crate) fn usage_doc(problem: &ProblemDoc) {
-    if let Ok(json) = serde_json::to_string(problem) {
-        stdout(&format!("{json}\n"));
+    if let Ok(line) = json_line(problem) {
+        stdout(&line);
     }
+}
+
+/// `doc` as one line of JSON for stdout. Its strings can hold the bytes of strangers (content, a NIP-11 field, an
+/// engine error that quotes a value), and `serde_json` escapes the C0 controls only: every other hidden character is
+/// written as its `\u` escape, the same value for a JSON reader and no byte that a terminal does not show as itself
+/// (docs/spec/security.md#output).
+pub(crate) fn json_line<T: Serialize>(doc: &T) -> serde_json::Result<String> {
+    serde_json::to_string(doc).map(|json| format!("{}\n", render::inert::inert_json(&json)))
 }
 
 /// The encoding of the terminal is UTF-8: the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty
@@ -565,5 +574,36 @@ mod tests {
             w("2026-01-05", "2026-03-01")
         );
         assert!(parse_window("2026-02..2026-01-31").is_err());
+    }
+
+    // Property: a document whose strings, a value and a key, hold every C0 and C1 control, DEL, and each bidirectional
+    // and invisible character is one line of JSON with none of them raw but its last line feed, and reads back as the
+    // same document. Source of truth: the lists of docs/spec/security.md#output, the C0 and C1 ranges of ECMA-48, and
+    // RFC 8259 section 7 (a `\u` escape is the same character).
+    #[test]
+    fn json_line_is_inert() {
+        let hidden: Vec<char> = (0u32..0x20)
+            .chain(0x7f..0xa0)
+            .chain(0x200b..=0x200f)
+            .chain(0x202a..=0x202e)
+            .chain(0x2066..=0x2069)
+            .chain([0x061c, 0x2028, 0x2029, 0x2060, 0xfeff])
+            .filter_map(char::from_u32)
+            .collect();
+        let hostile = format!(
+            "{}attic \u{202e}exe.txt \u{1b}[2J\u{9b}31m",
+            hidden.iter().collect::<String>()
+        );
+        let mut doc = serde_json::Map::new();
+        doc.insert("detail".into(), hostile.clone().into());
+        doc.insert(hostile.clone(), vec![hostile].into());
+        let doc = serde_json::Value::Object(doc);
+        let line = json_line(&doc).unwrap();
+        let body = line.strip_suffix('\n').unwrap();
+        assert!(!body.chars().any(|c| hidden.contains(&c)), "{body:?}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            doc
+        );
     }
 }

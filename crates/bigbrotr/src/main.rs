@@ -267,7 +267,9 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
         Ok(report)
     });
     match report {
-        Ok(Report::Migrate(doc)) => out.document(&doc, |style| render::migrate(&doc, style)),
+        Ok(Report::Migrate(doc)) => {
+            out.document(&doc, |style| render::migrate::migrate(&doc, style))
+        }
         Ok(Report::Ops(report)) => match out.document(&report, |style| render::ops(&report, style))
         {
             0 => report.exit_code(),

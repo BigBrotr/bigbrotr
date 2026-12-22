@@ -507,6 +507,10 @@ pub struct Dialed {
     pub family: Family,
     pub phases: Phases,
     pub families: Families,
+    /// The wall clock of the table, in Unix milliseconds, when `Table::admit` counted the connection: the dial waits
+    /// there for the new connections of the hour and for the pause of its host, so the row is in the hour that the
+    /// table counted.
+    pub at_ms: i64,
 }
 
 /// A dial that failed, and what its `open` row stores. Boxed: it is three times the size of a socket handle.
@@ -519,6 +523,12 @@ pub struct Failed {
     pub phases: Phases,
     /// Empty when the dial failed before TCP.
     pub families: Families,
+    /// The checked address of the TCP connection that the dial made before it failed (TLS, an answer other than
+    /// `101`, a protocol error): the address and family of the row. `None` when no TCP connection was made.
+    pub peer: Option<SocketAddr>,
+    /// As `Dialed::at_ms`; `None` when the dial failed before the table counted it (the lookup, a blocked address,
+    /// the pause of the host, no live place).
+    pub at_ms: Option<i64>,
 }
 
 impl Failed {
@@ -528,6 +538,8 @@ impl Failed {
             kept: Kept::default(),
             phases,
             families: Families::default(),
+            peer: None,
+            at_ms: None,
         })
     }
 }
@@ -564,6 +576,7 @@ pub async fn dial(
         dns_ms,
         tls_end,
         deadline,
+        at_ms,
     } = reach(url, guard, resolver, table, kind, OPEN_TIMEOUT).await?;
     let reserve = (kind == Kind::Live).then_some(limit::RESERVE);
     let upgraded = tokio::time::timeout_at(
@@ -577,10 +590,16 @@ pub async fn dial(
     let at = places.iter().position(|(addr, _)| *addr == peer);
     let (ws, at) = match (upgraded, at) {
         (Ok(ws), Some(at)) => (ws, at),
-        (Ok(_), None) => return Err(Failed::new(DialError::Unreachable, phases)),
+        (Ok(_), None) => {
+            let mut failed = Failed::new(DialError::Unreachable, phases);
+            failed.at_ms = Some(at_ms);
+            return Err(failed);
+        }
         (Err(mut failed), _) => {
             failed.phases = phases;
             failed.families = families;
+            failed.peer = Some(peer);
+            failed.at_ms = Some(at_ms);
             return Err(failed);
         }
     };
@@ -595,6 +614,7 @@ pub async fn dial(
         family: Family::of(peer),
         phases,
         families,
+        at_ms,
     })
 }
 
@@ -613,6 +633,8 @@ pub(crate) struct Reached {
     tls_end: Option<Instant>,
     /// The end of `timeout` after the lookup, the waits for room not counted.
     pub(crate) deadline: Instant,
+    /// The wall clock of the table when `Table::admit` counted the connection (`Dialed::at_ms`).
+    at_ms: i64,
 }
 
 /// Steps 1 to 7 of docs/spec/collect.md#dial-guard for one connection, within `timeout`: one lookup of the host,
@@ -647,6 +669,8 @@ pub(crate) async fn reach(
     if places.is_empty() {
         return Err(Failed::new(DialError::Revisit, dns));
     }
+    // `admit` counted the connection in the step that returned, with no wait since.
+    let at_ms = table.unix_ms();
     // Both families open before the race, so no attempt waits inside the timeout. A second family that the race
     // does not reach still counted one open: the safe side of the limit.
     for (addr, _) in &places {
@@ -673,6 +697,7 @@ pub(crate) async fn reach(
                 },
             );
             failed.families.now = lost.outcomes;
+            failed.at_ms = Some(at_ms);
             return Err(failed);
         }
     };
@@ -687,6 +712,8 @@ pub(crate) async fn reach(
                 let phases = Phases::after_tcp(dns.dns_ms, started, connected, Some(tls_end), None);
                 let mut failed = Failed::new(reason, phases);
                 failed.families = families;
+                failed.peer = Some(peer);
+                failed.at_ms = Some(at_ms);
                 return Err(failed);
             }
         }
@@ -703,6 +730,7 @@ pub(crate) async fn reach(
         dns_ms: dns.dns_ms,
         tls_end,
         deadline,
+        at_ms,
     })
 }
 

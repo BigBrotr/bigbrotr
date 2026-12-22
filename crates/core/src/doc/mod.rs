@@ -60,33 +60,45 @@ pub use cut::{Answer, Cited, CountBy, Cut, Denominator, Question, Rebuilding};
 
 pub use event::{
     AbsentWord, ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks,
-    Proof, ProofSession, References, RemovalCause, SeenWord, ServedBefore, Sighting,
-    SightingCounts, SightingsDoc, SightingsFormat, Stored, Transition, TransitionState,
-    UnknownReason, UnknownWord, Verified, VerifiedAt,
+    Proof, ProofSession, References, RemovalCause, RetentionCause, RetentionProof, SeenWord,
+    ServedBefore, Sighting, SightingCounts, SightingsDoc, SightingsFormat, Stored, Transition,
+    TransitionState, UnknownReason, UnknownWord, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use page::Page;
-use presence::add_up;
 pub use presence::{
     CountError, Presence, PresenceCounts, StoppedByCause, UnknownByReason, WriteRelayCounts,
     WriteRelays,
 };
+use presence::{add_up, sum};
 pub use problem::{Budget, Estimate, ProblemDoc, ProblemFormat};
 pub use relay::{
     AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, Copies,
-    DayEvents, Discovered, DnsCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
-    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, Nip11Check, OpenCheck, OpenSuccess,
-    Pace, PaceFields, Phases, Reach, ReadCheck, Refused, RefusedAnswer, RegistryCounts, RelayAlert,
-    RelayDoc, RelayFormat, RelayItem, RelayLinks, RelaysDoc, RelaysFormat, Removals,
-    RetentionEntry, RuleError, SeenOnlyHere, SelfLink, SessionItem, SessionsDoc, SessionsFormat,
-    Sockets, SslCheck, Vantage, YesNoUnknown,
+    DayEvents, Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency,
+    Latest, Limitation, Limited, LimitedAnswer, LimitedRounds, Live, NetCheck, Nip11Check,
+    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck,
+    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
+    RelayLinks, RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError,
+    SeenOnlyHere, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
+    WriteProbe, YesNoUnknown,
 };
 pub use stats::{
-    ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat, ArrivalDelay, ContentGroups, Deletions,
-    DeletionsDoc, DeletionsFormat, EventsPerPeriod, Form, KindMonth, Marked, MonthCoverage,
-    MonthGroups, MonthKindCoverage, NotStored, OverlapDoc, OverlapFormat, OverlapPair, Period,
-    RelayOverlap, Replication, ReplicationDoc, ReplicationFormat, StatsEventsDoc,
-    StatsEventsFormat, StatsRelayDoc, StatsRelayFormat, Targets,
+    ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat, AnalyticsError, AnnouncedAnswers,
+    ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat,
+    ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell, AuthorCellFields, ClaimedAbsentAnswers,
+    ContentGroups, DelayBucket, DelayFields, DeletionCompliance, DeletionComplianceDoc,
+    DeletionComplianceFields, DeletionComplianceFormat, DeletionComplianceItem,
+    DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat, EventsPerPeriod,
+    Explanation, Explanations, Form, IdCheckCounts, IdChecks, IdChecksDoc, IdChecksDocFields,
+    IdChecksFormat, IdChecksMeaning, IdChecksParams, Items, KBand, KindMonth, Late, Marked,
+    MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft, NoHolderLeftDoc,
+    NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams,
+    NotRecorded, NotStored, OverlapDoc, OverlapFormat, OverlapPair, PageItem, Period, RelayOverlap,
+    Replication, ReplicationDoc, ReplicationFormat, SelectiveAbsence, SelectiveAbsenceDoc,
+    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
+    SelectiveAbsenceParams, SpreadBounds, SpreadBucket, StatedLimit, StatedLimitFields,
+    StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat, StatsRelayDoc,
+    StatsRelayFormat, Targets,
 };
 pub use status::{
     AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,
@@ -184,6 +196,11 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<ActiveAuthorsDoc>,
     },
     Document {
+        name: "stats.delay",
+        major: 1,
+        schema: schema_of::<StatsDelayDoc>,
+    },
+    Document {
         name: "stats.deletions",
         major: 1,
         schema: schema_of::<DeletionsDoc>,
@@ -197,6 +214,31 @@ pub const DOCUMENTS: &[Document] = &[
         name: "stats.relay",
         major: 1,
         schema: schema_of::<StatsRelayDoc>,
+    },
+    Document {
+        name: "stats.arrival_spread",
+        major: 1,
+        schema: schema_of::<ArrivalSpreadDoc>,
+    },
+    Document {
+        name: "stats.id_checks",
+        major: 1,
+        schema: schema_of::<IdChecksDoc>,
+    },
+    Document {
+        name: "stats.deletion_compliance",
+        major: 1,
+        schema: schema_of::<DeletionComplianceDoc>,
+    },
+    Document {
+        name: "stats.no_holder_left",
+        major: 1,
+        schema: schema_of::<NoHolderLeftDoc>,
+    },
+    Document {
+        name: "stats.selective_absence",
+        major: 1,
+        schema: schema_of::<SelectiveAbsenceDoc>,
     },
 ];
 

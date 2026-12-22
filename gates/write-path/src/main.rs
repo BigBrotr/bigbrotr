@@ -1366,7 +1366,10 @@ mod tests {
         for j in 0..3 {
             let tick = gen_tick(&plan, j);
             for (a, seen) in &tick.now {
-                assert_eq!(map.enter(a, j), *seen);
+                assert_eq!(
+                    map.enter(a, j, bigbrotr_store::dedupe::Hold::Arrival),
+                    *seen
+                );
                 let mut fresh = Map::new();
                 if *seen != Seen::New {
                     assert_eq!(fresh.stray(a, a.recv_ms()), *seen);
@@ -1377,7 +1380,10 @@ mod tests {
         assert!(!later.is_empty());
         for (a, seen) in &later {
             assert!(matches!(seen, Seen::Known { sig8: Some(_) }));
-            assert_eq!(map.enter(a, 3), *seen);
+            assert_eq!(
+                map.enter(a, 3, bigbrotr_store::dedupe::Hold::Arrival),
+                *seen
+            );
         }
     }
 

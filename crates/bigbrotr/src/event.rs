@@ -10,9 +10,8 @@ use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, LookupError, Word};
 use serde::Serialize;
 
-use crate::cli::{EventArgs, Failure, Out, Time};
+use crate::cli::{EventArgs, Failure, Out, Time, json_line};
 use crate::render;
-use crate::render::inert::inert_json;
 
 /// The relays of the first page of the text, and of `--json` of `--absence`: the default page of the API
 /// (docs/spec/api.md#conventions).
@@ -114,9 +113,9 @@ pub(crate) fn print(read: &Read, out: &Out) -> u8 {
         Read::Absence(page) => {
             out.document(page.as_ref(), |style| render::event::absence(page, style))
         }
-        Read::Raw(doc) => match serde_json::to_string(&Signed::of(doc)) {
-            // A verifier reads the escaped form as the same string; a terminal shows it as text.
-            Ok(line) => out.raw(&format!("{}\n", inert_json(&line))),
+        // A verifier reads the escaped form as the same string; a terminal shows it as text.
+        Read::Raw(doc) => match json_line(&Signed::of(doc)) {
+            Ok(line) => out.raw(&line),
             Err(e) => {
                 Failure::internal("the event cannot be written as JSON".into(), e.to_string())
                     .print(out)

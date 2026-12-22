@@ -46,6 +46,7 @@ pub struct StoreMetrics {
     pub cold_bytes: Gauge,
     pub disk_free_ratio: Gauge<f64, AtomicU64>,
     pub disk_free_min_bytes: Gauge,
+    pub dedupe_entries: Gauge,
 }
 
 impl Default for StoreMetrics {
@@ -65,6 +66,7 @@ impl Default for StoreMetrics {
             cold_bytes: Gauge::default(),
             disk_free_ratio: Gauge::default(),
             disk_free_min_bytes: Gauge::default(),
+            dedupe_entries: Gauge::default(),
         }
     }
 }
@@ -145,6 +147,11 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         "disk_free_min_bytes",
         "disk_free_min in bytes: the engine refusal; the guards are 4/3 and 5/3 of it",
         m.disk_free_min_bytes.clone(),
+    );
+    r.register(
+        "dedupe_entries",
+        "The ids that the dedupe map of collect holds, of every fill rule, read at the 10 s tick of collect",
+        m.dedupe_entries.clone(),
     );
     m
 }

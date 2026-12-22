@@ -167,8 +167,7 @@ pub(super) fn add_up(
     want: u64,
     counts: &[u64],
 ) -> Result<(), CountError> {
-    // A sum past u64 is no count of relays: it never equals `want`, not even `u64::MAX`.
-    let sum = counts.iter().try_fold(0u64, |acc, n| acc.checked_add(*n));
+    let sum = sum(counts);
     if sum == Some(want) {
         Ok(())
     } else {
@@ -179,6 +178,11 @@ pub(super) fn add_up(
             sum,
         })
     }
+}
+
+/// The sum of counts; `None` past u64, which is no count and never equals a total, not even `u64::MAX`.
+pub(super) fn sum(counts: &[u64]) -> Option<u64> {
+    counts.iter().try_fold(0u64, |acc, n| acc.checked_add(*n))
 }
 
 /// Counts of a summary that do not fit together.

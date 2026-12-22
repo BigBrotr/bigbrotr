@@ -474,12 +474,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// Bodies by id for `session`, one filter of at most 500 ids at a time on one subscription, each id once. The
-    /// copies are `req` copies of `session`; its row, with the counts of the fetch, belongs to the NIP-77 session that
-    /// asked for the ids. The fetch ends with `Report::Fetched`: the ids that did not come, those of a request that
-    /// went out apart from the others. A request that does not go out or is refused ends the fetch: the requests
-    /// after it are unsent too. So does the credit 0: a request does not go out, and an answer past its reservation
-    /// ends there; the relay failed no attempt, so the ids that did not come are unsent, and the report says `budget`
-    /// (docs/spec/collect.md#nip77). `stop` ends it with no report.
+    /// copies are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the
+    /// sweep has none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`.
+    /// The fetch ends with that report: the ids that did not come, those of a request that went out apart from the
+    /// others. A request that does not go out or is refused ends the fetch: the requests after it are unsent too. So
+    /// does the credit 0: a request does not go out, and an answer past its reservation ends there; the relay failed
+    /// no attempt, so the ids that did not come are unsent, and the report says `budget` (docs/spec/collect.md#nip77).
+    /// So does the 1% rule, over all the copies of the fetch (docs/spec/collect.md#verification): the report says
+    /// `violation`. `stop` ends it with no report.
     async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
         let at = self.ctx.shared.clock.unix_ms();
         let mut s = self
@@ -489,7 +491,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let ids: Vec<EventId> = ids.iter().copied().filter(|id| once.insert(*id)).collect();
         let mut sub = self.sub();
         let (mut missed, mut unsent) = (Vec::new(), Vec::new());
-        let (mut refused, mut budget) = (false, false);
+        let (mut refused, mut budget, mut violation) = (false, false, false);
         let mut chunks = ids.chunks(IDS_PER_FILTER);
         for chunk in chunks.by_ref() {
             if self.paused() {
@@ -543,7 +545,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match answer {
                 // The relay answered the request: the next one goes on the same socket.
                 Answer::Eose | Answer::Closed(_) => missed.extend(rest),
-                Answer::Lost | Answer::Violation => {
+                Answer::Lost => {
+                    missed.extend(rest);
+                    break;
+                }
+                Answer::Violation => {
+                    violation = true;
                     missed.extend(rest);
                     break;
                 }
@@ -580,6 +587,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 unsent,
                 refused,
                 budget,
+                rejected: s.rejected,
+                violation,
             })
             .await;
     }
@@ -854,7 +863,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             }
             match frame {
                 Some(Some(Ok(Message::Text(text)))) => {
-                    self.ctx.served(text.len());
+                    self.ctx
+                        .served(u64::try_from(text.len()).unwrap_or(u64::MAX));
                     let at = clock.unix_ms();
                     self.deliver(Some(text.as_bytes()), at, deadline).await;
                     break (Bytes::from(text), at);
@@ -866,10 +876,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     let mark = limit.mark();
                     let unmarked = limit.unmarked();
                     if let Some(Mark::Head { head, bytes }) = mark {
+                        let read = bytes.saturating_add(unmarked);
+                        self.ctx.served(read);
                         self.deliver(Some(&head), clock.unix_ms(), deadline).await;
                         if let Some(s) = s.as_mut() {
                             s.messages += 1;
-                            s.bytes = s.bytes.saturating_add(bytes).saturating_add(unmarked);
+                            s.bytes = s.bytes.saturating_add(read);
                         }
                     }
                     if let Some(s) = s.as_mut() {
@@ -1045,9 +1057,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 }
 
 impl<R> Ctx<R> {
-    /// A message of `len` bytes read on the history socket (`Status::served_today`).
-    fn served(&self, len: usize) {
-        let bytes = u64::try_from(len).unwrap_or(u64::MAX);
+    /// The `bytes` of a message read on the history socket (`Status::served_today`), also of one above the message
+    /// limit up to its drop.
+    fn served(&self, bytes: u64) {
         self.note(|s| s.served_today = s.served_today.saturating_add(bytes));
     }
 
