@@ -13,7 +13,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Missing, MissingWord, sum};
 
@@ -137,11 +137,23 @@ pub struct PeriodParams {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoParams {}
 
-impl NoParams {
-    /// The denominator slot of `cite` (docs/spec/api.md#cut): `params none`.
-    pub fn slot(&self) -> String {
-        "params none".to_owned()
+/// The denominator slot of `cite` (docs/spec/api.md#cut) from the `params` of the answer: each member as `name value`
+/// (`days 30 · min_checks 5 · network clearnet`), the value as the document prints it (`1.0`, `1e-7`), or `params none`
+/// for `{}`. The pairs are in the order of the names, so each type of `params` has its fields in that order. An error
+/// when `params` is not an object.
+pub fn params_slot(params: &impl Serialize) -> Result<String, serde_json::Error> {
+    let members: Map<String, Value> = serde_json::from_value(serde_json::to_value(params)?)?;
+    if members.is_empty() {
+        return Ok("params none".to_owned());
     }
+    let pairs: Vec<String> = members
+        .iter()
+        .map(|(name, value)| match value {
+            Value::String(word) => format!("{name} {word}"),
+            other => format!("{name} {other}"),
+        })
+        .collect();
+    Ok(pairs.join(" · "))
 }
 
 /// A row of a v0.8 document whose table reads `sightings`, so that its month can be not recorded: the name of its

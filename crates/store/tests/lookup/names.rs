@@ -72,7 +72,7 @@ async fn documents_with_vocabulary_names() {
         let id = hex::decode(id).unwrap().try_into().unwrap();
         let store = &store;
         async move {
-            let found = lookup::event(store, &Input::Event(EventId(id)), Some(NOW))
+            let found = lookup::event(store, &Input::Event(EventId(id)), Some(NOW), NOW)
                 .await
                 .unwrap();
             serde_json::to_value(found.doc).unwrap()

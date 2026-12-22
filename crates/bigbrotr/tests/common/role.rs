@@ -122,13 +122,23 @@ impl Collect {
             .count()
     }
 
-    /// Sends SIGTERM and waits for the exit, at most `CLEAN_STOP`.
+    /// Sends SIGTERM and waits for the exit. `start::sigterm_closes_history_at_w` alone judges the bound of a clean stop,
+    /// `CLEAN_STOP`: a slow engine delays the last epoch, and a test of something else does not fail for it.
     pub(crate) async fn term(self) -> (ExitStatus, String) {
         self.signal("TERM").await
     }
 
-    /// Sends the signal `name` (`TERM`, `INT`) and waits for the exit, at most `CLEAN_STOP`.
-    pub(crate) async fn signal(mut self, name: &str) -> (ExitStatus, String) {
+    /// Sends the signal `name` (`TERM`, `INT`) and waits for the exit, as `term` does.
+    pub(crate) async fn signal(self, name: &str) -> (ExitStatus, String) {
+        self.signal_within(name, DEADLINE).await
+    }
+
+    /// Sends SIGTERM and waits for the exit, at most `bound`.
+    pub(crate) async fn term_within(self, bound: Duration) -> (ExitStatus, String) {
+        self.signal_within("TERM", bound).await
+    }
+
+    async fn signal_within(mut self, name: &str, bound: Duration) -> (ExitStatus, String) {
         let sent = Command::new("kill")
             .args([&format!("-{name}"), &self.pid().to_string()])
             .status()
@@ -139,14 +149,14 @@ impl Collect {
             if let Some(status) = self.child.try_wait().unwrap() {
                 // The reader thread ends at the end of the pipe: every line is in once it has.
                 while !self.ended() {
-                    assert!(first.elapsed() < CLEAN_STOP, "stderr stays open");
+                    assert!(first.elapsed() < bound, "stderr stays open");
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 return (status, self.log());
             }
             assert!(
-                first.elapsed() < CLEAN_STOP,
-                "no exit {CLEAN_STOP:?} after SIG{name}; log:\n{}",
+                first.elapsed() < bound,
+                "no exit {bound:?} after SIG{name}; log:\n{}",
                 self.log()
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -252,13 +262,15 @@ fn config(db: &TempDb, urls: &[String], live: bool) -> PathBuf {
     path
 }
 
-/// The ClickHouse URL of the test pair as `user`, with the password of the engine URL (docs/spec/code.md#isolation).
+/// The ClickHouse URL of the test pair as `TempDb::user(user)`, with the password of the engine URL
+/// (docs/spec/code.md#isolation).
 pub(crate) fn clickhouse_url(db: &TempDb, user: &str) -> String {
     let base = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
     let (scheme, rest) = base.split_once("://").unwrap();
     let (_, at) = rest.split_once('@').unwrap();
     format!(
-        "{scheme}://{user}:{}@{}/{}",
+        "{scheme}://{}:{}@{}/{}",
+        db.user(user),
         db.clickhouse_password(),
         at.trim_end_matches('/'),
         db.name()

@@ -80,7 +80,7 @@ def no_geo():
                        "The census looks up each address in a geo database that the user gives "
                        "(<code>geo_database</code>); this installation has none, so no relay has a country. The network split "
                        "and the CDN group do not need it.",
-                       ways=['[census] geo_database = "/path/to/country.mmdb"', "bigbrotr config check", "docker compose restart census"])
+                       ways=['[census] geo_database = "/path/to/country.mmdb"', "bigbrotr config check", "bigbrotr config env && docker compose up -d"])
             + W.grid(network_block(), cdn_block()))
     return W.Page("map-no-geo.html", "/map", "Relays by country and network", body, place="Relays", json="/v1/relays/counts?by=network&scope=collected",
                   state="no geo database: location not measured")

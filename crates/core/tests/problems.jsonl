@@ -44,4 +44,5 @@
 {"format": "bigbrotr.problem/1", "type": "/docs/problems#prune-no-room", "title": "the disk has no room for this prune", "status": 507, "detail": "events/202611 needs 26000000000 bytes", "fix": ["bigbrotr prune --before 2025-01"]}
 {"format": "bigbrotr.problem/1", "type": "/docs/problems#collect-not-stopped", "title": "collect did not stop for the prune", "status": 503, "detail": "the lock of collect was held for 300 s", "fix": ["run the prune again"]}
 {"format": "bigbrotr.problem/1", "type": "/docs/problems#sql-failed", "title": "the statement failed", "status": 422, "detail": "Code: 62. DB::Exception: Syntax error", "fix": ["bigbrotr schema docs"]}
+{"format": "bigbrotr.problem/1", "type": "/docs/problems#sql-out-failed", "title": "the rows could not be written to the file of --out", "status": 507, "detail": "writing /work/rows.parquet: No space left on device", "fix": ["free space, or give --out a file on another disk"]}
 {"format": "bigbrotr.problem/1", "type": "/docs/problems#internal", "title": "the async runtime does not start", "status": 500, "detail": "too many open files", "fix": []}

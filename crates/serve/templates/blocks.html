@@ -1,0 +1,12 @@
+{#- A section of a page: one rule, a head, the content of the call. -#}
+{%- macro block(id, head) -%}
+<section class="block" id="{{ id }}" aria-labelledby="h-{{ id }}">
+  <div class="head"><h2 id="h-{{ id }}">{{ head }}</h2></div>
+  {{ caller() }}
+</section>
+{%- endmacro -%}
+
+{#- One line of a list of marks, with the plain mark. -#}
+{%- macro line() -%}
+<li><span class="m">·</span><div><p>{{ caller() }}</p></div></li>
+{%- endmacro -%}

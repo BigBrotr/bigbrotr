@@ -475,10 +475,9 @@ GONE = {"months": _GM, "what": "Events gone, by cause, per audit month",
                   ("superseded", [28_400, 29_100, 30_800, 31_200, 33_900, 34_100, 36_800, 37_200, 39_100, 40_300, 41_800, 43_100]),
                   ("deleted", [9_100, 9_400, 9_800, 10_300, 10_900, 11_200, 11_800, 12_100, 12_900, 13_300, 13_800, 14_400]),
                   ("expired", [2_100, 2_300, 2_200, 2_600, 2_800, 2_900, 3_100, 3_300, 3_200, 3_600, 3_800, 4_100]),
-                  ("not classifiable", [800, 760, 910, 880, 940, 1_020, 990, 1_080, 1_140, 1_090, 1_210, 1_260]),
                   ("no cause in the record", [3_900, 3_700, 4_100, 3_800, 3_600, 4_000, 3_500, 3_300, 3_700, 3_400, 3_200, 3_410])],
         "col_label": "Audit month", "col_total": "All gone",
-        "caption": "Six causes. Only the last has no cause in the record; it is the one that is shown as a share of the ids audited."}
+        "caption": "Five causes. Only the last has no cause in the record; it is the one that is shown as a share of the ids audited."}
 _FM = ["2026-05"] + _GM
 _fam = lambda base, grow, seed: [round(base * (1 + grow * i) * (1 + (((seed * 31 + i * 17) % 11) - 5) / 180)) for i in range(13)]   # noqa: E731
 FAMILIES = {"months": _FM, "low": (4,), "what": "Events per created_at month, by family", "tip": "events",
@@ -490,7 +489,7 @@ FAMILIES = {"months": _FM, "low": (4,), "what": "Events per created_at month, by
 
 API = {
     "cover-curve": ("/v1/stats/relay-cover?month=2027-05", "SELECT pos, relay_url, events, share_cum\nFROM bb.relay_cover\nWHERE month = '2027-05-01'\nORDER BY pos;"),
-    "gone-causes": ("/v1/stats/gone?since=2026-06&until=2027-05", "SELECT month, retention, superseded, deleted, expired, not_classifiable, unexplained, audited\n"
+    "gone-causes": ("/v1/stats/gone?since=2026-06&until=2027-05", "SELECT month, retention, superseded, deleted, expired, unexplained, audited\n"
                     "FROM bb.gone_month\nWHERE month >= '2026-06-01'\nORDER BY month;"),
     "families-months": ("/v1/stats/events?period=month&group=family&since=2026-05&until=2027-05",
                         "SELECT toStartOfMonth(day) AS month, family, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-05-01'\n"

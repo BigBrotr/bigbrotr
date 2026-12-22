@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bigbrotr_census::checks::{HOST_GAP, Net, PARALLEL};
 use bigbrotr_census::validate::{self, Outcome};
@@ -35,7 +35,8 @@ use super::normalize::rejection;
 use crate::cli::{Failure, Global, Out, RelayAddArgs, Style};
 use crate::collect::{Resolver, engine_addresses, no_address};
 use crate::config::Relays;
-use crate::render::form::{count, second, word};
+use crate::date::unix_ms;
+use crate::render::form::{count, first_width, second, word};
 use crate::render::inert::{inert, inert_line};
 
 /// `bigbrotr.relay.add/1`: the result of each URL, the counts, and the lines to add to a `[collect] relays` list.
@@ -378,13 +379,6 @@ async fn one<R: Resolve + Sync>(
     Ok((item, dialed))
 }
 
-fn unix_ms(t: SystemTime) -> i64 {
-    match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
-        Err(_) => 0,
-    }
-}
-
 /// The document of `items` for the file `file` whose `[collect] relays` is `relays`.
 pub(crate) fn document(items: Vec<AddItem>, relays: &Relays, file: &Path) -> AddDoc {
     let mut counts = Counts::default();
@@ -425,16 +419,11 @@ pub(crate) fn document(items: Vec<AddItem>, relays: &Relays, file: &Path) -> Add
 /// One line per URL, the counts, and the lines to add to a `[collect] relays` list.
 pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
     let mut s = String::new();
-    let width = if style.tty {
-        doc.items
-            .iter()
-            .map(|i| i.url.as_deref().unwrap_or(&i.input).chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(crate::render::inert::LINE_CHARS)
-    } else {
-        0
-    };
+    let shown = doc
+        .items
+        .iter()
+        .map(|i| i.url.as_deref().unwrap_or(&i.input));
+    let width = first_width(shown, style);
     for i in &doc.items {
         let shown = match &i.url {
             Some(url) => inert_line(url),

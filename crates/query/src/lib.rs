@@ -14,6 +14,7 @@ use std::time::Duration;
 use bigbrotr_core::doc::{EventBody, EventDoc, ProblemField, Sought, Stored};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_store::Store;
+use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::Target;
@@ -146,13 +147,13 @@ impl Query {
     /// complete and `503 index-incomplete` naming the marked insert days of `id_index` while one is open
     /// (docs/spec/api.md#res-event).
     pub async fn event(&self, input: &Input) -> Result<EventDoc, ReadError> {
-        match lookup::event(&self.store, input, None).await {
+        match lookup::event(&self.store, input, None, Wall.now_ms()).await {
             Ok(found) => Ok(found.doc),
             Err(LookupError::IndexIncomplete) => {
                 let days = self.marked(Locator::IdIndex).await?;
                 if days.is_empty() {
                     // The rebuild ended since the read of the lookup: once more, on a complete index.
-                    return lookup::event(&self.store, input, None)
+                    return lookup::event(&self.store, input, None, Wall.now_ms())
                         .await
                         .map(|found| found.doc)
                         .map_err(|e| from_lookup(e, input));

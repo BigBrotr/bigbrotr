@@ -83,6 +83,7 @@ problem_types! {
     PruneNoRoom = "prune-no-room", 507;
     CollectNotStopped = "collect-not-stopped", 503;
     SqlFailed = "sql-failed", 422;
+    SqlOutFailed = "sql-out-failed", 507;
     Internal = "internal", 500;
 }
 

@@ -85,13 +85,6 @@ pub struct SpotChecksParams {
     pub min_answers: u64,
 }
 
-impl SpotChecksParams {
-    /// The denominator slot of `cite` (docs/spec/api.md#cut): `min_answers 20`.
-    pub fn slot(&self) -> String {
-        format!("min_answers {}", self.min_answers)
-    }
-}
-
 /// The answers to the id checks of one relay in one month, by claim.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SpotChecks {

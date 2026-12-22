@@ -1,0 +1,312 @@
+//! What the alert rules of maintain read beside the status rows, through `Coordination`: the backup facts and the
+//! growth of the last 7 days (docs/spec/flow.md#alerts, docs/spec/flow.md#growth). The rows are written and read here
+//! with SQL; the facts of real backups and verifies are in the ops tests (`verify::backup_facts_of_real_runs`).
+
+use std::pin::pin;
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::disk_day::{Reading, growth};
+use bigbrotr_store::pg::rows::job::BackupFacts;
+use bigbrotr_store::testkit::TempDb;
+
+use crate::pg::{dump, sqlstate, until_blocked};
+use crate::rows::{DAY_START, t};
+
+const DAY: u64 = 86_400;
+const GB: u64 = 1_000_000_000;
+
+/// A `Coordination` of its own, as each maintain process has one.
+async fn coordination(db: &TempDb) -> Coordination {
+    Coordination::connect(&db.postgres_url()).await.unwrap()
+}
+
+/// A `Coordination` whose sessions are read-only, as on a standby.
+async fn read_only(db: &TempDb) -> Coordination {
+    let url = db.postgres_url();
+    let url = if url.starts_with("postgres") {
+        format!("{url}&options=-c%20default_transaction_read_only%3Don")
+    } else {
+        format!("{url} options='-c default_transaction_read_only=on'")
+    };
+    Coordination::connect(&url).await.unwrap()
+}
+
+// Property: `backup_facts` gives the end of the newest backup run that is done, whatever rows are beside it: a later
+// verify, a later failed run, a run that goes on, a done row of no command, and args that are no object give no
+// backup. With no run it gives the start of the queued row, and it counts each chain that a proof marked bad. Source of
+// truth: the rows planted here, and docs/spec/data.md#postgresql, "Backup runs".
+#[tokio::test]
+async fn backup_facts_read_the_runs() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let c = coordination(&db).await;
+    assert_eq!(c.backup_facts().await.unwrap(), BackupFacts::default());
+
+    pg.batch_execute(
+        "INSERT INTO job (name, args, state, started, ended) VALUES \
+           ('backup', '{\"by\": \"backup verify\"}', 'done', '2026-12-10 05:00Z', '2026-12-10 06:00Z'), \
+           ('backup', '{\"by\": \"backup run\"}', 'failed', '2026-12-10 07:00Z', '2026-12-10 08:00Z'), \
+           ('backup', '{\"by\": \"backup run\"}', 'running', '2026-12-10 09:00Z', NULL), \
+           ('backup', NULL, 'done', '2026-12-10 09:00Z', '2026-12-10 10:00Z'), \
+           ('backup', '[\"by\", \"backup run\"]', 'done', '2026-12-10 09:00Z', '2026-12-10 10:00Z'), \
+           ('scrub', '{\"by\": \"backup run\"}', 'done', '2026-12-10 09:00Z', '2026-12-10 10:00Z'), \
+           ('backup', NULL, 'queued', to_timestamp(1796774400), NULL)",
+    )
+    .await
+    .unwrap();
+    let first_sight = BackupFacts {
+        target_at: Some(t(DAY_START)),
+        ..BackupFacts::default()
+    };
+    assert_eq!(c.backup_facts().await.unwrap(), first_sight);
+
+    pg.batch_execute(
+        "INSERT INTO job (name, args, state, started, ended) VALUES \
+           ('backup', '{\"by\": \"backup run\"}', 'done', now(), to_timestamp(1796774400 + 7200)), \
+           ('backup', '{\"by\": \"backup run\"}', 'done', now(), to_timestamp(1796774400 + 3600)); \
+         INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result, chain_bad) VALUES \
+           ('events', '202611', 'b', 'p', 1, now(), 'fail', true), \
+           ('pg:batch', '', 'b', 'p', 1, now(), 'fail', true), \
+           ('events', '202612', 'b', 'p', 1, now(), 'fail', false), \
+           ('sightings', '202612', 'b', 'p', 1, now(), 'ok', false)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        c.backup_facts().await.unwrap(),
+        BackupFacts {
+            done_at: Some(t(DAY_START + 7_200)),
+            target_at: Some(t(DAY_START)),
+            bad_chains: 2,
+        }
+    );
+}
+
+/// The `job` rows as (state, started), in id order.
+async fn jobs(db: &TempDb) -> Vec<(String, Option<SystemTime>)> {
+    db.postgres()
+        .query("SELECT state, started FROM job ORDER BY id", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+// Property: the first call with a target writes one `queued` row with its time, and each later one, also of a maintain
+// that started again, writes nothing. A failed run and a done verify are no backup, so the row is written beside them;
+// after a done run none is. Restricted: a session that cannot write gets the error of the engine (25006) and changes no
+// row, and its read still answers. Source of truth: the rows by SQL.
+#[tokio::test]
+async fn target_seen_once() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    pg.batch_execute(
+        "INSERT INTO job (name, args, state, started, ended) VALUES \
+           ('backup', '{\"by\": \"backup run\"}', 'failed', to_timestamp(1), now()), \
+           ('backup', '{\"by\": \"backup verify\"}', 'done', to_timestamp(2), now())",
+    )
+    .await
+    .unwrap();
+    let before = jobs(&db).await;
+    let refused = read_only(&db).await;
+    let e = refused.backup_target_seen(t(DAY_START)).await;
+    assert_eq!(sqlstate(&e).as_deref(), Some("25006"), "{e:?}");
+    assert_eq!(jobs(&db).await, before);
+    assert_eq!(
+        refused.backup_facts().await.unwrap(),
+        BackupFacts::default()
+    );
+
+    let first = coordination(&db).await;
+    assert!(first.backup_target_seen(t(DAY_START)).await.unwrap());
+    assert!(!first.backup_target_seen(t(DAY_START + 10)).await.unwrap());
+    let restarted = coordination(&db).await;
+    assert!(
+        !restarted
+            .backup_target_seen(t(DAY_START + 9_000))
+            .await
+            .unwrap()
+    );
+    let mut after = before;
+    after.push(("queued".to_owned(), Some(t(DAY_START))));
+    assert_eq!(jobs(&db).await, after);
+    assert_eq!(
+        restarted.backup_facts().await.unwrap().target_at,
+        Some(t(DAY_START))
+    );
+
+    pg.batch_execute(
+        "UPDATE job SET args = '{\"by\": \"backup run\"}', state = 'done', ended = now() WHERE state = 'queued'",
+    )
+    .await
+    .unwrap();
+    let after = jobs(&db).await;
+    assert!(!first.backup_target_seen(t(DAY_START + 20)).await.unwrap());
+    assert_eq!(jobs(&db).await, after);
+}
+
+// Property (race): two maintain processes see the target at once: the second call waits for the row of the first, then
+// writes none and is no error, so one row is left, with the time of the first; after a rollback of the first the second
+// writes its own. The same for the disk reading of a day. Source of truth: the open transaction of the test, and the
+// rows by SQL.
+#[tokio::test]
+async fn two_maintain_at_once() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let second = coordination(&db).await;
+    for (end, wrote) in [("ROLLBACK", true), ("COMMIT", false)] {
+        pg.batch_execute("DELETE FROM job; DELETE FROM disk_day")
+            .await
+            .unwrap();
+        pg.batch_execute("BEGIN").await.unwrap();
+        pg.execute(
+            "INSERT INTO job (name, state, started) VALUES ('backup', 'queued', $1)",
+            &[&t(DAY_START)],
+        )
+        .await
+        .unwrap();
+        let mut call = pin!(second.backup_target_seen(t(DAY_START + 5)));
+        until_blocked(pg, &mut call).await;
+        pg.batch_execute(end).await.unwrap();
+        assert_eq!(call.await.unwrap(), wrote, "{end}");
+        let at = if wrote { DAY_START + 5 } else { DAY_START };
+        assert_eq!(jobs(&db).await, [("queued".to_owned(), Some(t(at)))]);
+
+        pg.batch_execute("BEGIN").await.unwrap();
+        pg.execute(
+            "INSERT INTO disk_day (day, at, bytes) VALUES ($1, $2, 7)",
+            &[&day(0), &t(DAY_START)],
+        )
+        .await
+        .unwrap();
+        let mut call = pin!(second.put_disk_day(t(DAY_START + 5), 8));
+        until_blocked(pg, &mut call).await;
+        pg.batch_execute(end).await.unwrap();
+        assert_eq!(call.await.unwrap(), wrote, "{end}");
+        assert_eq!(days(&db).await, [(day(0), if wrote { 8 } else { 7 })]);
+    }
+}
+
+/// The day number of `DAY_START` plus `n` days.
+fn day(n: i32) -> i32 {
+    i32::try_from(DAY_START / DAY).unwrap() + n
+}
+
+/// The `disk_day` rows as (day, bytes), in day order.
+async fn days(db: &TempDb) -> Vec<(i32, i64)> {
+    db.postgres()
+        .query("SELECT day, bytes FROM disk_day ORDER BY day", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+// Property: the first tick of a UTC day writes the reading and each later one of the day writes nothing, at both ends
+// of the day; the readings of 14 days before the newest stay and older ones go. A size above the range of the column is
+// its highest value. The growth is known from the first reading that is 7 days after another one, and a read-only
+// session still reads it. Source of truth: the rows by SQL, and 3 GB a day added here.
+#[tokio::test]
+async fn one_reading_per_day() {
+    let db = TempDb::new().await;
+    let c = coordination(&db).await;
+    assert_eq!(c.growth_per_day(t(DAY_START)).await.unwrap(), None);
+    // The install at 14:00, then a tick at the start and at the end of each day.
+    assert!(
+        c.put_disk_day(t(DAY_START + 50_400), 10 * GB)
+            .await
+            .unwrap()
+    );
+    for n in 1..=20 {
+        let start = DAY_START + n * DAY;
+        let bytes = (10 + 3 * n) * GB;
+        assert!(c.put_disk_day(t(start), bytes).await.unwrap(), "day {n}");
+        assert!(
+            !c.put_disk_day(t(start + DAY - 1), bytes + GB)
+                .await
+                .unwrap()
+        );
+        let known = (n >= 8).then_some(3 * GB);
+        let now = t(start + DAY - 1);
+        assert_eq!(c.growth_per_day(now).await.unwrap(), known, "day {n}");
+    }
+    let kept: Vec<(i32, i64)> = (6..=20)
+        .map(|n| (day(n), i64::from(10 + 3 * n) * 1_000_000_000))
+        .collect();
+    assert_eq!(days(&db).await, kept);
+
+    let refused = read_only(&db).await;
+    let e = refused.put_disk_day(t(DAY_START + 21 * DAY), 1).await;
+    assert_eq!(sqlstate(&e).as_deref(), Some("25006"), "{e:?}");
+    assert_eq!(days(&db).await, kept);
+    let now = t(DAY_START + 21 * DAY);
+    assert_eq!(refused.growth_per_day(now).await.unwrap(), Some(3 * GB));
+
+    assert!(
+        c.put_disk_day(t(DAY_START + 40 * DAY), u64::MAX)
+            .await
+            .unwrap()
+    );
+    assert_eq!(days(&db).await, [(day(40), i64::MAX)]);
+    assert_eq!(
+        c.growth_per_day(t(DAY_START + 40 * DAY)).await.unwrap(),
+        None
+    );
+    assert_eq!(dump(db.postgres(), "disk_day").await.len(), 1);
+}
+
+/// Readings at (seconds after `DAY_START`, bytes).
+fn readings(rows: &[(u64, u64)]) -> Vec<Reading> {
+    rows.iter()
+        .map(|(s, bytes)| Reading {
+            at: t(DAY_START + s),
+            bytes: *bytes,
+        })
+        .collect()
+}
+
+// Property: the growth of docs/spec/flow.md#growth on each ordinary shape of the readings. Source of truth: the values
+// worked by hand beside each case.
+#[test]
+fn growth_of_the_readings() {
+    let daily = |bytes: &[u64]| {
+        let rows: Vec<(u64, u64)> = bytes.iter().zip(0..).map(|(b, n)| (n * DAY, *b)).collect();
+        readings(&rows)
+    };
+    let last = |r: &[Reading]| r.last().unwrap().at;
+    // 7 days from 0 to 70: 10 a day.
+    let week = daily(&[0, 10, 20, 30, 40, 50, 60, 70]);
+    assert_eq!(growth(&week, last(&week)), Some(10));
+    // One second less than 7 days, one reading, none.
+    let mut short = week.clone();
+    short[0].at = t(DAY_START + 1);
+    assert_eq!(growth(&short, last(&short)), None);
+    assert_eq!(growth(&week[7..], last(&week)), None);
+    assert_eq!(growth(&[], last(&week)), None);
+    // Only the last 7 days count: 1,000 on the day before them is not in the growth.
+    let older = daily(&[0, 1_000, 1_010, 1_020, 1_030, 1_040, 1_050, 1_060, 1_070]);
+    assert_eq!(growth(&older, last(&older)), Some(10));
+    // A prune of 500 on day 4: that day is left out, 60 in 6 days.
+    let pruned = daily(&[1_000, 1_010, 1_020, 1_030, 530, 540, 550, 560]);
+    assert_eq!(growth(&pruned, last(&pruned)), Some(10));
+    // Tables that only shrink, and tables of one size, do not grow.
+    let shrinks = daily(&[80, 70, 60, 50, 40, 30, 20, 10]);
+    assert_eq!(growth(&shrinks, last(&shrinks)), Some(0));
+    let same = daily(&[5; 8]);
+    assert_eq!(growth(&same, last(&same)), Some(0));
+    // maintain stopped from day 1 to day 8: 80 in 8 days.
+    let gap = readings(&[(0, 0), (8 * DAY, 80)]);
+    assert_eq!(growth(&gap, last(&gap)), Some(10));
+    // The last reading is 2 days old, then a second more: maintain does not tick.
+    let at = last(&week);
+    assert_eq!(growth(&week, at + Duration::from_secs(2 * DAY)), Some(10));
+    assert_eq!(growth(&week, at + Duration::from_secs(2 * DAY + 1)), None);
+    // The clock was set back below the last reading: that reading does not count, and 6 days are left.
+    assert_eq!(growth(&week, at - Duration::from_secs(1)), None);
+    // The largest sizes.
+    let huge = daily(&[0, 0, 0, 0, 0, 0, 0, u64::MAX]);
+    assert_eq!(growth(&huge, last(&huge)), Some(u64::MAX / 7));
+}

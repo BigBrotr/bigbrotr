@@ -729,7 +729,7 @@ async fn exit_codes() {
     );
 }
 
-/// One run of a v0.3 command with no engine URL and no file of `-c`: it read its arguments, so it prints one JSON
+/// One run of a command with no engine URL and no file of `-c`: it read its arguments, so it prints one JSON
 /// document, never a usage error of its arguments (exit 2 with no document): its result (exit 0, or 3 for a refused
 /// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 1) for work
 /// that another issue builds.
@@ -755,10 +755,10 @@ fn reads_its_arguments(args: &[&str]) {
 }
 
 /// Property: each v0.3 row of the command tree in lanes app and deploy parses with every flag it names; a flag or a
-/// value of a later stage, an earlier name of a sort, a flag without the one it needs, and a v0.4 command (`author`)
-/// exit 2; `schema json event` prints the schema of `bigbrotr.event/1`. Source of truth: the rows of
-/// docs/spec/cli.md#command-tree marked v0.3 with their flags and the release of each value, docs/spec/cli.md#grammar
-/// (time arguments and references), docs/spec/api.md#conventions (`limit` at most 500).
+/// value of a later stage, an earlier name of a sort and a flag without the one it needs exit 2; `schema json event`
+/// prints the schema of `bigbrotr.event/1`. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.3 with
+/// their flags and the release of each value, docs/spec/cli.md#grammar (time arguments and references),
+/// docs/spec/api.md#conventions (`limit` at most 500).
 #[test]
 fn v03_tree() {
     let url = "wss://relay.example.com";
@@ -859,12 +859,12 @@ fn v03_tree() {
         reads_its_arguments(args);
     }
     for args in [
-        &["author", "x"][..],
-        &["relay", "list", "--sort", "unexplained_share"],
+        &["relay", "list", "--sort", "unexplained_share"][..],
         &["relay", "list", "--sort", "open_ms_p50"],
         &["relay", "list", "--sort", "last_check"],
         &["relay", "list", "--limit", "0"],
         &["relay", "list", "--limit", "501"],
+        &["relay", "list", "--cursor", ""],
         &["relay", "list", "--candidates", "--aliases"],
         &["relay", "show", url, "--type", "open"],
         &["relay", "show", url, "--checks", "--type", "write"],
@@ -908,6 +908,302 @@ fn v03_tree() {
     );
 }
 
+/// One run of a command with no engine URL that refuses its arguments: exit 2 with a problem of type `kind`, which is
+/// never `engine-url`, so the refusal comes before an engine is asked for. `errors` holds the one parameter `field`,
+/// and only a problem of type `invalid-filter` has that key (docs/spec/api.md#errors). Gives the text on stderr.
+fn refused(args: &[&str], kind: &str, field: Option<&str>) -> String {
+    let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+    let doc: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{args:?}: no document ({e}): {stderr}"));
+    assert_eq!(
+        doc["type"],
+        format!("/docs/problems#{kind}"),
+        "{args:?}: {doc}"
+    );
+    let fields = doc.get("errors").map(|errors| {
+        let errors = errors.as_array().unwrap();
+        assert!(errors.iter().all(|e| e["reason"] != ""), "{args:?}: {doc}");
+        errors
+            .iter()
+            .map(|e| e["field"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(fields, field.map(|f| vec![f]), "{args:?}: {doc}");
+    stderr
+}
+
+/// `refused` for every type but `invalid-filter`.
+fn refuses(args: &[&str], kind: &str) -> String {
+    refused(args, kind, None)
+}
+
+/// `refused` with the type `invalid-filter`: `field` is the name of the refused parameter.
+fn refuses_field(args: &[&str], field: &str) -> String {
+    refused(args, "invalid-filter", Some(field))
+}
+
+/// The names under "Commands:" of a `--help`.
+fn listed(args: &[&str]) -> Vec<String> {
+    let out = bigbrotr(args, &[]);
+    assert_eq!(out.status.code(), Some(0), "{args:?}");
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .skip_while(|l| *l != "Commands:")
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+        .collect()
+}
+
+const RELAY: &str = "wss://relay.example.com";
+const FILTER: &str = r#"{"kinds":[1]}"#;
+
+/// Property: each v0.4 row of the command tree in lane app parses with every flag it names, and with every flag that
+/// the section of the command adds; a flag of another question, a value of a later stage, an empty value, a flag
+/// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for;
+/// `stats delay` exits 2 and names v0.5; the help lists the commands, those of `JobsCmd` among them. Source of truth:
+/// the rows of docs/spec/cli.md#command-tree marked v0.4, docs/spec/cli.md#author-coverage-query and #stats (the
+/// flags), docs/spec/api.md#res-stats (the columns of a question, `period` of each) and #time-values (the forms), and
+/// the nprofile of the test vectors of NIP-19.
+#[test]
+fn v04_tree() {
+    let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+    let nprofile = "nprofile1qqsrhuxx8l9ex335q7he0f09aej04zpazpl0ne2cgukyawd24mayt8gpp4mhxue69uhhytnc9e3k7mgpz4mhxue69uhkg6nzv9ejuumpv34kytnrdaksjlyr9p";
+    let npub = bigbrotr_core::nip19::encode(&bigbrotr_core::nip19::Input::Author(
+        bigbrotr_core::PubKey([3; 32]),
+    ));
+    let note = bigbrotr_core::nip19::encode(&bigbrotr_core::nip19::Input::Event(
+        bigbrotr_core::EventId([7; 32]),
+    ));
+    for line in [
+        "coverage",
+        "coverage --by month --since 2026-11 --until 2026-12-31 --limit 500 --cursor abc",
+        "coverage --by relay --relay wss://Relay.Example.com/ --month 2026-11",
+        "coverage --since 9999-06-01 --until 9999-12-31",
+        "coverage --network clearnet,tor --state active,blocked --method neg --status ok,refused_auth",
+        "stats events --since 2026-11-28 --until 2026-11-30 --kinds 1,6 --kinds 65535 --period day \
+         --as-of 2026-12-09 --limit 3 --cursor abc",
+        "stats events --month 2026-11 --period month",
+        "stats events --since 2026-11-30 --until 2026-11",
+        "stats replication --month 2026-11 --kinds 1 --count-by seen_at_any_time --as-of 2026-12-09 --limit 3 \
+         --cursor abc",
+        "stats authors --since 2026-10 --until 2026-11 --period week --limit 3 --cursor abc",
+        "stats deletions --month 2026-11 --as-of 2026-12-09 --limit 3 --cursor abc",
+        "stats overlap --month 2026-11 --relay-a wss://a.example.com --relay-b wss://b.example.com",
+        "stats overlap --relay wss://a.example.com --group-containment 0.99 --group-min-shared 10000 --limit 3 \
+         --cursor abc",
+        "stats relay wss://relay.example.com --since 2026-10 --until 2026-11 --as-of 2026-12-09",
+        "stats relay wss://relay.example.com --month 2026-11",
+        "relay alias wss://relay.example.com/inbox --of wss://relay.example.com",
+        "relay alias wss://relay.example.com/inbox --none --confirm=wss://relay.example.com/inbox",
+    ] {
+        reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
+    }
+    for key in [hex, &npub, nprofile] {
+        reads_its_arguments(&["author", key]);
+    }
+    for flags in [
+        "",
+        "--sort created_at --limit 4 --cursor abc",
+        "--sort arrived_ms --cursor abc",
+        "--sort arrived_ms --arrived-since now",
+        "--sort arrived_ms --arrived-since 1795874591 --arrived-until 2026-11-28T14:03:11.250Z",
+        "--sort arrived_ms --arrived-since 30d --arrived-until 24h",
+        "--sort arrived_ms --arrived-since 2026-11-28T14:03:11.900Z --arrived-until 2026-11-28T14:03:11Z",
+        "--sort arrived_ms --arrived-since 2026-11-28 --arrived-until 2026-11",
+        "--count",
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
+    }
+
+    for line in [
+        "author",
+        "author x",
+        "coverage --by day",
+        "coverage --status lost",
+        "coverage --month 2026-11 --since 2026-11",
+        "coverage --since 30d",
+        "coverage --since=",
+        "coverage --limit 501",
+        "stats",
+        "stats events --month 2026-11-03",
+        "stats events --month 2026-13",
+        "stats events --month 2026-11 --month 2026-12",
+        "stats events --since 2026-02-30",
+        "stats events --since all",
+        "stats events --until 1795874591",
+        "stats events --kinds=",
+        "stats events --kinds 1,",
+        "stats events --kinds 65536",
+        "stats events --period week",
+        "stats events --count-by content_groups",
+        "stats events --relay wss://relay.example.com",
+        "stats events --cursor=",
+        "stats replication --period month",
+        "stats authors --kinds 1",
+        "stats deletions --kinds 5",
+        "stats overlap --relay-a wss://a.example.com",
+        "stats overlap --relay-b wss://b.example.com",
+        "stats overlap --group-containment 1.01",
+        "stats overlap --group-containment NaN",
+        "stats overlap --group-min-shared -1",
+        "stats relay",
+        "stats relay wss://relay.example.com --limit 3",
+        "stats arrival-spread",
+        "rank",
+        "query",
+    ] {
+        refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
+    }
+    refuses(&["author", &note], "usage");
+    refuses(&["query", ""], "usage");
+    for flags in [
+        "--sort created",
+        "--order arrival",
+        "--arrived-since now",
+        "--sort created_at --arrived-until 2026-11",
+        "--sort arrived_ms --arrived-until now",
+        "--sort arrived_ms --arrived-since 1795874591000",
+        "--sort arrived_ms --arrived-since 2026-11-31",
+        "--count --cursor abc",
+        "--count --sort arrived_ms",
+        "--limit 0",
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        refuses(&[&["query", FILTER][..], &flags].concat(), "usage");
+    }
+    for line in [
+        "coverage --since 2026-12 --until 2026-11",
+        "stats events --since 2026-11-02 --until 2026-11-01",
+        "stats relay wss://relay.example.com --since 2026-12-01 --until 2026-11",
+    ] {
+        refuses_field(&line.split_whitespace().collect::<Vec<_>>(), "since");
+    }
+    for (since, until) in [
+        ("24h", "30d"),
+        ("2026-11-28T14:03:12Z", "2026-11-28T14:03:11Z"),
+        ("2026-11-28T14:03:11.900Z", "2026-11-28T14:03:11.100Z"),
+    ] {
+        let walk = [
+            "query",
+            FILTER,
+            "--sort",
+            "arrived_ms",
+            "--arrived-since",
+            since,
+            "--arrived-until",
+            until,
+        ];
+        refuses_field(&walk, "arrived_since");
+    }
+    for line in [
+        "coverage --relay https://relay.example.com",
+        "stats relay https://relay.example.com",
+        "stats overlap --relay ws://127.0.0.1",
+        "stats overlap --relay-a wss://a.example.com --relay-b https://b.example.com",
+    ] {
+        refuses(&line.split_whitespace().collect::<Vec<_>>(), "relay-url");
+    }
+
+    let later = refuses(
+        &["stats", "delay", "--month", "2026-11", "--kinds", "1"],
+        "usage",
+    );
+    assert!(later.contains("v0.5"), "{later}");
+
+    let help = listed(&["--help"]);
+    let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
+        clap::Command::new("bigbrotr"),
+    );
+    for name in ["author", "coverage", "query", "stats"]
+        .into_iter()
+        .chain(jobs.get_subcommands().map(clap::Command::get_name))
+    {
+        assert!(help.iter().any(|h| h == name), "no {name} in {help:?}");
+    }
+    let relay = listed(&["relay", "--help"]);
+    assert!(relay.iter().any(|h| h == "alias"), "{relay:?}");
+}
+
+/// Property: `--as-of` takes an insert day and no other form; on a question that keeps only its last state it exits 2
+/// with `cut-not-kept`, which has no day to offer (`available` `null`) and names the recipe or the section;
+/// `--count-by` takes the two counts of v0.4 and refuses `held_at_last_audit`. Source of truth: docs/spec/cli.md#stats
+/// (the flags, the release of each count, `cut-not-kept`), docs/spec/api.md#errors and docs/spec/api.md#cut ("Where it
+/// is not": the questions, and the SQL recipes 12 and 13).
+#[test]
+fn stats_flags() {
+    for question in [
+        &["events"][..],
+        &["replication"],
+        &["deletions"],
+        &["relay", RELAY],
+    ] {
+        let ask = [&["stats"], question, &["--as-of"]].concat();
+        reads_its_arguments(&[&ask[..], &["2026-12-09"]].concat());
+        for bad in [
+            "2026-12",
+            "2026-02-30",
+            "20261209",
+            "2026-12-09T00:00:00Z",
+            "1796774400",
+            "1d",
+            "now",
+            "",
+        ] {
+            refuses(&[&ask[..], &[bad]].concat(), "usage");
+        }
+    }
+    for (line, instead, recipe) in [
+        ("stats authors", "recipe 12", Some(12)),
+        ("stats overlap", "recipe 13", Some(13)),
+        (
+            "stats replication --count-by content_groups",
+            "bigbrotr stats replication --count-by seen_at_any_time --as-of 2026-12-09",
+            None,
+        ),
+    ] {
+        let args: Vec<&str> = line.split_whitespace().collect();
+        reads_its_arguments(&args);
+        let args = [&args[..], &["--as-of", "2026-12-09"]].concat();
+        let text = refuses(&args, "cut-not-kept");
+        assert!(
+            text.contains("keeps only its last state") && text.contains(instead),
+            "{line}: {text}"
+        );
+        let out = bigbrotr(&[&args[..], &["--json"]].concat(), &[]);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["status"], 422, "{line}");
+        assert_eq!(doc["as_of"], "2026-12-09", "{line}");
+        assert_eq!(doc.get("available"), Some(&Value::Null), "{line}");
+        assert_eq!(doc["recipe"].as_u64(), recipe, "{line}: {doc}");
+        assert_eq!(doc.get("methods").is_some(), recipe.is_none(), "{line}");
+    }
+    reads_its_arguments(&["stats", "replication", "--count-by", "seen_at_any_time"]);
+    refuses(
+        &["stats", "replication", "--count-by", "held_at_last_audit"],
+        "usage",
+    );
+}
+
+/// Property: `relay alias` takes exactly one of `--of` and `--none`, and refuses an address or a target that the URL
+/// rules refuse, before any engine is asked for. Source of truth: the row of docs/spec/cli.md#command-tree and
+/// docs/spec/census.md#url-rules.
+#[test]
+fn alias_args() {
+    let alias = |rest: &[&str], kind| refuses(&[&["relay", "alias"], rest].concat(), kind);
+    alias(&[RELAY], "usage");
+    alias(&[RELAY, "--of", RELAY, "--none"], "usage");
+    alias(&[RELAY, "--none", "--none"], "usage");
+    alias(&["--none"], "usage");
+    alias(&["https://relay.example.com", "--none"], "relay-url");
+    alias(&[RELAY, "--of", ""], "relay-url");
+    alias(&[RELAY, "--of", "wss://localhost"], "relay-url");
+}
+
 /// Property: a failed command with `--json` prints one `bigbrotr.problem/1` document on stdout, valid under the
 /// schema that `bigbrotr schema json problem` prints, and its text for people on stderr; a refused reference never
 /// comes back, not even an `nsec1…` key. Source of truth: docs/spec/cli.md#json-contract (the problem on stdout, the
@@ -933,6 +1229,7 @@ fn problem_on_stdout() {
         (&["relay", "block", "wss://relay.example.com"], 2),
         (&["relay", "show", "https://relay.example.com"], 2),
         (&["event", nsec], 2),
+        (&["author", nsec], 2),
         (&["event", &npub], 2),
     ] {
         let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
@@ -1045,8 +1342,9 @@ fn refused_login_names_the_url() {
 #[tokio::test]
 async fn missing_grant_names_the_grant_and_migrate() {
     let db = TempDb::new().await;
+    let user = db.user("collect");
     db.clickhouse()
-        .query(&format!("REVOKE SELECT ON {}.* FROM collect", db.name()))
+        .query(&format!("REVOKE SELECT ON {}.* FROM {user}", db.name()))
         .execute()
         .await
         .unwrap();
@@ -1054,7 +1352,7 @@ async fn missing_grant_names_the_grant_and_migrate() {
     let (scheme, rest) = ch.split_once("://").unwrap();
     let (head, host) = rest.split_once('@').unwrap();
     let (_, password) = head.split_once(':').unwrap();
-    let ch = format!("{scheme}://collect:{password}@{host}");
+    let ch = format!("{scheme}://{user}:{password}@{host}");
     let out = bigbrotr(
         &["migrate", "--json"],
         &[
@@ -1814,7 +2112,8 @@ async fn maintain_finishes_a_stopped_prune() {
                 .await
                 .unwrap();
             // collect may not drop: refused, the row stays.
-            let refused = env(&ch.replacen("//bigbrotr:", "//collect:", 1));
+            let refused =
+                env(&ch.replacen("//bigbrotr:", &format!("//{}:", db.user("collect")), 1));
             let refused: Vec<(&str, &str)> =
                 refused.iter().map(|(k, v)| (*k, v.as_str())).collect();
             let out = bigbrotr(&["maintain", "--json"], &refused);

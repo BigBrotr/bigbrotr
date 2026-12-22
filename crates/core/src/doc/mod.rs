@@ -62,6 +62,7 @@ pub use coverage::{
 };
 pub use cut::{
     Citation, Cited, Complete, CountBy, Cut, Denominator, KeptMonth, Question, Rebuilding, Source,
+    thousands,
 };
 
 pub use event::{
@@ -115,6 +116,7 @@ pub use stats::{
     SpotChecksParams, SpreadBounds, SpreadBucket, StatedLimit, StatedLimitFields, StatsDelayDoc,
     StatsDelayFormat, StatsEventsDoc, StatsEventsFormat, StatsRelayDoc, StatsRelayFormat, Targets,
     Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning,
+    params_slot,
 };
 pub use status::{
     AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,

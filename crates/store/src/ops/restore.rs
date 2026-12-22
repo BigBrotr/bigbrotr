@@ -24,7 +24,7 @@ use super::scrub::{self, ScrubDoc};
 use super::{Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, thousands};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
-use crate::pg::rows::marked_day;
+use crate::pg::rows::{job, marked_day};
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
 /// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL]` or `--list [--from URL]`.
@@ -215,6 +215,13 @@ pub async fn run(store: &Store, target: &Target, r: &Restore<'_>) -> Result<Rest
         Ok(()) => restore(store, target, m, r, &lock).await,
         Err(e) => Err(e),
     };
+    if let Ok(doc) = &result
+        && doc.ok
+    {
+        // The mark that `migrate` takes for the backup before a migration (docs/spec/deploy.md#upgrade).
+        let args = serde_json::json!({ "id": m.id });
+        job::done(lock.pg(), job::RESTORE, &args, SystemTime::now()).await?;
+    }
     lock.end(result.is_ok()).await?;
     result
 }
@@ -440,6 +447,24 @@ fn known(m: &Manifest) -> Files<'static> {
     }
 }
 
+/// Moves the sequence of each column that has one (`serial`, identity) above the rows of its table. `COPY` brings the
+/// ids and leaves the sequences at their start, so the next row, such as the next job, would take an id that is there.
+/// A table with no row moves nothing. `reconcile` then looks at the ids that only ClickHouse holds.
+const IDS_ABOVE_ROWS: &str = "\
+DO $$
+DECLARE s record;
+BEGIN
+  FOR s IN
+    SELECT c.relname AS tbl, a.attname AS col, pg_get_serial_sequence(quote_ident(c.relname), a.attname) AS seq
+    FROM pg_class AS c JOIN pg_attribute AS a ON a.attrelid = c.oid
+    WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+  LOOP
+    IF s.seq IS NOT NULL THEN
+      EXECUTE format('SELECT setval(%L, max(%I)) FROM %I', s.seq, s.col, s.tbl);
+    END IF;
+  END LOOP;
+END $$";
+
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction: a file that fails leaves
 /// no row of any. Returns the tables and the rows.
 async fn load_postgres(
@@ -463,7 +488,11 @@ async fn load_postgres(
             .await
             .map_err(pg_error("read the schema"))?
             .get(0);
-        copy_files(pg, &live, &files).await
+        let loaded = copy_files(pg, &live, &files).await?;
+        pg.batch_execute(IDS_ABOVE_ROWS)
+            .await
+            .map_err(pg_error("move the sequences above the loaded rows"))?;
+        Ok::<_, Error>(loaded)
     }
     .await;
     let bad = match &loaded {

@@ -1,0 +1,108 @@
+//! The page of the candidate queue (`relay list --candidates`, docs/spec/cli.md): the URLs found and not yet
+//! validated, with their source and their validation state (docs/spec/census.md#validation). A candidate is not a
+//! relay (docs/spec/api.md, Relay words), so it has a page of its own, in byte order of the URL.
+
+use std::time::SystemTime;
+
+use bigbrotr_core::doc::Network;
+
+use super::{LookupError, cursor};
+use crate::census_reads::{Word, get};
+use crate::coverage::unix_ms;
+use crate::pg::Again;
+use crate::pg::rows::candidate::Status;
+use crate::{Store, count, pg_error};
+
+/// One row of the queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// The canonical URL, as the URL rules gave it; text from a relay or an event, so a surface prints it inert.
+    pub url: String,
+    pub network: Network,
+    /// Where the URL came from: `seed`, `operator`, `directory`, or the source of the event that named it.
+    pub source: String,
+    pub discovered_ms: i64,
+    pub last_mentioned_ms: i64,
+    /// `waiting` for an attempt, or `expired`.
+    pub status: Status,
+    pub attempts: u16,
+    /// The time of the next validation attempt; none when no attempt waits.
+    pub next_attempt_ms: Option<i64>,
+    /// The reason of the last attempt that failed.
+    pub last_reason: Option<String>,
+}
+
+/// One page of the queue: at most `limit` rows, `matching` the rows of the whole queue, `next` the cursor of the
+/// next page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidates {
+    pub items: Vec<Candidate>,
+    pub matching: u64,
+    pub next: Option<String>,
+}
+
+/// The page after the cursor `after`, a `next` of an earlier page of this queue; a cursor of another page is
+/// `Cursor`. One statement gives the count and the page, so `matching` is the queue that the page was cut from: the
+/// count comes on every row, and on one row with no candidate when the page is empty.
+pub(super) async fn candidates(
+    store: &Store,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<Candidates, LookupError> {
+    let limit = limit.max(1);
+    let hash = cursor::hash(&cursor::Fields::from([("page", "candidates".into())]));
+    let after: Option<String> = after
+        .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
+        .transpose()?;
+    let take = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+    let at = "read a page of the candidates";
+    let rows = store
+        .postgres_run(Again::Always, |c| {
+            let after = after.as_deref();
+            async move {
+                c.query(
+                    "SELECT n.n, p.url, p.network, p.discovered_source, p.discovered_at, p.last_mentioned_at, \
+                       p.status, p.attempts, p.next_attempt_at, p.last_reason \
+                     FROM (SELECT count(*) AS n FROM candidate) n \
+                     LEFT JOIN LATERAL (SELECT * FROM candidate \
+                                        WHERE $1::text IS NULL OR url COLLATE \"C\" > $1 \
+                                        ORDER BY url COLLATE \"C\" LIMIT $2) p ON true",
+                    &[&after, &take],
+                )
+                .await
+                .map_err(pg_error(at))
+            }
+        })
+        .await?;
+    let total: i64 = match rows.first() {
+        Some(r) => get(r, 0, at)?,
+        None => 0,
+    };
+    let mut items = Vec::new();
+    for r in &rows {
+        let Some(url) = get::<Option<String>>(r, 1, at)? else {
+            continue;
+        };
+        let ms = |i| get::<Option<SystemTime>>(r, i, at).map(|t| t.map(unix_ms));
+        items.push(Candidate {
+            url,
+            network: get::<Word<Network>>(r, 2, at)?.0,
+            source: get(r, 3, at)?,
+            discovered_ms: unix_ms(get(r, 4, at)?),
+            last_mentioned_ms: unix_ms(get(r, 5, at)?),
+            status: get(r, 6, at)?,
+            attempts: u16::try_from(get::<i16>(r, 7, at)?).unwrap_or(0),
+            next_attempt_ms: ms(8)?,
+            last_reason: get(r, 9, at)?,
+        });
+    }
+    let next = (items.len() > limit)
+        .then(|| items.get(limit - 1).map(|i| cursor::next(&i.url, &hash)))
+        .flatten();
+    items.truncate(limit);
+    Ok(Candidates {
+        items,
+        matching: count(usize::try_from(total).unwrap_or(0)),
+        next,
+    })
+}

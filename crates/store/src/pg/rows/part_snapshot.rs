@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
+use super::get;
 use crate::{Error, pg_error};
 
 /// One active part, as `system.parts` gives it.
@@ -35,4 +36,38 @@ pub async fn replace(c: &impl GenericClient, at: SystemTime, parts: &[Part]) -> 
     )
     .await
     .map_err(pg_error("replace the part snapshot"))
+}
+
+/// One part of the snapshot, with the time of the snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapped {
+    pub part: Part,
+    /// Unix milliseconds.
+    pub at_ms: i64,
+}
+
+/// Every row, the newest snapshot last.
+pub async fn list(c: &impl GenericClient) -> Result<Vec<Snapped>, Error> {
+    let at = "read the part snapshot";
+    c.query(
+        "SELECT tbl, partition, min_block, max_block, rows, (extract(epoch FROM at) * 1000)::bigint \
+         FROM part_snapshot ORDER BY at",
+        &[],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        Ok(Snapped {
+            part: Part {
+                tbl: get(r, 0, at)?,
+                partition: get(r, 1, at)?,
+                min_block: get(r, 2, at)?,
+                max_block: get(r, 3, at)?,
+                rows: get(r, 4, at)?,
+            },
+            at_ms: get(r, 5, at)?,
+        })
+    })
+    .collect()
 }
