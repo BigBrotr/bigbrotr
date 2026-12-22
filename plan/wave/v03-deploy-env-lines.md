@@ -15,4 +15,4 @@ Depends on: v03-deploy-role-files
 - [ ] `deploy::env_lines_through_config_env` (the release Compose): after an edit of `BIGBROTR_BACKUP_URL`, `docker compose up -d` alone makes no container again; the one way makes maintain again and not collect or census
 - [ ] `deploy::env_value_as_written`: a `BIGBROTR_INSTANCE` that holds `$`, `"`, a space and `#` reaches maintain and the `cli` unchanged, and `docker compose config` reads the generated file
 - [ ] `deploy::refused_target_writes_nothing`: with a password inside the endpoint of the target, or a query key other than `endpoint` and `region`, `config check` and `config env` exit 2 and print no part of the value; no file of `deploy/` and no line of `.env` changed
-- [ ] `deploy::config_env_golden` holds with the two values; with an empty `BIGBROTR_BACKUP_URL` the generated file names no target, and `status` says `backup none`
+- [ ] `deploy::config_env_golden` holds with the two values; with an empty `BIGBROTR_BACKUP_URL` the generated file names no target, and the `setup` line of `status` says `backup none`
