@@ -3,7 +3,7 @@
 # a clean runner, a cold build, the release artefact, the image and the advisories.
 # - Push to dev: every job, no job or path selection. Never on a pull request: a merge needs
 #   the commit status "gate/full", which tools/merge-train writes after the gate of its train. The tests of the
-#   crates that a pull request touches run in pr-tests.yml, which gates no merge.
+#   crates that a pull request touches run in pr-tests.yml: a green one merges nothing, a red one is a fix.
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
 #   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests, checks and release-build, so every test and

@@ -84,18 +84,30 @@ jobs:
                   return "binary_id(=%s)" % binary + (" & test(/^%s::/)" % module(1) if module(1) else "")
               return "package(=%s)" % name
 
-          # What the tests read outside their own crate: each string of a source file that is a path of this checkout,
-          # from the directory of the crate (CARGO_MANIFEST_DIR), from the directory of the file (include_str!) or from
-          # the root. The root itself is too wide to mean a read. No list by hand: a new test that names a file is found.
-          reads = {}  # a path of the checkout -> the filters of the tests that name it
+          # What the tests read outside their own crate: each string of a source file that is a changed path or a directory
+          # above one, from the directory of the crate (CARGO_MANIFEST_DIR), of the file (include_str!) or from the root. No
+          # list by hand: a new test that names a file is found; so is a file that the diff deletes.
+          def path_in(s):
+              """The path in a string: "../../docs/x.md" of concat!(env!(..), "/../../docs/x.md"), and the directory
+              "../../docs/spec" of format!("{}/../../docs/spec/{name}"), where the test builds the name."""
+              s = re.sub(r"^\{\w*\}", "", s).lstrip("/")
+              directory = s.partition("{")[0].rpartition("/")[0]
+              return s if "{" not in s else directory if directory.strip("./") else ""
+
+          for string, path in (("{}/../../docs/spec/{name}", "../../docs/spec"), ("/../../docs/x.md", "../../docs/x.md"),
+                               ("{}/../../{file}", ""), ("docs", "docs"), ("docs/spec/{}.md", "docs/spec")):
+              assert path_in(string) == path, "pr-tests: the path in %s is wrong: %s" % (string, path_in(string))
+          touched = {"/".join(f.split("/")[:n + 1]) for f in files for n in range(f.count("/") + 1)}
+          reads = {}  # a changed path, or a directory above one -> the filters of the tests that name it
           for d, name in members.items():
               for source in glob.glob(d + "**/*.rs", recursive=True):
-                  strings = set(re.findall(r'"([\w./-]{1,200})"', open(source, encoding="utf-8", errors="replace").read()))
-                  for s in strings:
+                  strings = re.findall(r'"((?:[\w./-]|\{[^{}"\s]*\})+)"', open(source, encoding="utf-8", errors="replace").read())
+                  for s in {path_in(s) for s in strings}:
                       for base in (d, os.path.dirname(source), "."):
                           path = os.path.normpath(os.path.join(base, s))
-                          if path != "." and not path.startswith("..") and not (path + "/").startswith(d) and os.path.exists(path):
+                          if path in touched and not (path + "/").startswith(d):
                               reads.setdefault(path, set()).add(tests_of(d, name, source))
+
           def choose(files, members, reads):
               """(the changed paths that mean every test, the crates with a changed file, the filters of the tests that
               name a changed file). A changed path outside the crates that no test names is no reason for a test only

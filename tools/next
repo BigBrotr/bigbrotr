@@ -788,7 +788,7 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
     out, model = [], prof["models"]
     # a study takes no worker slot (the planner runs it), but a claimed one of the next stage with no PR holds its worker (5)
     # a bundle or a PR of several issues holds one worker (plan(): "group"), and its place only while an agent works on
-    # it: no PR yet, or a PR at a step of AT_WORK; a PR that waits (train, wait, owner, blocked) holds no place
+    # it: no PR yet, or a PR at a step of AT_WORK; a PR that waits (train, wait, check, owner, blocked) holds no place
     crew = {}  # worker -> an agent works on it
     for r in rows:
         if r[0] == "FLIGHT" and (not study(r[1]) or r[1].get("next") and not r[1].get("pr")):
@@ -1427,7 +1427,7 @@ def self_test():
     srows = plan(stale, set(), "v0.1", [], now, cap=cap, claimed=[[12, 13, 14], [14]])
     assert {r[1]["number"]: r[1]["group"] for r in srows if r[0] == "FLIGHT"} == {12: "#12", 13: "#12", 14: "#14"}, "the newest line of #14 wins"
     assert locks(rows) == ["lane web: #140", "lock a: #140", "lane web: #141", "lock b: #141", "lane web: #142"], locks(rows)
-    print("--- a worker place only while an agent works: a PR at step train, wait, owner or blocked holds none; its lane and locks stay held")
+    print("--- a worker place only while an agent works: a PR at step train, wait, check, owner or blocked holds none; its lane and locks stay held")
     park = [lane(180, "Lane: a\nLocks: k"), lane(181, "Lane: b"), lane(182, "Lane: c", assignees=[{"login": "a"}]), lane(183, "Lane: a"),
             lane(184, "Lane: d"), lane(185, "Lane: e\nLocks: k"), lane(186, "Lane: f")]
     prows = plan(park, set(), "v0.1", [pull(400, 180), pull(401, 181), {"number": 402, "body": "Refs #181"}], now)
@@ -1440,7 +1440,7 @@ def self_test():
     assert starts({400: "fix", 401: "review", 402: "train"}) == "start   nothing  <- workers 3, 3 in flight", "at fix or review: one place each"
     assert starts({400: "train", 401: "fix", 402: "train"}) == "start   #184 (d)  <- workers 3, 2 in flight, 1 with a waiting PR", \
         "PR #400 waits for the train: no place; PR #401 at fix and #182 with no PR: one each"
-    for step in ("train", "wait", "owner", "blocked"):
+    for step in ("train", "wait", "check", "owner", "blocked"):
         assert starts({400: step, 401: "train", 402: "train"}) == "start   #184 (d), #186 (f)  <- workers 3, 1 in flight, 2 with a waiting PR", step
     assert starts({400: "train", 401: "train", 402: "fix"}).endswith("2 in flight, 1 with a waiting PR"), "a second PR of #181 (Refs) at fix: its place"
     assert starts({401: "train", 402: "train"}).endswith("2 in flight, 1 with a waiting PR"), "PR #400 has no row (a fork, a race): it holds its place"
