@@ -81,7 +81,7 @@ STALE = "2026-12-09 10:36:39Z"      # the store-down state: the as_of_ms of the 
 HOME_JSON = ["/v1/stats/summary", "/v1/relays/counts?by=health", "/v1/coverage?by=month&month=2026-11",
              "/v1/stats/events?period=day"]
 COVERAGE_SQL = ("SELECT relays_collected, relays_covered, partial, refused, paused, not_asked\n"
-                "FROM bb.coverage_month\nWHERE month = 202611 AND kind IS NULL;")
+                "FROM bb.coverage_month\nWHERE month = '2026-11-01' AND kind IS NULL;")
 MONITOR_COUNTS = "/v1/relays/counts?by=health&scope=known"
 TITLE = "The Nostr network as this installation sees it"
 

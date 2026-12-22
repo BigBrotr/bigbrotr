@@ -139,7 +139,7 @@ fn example_names_every_key_with_its_default() {
 
 // Property: the line of a key in config/example.toml says "not applied in this build" exactly when config check of
 // this build marks that key not applied, and then it names each issue (`#N`) that config check names; so no comment
-// says that this build does what it does not do (a canary, a pace of the whole host, a cap of the sockets). Hostile
+// says that this build does what it does not do (a pace of the whole host, a cap of the sockets), or the reverse. Hostile
 // inputs: the three lines of #2195 round 1 with their old texts, each found. Source of truth: `not_applied` of each
 // row of `config check --json` of this build.
 #[test]
@@ -181,7 +181,7 @@ fn example_says_what_this_build_does_not_apply() {
     for (key, old) in [
         (
             "# canary = []",
-            "9 active relays on 9 hosts, so a fault of this machine reads unknown, not down",
+            "not applied in this build (#1759): its census runs no canary probe",
         ),
         (
             "# new_connections_per_second = 20",

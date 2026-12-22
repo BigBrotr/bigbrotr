@@ -160,9 +160,9 @@ on 3 of the author's 4 write relays (their kind 10002 at created_at)
   <span class="ok">●</span> nos.lol                   served     live    09:11:41.030  &lt; 2 s
   <span class="ok">●</span> relay.primal.net          served     live    09:11:41.322  &lt; 2 s
   <span class="ok">●</span> nostr.wine                served     live    09:11:42.728  +2.7 s
-  <span class="ok">●</span> relay.snort.social        served     req     09:11:51.498  –
+  <span class="ok">●</span> relay.snort.social        served     req     09:11:51.498  —
   <span class="ok">●</span> ws://oxtrdevav64z64yb7x…  served     live    09:11:52.318  +12.3 s
-  ◐ offchain.pub              announced  neg     09:13:16.418  –
+  ◐ offchain.pub              announced  neg     09:13:16.418  —
 absent   an ok history session covered 09:11:40 without it <span class="dim">·</span> --absence
 unknown  not asked: no ok session covers that time yet
          refused: the relay refused that window
@@ -230,7 +230,7 @@ FROM bb.sighting
 WHERE id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071'</pre></td><td data-label="Rule">A view has a singular name. Its columns are the JSON fields.</td></tr>
         <tr><td>Configuration</td><td data-label="The same fact"><pre>[collect]
 provenance = "all"   # or "off"</pre></td><td data-label="Rule">A closed list is written out. The file never deletes data.</td></tr>
-        <tr><td>Metric</td><td class="d" data-label="The same fact">bigbrotr_chain_rows_total{table="sightings"}</td><td data-label="Rule">A label value is a closed-list value of the same name.</td></tr>
+        <tr><td>Metric</td><td class="d" data-label="The same fact">bb_store_epoch_rows_total{table="sightings"}</td><td data-label="Rule">A label value is a closed-list value of the same name.</td></tr>
         <tr><td>Rust</td><td data-label="The same fact"><pre>pub struct Sighting { relay, method, first_seen, … }
 pub enum Method { Live, Req, Neg, Import }</pre></td><td data-label="Rule">A type is the product word. An enum is the closed list.</td></tr>
       </tbody>

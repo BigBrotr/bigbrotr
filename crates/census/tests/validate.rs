@@ -5,6 +5,9 @@
 //! The checks are SQL and replay counters read here, never values read from the census.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+#[path = "common/wait.rs"]
+mod wait;
+
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
@@ -31,6 +34,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::CheckKind;
 use tokio::time::Instant as Tick;
+use wait::LongWait;
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary.
 const T0: i64 = 1_796_853_600_000;
@@ -1456,22 +1460,6 @@ struct Strict {
     waited_ms: AtomicU64,
 }
 
-/// A wait that is pending at its first poll, as a real one, and fails the test at its second: the wait went on. It
-/// asks for that second poll itself, so a test whose dial waits fails at once, with no time limit.
-struct LongWait {
-    polled: bool,
-}
-
-impl Future for LongWait {
-    type Output = ();
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        assert!(!self.polled, "a dial waits for the next hour");
-        self.polled = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    }
-}
-
 impl Clock for Strict {
     fn now(&self) -> Duration {
         let ms =
@@ -1485,7 +1473,7 @@ impl Clock for Strict {
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         if wait >= Duration::from_secs(300) {
-            return Box::pin(LongWait { polled: false });
+            return Box::pin(LongWait::default());
         }
         let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
         self.waited_ms.fetch_add(ms, Ordering::SeqCst);

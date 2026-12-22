@@ -7,18 +7,24 @@
 # - The job scope chooses the tests from the files that the pull request brings to dev; its comments say how. A
 #   changed path outside the crates that no test names means every test, unless it is a document (docs/, design/,
 #   plan/, any *.md): there a test that builds its path from parts can be missed, and the train still decides.
-# - Every test of the workspace (a path of EVERY): the 2 shares of the train, tools/gate tests --part I/2, as ci.yml
-#   runs its 4. Chosen tests: the lines of tools/gate itself, read from the file at run time (its engines, their
+# - Every test of the workspace (a path of EVERY): 2 shares, tools/gate tests --part I/2, as ci.yml runs its own.
+#   Chosen tests: the lines of tools/gate itself, read from the file at run time (its engines, their
 #   test addresses, its test threads, its limit of one test, its function nextest, its line of the doc tests), with
 #   the filter of nextest. So this job and a share of the train cannot drift apart: it fails loudly when tools/gate
 #   no longer has these lines. tools/gate has no way to choose tests, and this check must not add one to the tool
-#   that decides merges. The build is the build of a share: every test binary, with the features of the train.
+#   that decides merges. The build is the build of a share: the test binaries that hold a chosen test, and no other, with
+#   the features of the train.
 # - What a share does and the job of chosen tests does not: the check of .config/nextest.toml (units config: a key
 #   other than a test group is green here and red in the train; a change of that file runs the shares); the check
-#   of the engine versions; the cut by test binary (2 jobs cut by test count here); the report of a flaky test (it
+#   of the engine versions; the cut by test binary (2 jobs share the chosen tests in turn here, nextest --partition slice); the report of a flaky test (it
 #   passes on its one retry, and the train files it).
-# - Jobs: scope, then 1 test job or 2, then pr-tests, the one result: at most 2 at once and 4 in all for a pull
-#   request. A train takes 6 at once (ci.yml), and the plan of a public repository runs 20.
+# - Jobs: scope, then 1 test job or 2. A train takes 7 at once (ci.yml), the plan runs 20 for the whole organization,
+#   and several pull requests get a push in the same minutes: a third job would cost each of them about 130 s of a
+#   runner before its first test, and the trains wait in the same queue (DECISIONS.md, the row of this check).
+# - The result is the run "pr-tests" with its jobs: green when none of them is red. No job sums them: it would wait for
+#   a runner after the last test, up to 222 s. tools/merge-train reads the jobs, and the rule of dev
+#   asks only for the status gate/full. So a test job that hangs must fail, not end as cancelled: the timeout of its
+#   step fails it.
 # - No secret, and a token that only reads. Action tags and the version of nextest: as in ci.yml.
 name: pr-tests
 
@@ -152,16 +158,15 @@ jobs:
               print("pr-tests: reads a changed file: " + r, file=sys.stderr)
           EOF
 
-  # timeout-minutes: a choice until a heavy scope has run often; nextest stops one test at 240 s, so this limit stops
-  # only a job that hangs outside a test.
+  # The timeout of the step: a choice until a heavy scope has run often; nextest stops one test at 240 s, so this limit
+  # stops only a job that hangs outside a test.
   tests:
     needs: scope
     if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 32
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         part: ${{ fromJSON(needs.scope.outputs.parts) }}
     name: crate tests                         # GitHub adds the part: "crate tests (1)"
@@ -169,17 +174,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2          # the dependencies that the push run of dev saved; this run saves none
         with:
-          shared-key: workspace
+          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
+          shared-key: workspace-${{ hashFiles('Cargo.toml') }}
           cache-on-failure: false
           save-if: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.154
-      # The engines of a job hold test data only, and each table waits for the disk at each write (fsync). Without write
-      # barriers an fsync still writes to the disk, but it does not wait until the disk has emptied its own cache.
-      - name: The test engines do not wait for a flush of the disk cache
-        run: sudo mount -o remount,barrier=0 / && findmnt -no FSTYPE,OPTIONS /
       - name: Part ${{ matrix.part }}/${{ strategy.job-total }} of the chosen tests, as a share of the train runs them
+        timeout-minutes: 28
         env:
           FILTER: ${{ needs.scope.outputs.filter }}
           PART: ${{ matrix.part }}/${{ strategy.job-total }}
@@ -198,27 +201,35 @@ jobs:
           # shellcheck disable=SC2086 # the services split into words
           docker compose up -d --no-recreate $ENGINES > "$RUNNER_TEMP/up.log" 2>&1 &
           up=$!
-          cargo test --workspace --locked --no-run  # the build of a share, while the engines start
+          # The selectors of the test binaries that the filter names, from cargo itself; a name that cargo does not have
+          # is an error. A selector also takes the binary of that name in another crate: the filter leaves its tests out.
+          cargo metadata --no-deps --format-version 1 --locked > "$RUNNER_TEMP/metadata.json"
+          targets=$(python3 - "$RUNNER_TEMP/metadata.json" <<'EOF'
+          import json, os, re, sys
+          whole, chosen = (set(re.findall(r"\b%s\(=([^)]+)\)" % term, os.environ["FILTER"])) for term in ("package", "binary_id"))
+          found, selectors = set(), set()
+          for p in json.load(open(sys.argv[1]))["packages"]:
+              for t in (t for t in p["targets"] if t["test"]):
+                  kind, name = t["kind"][0], t["name"]
+                  binary = {"test": p["name"] + "::" + name, "bin": p["name"] + "::bin/" + name}.get(kind, p["name"])
+                  if p["name"] in whole or binary in chosen:
+                      found |= {p["name"]} & whole | {binary} & chosen
+                      selectors.add("--%s %s" % (kind, name) if kind in ("test", "bin") else "--lib")
+          if (whole | chosen) - found:
+              sys.exit("pr-tests: no test binary for: " + ", ".join(sorted((whole | chosen) - found)))
+          print(" ".join(sorted(selectors)))
+          EOF
+          )
+          echo "test binaries: $targets"
+          # shellcheck disable=SC2086 # the selectors split into words
+          cargo test --workspace --locked --no-run $targets  # the build of a share, while the engines start
           # As tools/gate: a failed start in the background is printed, and the start below tries again.
           wait "$up" || { echo "pr-tests: the start of the engines in the background failed:" >&2; cat "$RUNNER_TEMP/up.log" >&2; }
           # shellcheck disable=SC2086
           docker compose up -d --wait --no-recreate $ENGINES
           red=0
-          nextest --no-fail-fast -E "$FILTER" --partition "count:$PART" || red=$?
-          # The doc tests, by the line of a share: the same build and features, so nothing is built again.
+          # shellcheck disable=SC2086
+          nextest --no-fail-fast $targets -E "$FILTER" --partition "slice:$PART" || red=$?
+          # The doc tests, by the line of a share.
           if [ "${PART%%/*}" = 1 ]; then cargo test --workspace --locked --no-fail-fast --doc || red=$?; fi
           exit "$red"
-
-  # The one result of the run, under one name, whatever the number of jobs. Red for a pull request from another
-  # repository: its tests did not run.
-  pr-tests:
-    if: ${{ !cancelled() && !github.event.pull_request.draft }}  # no result for a draft, nor for a run that a newer push cancelled
-    needs: [scope, tests]
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    steps:
-      - name: Green when the scope is known and every test job passed, or the scope had nothing to run
-        run: |
-          echo "scope: ${{ needs.scope.result }}, run=${{ needs.scope.outputs.run }}; tests: ${{ needs.tests.result }}"
-          [ "${{ needs.scope.result }}" = success ] || exit 1
-          case "${{ needs.tests.result }}/${{ needs.scope.outputs.run }}" in success/true|skipped/false) ;; *) exit 1 ;; esac

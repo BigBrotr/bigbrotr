@@ -22,7 +22,7 @@ use bigbrotr_store::pg::rows::level_raise::{self, LevelRaise};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::pg::rows::relay_state::{self, Change, Judged, Judgement};
-use bigbrotr_store::pg::rows::repeats::{self, Table};
+use bigbrotr_store::pg::rows::repeats::{self, Repeats, Table};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::rows::{DAY_START, entry, host, sample, t};
@@ -455,9 +455,28 @@ async fn repeats_in_epoch_transaction() {
             (s("transitions"), 1, 0, Some(t(DAY_START)))
         ]
     );
-    assert!(repeats::reset(pg, Table::Events, 202_612).await.unwrap());
-    assert!(!repeats::reset(pg, Table::Events, 202_601).await.unwrap());
-    assert_eq!(repeat_rows(pg).await[0], (s("events"), 202_612, 0, None));
+    // A compaction read the row, then the writer added 3 rows and a prune marked the partition again: both stay.
+    let read = repeats::list(pg).await.unwrap().remove(0);
+    assert_eq!((read.rows, read.pruned_at), (15, Some(t(DAY_START))));
+    repeats::add(pg, Table::Events, 202_612, 3).await.unwrap();
+    repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START + 60))
+        .await
+        .unwrap();
+    let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at);
+    assert!(reset(&read).await.unwrap());
+    let after = |rows, pruned_at| (s("events"), 202_612, rows, pruned_at);
+    assert_eq!(repeat_rows(pg).await[0], after(3, Some(t(DAY_START + 60))));
+    // The next one takes the rest; a reset that repeats leaves 0, never less, and a partition with no row stays so.
+    let read = repeats::list(pg).await.unwrap().remove(0);
+    for _ in 0..2 {
+        assert!(reset(&read).await.unwrap());
+        assert_eq!(repeat_rows(pg).await[0], after(0, None));
+    }
+    let unknown = Repeats {
+        part: 202_601,
+        ..read
+    };
+    assert!(!reset(&unknown).await.unwrap());
 }
 
 // Property: two writers of one `epoch_journal` row at once: the second waits on the first, takes the row as its own
@@ -963,7 +982,7 @@ async fn endpoint_rows() {
 
 // Property: the checkpoint rows of maintain and the jobs come back as written, one row per key, and a second write
 // replaces it: derived (with its month list), level_raise, invariant_day, alert_state. A backup proof sets chain_bad
-// when it fails and keeps it when it passes, until clear_chain_bad. The part snapshot is replaced whole, and a snapshot
+// when it fails and keeps it when it passes, until end_marks. The part snapshot is replaced whole, and a snapshot
 // with two parts of one key keeps the old one whole. A key past the size the index takes fails typed and writes
 // nothing. Source of truth: the DDL and rules of docs/spec/data.md#postgresql (backup_proof, part_snapshot) and the
 // rows read here with SQL.
@@ -1069,6 +1088,7 @@ async fn checkpoint_rows() {
         resolved_at: None,
         notified_at: None,
         notify_error: Some(s("connection refused")),
+        reading: None,
     };
     alert_state::put(pg, &firing).await.unwrap();
     alert_state::put(
@@ -1078,6 +1098,7 @@ async fn checkpoint_rows() {
             resolved_at: Some(t(DAY_START + 60)),
             notified_at: Some(t(DAY_START + 61)),
             notify_error: None,
+            reading: Some(12),
             ..firing.clone()
         },
     )
@@ -1087,11 +1108,12 @@ async fn checkpoint_rows() {
         dump(pg, "alert_state").await,
         [
             "(DiskLow,critical,resolved,\"2026-12-09 00:00:00+00\",\"4% free\",\"2026-12-09 00:01:00+00\",\
-             \"2026-12-09 00:01:01+00\",)"
+             \"2026-12-09 00:01:01+00\",,12)"
         ]
     );
 
-    // backup_proof: a failed proof marks the chain, a passing one keeps the mark, a new base clears it.
+    // backup_proof: a failed proof marks the chain and a passing one keeps the mark; the mark of a PostgreSQL file ends
+    // with a good copy of it; the next backup ends every mark.
     let chain_bad = || async {
         pg.query_one(
             "SELECT result, chain_bad FROM backup_proof WHERE tbl = 'events' AND partition = '202612'",
@@ -1128,19 +1150,34 @@ async fn checkpoint_rows() {
         (r.get::<_, String>(0), r.get::<_, bool>(1)),
         (s("ok"), true)
     );
-    assert!(
-        backup_proof::clear_chain_bad(pg, "events", "202612")
-            .await
-            .unwrap()
-    );
-    assert!(
-        !backup_proof::clear_chain_bad(pg, "events", "202612")
-            .await
-            .unwrap()
-    );
+    let file = Proof {
+        tbl: s("pg:job"),
+        partition: String::new(),
+        ..proof.clone()
+    };
+    let marks = || async {
+        pg.query_one(
+            "SELECT string_agg(tbl, ',' ORDER BY tbl) FROM backup_proof WHERE chain_bad",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, Option<String>>(0)
+    };
+    backup_proof::put(pg, &file).await.unwrap();
+    assert_eq!(marks().await.as_deref(), Some("events,pg:job"));
+    let good = Proof {
+        result: backup_proof::Outcome::Ok,
+        ..file.clone()
+    };
+    backup_proof::put(pg, &good).await.unwrap();
+    assert_eq!(marks().await.as_deref(), Some("events"));
+    backup_proof::put(pg, &file).await.unwrap();
+    backup_proof::end_marks(pg).await.unwrap();
+    assert_eq!(marks().await, None);
     backup_proof::put(pg, &ok).await.unwrap();
-    assert!(!chain_bad().await.get::<_, bool>(1));
-    assert_eq!(dump(pg, "backup_proof").await.len(), 1);
+    assert_eq!(marks().await, None);
+    assert_eq!(dump(pg, "backup_proof").await.len(), 2);
 
     // Hostile: a partition id of 10,000 bytes that do not compress is past the largest key that the index takes.
     let before = dump(pg, "backup_proof").await;
@@ -1218,6 +1255,7 @@ fn tick(mark: &str, at: u64) -> Vec<Alert> {
             resolved_at: None,
             notified_at: Some(t(at + 1)),
             notify_error: None,
+            reading: i64::try_from(at).ok(),
         })
         .to_vec()
 }

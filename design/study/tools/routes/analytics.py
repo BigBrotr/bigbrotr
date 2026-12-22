@@ -24,7 +24,7 @@ DOCS = W.doc("")[:-1]
 LATEST = "the last state"                               # the fact of a month table (api.md#cut), on each of its pages
 # the time of the NIP-11 document of relay.damus.io: the one the relay page's NIP-11 block shows
 NIP11_AT = R.NIP11_AT
-RESTART = "docker compose restart collect"              # a change of [collect] applies when collect restarts (config.md#reload)
+APPLY = "bigbrotr config env && docker compose up -d"      # the one way to apply a change (config.md#reload)
 
 
 def page(file, route, title, body, json=None, cli=None, state=None, **kw):
@@ -440,10 +440,10 @@ def dc_meta_page():
                     "<code>meta</code> a request is kept without its tags, so no target is known and no relay can be "
                     "judged. It is not a count of 0.",
                     f"To measure it: raise kinds {d(5)} and {d(62)} to <code>lean</code> in <code>[collect.kinds]</code> "
-                    "and restart collect; requests stored from then on keep their tags. <code>refetch</code> then brings "
+                    "and apply the change; requests stored from then on keep their tags. <code>refetch</code> then brings "
                     "the tags of the requests already stored, and the next monthly run counts them.",
                     ways=['[collect.kinds] "5" = "lean"', '[collect.kinds] "62" = "lean"', "bigbrotr config check",
-                          RESTART, "bigbrotr refetch --kind 5", "bigbrotr refetch --kind 62"])
+                          APPLY, "bigbrotr refetch --kind 5", "bigbrotr refetch --kind 62"])
     form = ST.change_block("/stats/deletion-compliance", dc_form(), span=12)
     return ST.qpage("stats-deletion-compliance-meta.html", "/stats/deletion-compliance", DC_Q, "removal", json=DC_JSON,
                     cli=f"bigbrotr stats {DC_CLI}", facts=DC_FACTS, note=note, meaning_=DC_MEANING, main=[form],
@@ -715,9 +715,9 @@ def sa_list_page():
                     f"relays this installation collects, each has only {n(2)} others, so no event can be expected on "
                     "any of them. It is not a count of 0 missing events.",
                     f"To measure it: collect at least {n(4)} relays, by URL in <code>[collect] relays</code> or every "
-                    "active relay of the registry, then restart collect and census. Sessions from then on count.",
+                    "active relay of the registry, then apply the change. Sessions from then on count.",
                     ways=['[collect] relays = "discovered"', "bigbrotr config check",
-                          "docker compose restart collect census"])
+                          APPLY])
     rows = "".join(f"<li>{host(u)}</li>" for u in LIST3)
     lst = W.block("list", f"The {n(3)} relays this installation collects", f'<ul class="plain">{rows}</ul>'
                   + W.cap("A relay outside the list: not collected."), span=8,
@@ -736,9 +736,9 @@ def spread_not_recorded_page():
     note = W.notice("note", f"Not recorded: provenance was off in {d(S.MONTH)}",
                     f"Provenance is <code>off</code> since {W.day('2026-10-14')}, so this installation keeps no sighting "
                     "and no arrival time: the spread of an event across relays was not recorded. It is not a spread of 0.",
-                    "Turning provenance on records arrivals from the restart of collect on; it cannot bring back the "
+                    "Turning provenance on records arrivals from the apply of the change on; it cannot bring back the "
                     "months before.",
-                    ways=['[collect] provenance = "all"', "bigbrotr config check", RESTART])
+                    ways=['[collect] provenance = "all"', "bigbrotr config check", APPLY])
     form = ST.change_block("/stats/arrival-spread", spread_fields(), span=12)
     return ST.qpage("stats-arrival-spread-not-recorded.html", "/stats/arrival-spread", SPREAD_Q, "speed", json=SPREAD_JSON,
                     cli=f"bigbrotr stats {SPREAD_CLI}", facts=SPREAD_FACTS, note=note, meaning_=SPREAD_MEANING, main=[form],

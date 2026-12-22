@@ -8,22 +8,27 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The URL rules v1 of the relay lists and the vanish requests, and the level of a kind in a `config_log` row.
+bigbrotr-core.workspace = true
 bigbrotr-store.workspace = true
 clap.workspace = true
 # The query that `Store::job_query` opens and the row traits of a read; never a client of its own
 # (docs/spec/code.md#dependency-rules, rule 7).
 clickhouse.workspace = true
-# The values of the named parameters of a statement.
+serde.workspace = true
+# The values of the named parameters of a statement, and its inline rows.
 serde_json.workspace = true
-# The wait for the go-ahead of the governor.
-tokio = { workspace = true, features = ["time"] }
+# The wait for the go-ahead of the governor, and the connection of a job session.
+tokio = { workspace = true, features = ["rt", "time"] }
+# The session that holds the job locks (docs/spec/data.md#postgresql, "Job lock").
+tokio-postgres.workspace = true
 
 [dev-dependencies]
+# Signed events for the epochs of the closure test.
+bigbrotr-replay.workspace = true
 # TempDb (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-# The session of a test that writes the `governor` row as collect does.
-tokio-postgres.workspace = true
 
 [lints]
 workspace = true

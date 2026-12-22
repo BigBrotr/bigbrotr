@@ -90,6 +90,40 @@ async fn schema_md_is_fresh() {
     );
 }
 
+// Property: the views whose section of SCHEMA.md says `Slow:` are those that the question page of the SQL reference
+// marks slow, and each of them is a scan view. Source of truth: the table of docs/spec/api.md#sql-questions.
+#[test]
+fn slow_views_are_those_of_the_question_page() {
+    let api = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/api.md");
+    let api = std::fs::read_to_string(api).unwrap();
+    let page = api.split("<a id=\"sql-questions\"></a>").nth(1).unwrap();
+    let page = page.split("<a id=").next().unwrap();
+    let mut marked: Vec<String> = Vec::new();
+    for line in page.lines() {
+        let cells: Vec<&str> = line.split(" | ").collect();
+        if let [_, views, speed, _] = cells.as_slice()
+            && speed.starts_with("slow: ")
+        {
+            let names = views.split('`').filter(|w| w.starts_with("bb."));
+            marked.extend(names.map(str::to_owned));
+        }
+    }
+    marked.sort();
+    marked.dedup();
+    let text = committed();
+    let slow: Vec<String> = text
+        .split("\n## ")
+        .skip(1)
+        .filter(|section| section.contains("Slow: "))
+        .map(|section| {
+            assert!(section.contains("\n\nScan view.\n\n"), "{section}");
+            section.lines().next().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(slow, marked);
+    assert_eq!(slow, ["bb.event", "bb.session", "bb.sighting"]);
+}
+
 // Property (restricted): the user reader, with only its grants, reads the same views as the admin user, and `bb.` and
 // `bigbrotr.` in a comment read as the migration wrote them, not as the names of the test database. A user that may
 // read the ledger and no view gets the refusal of the engine, never a short reference. Source of truth: the admin
@@ -232,7 +266,7 @@ async fn hostile_comments_stay_in_their_cell() {
     };
     assert_eq!(
         section("hostile"),
-        "## bb.hostile\n\nScan view: slow: always with a kind and a time range.\n\n\
+        "## bb.hostile\n\nScan view.\n\n\
          \\- starts a list \\| ends a cell\n\n\
          | Column | Type | Comment |\n|---|---|---|\n\
          | a\\|b | String | x \\| y<br># not a heading<br>\\`\\`\\`<br>&lt;!-- rest |\n\
@@ -240,7 +274,7 @@ async fn hostile_comments_stay_in_their_cell() {
     );
     assert_eq!(
         section("bare"),
-        "## bb.bare\n\nScan view: slow: always with a kind and a time range.\n\nNo comment.\n\n\
+        "## bb.bare\n\nScan view.\n\nNo comment.\n\n\
          | Column | Type | Comment |\n|---|---|---|\n| a | UInt8 | No comment. |\n"
     );
     assert!(section("lookup_bare").starts_with(

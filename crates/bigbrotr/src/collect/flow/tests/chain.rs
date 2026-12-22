@@ -2,7 +2,8 @@
 //! months"; docs/spec/flow.md#cold-quota): actors on replay relays, the admission stage, the governor and the steering
 //! of `governed_flow`, and the chain with collect's inputs. The chain clock is a `testkit::Manual` that the test moves:
 //! a cold buffer ages only when the test says so, so a buffer that went out before 300 s of that clock went out by a
-//! quota, never by its age.
+//! quota, never by its age. The 10 s and the 60 s of the live pause limit pass on a clock of the actors that the test
+//! moves (`Moved`).
 
 use bigbrotr_replay::ServedLog;
 
@@ -73,6 +74,20 @@ async fn epoch(role: &mut Role, clock: &Manual) {
     let due = (*clock.deadline().borrow()).unwrap_or_else(|| clock.now());
     clock.set(due.max(clock.now()));
     role.acks.changed().await.expect("the chain ended");
+}
+
+/// The most that the test moves the clock of the actors: a report that needs more never comes. That clock starts as far
+/// before the wall clock, so no session ends after the W of the stage.
+const ACTORS_LIMIT: Duration = Duration::from_secs(3_600);
+
+/// Ends when nothing else came for `POLL`; then 1 s of the actors has passed.
+async fn second(actors: &Moved) {
+    tokio::time::sleep(POLL).await;
+    actors.forward(Duration::from_secs(1));
+    assert!(
+        actors.now() < ACTORS_LIMIT,
+        "an hour of the actors and no end"
+    );
 }
 
 /// Records each cold value that the writer published and the test saw, until the writer ends.
@@ -309,16 +324,16 @@ async fn cold_total_holds_history() {
     }
 }
 
-// chain::cold_relay_quota_ends_only_its_live. Property: one replay relay sends events of all 242 partitions live
-// beside 3 relays of the current month: only it reaches 32 MB of cold bytes and stops its reads; its live session
-// ends by the pause limit and, once its rows went out and it read again, also after it filled its quota a second time,
-// it asks its gap as `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#epoch (32 MB
-// per relay; a pause over 10 s in 60 s ends the live session and the gap returns as `req`), docs/spec/collect.md#live
-// (rules 2 and 4: the restart after 60 s of reading, the gap from the end of live coverage − 120 s); the replay log of
-// the relays (the old-month bytes each sent, the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand:
-// 242 × 10 events of 16 kB are 38.7 MB, over 32 MB, and 64 more are 1 MB, over the 4 months of 11 events (0.7 MB)
-// that the last epoch of a drain takes. Hostile: the relay of 242 months, which sends more of them once it is read
-// again. Restricted: the total quota is the largest, so only the quota of one relay holds.
+// chain::cold_relay_quota_ends_only_its_live. Property: one replay relay sends events of all 242 partitions live beside
+// 3 relays of the current month: only it reaches 32 MB of cold bytes and stops its reads; its live session ends by the
+// pause limit and, once its rows went out and it read again, also after it filled its quota a second time, it asks its
+// gap as `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#epoch (32 MB per relay; a
+// pause over 10 s in 60 s ends the live session and the gap returns as `req`), docs/spec/collect.md#live (rules 2 and
+// 4: the restart after 60 s of reading, the gap from the end of live coverage − 120 s), on the clock of the test, moved
+// by 1 s at a time; the replay log of the relays (the old-month bytes each sent, the `REQ` of the gap) and `sessions
+// FINAL` by SQL; the sizes by hand: 242 × 10 events of 16 kB are 38.7 MB, over 32 MB, and 64 more are 1 MB, over the 4
+// months of 11 events (0.7 MB) that the last epoch of a drain takes. Hostile: the relay of 242 months, which sends more
+// of them once it is read again. Restricted: the total quota is the largest, so only the quota of one relay holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_relay_quota_ends_only_its_live() {
     const SIZE: usize = 16_000;
@@ -340,14 +355,15 @@ async fn cold_relay_quota_ends_only_its_live() {
     .unwrap();
     let relays = relays(&db, &net, 4).await;
     let hostile = relays[0].0;
-    let clock = Manual::new(now_ms());
+    let actors = Moved::new(now_ms() - i64::try_from(ACTORS_LIMIT.as_millis()).unwrap());
+    let clock = Manual::new(actors.unix_ms());
     let wiring = Wiring {
         hot: Hot::History(std::collections::BTreeSet::new()),
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(clock.clone()),
         stage: Arc::new(store_chain::Wall),
         checks: false,
-        table: None,
+        table: actors.wiring(),
     };
     let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
     let (seen, watcher) = watch_cold(&role);
@@ -357,7 +373,7 @@ async fn cold_relay_quota_ends_only_its_live() {
     all_live(&mut role, &relays).await;
 
     // The current month on the 3 others, before and after the hostile relay fills its quota.
-    let now_s = wall_s();
+    let now_s = u64::try_from(actors.unix_ms() / 1_000).unwrap();
     for i in 1..4 {
         for e in synthetic_at(5, now_s) {
             net.publish(i, e);
@@ -372,13 +388,29 @@ async fn cold_relay_quota_ends_only_its_live() {
         }
     }
     let live_end = |s: &Saw| s.method == Method::Live && s.status != Status::Open;
-    let ended = until(
-        &mut role.saw,
-        "the live session of the hostile relay ends",
-        |s| live_end(s) && s.relay == hostile,
-        |s| live_end(s) && s.relay != hostile,
-    )
-    .await;
+    let full = |c: &ColdBytes| {
+        c.relays
+            .get(&hostile)
+            .is_some_and(|&b| b >= config::COLD_PER_RELAY)
+    };
+    let mut cold = role.cold.clone();
+    cold.wait_for(full).await.expect("the writer ended");
+    let ended = {
+        let end = until(
+            &mut role.saw,
+            "the live session of the hostile relay ends",
+            |s| live_end(s) && s.relay == hostile,
+            |s| live_end(s) && s.relay != hostile,
+        );
+        let mut end = std::pin::pin!(end);
+        loop {
+            tokio::select! {
+                s = &mut end => break s,
+                () = second(&actors) => {}
+            }
+        }
+    };
+    let ended_at = actors.now();
     assert_eq!(ended.status, Status::Interrupted);
     assert!(
         role.cold.borrow().relays[&hostile] >= config::COLD_PER_RELAY,
@@ -395,18 +427,14 @@ async fn cold_relay_quota_ends_only_its_live() {
     // of reading, and asks its gap as `req`. The frames that it sent before its reads stopped come in once they start
     // again, so they can fill its quota again at any time; and once it reads again, it sends one more event of each of
     // 64 months, which fills it again for sure. So each time it holds 32 MB the clock moves on by 300 s and epochs go
-    // out until it holds less.
-    let mut cold = role.cold.clone();
+    // out until it holds less. The time of the actors passes until the relay has a new `REQ`: an answer to it has all
+    // the time of the host.
+    let asked = net.counters(0).reqs.len();
     let mut again = false;
     let mut since = None;
     let mut reopened = false;
     while since.is_none() || !reopened {
-        let held = cold
-            .borrow_and_update()
-            .relays
-            .get(&hostile)
-            .is_some_and(|&b| b >= config::COLD_PER_RELAY);
-        if held {
+        if full(&cold.borrow_and_update()) {
             clock.set(clock.now() + COLD_AGE_MS);
             epoch(&mut role, &clock).await;
             continue;
@@ -426,6 +454,7 @@ async fn cold_relay_quota_ends_only_its_live() {
                 changed.expect("the writer ended");
                 None
             }
+            () = second(&actors), if net.counters(0).reqs.len() == asked => None,
         };
         let Some(s) = next else {
             continue;
@@ -439,7 +468,10 @@ async fn cold_relay_quota_ends_only_its_live() {
                 let f: serde_json::Value = serde_json::from_str(&s.filter).unwrap();
                 since = f["since"].as_u64();
             }
-            Method::Live => reopened = true,
+            Method::Live => {
+                assert!(actors.now() - ended_at >= Duration::from_secs(60));
+                reopened = true;
+            }
             _ => {}
         }
     }
