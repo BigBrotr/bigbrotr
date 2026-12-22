@@ -187,11 +187,12 @@ async fn collect_rows_are_checks() {
 // evidence::open_row_fields. Property: the `open` row of each dial outcome holds the fields that
 // docs/spec/census.md#check-result names for it: `ok` with the phases, the address and its family, and `cdn` for an
 // address inside a range of the CDN list; `fail` `timeout` when the upgrade gets no answer, with its TCP phase; `tls`
-// when the answer to the `ClientHello` is no TLS; `port-closed`; `http` 503 with no `Retry-After`; `http` 429 with
-// `retry_after` kept; `http` 403 with `cf_mitigated`, `server` and `via` kept; `host_sockets` the sockets of collect to
-// the host when the dial started. Source of truth: the case table (each listener and mode made here, the CDN range of
-// the fixture); docs/spec/collect.md#backoff. Hostile: the refusals, the silent listener, the HTTP answer to TLS. Race:
-// the second relay of host h0 dials once the first holds its live socket.
+// when the answer to the `ClientHello` is no TLS; `port-closed`; `dns` for a name that does not exist; `http` 503 with
+// no `Retry-After`; `http` 429 with `retry_after` kept; `http` 403 with `cf_mitigated`, `server` and `via` kept; the
+// address, family and `cdn` also on a `fail` after TCP connected, none on `port-closed` and `dns`; `host_sockets` the
+// sockets of collect to the host when the dial started. Source of truth: the case table (each listener and mode made
+// here, the CDN ranges of the fixture); docs/spec/collect.md#backoff. Hostile: the refusals, the silent listener, the
+// HTTP answer to TLS. Race: the second relay of host h0 dials once the first holds its live socket.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn open_row_fields() {
     let db = TempDb::new().await;
@@ -257,6 +258,7 @@ async fn open_row_fields() {
         ),
         format!("ws://r2{OWN_ADDRESS}:{closed}"),
         format!("wss://r3{OWN_ADDRESS}:{tls}"),
+        format!("ws://r4{NO_NAME}"),
         // A second relay of host h0.
         format!("ws://h0.replay.test:{}", port(2)),
     ];
@@ -265,8 +267,9 @@ async fn open_row_fields() {
         relays.push(registered(&db, url).await);
     }
     let cdn = CdnRanges::parse(&format!(
-        "{}/32 testcdn https://cdn.example/ranges\n",
-        relay_ip(0)
+        "{}/32 testcdn https://cdn.example/ranges\n{}/32 testcdn https://cdn.example/ranges\n",
+        relay_ip(0),
+        relay_ip(3)
     ))
     .unwrap();
     let clock: Arc<dyn bigbrotr_net::addr::Clock> =
@@ -285,19 +288,19 @@ async fn open_row_fields() {
         },
     )
     .await;
-    for (id, url, host) in &relays[..8] {
+    for (id, url, host) in &relays[..9] {
         role.spawn_on(*id, url, *host);
     }
     let socket = |k: usize| role.status(relays[k].0).socket;
     use net_status::Socket::{Backoff, Connected, Refused};
     let want = [
-        Connected, Backoff, Refused, Refused, Connected, Backoff, Backoff, Backoff,
+        Connected, Backoff, Refused, Refused, Connected, Backoff, Backoff, Backoff, Backoff,
     ];
     reached("each dial of the case table has its outcome", || async {
-        (0..8).all(|k| socket(k) == want[k])
+        (0..9).all(|k| socket(k) == want[k])
     })
     .await;
-    let (second, url, host) = &relays[8];
+    let (second, url, host) = &relays[9];
     role.spawn_on(*second, url, *host);
     reached("the second relay of host h0 is live", || async {
         role.status(*second).socket == Connected
@@ -321,7 +324,7 @@ async fn open_row_fields() {
     }
     let field = |k: usize, f: &str| first[k][f].clone();
     let v = |s: &str| Value::from(s);
-    // ok: the phases of a ws:// dial (no TLS) and the address used; cdn only inside the fixture range.
+    // ok: the phases of a ws:// dial (no TLS) and the address used; cdn only inside the fixture ranges.
     for (k, ip, cdn) in [
         (0, "::ffff:127.0.0.1", ""),
         (4, "::ffff:127.0.1.1", "testcdn"),
@@ -339,10 +342,19 @@ async fn open_row_fields() {
         assert_eq!(r["tls_ms"], Value::Null, "{r}");
         assert_eq!(r["host_sockets"], Value::from(0), "{r}");
     }
-    // fail: the reason of the closed list, no address, and the kept answer of an HTTP status other than 101.
+    // fail: the reason of the closed list, the address when TCP connected, and the kept answer of an HTTP status other
+    // than 101.
+    let shared = Some("::ffff:127.0.0.1");
     let failures = [
-        (1, "http", Some(503), [None, None, None, None]),
-        (2, "http", Some(429), [Some("600"), None, None, None]),
+        (1, "http", Some(503), [None; 4], shared, ""),
+        (
+            2,
+            "http",
+            Some(429),
+            [Some("600"), None, None, None],
+            shared,
+            "",
+        ),
         (
             3,
             "http",
@@ -353,12 +365,22 @@ async fn open_row_fields() {
                 Some("cloudflare"),
                 Some("1.1 front"),
             ],
+            shared,
+            "",
         ),
-        (5, "timeout", None, [None; 4]),
-        (6, "port-closed", None, [None; 4]),
-        (7, "tls", None, [None; 4]),
+        (5, "timeout", None, [None; 4], Some("::ffff:127.0.1.2"), ""),
+        (6, "port-closed", None, [None; 4], None, ""),
+        (
+            7,
+            "tls",
+            None,
+            [None; 4],
+            Some("::ffff:127.0.1.4"),
+            "testcdn",
+        ),
+        (8, "dns", None, [None; 4], None, ""),
     ];
-    for (k, reason, status, kept) in failures {
+    for (k, reason, status, kept, ip, cdn) in failures {
         let r = &first[k];
         assert_eq!(
             (&r["status"], &r["reason"]),
@@ -378,7 +400,11 @@ async fn open_row_fields() {
         assert_eq!(got, want, "{r}");
         assert_eq!(
             (&r["family"], &r["ip"], &r["cdn"]),
-            (&Value::Null, &Value::Null, &v("")),
+            (
+                &ip.map_or(Value::Null, |_| v("v4")),
+                &ip.map_or(Value::Null, v),
+                &v(cdn)
+            ),
             "{r}"
         );
     }
@@ -392,7 +418,7 @@ async fn open_row_fields() {
         "{}",
         first[7]
     );
-    assert_eq!(field(8, "host_sockets"), Value::from(1), "{}", first[8]);
+    assert_eq!(field(9, "host_sockets"), Value::from(1), "{}", first[9]);
 }
 
 // evidence::read_row_answers. Property: the `read` row of a new live connection holds the first answer to its live

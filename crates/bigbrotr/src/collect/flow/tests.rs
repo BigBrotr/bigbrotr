@@ -55,8 +55,14 @@ struct Loopback;
 /// socket caps of one address hold no relay back when a test runs many.
 const OWN_ADDRESS: &str = ".own.test";
 
+/// `Loopback` answers that a name with this end does not exist.
+const NO_NAME: &str = ".none.test";
+
 impl Resolve for Loopback {
     async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        if host.ends_with(NO_NAME) {
+            return Err(Dns::NoName);
+        }
         let own = host
             .strip_suffix(OWN_ADDRESS)
             .and_then(|h| h.strip_prefix('r'))

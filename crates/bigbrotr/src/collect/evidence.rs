@@ -48,11 +48,11 @@ impl Evidence {
                 Err(_) => self.waits.remove(&d.relay),
             };
         }
-        let cdn = d
-            .outcome
-            .as_ref()
-            .ok()
-            .and_then(|o| self.table.cdn(o.peer.ip()));
+        let peer = match &d.outcome {
+            Ok(o) => Some(o.peer),
+            Err(u) => u.peer,
+        };
+        let cdn = peer.and_then(|p| self.table.cdn(p.ip()));
         open_row(d, host, cdn)
     }
 
@@ -71,7 +71,8 @@ impl Evidence {
 }
 
 /// The `open` row of one dial: `ok` with its phases, address, family and `cdn`, or `fail` with its reason, its phases
-/// up to the failure and, for an answer other than `101`, its status and kept headers.
+/// up to the failure, the address, family and `cdn` when TCP connected and, for an answer other than `101`, its status
+/// and kept headers.
 pub(super) fn open_row(d: &Dial, host: u32, cdn: Option<&str>) -> CheckRow {
     let host_sockets = u16::try_from(d.host_sockets).unwrap_or(u16::MAX);
     let open = match &d.outcome {
@@ -85,6 +86,8 @@ pub(super) fn open_row(d: &Dial, host: u32, cdn: Option<&str>) -> CheckRow {
         Err(u) => Open {
             failure: Some(u.reason),
             phases: u.phases,
+            peer: u.peer.map(|p| p.ip()),
+            cdn: cdn.map(str::to_owned),
             kept: u.kept.clone(),
             host_sockets,
             ..Open::default()
@@ -232,7 +235,7 @@ mod tests {
         e.dial(&dial(Kind::Other, Ok(opened([203, 0, 113, 9]))), 5);
         assert_eq!(e.answered(RelayId(7), 5, Some(1), &FirstAnswer::Eose), None);
 
-        // A refusal keeps its status and headers; an IPv6 peer gives v6.
+        // A refusal keeps its status, its headers and the address it reached; an IPv6 peer gives v6.
         let refused = Err(Unopened {
             reason: DialError::Http(429),
             kept: Kept {
@@ -242,7 +245,7 @@ mod tests {
                 via: Some("1.1 proxy".into()),
             },
             phases: Phases::default(),
-            peer: None,
+            peer: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 443))),
         });
         let r = e.dial(&dial(Kind::Other, refused), 5);
         assert_eq!(
@@ -256,6 +259,10 @@ mod tests {
                 r.via.as_deref()
             ),
             (Some("600"), Some("nginx"), Some("1.1 proxy"))
+        );
+        assert_eq!(
+            (r.family, r.ip),
+            (Some(RowFamily::V6), Some(Ipv6Addr::LOCALHOST))
         );
         let v6 = Ok(Opened {
             peer: SocketAddr::from((Ipv6Addr::LOCALHOST, 443)),
