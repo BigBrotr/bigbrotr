@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::catch_all::Tester;
-use bigbrotr_census::checks::{self as census_checks, Checked, Checks, Net, OPEN_READ_MS};
+use bigbrotr_census::checks::{Checked, Checks, Net, OPEN_READ_MS};
 use bigbrotr_census::cycle::Held;
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_core::RelayId;
@@ -29,7 +29,7 @@ use bigbrotr_replay::{At, Config, Handle, Header, Hostile, Rate, Refusal, Server
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{CheckKind, CheckRow, Family, RoundRow, Tcp};
-use clock::Virtual;
+use clock::{Going, STILL, Virtual};
 use tokio::sync::{mpsc, watch};
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
@@ -218,7 +218,7 @@ mod monitor {
         }
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer, None);
+        let mut census = Checks::new(&dialer, STILL, None);
         let store = db.store_as("census").await;
 
         let close = async {
@@ -229,7 +229,8 @@ mod monitor {
             }
             net.closed(3, "auth-required: this relay is for members");
         };
-        let (checked, ()) = tokio::join!(census.round(&store, &clock, T0, T0 + PERIOD), close);
+        let going = Going(&clock);
+        let (checked, ()) = tokio::join!(census.round(&store, &going, T0, T0 + PERIOD), close);
         let checked = checked.unwrap();
         let rows = by_relay(&checked);
         let of = |i: usize| {
@@ -375,8 +376,8 @@ mod monitor {
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, cdn).await;
         let store = db.store_as("census").await;
-        let checked = Checks::new(&dialer, None)
-            .round(&store, &clock, T0, T0 + PERIOD)
+        let checked = Checks::new(&dialer, STILL, None)
+            .round(&store, &Going(&clock), T0, T0 + PERIOD)
             .await
             .unwrap();
         let rows = by_relay(&checked);
@@ -501,10 +502,15 @@ mod counters {
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
         let store = db.store_as("census").await;
-        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock, STILL)
+            .await
+            .unwrap();
 
-        let mut run = Checks::new(&dialer, None);
-        let checked = run.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
+        let mut run = Checks::new(&dialer, STILL, None);
+        let checked = run
+            .round(&store, &Going(&clock), T0, T0 + PERIOD)
+            .await
+            .unwrap();
         assert_eq!(checked.rows.len(), 24);
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
         net.set_hostile(0, Some(refuse(429))).unwrap();
@@ -516,7 +522,7 @@ mod counters {
                 .map(|k| T0 + p * PERIOD + k * MIN)
                 .find(|s| {
                     ids.iter().enumerate().all(|(j, id)| {
-                        census_checks::due(*id, OPEN_READ_MS, *s, s + MIN) == (j == i)
+                        STILL.point(*id, OPEN_READ_MS, *s, s + MIN).is_some() == (j == i)
                     })
                 })
                 .unwrap()
@@ -525,11 +531,11 @@ mod counters {
         // period after it.
         for (i, slice, mut census) in [
             (11, alone(11, 1), run),
-            (0, alone(0, 2), Checks::new(&dialer, None)),
+            (0, alone(0, 2), Checks::new(&dialer, STILL, None)),
         ] {
             clock.set(slice);
             let checked = census
-                .round(&store, &clock, slice, slice + MIN)
+                .round(&store, &Going(&clock), slice, slice + MIN)
                 .await
                 .unwrap();
             let rows = by_relay(&checked);
@@ -605,7 +611,7 @@ mod cadence {
         }
         let (unknown, up) = (ids[0], ids[1]);
         // The slices of two periods from `from` on with the offset of `unknown` (`own`) or of neither relay.
-        let is_due = |r: RelayId, s: i64| census_checks::due(r, OPEN_READ_MS, s, s + SLICE);
+        let is_due = |r: RelayId, s: i64| STILL.point(r, OPEN_READ_MS, s, s + SLICE).is_some();
         let slices = |from: i64| (0..12).map(move |k| from + k * SLICE);
         let quiet = |from: i64| -> Vec<i64> {
             slices(from)
@@ -620,12 +626,12 @@ mod cadence {
         let later = quiet(own + SLICE);
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer, None);
+        let mut census = Checks::new(&dialer, STILL, None);
         let store = db.store_as("census").await;
         let round = async |census: &mut Checks<'_, Fixed>, started: i64| {
             clock.set(started);
             census
-                .round(&store, &clock, started, started + SLICE)
+                .round(&store, &Going(&clock), started, started + SLICE)
                 .await
                 .unwrap()
         };
@@ -673,14 +679,14 @@ mod cadence {
             .unwrap();
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer, None);
+        let mut census = Checks::new(&dialer, STILL, None);
         let store = db.store_as("census").await;
         let skip = (CheckStatus::Skip, Some(CheckReason::Monitor));
         for k in 0..3 {
             let started = T0 + k * SLICE;
             clock.set(started);
             let checked = census
-                .round(&store, &clock, started, started + SLICE)
+                .round(&store, &Going(&clock), started, started + SLICE)
                 .await
                 .unwrap();
             let got: Vec<(CheckStatus, Option<CheckReason>)> =
@@ -736,7 +742,7 @@ mod cadence {
         .unwrap();
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer, None);
+        let mut census = Checks::new(&dialer, STILL, None);
         let store = db.store_as("census").await;
         let step = 15 * MIN;
         let mut checked: Vec<i64> = Vec::new();
@@ -744,7 +750,7 @@ mod cadence {
             let started = T0 + k * step;
             clock.set(started);
             let c = census
-                .round(&store, &clock, started, started + step)
+                .round(&store, &Going(&clock), started, started + step)
                 .await
                 .unwrap();
             assert!(c.rows.iter().all(|r| r.relay == down.0), "{:?}", c.rows);
@@ -790,13 +796,18 @@ mod dial {
         relay(&db, &format!("ws://{host}:{}", v4.port()), "active", "up").await;
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer, None);
+        let mut census = Checks::new(&dialer, STILL, None);
         let store = db.store_as("census").await;
         let mut opens = Vec::new();
         for k in 0..3 {
             clock.set(T0 + k * PERIOD);
             let checked = census
-                .round(&store, &clock, T0 + k * PERIOD, T0 + (k + 1) * PERIOD)
+                .round(
+                    &store,
+                    &Going(&clock),
+                    T0 + k * PERIOD,
+                    T0 + (k + 1) * PERIOD,
+                )
                 .await
                 .unwrap();
             opens.extend(
@@ -873,9 +884,11 @@ mod host {
         let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer, None);
+        let mut census = Checks::new(&dialer, STILL, None);
         let store = db.store_as("census").await;
-        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock, STILL)
+            .await
+            .unwrap();
 
         let slice = 5 * MIN;
         let mut budget = Vec::new();
@@ -900,7 +913,7 @@ mod host {
             }
             clock.set(started);
             let checked = census
-                .round(&store, &clock, started, started + slice)
+                .round(&store, &Going(&clock), started, started + slice)
                 .await
                 .unwrap();
             let number = u32::try_from(k + 1).unwrap();
@@ -1027,7 +1040,7 @@ async fn pause_rounds() {
         .unwrap();
     let clock = Manual::new(T0);
     let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-    let mut census = Checks::new(&dialer, None);
+    let mut census = Checks::new(&dialer, STILL, None);
     let store = db.store_as("census").await;
     let paused = [
         (
@@ -1042,7 +1055,10 @@ async fn pause_rounds() {
         ),
     ];
 
-    let checked = census.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
+    let checked = census
+        .round(&store, &Going(&clock), T0, T0 + PERIOD)
+        .await
+        .unwrap();
     let rows = by_relay(&checked);
     assert_eq!(rows[&a.0][0].http_status, Some(429));
     for r in [b, c, other] {
@@ -1065,7 +1081,7 @@ async fn pause_rounds() {
     // 60 s later: both pauses run; nothing reaches either host.
     clock.set(T0 + MIN);
     let checked = census
-        .round(&store, &clock, T0 + MIN, T0 + MIN + PERIOD)
+        .round(&store, &Going(&clock), T0 + MIN, T0 + MIN + PERIOD)
         .await
         .unwrap();
     let rows = by_relay(&checked);
@@ -1081,7 +1097,7 @@ async fn pause_rounds() {
     net.set_hostile(3, None).unwrap();
     clock.set(T0 + 150_000);
     let checked = census
-        .round(&store, &clock, T0 + 150_000, T0 + 150_000 + PERIOD)
+        .round(&store, &Going(&clock), T0 + 150_000, T0 + 150_000 + PERIOD)
         .await
         .unwrap();
     let rows = by_relay(&checked);
@@ -1131,9 +1147,12 @@ mod cycle {
         let cdn = CdnRanges::parse("127.0.0.3/32 testcdn https://cdn.example/ranges\n").unwrap();
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, cdn).await;
-        let mut census = Checks::new(&dialer, None);
+        let mut census = Checks::new(&dialer, STILL, None);
         let store = db.store_as("census").await;
-        let checked = census.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
+        let checked = census
+            .round(&store, &Going(&clock), T0, T0 + PERIOD)
+            .await
+            .unwrap();
         let opens: Vec<&CheckRow> = checked
             .rows
             .iter()
@@ -1142,7 +1161,9 @@ mod cycle {
         assert_eq!(opens.len(), 9);
         assert!(opens.iter().all(|r| r.status == CheckStatus::Ok));
         assert_eq!(opens.iter().filter(|r| r.cdn == "testcdn").count(), 3);
-        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock, STILL)
+            .await
+            .unwrap();
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
 
         let addresses = status::addresses(&store).await.unwrap();
@@ -1193,15 +1214,17 @@ mod scope {
             listed.map(|l| l.iter().map(|i| urls[*i].clone()).collect());
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer, list.as_deref());
+        let mut census = Checks::new(&dialer, STILL, list.as_deref());
         let store = db.store_as("census").await;
-        let held = bigbrotr_census::cycle::start(&store, &clock).await.unwrap();
+        let held = bigbrotr_census::cycle::start(&store, &clock, STILL)
+            .await
+            .unwrap();
         let slice = 5 * MIN;
         for k in 0..6 {
             let started = T0 + k * slice;
             clock.set(started);
             let mut checked = census
-                .round(&store, &clock, started, started + slice)
+                .round(&store, &Going(&clock), started, started + slice)
                 .await
                 .unwrap();
             let seen = std::mem::take(&mut checked.seen);
@@ -1459,8 +1482,11 @@ mod pace {
         let work = async {
             match opens {
                 Opens::Checks => {
-                    let mut census = Checks::new(&dialer, None);
-                    let checked = census.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
+                    let mut census = Checks::new(&dialer, STILL, None);
+                    let checked = census
+                        .round(&store, &Going(&clock), T0, T0 + PERIOD)
+                        .await
+                        .unwrap();
                     let ok =
                         |r: &&CheckRow| r.kind == CheckKind::Open && r.status == CheckStatus::Ok;
                     checked.rows.iter().filter(ok).count()
@@ -1572,7 +1598,7 @@ mod pace {
         }
         let clock = Stepped::new();
         let dialer = net_on(&db, clock.clone(), hosts, CdnRanges::default()).await;
-        let mut census = Checks::new(&dialer, None);
+        let mut census = Checks::new(&dialer, STILL, None);
         let store = db.store_as("census").await;
         let census_clock = Manual::new(T0);
         let reqs = || upgrades_and_reqs(&net);

@@ -41,7 +41,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use clock::Virtual;
+use clock::{STILL, Virtual};
 use common::Canaries;
 
 /// 2026-12-09 22:15:00 UTC, a slice boundary.
@@ -132,7 +132,7 @@ impl Loop {
         listed: Option<Vec<RelayUrl>>,
     ) -> Loop {
         let store = db.store_as("census").await;
-        let held = cycle::start(&store, clock).await.unwrap();
+        let held = cycle::start(&store, clock, STILL).await.unwrap();
         let first = held.first();
         let net = dialer(db, clock, hosts).await;
         let metrics = CensusMetrics::default();
@@ -141,7 +141,7 @@ impl Loop {
         let mut epochs = Epochs::new(rows.clone(), acked.clone(), first);
         let mut canary = Canaries::spawn().await.canary(Fixed);
         let task = tokio::spawn(async move {
-            let mut checks = Checks::new(&net, listed.as_deref());
+            let mut checks = Checks::new(&net, STILL, listed.as_deref());
             cycle::rounds(
                 &store,
                 &held,
@@ -221,7 +221,7 @@ impl Run {
         listed: Vec<RelayUrl>,
     ) -> Run {
         let store = db.store_as("census").await;
-        let held = cycle::start(&store, clock).await.unwrap();
+        let held = cycle::start(&store, clock, STILL).await.unwrap();
         let (first, fields) = (held.first(), held.fields());
         let (stop, stopped) = oneshot::channel();
         let (ticks, ticked) = mpsc::channel(1);
@@ -1382,7 +1382,7 @@ async fn paused_for_a_migration() {
     );
     key_free(&db).await;
     let store = db.store_as("census").await;
-    match cycle::start(&store, &clock).await {
+    match cycle::start(&store, &clock, STILL).await {
         Err(e) => assert_eq!(e.exit_code(), 2, "{e}"),
         Ok(_) => panic!("a census started on a newer schema"),
     }
@@ -1407,7 +1407,11 @@ async fn start_waits_for_migrate() {
     let store = db.store_as("census").await;
     let start = {
         let clock = clock.clone();
-        tokio::spawn(async move { cycle::start(&store, &clock).await.map(|held| (held, store)) })
+        tokio::spawn(async move {
+            cycle::start(&store, &clock, STILL)
+                .await
+                .map(|held| (held, store))
+        })
     };
     open_until(&clock, T0 + TICK_MS).await;
     // The census lock is held and the census waits for its next read: the start cannot end before it.
@@ -1872,9 +1876,9 @@ async fn round_subjects_unknown() {
         .unwrap();
     let clock = Manual::new(T0);
     let store = db.store_as("census").await;
-    let held = cycle::start(&store, &clock).await.unwrap();
+    let held = cycle::start(&store, &clock, STILL).await.unwrap();
     let net = dialer(&db, &clock, names(&["r0", "r1", "r2"])).await;
-    let mut rows = Checks::new(&net, None)
+    let mut rows = Checks::new(&net, STILL, None)
         .round(&store, &clock, T0, T0 + SLICE_MS)
         .await
         .unwrap()

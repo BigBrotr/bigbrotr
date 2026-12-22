@@ -215,6 +215,8 @@ pub struct HostStatus {
     pub conns_day: i64,
     pub requests_day: i64,
     pub refusals_day: i64,
+    /// The live sockets of collect to the host (`connected`).
+    pub sockets: i64,
 }
 
 fn upsert_sql() -> &'static str {
@@ -400,8 +402,26 @@ pub async fn read_url(
     url: &str,
 ) -> Result<Option<Option<RelayStatus>>, Error> {
     let at = "read the relay status row of a URL";
+    of_relay(c, "WHERE r.url = $1", &url, at).await
+}
+
+/// As `read_url`, of the relay `relay` while the census measures it: `None` also in the state `alias` or `blocked`.
+pub async fn read_measured(
+    c: &impl GenericClient,
+    relay: i32,
+) -> Result<Option<Option<RelayStatus>>, Error> {
+    let filter = "WHERE r.id = $1 AND r.state IN ('active', 'dormant')";
+    of_relay(c, filter, &relay, "read the status row of a measured relay").await
+}
+
+async fn of_relay(
+    c: &impl GenericClient,
+    filter: &str,
+    key: &(dyn ToSql + Sync),
+    at: &str,
+) -> Result<Option<Option<RelayStatus>>, Error> {
     let row = c
-        .query_opt(select_sql("WHERE r.url = $1").as_str(), &[&url])
+        .query_opt(select_sql(filter).as_str(), &[key])
         .await
         .map_err(pg_error(at))?;
     row.map(|r| {
@@ -436,7 +456,8 @@ pub async fn read_host(
                coalesce(sum(s.conns_hour) FILTER (WHERE s.hour_start = date_trunc('hour', $2::timestamptz, 'UTC')), 0)::bigint, \
                coalesce(sum(s.conns_day) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
                coalesce(sum(s.requests_day) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
-               coalesce(sum(f.n) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint \
+               coalesce(sum(f.n) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
+               count(*) FILTER (WHERE s.socket = 'connected') \
              FROM relay_status s JOIN relay ON relay.id = s.relay \
              LEFT JOIN LATERAL (SELECT sum(value::bigint) AS n FROM jsonb_each_text(s.refusals_day)) f ON true \
              WHERE relay.host = $1",
@@ -451,6 +472,7 @@ pub async fn read_host(
         conns_day: get(&r, 3, step)?,
         requests_day: get(&r, 4, step)?,
         refusals_day: get(&r, 5, step)?,
+        sockets: get(&r, 6, step)?,
     })
 }
 
@@ -467,15 +489,28 @@ pub async fn pause_host(
     wait: i32,
 ) -> Result<u64, Error> {
     // In SET, `s` is the row before the statement: both columns compare with the old end.
+    let wait_of_the_end = "CASE \
+         WHEN s.refused_until IS NULL OR EXCLUDED.refused_until > s.refused_until THEN EXCLUDED.refused_wait \
+         WHEN EXCLUDED.refused_until = s.refused_until THEN greatest(s.refused_wait, EXCLUDED.refused_wait) \
+         ELSE s.refused_wait END";
+    pause(c, host, at, (until, wait), wait_of_the_end).await
+}
+
+/// `pause_host`, with `wait_sql` for the wait of a row that has a pause already.
+async fn pause(
+    c: &impl GenericClient,
+    host: i32,
+    at: SystemTime,
+    (until, wait): (SystemTime, i32),
+    wait_sql: &str,
+) -> Result<u64, Error> {
     c.execute(
-        "INSERT INTO relay_status AS s (relay, at, socket, attempts, refused_until, refused_wait) \
-         SELECT id, $2, $5, 0, $3, $4 FROM relay WHERE host = $1 ORDER BY id \
-         ON CONFLICT (relay) DO UPDATE SET \
-           refused_until = greatest(s.refused_until, EXCLUDED.refused_until), \
-           refused_wait = CASE \
-             WHEN s.refused_until IS NULL OR EXCLUDED.refused_until > s.refused_until THEN EXCLUDED.refused_wait \
-             WHEN EXCLUDED.refused_until = s.refused_until THEN greatest(s.refused_wait, EXCLUDED.refused_wait) \
-             ELSE s.refused_wait END",
+        &format!(
+            "INSERT INTO relay_status AS s (relay, at, socket, attempts, refused_until, refused_wait) \
+             SELECT id, $2, $5, 0, $3, $4 FROM relay WHERE host = $1 ORDER BY id \
+             ON CONFLICT (relay) DO UPDATE SET \
+               refused_until = greatest(s.refused_until, EXCLUDED.refused_until), refused_wait = {wait_sql}"
+        ),
         &[&host, &at, &until, &wait, &NEW_SOCKET.as_str()],
     )
     .await
@@ -487,10 +522,11 @@ pub async fn pause_host(
 pub const WAIT_403: i32 = 86_400;
 
 /// Writes the pause of the 403 rule of `host` at `at`: `WAIT_403` seconds from `at`, as `pause_host` writes a pause,
-/// so a further 403 renews it and a longer pause stays. Returns the rows written.
+/// so a further 403 renews it. A longer pause stays (a relay can ask for 24 h itself, from its answer on), with the
+/// wait of the rule: the rule holds the host all the same. Returns the rows written.
 pub async fn pause_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Result<u64, Error> {
     let until = at + std::time::Duration::from_secs(WAIT_403.unsigned_abs().into());
-    pause_host(c, host, at, until, WAIT_403).await
+    pause(c, host, at, (until, WAIT_403), "EXCLUDED.refused_wait").await
 }
 
 /// Ends the pause of the 403 rule of `host` that a `pause_403` at or before `at` wrote, in one statement: the rows of

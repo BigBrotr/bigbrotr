@@ -33,7 +33,7 @@ use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::CheckKind;
-use clock::{LongWait, Virtual};
+use clock::{LongWait, STILL, Virtual};
 use tokio::time::Instant as Tick;
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary.
@@ -398,7 +398,7 @@ async fn seeds_once_per_release() {
     .collect();
     let store = db.store_as("census").await;
 
-    let held = cycle::start(&store, &Manual::new(T0)).await.unwrap();
+    let held = cycle::start(&store, &Manual::new(T0), STILL).await.unwrap();
     assert_eq!(held.seed(&list, "0.3.0", T0).await.unwrap(), 2);
     drop(held);
     let rows = |sql: &'static str| {
@@ -445,7 +445,7 @@ async fn seeds_once_per_release() {
     )
     .await
     .unwrap();
-    let held = cycle::start(&store, &Manual::new(T0)).await.unwrap();
+    let held = cycle::start(&store, &Manual::new(T0), STILL).await.unwrap();
     assert_eq!(held.seed(&list, "0.3.0", T0 + MIN).await.unwrap(), 0);
     assert_eq!(
         rows("SELECT url, discovered_source FROM candidate ORDER BY url")
@@ -948,7 +948,7 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
         Duration::from_millis(200),
     );
     // Only the registered relays: a candidate that passes before the round reads the registry is a relay to check too.
-    let mut checks = Checks::new(&dialer, Some(&listed));
+    let mut checks = Checks::new(&dialer, STILL, Some(&listed));
     let tester = Tester::new(&dialer);
     let passes = if matches!(host, Host::RelayFull) {
         1
@@ -1065,7 +1065,7 @@ async fn no_socket_waits_for_room() {
         coordination,
         Duration::from_millis(200),
     );
-    let mut checks = Checks::new(&dialer, None);
+    let mut checks = Checks::new(&dialer, STILL, None);
     // Until `two.test` answers, its check waits for the pace beside the second attempt, which waits for the gap.
     let drive = paused.drive(|sleeping| {
         let answered = |i: usize| {
@@ -1284,7 +1284,7 @@ async fn until(done: impl Fn() -> bool) {
 async fn sockets_read_in_the_turn() {
     let held = Held::new().await;
     let census = &held.census;
-    let mut checks = Checks::new(&census.net, None);
+    let mut checks = Checks::new(&census.net, STILL, None);
     let (holder, checked) = held
         .run(
             checks.round(&census.store, &census.clock, T0, T0 + 5 * MIN),
@@ -1331,7 +1331,7 @@ async fn budget_read_in_the_turn() {
         let hour = T0 + 60 * MIN;
         let pause_end = at(start + 10 * MIN);
         census.clock.set(start);
-        let mut checks = Checks::new(&census.net, None);
+        let mut checks = Checks::new(&census.net, STILL, None);
         let tester = Tester::new(&census.net);
         let [one, two] = &held.candidates;
         let (holder, (checked, tested, attempt, other)) = held
@@ -1407,7 +1407,7 @@ async fn budget_read_in_the_turn() {
 async fn an_ended_round_waits_for_no_turn() {
     let held = Held::new().await;
     let census = &held.census;
-    let mut checks = Checks::new(&census.net, None);
+    let mut checks = Checks::new(&census.net, STILL, None);
     let (holder, ()) = held
         .run(
             async {
@@ -1551,7 +1551,7 @@ async fn a_full_host_stops_no_pass() {
     let count = |row| rows.iter().filter(|r| **r == row).count();
     assert_eq!((count(failed), count(as_it_was)), (59, 10));
 
-    let mut checks = Checks::new(&dialer, None);
+    let mut checks = Checks::new(&dialer, STILL, None);
     let checked = Box::pin(checks.round(&store, &clock, T0, T0 + 5 * MIN)).await;
     assert_eq!(
         opens(&checked.unwrap()),
@@ -1633,7 +1633,7 @@ async fn no_dial_waits_for_the_next_hour() {
         register(&db, &url("two.test", "/a")).await,
         register(&db, &url("two.test", "/b")).await,
     ];
-    let mut checks = Checks::new(&dialer, None);
+    let mut checks = Checks::new(&dialer, STILL, None);
     let checked = Box::pin(checks.round(&store, &clock, T0, T0 + 5 * MIN)).await;
     assert_eq!(
         opens(&checked.unwrap()),

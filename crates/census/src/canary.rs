@@ -1,7 +1,8 @@
 //! The canary and the mass-failure guard (docs/spec/census.md#canary): a round counts only when the network of this
 //! host worked at its end and most of the relays that were `up` did not fail in it together.
 //!
-//! - `pick` chooses the pool of 9 relays each day, and `Pool` gives them in turn, 3 a probe (`first`).
+//! - `Pools` gives the pool of 9 relays at the end of a round (`pick`), and `Pool` whose turn it is, 3 a probe
+//!   (`first`). Both depend on the record and the clock alone, so `census status` shows the pool that the census has.
 //! - `Canary::probe` runs the `open` and the `read` of the checks on them, on addresses that a new resolver gives, and
 //!   says which address families work (`Probe`).
 //! - `guard` reads how the relays that were `up` did in the round.
@@ -34,6 +35,8 @@ use futures_util::future::join_all;
 
 use crate::Error;
 use crate::checks::{Checks, Net, OPEN_READ_MS, Turn, full, system_time};
+use crate::cycle::SLICE_MS;
+use crate::installation::Installation;
 use crate::monitor::{self, Check, Open, Read, Subject};
 use crate::validate::{self, Budget};
 
@@ -50,6 +53,8 @@ pub const WINDOW_MS: i64 = 7 * DAY_MS;
 /// The fewest relays that were `up` and had a round for the guard to speak (start value): in a round of a few relays,
 /// one that stops is more than half of them.
 pub const GUARD_MIN: usize = 10;
+/// The lines of the seed list among which an installation chooses its first pool (start value).
+pub const FIRST_SEEDS: usize = 50;
 const DAY_MS: i64 = 86_400_000;
 /// How far back a round proves that `WINDOW_MS` of rounds exist: the census may have been stopped for weeks.
 const ROUNDS_BACK_MS: i64 = 30 * DAY_MS;
@@ -75,13 +80,19 @@ impl Family {
 }
 
 /// The pool of the day: the `active` clearnet relays of `relays` with the most answered census checks in `counts`, one
-/// per host, at most `POOL`; then, while it is not full, the lines of `seeds` whose host is not in it. Between two
-/// relays with the same answers the one with fewer other results comes first, then the lower id. An empty `counts`
-/// gives the first `POOL` lines of the seed list.
+/// per host, at most `POOL`; then, while it is not full, the lines of `seeds` whose host is not in it: first the first
+/// `FIRST_SEEDS` lines in the order of the installation `of`, so that new installations do not all ask the same 9
+/// relays, then the others. Between two relays with the same answers the one with fewer other results comes first,
+/// then the lower id.
 ///
 /// The seed lines behind a short pool keep an installation of one or two relays from being its own canary: a relay
 /// that stops would then make every round `unknown`, and never be `down`.
-pub fn pick(relays: &[CensusRelay], counts: &[CanaryCount], seeds: &[RelayUrl]) -> Vec<RelayUrl> {
+pub fn pick(
+    relays: &[CensusRelay],
+    counts: &[CanaryCount],
+    of: Installation,
+    seeds: &[RelayUrl],
+) -> Vec<RelayUrl> {
     let mut results: HashMap<RelayId, (u64, u64)> = HashMap::new();
     for c in counts {
         let (answered, other) = results.entry(c.relay).or_default();
@@ -105,13 +116,17 @@ pub fn pick(relays: &[CensusRelay], counts: &[CanaryCount], seeds: &[RelayUrl]) 
         .filter(|r| r.state == RelayState::Dormant)
         .map(|r| &r.url)
         .collect();
+    let (first, others) = seeds.split_at(seeds.len().min(FIRST_SEEDS));
+    let mut first: Vec<&RelayUrl> = first.iter().collect();
+    first.sort_by_key(|url| of.order(url));
     let mut hosts: HashSet<&str> = HashSet::new();
     best.iter()
         .map(|(_, _, r)| &r.url)
         // A `dormant` relay gets one check a day, and no probe.
         .chain(
-            seeds
-                .iter()
+            first
+                .into_iter()
+                .chain(others)
                 .filter(|s| s.network() == Network::Clearnet && !dormant.contains(s)),
         )
         .filter(|url| hosts.insert(url.host()))
@@ -120,16 +135,27 @@ pub fn pick(relays: &[CensusRelay], counts: &[CanaryCount], seeds: &[RelayUrl]) 
         .collect()
 }
 
-/// The relays that a probe can ask, and the one whose turn it is.
+/// The pool at the end of a round, and the relay whose turn it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pool {
     urls: Vec<RelayUrl>,
-    next: usize,
+    turn: usize,
 }
 
 impl Pool {
-    pub fn new(urls: Vec<RelayUrl>) -> Pool {
-        Pool { urls, next: 0 }
+    /// The pool `urls` at `ended_ms`, the end of a round: each slice of the clock moves the turn `first` relays on, so
+    /// a census that starts again and again does not ask the same relays each time.
+    pub fn new(urls: Vec<RelayUrl>, ended_ms: i64) -> Pool {
+        let len = u64::try_from(urls.len()).unwrap_or(1).max(1);
+        let slice = ended_ms
+            .div_euclid(SLICE_MS)
+            .saturating_sub(1)
+            .cast_unsigned();
+        let asks = u64::try_from(first(urls.len())).unwrap_or(1);
+        Pool {
+            turn: usize::try_from((slice % len) * asks % len).unwrap_or(0),
+            urls,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -140,12 +166,74 @@ impl Pool {
         self.urls.is_empty()
     }
 
-    /// Every relay of the pool once, from the one whose turn it is on; the turn goes `asks` relays on.
-    pub fn turn(&mut self, asks: usize) -> Vec<RelayUrl> {
+    /// Every relay of the pool once, from the one whose turn it is on.
+    pub fn turn(&self) -> Vec<RelayUrl> {
         let mut urls = self.urls.clone();
-        urls.rotate_left(self.next);
-        self.next = (self.next + asks) % self.urls.len().max(1);
+        urls.rotate_left(self.turn);
         urls
+    }
+
+    /// The relays that the probe asks first.
+    pub fn now(&self) -> Vec<RelayUrl> {
+        let mut urls = self.turn();
+        urls.truncate(first(urls.len()));
+        urls
+    }
+}
+
+/// What gives the pool of a census: its list, its seed list, and the counts of the UTC day.
+pub struct Pools {
+    listed: Vec<RelayUrl>,
+    seeds: Vec<RelayUrl>,
+    /// The UTC day whose counts were read; empty counts while `WINDOW_MS` of rounds do not exist before it.
+    day: Option<(i64, Vec<CanaryCount>)>,
+}
+
+impl Pools {
+    /// The pool `listed` (`[census] canary`), or with none there the pool of each day (`pick`), which comes from the
+    /// seed list `seeds` until `WINDOW_MS` of rounds exist before the day.
+    pub fn new(listed: &[RelayUrl], seeds: &[RelayUrl]) -> Pools {
+        Pools {
+            listed: listed.to_vec(),
+            seeds: seeds.to_vec(),
+            day: None,
+        }
+    }
+
+    /// The pool of the installation `of` at `ended_ms`, the end of a round, from the relays `registry` of now and the
+    /// checks of the `WINDOW_MS` before the UTC day.
+    pub async fn at(
+        &mut self,
+        store: &Store,
+        registry: &[CensusRelay],
+        of: Installation,
+        ended_ms: i64,
+    ) -> Result<Pool, bigbrotr_store::Error> {
+        if !self.listed.is_empty() {
+            return Ok(Pool::new(self.listed.clone(), ended_ms));
+        }
+        let day = ended_ms.div_euclid(DAY_MS);
+        let counts = match &self.day {
+            Some((d, counts)) if *d == day => counts,
+            _ => {
+                let to = day * DAY_MS;
+                let from = to - WINDOW_MS;
+                // A round that began at `from` or before it: `WINDOW_MS` of rounds exist.
+                let older = store
+                    .rounds(system_time(from - ROUNDS_BACK_MS), system_time(from + 1))
+                    .await?;
+                let counts = match older.is_empty() {
+                    true => Vec::new(),
+                    false => {
+                        store
+                            .canary_counts(system_time(from), system_time(to))
+                            .await?
+                    }
+                };
+                &self.day.insert((day, counts)).1
+            }
+        };
+        Ok(Pool::new(pick(registry, counts, of, &self.seeds), ended_ms))
     }
 }
 
@@ -310,29 +398,23 @@ impl Resolve for Given {
 
 /// The canary of a census run.
 pub struct Canary<R> {
-    /// `[census] canary`: the pool of every day when it has a relay.
-    listed: bool,
-    seeds: Vec<RelayUrl>,
+    pools: Pools,
     fresh: Fresh<R>,
-    pool: Pool,
-    /// The UTC day whose counts chose the pool; `None` for a pool of the seed list.
-    day: Option<i64>,
+    /// The relays of the last probe, for the log.
+    pool: Vec<RelayUrl>,
 }
 
 impl<R: Resolve + Sync> Canary<R> {
-    /// The canary with the pool `listed` (`[census] canary`), or with a pool chosen each day when it is empty, from
-    /// the seed list `seeds` until `WINDOW_MS` of rounds exist.
+    /// The canary with the pools of `listed` and `seeds` (`Pools::new`).
     pub fn new(listed: &[RelayUrl], seeds: &[RelayUrl], fresh: Fresh<R>) -> Canary<R> {
         Canary {
-            listed: !listed.is_empty(),
-            seeds: seeds.to_vec(),
+            pools: Pools::new(listed, seeds),
             fresh,
-            pool: Pool::new(listed.to_vec()),
-            day: None,
+            pool: Vec::new(),
         }
     }
 
-    /// The probe at the end of a round, from the time of `clock` on. It asks the next `first` relays of the pool
+    /// The probe at `ended_ms`, the end of a round, from the time of `clock` on. It asks the next `first` relays of the pool
     /// together, then one more until the answers settle it (`Asked`). A dial that connects over IPv6 says nothing of
     /// IPv4, so then it settles each family: it asks a relay that answered over the other one again, over this one
     /// alone (not in a pool below `TWICE`), and once a relay did not answer over it also the next relays of the pool.
@@ -344,19 +426,28 @@ impl<R: Resolve + Sync> Canary<R> {
         checks: &Checks<'_, R>,
         store: &Store,
         clock: &dyn chain::Clock,
+        ended_ms: i64,
     ) -> Result<Probe, Error> {
         let registry = store.census_relays().await.map_err(Error::Store)?.relays;
         let relay = |url: &RelayUrl| registry.iter().find(|r| r.url == *url);
-        self.choose(store, &registry, clock.now_ms()).await?;
+        let pool = self
+            .pools
+            .at(store, &registry, checks.installation(), ended_ms)
+            .await
+            .map_err(Error::Store)?;
+        if pool.urls != self.pool {
+            tracing::info!(relays = pool.len(), "the census has a new canary pool");
+            self.pool.clone_from(&pool.urls);
+        }
         let resolver = (self.fresh)()
             .inspect_err(
                 |e| tracing::warn!(error = %e, "the resolver of the canary does not start"),
             )
             .ok();
         let resolver = resolver.as_ref();
-        let pool = self.pool.len();
+        let mut waiting = pool.turn();
+        let pool = pool.len();
         let first = first(pool);
-        let mut waiting = self.pool.turn(first);
         let mut probe = Probe::default();
         let mut answers: Vec<Answer> = Vec::new();
         loop {
@@ -429,45 +520,6 @@ impl<R: Resolve + Sync> Canary<R> {
             .flatten()
             .collect();
         Ok(probe)
-    }
-
-    /// Chooses the pool of the UTC day of `at_ms`: once from the counts, and at each probe until `WINDOW_MS` of rounds
-    /// exist.
-    async fn choose(
-        &mut self,
-        store: &Store,
-        registry: &[CensusRelay],
-        at_ms: i64,
-    ) -> Result<(), Error> {
-        let day = at_ms.div_euclid(DAY_MS);
-        if self.listed || self.day == Some(day) {
-            return Ok(());
-        }
-        let from = system_time(at_ms - WINDOW_MS);
-        let older = store
-            .rounds(system_time(at_ms - ROUNDS_BACK_MS), from)
-            .await
-            .map_err(Error::Store)?;
-        // `rounds` gives a round that began before `from`: 7 days of rounds exist.
-        let counts = match older.is_empty() {
-            true => Vec::new(),
-            false => store
-                .canary_counts(from, system_time(at_ms))
-                .await
-                .map_err(Error::Store)?,
-        };
-        self.day = (!older.is_empty()).then_some(day);
-        let chosen = pick(registry, &counts, &self.seeds);
-        // The same relays keep their turn.
-        if chosen != self.pool.urls {
-            self.pool = Pool::new(chosen);
-            tracing::info!(
-                relays = self.pool.len(),
-                measured = !counts.is_empty(),
-                "a new canary pool is chosen"
-            );
-        }
-        Ok(())
     }
 }
 
@@ -815,38 +867,90 @@ mod tests {
         .iter()
         .map(|u| canonical(u).unwrap())
         .collect();
-        assert_eq!(
-            texts(&pick(&relays, &counts, &seeds)),
-            [
-                "wss://b.example",
-                "wss://a.example",
-                "wss://members.example",
-                "wss://limits.example",
-                "wss://s1.example",
-                "wss://s2.example",
-                "wss://s3.example",
-                "wss://s4.example",
-                "wss://s5.example",
-            ]
+        let of = Installation::new(1);
+        let measured = [
+            "wss://b.example",
+            "wss://a.example",
+            "wss://members.example",
+        ];
+        let pool = pick(&relays, &counts, of, &seeds);
+        let (best, fill) = pool.split_at(3);
+        assert_eq!(texts(best), measured);
+        let hosts: HashSet<&str> = fill.iter().map(RelayUrl::host).collect();
+        assert_eq!((fill.len(), hosts.len()), (6, 6), "{fill:?}");
+        let fills = "limits s1 s2 s3 s4 s5 s6";
+        assert!(
+            hosts
+                .iter()
+                .all(|h| fills.split(' ').any(|f| *h == format!("{f}.example"))),
+            "{hosts:?}"
         );
-        assert_eq!(texts(&pick(&relays, &counts, &[])).len(), 3);
-        assert_eq!(texts(&pick(&[], &[], &seeds)).len(), POOL);
-        assert_eq!(pick(&[], &[], &[]), []);
+        assert_eq!(texts(&pick(&relays, &counts, of, &[])), measured);
+        assert_eq!(pick(&[], &[], of, &[]), []);
     }
 
-    // Property: the relays of a pool take turns, so 3 a probe go through 9 in 3 probes and start again, and each probe
-    // has the others after its own; an empty pool has no turn. Source of truth: docs/spec/census.md#canary ("3 of them in
-    // turn").
+    // Property: with no counts, two installations have different pools of 9 of the first 50 lines of the seed list, one
+    // URL per host, and one installation has the same pool again; the pools of 200 installations have each of the 50
+    // lines, and none after them; a list whose first 50 lines are on
+    // 8 hosts gives them and the line after them. Source of
+    // truth: docs/spec/census.md#canary ("9 of the first 50 lines of `seeds.txt` (one URL per host), chosen by the
+    // installation value"); the lists written here.
+    #[test]
+    fn first_pools() {
+        let list = |url: &dyn Fn(usize) -> String| -> Vec<RelayUrl> {
+            (0..60).map(|i| canonical(&url(i)).unwrap()).collect()
+        };
+        let seeds = list(&|i| format!("wss://s{i}.example"));
+        let of = |value| pick(&[], &[], Installation::new(value), &seeds);
+        assert_eq!(of(1), of(1));
+        assert_ne!(
+            of(1).iter().collect::<HashSet<_>>(),
+            of(2).iter().collect::<HashSet<_>>()
+        );
+        let mut chosen: HashSet<RelayUrl> = HashSet::new();
+        for value in 0..200 {
+            let pool = of(value);
+            assert_eq!(pool.iter().collect::<HashSet<_>>().len(), POOL);
+            chosen.extend(pool);
+        }
+        assert_eq!(chosen, seeds[..FIRST_SEEDS].iter().cloned().collect());
+
+        let few = list(&|i| format!("wss://h{}.example/{i}", if i < 50 { i % 8 } else { i }));
+        let pool = pick(&[], &[], Installation::new(1), &few);
+        let hosts: HashSet<&str> = pool.iter().map(RelayUrl::host).collect();
+        assert_eq!((pool.len(), hosts.len()), (POOL, POOL));
+        assert_eq!(pool[8], few[50]);
+    }
+
+    // Property: the relays of a pool take turns by the clock, so 3 a probe go through 9 in 3 probes and start again, and
+    // each probe has the others after its own; in one hour no relay of a pool of 3 or more has more than 4 turns; an
+    // empty pool has no turn. Source of truth: docs/spec/census.md#canary ("3 of them in turn", "at most 4 probes an
+    // hour", "12 or 6 probes an hour").
     #[test]
     fn turns() {
         let urls: Vec<RelayUrl> = (0..9)
             .map(|i| canonical(&format!("wss://r{i}.example")).unwrap())
             .collect();
-        let mut pool = Pool::new(urls.clone());
-        for from in [0, 3, 6, 0] {
-            assert_eq!(pool.turn(3), [&urls[from..], &urls[..from]].concat());
+        // 2026-12-09 00:00 UTC, the end of slice 5,989,248 of the clock, a multiple of 3.
+        let t0 = 1_796_774_400_000;
+        for (k, from) in [(1, 0), (2, 3), (3, 6), (4, 0)] {
+            let pool = Pool::new(urls.clone(), t0 + k * SLICE_MS);
+            assert_eq!(pool.turn(), [&urls[from..], &urls[..from]].concat());
+            assert_eq!(pool.now(), urls[from..from + 3]);
+            // A census that starts again has the same turn.
+            assert_eq!(pool, Pool::new(urls.clone(), t0 + k * SLICE_MS));
         }
-        assert_eq!(Pool::default().turn(1), []);
+        for n in 1..9 {
+            let mut asked = vec![0; n];
+            for k in 0..12 {
+                for url in Pool::new(urls[..n].to_vec(), t0 + k * SLICE_MS).now() {
+                    asked[urls.iter().position(|u| *u == url).unwrap()] += 1;
+                }
+            }
+            let most = if n < 3 { 12 / n } else { 4 };
+            assert!(asked.iter().all(|a| *a <= most), "{n}: {asked:?}");
+        }
+        assert_eq!(Pool::new(Vec::new(), t0).turn(), []);
     }
 
     // Property: the guard fires above half of the relays that were `up` and had a round, never at half, and never for

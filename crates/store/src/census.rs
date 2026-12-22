@@ -236,6 +236,19 @@ impl Store {
         })
     }
 
+    /// The value of the installation (docs/spec/census.md#pace, rule 1): the `system_identifier` of its PostgreSQL
+    /// cluster, which no other installation has and which a restart of the cluster keeps.
+    pub async fn installation_value(&self) -> Result<i64, Error> {
+        let at = "read the installation value";
+        self.postgres_run(Again::Always, |pg| async move {
+            pg.query_one("SELECT system_identifier FROM pg_control_system()", &[])
+                .await
+                .and_then(|r| r.try_get(0))
+                .map_err(pg_error(at))
+        })
+        .await
+    }
+
     /// The highest round number of this installation, 0 with none; the next round is one above it, so no number is
     /// used twice (docs/spec/census.md#check-result). A round writes its `checks` rows and its PostgreSQL
     /// `relay_state_log` rows before its `rounds` row, and the PostgreSQL row of a change before its ClickHouse copy,

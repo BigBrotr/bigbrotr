@@ -13,6 +13,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::writer::RoundRow;
 use tokio::sync::{mpsc, watch};
 
+use crate::clock::STILL;
 use crate::log::Lines;
 use crate::world::*;
 
@@ -258,9 +259,9 @@ async fn epoch_tokens() {
     let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
     let r = w.relay(&url(&net, 0, "r.test"), 0, T0 - MIN).await;
     let store = w.db.store_as("census").await;
-    let held = cycle::start(&store, &w.clock).await.unwrap();
+    let held = cycle::start(&store, &w.clock, STILL).await.unwrap();
     let dialer = w.dialer().await;
-    let mut checks = Checks::new(&dialer, None);
+    let mut checks = Checks::new(&dialer, STILL, None);
     let (rows, taken) = mpsc::channel(1);
     let (acks, acked) = watch::channel(None);
     let chain = tokio::spawn(chain::census::run(taken, w.writer().await, acks));

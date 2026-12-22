@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::Error;
 use bigbrotr_census::canary::Canary;
-use bigbrotr_census::checks::{Checks, Net, OPEN_READ_MS, offset};
+use bigbrotr_census::checks::{Checks, Net, OPEN_READ_MS};
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::metrics::CensusMetrics;
@@ -32,7 +32,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::clock::Virtual;
+use crate::clock::{STILL, Virtual};
 use crate::common::Canaries;
 
 /// 2026-12-09 00:00:00 UTC: a day, an hour and a slice boundary.
@@ -140,8 +140,8 @@ impl World {
     }
 
     /// Registers `url` as `active` at `at_ms`, as a passed validation writes it (docs/spec/census.md#validation): health
-    /// `unknown` and a `validated` row of the state log. Its check points fall in slice `slot` (0 to 5) of each 30 min
-    /// (docs/spec/census.md#pace, rule 1): the id is the first free one whose fixed offset is in it.
+    /// `unknown` and a `validated` row of the state log. Its check points are the start of slice `slot` (0 to 5) of each
+    /// 30 min (docs/spec/census.md#pace, rule 1): the id is the first free one with that offset.
     pub(crate) async fn relay(&self, url: &str, slot: i64, at_ms: i64) -> Relay {
         let host = canonical(url).unwrap().host().to_owned();
         if url.contains(".test") {
@@ -157,8 +157,8 @@ impl World {
             .collect();
         let id = (1..)
             .find(|id: &i32| {
-                let of = offset(RelayId(id.cast_unsigned()), OPEN_READ_MS);
-                !taken.contains(id) && of.div_euclid(SLICE_MS) == slot
+                let of = STILL.offset(RelayId(id.cast_unsigned()), OPEN_READ_MS);
+                of == slot * SLICE_MS && !taken.contains(id)
             })
             .unwrap();
         pg.execute(
@@ -224,7 +224,7 @@ impl World {
     /// Starts a census at the time of the clock.
     pub(crate) async fn begin(&mut self) {
         let store = self.db.store_as("census").await;
-        let held = cycle::start(&store, &self.clock).await.unwrap();
+        let held = cycle::start(&store, &self.clock, STILL).await.unwrap();
         let net = self.dialer().await;
         let writer = self.writer().await;
         let (rows, taken) = mpsc::channel(1);
@@ -238,7 +238,7 @@ impl World {
         let (stop, stopped) = oneshot::channel::<()>();
         let (clock, metrics) = (self.clock.clone(), self.metrics.clone());
         let task = tokio::spawn(async move {
-            let mut checks = Checks::new(&net, None);
+            let mut checks = Checks::new(&net, STILL, None);
             cycle::rounds(
                 &store,
                 &held,

@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bigbrotr_core::doc::{CollectRelays, Ingest};
-use bigbrotr_core::relay_state::REFUSES_MS;
+use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::{RelayId, Window};
 
 use super::rows::Seen;
@@ -99,9 +99,9 @@ pub(super) struct States {
     pub(super) revisit: u32,
     pub(super) probe: u32,
     pub(super) backoff: u32,
-    /// `refused` with a run of refused rounds shorter than `REFUSES_MS`, or with none known.
+    /// `refused` with a run of refused rounds shorter than 7 days, or with none known.
     pub(super) paused: u32,
-    /// `refused` with a run of `REFUSES_MS` or more: "refuses this installation" (docs/spec/census.md#refusals).
+    /// `refused` with a run of 7 days or more: "refuses this installation" (docs/spec/census.md#refusals).
     pub(super) refusing: u32,
 }
 
@@ -112,9 +112,7 @@ impl States {
             "connected" => &mut self.connected,
             "revisit" => &mut self.revisit,
             "backoff" => &mut self.backoff,
-            "refused" if refused_since_ms.is_some_and(|s| at_ms - s >= REFUSES_MS) => {
-                &mut self.refusing
-            }
+            "refused" if refused_since_ms.is_some_and(|s| refuses(s, at_ms)) => &mut self.refusing,
             "refused" => &mut self.paused,
             _ => &mut self.probe,
         };
@@ -1018,8 +1016,9 @@ mod tests {
     fn refused_split_at_seven_days() {
         let at = 1_700_000_000_000;
         let mut s = States::default();
-        s.count("refused", Some(at - REFUSES_MS), at);
-        s.count("refused", Some(at - REFUSES_MS + 1), at);
+        let week = 7 * 86_400_000;
+        s.count("refused", Some(at - week), at);
+        s.count("refused", Some(at - week + 1), at);
         s.count("refused", None, at);
         s.count("probe", None, at);
         assert_eq!((s.refusing, s.paused, s.probe), (1, 2, 1));

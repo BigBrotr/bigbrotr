@@ -71,7 +71,8 @@ fn role(global: &Global, out: &Out) -> u8 {
     };
     let started = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
-        let held = cycle::start(&store, &Wall).await?;
+        let of = Installation::read(&store).await?;
+        let held = cycle::start(&store, &Wall, of).await?;
         let coordination = Coordination::connect(&pg).await?;
         let heartbeat =
             Heartbeat::connect(&pg, SystemTime::now(), held.fields(), WRITE_WAIT).await?;
