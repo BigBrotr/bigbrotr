@@ -190,7 +190,7 @@ async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     let session_max = count(db, "SELECT max(id) FROM sessions").await;
     let import_max = count(
         db,
-        "SELECT toUInt64(greatest((SELECT max(id) FROM imports), (SELECT max(src) FROM sightings)))",
+        "SELECT toUInt64(max(n)) FROM (SELECT max(id) AS n FROM imports UNION ALL SELECT max(src) FROM sightings)",
     )
     .await;
     let behind = u64::from(i128::from(relay_next) <= i128::from(relay_max))
