@@ -172,7 +172,8 @@ fn hours((from, to): (u64, u64)) -> impl Iterator<Item = u64> {
 // that ended after it, a live one, a kept list with no kind, one with no `until`.
 // Then the denominators: a relay whose first event is younger than the month and one whose retention horizon meets it
 // are collected and not covered; many small relays that covered it keep the plain ratio at 0.8 or more, and the large
-// one that refused it takes the weighted ratio below: `low_coverage`.
+// one that refused it takes the weighted ratio below: `low_coverage`, until the relays that covered it have more of the
+// events.
 // Source of truth: the walks as written here, tested hour by hour and kind by kind; the counts by hand.
 #[tokio::test]
 async fn coverage_tables_equal_sessions() {
@@ -276,6 +277,20 @@ async fn coverage_tables_equal_sessions() {
     assert_eq!(of(Some(2)).await, want(41, 41.0));
     // Every session but the one of 100 skipped it.
     assert_eq!(of(Some(20_000)).await, want(1, 1.0));
+    // With 429 events more in August the covered relay 101 brings the weighted ratio to 469 of 572, 0.82: both are over
+    // the limit.
+    rig.ch(&format!(
+        "INSERT INTO relay_day (relay, day, ins, n) VALUES (101, {}, {D}, 429)",
+        (SEPTEMBER - DAY) / DAY
+    ))
+    .await;
+    let enough = Denominators {
+        relays_collected: 49,
+        relays_covered: 40,
+        weighted_ratio: Some(469.0 / 572.0),
+        low_coverage: false,
+    };
+    assert_eq!(of(None).await, Some(enough));
 }
 
 /// The confounding case, for 2025-09, on the first day: the sessions, written by the caller. With an event of July each,
@@ -615,9 +630,8 @@ async fn spans_to_the_second() {
 // kind at `skip` in the configuration of the cut takes no relay out of a count with no kind, and neither does an
 // ephemeral kind that the file keeps, which no history session asks for; a kind that the configuration stores by then
 // does. A month outside the asked window, a month after the cut and a cut before the first start of collect have no
-// denominator. Restricted: the user `collect`,
-// which reads no statistics table, gets its refusal and never "no denominator". Source of truth: the same call while the cut was the last day, and the
-// counts by hand.
+// denominator. Restricted: the user `collect`, which reads no statistics table, gets its refusal and never "no
+// denominator". Source of truth: the same call while the cut was the last day, and the counts by hand.
 #[tokio::test]
 async fn denominators_at_cut() {
     let rig = Rig::new().await;
