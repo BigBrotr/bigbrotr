@@ -22,30 +22,27 @@ def facts(rows, cls=""):
 CFG_ROWS = W.src(["PostgreSQL: status rows"], json="/v1/config", pg=True)
 
 
-def origin(o):
-    return f"<code>{o}</code>" if o.startswith("bigbrotr.toml") else o
-
-
 ENCRYPTED = ["4", "13", "445", "1059", "1234", "7374-7376", "10013", "17375", "30024", "31234"]
 
-# key, value, origin: the default installation of config.md#config-check, at 0.6.0
+# key, value, origin: the default installation of config.md#config-check, at 0.6.0. The origin is one word: serve loads
+# its own file (config.md#reload), which holds the keys that are set, with no line of bigbrotr.toml
 IDENTITY = (S.IDENTITY_NAME, f"mailto:{S.CONTACT}")      # [identity] name, contact: identity of /v1/meta
 USER_AGENT = f"bigbrotr/{S.VERSION} (+https://bigbrotr.com/operators; {IDENTITY[1]})"     # config.md#identity
 KEYS = [
-    ("identity.name", f"<code>\"{IDENTITY[0]}\"</code>", "bigbrotr.toml:3"),
-    ("identity.contact", f"<code>\"{IDENTITY[1]}\"</code>", "bigbrotr.toml:4"),
-    ("collect.relays", f"<code>\"discovered\"</code> → {n(1482)} collected relays", "bigbrotr.toml:9"),
-    ("collect.networks", "<code>[\"clearnet\", \"tor\"]</code>", "bigbrotr.toml:12"),
+    ("identity.name", f"<code>\"{IDENTITY[0]}\"</code>", "set"),
+    ("identity.contact", f"<code>\"{IDENTITY[1]}\"</code>", "set"),
+    ("collect.relays", f"<code>\"discovered\"</code> → {n(1482)} collected relays", "default"),
+    ("collect.networks", "<code>[\"clearnet\", \"tor\"]</code>", "set"),
     ("collect.since", "<code>\"all\"</code>", "default"),
     ("collect.keep", "<code>\"off\"</code>", "default"),
     ("collect.provenance", "<code>\"all\"</code>", "default"),
     ("collect.default", "<code>\"full\"</code>", "default"),
     ("collect.kinds.encrypted", "<code>\"lean\"</code> → " + ", ".join(d(k) for k in ENCRYPTED), "default"),
-    ("collect.kinds.\"7\"", "<code>\"lean\"</code>", "bigbrotr.toml:21"),
+    ("collect.kinds.\"7\"", "<code>\"lean\"</code>", "set"),
     ("ephemeral kinds", f"<code>\"skip\"</code> → {d('20000-29999')}", "default"),
     ("collect.max_event_size", "<code>\"512KiB\"</code>", "default"),
     ("collect.auth", "<code>\"off\"</code>", "default"),
-    ("census.geo_database", "<code>\"/geo/country.mmdb\"</code>", "bigbrotr.toml:31"),
+    ("census.geo_database", "<code>\"/geo/country.mmdb\"</code>", "set"),
     ("census.asn_database", "none: no network check", "default"),
     ("census.publish.enabled", "<code>false</code>", "default"),
     ("rank.seeds", '<span class="words">none: no ranking</span>', "default"),
@@ -54,9 +51,9 @@ KEYS = [
     ("serve.surfaces", "<code>[\"web\", \"api\"]</code>", "default"),
     ("serve.allowed_origins", "none", "default"),
     ("serve.trusted_proxies", "none", "default"),
-    ("resources.memory", q(S.MEMORY_GB, "GB"), "bigbrotr.toml:43"),
-    ("resources.connections", f"{n(1882)} → {n(1482)} live + {n(400)} history", "computed: active relays, bandwidth"),
-    ("resources.disk_free_min", q(31, "GB"), f"computed: auto, {d('1.2')} × the largest partition ({q(26, 'GB')})"),
+    ("resources.memory", q(S.MEMORY_GB, "GB"), "set"),
+    ("resources.connections", f"{n(1882)} → {n(1482)} live + {n(400)} history", "computed"),
+    ("resources.disk_free_min", q(31, "GB"), "computed"),
     ("resources.bandwidth", q(5, "MB/s"), "default"),
     ("resources.transfer_per_month", "no limit", "default"),
 ]
@@ -64,22 +61,22 @@ KEYS = [
 
 def keys_block(stale=False, public=False):
     # in the restart state the file sets census.publish.enabled; census still runs the hash from before the edit
-    edited = {"census.publish.enabled": ("<code>true</code>", "bigbrotr.toml:34")} if stale else {}
+    edited = {"census.publish.enabled": ("<code>true</code>", "set")} if stale else {}
     if public:                      # one key opens the installation to anonymous readers: the file has its own hash
-        edited["serve.access"] = ("<code>\"public\"</code>", "bigbrotr.toml:38")
-        edited["census.asn_database"] = ("<code>\"/geo/asn.mmdb\"</code>", "bigbrotr.toml:32")     # /about names the AS
+        edited["serve.access"] = ("<code>\"public\"</code>", "set")
+        edited["census.asn_database"] = ("<code>\"/geo/asn.mmdb\"</code>", "set")     # /about names the AS
     keys = list(KEYS)
     if public:                      # /about says that the write probe is on
         i = next(j for j, k in enumerate(keys) if k[0] == "census.geo_database")
-        keys.insert(i, ("census.write_probe", "<code>true</code>", "bigbrotr.toml:30"))
+        keys.insert(i, ("census.write_probe", "<code>true</code>", "set"))
     if stale:                       # publish on needs its relays (config.md#census): the edit wrote both lines
         i = next(j for j, k in enumerate(keys) if k[0] == "census.publish.enabled") + 1
-        keys.insert(i, ("census.publish.relays", "<code>[\"wss://relay.damus.io\", \"wss://nos.lol\"]</code>", "bigbrotr.toml:35"))
+        keys.insert(i, ("census.publish.relays", "<code>[\"wss://relay.damus.io\", \"wss://nos.lol\"]</code>", "set"))
     rows = [[f"<code>{k}</code>" if " " not in k else f'<span class="words">{k}</span>', edited.get(k, (v, o))[0],
-             origin(edited.get(k, (v, o))[1])] for k, v, o in keys]      # a group of keys is words, a key is mono
+             edited.get(k, (v, o))[1]] for k, v, o in keys]      # a group of keys is words, a key is mono
     body = W.table([C("Key", "key"), C("Value", "words", br=True), C("Origin", "words")], rows, size="wide", dense=True)
     return W.block("keys", "The file in force", body,
-                   aside=f"<code>bigbrotr.toml</code>{SEP}hash {d(EDITED if stale else S.CONFIG_PUBLIC if public else S.CONFIG)}",
+                   aside=f"the file of <code>serve</code>{SEP}hash {d(EDITED if stale else S.CONFIG_PUBLIC if public else S.CONFIG)}",
                    source=CFG_ROWS)
 
 

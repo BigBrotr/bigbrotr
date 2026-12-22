@@ -1456,7 +1456,7 @@ export | bigbrotr.export/1 | written by bigbrotr 0.4.0 | manifest ok | 111 GB
 <li>A phase done before shows <code>kept</code> in place of its time. The time on the result line is this run's.</li>
 <li>The result line holds the counts that matter. The note under it explains the one that surprises: <code>3,864,316,584</code> sightings become <code>669,702,836</code> when aliases merge per host, 4.0 per event, measured on a sample of 2.6 M events. <span class="tag measured">measured</span></li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>Not a terminal</b><span class="c"><!-- cols:import-piped:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr import ./exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
+<div class="ex"><div><div class="tw"><div class="label"><b>Not a terminal</b><span class="c"><!-- cols:import-piped:colour -->129 columns&nbsp;· machine output is not cut<!-- /cols --></span></div><!-- term:import-piped:colour --><pre class="term cols-machine" tabindex="0"><span class="p">$</span> bigbrotr import ./exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
 <span class="p">$</span> head -12 import.log
 export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 GB
 
@@ -1468,14 +1468,10 @@ export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 G
   disk       needs about 0.23 TB · 2.2 TB free · history stops at 1.4 TB free
   pace       only while history credit is above 0.5; live is never slowed
 
-2027-06-03 09:14:07 UTC  relays     done  2,312 relays, 19,286 URLs         3 s
-2027-06-03 09:14:17 UTC  events      0 %  160,400 of 167,425,709           10 s
-2027-06-03 09:14:27 UTC  events      0 %  320,800 of 167,425,709           20 s
-<span class="p">$</span> tail -4 import.log
-2027-06-03 12:08:18 UTC  events     done  167,425,709 · 0 rejected   2 h 54 min
-2027-06-03 16:11:30 UTC  sightings  done  669,702,836 · src = 1      4 h 03 min
-2027-06-03 16:13:31 UTC  check      done  counts equal the manifest       2 min
-✓ import 1 is done. 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-piped:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr import ./exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
+{"ts":"2027-06-03T09:14:17Z","level":"info","msg":"progress","phase":"events","done":160400,"total":167425709,"rate_per_s":16040}
+{"ts":"2027-06-03T09:14:27Z","level":"info","msg":"progress","phase":"events","done":320800,"total":167425709,"rate_per_s":16040}
+<span class="p">$</span> tail -1 import.log
+ok import 1 is done. 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-piped:plain -->129 columns&nbsp;· machine output is not cut<!-- /cols --></span></div><!-- term:import-piped:plain --><pre class="term cols-machine" tabindex="0">$ bigbrotr import ./exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
 $ head -12 import.log
 export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 GB
 
@@ -1487,14 +1483,10 @@ export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 G
   disk       needs about 0.23 TB · 2.2 TB free · history stops at 1.4 TB free
   pace       only while history credit is above 0.5; live is never slowed
 
-2027-06-03 09:14:07 UTC  relays     done  2,312 relays, 19,286 URLs         3 s
-2027-06-03 09:14:17 UTC  events      0 %  160,400 of 167,425,709           10 s
-2027-06-03 09:14:27 UTC  events      0 %  320,800 of 167,425,709           20 s
-$ tail -4 import.log
-2027-06-03 12:08:18 UTC  events     done  167,425,709 · 0 rejected   2 h 54 min
-2027-06-03 16:11:30 UTC  sightings  done  669,702,836 · src = 1      4 h 03 min
-2027-06-03 16:13:31 UTC  check      done  counts equal the manifest       2 min
-✓ import 1 is done. 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-piped:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr import ./exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
+{"ts":"2027-06-03T09:14:17Z","level":"info","msg":"progress","phase":"events","done":160400,"total":167425709,"rate_per_s":16040}
+{"ts":"2027-06-03T09:14:27Z","level":"info","msg":"progress","phase":"events","done":320800,"total":167425709,"rate_per_s":16040}
+$ tail -1 import.log
+ok import 1 is done. 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-piped:ascii -->129 columns&nbsp;· machine output is not cut<!-- /cols --></span></div><!-- term:import-piped:ascii --><pre class="term cols-machine" tabindex="0">$ bigbrotr import ./exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
 $ head -12 import.log
 export | bigbrotr.export/1 | written by bigbrotr 0.4.0 | manifest ok | 111 GB
 
@@ -1506,17 +1498,14 @@ export | bigbrotr.export/1 | written by bigbrotr 0.4.0 | manifest ok | 111 GB
   disk       needs about 0.23 TB | 2.2 TB free | history stops at 1.4 TB free
   pace       only while history credit is above 0.5; live is never slowed
 
-2027-06-03 09:14:07 UTC  relays     done  2,312 relays, 19,286 URLs         3 s
-2027-06-03 09:14:17 UTC  events      0 %  160,400 of 167,425,709           10 s
-2027-06-03 09:14:27 UTC  events      0 %  320,800 of 167,425,709           20 s
-$ tail -4 import.log
-2027-06-03 12:08:18 UTC  events     done  167,425,709 | 0 rejected   2 h 54 min
-2027-06-03 16:11:30 UTC  sightings  done  669,702,836 | src = 1      4 h 03 min
-2027-06-03 16:13:31 UTC  check      done  counts equal the manifest       2 min
-+ import 1 is done. 167,425,709 events | 669,702,836 sightings | 6 h 59 min</pre><!-- /term --></div></details></div><div class="notes">
-<p class="first">No bars, no redraw, no colour: a line when a phase ends, and one every 10 s in a long phase.</p>
+{"ts":"2027-06-03T09:14:17Z","level":"info","msg":"progress","phase":"events","done":160400,"total":167425709,"rate_per_s":16040}
+{"ts":"2027-06-03T09:14:27Z","level":"info","msg":"progress","phase":"events","done":320800,"total":167425709,"rate_per_s":16040}
+$ tail -1 import.log
+ok import 1 is done. 167,425,709 events | 669,702,836 sightings | 6 h 59 min</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">No bars, no redraw, no colour: one JSON log line every 10 s.</p>
 <ul>
-<li>Each line stands alone: the time, the phase, the share, the count and the elapsed time. <code>tail</code> and <code>grep</code> work on it.</li>
+<li>Each line stands alone: the time, the phase, the count, the total and the rate. <code>tail</code> and <code>grep</code> work on it.</li>
+<li>A mark becomes its word: <code>ok</code>.</li>
 <li>The same lines go to a job log under systemd or cron.</li>
 </ul></div></div>
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr --help</code></b><span class="c"><!-- cols:help:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:help:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr --help
@@ -1554,7 +1543,7 @@ on your own machine.
   sql          Run SQL, or open the ClickHouse client, as the reader user
 <b>Data in and out:</b>
   export       Write Parquet or JSONL into a folder, with a manifest
-  import       export | jsonl
+  import       Import an export folder, or a JSONL file with --source
 <b>Care:</b>
   backup       run | list | verify
   restore      Restore a backup into empty engines
@@ -1620,7 +1609,7 @@ Read (read-only ClickHouse user):
   sql          Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export       Write Parquet or JSONL into a folder, with a manifest
-  import       export | jsonl
+  import       Import an export folder, or a JSONL file with --source
 Care:
   backup       run | list | verify
   restore      Restore a backup into empty engines
@@ -1686,7 +1675,7 @@ Read (read-only ClickHouse user):
   sql          Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export       Write Parquet or JSONL into a folder, with a manifest
-  import       export | jsonl
+  import       Import an export folder, or a JSONL file with --source
 Care:
   backup       run | list | verify
   restore      Restore a backup into empty engines
@@ -2597,7 +2586,7 @@ the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div>
     <li><b>Detail.</b> While running: the share, and the time left once the rate has been steady for 5 minutes, with <em>about</em>. When done: the exact count. The running phase has a second line with the measured rate.</li>
     <li><b>Elapsed time, right-aligned to column 78.</b> Units written out on every line.</li>
   </ol>
-  <p class="cap">On a terminal only the running lines are redrawn, a few times a second; the lines above never move. Not a terminal: one line per phase, and one every 10 s in a long phase (<a href="#sessions">2</a>, <em>Not a terminal</em>).</p>
+  <p class="cap">On a terminal only the running lines are redrawn, a few times a second; the lines above never move. Not a terminal: one JSON log line every 10 s (<a href="#sessions">2</a>, <em>Not a terminal</em>).</p>
 
   <h3 id="tone">5.7 Tone</h3>
   <p>Simple Technical English: short sentences, common words, one term per concept. A message says what happened, why with the numbers, and what to do next.</p>

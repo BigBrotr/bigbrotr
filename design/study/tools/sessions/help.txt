@@ -33,7 +33,7 @@ on your own machine.
   sql          Run SQL, or open the ClickHouse client, as the reader user
 {b}Data in and out:{/}
   export       Write Parquet or JSONL into a folder, with a manifest
-  import       export | jsonl
+  import       Import an export folder, or a JSONL file with --source
 {b}Care:{/}
   backup       run | list | verify
   restore      Restore a backup into empty engines

@@ -119,7 +119,7 @@
   <tbody>
     <tr><td class="lead">full</td><td class="w br" data-k="stored">every field</td><td class="w br" data-k="you can">return the signed event; compute the id again; read the text</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 1,150<span class="unit">&nbsp;B</span></td></tr>
     <tr><td class="lead">lean</td><td class="w br" data-k="stored">every field except <code>content</code>; <code>content_bytes</code> keeps its size</td><td class="w br" data-k="you can">see who, when, which kind, and the tags (replies, mentions, hashtags); verify the signature again</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 106<span class="unit">&nbsp;B</span></td></tr>
-    <tr><td class="lead">meta</td><td class="w br" data-k="stored"><code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code> only</td><td class="w br" data-k="you can">count and date events per kind and per author</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 42<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">meta</td><td class="w br" data-k="stored"><code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code>, the tags <code>d</code> and <code>expiration</code>, and <code>content_bytes</code></td><td class="w br" data-k="you can">count and date events per kind and per author</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 42<span class="unit">&nbsp;B</span></td></tr>
     <tr><td class="lead">skip</td><td class="w br" data-k="stored">nothing; the session counts the events, then drops them</td><td class="w br" data-k="you can">nothing; absence of the kind is <code>unknown</code>, reason <code>not_provable</code> (a skipped kind)</td><td class="num br kv" data-k="bb.event">0<span class="unit">&nbsp;B</span></td></tr>
   </tbody>
 </table>
@@ -130,12 +130,14 @@
 <div class="notice"><div><p><b>meta keeps no signature.</b> Without it, nobody can check later that this key signed this id. If you may need that proof, use <code>lean</code>: it keeps the tags and the signature and drops only the content.</p></div></div>
 
 <h2 id="rules">Choose a level per kind<a class="hash" href="#rules" aria-label="Link to this section">#</a></h2>
-<p>Levels are set in the table <a href="https://bigbrotr.com/docs/0.6/configuration-keys#collect-kinds" title="Configuration key"><code>collect.kinds</code></a>. On the left of each line is a kind (<code>"7"</code>), a closed range (<code>"30000-30099"</code>), the group <code>encrypted</code> (the kinds whose content is ciphertext, <code>lean</code> when no line says otherwise), or a <span class="nowrap">NIP-01</span> class: <code>regular</code>, <code>replaceable</code> or <code>addressable</code>. Ephemeral kinds are <code>skip</code> unless a line names them by number. The key <code>default</code> sets the level of every kind that no line names.</p>
+<p>Levels are set in the table <a href="https://bigbrotr.com/docs/0.6/configuration-keys#collect-kinds" title="Configuration key"><code>collect.kinds</code></a>. On the left of each line is a kind (<code>"7"</code>), a closed range (<code>"30000-30099"</code>), the group <code>encrypted</code> (the kinds whose content is ciphertext, <code>lean</code> when no line says otherwise), or a <span class="nowrap">NIP-01</span> class: <code>regular</code>, <code>replaceable</code> or <code>addressable</code>. Ephemeral kinds are <code>skip</code> unless a line names them by number. The key <code>default</code> of <code>[collect]</code> sets the level of every kind that no line names.</p>
 
 <figure class="code">
   <figcaption><span>bigbrotr.toml</span><span class="lang">TOML&nbsp;· excerpt</span></figcaption>
-<pre class="code" tabindex="0">[collect.kinds]
+<pre class="code" tabindex="0">[collect]
 default = "lean"           <span class="c"># a kind that no line names</span>
+
+[collect.kinds]
 "0" = "full"               <span class="c"># profiles</span>
 "1" = "full"               <span class="c"># notes</span>
 "3" = "full"               <span class="c"># follow lists</span>
@@ -150,9 +152,9 @@ default = "lean"           <span class="c"># a kind that no line names</span>
 <span class="ok">✓</span> <b>bigbrotr.toml</b> <span class="dim">·</span> hash 3c1f9a02
 
   kind   level  rule                           origin            class
-  1      full   "1" = "full"                   bigbrotr.toml:14  regular
+  1      full   "1" = "full"                   bigbrotr.toml:16  regular
   4      lean   encrypted = "lean"             default           regular
-  7      meta   "7" = "meta"                   bigbrotr.toml:17  regular
+  7      meta   "7" = "meta"                   bigbrotr.toml:19  regular
   1059   lean   encrypted = "lean"             default           regular
   30023  lean   default = "lean"               bigbrotr.toml:12  addressable
   20001  skip   ephemeral: skip unless named   default           ephemeral</pre><!-- /term -->
@@ -167,7 +169,7 @@ default = "lean"           <span class="c"># a kind that no line names</span>
   <li>
     <p><b>Check the file.</b> <code>config check</code> prints the effect of each change on the rows already stored. It writes nothing.</p>
 <!-- term:docs-level-change:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr config check
-<span class="ok">✓</span> <b>bigbrotr.toml</b> <span class="dim">·</span> hash 3c1f9a02 <span class="dim">·</span> not applied: collect
+<span class="ok">✓</span> <b>bigbrotr.toml</b> <span class="dim">·</span> hash 3c1f9a02 <span class="dim">·</span> not applied: collect, census, serve
   collect has run since 2027-05-12 08:14 UTC
 changes against the running configuration
   collect.kinds."4"         full → lean          line removed: default
@@ -176,11 +178,11 @@ changes against the running configuration
       deletes. To free about 9.8 GB (estimate):
         bigbrotr prune --kind 4 --to lean
 apply   bigbrotr config env &amp;&amp; docker compose up -d
-        it restarts collect: live sockets close for a few seconds,
-        and the gap is fetched again as req</pre><!-- /term -->
+        it restarts collect, census and serve: live sockets close for
+        a few seconds, and the gap is fetched again as req</pre><!-- /term -->
   </li>
   <li>
-    <p><b>Apply it.</b> A role never reads <code>bigbrotr.toml</code>: <code>config env</code> writes one file for each role, and <code>docker compose up -d</code> makes again exactly the roles whose keys changed, here <code>collect</code>. Open live sessions end as <code>interrupted</code>, and collect asks the relays again for the gap, so no event is lost.</p>
+    <p><b>Apply it.</b> A role never reads <code>bigbrotr.toml</code>: <code>config env</code> writes one file for each role, and <code>docker compose up -d</code> makes again exactly the roles whose keys changed, here <code>collect</code>, <code>census</code> and <code>serve</code>. Open live sessions end as <code>interrupted</code>, and collect asks the relays again for the gap, so no event is lost.</p>
 <!-- term:docs-restart:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr config env &amp;&amp; docker compose up -d</pre><!-- /term -->
   </li>
   <li>
@@ -223,8 +225,8 @@ Type the kind to confirm: 4
 <figure class="code">
   <figcaption><span>bigbrotr.toml</span><span class="lang">TOML&nbsp;· excerpt</span></figcaption>
 <pre class="code" tabindex="0">[collect]
-keep = "180d"     <span class="c"># delete whole months older than 180 days</span>
-                  <span class="c"># absent: keep every month</span></pre>
+keep = "6 months"     <span class="c"># delete whole months older than 6 months</span>
+                      <span class="c"># absent: keep every month</span></pre>
 </figure>
 
 <div class="notice warn"><svg class="sign mark warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">Warning: </span><div><p><b>keep deletes rows without asking.</b> A shorter value removes the months that fall out at the next run of <code>maintain</code>. A longer value brings nothing back. Run <code>bigbrotr config check</code> first: it lists the months that would go.</p></div></div>
@@ -233,8 +235,8 @@ keep = "180d"     <span class="c"># delete whole months older than 180 days</spa
 <p>Every answer names the level, so that a reader never takes a missing field for an empty one. A field that is not stored is <code>null</code>, never an empty string.</p>
 
 <ul>
-  <li><a href="api-docs.html#get-v1-events-id" title="HTTP API path"><code>GET /v1/events/{id}</code></a> returns <code>"level": "lean"</code> and <code>"content": null</code>. At <code>meta</code>, <code>tags</code>, <code>content</code>, <code>sig</code> and <code>content_bytes</code> are <code>null</code>. A strict <span class="nowrap">NIP-01</span> parser then refuses the object, which is the intent.</li>
-  <li>In the SQL view <a href="https://bigbrotr.com/docs/0.6/sql-views-and-columns#bb-event" title="SQL view"><code>bb.event</code></a>, <code>content</code> is <code>NULL</code> unless the level is <code>full</code>, and <code>sig</code> is <code>NULL</code> at <code>meta</code>. At <code>meta</code>, <code>tags</code> is <code>[]</code>, so read <code>level</code> first.</li>
+  <li><a href="api-docs.html#get-v1-events-id" title="HTTP API path"><code>GET /v1/events/{id}</code></a> returns <code>"level": "lean"</code> and <code>"content": null</code>. At <code>meta</code>, <code>tags</code>, <code>content</code> and <code>sig</code> are <code>null</code>. A strict <span class="nowrap">NIP-01</span> parser then refuses the object, which is the intent.</li>
+  <li>In the SQL view <a href="https://bigbrotr.com/docs/0.6/sql-views-and-columns#bb-event" title="SQL view"><code>bb.event</code></a>, <code>content</code> is <code>NULL</code> unless the level is <code>full</code>, and <code>sig</code> is <code>NULL</code> at <code>meta</code>. At <code>meta</code>, <code>tags</code> holds only <code>d</code> and <code>expiration</code>, so read <code>level</code> first.</li>
   <li><a href="https://bigbrotr.com/docs/0.6/command-line#bigbrotr-event" title="Command reference"><code>bigbrotr event</code></a> prints the level in its first line.</li>
 </ul>
 
@@ -251,7 +253,6 @@ keep = "180d"     <span class="c"># delete whole months older than 180 days</spa
     "sig": null
   },
   "level": "meta",
-  "content_bytes": null,
   <span class="c">…</span>
   "as_of_ms": 1796812937104
 }</pre>
