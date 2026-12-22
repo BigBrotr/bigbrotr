@@ -27,7 +27,8 @@ Checks:
     - the pages hold the current charts (tools/charts.py);
     - the generated files are up to date;
     - every page has a title, the icon, the viewport line and the sheet of signs; a product page links the
-      one product stylesheet and nothing else;
+      one product stylesheet and nothing else, and holds no style attribute, no style element and no script
+      in its text: the content security policy of the product (style-src 'self', script-src 'self') drops them;
     - every sign is one of the drawn signs, and no page writes a sign as a character (tools/signs.py);
     - every terminal picture comes from a session file, so that tools/term.py checks its 80 columns;
     - a stylesheet takes every font size and every line height from the tokens;
@@ -545,6 +546,16 @@ def page_rules(page, text):
         sheets = re.findall(r'<link rel="stylesheet" href="([^"]+)">', text)
         if sheets != ["../system/bigbrotr.css"]:
             problems.append(f"a product page links the one product stylesheet, not {sheets}")
+        # the header of the product (security.md#output) is style-src 'self'; script-src 'self': a style attribute, a
+        # style element and a script written in the page are dropped by the browser (tools/render.py loads each page
+        # under the header; this is the same rule on the file)
+        styled = len(re.findall(r'<[^>]*\sstyle="', text))
+        if styled:
+            problems.append(f"{styled} style attributes: a product page places a mark with attributes and classes")
+        if re.search(r"<style\b", text):
+            problems.append("a style element: a product page links the one stylesheet")
+        if re.search(r"<script(?![^>]*\ssrc=)[^>]*>", text):
+            problems.append("a script in the text of the page: a product page loads a script by src")
         if "Specimen: every number on this page is a mockup." not in text:
             problems.append("the footer does not say that the page is a specimen")
         if page.name not in routes.DOCS:

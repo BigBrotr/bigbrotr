@@ -526,27 +526,104 @@ def note_lines(x, y, text, width, cls="note", step=16):
     return "".join(T("text", rich_svg(l), x=x, y=num(y + i * step), cls=cls) for i, l in enumerate(ls)), len(ls)
 
 
-def hrect(x0, x1, y, h, cls):
+BOX = [720]      # the width in px of the plot at the smallest box of the form that is being drawn (plot())
+PAD_STEP = 4     # the padding of a chart is a class (charts.css: .pl-N, .pr-N), in steps of 4 px
+PAD_MAX = (320, 240)     # the widest padding with a class in charts.css: left, right
+
+
+def up4(v):
+    """A padding on the 4 px grid of the system: the next step at or over v."""
+    return int(math.ceil(v / PAD_STEP - 1e-9)) * PAD_STEP
+
+
+def plot(narrow, pl=0, pr=0):
+    """Name the plot of the form that is being drawn: its width at the smallest box of the form. geo() works out
+    every rule of a mark for this width."""
+    BOX[0] = (NARROW_MIN if narrow else WIDE_MIN) - pl - pr
+    return BOX[0]
+
+
+def css_px(expr, W):
+    """A length of a chart rect (px, %, calc, min, max, clamp) in px, for a plot W px wide."""
+    e = str(expr).replace("calc(", "(")
+    e = re.sub(r"(-?[\d.]+)%", lambda m: f"({m.group(1)}*{W}/100)", e)
+    e = re.sub(r"(-?[\d.]+)px", r"(\1)", e)
+    e = re.sub(r"round\((down|up|nearest),", r"rnd('\1',", e)
+    rnd = lambda how, v, st: {"down": math.floor, "up": math.ceil, "nearest": round}[how](v / st + 1e-9 * (how == "down") - 1e-9 * (how == "up")) * st
+    return float(eval(e, {"__builtins__": {}, "min": min, "max": max, "clamp": lambda a, b, c: max(a, min(b, c)), "rnd": rnd}))
+
+
+def geo(x, w):
+    """The place and the width of a rect as attributes, from two CSS lengths (px, %, calc, min, max, clamp).
+    The product page holds no style attribute (its content security policy is style-src 'self'), and an SVG
+    attribute takes a percent or px, never both and never a rule. So a rule such as max(10px, 3%) is worked out
+    here for the smallest box of the form (plot()): the side that holds there is written. x: a percent, with its
+    px part as a translation. width: a percent, or px; a width with both parts is its share of the smallest plot."""
+    P, dl = BOX[0], 0.001
+    x0, w0 = css_px(x, P), css_px(w, P)
+    ax, aw = round((css_px(x, P + dl) - x0) / dl, 7), round((css_px(w, P + dl) - w0) / dl, 7)
+    bx, bw = round(x0 - ax * P, 4), round(w0 - aw * P, 4)
+    if aw and bw:                                   # a percent and px: the share at the smallest plot
+        aw, bw = max(0.0, w0) / P, 0.0
+    out = {"x": pc(ax) if ax else num(bx), "width": pc(max(0.0, aw)) if aw else num(max(0.0, bw))}
+    if ax and bx:
+        out["transform"] = f"translate({num(bx)} 0)"
+    return out
+
+
+def rect(x, w, y, h, cls, inner="", fill=None, share=False):
+    """A rect from two CSS lengths: geo() makes them attributes. The class is the last attribute but the fill.
+    share: the place and the width are both their share of the smallest plot, so the row grows as one piece and
+    no part of it can fall under its least width in a wider box (the short spans of a coverage row)."""
+    g = geo(x, w)
+    if share:
+        g = {"x": pc(css_px(x, BOX[0]) / BOX[0]), "width": pc(max(0.0, css_px(w, BOX[0])) / BOX[0])}
+    return T("rect", inner, x=g["x"], y=num(y), width=g["width"], height=num(h), transform=g.get("transform"), cls=cls, fill=fill)
+
+
+def hrect(x0, x1, y, h, cls, fill=None):
     """A rect between two x positions, each (fraction, px)."""
     (f0, p0), (f1, p1) = x0, x1
-    st = f"x:calc({pc(f0)} + {num(p0)}px);width:max(0px, calc({pc(f1 - f0)} + {num(p1 - p0)}px))"
-    return T("rect", "", style=st, y=num(y), height=num(h), cls=cls)
+    return rect(f"calc({pc(f0)} + {num(p0)}px)", f"max(0px, calc({pc(f1 - f0)} + {num(p1 - p0)}px))", y, h, cls, "", fill)
+
+
+def rule(x0, x1, y, cls):
+    """A 1 px rule between two x positions, each (fraction, px), exact at every width: a line takes each end as its
+    own attribute. The left end is px from the left edge of the plot, or both ends carry the same px. A right end
+    with px after a percent is one more piece, a rect of that many px."""
+    (f0, p0), (f1, p1) = x0, x1
+    yy = num(y + .5)
+    if f0 == 0:
+        more = T("rect", "", x=pc(f1), y=num(y), width=num(p1), height="1", cls=cls + "-r") if p1 > 0 else ""
+        if p1 < 0:
+            raise ValueError("rule(): the right end cannot stop px before a percent; cover the rest with a plate")
+        return T("line", x1=num(p0), x2=pc(f1), y1=yy, y2=yy, cls=cls) + more
+    if p0 != p1:
+        raise ValueError("rule(): two ends with a percent carry the same px")
+    return T("line", x1=pc(f0), x2=pc(f1), y1=yy, y2=yy, transform=f"translate({num(p0)} 0)" if p0 else None, cls=cls)
+
+
+def xat(x, dx):
+    """The x of a mark at `x` (a percent or px) moved by dx px: (x attribute, transform attribute or None)."""
+    if str(x).endswith("%"):
+        return x, (f"translate({num(dx)} 0)" if dx else None)
+    return num(float(x) + dx), None
 
 
 def plated(x, y, s, cls="note", anchor=None, dx=0, pad=4):
     """Words on a solid ground: a rect in the chart ground colour, the text box and `pad` px, behind the text."""
     w = rich_w(s) + 2 * pad
     left = {"end": -w + pad, "middle": -w / 2}.get(anchor, -pad) + dx
-    xx = x if x.endswith("%") else f"{x}px"
-    rect = T("rect", "", style=f"x:calc({xx} + {num(left)}px);width:{num(w)}px", y=num(y - 12), height="17", cls="plate")
-    return rect + T("text", rich_svg(s), x=x, y=num(y), cls=cls, text_anchor=anchor, dx=num(dx) if dx else None)
+    xx, tr = xat(x, left)
+    plate = T("rect", "", x=xx, y=num(y - 12), width=num(w), height="17", transform=tr, cls="plate")
+    return plate + T("text", rich_svg(s), x=x, y=num(y), cls=cls, text_anchor=anchor, dx=num(dx) if dx else None)
 
 
 def ground(x, left, width, y, size=12):
     """A rect of the chart ground behind a text whose baseline is y: `left` px from x, `width` px wide. Drawn after
     the grid and before the text, so a grid line stops for the words."""
-    xx = x if x.endswith("%") else f"{x}px"
-    return T("rect", "", style=f"x:calc({xx} + {num(left)}px);width:{num(width)}px", y=num(y - size), height=num(size + 5), cls="plate")
+    xx, tr = xat(x, left)
+    return T("rect", "", x=xx, y=num(y - size), width=num(width), height=num(size + 5), transform=tr, cls="plate")
 
 
 def spread(ys, gap, lo=-1e9, hi=1e9):
@@ -578,14 +655,23 @@ def at(x, y, inner, cls=None, tip=None, dx=0):
 
 def span_rect(f0, f1, y, h, cls, inset=(0, 0), fill=None, tip=None, minw=0):
     """A rectangle from fraction f0 to f1 of the plot, with px insets on its two sides. minw: at least so many px,
-    centred on its time (a short span that would vanish)."""
+    centred on its time (a short span that would vanish). An inset of a filled part of 1 px or more is exact at every
+    width: the part is drawn from f0 to f1, and a rect of the chart ground covers the inset at each end (an attribute
+    cannot take a percent less some px). A smaller inset, and the inset of an outline, is worked out by geo()."""
     l, r = inset
+    inner = title(tip) if tip else ""
     if minw:
         mid, half = pc((f0 + f1) / 2), pc((f1 - f0) / 2)
-        st = f"x:calc({mid} - max({num(minw / 2)}px, {half}));width:max({num(minw)}px, calc(2 * {half}))"
-    else:
-        st = f"x:calc({pc(f0)} + {num(l)}px);width:max(0px, calc({pc(f1 - f0)} - {num(l + r)}px))"
-    return T("rect", title(tip) if tip else "", style=st, y=num(y), height=num(h), cls=cls, fill=fill)
+        return rect(f"calc({mid} - max({num(minw / 2)}px, {half}))", f"max({num(minw)}px, calc(2 * {half}))", y, h, cls, inner, fill)
+    filled = cls.split()[0] in ("cell-full", "hatchbox", "bar", "band", "cell-halffill", "w-ok", "w-err", "w-unk")
+    if filled and (l >= 1 or r >= 1) and (f1 - f0) * BOX[0] > l + r:
+        out = T("rect", inner, x=pc(f0), y=num(y), width=pc(f1 - f0), height=num(h), cls=cls, fill=fill)
+        if l:
+            out += T("rect", "", x=pc(f0), y=num(y), width=num(l), height=num(h), cls="plate")
+        if r:
+            out += T("rect", "", x=pc(f1), y=num(y), width=num(r), height=num(h), transform=f"translate({num(-r)} 0)", cls="plate")
+        return out
+    return rect(f"calc({pc(f0)} + {num(l)}px)", f"max(0px, calc({pc(f1 - f0)} - {num(l + r)}px))", y, h, cls, inner, fill)
 
 
 def start_rect(f0, f1, y, h, cls, minw, fill=None, tip=None):
@@ -593,8 +679,7 @@ def start_rect(f0, f1, y, h, cls, minw, fill=None, tip=None):
     when less than minw px would be left after it before the end, it runs to the end (no sliver after it)."""
     x, w = f"min({pc(f0)}, calc(100% - {num(minw)}px))", f"max({num(minw)}px, {pc(f1 - f0)})"     # it stays in the plot
     rem = f"calc(100% - {x} - {w})"
-    st = f"x:{x};width:calc({w} + clamp(0px, calc(({num(minw)}px - {rem}) * 1000), {rem}))"
-    return T("rect", title(tip) if tip else "", style=st, y=num(y), height=num(h), cls=cls, fill=fill)
+    return rect(x, f"calc({w} + clamp(0px, calc(({num(minw)}px - {rem}) * 1000), {rem}))", y, h, cls, title(tip) if tip else "", fill, share=True)
 
 
 def pattern(uid):
@@ -609,10 +694,13 @@ def hatch(uid):
 
 
 def svg(inner, h, pad=(0, 0), cls="", label="", uid="", above="", below=""):
-    """The SVG of one form, with the words over it (above) and under it (below) as HTML, so that they wrap."""
+    """The SVG of one form, with the words over it (above) and under it (below) as HTML, so that they wrap. The
+    padding that holds the labels is two classes of charts.css (pl-N, pr-N: N px, in steps of 4)."""
     pl, pr = pad
-    style = f"padding:0 {pr}px 0 {pl}px" if (pl or pr) else None
-    s = (f'<svg class="ch {cls}" width="100%" height="{num(h)}"' + (f' style="{style}"' if style else "") +
+    if pl % PAD_STEP or pr % PAD_STEP or pl > PAD_MAX[0] or pr > PAD_MAX[1]:
+        raise ValueError(f"chart {cls!r}: the padding {pad} has no class in charts.css: steps of {PAD_STEP} px up to {PAD_MAX} px (up4())")
+    pads = (f" pl-{pl}" if pl else "") + (f" pr-{pr}" if pr else "")
+    s = (f'<svg class="ch {cls}{pads}" width="100%" height="{num(h)}"' +
          f' role="{"group" if "<a " in inner else "img"}" aria-label="{esc(label)}">' + pattern(uid) + inner + "</svg>")
     return (f'<p class="chart-y">{above}</p>' if above else "") + s + (f'<p class="chart-x">{below}</p>' if below else "")
 
@@ -729,9 +817,11 @@ def row_open(uid, relay, d, y, h, PL, PR, lab_y, lab, edge=False):
     cls = "row" + (" is-sel" if d.get("sel") == relay else "") + (" kf" if d.get("focus") == relay else "")
     rid = f"{uid}-{re.sub(r'[^a-z0-9.-]', '-', relay.split('://')[-1])[:40]}"
     x0, lx = (-PL - 8, -PL) if edge else (-PL, -PL + 6)
-    band = (T("rect", "", style=f"x:{num(x0)}px;width:calc(100% + {num(PR - x0)}px)", y=num(y), height=num(h), cls="rowband")
-            + T("rect", "", style=f"x:{num(x0)}px;width:2px", y=num(y), height=num(h), cls="rowbar"))
-    ring = T("rect", "", style=f"x:{num(lx - 4)}px;width:{num(tw(lab, 13, 'mono') + 8)}px", y=num(lab_y - 15), height="21", rx="2", cls="lfocus")
+    # the band runs from x0 px to the right edge of the box, 100 % and PR px: two rects, each with one kind of length
+    band = (T("rect", "", x=num(x0), y=num(y), width="100%", height=num(h), cls="rowband")
+            + T("rect", "", x="100%", y=num(y), width=num(PR - x0), height=num(h), transform=f"translate({num(x0)} 0)", cls="rowband")
+            + T("rect", "", x=num(x0), y=num(y), width="2", height=num(h), cls="rowbar"))
+    ring = T("rect", "", x=num(lx - 4), y=num(lab_y - 15), width=num(tw(lab, 13, 'mono') + 8), height="21", rx="2", cls="lfocus")
     link = (f'<a href="{esc(relay_href(relay))}">{ring}'
             + T("text", title(relay) + esc(lab), x=num(lx), y=num(lab_y), cls="lab") + "</a>")
     return f'<g class="{cls}" id="{esc(rid)}">' + band + link
@@ -807,8 +897,9 @@ def arrival(d, uid, narrow):
     out = []
     if not narrow:
         labels = [short_relay(r[0]) if r[1] != "more" else r[0] for r in rows]
-        PL = int(max(tw(s, 13, "mono") for s in labels)) + 28
+        PL = up4(int(max(tw(s, 13, "mono") for s in labels)) + 28)
         PR = 132
+        plot(False, PL, PR)
         RH, TOP = 30, 6
         H = TOP + RH * len(rows) + 26
         base = TOP + RH * len(rows) + 4
@@ -833,26 +924,21 @@ def arrival(d, uid, narrow):
                 when = d["first_seen"] if origin == "first" else d["created_at"]
                 tip = f"{relay} · {method} · first seen {stamp_ms(when + timedelta(seconds=off))} · {o_text(off)}"
                 out.append(hline(yl, "0", "100%", "track"))
-                if note:                                # the lead line stops 6 px before the words and starts 6 px after them
-                    w = rich_w(note)
-                    out.append(hrect((0, 0), (x, -12 - w - 6), yc, 1, "lead-r"))
-                    out.append(hrect((x, -6), (x, 0), yc, 1, "lead-r"))
-                    out.append(plated(pc(x), yc + 4, note, "note", "end", dx=-12))
-                else:
-                    out.append(hrect((0, 0), (x, 0), yc, 1, "lead-r"))
+                out.append(rule((0, 0), (x, 0), yc, "lead"))
+                if note:                                # the lead line stops 6 px before the words and starts 6 px after them:
+                    out.append(plated(pc(x), yc + 4, note, "note", "end", dx=-12, pad=6))     # their ground covers it
                 out.append(at(pc(x), yl, SHAPE[method], f"c-{method}", tip))
                 out.append(T("text", o_svg(off), x="100%", y=num(yc + 4.5), dx=num(PR - 46), text_anchor="end"))
                 out.append(txt("100%", yc + 4.5, method, "meth", None, dx=num(PR - 38)))
             elif cov == "absent":                       # the track starts after the words: nothing runs through them
                 w = rich_w(note)
-                out.append(hrect((0, 8 + w + 6), (1, 0), yc, 1, "track-r"))
+                out.append(rule((0, 8 + w + 6), (1, 0), yc, "track"))
                 out.append(plated("0", yc + 4, note, "note", None, dx=8))     # words on a ground: the grid stops for them
                 out.append(at("100%", yc, lens("none", 24), None, f"{relay} · absent: a req session ended ok over created_at"))
                 out.append(T("text", esc("absent"), x="100%", y=num(yc + 4.5), dx="34", cls="val"))
             else:                                       # the hatch starts after the words: no plate, no edge of hatch
-                w = rich_w(note)
-                out.append(hrect((0, 8 + w + 8), (1, 0), yc - 8, 16, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
-                out.append(plated("0", yc + 4, note, "note", None, dx=8))
+                out.append(T("rect", "", x="0", y=num(yc - 8), width="100%", height="16", cls="hatchbox", fill=hatch(uid)))
+                out.append(plated("0", yc + 4, note, "note", None, dx=8, pad=8))     # the ground ends 8 px after the words
                 out.append(at("100%", yc, lens("unknown", 24), None, f"{relay} · unknown · {note.replace('`', '')}"))
                 out.append(T("text", esc("unknown"), x="100%", y=num(yc + 4.5), dx="34", cls="val"))
             out.append("</g>")
@@ -871,7 +957,8 @@ def arrival(d, uid, narrow):
                    below=rich_html(axis_words))
     # narrow: the relay and the figures on one line, the strip under them. The plot keeps M px at both ends, so a
     # mark at 0 or at the end is whole; the names, the notes, the tracks and the figures use the whole box.
-    M = 7
+    M = 8
+    plot(True, M, M)
     RH, TOP = 40, 4
     y = TOP
     tk = [(s, lab) for s, lab in ticks if lab not in ("0.1 s",)]
@@ -879,8 +966,8 @@ def arrival(d, uid, narrow):
     L, R = f"{-M}", "100%"
     body = []
 
-    def track(yy):
-        return hrect((0, -M), (1, M), yy, 1, "track-r")
+    def track(yy, cls="track"):
+        return rule((0, -M), (1, M), yy, cls)
     def fig_w(off, method):
         w = sum(tw(a, 12, "mono") + tw(" " + b, 12, "text") for a, b in (o_parts(off) or [])) + tw("  " + method, 12, "mono")
         return w + (tw("first", 12, "text") if not o_parts(off) else tw(" ", 12, "mono") * (len(o_parts(off)) - 1))
@@ -910,7 +997,7 @@ def arrival(d, uid, narrow):
             x = f(off)
             body.append(T("text", o_svg(off) + span("  " + method, "meth"), x=R, dx=str(M), y=num(fy), text_anchor="end"))
             body.append(track(ys))
-            body.append(hrect((0, -M), (x, 0), ys, 1, "lead-r"))      # from the left edge, as the name over it
+            body.append(rule((0, -M), (x, 0), ys, "lead"))      # from the left edge, as the name over it
             body.append(at(pc(x), ys + .5, SHAPE[method], f"c-{method}", f"{relay} · {method} · {o_text(off)}"))
         elif cov == "absent":
             body.append(T("text", esc("absent"), x=R, dx=str(M), y=num(y + 13), text_anchor="end", cls="val"))
@@ -919,7 +1006,8 @@ def arrival(d, uid, narrow):
         else:
             body.append(T("text", esc("unknown"), x=R, dx=str(M), y=num(y + 13), text_anchor="end", cls="val"))
             body.append(at(R, y + 9, lens("unknown", M - tw("unknown", 12, "mono") - 10)))
-            body.append(hrect((0, -M), (1, M), ys - 6, 12, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
+            for hx, hw in ((num(-M), num(M)), ("0", "100%"), ("100%", num(M))):      # the whole box: three rects, one kind of length each
+                body.append(T("rect", "", x=hx, y=num(ys - 6), width=hw, height="12", cls="hatchbox", fill=hatch(uid)))
         if note:                       # the note sits right under its strip; more room before the next row
             t, _ = note_lines(L, ys + 21, note, WN)
             body.append(t)
@@ -931,7 +1019,7 @@ def arrival(d, uid, narrow):
         body.append(t)
         y += 16 * k + 6
     base = y + 2
-    body.append(hrect((0, -M), (1, M), base, 1, "lead-r"))     # the axis, over the whole box
+    body.append(track(base, "lead"))     # the axis, over the whole box
     if lt2:
         body.append(vline(pc(band), base + .5, base + 4.5, "axis"))
     body.append(axis_time(lt2_ticks(tk, fa, band, NARROW_MIN - 2 * M, M, M) if lt2 else
@@ -1010,6 +1098,7 @@ def cell_row(uid, days, cells, y, plot_min, dropped=None, widened=None):
     `widened`), and the cell of today is whole. Both lists hold (from, to, tip) in days from the first day, so the
     words of the chart can carry them; the cell title always says the counts."""
     nd = len(days)
+    BOX[0] = plot_min
     cell_px = plot_min / nd
     fits = cell_px - 2 >= HATCH_MIN
     runs = []
@@ -1045,9 +1134,36 @@ def cell_row(uid, days, cells, y, plot_min, dropped=None, widened=None):
                     widened.append((r[0], b if now_end else r[1], r[2]))
                 r[0], r[1] = a, b
     covered = {i for r in merged for i in range(nd) if r[0] - 1e-9 <= i and i + 1 <= r[1] + 1e-9}
+    # A short run of the wide form: a plate and the hatch over the cell of its day, HATCH_MIN px at least. The cell is
+    # drawn whole under it. The box is centred on the time of the run; where less than CELL_MIN px of the cell would
+    # show beside it, the box starts or ends at the edge of the cell; with both, it is the cell. Each box is px wide
+    # at a percent (the time, or the edge of the cell), so a part of the cell beside it only grows in a wider box.
+    boxes = []
+    for r in [r for r in merged if short(r)]:
+        day = math.floor(r[0] + 1e-9)
+        until = cells[day].get("until", 24)
+        d0, d1 = day / nd, (day + until / 24) / nd
+        gl, gr = 1, (1 if until == 24 else 0)                       # the gaps of the cell
+        lo, hi = d0 * plot_min + gl, d1 * plot_min - gr
+        mid = (r[0] + r[1]) / 2 / nd
+        w = max(HATCH_MIN, (r[1] - r[0]) / nd * plot_min)
+        x = max(lo, min(mid * plot_min - w / 2, hi - w))
+        left, right = x - lo < CELL_MIN, hi - x - w < CELL_MIN
+        if left and right and hi - lo >= w:
+            box = (d0, d1, None, (gl, gr))                          # the cell
+        elif left:
+            box = (d0, None, max(w, x + w - lo), gl)                # from the left edge of the cell
+            if hi - lo < w:
+                covered.add(day)                                    # the cell is under it: not drawn
+        elif right:
+            box = (d1, None, hi - x, -gr - (hi - x))                # to the right edge of the cell
+        else:
+            box = (mid, None, w, -w / 2)
+        boxes.append((box, r[2]))
+    short_runs = [r for r in merged if short(r)]
 
     def kept(i, a, b):
-        return not any(r[0] - 1e-9 <= i + a / 24 and i + b / 24 <= r[1] + 1e-9 for r in gone)
+        return not any(r[0] - 1e-9 <= i + a / 24 and i + b / 24 <= r[1] + 1e-9 for r in gone + short_runs)
     out = []
     for i, c in enumerate(cells):
         f0, f1 = i / nd, (i + 1) / nd
@@ -1076,25 +1192,15 @@ def cell_row(uid, days, cells, y, plot_min, dropped=None, widened=None):
         whole_a, whole_b = whole(a), whole(b)
         f0, f1 = a / nd, b / nd
         if not short(r):
-            out.append(T("rect", title(tip), style=f"x:calc({pc(f0)} + {1 if whole_a else 0}px);width:max(0px, calc({pc(f1 - f0)} - {(1 if whole_a else 0) + (1 if whole_b else 0)}px))",
-                         y=num(y), height=num(CH), cls="hatchbox", fill=hatch(uid)))
+            out.append(span_rect(f0, f1, y, CH, "hatchbox", (1 if whole_a else 0, 1 if whole_b else 0), hatch(uid), tip))
+    for (f0, f1, w, move), tip in boxes:
+        if f1 is not None:
+            out.append(T("rect", "", x=pc(f0), y=num(y), width=pc(f1 - f0), height=num(CH), cls="plate"))
+            out.append(span_rect(f0, f1, y, CH, "hatchbox", move, hatch(uid), tip))
             continue
-        # a short run: a plate and the hatch, HATCH_MIN px, inside its day less its gaps; a part of the cell
-        # left beside it under CELL_MIN px goes under the hatch too (L and R: the px of cell left and right)
-        day = math.floor(a + 1e-9)
-        until = cells[day].get("until", 24)
-        d0 = day / nd
-        lo = f"calc({pc(d0)} + 1px)"
-        hi = f"calc({pc(d0 + until / 24 / nd)} - {1 if until == 24 else 0}px)"
-        mid = pc((f0 + f1) / 2)
-        wexp = f"max({HATCH_MIN}px, {pc(f1 - f0)})"
-        X = f"clamp({lo}, calc({mid} - {wexp} / 2), calc({hi} - {wexp}))"
-        L, R = f"calc({X} - {lo})", f"calc({hi} - {X} - {wexp})"
-        cl = f"clamp(0px, calc(({CELL_MIN}px - {L}) * 1000), {L})"
-        cr = f"clamp(0px, calc(({CELL_MIN}px - {R}) * 1000), {R})"
-        st = f"x:calc({X} - {cl});width:calc({wexp} + {cl} + {cr})"
-        out.append(T("rect", "", style=st, y=num(y), height=num(CH), cls="plate"))
-        out.append(T("rect", title(tip), style=st, y=num(y), height=num(CH), cls="hatchbox", fill=hatch(uid)))
+        tr = f"translate({num(move)} 0)" if move else None
+        out.append(T("rect", "", x=pc(f0), y=num(y), width=num(w), height=num(CH), transform=tr, cls="plate"))
+        out.append(T("rect", title(tip), x=pc(f0), y=num(y), width=num(w), height=num(CH), transform=tr, cls="hatchbox", fill=hatch(uid)))
     return "".join(out)
 
 
@@ -1139,7 +1245,7 @@ def health(d, uid, narrow):
     nd = len(days)
     PL = 92 if not narrow else 84
     PR = 0 if narrow else 96
-    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    pmin = plot(narrow, PL, PR)
     RH = 19
     out = []
     y = 4
@@ -1296,9 +1402,9 @@ def series(d, uid, narrow):
     fx = lambda ts: (ts - t0).total_seconds() / tot
     mid = timedelta(seconds=d.get("bucket", 300) / 2)     # an average is drawn at the middle of its bucket
     multi = len(d["series"]) > 1
-    PL = 50 if not narrow else 44
+    PL = 52 if not narrow else 44
     PR = (64 if multi else 0) if narrow else (124 if multi else 104)
-    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    pmin = plot(narrow, PL, PR)
     TOP, PH = 24, 150 if not narrow else 130
     vmax = max(v for _, pts in d["series"] for _, v in pts if v is not None)
     top, step = nice_max(vmax * 1.04, 5 if not narrow else 2)
@@ -1406,7 +1512,7 @@ def columns(d, uid, narrow):
     nd = len(days)
     PL = 44 if not narrow else 40
     PR = 0 if narrow else (136 if None in vals else 112)      # the last value names its day when a run is missing
-    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    pmin = plot(narrow, PL, PR)
     TOP, PH = 24 if narrow or None in vals else 12, d.get("height", 150) if not narrow else 120
     top, step = nice_max(max(known) * 1.04, 3)
     scale, unit = (1e6, "M") if top >= 1e6 else ((1e3, "k") if top >= 3e3 else (1, ""))
@@ -1432,14 +1538,13 @@ def columns(d, uid, narrow):
             continue
         partial = (i == 0 and first_part) or (i == nd - 1 and last_part)
         c = (i + .5) / nd
-        half = "calc(%s * 0.62)" % pc(.5 / nd)          # a bar is 62 % of its step
-        st = f"x:calc({pc(c)} - {half});width:calc(2 * {half})"
+        bx, bw = pc(c - .31 / nd), pc(.62 / nd)          # a bar is 62 % of its step
         tip = f"{day:%Y-%m-%d} · {v:,} {d.get('tip', 'events')}" + (f" · {first_part}" if i == 0 and first_part else (f" · {last_part}" if i == nd - 1 and last_part else ""))
         h_ = v / top * PH
         if partial:
-            out.append(T("rect", title(tip), style=st, y=num(sy(v) + .5), height=num(h_ - .5), cls="bar-part"))
+            out.append(T("rect", title(tip), x=bx, y=num(sy(v) + .5), width=bw, height=num(h_ - .5), cls="bar-part"))
         else:
-            out.append(T("rect", title(tip), style=st, y=num(sy(v)), height=num(h_), cls="bar"))
+            out.append(T("rect", title(tip), x=bx, y=num(sy(v)), width=bw, height=num(h_), cls="bar"))
     li = max(i for i, v in enumerate(vals) if v is not None)
     last = vals[li]
     lab = span(f"{last:,}", "val") + (span(" so far", "word") if last_part else "") + (span(" on ", "word") + span(f"{days[li]:%m-%d}", "val") if gap else "")
@@ -1544,13 +1649,13 @@ def coverage(d, uid, narrow):
     out = []
     if not narrow:
         labels = [short_relay(r[0]) for r in rows]
-        PL = int(max(tw(s, 13, "mono") for s in labels)) + 20
+        PL = up4(int(max(tw(s, 13, "mono") for s in labels)) + 20)
         PR = 104 if ev else 16
         RH, TOP, BH = 30, 22, 10
     else:
         labels = [short_relay(r[0]) for r in rows]
         PL, PR, RH, TOP, BH = 0, 0, 40, 28, 10
-    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    pmin = plot(narrow, PL, PR)
     px = lambda f: f * pmin                      # positions at the smallest box: what can collide there
     y = TOP
     for (relay, segs), lab in zip(rows, labels):
@@ -1608,9 +1713,8 @@ def coverage(d, uid, narrow):
             rm = f"calc({nxt} - {x})"
             keep = f"clamp(0px, calc(({rm} - {MIN_GAP + MIN_BAND}px) * 1000), calc({rm} - {MIN_GAP}px))"
             back = f"clamp(0px, calc(({MIN_GAP}px - {rm}) * 1000), calc({MIN_GAP}px - {rm}))"
-            st = f"x:calc({x} - {back});width:calc({rm} - {keep} + {back})"
-            drawn[k] = (T("rect", "", style=st, y=num(yb), height=num(BH), cls="plate")
-                        + T("rect", title(tip), style=st, y=num(yb), height=num(BH), cls="hatchbox", fill=hatch(uid)))
+            sx, sw = f"calc({x} - {back})", f"calc({rm} - {keep} + {back})"
+            drawn[k] = rect(sx, sw, yb, BH, "plate", share=True) + rect(sx, sw, yb, BH, "hatchbox", title(tip), hatch(uid), share=True)
             a_ = min(px(f0), pmin - MIN_GAP)                 # the same at the smallest box, for the lenses
             r_ = nxt_px - a_
             box_ = (a_, a_ + MIN_GAP) if r_ >= MIN_GAP + MIN_BAND else ((a_, nxt_px) if r_ >= MIN_GAP else (nxt_px - MIN_GAP, nxt_px))
@@ -1675,7 +1779,7 @@ def short_gaps(d):
     """The inner gaps under MIN_GAP px at the smallest box of the wide form, each named once: [(from, to, [relays])]."""
     found = {}
     labels = [short_relay(r[0]) for r in d["rows"]]
-    pmin = WIDE_MIN - (int(max(tw(s, 13, "mono") for s in labels)) + 20) - (104 if d.get("event") else 16)
+    pmin = WIDE_MIN - up4(int(max(tw(s, 13, "mono") for s in labels)) + 20) - (104 if d.get("event") else 16)
     tot = d["t1"] - d["t0"]
     for relay, segs in d["rows"]:
         for a, b in union_gaps(segs, d["t0"], d["t1"]):
@@ -1727,7 +1831,7 @@ def hist(d, uid, narrow):
     bins, share = d["bins"], d["share"]
     nb = len(bins)
     PL, PR = (44, 8) if not narrow else (36, 0)
-    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    pmin = plot(narrow, PL, PR)
     TOP, PH = 16, 150 if not narrow else 120
     top, step = nice_max(max(share) * 100 * 1.08, 4 if not narrow else 2)
     sy = lambda v: TOP + PH - v * 100 / top * PH
@@ -1744,8 +1848,8 @@ def hist(d, uid, narrow):
     for i, (b, s) in enumerate(zip(bins, share)):
         c = (i + .5) / nb
         half = "min(calc(%s - 2px), 12px)" % pc(.5 / nb)
-        st = f"x:calc({pc(c)} - {half});width:calc(2 * {half})"
-        out.append(T("rect", title(f"{b} relays · {counts[i]:,} events · {s * 100:.1f} %"), style=st, y=num(sy(s)), height=num(TOP + PH - sy(s)), cls="bar"))
+        out.append(rect(f"calc({pc(c)} - {half})", f"calc(2 * {half})", sy(s), TOP + PH - sy(s), "bar",
+                        title(f"{b} relays · {counts[i]:,} events · {s * 100:.1f} %")))
         out.append(txt(pc(c), sy(s) - 5, f"{s * 100:.1f}", "val halo", "middle"))      # a share has one decimal; a grid line stops at it
         row2 = stagger and i % 2
         if row2:
@@ -1795,6 +1899,7 @@ def rtt(d, uid, narrow):
     nbin = (hi - lo) * per
     fx = lambda s: (math.log10(s) - lo) / (hi - lo)
     PL, PR = (84, 8) if not narrow else (36, 0)
+    plot(narrow, PL, PR)
     PH = 64
     LR = 13                        # one row of percentile labels: p50 lowest, p95 over it, p99 at the top
     GAPY = 44 + 2 * LR if not narrow else 56 + 2 * LR
@@ -1904,7 +2009,7 @@ def meter_html(d, uid):
     why = ", ".join(f"{k} {n(v)}" for k, v in d.get("reasons", {}).items())
     parts = [("ok", seen, f"served {seen:,}"), ("open", ann, f"announced {ann:,}"), ("none", ns, f"absent {ns:,}"),
              ("unknown", unk, f"unknown {unk:,}" + (f" · {why}" if why else ""))]
-    bar = "".join(f'<i class="{c}" style="flex:{v} 1 0" title="{esc(t)}"></i>' for c, v, t in parts if v)
+    bar = "".join(f'<i class="{c} {fmt.share_cls(v, tot)}" title="{esc(t)}"></i>' for c, v, t in parts if v)
     s = f'<div class="meter" role="img" aria-label="Presence over {tot:,} collected relays">{bar}</div>'
 
     def item(state, word, v):
@@ -1986,10 +2091,10 @@ def state_fig(d, uid):
     if k == "empty":
         out.append('<svg x="0" y="2" width="100%" height="4" viewBox="0 0 10 4" preserveAspectRatio="none" overflow="visible"><path d="M0 2 L10 2" class="line c-ink"/></svg>')
         out.append(at("100%", 4, '<circle r="3.5" class="mk"/>', "c-ink"))
-        field = ('<div class="ch-field" style="margin-left:28px"><div class="ch-msg"><b>No sightings in this period.</b>'
+        field = ('<div class="ch-field in"><div class="ch-msg"><b>No sightings in this period.</b>'
                  '<span>Sessions covered all of it: this is a measured <span class="d">0</span>.</span></div></div>')
     else:
-        field = ('<div class="ch-field hatch" style="margin-left:28px"><div class="ch-msg"><b>Not recorded.</b>'
+        field = ('<div class="ch-field hatch in"><div class="ch-msg"><b>Not recorded.</b>'
                  f'<span>{rich_html("No session covers 2027-06-01 08:20 UTC to now.")}</span></div></div>')
     return field + svg("".join(out), H, (28, 0), "ch-state", "Chart state", uid)
 
@@ -1998,7 +2103,7 @@ def rounds(d, uid, narrow):
     checks = d["checks"]
     nr = len(d["cells"][checks[0]])
     PL = 52
-    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL
+    pmin = plot(narrow, PL)
     RH = 18
     out = []
     y = 4
@@ -2046,9 +2151,9 @@ def rounds(d, uid, narrow):
                 # HATCH_MIN px at least, centred, and out to whole rounds: a round beside it is whole or under it
                 mid, half, stp = pc((f0 + f1) / 2), f"max({HATCH_MIN / 2 + .5}px, {pc((f1 - f0) / 2)})", pc(1 / nr)
                 a_, b_ = f"round(down, calc({mid} - {half}), {stp})", f"round(up, calc({mid} + {half}), {stp})"
-                st = f"x:calc({a_} + .5px);width:calc({b_} - {a_} - 1px)"
-                late.append(T("rect", "", style=st, y=num(y), height=num(CH), cls="plate"))
-                late.append(T("rect", title(tip), style=st, y=num(y), height=num(CH), cls="hatchbox", fill=hatch(uid)))
+                sx, sw = f"calc({a_} + .5px)", f"calc({b_} - {a_} - 1px)"
+                late.append(rect(sx, sw, y, CH, "plate"))
+                late.append(rect(sx, sw, y, CH, "hatchbox", title(tip), hatch(uid)))
         out += late
         y += RH
     base = y + 2.5
@@ -2069,6 +2174,7 @@ def rounds(d, uid, narrow):
 def mini_gap(d, uid, narrow):
     pts = d["pts"]
     nv = len(pts)
+    plot(True, 32)
     TOP, PH = 12, 80
     top = 240
     out = [hline(TOP + PH + .5, "0", "100%", "axis"), txt("-6", TOP + PH + 4, "0", "tick", "end"), txt("-6", TOP + 4, "240", "tick", "end")]
@@ -2091,7 +2197,7 @@ def mini_gap(d, uid, narrow):
     out.append(f'<svg x="0" y="{TOP}" width="100%" height="{PH}" viewBox="0 0 {(nv - 1) * 10} {top}" preserveAspectRatio="none" overflow="visible"><path d="{p}" class="line c-ink"/></svg>')
     if d["wrong"]:              # on a ground, at the middle of the flat part: the line does not run through the words
         out.append(plated(pc(24 / (nv - 1)), TOP + PH - 8, "reads as a measured 0", "note", "middle"))
-    return svg("".join(out), TOP + PH + 8, (30, 0), "ch-mini", "Gap", uid)
+    return svg("".join(out), TOP + PH + 8, (32, 0), "ch-mini", "Gap", uid)
 
 
 def mini_arrival(d, uid, narrow):
@@ -2103,6 +2209,7 @@ def mini_arrival(d, uid, narrow):
         f, tk, _ = arrival_scale(d["ev"]["rows"])
         ticks = [(f(s), lab, "start" if s == 0 else ("end" if lab == "2 min" else "middle")) for s, lab in tk if lab not in ("0.1 s", "1 min")]
     out = []
+    plot(True, 8, 8)
     RH = 14
     for i, (relay, cov, method, off, note) in enumerate(rows):
         yl = 6 + i * RH + .5
@@ -2117,6 +2224,7 @@ def mini_arrival(d, uid, narrow):
 def mini_cells(d, uid, narrow):
     h = d["health"]
     out = []
+    plot(True, 84)
     y = 2
     days = h["days"][10:28]
     for ck in ("open", "read", "write_stored"):
@@ -2257,7 +2365,7 @@ def months(d, uid, narrow):
     nm = len(ms)
     PL = 44 if not narrow else 40
     PR = 0 if narrow else 96
-    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    pmin = plot(narrow, PL, PR)
     TOP, PH = (24, 110) if narrow else (12, d.get("height", 120))
     top, step = nice_max(max(vals) * 1.04, 3)
     sy = lambda v: TOP + PH - v / top * PH
@@ -2269,12 +2377,11 @@ def months(d, uid, narrow):
         out.append(T("text", f"{v:,.0f}", x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
     for i, (m, v) in enumerate(zip(ms, vals)):
         c = (i + .5) / nm
-        half = "calc(%s * 0.62)" % pc(.5 / nm)
-        st = f"x:calc({pc(c)} - {half});width:calc(2 * {half})"
+        bx, bw = pc(c - .31 / nm), pc(.62 / nm)
         part = i == nm - 1 and d.get("partial_last")      # the month so far: outlined, with its words
         if v:
             tip = f"{m} · {v:,} {d.get('tip', 'events')}" + (f" · {part}" if part else "")
-            out.append(T("rect", title(tip), style=st, y=num(sy(v) + (.5 if part else 0)),
+            out.append(T("rect", title(tip), x=bx, y=num(sy(v) + (.5 if part else 0)), width=bw,
                          height=num(v / top * PH - (.5 if part else 0)), cls="bar-part" if part else "bar"))
     last = vals[-1]
     lab = span(f"{last:,}", "val") + (span(" so far", "word") if d.get("partial_last") else "")
@@ -2317,13 +2424,12 @@ def relay_health(d, uid, narrow):
     days, rounds = d["days"], d["rounds"]
     nd = len(days)
     PL, PR = (44, 112) if not narrow else (40, 0)
-    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    pmin = plot(narrow, PL, PR)
     SH, TOP = 40, 4
     out = []
     for i, r in enumerate(rounds):
         f0, f1 = i / nd, (i + 1) / nd
-        x = f"calc({pc((f0 + f1) / 2)} - {pc(.31 / nd)})"
-        w = f"calc({pc(.62 / nd)})"
+        x, w = pc((f0 + f1) / 2 - .31 / nd), pc(.62 / nd)
         c0, c1 = f0 + .19 / nd, f1 - .19 / nd          # the column: .62 of the day, at least HATCH_MIN px when hatched
         if r is None:
             out.append(span_rect(c0, c1, TOP, SH, "plate", (0, 0), None, None, minw=HATCH_MIN))
@@ -2343,7 +2449,7 @@ def relay_health(d, uid, narrow):
                 out.append(span_rect(c0, c1, y, h, "plate", (0, 0), None, None, minw=HATCH_MIN))
                 out.append(span_rect(c0, c1, y, h, "hatchbox", (0, 0), hatch(uid + "a"), tip, minw=HATCH_MIN))
             else:
-                out.append(T("rect", title(tip), style=f"x:{x};width:{w}", y=num(y), height=num(h), cls=c))
+                out.append(T("rect", title(tip), x=x, y=num(y), width=w, height=num(h), cls=c))
     base = TOP + SH + .5
     out.append(hline(base, "0", "100%", "axis"))
     if not narrow:
@@ -2376,8 +2482,8 @@ def relay_health(d, uid, narrow):
             tw = len(words) * 6.4 + 12               # the words of a long run, on a plate in its middle (wide form)
             if not narrow and (j - i) / nd * pmin >= tw + 2 * HATCH_MIN:   # a run with room carries its words
                 mid = pc((i + j) / 2 / nd)
-                out.append(T("rect", style=f"x:calc({mid} - {num(tw / 2)}px);width:{num(tw)}px", y=num(y0 + PH / 2 - 10),
-                             height="20", cls="plate"))
+                out.append(T("rect", "", x=mid, y=num(y0 + PH / 2 - 10), width=num(tw), height="20",
+                             transform=f"translate({num(-tw / 2)} 0)", cls="plate"))
                 out.append(T("text", span(words, "word"), x=mid, y=num(y0 + PH / 2 + 4), cls="lab sm", text_anchor="middle"))
             i = j
         i += 1
@@ -2452,8 +2558,9 @@ def country_bars(d, uid, narrow):
     top = max(r[2] for r in rows)
     out = []
     if not narrow:
-        PL = int(max(tw(f"{c} {nm}", 13, "text") for c, nm, *_ in rows)) + 16
+        PL = up4(int(max(tw(f"{c} {nm}", 13, "text") for c, nm, *_ in rows)) + 16)
         PR = 176
+        plot(False, PL, PR)
         RH, y = 24, 4
         for code_, nm, relays, addrs in rows:
             yc = y + RH / 2
@@ -2464,6 +2571,7 @@ def country_bars(d, uid, narrow):
             y += RH
         return svg("".join(out), y + 4, (PL, PR), "ch-geo", d["what"], uid, below=rich_html(d["below"]))
     RH, y = 36, 0
+    plot(True)
     for code_, nm, relays, addrs in rows:
         out.append(T("text", span(code_, "v") + span(" " + nm, "word ink"), x="0", y=num(y + 14), cls="lab"))
         out.append(T("text", span(f"{relays:,}", "val"), x="100%", y=num(y + 14), text_anchor="end"))
@@ -2500,7 +2608,7 @@ def hbars(d, uid, narrow):
     def lw(s):
         return rich_w(s) if worded(s) else tw(s, 13, "mono")
     labw = max(lw(r[0]) for r in rows)
-    PL = int(labw) + 14
+    PL = up4(int(labw) + 14)
 
     def vtext(r):
         return "not recorded" if r[2] == "nr" else f"{r[1]:,}"
@@ -2510,7 +2618,8 @@ def hbars(d, uid, narrow):
     valw = max(vw(r) for r in rows)
     notes = [r[3] for r in rows if r[3] and r[2] != "nr"]
     notew = max((rich_w(x) for x in notes), default=0)
-    PR = int(valw) + 10 if narrow else int(valw + (notew + 12 if notew else 0)) + 10
+    PR = up4(int(valw) + 10 if narrow else int(valw + (notew + 12 if notew else 0)) + 10)
+    plot(narrow, PL, PR)
     top = max(r[1] for r in rows if r[1] is not None)
     RH, BH, TOP = 24, 14, 2
     out, y = [], TOP
@@ -2524,12 +2633,12 @@ def hbars(d, uid, narrow):
                      cls="word ink" if worded(label) else "lab"))
         if mark == "nr":
             # a short stub, never a length on the scale: a hatch is no value (SPEC §6)
-            out.append(hrect((0, 0), (0, 28), yb, BH, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
+            out.append(hrect((0, 0), (0, 28), yb, BH, "hatchbox", hatch(uid)))
             out.append(T("text", esc("not recorded"), x="0", dx="36", y=num(yt), cls="note"))
         else:
             f = v / top
             if mark == "low":                  # web.md#stats: a month with low coverage is drawn hatched, with its words
-                out.append(hrect((0, 0), (f, 0), yb, BH, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
+                out.append(hrect((0, 0), (f, 0), yb, BH, "hatchbox", hatch(uid)))
             elif mark == "open":
                 out.append(hrect((0, .5), (f, -.5), yb + .5, BH - 1, "bar-part"))
             else:
@@ -2737,7 +2846,25 @@ def duplicate_ids(text):
 # =====================================================================================
 TEXT_FACE = {"word", "note", "axt", "msg", "u"}
 MONO_FACE = {"v", "val", "tick", "lab", "meth", "lab-more"}
-SVG_RE = re.compile(r'<svg class="ch ([^"]*)" width="100%" height="([\d.]+)"(?: style="padding:0 (\d+)px 0 (\d+)px")?[^>]*>(.*?)</svg>(?=<p|</div>|<svg class="ch |$)', re.S)
+SVG_RE = re.compile(r'<svg class="ch ([^"]*)" width="100%" height="([\d.]+)"[^>]*>(.*?)</svg>(?=<p|</div>|<svg class="ch |$)', re.S)
+PAD_RE = {side: re.compile(rf"(?:^| )p{side}-(\d+)(?= |$)") for side in "lr"}
+MOVE_RE = re.compile(r"translate\(([-\d.]+) 0\)")
+
+
+def chart_svgs(text):
+    """(classes, height, padding right, padding left, inner) of every chart SVG of a text; the padding is in the
+    classes pl-N and pr-N."""
+    out = []
+    for cls, h, inner in SVG_RE.findall(text):
+        pad = {side: (float(m.group(1)) if (m := PAD_RE[side].search(cls)) else 0.0) for side in "lr"}
+        out.append((cls, h, pad["r"], pad["l"], inner))
+    return out
+
+
+def _moved(a):
+    """The px that the transform of an element moves it along x."""
+    m = MOVE_RE.search(_attr(a, "transform") or "")
+    return float(m.group(1)) if m else 0.0
 TEXT_RE = re.compile(r"<text ([^>]*)>(.*?)</text>", re.S)
 TSPAN_RE = re.compile(r'<tspan(?: class="([^"]*)")?>(.*?)</tspan>|([^<]+)', re.S)
 LENS_RE = re.compile(r'<svg x="([^"]+)" y="([^"]+)" width="1" height="1" overflow="visible"[^>]*>(?:<title>.*?</title>)?'
@@ -2798,8 +2925,7 @@ def text_boxes(svg_inner, W, ground=False):
 
 
 LINE_RE = re.compile(r"<line ([^>]*)/>")
-RULE_RE = re.compile(r'<rect style="x:calc\(([-\d.]+)% \+ ([-\d.]+)px\);width:max\(0px, calc\(([-\d.]+)% \+ ([-\d.]+)px\)\)" '
-                     r'y="([-\d.]+)" height="([\d.]+)" class="(lead-r|track-r)"/>')
+RULE_RE = re.compile(r'<rect ([^>]*class="(?:lead-r|track-r)")/>')
 NESTED_RE = re.compile(r"<svg\b.*?</svg>|<defs>.*?</defs>", re.S)
 
 
@@ -2809,12 +2935,13 @@ def line_boxes(svg_inner, W):
     top = NESTED_RE.sub("", svg_inner)
     out = []
     for a in LINE_RE.findall(top):
-        x0, x1 = sorted((_x(_attr(a, "x1"), W), _x(_attr(a, "x2"), W)))
+        x0, x1 = sorted((_x(_attr(a, "x1"), W) + _moved(a), _x(_attr(a, "x2"), W) + _moved(a)))
         y0, y1 = sorted((float(_attr(a, "y1")), float(_attr(a, "y2"))))
         out.append((x0, x1, y0, y1, _attr(a, "class") or ""))
-    for f0, p0, fw, pw, y, h, cls in RULE_RE.findall(top):
-        x0 = float(f0) / 100 * W + float(p0)
-        out.append((x0, x0 + max(0.0, float(fw) / 100 * W + float(pw)), float(y), float(y) + float(h), cls))
+    for a in RULE_RE.findall(top):
+        x0 = _x(_attr(a, "x"), W) + _moved(a)
+        y = float(_attr(a, "y"))
+        out.append((x0, x0 + _x(_attr(a, "width"), W), y, y + float(_attr(a, "height")), _attr(a, "class")))
     return out
 
 
@@ -2843,16 +2970,6 @@ PART_CLS = ("band", "band-out", "cell-full", "hatchbox", "plate")
 STEP = 0.25
 
 
-def css_px(expr, W):
-    """A length of a chart rect (px, %, calc, min, max, clamp) in px, for a plot W px wide."""
-    e = expr.replace("calc(", "(")
-    e = re.sub(r"(-?[\d.]+)%", lambda m: f"({m.group(1)}*{W}/100)", e)
-    e = re.sub(r"(-?[\d.]+)px", r"(\1)", e)
-    e = re.sub(r"round\((down|up|nearest),", r"rnd('\1',", e)
-    rnd = lambda how, v, st: {"down": math.floor, "up": math.ceil, "nearest": round}[how](v / st + 1e-9 * (how == "down") - 1e-9 * (how == "up")) * st
-    return float(eval(e, {"__builtins__": {}, "min": min, "max": max, "clamp": lambda a, b, c: max(a, min(b, c)), "rnd": rnd}))
-
-
 def row_rects(svg_inner, W):
     """(x0, x1, centre y, class) of the rects that draw the parts of a row, in the order they are painted: bands,
     cells, hatch and the plates of the chart ground over them (also the plate under a lens)."""
@@ -2862,9 +2979,8 @@ def row_rects(svg_inner, W):
         cls = _attr(a, "class") or ""
         if cls.split()[0] not in PART_CLS if cls else True:
             return
-        st = dict(kv.split(":", 1) for kv in (_attr(a, "style") or "").split(";") if ":" in kv)
-        x = css_px(st["x"], W) if "x" in st else css_px(_attr(a, "x") or "0", W)
-        w = css_px(st["width"], W) if "width" in st else css_px(_attr(a, "width") or "0", W)
+        x = _x(_attr(a, "x"), W) + _moved(a)
+        w = _x(_attr(a, "width"), W)
         y, h = float(_attr(a, "y") or 0), float(_attr(a, "height") or 0)
         if w > 0:
             out.append((x + dx, x + dx + w, y + dy + h / 2, cls))
@@ -2873,7 +2989,7 @@ def row_rects(svg_inner, W):
         for a in RECT_RE.findall(re.sub(r"<(svg|defs)\b.*?</\1>", "", svg_inner[pos:m.start()], flags=re.S)):
             add(a)
         for a in RECT_RE.findall(m.group(3)):
-            add(a, css_px(m.group(1), W), float(m.group(2)))
+            add(a, _x(m.group(1), W), float(m.group(2)))
         pos = m.end()
     for a in RECT_RE.findall(re.sub(r"<(svg|defs)\b.*?</\1>", "", svg_inner[pos:], flags=re.S)):
         add(a)
@@ -2920,10 +3036,10 @@ def part_problems(name, inner, W, box):
 def layout_problems(name, html_text, box):
     """The texts of one form at a box width: a text that leaves its figure, and two that meet."""
     out = []
-    for cls, h, pr, pl, inner in SVG_RE.findall(html_text):
+    for cls, h, pr, pl, inner in chart_svgs(html_text):
         if "ch-key" in cls or "ch-spark" in cls:
             continue
-        pl, pr, h = float(pl or 0), float(pr or 0), float(h)
+        h = float(h)
         W = box - pl - pr
         bs = text_boxes(inner, W)
         for l, t, r, b, s in bs:
@@ -2960,7 +3076,7 @@ def check_layout():
             label = f"{name}{'-narrow' if narrow else ''}"
             for box in boxes:
                 out += layout_problems(label, body, box)
-            svgs = [(float(pl or 0) + float(pr or 0), inner) for cls, h, pr, pl, inner in SVG_RE.findall(body)
+            svgs = [(pl + pr, inner) for cls, h, pr, pl, inner in chart_svgs(body)
                     if "ch-key" not in cls and "ch-spark" not in cls and ("hatch" in inner or "band" in inner or "cell-full" in inner)]
             for box in range(boxes[0] + SWEEP, boxes[1], SWEEP):
                 for pad, inner in svgs:

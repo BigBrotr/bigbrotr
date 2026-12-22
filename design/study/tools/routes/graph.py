@@ -281,12 +281,12 @@ def reach_block(url=S.RELAY):
     # is in words, and names the refused hours apart
     parts = [(reach, "ok", "reachable"), (unreach, "none", "unreachable"), (unk, "unknown", "unknown"),
              (refused, "unknown", "refused")]
-    meter = "".join(f'<i class="{c}" style="flex:{v} 1 0" title="{w} {hnum(v)} h"></i>' for v, c, w in parts if v)
     label = ", ".join(f"{w} {hnum(v)} h" for v, _, w in parts)
+    meter = W.meter([(v, c, f"{w} {hnum(v)} h") for v, c, w in parts], f"The 720 hours of the window: {label}", "reach")
     body = (W.figs([("Availability", W.pct(reach / judged), f"of {hours(judged)} judged{SEP}{hours(unk)} unknown"),
                     ("Open, median", latency(open_ms), f"of {n(values)} latency values"),
                     ("Read, median", latency(read_ms), f"of {n(values)} latency values")], "Reach in short")
-            + f'<div class="meter reach" role="img" aria-label="The 720 hours of the window: {label}">{meter}</div>'
+            + meter
             + W.say(f"Solid: {hours(reach)} reachable. Outline: {hours(unreach)} unreachable. Hatched, not judged: "
                     f"{hours(unk)} unknown{SEP}{hours(refused)} refused. The parts add up to the 720 hours of the window. "
                     f"Two numbers from this installation, never one score. The open and read medians compare only with "

@@ -97,12 +97,13 @@ def overview(operator=True, snapshot=False, stale=False):
                      sql="SELECT period, start, n AS authors\nFROM bb.active_authors\nWHERE start >= '2026-11-01'\nORDER BY period, start;"))
     parts = [("relays_covered", "covered the month", "ok"), ("partial", "partly", "open"),
              ("refused", "refused", "unknown"), ("paused", "paused", "unknown"), ("not_asked", "not asked", "unknown")]
-    meter = "".join(f'<i class="{c}" style="flex:{CM[k]} 1 0" title="{w} {CM[k]:,}"></i>' for k, w, c in parts)
+    meter = W.meter([(CM[k], c, f"{w} {CM[k]:,}") for k, w, c in parts],
+                    f"Coverage of {S.MONTH}: covered, partly, refused, paused, not asked")
     coverage = W.block(
         "ov-coverage", a("/coverage", "Coverage"),
         W.figs([(f"Covered {d(S.MONTH)}", a("/coverage?by=month&month=2026-11", n(CM["relays_covered"])),
                  f"of {n(CM['relays_collected'])} relays collected in the month")], "Coverage in short")
-        + f'<div class="meter" role="img" aria-label="Coverage of {S.MONTH}: covered, partly, refused, paused, not asked">{meter}</div>'
+        + meter
         + W.say(f"Solid: covered. Half filled: {n(CM['partial'])} partly. Hatched, not covered: {n(CM['refused'])} refused{SEP}"
                 f"{n(CM['paused'])} paused{SEP}{n(CM['not_asked'])} not asked. The parts add up to the {n(CM['relays_collected'])} relays collected at any "
                 f"time in {d(S.MONTH)}, more than the {n(S.COLLECTED)} collected today. These are the denominators of "

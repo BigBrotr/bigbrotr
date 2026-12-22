@@ -50,6 +50,7 @@ def frac(t):
 
 
 FORM = {"ok": "cell-full", "open": "band-open"}
+BAND_MIN = 160          # the smallest band: the least width of its column (web.css, td.bandc)
 
 
 def band(windows, label, uid):
@@ -61,17 +62,18 @@ def band(windows, label, uid):
            f'<rect x="0" y="0" width="100%" height="12" class="hatchbox" fill="url(#pat-{uid})"/>']
     for t_from, t_to, status in windows:
         f0, f1 = frac(t_from), frac(t_to)
-        st = f"x:{f0 * 100:.3f}%;width:max(2px, {max(0, f1 - f0) * 100:.3f}%)"
+        # a window is 2 px wide at least: the rule is worked out for the smallest band (BAND_MIN px), as charts.geo
+        st = f'x="{f0 * 100:.3f}%" width="{max(2 / BAND_MIN, f1 - f0) * 100:.3f}%"'
         tip = f"<title>{t_from} to {t_to} · {status}</title>"
         cls = names.state_of("session_status", status)
-        out.append(f'<rect style="{st}" y="0" height="12" class="plate"/>')
+        out.append(f'<rect {st} y="0" height="12" class="plate"/>')
         if cls == "ok":
-            out.append(f'<rect style="{st}" y="2" height="8" class="cell-full">{tip}</rect>')
+            out.append(f'<rect {st} y="2" height="8" class="cell-full">{tip}</rect>')
         elif cls == "part":
-            out.append(f'<rect style="{st}" y=".5" height="11" class="cell-half">{tip}</rect>'
-                       f'<rect style="{st}" y="6" height="6" class="cell-halffill">{tip}</rect>')
+            out.append(f'<rect {st} y=".5" height="11" class="cell-half">{tip}</rect>'
+                       f'<rect {st} y="6" height="6" class="cell-halffill">{tip}</rect>')
         else:
-            out.append(f'<rect style="{st}" y=".75" height="10.5" class="cell-ring">{tip}</rect>')
+            out.append(f'<rect {st} y=".75" height="10.5" class="cell-ring">{tip}</rect>')
     for year in range(T0.year + 1, T1.year + 1):
         f = frac(f"{year}-01-01")
         out.append(f'<line x1="{f * 100:.3f}%" x2="{f * 100:.3f}%" y1="-3" y2="15" class="yr"/>')
@@ -116,7 +118,10 @@ def next_words(nxt):
 
 
 def year_ticks():
-    return "".join(f'<span style="left:{frac(f"{y}-01-01T00:00:00Z") * 100:.2f}%">{y}</span>' for y in (2020, 2022, 2024, 2026))
+    """The years of the axis as SVG text, each at the place of its year line: a place is an attribute, never a style."""
+    marks = "".join(f'<text x="{frac(f"{y}-01-01T00:00:00Z") * 100:.2f}%" y="12" class="tick"'
+                    + ('' if y == 2020 else ' text-anchor="middle"') + f">{y}</text>" for y in (2020, 2022, 2024, 2026))
+    return f'<svg class="ch ch-yticks" width="100%" height="16" aria-hidden="true">{marks}</svg>'
 
 
 def axis_head():

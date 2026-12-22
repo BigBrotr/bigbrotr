@@ -330,6 +330,14 @@ def tabs(items):
     return "".join(out)
 
 
+def meter(parts, label, cls=""):
+    """The one meter (base.css): parts (value, class, title). The share of a part is in its classes (fmt.share_cls):
+    the page holds no style attribute. A part of 0 is not drawn."""
+    total = sum(v for v, _, _ in parts)
+    bar = "".join(f'<i class="{(c + " " + fmt.share_cls(v, total)).strip()}" title="{esc(t)}"></i>' for v, c, t in parts if v)
+    return f'<div class="meter{(" " + cls) if cls else ""}" role="img" aria-label="{esc(label)}">{bar}</div>'
+
+
 def chart(name):
     """The place of a chart: tools/charts.py draws it, as the server will."""
     return f"<!-- chart:{name} --><!-- /chart:{name} -->"
@@ -712,8 +720,9 @@ def footer(p):
     return '<footer class="foot-web"><div class="wrap">\n  ' + "\n  ".join(lines) + "\n</div></footer>"
 
 
-THEME_SCRIPT = ('<script>/* specimen only: lets a frame force a theme; the product has no script */'
-                'var t=new URLSearchParams(location.search).get("theme");if(t)document.documentElement.dataset.theme=t</script>')
+# specimen only: lets a frame of web.html force a theme (system/theme.js); the product has no such script. It is a
+# file, never text in the page: the content security policy of the product allows script-src 'self' only.
+THEME_SCRIPT = '<script src="../system/theme.js"></script>'
 
 
 def snapshot_body(p):

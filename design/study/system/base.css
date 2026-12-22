@@ -351,6 +351,15 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
    exactly the width of the meter: a small part takes its minimum from the large ones (they shrink). */
 .meter { display: flex; gap: 1px; height: 8px; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 .meter > i { display: block; flex: 0 1 auto; min-width: 6px; background: var(--ink); }
+/* The share of a part is its growth, in thousandths: one class per digit (mh hundreds, mt tens, mu units; 873 is
+   "mh-8 mt-7 mu-3", the whole "mh-10"). A page holds no style attribute, and a class cannot hold a number. */
+.meter > i[class*=" mh-"], .meter > i[class*=" mt-"], .meter > i[class*=" mu-"] { flex: calc(var(--mh, 0) * 100 + var(--mt, 0) * 10 + var(--mu, 0)) 1 0; }
+.mh-1 { --mh: 1; } .mh-2 { --mh: 2; } .mh-3 { --mh: 3; } .mh-4 { --mh: 4; } .mh-5 { --mh: 5; }
+.mh-6 { --mh: 6; } .mh-7 { --mh: 7; } .mh-8 { --mh: 8; } .mh-9 { --mh: 9; } .mh-10 { --mh: 10; }
+.mt-1 { --mt: 1; } .mt-2 { --mt: 2; } .mt-3 { --mt: 3; } .mt-4 { --mt: 4; } .mt-5 { --mt: 5; }
+.mt-6 { --mt: 6; } .mt-7 { --mt: 7; } .mt-8 { --mt: 8; } .mt-9 { --mt: 9; }
+.mu-1 { --mu: 1; } .mu-2 { --mu: 2; } .mu-3 { --mu: 3; } .mu-4 { --mu: 4; } .mu-5 { --mu: 5; }
+.mu-6 { --mu: 6; } .mu-7 { --mu: 7; } .mu-8 { --mu: 8; } .mu-9 { --mu: 9; }
 .meter > i.ok { background: var(--ok); }
 .meter > i.warn { background: var(--warn); }
 .meter > i.err { background: var(--err); }

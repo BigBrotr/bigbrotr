@@ -538,9 +538,7 @@ ul.found > li { max-width: var(--measure); padding: var(--s-1) 0; }
 .tbl td.bandc { width: 30%; min-width: 160px; vertical-align: top; }
 .tbl td.bandc .ch-band { display: block; margin: 4px 0; }
 /* the years under the head of a band column, at the place of their year lines */
-.tbl .yticks { position: relative; display: block; height: var(--lh-xs); margin-top: var(--s-1); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--muted); }
-.tbl .yticks > span { position: absolute; top: 0; transform: translateX(-50%); }
-.tbl .yticks > span:first-child { transform: none; }
+.tbl .yticks { display: block; height: var(--lh-xs); margin-top: var(--s-1); }
 .ch .yr { stroke: var(--line-strong); stroke-width: 1; }
 .ch-band { --ch-ground: var(--bg); }   /* a band outside a figure: its plates take the page ground */
 @container (max-width: 959px) { .tbl.rows.wide td.bandc { width: auto; min-width: 0; } .tbl.rows.wide td.bandc::before { display: none; } }

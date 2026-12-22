@@ -595,6 +595,15 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
    exactly the width of the meter: a small part takes its minimum from the large ones (they shrink). */
 .meter { display: flex; gap: 1px; height: 8px; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 .meter > i { display: block; flex: 0 1 auto; min-width: 6px; background: var(--ink); }
+/* The share of a part is its growth, in thousandths: one class per digit (mh hundreds, mt tens, mu units; 873 is
+   "mh-8 mt-7 mu-3", the whole "mh-10"). A page holds no style attribute, and a class cannot hold a number. */
+.meter > i[class*=" mh-"], .meter > i[class*=" mt-"], .meter > i[class*=" mu-"] { flex: calc(var(--mh, 0) * 100 + var(--mt, 0) * 10 + var(--mu, 0)) 1 0; }
+.mh-1 { --mh: 1; } .mh-2 { --mh: 2; } .mh-3 { --mh: 3; } .mh-4 { --mh: 4; } .mh-5 { --mh: 5; }
+.mh-6 { --mh: 6; } .mh-7 { --mh: 7; } .mh-8 { --mh: 8; } .mh-9 { --mh: 9; } .mh-10 { --mh: 10; }
+.mt-1 { --mt: 1; } .mt-2 { --mt: 2; } .mt-3 { --mt: 3; } .mt-4 { --mt: 4; } .mt-5 { --mt: 5; }
+.mt-6 { --mt: 6; } .mt-7 { --mt: 7; } .mt-8 { --mt: 8; } .mt-9 { --mt: 9; }
+.mu-1 { --mu: 1; } .mu-2 { --mu: 2; } .mu-3 { --mu: 3; } .mu-4 { --mu: 4; } .mu-5 { --mu: 5; }
+.mu-6 { --mu: 6; } .mu-7 { --mu: 7; } .mu-8 { --mu: 8; } .mu-9 { --mu: 9; }
 .meter > i.ok { background: var(--ok); }
 .meter > i.warn { background: var(--warn); }
 .meter > i.err { background: var(--err); }
@@ -653,6 +662,9 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
    One drawing in study/tools/signs.py. A page holds the sheet of symbols once, after <body>, and each sign is
    <svg class="sign ..."><use href="#s-NAME"/></svg>. The sign takes the colour of the text (fill: currentColor),
    so it prints and it takes the system colour in forced colours. Tokens only in this file. */
+
+/* The sheet of symbols takes no space in the page. */
+.sign-sheet { position: absolute; }
 
 /* --sign is 12 px: 1 unit of the drawing is 1 px. The disc sits on the baseline and is 10 px high. */
 .sign {
@@ -717,6 +729,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .chart-x { margin-top: var(--s-1); }
 /* a chart that cannot draw: its message on a solid ground, over the hatch or over an empty plot */
 .ch-field { display: flex; align-items: center; justify-content: center; min-height: 96px; padding: var(--s-4); }
+.ch-field.in { margin-left: 28px; }   /* the field of a chart state: it starts with the plot of its axis (pl-28) */
 .ch-msg { background: var(--ch-ground); padding: var(--s-2) var(--s-3); text-align: center; max-width: 100%; }
 .ch-msg b { display: block; font: 650 var(--text-md)/var(--lh-md) var(--font-text); color: var(--ink); }
 .ch-msg > span { display: block; font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); }
@@ -730,6 +743,43 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 /* ---------- the SVG: the plot is the content box; labels live in its padding ---------- */
 .ch { display: block; overflow: visible; font-family: var(--font-mono); font-size: var(--text-xs);
   font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+/* The padding is a class, in steps of 4 px (charts.py, up4()): a page holds no style attribute. Left up to 320 px,
+   right up to 240 px; charts.py fails on a padding that has no class here. */
+.ch.pl-4 { padding-left: 4px; } .ch.pl-8 { padding-left: 8px; } .ch.pl-12 { padding-left: 12px; } .ch.pl-16 { padding-left: 16px; }
+.ch.pl-20 { padding-left: 20px; } .ch.pl-24 { padding-left: 24px; } .ch.pl-28 { padding-left: 28px; } .ch.pl-32 { padding-left: 32px; }
+.ch.pl-36 { padding-left: 36px; } .ch.pl-40 { padding-left: 40px; } .ch.pl-44 { padding-left: 44px; } .ch.pl-48 { padding-left: 48px; }
+.ch.pl-52 { padding-left: 52px; } .ch.pl-56 { padding-left: 56px; } .ch.pl-60 { padding-left: 60px; } .ch.pl-64 { padding-left: 64px; }
+.ch.pl-68 { padding-left: 68px; } .ch.pl-72 { padding-left: 72px; } .ch.pl-76 { padding-left: 76px; } .ch.pl-80 { padding-left: 80px; }
+.ch.pl-84 { padding-left: 84px; } .ch.pl-88 { padding-left: 88px; } .ch.pl-92 { padding-left: 92px; } .ch.pl-96 { padding-left: 96px; }
+.ch.pl-100 { padding-left: 100px; } .ch.pl-104 { padding-left: 104px; } .ch.pl-108 { padding-left: 108px; } .ch.pl-112 { padding-left: 112px; }
+.ch.pl-116 { padding-left: 116px; } .ch.pl-120 { padding-left: 120px; } .ch.pl-124 { padding-left: 124px; } .ch.pl-128 { padding-left: 128px; }
+.ch.pl-132 { padding-left: 132px; } .ch.pl-136 { padding-left: 136px; } .ch.pl-140 { padding-left: 140px; } .ch.pl-144 { padding-left: 144px; }
+.ch.pl-148 { padding-left: 148px; } .ch.pl-152 { padding-left: 152px; } .ch.pl-156 { padding-left: 156px; } .ch.pl-160 { padding-left: 160px; }
+.ch.pl-164 { padding-left: 164px; } .ch.pl-168 { padding-left: 168px; } .ch.pl-172 { padding-left: 172px; } .ch.pl-176 { padding-left: 176px; }
+.ch.pl-180 { padding-left: 180px; } .ch.pl-184 { padding-left: 184px; } .ch.pl-188 { padding-left: 188px; } .ch.pl-192 { padding-left: 192px; }
+.ch.pl-196 { padding-left: 196px; } .ch.pl-200 { padding-left: 200px; } .ch.pl-204 { padding-left: 204px; } .ch.pl-208 { padding-left: 208px; }
+.ch.pl-212 { padding-left: 212px; } .ch.pl-216 { padding-left: 216px; } .ch.pl-220 { padding-left: 220px; } .ch.pl-224 { padding-left: 224px; }
+.ch.pl-228 { padding-left: 228px; } .ch.pl-232 { padding-left: 232px; } .ch.pl-236 { padding-left: 236px; } .ch.pl-240 { padding-left: 240px; }
+.ch.pl-244 { padding-left: 244px; } .ch.pl-248 { padding-left: 248px; } .ch.pl-252 { padding-left: 252px; } .ch.pl-256 { padding-left: 256px; }
+.ch.pl-260 { padding-left: 260px; } .ch.pl-264 { padding-left: 264px; } .ch.pl-268 { padding-left: 268px; } .ch.pl-272 { padding-left: 272px; }
+.ch.pl-276 { padding-left: 276px; } .ch.pl-280 { padding-left: 280px; } .ch.pl-284 { padding-left: 284px; } .ch.pl-288 { padding-left: 288px; }
+.ch.pl-292 { padding-left: 292px; } .ch.pl-296 { padding-left: 296px; } .ch.pl-300 { padding-left: 300px; } .ch.pl-304 { padding-left: 304px; }
+.ch.pl-308 { padding-left: 308px; } .ch.pl-312 { padding-left: 312px; } .ch.pl-316 { padding-left: 316px; } .ch.pl-320 { padding-left: 320px; }
+.ch.pr-4 { padding-right: 4px; } .ch.pr-8 { padding-right: 8px; } .ch.pr-12 { padding-right: 12px; } .ch.pr-16 { padding-right: 16px; }
+.ch.pr-20 { padding-right: 20px; } .ch.pr-24 { padding-right: 24px; } .ch.pr-28 { padding-right: 28px; } .ch.pr-32 { padding-right: 32px; }
+.ch.pr-36 { padding-right: 36px; } .ch.pr-40 { padding-right: 40px; } .ch.pr-44 { padding-right: 44px; } .ch.pr-48 { padding-right: 48px; }
+.ch.pr-52 { padding-right: 52px; } .ch.pr-56 { padding-right: 56px; } .ch.pr-60 { padding-right: 60px; } .ch.pr-64 { padding-right: 64px; }
+.ch.pr-68 { padding-right: 68px; } .ch.pr-72 { padding-right: 72px; } .ch.pr-76 { padding-right: 76px; } .ch.pr-80 { padding-right: 80px; }
+.ch.pr-84 { padding-right: 84px; } .ch.pr-88 { padding-right: 88px; } .ch.pr-92 { padding-right: 92px; } .ch.pr-96 { padding-right: 96px; }
+.ch.pr-100 { padding-right: 100px; } .ch.pr-104 { padding-right: 104px; } .ch.pr-108 { padding-right: 108px; } .ch.pr-112 { padding-right: 112px; }
+.ch.pr-116 { padding-right: 116px; } .ch.pr-120 { padding-right: 120px; } .ch.pr-124 { padding-right: 124px; } .ch.pr-128 { padding-right: 128px; }
+.ch.pr-132 { padding-right: 132px; } .ch.pr-136 { padding-right: 136px; } .ch.pr-140 { padding-right: 140px; } .ch.pr-144 { padding-right: 144px; }
+.ch.pr-148 { padding-right: 148px; } .ch.pr-152 { padding-right: 152px; } .ch.pr-156 { padding-right: 156px; } .ch.pr-160 { padding-right: 160px; }
+.ch.pr-164 { padding-right: 164px; } .ch.pr-168 { padding-right: 168px; } .ch.pr-172 { padding-right: 172px; } .ch.pr-176 { padding-right: 176px; }
+.ch.pr-180 { padding-right: 180px; } .ch.pr-184 { padding-right: 184px; } .ch.pr-188 { padding-right: 188px; } .ch.pr-192 { padding-right: 192px; }
+.ch.pr-196 { padding-right: 196px; } .ch.pr-200 { padding-right: 200px; } .ch.pr-204 { padding-right: 204px; } .ch.pr-208 { padding-right: 208px; }
+.ch.pr-212 { padding-right: 212px; } .ch.pr-216 { padding-right: 216px; } .ch.pr-220 { padding-right: 220px; } .ch.pr-224 { padding-right: 224px; }
+.ch.pr-228 { padding-right: 228px; } .ch.pr-232 { padding-right: 232px; } .ch.pr-236 { padding-right: 236px; } .ch.pr-240 { padding-right: 240px; }
 .ch text { fill: var(--muted); }
 .ch rect, .ch line { shape-rendering: crispEdges; }
 
@@ -1390,9 +1440,7 @@ ul.found > li { max-width: var(--measure); padding: var(--s-1) 0; }
 .tbl td.bandc { width: 30%; min-width: 160px; vertical-align: top; }
 .tbl td.bandc .ch-band { display: block; margin: 4px 0; }
 /* the years under the head of a band column, at the place of their year lines */
-.tbl .yticks { position: relative; display: block; height: var(--lh-xs); margin-top: var(--s-1); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--muted); }
-.tbl .yticks > span { position: absolute; top: 0; transform: translateX(-50%); }
-.tbl .yticks > span:first-child { transform: none; }
+.tbl .yticks { display: block; height: var(--lh-xs); margin-top: var(--s-1); }
 .ch .yr { stroke: var(--line-strong); stroke-width: 1; }
 .ch-band { --ch-ground: var(--bg); }   /* a band outside a figure: its plates take the page ground */
 @container (max-width: 959px) { .tbl.rows.wide td.bandc { width: auto; min-width: 0; } .tbl.rows.wide td.bandc::before { display: none; } }
