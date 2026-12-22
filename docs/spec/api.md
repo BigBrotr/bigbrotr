@@ -328,7 +328,7 @@ Rules:
 - The CLI reads the engines directly; it never calls the HTTP API. Both build the document with the same Rust type (`core::doc`, [code.md#interfaces](code.md#interfaces)).
 - A page is `{"format", "items", "next", "plan", "as_of_ms"}` plus the fields of its object ([Pagination](#pagination)). The CLI prints one page as one document; `--cursor` asks for the next page, and `--all` follows `next` and prints one page per line.
 - A resource document has no `ok` key: success is HTTP 2xx and exit 0. A failure is a `bigbrotr.problem/1` document on both surfaces: in the HTTP body, and on the stdout of the CLI with `--json` (the text for people goes to stderr, and the exit code is the one of [cli.md#exit-codes](cli.md#exit-codes)).
-- Commands that are not objects have their own documents, `bigbrotr.<command>/1`, defined in [cli.md](cli.md); only these carry `ok`. The keys that tests read are fixed here too:
+- Commands that are not objects have documents of their own, defined in [cli.md](cli.md) and named by the rule above (`bigbrotr.doctor/1`, `bigbrotr.backup.run/1`); only these carry `ok`. The keys that tests read are fixed here too:
 
 | Schema | Command | Keys read by tests | Defined in |
 |---|---|---|---|
@@ -1463,19 +1463,19 @@ Rules:
 ```text
 server$ bigbrotr serve
 error: serve needs a tokens file with at least one token: secrets/serve_tokens is missing or empty
-  bigbrotr init writes it; to add a token by hand: printf 'ops %s unlimited\n' "$(openssl rand -hex 24)" >> secrets/serve_tokens
+  bigbrotr init writes it; to add a token by hand: printf 'ops bbt_%s unlimited ops\n' "$(openssl rand -hex 24)" >> secrets/serve_tokens
 server$ bigbrotr serve
 INFO serve: listening addr=0.0.0.0:7070 access=private tokens=1 (ops)
 WARN serve: plain HTTP on a non-loopback address; turn on the proxy profile for TLS
 ```
 
-- The tokens file (named by `BIGBROTR_TOKENS_FILE`, [config.md](config.md#serve)) has one token per line: name, secret, quota in rows read per minute (`unlimited` or a number with `M`/`G`). `serve` refuses to start if the file is readable by group or others. Secrets are compared in constant time. The file is read again on `SIGHUP`.
+- The tokens file (named by `BIGBROTR_TOKENS_FILE`, [config.md](config.md#serve)) has one token per line, four fields: name, secret, quota in rows read per minute (`unlimited` or a number with `M`/`G`), and scope: `read` opens what the public resources serve, with the operator budget; `ops` opens everything. `serve` refuses to start if the file is readable by group or others. Secrets are compared in constant time. The file is read again on `SIGHUP`.
 
 ```text
-# name    secret                                              rows per minute
-ops       9f2c4d0e…e1a7                                        unlimited
-laptop    41bd77a2…07c3                                        2G
-agent     c0ffee19…3b19                                        200M
+# name    secret                                              rows per minute    scope
+ops       bbt_9f2c4d0e…e1a7                                    unlimited          ops
+laptop    bbt_41bd77a2…07c3                                    2G                 ops
+agent     bbt_c0ffee19…3b19                                    200M               read
 ```
 
 - A quota counts rows read, not requests: a lookup by id costs a few thousand rows, a scan millions. Responses carry the IETF RateLimit headers (draft): `ratelimit-policy: "rows";q=200000000;w=60` and `ratelimit: "rows";r=161204331;t=41`.

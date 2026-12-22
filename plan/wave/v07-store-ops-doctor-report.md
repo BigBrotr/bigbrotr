@@ -4,6 +4,7 @@ Labels: critical
 Milestone: v0.7
 Lane: store-ops, app
 Locks: process
+Depends on: #2410
 
 **Goal.** An operator attaches one file to an issue, and it holds what a maintainer asks for first.
 

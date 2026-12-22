@@ -8,7 +8,7 @@ Depends on: #653
 
 **Context.** `docs/spec/product.md#project-choices` ("Project site and domains", "The documentation site URL": one address, `https://bigbrotr.com/docs/<version>/…`), `docs/spec/cli.md#rules` (a text for people names a page of the documentation site by its full URL), `ROADMAP.md#owner-steps`. The binary prints such a URL in each alert, in the `setup` line and in several refusals. Until the owner step of v1.0 points `bigbrotr.com` at the Pages site, the built pages are at the GitHub Pages address of the repository, and `bigbrotr.com` is the old site; it already redirects `/operators` (the owner, 2026-12-22).
 
-**Design.** On the old site, one rule: `/docs/<version>/<path>` redirects (302, the path kept) to the same path of the built documentation. The owner adds it when #653 has published the first documentation site. The test of #v03-docs-operator-pages checks that each page exists; this step makes the address of the binary reach it.
+**Design.** On the old site, one rule: `/docs/<version>/<path>` redirects (302, the path kept) to the same path of the built documentation. The owner adds it when #653 has published the first documentation site. The test of #2434 checks that each page exists; this step makes the address of the binary reach it.
 
 **Acceptance**
 - [ ] `curl -sIL https://bigbrotr.com/docs/0.3/alerts` ends with status 200 on the built alerts page, and `curl -sI https://bigbrotr.com/operators` still answers as before

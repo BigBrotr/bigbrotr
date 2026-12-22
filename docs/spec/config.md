@@ -838,9 +838,8 @@ It prints:
 - the hash of the file, and the running roles that the file is not applied to, from the status row of each (`not applied: <roles>`, [How a change is applied](#reload));
 - every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` with its inputs for `connections` and `disk_free_min`. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
 - what is collected: relays and their count, networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
-- from v0.6, with `access = "public"`: what a reader with no token gets, the marked events included, and the value of `[collect] marked`;
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
-- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound) that are on. It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it: who reads the pages and the API; the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget), [api.md#access](api.md#access)); that an event marked deleted, vanished or expired goes out without content; the withheld kinds, whatever their level: what goes to a token only, and the one count that an anonymous reader gets ([api.md#access](api.md#access)); the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
+- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound). It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it. In `private` mode it is the line `pages, api    with a token only` and a line for each of the relay interface, NIP-66 and NIP-85 that is on. In `public` mode it has every line: what goes to anyone and what needs a token, by the one rule of [api.md#access](api.md#access); the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget)); that marked events are served with their marks, and what `[collect] marked` leaves of them ([marked](#marked)); the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
 - the computed sockets and their parts (live, history pool, the relays out of live), the memory split, the collect share and what it holds, the disk guard and the thresholds in bytes, the network limits and the expected live traffic;
 - an estimate of bytes per event, disk for history and disk per month, from the header of the seed list ([What init writes](#init-files)), and the download of history: the most bytes (the mixed row of [deploy.md#sizing](deploy.md#sizing)) and the days to finish with their cause, the request budget of the largest hosts ([deploy.md#history-days](deploy.md#history-days)), marked "estimate"; from v0.9 the `search` line ([What the index costs](#search-cost));
 - with `keep` as a size: the free space when the ClickHouse data reaches that size, against the history guard at the steady partition size, and a warning when it is below ([keep](#keep));
@@ -1007,52 +1006,27 @@ apply   bigbrotr config env && docker compose up -d
 
 A higher value of `marked` prints `an event that becomes marked from now on keeps up to <level>; events already lowered stay lowered`. From v0.6 the line under `apply` names `serve` too for a change of `marked`, because `/v1/meta` prints the value that `serve` loaded. With `marked` below `"full"`, the line on the rebuild of `deletion` (a raise of kind 5 or 62 from `meta`) goes on with `, and lowers the events that it then marks (collect.marked = lean)`.
 
-Example, what a public installation serves (v0.6):
-
-```
-public    a reader with no token gets every page and route but status,
-          config and SQL, and the record as it is stored
-          events marked deleted, vanished or expired are served with
-          their marks · collect.marked = full: whole
-```
-
-With `marked = "lean"` the part on marked events is this one, and with `"meta"` it says `without content, signature and tags`:
-
-```
-          events marked deleted, vanished or expired are served with
-          their marks · collect.marked = lean:
-            without content once the day on which they were marked has
-            closed; whole until then
-            those marked before the key was set: whole until
-            bigbrotr prune --marked --to lean
-```
-
 Before v0.5 there is no `refetch`: a raise applies to new events and to imports, and `config check` says exactly that, with no row count.
 
-Example, the change to public mode (v0.6). The lines `withheld` are the same at every level of the encrypted group; with fewer than three collected relays the last two of them are `to anyone: nothing (fewer than 3 collected relays)`:
+Example, the change to public mode (v0.6):
 
 ```
 $ bigbrotr config check
-✓ bigbrotr.toml · hash 9e04d117 · running: serve 5e1d07c2
+✓ bigbrotr.toml · hash 9e04d117 · not applied: serve
 changes against the running configuration
   serve.access  private → public                        bigbrotr.toml:61
       anyone who reaches the port reads the pages and /v1 with no token
 exposed
-  pages, api    to anyone, read-only · never without a token:
-                SQL, /metrics, the status and configuration pages
-  one request   at most 20 M rows, 5 s, 1 GB · 8 at once, 64 waiting
+  pages, api    to anyone, read-only: the record as it is stored
+                with a token only: the status and configuration pages,
+                the path of a relay with a secret path
+                never on this port: SQL, /metrics
+  one request   at most 20 M rows, 5 s, 1 GB
   one address   200 M rows a minute, 4 requests at once
-  all readers   2 G rows a minute for all anonymous requests together,
-                then 429 with Retry-After
-  events        every other kind as stored; an event marked deleted,
-                vanished or expired goes out without content, tags
-                and signature
-  withheld      14 kinds: 4, 13, 78, 445, 1059, 1234, 7374, 7375, 7376,
-                10013, 17375, 30024, 30078, 31234
-                with a token only: their events and lists, and a count
-                per relay, author, id, coordinate or tag
-                to anyone: one count over all collected relays, for a
-                UTC day or month that has ended
+  all readers   with no token, together: 2 G rows a minute (then 429),
+                8 requests at once and 64 waiting (then 503)
+  events        marked deleted, vanished or expired: served with their
+                marks · collect.marked = full: whole
   relay         off: "relay" is not in [serve] surfaces
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
@@ -1063,7 +1037,20 @@ then    from another network:
           curl -s  https://bigbrotr.example.org/v1/status → 401
 ```
 
-Tests: `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and no line of a limit for anonymous readers), `check::exposed_block_public` (the example above, line by line), `check::exposed_names_withheld_kinds` (with `access = "public"` the lines are the same for `encrypted = "lean"` and `"full"`, there is no warning, and `--strict` exits 0; with two listed relays the line says `nothing`).
+With `marked = "lean"` the line `events` is this one, and with `"meta"` it says `without content, signature and tags`:
+
+```
+  events        marked deleted, vanished or expired: served with their
+                marks · collect.marked = lean:
+                  without content once the day on which they were
+                  marked has closed; whole until then
+                  those marked before the key was set: whole until
+                  bigbrotr prune --marked --to lean
+```
+
+With `"relay"` in `[serve] surfaces` (v0.9) the line `relay` says that it sends only events that are stored full, so a lowered event is never on it.
+
+Tests: `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and there is no limit of an anonymous reader), `check::exposed_block_public` (the example above, line by line; no warning, and `--strict` exits 0), `check::public_says_marked` (the line `events` for `full`, `lean` and `meta`).
 
 Example, the warning of kinds 5 and 62, on a file written by hand (`init --kinds` adds the two lines itself):
 
