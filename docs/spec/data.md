@@ -44,6 +44,7 @@ Release: v0.1
 | `created_at` | `UInt64`. A relay can send any value up to 2^64 − 1, and it must enter without error. |
 | `ins` | The insert day: days since 1970-01-01, UTC, `UInt16` (enough until 2149). It is the only time axis that moves forward. |
 | `mon(created_at)` | The month as `YYYYMM`, with two overflow values: `0` before 2020-01-01 (1577836800), `1` from 2040-01-01 (2208988800). Written in DDL as `multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, toYYYYMM(toDateTime(least(created_at, 4294967295))))`. |
+| `mon_date(created_at)` | The month as a `Date`: the first day of the UTC month of `created_at`, with one value for each overflow value of `mon`: `1970-01-01` for every `created_at` before 2020-01-01 and `2040-01-01` for every one from 2040-01-01. Written in SQL as `multiIf(created_at < 1577836800, toDate('1970-01-01'), created_at >= 2208988800, toDate('2040-01-01'), toStartOfMonth(toDateTime(created_at, 'UTC')))`; for a `Date` d, the same rule on the day (`mon_date(d)`); for a number M of `mon`, `multiIf(M = 0, toDate('1970-01-01'), M = 1, toDate('2040-01-01'), toDateOrZero(toString(M * 100 + 1)))`, which never fails. The two overflow values span years and are no month. The tables that count per event and month (`seen_day`, `facet_month`, `relay_first`, `restricted_served`) hold this value, so every event is in a row and a filter on the month reaches their key ([statistics.md#view-names](statistics.md#view-names)); the tables that the monthly job builds per month as a `Date` (`author_volume_month`, `holder_month`) have no row for the two overflow values. A view of a table that holds a number with the two overflow values uses the expression for a number, so that it never fails. A view that computes it from a number does not: measured on ClickHouse 26.8.59.11 (6 month partitions, 0 and 1 among them, the filter `month = '2026-03-01'`), the `multiIf` form reads all 6 parts; `toDateOrZero(toString(M * 100 + 1))` alone reads 1 part and never fails, but gives `1970-01-01` for both overflow values; `toDate(toString(M * 100 + 1))` fails with code 38 on the values 0 and 1. |
 | `src` | The source of a sighting: `0` = this installation, `N` = the import run `imports.id = N` ([#import](#import)). |
 | Canonical relay | The relay that an address counts as: itself, or the relay it is an alias of. Applied at read time from the relay map ([#canonical](#canonical)); never written into a sighting. |
 | `day(created_at)` | `toDate(toDateTime(least(created_at, 4294967295)))`. |
@@ -67,6 +68,8 @@ Release: v0.1
 | `relay_state_log` | ClickHouse, PostgreSQL | record | one change of state or health of a relay | — | — | v0.3 |
 | `relay_canon` | ClickHouse | record | one version of the canonical relay of one address ([#canonical](#canonical)) | — | — | v0.3 |
 | `config_log`, `prune_log`, `imports` | ClickHouse | record | a collect start or reload; a prune or `keep` action; an import run | — | — | v0.1, v0.3, v0.4 |
+| `headline_log` | ClickHouse | record | one headline value as this installation showed it after one closed insert day ([#small-record](#small-record)) | — | — | v0.4 |
+| `kinds` | ClickHouse | derived | one kind of the shipped kind registry: its name, defining NIP and family ([#kind-registry](#kind-registry)) | — | — | v0.4 |
 | `rounds`, `checks` | ClickHouse | record | census facts, and the outcome of each new connection of collect ([#census-tables](#census-tables)) | — | — | v0.3 (`open`, `read`), v0.5 (other check types) |
 | `docs`, `certs`, `ip_info`, `alias_tests` | ClickHouse | record | census facts ([#census-tables](#census-tables)) | — | — | v0.5 |
 | `id_index` | ClickHouse | derived | id prefix → key of `events` | 1 | 16.3 (measured) | v0.1 |
@@ -174,7 +177,7 @@ Why `lean` keeps the signature: if the content comes back later from another sou
 
 What a level change does to stored rows:
 
-- A raised level applies to new events and to imports. Stored rows become richer only through `bigbrotr refetch` (v0.5) or an import of full events ([#events](#events)), with the stored `ins`; nothing is deleted. Before v0.5, `config check` says exactly this and prints no count of rows that will become richer ([config.md#config-check](config.md#config-check)). A raise from `meta` marks the derived tables that read tags for a rebuild, in `level_raise` ([statistics.md#level-raise](statistics.md#level-raise)).
+- A raised level applies to new events and to imports. Stored rows become richer only through `bigbrotr refetch` (v0.5) or an import of full events ([#events](#events)), with the stored `ins`; nothing is deleted. Before v0.5, `config check` says exactly this and prints no count of rows that will become richer ([config.md#config-check](config.md#config-check)). A raise marks for a rebuild, in `level_raise`, the derived tables that read what it changes: from `meta` the tables that read tags, and from any level `facet_month`, which counts the events of each kind per level ([statistics.md#level-raise](statistics.md#level-raise)).
 - A lowered level changes only new rows. Old rows stay until `bigbrotr prune --kind K --to lean|meta` rewrites them ([#prune](#prune)).
 
 Release: v0.1 (levels); v0.3 (`encrypted` group and its default); v0.5 (`refetch`)
@@ -214,6 +217,38 @@ Provenance `off` removes the 67 B of sightings: 10% of the first total, 14% at t
 A slow volume for old data needs no kind list: whole months move by age with `TTL ... TO VOLUME` or `MOVE PARTITION` (a later row; trigger: a user with a second disk class asks).
 
 Release: v0.3 (the table of bytes per kind in the seed list header; exit check in the 7-day run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each within ±30% of what `init` printed)
+
+<a id="kind-registry"></a>
+## The kind registry
+
+One file names the kinds: `config/kinds.tsv`, shipped in the binary as the seed list is ([census.md#seeds](census.md#seeds)). It is the only list of kinds of the product. A line is one kind or one closed range of kinds, with tab-separated fields:
+
+| Field | Meaning |
+|---|---|
+| `kind` | a number, or a range `first-last`; a single kind wins over a range that holds it |
+| `name` | the name of the kind in its NIP, in lower case ("short text note") |
+| `nip` | the NIP that defines the kind, as its number or letters (`01`, `65`, `B0`); empty when no NIP of the NIPs repository defines it |
+| `family` | one word of a closed list, for a readable picture of the traffic: `profile`, `note`, `reaction`, `message`, `list`, `payment`, `relay`, `moderation`, `media`, `market`, `group`, `machine`, `other` (start list; the file is the authority) |
+| `marks` | zero or more of `encrypted` (the storage group of [config.md#encrypted](config.md#encrypted)) and `restricted` (the set of [collect.md#restricted](collect.md#restricted)) |
+
+A kind that no line names has the family `other`, no NIP, no name and no mark. The NIP-01 class of a kind (regular, replaceable, addressable, ephemeral) is not in the file: it follows from the number.
+
+**One list.** `core::kinds` reads the file at compile time and gives every surface the name, the NIP and the family of a kind: the CLI, the documents of the API and the pages print a kind with them. The `encrypted` group and the `restricted` set are the lines with that mark: `core::policy` and the configuration read them from here and hold no list of their own, and the job SQL takes the restricted kinds as a parameter (`{restricted}`). The test `kinds::one_list` reads the file and fails when the `encrypted` lines differ from the table of [config.md#encrypted](config.md#encrypted), when the `restricted` lines differ from the four kinds of [collect.md#restricted](collect.md#restricted), or when code outside `core::kinds` and the tests holds the `encrypted` or the `restricted` set as a list of its own. The `restricted` set is part of the logical model ([#freeze](#freeze)): the file changes it only by a plan pull request, as before.
+
+```sql
+CREATE TABLE bigbrotr.kinds (               -- the rows of config/kinds.tsv, one per kind; ranges written out
+  kind   UInt16,
+  name   String,
+  nip    LowCardinality(String),
+  family LowCardinality(String),
+  marks  Array(LowCardinality(String))
+) ENGINE = MergeTree ORDER BY kind
+SETTINGS storage_policy = 'derived';
+```
+
+`migrate` writes the table from the file of its build in its user step, at every run: after it the table holds exactly the kinds of the file. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-month](statistics.md#author-volume-month)).
+
+Release: v0.4
 
 <a id="sightings"></a>
 ## sightings: who had what, and since when
@@ -567,6 +602,19 @@ CREATE TABLE bigbrotr.prune_log (
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
+-- One headline value as the installation showed it after one closed insert day (statistics.md#headline-log)
+CREATE TABLE bigbrotr.headline_log (
+  insert_day Date CODEC(LZ4),              -- the cut: the closed insert day whose job had ended
+  name   LowCardinality(String) CODEC(LZ4), -- the headline, from the fixed list of statistics.md#headline-log
+  start  Date CODEC(LZ4),                  -- the first day of the period of the value; 1970-01-01: all time
+  value  Float64 CODEC(LZ4),
+  relays_covered   UInt32 CODEC(LZ4),      -- the kind-less coverage of the period at the cut; 0 when the value has none
+  relays_collected UInt32 CODEC(LZ4),
+  low_coverage     UInt8 CODEC(LZ4),
+  at     DateTime64(3) CODEC(LZ4)          -- when the row was written
+) ENGINE = ReplacingMergeTree(at) ORDER BY (name, start, insert_day)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
 -- The keys of the events that one prune action removes, written before any delete (#prune-restart)
 CREATE TABLE bigbrotr.prune_keys (
   run        UInt64,                       -- prune_log.id
@@ -599,7 +647,9 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 `config_log` lets every surface tell "this kind was `skip`" or "provenance was off" from "nothing was there". `prune_log` lets `doctor`, the presence rule and the views tell removed data from missing data ([#presence](#presence)); readers read it with `FINAL`, and a `running` row already marks its windows removed. `prune_keys` is a working table: a run deletes its rows when it ends. `imports.id` is a `UInt16` because it is the `src` of the import's sightings: an installation has at most 65,535 import runs.
 
-Release: `config_log` v0.1; `prune_log` and `prune_keys` v0.3 (`months`), v0.4 (`keep`, `import`), v0.5 (the other forms); `imports` v0.4
+**`headline_log`** is the record of what was shown, not a statistic: a table that keeps only its last state cannot give its value of last month again, and a rebuild computes the present. `maintain` writes the rows of an insert day once ([statistics.md#headline-log](statistics.md#headline-log) says when, and which names get no row); no rebuild, roll-up, `prune` or `keep` touches it, and the backup copies it. `LZ4` is the default codec of a small table ([#codec-rule](#codec-rule)).
+
+Release: `config_log` v0.1; `prune_log` and `prune_keys` v0.3 (`months`), v0.4 (`keep`, `import`), v0.5 (the other forms); `imports` and `headline_log` v0.4
 
 <a id="census-tables"></a>
 ## Census record tables
@@ -1528,6 +1578,11 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.spot_check` | scan | `id, created_at, kind, relay, session, claim, outcome, asked_at, insert_day` | one row per spot check: the key of the raw table (`FINAL`, per partition), the relay as canonical URL (v0.3) |
 | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deletion_requested, content, tags` | winner per author ([#current-state](#current-state)), from `current` |
 | `bb.<statistics table>` | scan | the columns of the item of the document that reads the table, by the rule "Names and types" below: a count under the name of what it counts (`events`, `relays`, `authors`), summed over the insert days; `month` and `day` as dates; a bucket as its two bounds; `as_of` (the cut, a `Date`); `relay` for a table with a relay column. So `bb.replication` gives `month, kind, relays, events` with the denominators, and `bb.overlap` gives `month, relay_a, relay_b, shared, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`. These names hold. Where a section of [statistics.md](statistics.md) lists the columns of a view under the storage names of its table (`k`, `n`, `b`, `relay_url`, `r2_url`, `ins`, a month as `YYYYMM`), that list is an earlier one: [api.md#names](api.md#names) gives the names and the issue | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |
+| `bb.replication_summary`, `bb.relay_cover`, `bb.delay_summary`, `bb.relay_lag_summary`, `bb.retention_horizon` | scan | the columns that [statistics.md#summary-views](statistics.md#summary-views) lists | summaries of one read each: nothing is stored for them (v0.4: the first two; v0.5: the others) |
+| `bb.author_relay` | scan | gains `first_insert_day` | the smallest insert day of the (author, relay) key, a `Date` ([statistics.md#author-relay](statistics.md#author-relay)) (v0.4) |
+| `bb.relay` | scan | gains `software, version` (v0.5) | the `software` and `version` that the latest NIP-11 document of the relay states (`docs.facts` of the latest `nip11` row of `relay_latest`); NULL with no document |
+| `bb.kind_day` | scan | gains `name, nip, family` | the kind registry beside each kind ([#kind-registry](#kind-registry)); a kind with no row reads the family `other` (v0.4) |
+| `bb.headline_log` | scan | the columns of `headline_log`; `start` is NULL for a value of all time (the marker 1970-01-01 of the table) | one row per (`name`, `start`, `insert_day`) (`FINAL`) (v0.4) |
 | `bb.rank`, `bb.rank_runs` | scan | `pubkey, position, rank, score, followers` and the counts at the cut, with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
 | `bb.follow_span`, `bb.mutes`, `bb.author_counts` | scan, key | the edges with their spans; mute edges; `bb.author_counts`: `pubkey, notes, replies, reactions_recd, reports_recd, reports_sent, first_created_at, as_of`, the counts summed and `first_created_at` the minimum over the insert days up to `as_of`; `notes` is every kind 1 event (the columns `posts` and `replies` of the table together) | v0.10 ([statistics.md#follow-span](statistics.md#follow-span)) |
 | `bb.help` | scan | `view, family, parameters, answers, cost, example` | one row per view of `bb`: its family (`lookup`, `statistics`, `scan`), its parameters, the question that it answers, what a read costs, and one query that runs; generated from the list that `bigbrotr schema docs` renders ([api.md#sql-views](api.md#sql-views)) (v0.3) |
@@ -1648,7 +1703,7 @@ The configuration file never deletes. `bigbrotr prune` deletes; its grammar is i
 
 Every form with a lightweight delete sets `repeats.pruned_at` for each partition it touched, so the next daily compaction rewrites them ([#compaction](#compaction)).
 
-<a id="drop-limits"></a>**The engine's drop limits.** ClickHouse refuses to remove a partition or a table above 50 GB (`max_partition_size_to_drop`, `max_table_size_to_drop`, the 26.8 defaults; error `TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT`). A full-density month is 196 GB, and the refusal covers `DROP PARTITION`, `REPLACE PARTITION` over a stored partition, `TRUNCATE` and `DROP TABLE` (measured on that month, #523). A base-case month passes the limit too (85 GB for 300 M events, about 114 GiB at full density, estimates). `DROP DATABASE` is refused the same way (measured at small size with a 1-byte limit). So every such statement that bigbrotr runs (prune and `keep` by month, the provenance prune, the rebuilds and the month replace of [statistics.md#rebuild](statistics.md#rebuild), the roll-up swap, the `follows` swap, the `TRUNCATE` of `absence_pairs`, the drop of old `rank` partitions, the clean-up of `backup verify` in [deploy.md#backup-verify](deploy.md#backup-verify)) ends with `SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0`. The server keeps its defaults, so the limit still protects a person at the SQL prompt. Test `prune::drops_pass_engine_limits`: with both limits set to 1 byte in the profile of the test user, `prune --before`, a locator rebuild, a month replace and a `backup verify` succeed.
+<a id="drop-limits"></a>**The engine's drop limits.** ClickHouse refuses to remove a partition or a table above 50 GB (`max_partition_size_to_drop`, `max_table_size_to_drop`, the 26.8 defaults; error `TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT`). A full-density month is 196 GB, and the refusal covers `DROP PARTITION`, `REPLACE PARTITION` over a stored partition, `TRUNCATE` and `DROP TABLE` (measured on that month, #523). A base-case month passes the limit too (85 GB for 300 M events, about 114 GiB at full density, estimates). `DROP DATABASE` is refused the same way (measured at small size with a 1-byte limit). So every such statement that bigbrotr runs (prune and `keep` by month, the provenance prune, the rebuilds and the month replace of [statistics.md#rebuild](statistics.md#rebuild), the roll-up swap, the `follows` swap, the drop of an old working table ([statistics.md#working-new](statistics.md#working-new)), the drop of old `rank` partitions, the clean-up of `backup verify` in [deploy.md#backup-verify](deploy.md#backup-verify)) ends with `SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0`. The server keeps its defaults, so the limit still protects a person at the SQL prompt. Test `prune::drops_pass_engine_limits`: with both limits set to 1 byte in the profile of the test user, `prune --before`, a locator rebuild, a month replace and a `backup verify` succeed.
 
 <a id="prune-restart"></a>**Restart after a crash.** `prune` and `keep` are restartable: a crash in the middle never leaves the record in a state that the next start does not finish. One action runs at a time, under the PostgreSQL advisory lock `prune` (`pg_try_advisory_lock(hashtext('prune'))`, named as a job lock), which its session holds; a crash frees it. Every form takes the same steps, in this order:
 
