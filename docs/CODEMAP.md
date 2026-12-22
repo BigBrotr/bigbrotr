@@ -1,6 +1,6 @@
 # Code map
 
-Where each capability of the code lives: the rows of [spec/code.md#codemap](spec/code.md#codemap) that exist at this stage, in the same order, with the real paths. Each stage's close adds the rows of its capabilities. The test `crates/bigbrotr/tests/codemap.rs` checks that each path in the Path column exists and that each crate it names is a workspace member.
+Where each capability of the code lives: the rows of [spec/code.md#codemap](spec/code.md#codemap) whose code existed at the close of v0.1, in the same order, with the real paths. The one close, of v1.0, adds the rows of the capabilities built since. The test `crates/bigbrotr/tests/codemap.rs` checks that each path in the Path column exists and that each crate it names is a workspace member.
 
 | Capability | Module | Path | Lane | Issue |
 |---|---|---|---|---|
