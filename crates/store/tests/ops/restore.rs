@@ -693,6 +693,12 @@ async fn removes_events_without_sighting() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ids_above_stored() {
     let a = seeded().await;
+    // The backup lists the partitions when it starts, so the later import needs one that is there.
+    a.clickhouse()
+        .query("INSERT INTO imports (id, source, format) VALUES (3, 'jsonl:early', 'jsonl')")
+        .execute()
+        .await
+        .unwrap();
     let target = target(&a).await;
     let plant = async {
         for sql in [

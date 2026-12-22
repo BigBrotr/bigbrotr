@@ -155,8 +155,9 @@ async fn slow_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
 // run, its method (`*_auth` for a session after AUTH) and its first time, the lowest and the highest time included; a
 // second copy in one block adds nothing, and a body stated as `lean` or `meta` has the level and the content length of
 // the source. A block with no row is an epoch too. Each block has a `batch` row of `import:7` with the insert day of
-// its seal, the job row holds the checkpoint of the last block and is `done` after `finish`, when the job lock is free;
-// a run that is done, and one that another process writes, are refused. Source of truth: the input built here, read
+// its seal, the job row holds the checkpoint of the last block and is `done` after `finish`, when the job lock is free.
+// A run that another process writes is refused. A run that is done can be written again, from an empty checkpoint: its
+// rows are there, so the record stays as it was. Source of truth: the input built here, read
 // back with the SQL of this test.
 #[tokio::test]
 async fn rows_and_batches() {
@@ -192,21 +193,24 @@ async fn rows_and_batches() {
             "import",
         ),
     ];
-    let mut blocks = [Block::default(), Block::default()];
-    for (i, e) in events.iter().enumerate() {
-        let b = &mut blocks[usize::from(i >= 3)];
-        match i {
-            4 => b.push_stated(&stripped(e, Level::Lean), Poorer::Lean, 77),
-            3 => b.push_stated(&stripped(e, Level::Meta), Poorer::Meta, u32::MAX),
-            _ => b.push_body(&known_copy(e, relay[0], 1)),
+    let blocks = || -> [Block; 2] {
+        let mut blocks = [Block::default(), Block::default()];
+        for (i, e) in events.iter().enumerate() {
+            let b = &mut blocks[usize::from(i >= 3)];
+            match i {
+                4 => b.push_stated(&stripped(e, Level::Lean), Poorer::Lean, 77),
+                3 => b.push_stated(&stripped(e, Level::Meta), Poorer::Meta, u32::MAX),
+                _ => b.push_body(&known_copy(e, relay[0], 1)),
+            }
         }
-    }
-    blocks[0].push_body(&known_copy(&events[0], relay[0], 1));
-    for (i, r, method, access, ms, _) in seen {
-        blocks[usize::from(i >= 3)]
-            .push_sighting(sighting(&events[i], relay[r], method, access, ms));
-    }
-    let [first, second] = blocks;
+        blocks[0].push_body(&known_copy(&events[0], relay[0], 1));
+        for (i, r, method, access, ms, _) in seen {
+            blocks[usize::from(i >= 3)]
+                .push_sighting(sighting(&events[i], relay[r], method, access, ms));
+        }
+        blocks
+    };
+    let [first, second] = blocks();
     let a = run
         .block(first, &progress(json!({"row": 3})))
         .await
@@ -272,15 +276,19 @@ async fn rows_and_batches() {
         BTreeSet::from(stated)
     );
 
-    let mut got: Vec<(String, u32, String, u16, i64, u16)> = db
-        .clickhouse()
-        .query(
-            "SELECT lower(hex(id)), relay, toString(method), src, toUnixTimestamp64Milli(first_seen), ins FROM sightings",
-        )
-        .fetch_all()
-        .await
-        .unwrap();
-    got.sort();
+    let sightings = async || -> Vec<(String, u32, String, u16, i64, u16)> {
+        let mut rows = db
+            .clickhouse()
+            .query(
+                "SELECT lower(hex(id)), relay, toString(method), src, toUnixTimestamp64Milli(first_seen), ins \
+                 FROM sightings FINAL",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        rows.sort();
+        rows
+    };
     let mut want: Vec<(String, u32, String, u16, i64, u16)> = seen
         .iter()
         .map(|&(i, r, .., ms, method)| {
@@ -295,7 +303,7 @@ async fn rows_and_batches() {
         })
         .collect();
     want.sort();
-    assert_eq!(got, want);
+    assert_eq!(sightings().await, want);
 
     let batch: Vec<(i64, i32, i64, i64)> = db
         .postgres()
@@ -332,8 +340,16 @@ async fn rows_and_batches() {
         ("done".to_owned(), true, Some(r#"{"row": 7}"#.to_owned()))
     );
     assert!(lock_is_free(&session(&db).await).await);
-    let done = db.store().import(RUN).await;
-    assert!(matches!(done, Err(Error::Import { run: RUN, .. })));
+    let again = import(&db, db.store()).await;
+    assert!(again.checkpoint().is_empty());
+    assert_eq!(job(&db).await, ("running".to_owned(), false, None));
+    for b in blocks() {
+        let ack = again.block(b, &progress(json!({}))).await.unwrap();
+        assert_eq!((ack.new, ack.richer, ack.known), (0, 0, 3));
+    }
+    assert_eq!(sightings().await, want);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 6);
+    again.finish().await.unwrap();
     assert_eq!(broken(&db).await, []);
 }
 

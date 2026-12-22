@@ -125,7 +125,7 @@ pub(crate) struct ImportIds {
     run: NonZeroU16,
     installation: Installation,
     /// The inserts of this process that have an id: each gets its own, so its parallel streams and its next insert never
-    /// meet an id that the server still lists (#1518).
+    /// meet an id that the server still lists.
     given: AtomicU64,
 }
 

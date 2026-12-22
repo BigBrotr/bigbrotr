@@ -120,8 +120,8 @@ pub struct ImportWriter {
     session: Mutex<Option<JobLock>>,
     /// A block in flight holds it shared; the pause for a prune holds it alone, so it starts after those blocks.
     gate: RwLock<()>,
-    /// The relays and hosts with a copy in ClickHouse. A block holds it while it writes copies, so a block beside it cites
-    /// a relay only once its copy is there.
+    /// The relays and hosts with a copy in ClickHouse. A block holds it while it writes copies, so a block beside it
+    /// cites a relay only once its copy is there.
     copied: Mutex<Copied>,
 }
 
@@ -134,16 +134,14 @@ impl Store {
     /// The writer of the import run `run` (`imports.id`, taken from the sequence `import_id`). It takes the job lock
     /// `import:<run>`, writes the `running` row of the job or takes over the row of an earlier process, waits until no
     /// insert of that process runs, and releases the epoch numbers that it left open (docs/spec/flow.md#epoch-number,
-    /// rule 3). An error, and nothing is written, while another process holds the lock, for a run that is `done`, and
-    /// when an earlier insert outlasts the wait.
+    /// rule 3). A run that is `done` can be written again, from an empty checkpoint. An error, and nothing is written,
+    /// while another process holds the lock, and when an earlier insert outlasts the wait.
     pub async fn import(&self, run: NonZeroU16) -> Result<ImportWriter, Error> {
         let ended = |reason| Error::Import { run, reason };
         let lock = JobLock::take_within(self, lock::Key::import(run), LOCK_WAIT)
             .await?
             .ok_or_else(|| ended("another process writes it"))?;
-        let (job, checkpoint) = start_job(&lock.pg, run)
-            .await?
-            .ok_or_else(|| ended("it is done"))?;
+        let (job, checkpoint) = start_job(&lock.pg, run).await?;
         let ch = insert_client(self.clickhouse().clone());
         let ids = ImportIds::read(&ch, &lock.pg, run).await?;
         let called = tokio::time::Instant::now();
@@ -176,15 +174,17 @@ impl Store {
     }
 }
 
-/// The `job` row of the run, `running`, and its checkpoint: the row that an earlier process left, or a new one; `None`
-/// for a run that is `done`.
-async fn start_job(pg: &Client, run: NonZeroU16) -> Result<Option<(i64, Checkpoint)>, Error> {
+/// The `job` row of the run, `running`, and its checkpoint: a new row, the row that an earlier process left, or the row
+/// of a run that is `done`, with no checkpoint: its caller reads the source from the start (`import export --again`,
+/// docs/spec/cli.md#import).
+async fn start_job(pg: &Client, run: NonZeroU16) -> Result<(i64, Checkpoint), Error> {
     let at = format!("start the job row of import {run}");
     let name = BodyWriter::Import(run).to_string();
     let row = pg
-        .query_opt(
-            "WITH old AS (UPDATE job SET state = 'running', ended = NULL WHERE name = $1 AND state <> 'done' \
-               RETURNING id, checkpoint), \
+        .query_one(
+            "WITH old AS (UPDATE job SET state = 'running', ended = NULL, \
+                 checkpoint = CASE WHEN state <> 'done' THEN checkpoint END \
+               WHERE name = $1 RETURNING id, checkpoint), \
              new AS (INSERT INTO job (name, state, started) SELECT $1, 'running', now() \
                WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1) RETURNING id) \
              SELECT id, coalesce(checkpoint, '{}')::text FROM old UNION ALL SELECT id, '{}' FROM new",
@@ -193,10 +193,8 @@ async fn start_job(pg: &Client, run: NonZeroU16) -> Result<Option<(i64, Checkpoi
         .await
         .map_err(pg_error(at))?;
     // Only `acknowledge` writes the checkpoint: an object.
-    Ok(row.map(|r| {
-        let checkpoint = serde_json::from_str(r.get(1)).unwrap_or_default();
-        (r.get(0), checkpoint)
-    }))
+    let checkpoint = serde_json::from_str(row.get(1)).unwrap_or_default();
+    Ok((row.get(0), checkpoint))
 }
 
 impl Epoch {
@@ -269,13 +267,15 @@ impl ImportWriter {
         self.job
     }
 
-    /// What the acknowledged blocks of an earlier process set: the run goes on after it. Empty for a new run.
+    /// What the acknowledged blocks of an earlier process set: the run goes on after it. Empty for a new run, and for one
+    /// that was done.
     pub fn checkpoint(&self) -> &Checkpoint {
         &self.checkpoint
     }
 
-    /// Writes one block and acknowledges it, with the keys of `checkpoint` in the checkpoint of the run. A body goes in when the record does not hold its id, or
-    /// holds it at a poorer level: then with the stored insert day (docs/spec/data.md#events, "`ins` of a stored id").
+    /// Writes one block and acknowledges it, with the keys of `checkpoint` in the checkpoint of the run. A body goes in
+    /// when the record does not hold its id, or holds it at a poorer level: then with the stored insert day
+    /// (docs/spec/data.md#events, "`ins` of a stored id").
     /// While a prune holds `prune_pause`, the block waits before its first row, with the job lock free
     /// (docs/spec/collect.md#prune-pause, step 3). An error ends the run.
     pub async fn block(&self, block: Block, checkpoint: &Checkpoint) -> Result<BlockAck, Error> {

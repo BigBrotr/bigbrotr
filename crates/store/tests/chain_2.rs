@@ -1433,6 +1433,7 @@ mod chain {
         let relay = relays(&db, 1).await[0];
         let events = synthetic(3);
         let import = (5, "import:9".to_owned());
+        let import_only = [import.clone()];
         db.postgres()
             .execute("INSERT INTO open_epoch VALUES (5, 'import:9')", &[])
             .await
@@ -1446,7 +1447,7 @@ mod chain {
             }
             let ack = run.epoch().await;
             assert_eq!(batch_rows(&db, ack.epoch).await, 1);
-            assert_eq!(open_rows(&db).await, [import.clone()]);
+            assert_eq!(open_rows(&db).await, import_only);
         }
 
         // The transaction fails: the row stays, and the retry has the number.
@@ -1466,7 +1467,7 @@ mod chain {
         assert_eq!(batch_rows(&db, number).await, 0);
         db.postgres().batch_execute("COMMIT").await.unwrap();
         ack_of(&mut run, number).await;
-        assert_eq!(open_rows(&db).await, [import.clone()]);
+        assert_eq!(open_rows(&db).await, import_only);
 
         // No right on `open_epoch`: no number, and nothing of the epoch is sent.
         db.refuse_insert_postgres("open_epoch").await;
@@ -1486,13 +1487,13 @@ mod chain {
         while takes() < before + 2 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(open_rows(&db).await, [import.clone()]);
+        assert_eq!(open_rows(&db).await, import_only);
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
         db.allow_insert_postgres("open_epoch").await;
         ack_of(&mut run, u64::try_from(due).unwrap()).await;
         run.stop().await;
-        assert_eq!(open_rows(&db).await, [import.clone()], "a clean stop");
+        assert_eq!(open_rows(&db).await, import_only, "a clean stop");
 
         // The kill: the number of the cut epoch stays open until the next start.
         let mut run = Run::start_hot(&db, CLOCK0 + 60_000, COLD_QUOTA_MAX, Hot::Every).await;

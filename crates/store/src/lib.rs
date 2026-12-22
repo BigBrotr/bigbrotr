@@ -98,8 +98,8 @@ pub enum Error {
     /// Another session of this database holds the census lock, exclusive or shared (docs/spec/data.md#postgresql): the
     /// census exits 1.
     CensusLocked,
-    /// The import run `run` writes nothing more (docs/spec/data.md#import): another process writes it, it is done, or an
-    /// earlier request of it failed.
+    /// The import run `run` writes nothing more (docs/spec/data.md#import): another process writes it, an insert of its
+    /// earlier process did not end, or an earlier request of it failed.
     Import {
         run: NonZeroU16,
         reason: &'static str,

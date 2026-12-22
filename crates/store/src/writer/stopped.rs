@@ -37,18 +37,18 @@ impl Store {
         Ok(ids.running(self.clickhouse()).await? == 0)
     }
 
-    /// Releases the open epoch numbers of every writer that has stopped, so that a killed import, or a collect that nobody
-    /// starts again, does not hold the walk by arrival. One transaction for each writer: it takes the lock of the writer
-    /// with no wait, so no process of that writer starts between the check and the delete. For `collect` it runs only
-    /// when the heartbeat of collect at `now` is absent or older than 10 min, and it replaces the token of the collect
-    /// fence, so a writer that comes back ends at its next take of the lock. Returns each freed writer and how many
-    /// numbers it held.
+    /// Releases the open epoch numbers of every writer that has stopped, so that a killed import, or a collect that
+    /// nobody starts again, does not hold the walk by arrival. One transaction for each writer: it takes the lock of
+    /// the writer with no wait, so no process of that writer starts between the check and the delete. For `collect` it
+    /// runs only when the heartbeat of collect at `now` is absent or older than 10 min, and it replaces the token of
+    /// the collect fence, so a writer that comes back ends at its next take of the lock. Returns each freed writer and
+    /// how many numbers it held.
     pub async fn free_stopped_writers(
         &self,
         now: SystemTime,
     ) -> Result<Vec<(BodyWriter, u64)>, Error> {
         let writers = self
-            .postgres_run(Again::Always, |pg| open_epoch::writers(pg))
+            .postgres_run(Again::Always, open_epoch::writers)
             .await?;
         let mut freed = Vec::new();
         for writer in writers {
