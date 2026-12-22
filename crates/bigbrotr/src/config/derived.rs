@@ -1,6 +1,6 @@
-//! Phase two's numbers: what `memory`, the relays, `bandwidth` and `disk_free_min` become (docs/spec/config.md#shares,
-//! docs/spec/flow.md#permits, docs/spec/flow.md#disk). Pure functions of their inputs, so a case table can give them
-//! any rate of events, also one that the file cannot name.
+//! Phase two's numbers: what `memory`, the relays and `bandwidth` become (docs/spec/config.md#shares,
+//! docs/spec/flow.md#permits). Pure functions of their inputs, so a case table can give them any rate of events, also
+//! one that the file cannot name.
 
 use std::time::Duration;
 
@@ -82,42 +82,6 @@ impl DiskFreeMin {
             DiskFreeMin::Auto => bigbrotr_store::disk::DiskFreeMin::Auto,
             DiskFreeMin::Bytes(b) => bigbrotr_store::disk::DiskFreeMin::Bytes(b),
             DiskFreeMin::Percent(p) => bigbrotr_store::disk::DiskFreeMin::Percent(p),
-        }
-    }
-}
-
-/// The floor of `"auto"`, the value on a new installation.
-pub(crate) const AUTO_FLOOR: u64 = 10 * GB;
-
-/// A free-space threshold: bytes, or a share of the volume in basis points (1/100 of a percent).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Free {
-    Bytes(u64),
-    BasisPoints(u64),
-}
-
-/// The four thresholds of docs/spec/flow.md#disk: × 1, × 4/3, × 5/3, × 2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Disk {
-    pub(crate) refuse: Free,
-    pub(crate) collection_stop: Free,
-    pub(crate) history_stop: Free,
-    pub(crate) alert: Free,
-}
-
-impl Disk {
-    pub(crate) fn of(min: DiskFreeMin) -> Disk {
-        let (value, make): (u64, fn(u64) -> Free) = match min {
-            DiskFreeMin::Auto => (AUTO_FLOOR, Free::Bytes),
-            DiskFreeMin::Bytes(b) => (b, Free::Bytes),
-            DiskFreeMin::Percent(p) => (u64::from(p) * 100, Free::BasisPoints),
-        };
-        let times = |num: u64, den: u64| make(mul_div(value, num, den));
-        Disk {
-            refuse: times(1, 1),
-            collection_stop: times(4, 3),
-            history_stop: times(5, 3),
-            alert: times(2, 1),
         }
     }
 }

@@ -10,6 +10,7 @@ use std::future::Future;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::permit::{Credit, Pool};
+use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
@@ -537,11 +538,11 @@ pub struct Limits {
 pub struct Governor {
     credit: Credit,
     limits: Limits,
+    /// The governor of the tick of a job (`alone`): at a `disk_free_min` of 0 its row keeps the value it has (`tick`),
+    /// and it takes the counts of `wanted` as they are.
+    job: bool,
     /// The bound on `wanted`: `WANTED_MAX`, lower only in a test (`with_wanted_max`).
     wanted_max: u64,
-    /// Whether the counts of `wanted` are those of its rows: false until the first read of a process counts the rows,
-    /// as a restore leaves other counts (`wanted::recount`).
-    wanted_counted: bool,
     /// The sockets count the bytes they receive; the governor takes them at each tick.
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
@@ -591,8 +592,8 @@ impl Governor {
         Governor {
             credit,
             limits,
+            job: false,
             wanted_max: WANTED_MAX,
-            wanted_counted: false,
             received,
             month: None,
             chain_times,
@@ -630,7 +631,7 @@ impl Governor {
             StoreMetrics::default(),
         );
         Governor {
-            wanted_counted: true,
+            job: true,
             ..governor
         }
     }
@@ -649,15 +650,27 @@ impl Governor {
     /// read no row is written: an old or absent row is no go-ahead. The count of the month comes from the row at the
     /// first tick, so a restart keeps the bytes used; until that read succeeds no tick decides. The error is the one of
     /// a row read or upsert.
+    ///
+    /// The row gives the `disk_free_min` of the tick, the one source of the thresholds for `status` and the alerts. A
+    /// prune takes it from the engine refusal, which reads 0 while no maintain has written it: that 0 is no threshold
+    /// to show, so the tick of a job at 0 leaves the value of the row as it was.
     pub async fn tick(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
         let cap = self.limits.transfer_per_month;
+        let mut kept_free_min = None;
         let month = match self.month {
             Some(m) => m,
-            None => store
-                .postgres_run(Again::Always, row::read)
-                .await?
-                .and_then(|r| serde_json::from_value(r.stages.get("transfer")?.clone()).ok())
-                .unwrap_or_else(|| MonthCount::start(at)),
+            None => {
+                let stages = store
+                    .postgres_run(Again::Always, row::read)
+                    .await?
+                    .map(|r| r.stages)
+                    .unwrap_or_default();
+                if self.job {
+                    kept_free_min = stages["store"]["disk_free_min_bytes"].as_u64();
+                }
+                serde_json::from_value(stages["transfer"].clone())
+                    .unwrap_or_else(|_| MonthCount::start(at))
+            }
         };
         let (live, history) = self.received.take();
         let month = month.at(at).add(live, history);
@@ -679,26 +692,24 @@ impl Governor {
         let chain = chain_ratio(ended, running, at, self.state.epoch);
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
-        let (next, pressed, reason, read) = match read(store, !self.wanted_counted).await {
+        // The first read of collect's governor counts the rows of `wanted`: a restore leaves other counts beside them
+        // (`wanted::recount`).
+        let recount = !self.job && !based;
+        let (next, pressed, reason, read) = match read(store, recount).await {
             Ok(r) => {
-                self.wanted_counted = true;
                 let s = self.signals(&r, chain, floor);
-                let sizes = Sizes {
-                    record: r
-                        .partitions
-                        .iter()
-                        .filter(|p| p.record_policy)
-                        .map(|p| p.bytes)
-                        .sum(),
-                    volume: r.volume.total,
-                };
+                let mut sizes = Sizes::of(self.limits.disk_free_min, r.volume, &r.partitions);
+                let guards = self.guards(r.volume, sizes.disk_free_min_bytes);
+                if sizes.disk_free_min_bytes == 0 {
+                    sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
+                }
                 let step = step(
                     &s,
                     &self.state,
                     self.pressed,
                     max,
                     self.wanted_max,
-                    &self.guards(r.volume, &r.partitions),
+                    &guards,
                     spent,
                 );
                 (step.state, step.pressed, step.reason, Some((s, sizes)))
@@ -758,7 +769,7 @@ impl Governor {
         } = self.counters.unwrap_or_default();
         let mut stages = serde_json::json!({
             "transfer": month,
-            "store": { "record_bytes": sizes.record, "volume_bytes": sizes.volume },
+            "store": sizes,
         });
         if let Some((delayed_tick, rejected_tick)) = tick_counts {
             stages["store"]["delayed_inserts"] = delayed_tick.into();
@@ -807,10 +818,9 @@ impl Governor {
         (!part.is_null()).then_some(part)
     }
 
-    /// The thresholds on the volume and the partitions of this tick, so `"auto"` follows a partition that grows; sets
-    /// the disk metrics.
-    fn guards(&self, volume: Volume, partitions: &[PartitionSize]) -> Guards {
-        let g = disk::thresholds(self.limits.disk_free_min.value(volume, partitions));
+    /// The thresholds of this tick on `volume`; sets the disk metrics.
+    fn guards(&self, volume: Volume, disk_free_min: u64) -> Guards {
+        let g = disk::thresholds(disk_free_min);
         self.metrics.disk_free_ratio.set(volume.free_ratio());
         self.metrics.disk_free_min_bytes.set(int(g.refuse));
         g
@@ -905,13 +915,45 @@ pub(crate) fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Durati
         .unwrap_or_default()
 }
 
-/// The sizes of the `store` part of the row, bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The sizes of the `store` part of the row, under its keys (docs/spec/flow.md#status).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Sizes {
     /// The active parts of the tables of the storage policy `record`; the derived tables are not the record.
-    record: u64,
+    record_bytes: u64,
     /// The disk of the storage policies with the lowest free space.
-    volume: u64,
+    volume_bytes: u64,
+    /// `disk_free_min` of the tick: every threshold of docs/spec/flow.md#disk is a multiple of it.
+    disk_free_min_bytes: u64,
+    /// The partition that `"auto"` follows; no key when it follows none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    largest_partition: Option<Largest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Largest {
+    table: String,
+    partition: String,
+    bytes: u64,
+}
+
+impl Sizes {
+    /// The sizes of one reading, so `"auto"` follows a partition that grows.
+    fn of(min: DiskFreeMin, volume: Volume, partitions: &[PartitionSize]) -> Sizes {
+        Sizes {
+            record_bytes: partitions
+                .iter()
+                .filter(|p| p.record_policy)
+                .map(|p| p.bytes)
+                .sum(),
+            volume_bytes: volume.total,
+            disk_free_min_bytes: min.value(volume, partitions),
+            largest_partition: min.follows(partitions).map(|p| Largest {
+                table: p.table.clone(),
+                partition: p.partition.clone(),
+                bytes: p.bytes,
+            }),
+        }
+    }
 }
 
 /// The engine counters of delayed and of refused inserts (`DelayedInserts`; `RejectedInserts` with the local
@@ -948,7 +990,68 @@ mod tests {
 
     use std::collections::VecDeque;
 
-    use super::{Counters, chain_floor, chain_ratio};
+    use super::{Counters, DiskFreeMin, PartitionSize, Sizes, Volume, chain_floor, chain_ratio};
+
+    // Property: the `store` part of a reading holds the bytes of every table of the policy `record`, the volume, and
+    // `disk_free_min` with the partition that `"auto"` follows: the largest one of a record table, also when the 10 GB
+    // floor is above it. A size, a percent and a record with no partition name none.
+    // Source of truth: the first column of the table of docs/spec/flow.md#disk (150 GB gives 180 GB), its 10 GB floor,
+    // the keys of docs/spec/flow.md#status; 15% of 1 TB by hand.
+    #[test]
+    fn sizes_of_a_reading() {
+        const GB: u64 = 1_000_000_000;
+        let volume = Volume {
+            free: 400 * GB,
+            total: 1_000 * GB,
+        };
+        let part = |table: &str, partition: &str, gb: u64, record_policy, record| PartitionSize {
+            table: table.to_owned(),
+            partition: partition.to_owned(),
+            parts: 1,
+            bytes: gb * GB,
+            record_policy,
+            record,
+        };
+        let full = [
+            part("events", "202704", 90, true, true),
+            part("events", "202705", 150, true, true),
+            part("sightings", "202705", 40, true, true),
+            part("sessions", "tuple()", 200, true, false),
+            part("tags", "202705", 500, false, false),
+        ];
+        let small = [part("events", "202705", 5, true, true)];
+        let cases = [
+            (
+                DiskFreeMin::Auto,
+                &full[..],
+                r#"{"record_bytes":480000000000,"volume_bytes":1000000000000,"disk_free_min_bytes":180000000000,"largest_partition":{"table":"events","partition":"202705","bytes":150000000000}}"#,
+            ),
+            (
+                DiskFreeMin::Auto,
+                &small[..],
+                r#"{"record_bytes":5000000000,"volume_bytes":1000000000000,"disk_free_min_bytes":10000000000,"largest_partition":{"table":"events","partition":"202705","bytes":5000000000}}"#,
+            ),
+            (
+                DiskFreeMin::Auto,
+                &[],
+                r#"{"record_bytes":0,"volume_bytes":1000000000000,"disk_free_min_bytes":10000000000}"#,
+            ),
+            (
+                DiskFreeMin::Bytes(200 * GB),
+                &small[..],
+                r#"{"record_bytes":5000000000,"volume_bytes":1000000000000,"disk_free_min_bytes":200000000000}"#,
+            ),
+            (
+                DiskFreeMin::Percent(15),
+                &small[..],
+                r#"{"record_bytes":5000000000,"volume_bytes":1000000000000,"disk_free_min_bytes":150000000000}"#,
+            ),
+        ];
+        for (min, parts, want) in cases {
+            let got = serde_json::to_string(&Sizes::of(min, volume, parts)).unwrap();
+            assert_eq!(got, want, "{min:?}");
+        }
+    }
 
     // Property: the counts of a tick are the growth since the last read; after a server restart (a lower uptime, or
     // a counter below its last value) every count since the restart.
