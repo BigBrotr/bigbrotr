@@ -1087,6 +1087,42 @@ GROUP BY relay_url, type
 SETTINGS join_use_nulls = 0
 COMMENT 'The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks.';
 
+CREATE OR REPLACE VIEW bb.relay_health_day (
+  relay       String           COMMENT 'The canonical relay (relay map).',
+  day         Date             COMMENT 'The UTC day.',
+  rounds      UInt16           COMMENT 'Rounds of the day that judged the relay: the sum of the five outcomes.',
+  answered    UInt16           COMMENT 'Rounds that the relay answered: it was online on the day when above 0.',
+  limited     UInt16           COMMENT 'Rounds in which new connections failed while an open socket delivered.',
+  failed      UInt16           COMMENT 'Rounds that failed.',
+  refused     UInt16           COMMENT 'Rounds that the relay refused.',
+  unknown     UInt16           COMMENT 'Rounds that say nothing of the relay: the check could not run.',
+  open_ok     UInt16           COMMENT 'Open checks that passed.',
+  read_ok     UInt16           COMMENT 'Read checks that passed.',
+  write_ok    UInt16           COMMENT 'Write checks that passed.',
+  open_ms_p50 Nullable(UInt32) COMMENT 'Median time of the open checks that passed, milliseconds; NULL with none.',
+  read_ms_p50 Nullable(UInt32) COMMENT 'Median time of the read checks that passed, milliseconds; NULL with none.',
+  state       Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) COMMENT 'State at the end of the day; NULL when it had none.',
+  health      Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health at the end of the day; NULL when it had none.',
+  doc         Nullable(String) COMMENT 'The NIP-11 document at the end of the day: SHA-256 of its raw body, lower-case hex (bigbrotr.docs); NULL with none.',
+  doc_norm    Nullable(String) COMMENT 'Hash of the same document without the fields that change at each read, lower-case hex; NULL with none.'
+) AS
+SELECT r.url AS relay, h.day AS day, h.rounds AS rounds, h.answered AS answered, h.limited AS limited,
+       h.failed AS failed, h.refused AS refused, h.unknown AS unknown, h.open_ok AS open_ok, h.read_ok AS read_ok,
+       h.write_ok AS write_ok, h.open_ms_p50 AS open_ms_p50, h.read_ms_p50 AS read_ms_p50,
+       CAST(nullIf(toString(h.state), '')
+            AS Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4))) AS state,
+       CAST(nullIf(toString(h.health), '')
+            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health,
+       lower(hex(h.doc)) AS doc, lower(hex(h.doc_norm)) AS doc_norm
+-- a relay and its aliases can each have a row of one day, and medians do not add: the row of the canonical address
+-- stands for the day, else the one of the alias with the most rounds
+FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical
+      FROM bigbrotr.relay_health_day FINAL
+      ORDER BY relay != canonical, rounds DESC, relay
+      LIMIT 1 BY canonical, day) AS h
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = h.canonical
+COMMENT 'One row per canonical relay and ended UTC day: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.';
+
 CREATE OR REPLACE VIEW bb.derived_state (
   tbl           String        COMMENT 'The derived table.',
   done_ins      UInt16        COMMENT 'The last insert day the table holds: days since 1970-01-01, UTC.',

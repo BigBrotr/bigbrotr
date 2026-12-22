@@ -9,7 +9,9 @@
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
 //! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
-//! released its shared hold (`lock`), applies, and deletes the announcement. With nothing pending it writes nothing.
+//! released its shared hold (`lock`), applies, and deletes the announcement. With nothing pending it applies nothing
+//! and announces nothing. Each run that applies ends with the step that no file can hold, because it depends on the
+//! state of the installation: the clean-stop mark of a database where collect never ran (docs/spec/data.md#postgresql).
 
 mod cmd;
 mod limits;
@@ -32,6 +34,7 @@ pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use crate::chain::{Clock, Wall};
 use crate::ops::backup::target::Target as BackupTarget;
 use crate::pg::Again;
+use crate::pg::rows::collect_stop;
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
 /// One file `migrations/<engine>/NNNN_<name>.sql`.
@@ -232,7 +235,7 @@ struct Row {
 }
 
 /// Returns the steps that were pending, in the order of application: ClickHouse first, then PostgreSQL, each by
-/// version. With nothing pending it writes nothing.
+/// version.
 pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
     let files = Files::BINARY;
     match mode {
@@ -257,7 +260,8 @@ struct Done<'a> {
 }
 
 /// Under the lock of `migrate`: the ledgers, the backup check, then with a migration pending the announcement, the
-/// schema lock, the files, and the end of the announcement; then the rewrite that `--confirm` names.
+/// schema lock, the files, and the end of the announcement; then the clean-stop mark of a database where collect never
+/// ran, and the rewrite that `--confirm` names.
 async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let pg = store.postgres();
     pg.execute("SELECT pg_advisory_lock($1)", &[&LOCK])
@@ -293,6 +297,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         applied?;
         ended?;
     }
+    collect_stop::set_if_never_ran(store.postgres()).await?;
     if let Some(m) = confirm {
         cmd::queue(store, m).await?;
     }

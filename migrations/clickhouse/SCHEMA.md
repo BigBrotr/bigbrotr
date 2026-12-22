@@ -175,6 +175,32 @@ The latest check of each type per canonical relay, the checks of its host includ
 | ms | Nullable(UInt32) | Time of the check in milliseconds; NULL when not measured. |
 | health | Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) | Health of the relay after its latest check. |
 
+## bb.relay_health_day
+
+Scan view.
+
+One row per canonical relay and ended UTC day: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The canonical relay (relay map). |
+| day | Date | The UTC day. |
+| rounds | UInt16 | Rounds of the day that judged the relay: the sum of the five outcomes. |
+| answered | UInt16 | Rounds that the relay answered: it was online on the day when above 0. |
+| limited | UInt16 | Rounds in which new connections failed while an open socket delivered. |
+| failed | UInt16 | Rounds that failed. |
+| refused | UInt16 | Rounds that the relay refused. |
+| unknown | UInt16 | Rounds that say nothing of the relay: the check could not run. |
+| open_ok | UInt16 | Open checks that passed. |
+| read_ok | UInt16 | Read checks that passed. |
+| write_ok | UInt16 | Write checks that passed. |
+| open_ms_p50 | Nullable(UInt32) | Median time of the open checks that passed, milliseconds; NULL with none. |
+| read_ms_p50 | Nullable(UInt32) | Median time of the read checks that passed, milliseconds; NULL with none. |
+| state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) | State at the end of the day; NULL when it had none. |
+| health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health at the end of the day; NULL when it had none. |
+| doc | Nullable(String) | The NIP-11 document at the end of the day: SHA-256 of its raw body, lower-case hex (bigbrotr.docs); NULL with none. |
+| doc_norm | Nullable(String) | Hash of the same document without the fields that change at each read, lower-case hex; NULL with none. |
+
 ## bb.sample
 
 Scan view.
