@@ -16,7 +16,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::Level;
-use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -1001,8 +1001,8 @@ impl File {
             };
             if let Some((a, b)) = left.span()
                 && level == Level::Lean
-                && a <= 29999
-                && 20000 <= b
+                && a <= *EPHEMERAL.end()
+                && *EPHEMERAL.start() <= b
             {
                 self.error_at(
                     &path,

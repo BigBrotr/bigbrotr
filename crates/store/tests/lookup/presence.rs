@@ -490,7 +490,9 @@ async fn presence_words_match_bb_presence() {
 
 // Property: kinds 4, 78, 1059 and 30078 under an ok session that covers their created_at, with no sighting, are
 // unknown with restricted_kind, for an anonymous and an authenticated session alike; kind 1 under the same sessions is
-// absent. Source of truth: docs/spec/data.md#presence ("Absence holds for one access class only").
+// absent. The mark is read from the table kinds: with no row there, which only a damaged table has, kind 1 is unknown
+// too, never absent. Source of truth: docs/spec/data.md#presence ("Absence holds for one access class only") and
+// #kind-registry.
 #[tokio::test]
 async fn restricted_is_unknown() {
     let db = fixture::database().await;
@@ -552,4 +554,19 @@ async fn restricted_is_unknown() {
             );
         }
     }
+
+    db.clickhouse()
+        .query("TRUNCATE TABLE kinds")
+        .execute()
+        .await
+        .unwrap();
+    let note = rec.events.iter().find(|e| e.kind == 1).unwrap();
+    let r = url::canonical(&relay_url(1)).unwrap();
+    let item = lookup::presence(&store, &event_id(&note.id), &r, Some(at), NOW_MS)
+        .await
+        .unwrap();
+    assert_eq!(
+        of_item(&fixture::recorded(item)).1,
+        answer("unknown", "restricted_kind", None)
+    );
 }

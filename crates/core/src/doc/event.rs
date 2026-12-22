@@ -31,8 +31,7 @@ pub struct EventDoc {
     pub write_relays: Option<WriteRelays>,
     pub marks: Marks,
     /// Every stored version of the event's coordinate (docs/spec/data.md#current-state), this one included, so never
-    /// 0; null for a kind that is neither replaceable nor addressable, and for an addressable event stored at `meta`,
-    /// which keeps no `d`.
+    /// 0; null for a kind that is neither replaceable nor addressable.
     pub versions: Option<NonZeroU64>,
     /// Null when a count does not fit in the request budget, and before v0.4.
     pub references: Option<References>,
@@ -233,7 +232,6 @@ pub enum RemovalCause {
     Superseded,
     Deleted,
     Expired,
-    NotClassifiable,
     Unexplained,
 }
 

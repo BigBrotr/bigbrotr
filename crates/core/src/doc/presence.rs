@@ -70,7 +70,6 @@ impl TryFrom<PresenceCounts> for Presence {
                     s.superseded,
                     s.deleted,
                     s.expired,
-                    s.not_classifiable,
                     s.unexplained,
                 ];
                 add_up("stopped_by_cause", "stopped", stopped, &causes)?;
@@ -104,7 +103,6 @@ pub struct StoppedByCause {
     pub superseded: u64,
     pub deleted: u64,
     pub expired: u64,
-    pub not_classifiable: u64,
     pub unexplained: u64,
 }
 

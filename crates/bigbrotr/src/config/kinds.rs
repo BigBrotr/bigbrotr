@@ -1,18 +1,11 @@
 //! `default` and `[collect.kinds]` (docs/spec/config.md#kinds, #encrypted): the rules as written, the level of every
 //! kind, and which rule decides it. The levels come from the one resolver of core, `KindPolicy`; this module adds the
-//! `encrypted` group, which ranks above a class and below a number or a range, and the explanation of `--kind`.
+//! rank of the `encrypted` group, above a class and below a number or a range, and the explanation of `--kind`.
 
 use std::fmt::Write;
 
-use bigbrotr_core::policy::{KindClass, Selector};
+use bigbrotr_core::policy::{ENCRYPTED, EPHEMERAL, KindClass, Selector};
 use bigbrotr_core::{Kind, KindPolicy, Level};
-
-/// The kinds whose content is ciphertext by their NIP (docs/spec/config.md#encrypted).
-pub(crate) const ENCRYPTED: [u16; 12] = [
-    4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,
-];
-/// The ephemeral kinds of NIP-01.
-pub(crate) const EPHEMERAL: std::ops::RangeInclusive<u16> = 20000..=29999;
 
 /// The left side of a rule of `[collect.kinds]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,8 +91,8 @@ impl Kinds {
         // The group ranks above a class and below a number or a range: each of its kinds that no number or range
         // names is a number rule of the group's level.
         for k in ENCRYPTED {
-            if !rules.iter().any(|r| covers(r.left, k)) {
-                selectors.push((Selector::Kind(Kind(k)), encrypted.level));
+            if !rules.iter().any(|r| covers(r.left, k.0)) {
+                selectors.push((Selector::Kind(k), encrypted.level));
             }
         }
         let policy = KindPolicy::new(&selectors, default.level).map_err(|e| format!("{e:?}"))?;
@@ -134,7 +127,7 @@ impl Kinds {
                 .copied()
         };
         let rule = named
-            .or_else(|| ENCRYPTED.contains(&kind).then_some(self.encrypted))
+            .or_else(|| Kind(kind).is_encrypted().then_some(self.encrypted))
             .or_else(by_class);
         match rule {
             Some(r) => Decision {
@@ -216,7 +209,12 @@ pub(crate) fn class_name(class: Option<KindClass>) -> &'static str {
     }
 }
 
-/// `4, 13, 445, 1059, 1234, 7374-7376, …`: runs of consecutive kinds as ranges.
+/// The kinds of the encrypted group: `4, 13, 445, 1059, 1234, 7374-7376, …`.
+pub(crate) fn encrypted() -> String {
+    runs(ENCRYPTED.map(|k| k.0))
+}
+
+/// `7374-7376, 10013`: runs of consecutive kinds as ranges.
 pub(crate) fn runs(kinds: impl IntoIterator<Item = u16>) -> String {
     let mut out = String::new();
     let mut run: Option<(u16, u16)> = None;
@@ -299,7 +297,7 @@ mod tests {
     #[test]
     fn runs_join_consecutive_kinds() {
         assert_eq!(
-            runs(ENCRYPTED),
+            encrypted(),
             "4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234"
         );
         assert_eq!(runs([]), "");

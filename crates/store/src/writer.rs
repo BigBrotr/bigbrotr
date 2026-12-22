@@ -209,10 +209,10 @@ impl Epoch {
     /// The body row of `a`, stripped to `level`; returns the bytes of the row.
     fn body(&mut self, a: &Admitted, level: i8, stored: Option<u16>, unsure: bool) -> u64 {
         let e = a.event();
-        let (sig, tags, content) = match a.level() {
-            Level::Full => (e.sig, e.tags.clone(), e.content.clone()),
-            Level::Lean => (e.sig, e.tags.clone(), String::new()),
-            Level::Meta | Level::Skip => ([0; 64], Vec::new(), String::new()),
+        let (sig, content) = match a.level() {
+            Level::Full => (e.sig, e.content.clone()),
+            Level::Lean => (e.sig, String::new()),
+            Level::Meta | Level::Skip => ([0; 64], String::new()),
         };
         let row = EventRow {
             kind: e.kind.0,
@@ -220,7 +220,7 @@ impl Epoch {
             created_at: e.created_at,
             id: e.id.0,
             sig,
-            tags,
+            tags: a.level().tags(e.kind, &e.tags),
             content,
             content_len: u32::try_from(e.content.len()).unwrap_or(u32::MAX),
             level,
@@ -1831,7 +1831,7 @@ enum Rows {
     ByAuthor(Vec<ByAuthorRow>),
 }
 
-/// The `tags` rows: the single-letter tags with a value of each body row; a `meta` row has no tags.
+/// The `tags` rows: the single-letter tags with a value that each body row keeps.
 fn tag_rows(epoch: &Epoch) -> Vec<TagRow> {
     epoch
         .bodies

@@ -243,7 +243,7 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
   PRIMARY KEY (tbl, partition)
 );
 
-CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind from meta
+CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind
   tbl        text,                       -- 'deletion', or another table of statistics.md#level-raise
   kind       integer,
   raised     timestamptz NOT NULL,       -- the config_log time of the raise

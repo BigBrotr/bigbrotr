@@ -129,7 +129,6 @@ pub struct RemovalFields {
     pub superseded: u64,
     pub deleted: u64,
     pub expired: u64,
-    pub not_classifiable: u64,
     pub unexplained: u64,
     /// The `back` transitions.
     pub back: u64,
@@ -158,7 +157,6 @@ impl Removals {
             superseded: gone.superseded,
             deleted: gone.deleted,
             expired: gone.expired,
-            not_classifiable: gone.not_classifiable,
             unexplained: gone.unexplained,
             back,
             audited,

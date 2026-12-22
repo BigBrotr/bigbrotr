@@ -322,7 +322,7 @@ fn value_text(key: &str, value: &Value, relays: u64) -> String {
             format!("{d} → {} relays of the seed list", thousands(relays))
         }
         ("collect.kinds.encrypted", Value::String(level)) => {
-            format!("{level} → {}", kinds::runs(kinds::ENCRYPTED))
+            format!("{level} → {}", kinds::encrypted())
         }
         ("ephemeral kinds", Value::String(level)) => format!("{level} → 20000-29999 unless named"),
         ("census.canary", Value::Array(list)) if list.is_empty() => {

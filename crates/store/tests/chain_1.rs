@@ -1350,7 +1350,7 @@ mod writer {
     }
 
     // Property: inside one epoch an id has one body row, whatever the number of copies; a known id writes only its
-    // sighting; a lean row keeps no content and a meta row no tags, signature or content.
+    // sighting; a lean row keeps no content and a meta row no signature or content, and none of the tags `t`.
     // Source of truth: the rows of events and sightings read by the test, and NIP-01 for the stored fields.
     #[tokio::test]
     async fn one_body_per_id_and_levels() {
@@ -1423,6 +1423,86 @@ mod writer {
             .collect();
         let want: HashSet<String> = [hex(&full.id.0[..4]), hex(&lean.id.0[..4])].into();
         assert_eq!(tagged, want);
+    }
+
+    // Property: at `meta` an event keeps the first `d` tag of an addressable kind and the first `expiration` tag, each
+    // as its name and value, whatever the value is, and no other tag; the locator `tags` holds a row for each kept `d`
+    // with a value, and none for `expiration`, which is no single letter. Source of truth: docs/spec/data.md#levels,
+    // applied by hand to the tags below, and the rows read by SQL.
+    #[tokio::test]
+    async fn meta_keeps_two_tags() {
+        type Case = (u16, &'static [&'static [&'static str]], &'static str);
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let cases: [Case; 9] = [
+            (
+                30_023,
+                &[
+                    &["e", "aa"],
+                    &["d", "v"],
+                    &["p", "bb"],
+                    &["expiration", "1796774400"],
+                ],
+                r#"[["d","v"],["expiration","1796774400"]]"#,
+            ),
+            (
+                1,
+                &[&["expiration", "1796774400"], &["t", "x"]],
+                r#"[["expiration","1796774400"]]"#,
+            ),
+            (1, &[&["e", "aa"], &["d", "v"]], "[]"),
+            (10_002, &[&["d", "v"], &["r", "wss://relay.example"]], "[]"),
+            (30_000, &[&["e", "aa"]], "[]"),
+            (30_001, &[&["d", ""], &["t", "x"]], r#"[["d",""]]"#),
+            (30_002, &[&["d"], &["d", "b"]], r#"[["d"]]"#),
+            (30_003, &[&["d", "a", "c"], &["d", "b"]], r#"[["d","a"]]"#),
+            (
+                39_999,
+                &[&["expiration", "soon"], &["expiration", "1796774400"]],
+                r#"[["expiration","soon"]]"#,
+            ),
+        ];
+        let key = bigbrotr_replay::fixtures::keys()[0];
+        let mut epoch = testkit::epoch(1);
+        let mut want = Vec::new();
+        for (n, (kind, tags, kept)) in (0u64..).zip(cases) {
+            let tags = tags
+                .iter()
+                .map(|t| t.iter().map(|s| (*s).to_owned()).collect())
+                .collect();
+            let at = 1_796_770_000 + n;
+            let e =
+                bigbrotr_replay::fixtures::signed(&key, at, Kind(kind), tags, "text".to_owned());
+            epoch.push(copy_at(&e, relay, Level::Meta), Seen::New);
+            want.push((
+                at,
+                kind,
+                "meta".to_owned(),
+                String::new(),
+                4,
+                kept.to_owned(),
+            ));
+        }
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        db.writer().await.commit(&epoch).await.unwrap();
+        let rows: Vec<(u64, u16, String, String, u32, String)> = db
+            .clickhouse()
+            .query(
+                "SELECT created_at, kind, toString(level), content, content_len, toJSONString(tags) FROM events \
+                 ORDER BY created_at",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(rows, want);
+        let located: Vec<(u16, String, String)> = db
+            .clickhouse()
+            .query("SELECT kind, toString(name), value FROM tags ORDER BY kind")
+            .fetch_all()
+            .await
+            .unwrap();
+        let d = |kind: u16, value: &str| (kind, "d".to_owned(), value.to_owned());
+        assert_eq!(located, [d(30_001, ""), d(30_003, "a"), d(30_023, "v")]);
     }
 
     // Property: an id at three levels in one epoch keeps one body row, the richest, whatever the order of the copies,

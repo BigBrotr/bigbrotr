@@ -3,6 +3,7 @@
 //! kinds that a rule stores are asked live only: relays do not keep them, so history never asks for them.
 
 use bigbrotr_core::Level;
+use bigbrotr_core::policy::EPHEMERAL;
 
 use super::kinds::Kinds;
 
@@ -22,7 +23,7 @@ pub(crate) struct Filters {
 
 impl Filters {
     pub(crate) fn of(kinds: &Kinds) -> Filters {
-        let live_only: Vec<u16> = (20000..=29999)
+        let live_only: Vec<u16> = EPHEMERAL
             .filter(|&k| kinds.level(k) != Level::Skip)
             .collect();
         let listed = (kinds.default.level == Level::Skip)

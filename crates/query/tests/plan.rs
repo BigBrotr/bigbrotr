@@ -120,6 +120,30 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// The tags of an event at `meta` (docs/spec/data.md#levels).
+fn kept(e: &Ev) -> String {
+    let names: &[&str] = match e.kind {
+        30000..=39999 => &["d", "expiration"],
+        _ => &["expiration"],
+    };
+    let first = |name: &&str| e.tags.iter().find(|t| t.first().is_some_and(|n| n == name));
+    let tags: Vec<String> = names
+        .iter()
+        .filter_map(first)
+        .map(|t| {
+            format!(
+                "[{}]",
+                t.iter()
+                    .take(2)
+                    .map(|v| quote(v))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+        .collect();
+    format!("[{}]", tags.join(", "))
+}
+
 fn insert_events(rows: &[Ev]) -> String {
     let rows: Vec<String> = rows
         .iter()
@@ -130,7 +154,7 @@ fn insert_events(rows: &[Ev]) -> String {
                 .map(|t| format!("[{}]", t.iter().map(|v| quote(v)).collect::<Vec<_>>().join(", ")))
                 .collect();
             let (tags, content) = match e.level {
-                "meta" => ("[]".to_owned(), ""),
+                "meta" => (kept(e), ""),
                 "lean" => (format!("[{}]", tags.join(", ")), ""),
                 _ => (format!("[{}]", tags.join(", ")), "text"),
             };
@@ -246,7 +270,7 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Plan) {
 // in the same order, with no repeat, and the count of the core is their number; a filter of two rows (`ids` with
 // `addresses`) gives the events that both fields take. The fixture holds the cases that a locator holds and the
 // filter does not: a pubkey or id prefix of two bodies, a tag with no value, a two-letter tag, a duplicate body, a
-// lean body raised to full, a meta body that keeps no tags, an alias of a relay. Source of truth: a direct query over
+// lean body raised to full, a meta body that keeps only its `d` tag, an alias of a relay. Source of truth: a direct query over
 // `events FINAL`, written here from NIP-01 and the relay map of the fixture.
 #[tokio::test]
 async fn paths_equal_direct() {
@@ -411,7 +435,7 @@ async fn paths_equal_direct() {
     }
 
     // `addresses`: the current version of each coordinate, highest created_at, then lowest id (NIP-01)
-    // A1 d0 has a meta version, which keeps no `d` tag; A2 has no version with the `d` value
+    // A1 d0 has a meta version, which keeps its `d` tag; A2 has no version with the `d` value
     let coordinates = [
         (0, A1, None),
         (0, A2, None),
@@ -495,6 +519,56 @@ async fn paths_equal_direct() {
             "{json}"
         );
     }
+}
+
+// Property: the filter `addresses` finds an addressable event stored at `meta` by its address, as one stored at `full`:
+// the newest version of each asked `d`, never one of another `d` of the same author and kind, and the version with a
+// `["d"]` of no value for an empty `d`; an older version of the address is not in the answer, also when `ids` names it.
+// Source of truth: docs/spec/data.md#levels and #current-state, read by hand against the rows below.
+#[tokio::test]
+async fn addresses_at_meta() {
+    let db = database().await;
+    let of = |i: usize, level: &'static str, d: &[&str]| Ev {
+        id: id_of(i),
+        pubkey: A1,
+        kind: 30023,
+        // on the insert day of the row, as it has no sighting: no version is from the future (data.md#current-state)
+        created_at: u64::try_from(INS).unwrap() * 86_400 + u64::try_from(i).unwrap(),
+        level,
+        tags: vec![tag(&["e", &id_of(9)]), tag(d)],
+    };
+    let rows = [
+        of(1, "full", &["d", "x"]),
+        of(2, "meta", &["d", "x"]),
+        of(3, "meta", &["d", "x"]),
+        of(4, "meta", &["d", "y"]),
+        of(5, "meta", &["d"]),
+    ];
+    run(&db, &insert_events(&rows)).await;
+    rebuild(&db, &ALL).await;
+    let q = query(&db).await;
+    for (asked, want) in [
+        (&["x"][..], &[3][..]),
+        (&["y"], &[4]),
+        (&[""], &[5]),
+        (&["z"], &[]),
+        (&["x", "y", "", "z"], &[5, 4, 3]),
+    ] {
+        let list: Vec<String> = asked
+            .iter()
+            .map(|d| format!("\"30023:{A1}:{d}\""))
+            .collect();
+        let json = format!(r#"{{"addresses": [{}]}}"#, list.join(", "));
+        let (ids, plan) = walk(&q, &filter(&json)).await;
+        let want: Vec<String> = want.iter().map(|i| id_of(*i)).collect();
+        assert_eq!((ids, plan), (want, Plan::Address), "{json}");
+    }
+    let json = format!(
+        r#"{{"ids": ["{}", "{}"], "addresses": ["30023:{A1}:x"]}}"#,
+        id_of(2),
+        id_of(3)
+    );
+    assert_eq!(walk(&q, &filter(&json)).await.0, [id_of(3)]);
 }
 
 // Property: each page item has the fields of its level, `as_of_ms` and `plan` are on every page, and the boundary

@@ -10,7 +10,9 @@ mod relays;
 mod versions;
 mod world;
 
-use bigbrotr_core::doc::{MissingWord, Provenance, SeenWord, Sighting, Stored, WriteRelayCounts};
+use bigbrotr_core::doc::{
+    EventDoc, MissingWord, Provenance, SeenWord, Sighting, Stored, WriteRelayCounts,
+};
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_store::lookup::{self, LookupError, Plan, Word};
@@ -443,6 +445,76 @@ async fn event_scan() {
         .await
         .unwrap();
     assert_eq!(found.doc.event.created_at, early.created_at);
+}
+
+// Property: an addressable event stored at `meta` keeps its address: the address finds the newest of its three versions,
+// each version counts the three and the two older ones have `marks.replaced`, a version of another `d` of the same
+// author and kind is not one of them, and a `["d"]` with no value is the address with an empty `d`. The fields that the
+// level drops stay null. Source of truth: docs/spec/data.md#levels and #current-state, read by hand against the rows
+// below.
+#[tokio::test]
+async fn meta_address() {
+    let db = fixture::database().await;
+    let author = hex_of(2, 1);
+    let of = |n: u64, d: &[&str]| {
+        let mut e = Ev::new(&hex_of(1, n), &author, 30_023, C0 + n);
+        e.level = "meta";
+        e.tags = vec![
+            vec!["t".to_owned(), "x".to_owned()],
+            d.iter().map(|s| (*s).to_owned()).collect(),
+        ];
+        e
+    };
+    let versions = [
+        of(1, &["d", "x"]),
+        of(2, &["d", "x"]),
+        of(3, &["d", "x", "y"]),
+    ];
+    let (other, bare) = (of(4, &["d", "y"]), of(5, &["d"]));
+    let mut rec = Rec {
+        relays: vec![relay(1)],
+        ..Rec::default()
+    };
+    for e in versions.iter().chain([&other, &bare]) {
+        rec.sightings.push(Sg::of(e, 1, "live", S0));
+        rec.events.push(e.clone());
+    }
+    rec.write(&db).await;
+    let store = db.store_as(&db.reader().await).await;
+    let doc = async |input: Input| {
+        lookup::event(&store, &input, None, NOW_MS)
+            .await
+            .unwrap()
+            .doc
+    };
+    let facts = |doc: &EventDoc| {
+        assert_eq!(doc.level, Stored::Meta);
+        assert_eq!(
+            (&doc.event.tags, &doc.event.content, &doc.event.sig),
+            (&None, &None, &None)
+        );
+        (
+            doc.event.id.clone(),
+            doc.versions.map(|v| v.get()),
+            doc.marks.replaced,
+        )
+    };
+    for (d, newest, count) in [("x", &versions[2], 3), ("y", &other, 1), ("", &bare, 1)] {
+        let address = Input::Address(Coordinate {
+            kind: Kind(30_023),
+            pubkey: key(&author),
+            d: d.to_owned(),
+        });
+        assert_eq!(
+            facts(&doc(address).await),
+            (newest.id.clone(), Some(count), false),
+            "{d:?}"
+        );
+    }
+    for (e, replaced) in versions.iter().zip([true, true, false]) {
+        let got = facts(&doc(Input::Event(id(&e.id))).await);
+        assert_eq!(got, (e.id.clone(), Some(3), replaced));
+    }
 }
 
 // Property: an address gives the current version of its coordinate: the highest created_at, at equal created_at the

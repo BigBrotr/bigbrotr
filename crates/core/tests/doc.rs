@@ -475,7 +475,6 @@ fn counts() -> PresenceCounts {
             superseded: 0,
             deleted: 0,
             expired: 0,
-            not_classifiable: 0,
             unexplained: 1,
         }),
         unknown_by_reason: UnknownByReason {
@@ -1329,9 +1328,9 @@ fn hostile_limited_answers() {
 
 // Property: `bigbrotr.event/1` holds the count of stored versions of a coordinate that the address line of
 // docs/spec/cli.md#event prints ("current version of 3"); the count includes the event itself, so 0 is refused by
-// the type and by the schema; an addressable event stored at `meta` keeps no `d` and has no coordinate, so its count
-// is `null` while a replaceable one at `meta` keeps its count (docs/spec/data.md#current-state, "Levels"). Source
-// of truth: the line of cli.md#event, parsed here, and data.md#current-state.
+// the type and by the schema; an event stored at `meta` keeps its count, an addressable one too
+// (docs/spec/data.md#current-state, "Levels"), while its fields `tags`, `content` and `sig` are `null`. Source of
+// truth: the line of cli.md#event, parsed here, and data.md#current-state.
 #[test]
 fn event_holds_its_versions() {
     let line = spec_line("cli.md", "event", "address ");
@@ -1360,10 +1359,7 @@ fn event_holds_its_versions() {
     assert!(round_trip("event", &zero.to_string()).is_err());
     assert!(!schema_errors("event", &zero).is_empty());
 
-    for doc in [
-        with(30023, "meta", Value::Null),
-        with(10002, "meta", json!(4)),
-    ] {
+    for doc in [with(30023, "meta", json!(3)), with(10002, "meta", json!(4))] {
         let back: Value =
             serde_json::from_str(&round_trip("event", &doc.to_string()).unwrap()).unwrap();
         assert_eq!(back, doc);
@@ -2608,7 +2604,6 @@ fn gone(rest: u32, unexplained: u32) -> StoppedByCause {
         superseded: n,
         deleted: n,
         expired: n,
-        not_classifiable: n,
         unexplained: u64::from(unexplained),
     }
 }
@@ -2636,7 +2631,7 @@ proptest::proptest! {
         let want = (audited > 0).then(|| f64::from(unexplained) / f64::from(audited));
         proptest::prop_assert_eq!(r.unexplained_share, want);
         proptest::prop_assert_eq!(
-            (r.retention, r.not_classifiable, r.unexplained, r.back, r.audited),
+            (r.retention, r.expired, r.unexplained, r.back, r.audited),
             (u64::from(rest), u64::from(rest), u64::from(unexplained), u64::from(back), u64::from(audited))
         );
         let value = serde_json::to_value(&r).unwrap();
@@ -2712,9 +2707,9 @@ fn words_of<T: schemars::JsonSchema>() -> Vec<String> {
         .collect()
 }
 
-/// Property: `RemovalCause` serializes to exactly the six words of docs/spec/statistics.md#removal-causes in the order
+/// Property: `RemovalCause` serializes to exactly the five words of docs/spec/statistics.md#removal-causes in the order
 /// of its rule, and `Late` to the four words of `late` in docs/spec/api.md#res-stats; each word reads back as its
-/// variant; the counts by cause of `stopped_by_cause` and of `removals` have the same six keys in the same order.
+/// variant; the counts by cause of `stopped_by_cause` and of `removals` have the same five keys in the same order.
 /// Source of truth: the cause table of statistics.md#removal-causes and the row of `/v1/stats/delay` in the table of
 /// api.md#res-stats, parsed here.
 #[test]
@@ -2725,7 +2720,7 @@ fn cause_and_late_words() {
         .filter_map(|l| l.strip_prefix("| `"))
         .map(|l| l[..l.find('`').unwrap()].to_owned())
         .collect();
-    assert_eq!(causes.len(), 6, "{causes:?}");
+    assert_eq!(causes.len(), 5, "{causes:?}");
     assert_eq!(words_of::<RemovalCause>(), causes);
     for word in &causes {
         let cause: RemovalCause = serde_json::from_value(json!(word)).unwrap();

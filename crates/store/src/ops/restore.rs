@@ -136,14 +136,15 @@ fn from_target(url: String, set: Option<&str>) -> Result<String, Error> {
 /// The rows of `events` whose id and signature a restore computes again (start value, docs/spec/cli.md#backup).
 pub const SAMPLE: u64 = 100_000;
 
-/// The PostgreSQL tables that `migrate` itself fills, each with its one row; with the ledger they are no sign of a
-/// running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when a
-/// migration seeds another table.
-const SEEDED: [&str; 4] = [
+/// The tables that `migrate` itself fills: the ledger of each engine, `kinds` of ClickHouse, and three of PostgreSQL with
+/// one row each. They are no sign of a running record. The test `restore::refuses_non_empty` (a pair that only `migrate`
+/// filled restores) fails when it fills another table.
+const SEEDED: [&str; 5] = [
     "schema_migrations",
     "chain_token",
     "collect_fence",
     "collect_stop",
+    "kinds",
 ];
 
 /// What a restore needs besides the store and the target.
@@ -348,9 +349,9 @@ fn confirmed(r: &Restore<'_>, m: &Manifest) -> Result<(), Error> {
 const NOT_EMPTY_FIX: &str = "on a new host: docs/spec/deploy.md#restore; to roll back here, or after a restore that \
                             stopped in the middle: a new data folder (BIGBROTR_DATA), then restore again";
 
-/// The empty check (docs/spec/cli.md#backup): no table of the ClickHouse database holds a row, no table of the
-/// PostgreSQL schema holds one but the rows that `migrate` writes itself, and no ledger is past the backup's schema.
-/// Else exit 2, and nothing was changed.
+/// The empty check (docs/spec/cli.md#backup): no table of the ClickHouse database and none of the PostgreSQL schema holds
+/// a row but those that `migrate` writes itself, and no ledger is past the backup's schema. Else exit 2, and nothing was
+/// changed.
 async fn empty(store: &Store, m: &Manifest) -> Result<(), Error> {
     let refuse = |what: String| Error::BackupRefused {
         reason: format!(
@@ -362,8 +363,9 @@ async fn empty(store: &Store, m: &Manifest) -> Result<(), Error> {
     let (database, table, rows): (String, String, u64) = ch
         .query(
             "SELECT currentDatabase(), name, coalesce(total_rows, 0) AS n FROM system.tables \
-             WHERE database = currentDatabase() AND name != 'schema_migrations' ORDER BY n DESC, name LIMIT 1",
+             WHERE database = currentDatabase() AND name NOT IN ? ORDER BY n DESC, name LIMIT 1",
         )
+        .bind(SEEDED.as_slice())
         .fetch_optional()
         .await
         .map_err(ch_error("read the tables of the database"))?

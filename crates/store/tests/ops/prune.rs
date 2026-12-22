@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Event, RelayId};
+use bigbrotr_core::{Event, KindPolicy, Level, RelayId};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Map, Seen};
@@ -2335,7 +2335,7 @@ async fn sightings_rows(db: &TempDb) -> Vec<String> {
 // Property: `--kind 4 --to lean` writes each row of kind 4 again at `lean`: after the merge each of the 12 rows has
 // no content and keeps its tags, signature, `content_len` and `ins`; kind 1 and the sightings are as before; its plan
 // names `full → lean`, 12 rows in 4 partitions, and changes nothing. Then `--to meta` takes them from `lean` to `meta`
-// (no tags, a signature of zeros) and queues the rebuild of `tags`, whose rows a meta row has not; a third run finds
+// (none of the tags `t` and `e`, a signature of zeros) and queues the rebuild of `tags`; a third run finds
 // nothing to rewrite and writes no row. Each run marks the partitions of `events` that it rewrote. Source of truth:
 // docs/spec/data.md#levels (the columns of each level), docs/spec/data.md#prune (insert, then delete; same `ins`),
 // the rows read before the prunes.
@@ -2422,6 +2422,85 @@ async fn level_rewrites_in_place() {
         ]
     );
     doctor_clean(&db).await;
+}
+
+/// The rows of `events` after a merge, each column of a row in one text.
+async fn event_rows(db: &TempDb) -> Vec<String> {
+    db.clickhouse()
+        .query(
+            "SELECT toJSONString(tuple(kind, hex(pubkey), created_at, hex(id), hex(sig), tags, content, content_len, \
+                                       toString(level), ins, ver)) \
+             FROM events FINAL ORDER BY kind, id",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+// Property: the rows that `--kind K --to meta` writes from `full` rows and from `lean` rows equal, column by column, those
+// that the writer stores for the same events at `meta`: with a `d` and an `expiration` in any order, with a second one of
+// each, with more elements, with no value, with an empty tag, and with neither, for an addressable kind and for kinds
+// that keep no `d`. Source of truth: the rows of the writer, read by SQL from a second database.
+#[tokio::test]
+async fn to_meta_equals_writer() {
+    let key = bigbrotr_replay::fixtures::keys()[0];
+    let tags: [&[&[&str]]; 7] = [
+        &[
+            &["e", "aa"],
+            &["expiration", "9", "x"],
+            &["d", "v", "y"],
+            &["d", "w"],
+            &["expiration", "8"],
+        ],
+        &[&["d"], &["d", "w"]],
+        &[&["expiration"], &[], &["d", ""]],
+        &[&["d", "it's a \\ \u{0} é"]],
+        &[&["expiration", "soon"]],
+        &[&["D", "v"], &["Expiration", "9"]],
+        &[],
+    ];
+    let mut events = Vec::new();
+    for kind in [1u16, 10_002, 30_000, 39_999] {
+        for (n, tags) in (0u64..).zip(tags) {
+            events.push(bigbrotr_replay::fixtures::signed(
+                &key,
+                m_start() + n,
+                bigbrotr_core::Kind(kind),
+                tags.iter()
+                    .map(|t| t.iter().map(|s| (*s).to_owned()).collect())
+                    .collect(),
+                format!("text {n}"),
+            ));
+        }
+    }
+    let stored = async |levels: [Level; 2]| {
+        let db = TempDb::new().await;
+        let relay = super::relays(&db, 1).await[0];
+        let mut epoch = testkit::epoch(1);
+        for (i, e) in events.iter().enumerate() {
+            let policy = KindPolicy::all(levels[i % 2]);
+            epoch.push(super::received(e, relay, W_MS, &policy).0, Seen::New);
+        }
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        db.writer().await.commit(&epoch).await.unwrap();
+        db
+    };
+    let (rewritten, written) = (
+        stored([Level::Full, Level::Lean]).await,
+        stored([Level::Meta, Level::Meta]).await,
+    );
+    for kind in [1, 10_002, 30_000, 39_999] {
+        let action = Action::Kind {
+            kind,
+            to: Some(Poorer::Meta),
+            before: None,
+            stores: Level::Meta,
+        };
+        assert_eq!(confirmed(rewritten.store(), action).await.rows, 7);
+    }
+    let want = event_rows(&written).await;
+    assert_eq!(want.len(), 28);
+    assert_eq!(event_rows(&rewritten).await, want);
 }
 
 /// `--provenance --before M` with `since` at M and `provenance = "all"`.

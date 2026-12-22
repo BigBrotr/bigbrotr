@@ -66,7 +66,7 @@
       "$ref": "#/$defs/Verified"
     },
     "versions": {
-      "description": "Every stored version of the event's coordinate (docs/spec/data.md#current-state), this one included, so never\n0; null for a kind that is neither replaceable nor addressable, and for an addressable event stored at `meta`,\nwhich keeps no `d`.",
+      "description": "Every stored version of the event's coordinate (docs/spec/data.md#current-state), this one included, so never\n0; null for a kind that is neither replaceable nor addressable.",
       "type": [
         "integer",
         "null"
@@ -424,11 +424,6 @@
           "format": "uint64",
           "minimum": 0
         },
-        "not_classifiable": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
         "retention": {
           "type": "integer",
           "format": "uint64",
@@ -450,7 +445,6 @@
         "superseded",
         "deleted",
         "expired",
-        "not_classifiable",
         "unexplained"
       ]
     },
