@@ -212,8 +212,8 @@ fn wanted_holds_nip77_not_the_credit() {
         wanted,
         ..calm
     };
-    let sole = State {
-        live: Live::SoleClosed,
+    let no_other = State {
+        live: Live::NoOtherClosed,
         disk: Disk::History,
         ..state(0, 2, Bulk::Pause)
     };
@@ -290,7 +290,7 @@ fn wanted_holds_nip77_not_the_credit() {
             },
             at(400 * MB),
             WANTED_MAX,
-            held(sole),
+            held(no_other),
         ),
         (
             "a lower bound, above it",
@@ -771,21 +771,21 @@ fn decide_worked_example() {
     }
 }
 
-// Property: past the history guard live is `sole_closed`, the credit 0 and bulk paused, whatever the parts; at the
+// Property: past the history guard live is `no_other_closed`, the credit 0 and bulk paused, whatever the parts; at the
 // collection guard live is `closed` and bulk `stop`; a guard holds until free space is above it by the resume
 // margin, and is then left in the give-up order (collection, then history, then none).
 // Source of truth: the rule and the live and bulk states of docs/spec/flow.md#governor, the threshold table and
 // the resume margin of docs/spec/flow.md#disk (180 GB: guards at 300 and 240 GB, margin 12 GB).
 #[test]
-fn sole_source_closes_first() {
+fn no_other_closes_first() {
     let free = |gb: u64| Signals {
         disk_free: gb * GB,
         ..sig(100, 0.5, 0.1)
     };
     let full = state(MAX, 2, Bulk::MayStart);
     // (free GB, the guard before, the state after)
-    let sole = State {
-        live: Live::SoleClosed,
+    let no_other = State {
+        live: Live::NoOtherClosed,
         disk: Disk::History,
         ..state(0, 2, Bulk::Pause)
     };
@@ -795,14 +795,14 @@ fn sole_source_closes_first() {
         ..state(0, 2, Bulk::Stop)
     };
     let cases = [
-        (299, full, sole),
+        (299, full, no_other),
         (300, full, full),
-        (311, sole, sole),
-        (312, sole, state(50 * MB, 2, Bulk::MayStart)),
-        (239, sole, closed),
+        (311, no_other, no_other),
+        (312, no_other, state(50 * MB, 2, Bulk::MayStart)),
+        (239, no_other, closed),
         (239, full, closed),
         (251, closed, closed),
-        (252, closed, sole),
+        (252, closed, no_other),
         (400, closed, state(50 * MB, 2, Bulk::MayStart)),
     ];
     for (gb, now, want) in cases {
@@ -822,9 +822,17 @@ fn sole_source_closes_first() {
         .reason
         .unwrap();
     assert!(reason.contains("history guard"), "{reason}");
-    let reason = step(&free(239), &sole, false, MAX, WANTED_MAX, &GUARDS, false)
-        .reason
-        .unwrap();
+    let reason = step(
+        &free(239),
+        &no_other,
+        false,
+        MAX,
+        WANTED_MAX,
+        &GUARDS,
+        false,
+    )
+    .reason
+    .unwrap();
     assert!(reason.contains("collection guard"), "{reason}");
 }
 

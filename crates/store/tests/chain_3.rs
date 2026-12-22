@@ -9,12 +9,12 @@ use std::collections::HashMap;
 
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Event, Level, RelayId, SessionId};
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, Change, CursorMove, Epoch, Stream};
 
-use chain_common::cases::Cases;
 use chain_common::*;
 
 mod chain {
@@ -302,7 +302,6 @@ mod chain {
             }
             (before, before_twin) = (now, now_twin);
         }
-        t.end();
     }
 
     // Property: a sample goes only beside the final row of its session on its relay: none before any row of the

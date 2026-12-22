@@ -1,6 +1,7 @@
 //! The read-only user `reader`, its profile `bb_reader` and the CPU workloads (docs/spec/api.md#sql-limits,
 //! docs/spec/flow.md#reader-limits, docs/spec/security.md).
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,7 +11,7 @@ use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, Target, sta
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
-use crate::users::{OwnClickHouse, admin, secret_file, secrets};
+use crate::users::admin;
 
 /// The error of `sql` as `reader` in `db`, or `None` when it runs.
 async fn as_reader(db: &TempDb, sql: &str) -> Option<String> {
@@ -478,22 +479,9 @@ fn want(query_bytes: u64, user_bytes: u64, queries: u64, threads: u64) -> Held {
 // and `system.workloads` the CPU share max(1, cores / 2); the user `reader` then runs with them. A start with no share
 // from the binary leaves the profile and the workload of the schema file. Source of truth: the formulas of
 // docs/spec/flow.md#reader-limits and the shares of docs/spec/config.md#shares, worked by hand, against the system
-// tables of the engine and the settings of a reader session. On a server of its own: the profile and the workload are
-// global, and every test of the shared server reads through them (docs/spec/code.md#own-engine, case 1).
-#[tokio::test]
-async fn limits_follow_the_machine() {
-    let own = OwnClickHouse::start();
-    let db = TempDb::unmigrated().await;
-    let dir = secrets(&db);
-    for user in USERS {
-        secret_file(
-            &dir,
-            &format!("ch_{user}"),
-            format!("{user}-1\n").as_bytes(),
-            0o600,
-        );
-    }
-    let url = own.url();
+// tables of the engine and the settings of a reader session. A case of `users::earlier_objects_take_the_file`, on its
+// server at `url` with the secret files of `dir`.
+pub(crate) async fn limits_follow_the_machine(url: &str, db: &TempDb, dir: &Path) {
     let store = Store::connect(
         &(url.replace("http://", "http://bigbrotr:bigbrotr@") + "/bigbrotr"),
         &db.postgres_url(),
@@ -502,7 +490,7 @@ async fn limits_follow_the_machine() {
     .unwrap();
     let start = async |machine: Option<Machine>| {
         migrations::run(&store, &Options::new()).await.unwrap();
-        set_users(&store, &dir, &USERS, machine).await.unwrap();
+        set_users(&store, dir, &USERS, machine).await.unwrap();
     };
     let small = 2_388_560_138;
     let large = 13_548_560_138;
@@ -518,13 +506,13 @@ async fn limits_follow_the_machine() {
         }))
         .await;
         assert_eq!(
-            held(&admin(&url)).await,
+            held(&admin(url)).await,
             values,
             "share {clickhouse_share}, cores {cores}"
         );
     }
     let reader = clickhouse::Client::default()
-        .with_url(&url)
+        .with_url(url)
         .with_user("reader")
         .with_password("reader-1");
     let session: (u64, u64, u64) = reader
@@ -540,8 +528,8 @@ async fn limits_follow_the_machine() {
     // No share: the profile of the file, with no memory of all queries, and the workload of the file, with half the
     // cores of the server (docs/spec/data.md#global-objects).
     start(None).await;
-    let file = Target::of(&admin(&url)).await.unwrap().reads_threads;
+    let file = Target::of(&admin(url)).await.unwrap().reads_threads;
     let (mut profile, workload) = want(4_000_000_000, 0, 16, file);
     profile.retain(|(name, ..)| name != "max_memory_usage_for_user");
-    assert_eq!(held(&admin(&url)).await, (profile, workload));
+    assert_eq!(held(&admin(url)).await, (profile, workload));
 }

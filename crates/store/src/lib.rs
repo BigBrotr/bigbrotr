@@ -373,6 +373,15 @@ impl Store {
             .execute()
             .await
             .map_err(ch_error("connect"))?;
+        Store::unasked(client, ch, pg).await
+    }
+
+    /// The store on `client`, the client of the URL `ch`, whose ClickHouse this asks nothing.
+    async fn unasked(
+        client: clickhouse::Client,
+        ch: &ClickHouseUrl,
+        pg: &tokio_postgres::Config,
+    ) -> Result<Store, Error> {
         Ok(Store {
             ch: client,
             pg: pg::Shared::open(pg).await?,

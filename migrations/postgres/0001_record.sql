@@ -96,7 +96,7 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   credit     bigint NOT NULL,            -- history credit, bytes
   cap        bigint NOT NULL,
   epoch_ms   integer NOT NULL,
-  live       text NOT NULL CHECK (live IN ('reading', 'sole_closed', 'closed')),
+  live       text NOT NULL CHECK (live IN ('reading', 'no_other_closed', 'closed')),
   bulk       text NOT NULL CHECK (bulk IN ('may_start', 'pause', 'stop')),
   guard      text NOT NULL CHECK (guard IN ('none', 'history', 'collection')),  -- disk guard (flow.md#disk)
   p          real, m real, l real,       -- the governor signals of flow.md
@@ -147,7 +147,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   wanted         integer,
   invalid        jsonb,                  -- counts by reject reason today
   silence_closes integer,
-  sole_source    real                    -- share of new events that only this relay gave, last 24 h
+  seen_on_no_other real                  -- share of the bodies that live made new and that no other relay gave, last 24 h
 );
 
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)
@@ -249,7 +249,7 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
 );
 
 CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind from meta
-  tbl        text,                       -- 'current' or 'deletion' (statistics.md#level-raise)
+  tbl        text,                       -- 'deletion', or another table of statistics.md#level-raise
   kind       integer,
   raised     timestamptz NOT NULL,       -- the config_log time of the raise
   state      text NOT NULL CHECK (state IN ('waiting', 'rebuilding', 'done')),

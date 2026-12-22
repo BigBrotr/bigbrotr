@@ -10,7 +10,7 @@ use crate::date::Date;
 /// The history events of the relay, each `EVENT_BYTES` long. The relay writes one message a second (`Hostile::Slow`
 /// at `EVENT_BYTES` a second), so the walk of 20 MB still runs at the tick that ends the day's quota. A page of these
 /// events is past the reservation of a page (500 events of 2,500 B, 12 of these), so the walk reads on top-ups, and at
-/// credit 0 it ends `budget` at most 13 messages after the cut (docs/spec/flow.md#permits).
+/// credit 0 it ends `no_credit` at most 13 messages after the cut (docs/spec/flow.md#permits).
 const EVENTS: u64 = 200;
 const EVENT_BYTES: usize = 100_000;
 /// The cap of the credit: a calm tick gives 5% of it, which holds the reservation of a page of the walk, so one calm
@@ -56,7 +56,7 @@ fn field(t: &serde_json::Value, key: &str) -> u64 {
 
 // Property (#2149): the bytes that the sockets of collect receive count in the monthly transfer: at a tick after the
 // history walk read more than the day's quota, the `transfer` object of the `governor` row holds them, the credit is 0
-// with the reason of the quota, the open history session ends `budget`, and live goes on; after a restart the count of
+// with the reason of the quota, the open history session ends `no_credit`, and live goes on; after a restart the count of
 // the month goes on from the stored row. Source of truth: docs/spec/flow.md#transfer, the formula worked by hand: a
 // new month with nothing used and no live bytes yesterday gives a quota of cap ÷ the days left, today included; the
 // history bytes read are at least the stored `req` sightings times the size of the smallest event of the corpus, as
@@ -143,9 +143,9 @@ async fn day_quota_counts_socket_bytes() {
     assert_eq!(field(&t, "used"), live + history, "{t}");
     until(
         &mut role.saw,
-        "the history session ends budget",
-        |s| s.method == Method::Req && s.status == Status::Budget,
-        |s| s.status != Status::Open && (s.method == Method::Live || s.status != Status::Budget),
+        "the history session ends no_credit",
+        |s| s.method == Method::Req && s.status == Status::NoCredit,
+        |s| s.status != Status::Open && (s.method == Method::Live || s.status != Status::NoCredit),
     )
     .await;
 

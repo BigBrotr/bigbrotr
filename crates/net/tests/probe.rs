@@ -1980,7 +1980,7 @@ fn no_live(tap: &Tap) -> bool {
         .all(|f| !f.out || sub_of(&f.text) != "live")
 }
 
-/// A stop or the end of the handle in the middle of the probe of `spawn_probe`, as the deadline of `relay probe`
+/// A stop or the end of the handle in the middle of the probe of `spawn_probe`, as the deadline of `relay check`
 /// does: each step held by the relay, which sends nothing for it, keeps the probe from ending (no result yet) until
 /// the stop; then the probe gives no result, no step after the held one goes out, the reservation goes back, and the
 /// actor ends. A relay that accepts the TCP connection and never sends a byte holds the dial until the stop the same
@@ -2029,7 +2029,7 @@ async fn probe_only_ends_at_the_stop() {
     );
 }
 
-/// `spawn_probe` beside a running actor of the same relay on the same per-address table, as `relay probe` beside
+/// `spawn_probe` beside a running actor of the same relay on the same per-address table, as `relay check` beside
 /// collect. With room on the relay, the probe gives `paged` on a socket of its own and the actor keeps its one live
 /// session: the relay got one `live` subscription, the actor's, and one upgrade each. Behind `LimitConn` with one
 /// place, which the live socket holds, the probe's dial gets HTTP 503: no result, no refusal (a 503 without

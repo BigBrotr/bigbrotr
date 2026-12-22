@@ -5,7 +5,7 @@
 //! (docs/spec/collect.md#backoff, rule 3). Once the socket is open the request goes out with the permit of its
 //! answer, as every history request does. One case for each history request of #1861: a page of a REQ walk, a body
 //! fetch, a NIP-77 session with its local set. Taking the permits again is a new take under the credit, and no
-//! history wait outlasts the credit: at credit 0 a request does not go out, its session ends `budget` and a fetch names
+//! history wait outlasts the credit: at credit 0 a request does not go out, its session ends `no_credit` and a fetch names
 //! its ids unsent, with no wait for credit (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks;
 //! docs/spec/collect.md#nip77), whether the credit falls to 0 during the dial or during the wait for room before it.
 //! Sources of truth: the pool's own count of the bytes in use (`Pool::in_use`); the per-address table, filled by the
@@ -124,12 +124,12 @@ mod history_dial {
             }
         }
 
-        /// The end of the work whose first request could not go out at credit 0: the session ends `budget`, and a
+        /// The end of the work whose first request could not go out at credit 0: the session ends `no_credit`, and a
         /// fetch names each id unsent, stopped by the credit and not by a refusal: the relay failed no attempt
         /// (docs/spec/collect.md#nip77).
         fn budget(self) -> Ended {
             match self {
-                Work::Walk | Work::Sync => Ended::Session(Status::Budget),
+                Work::Walk | Work::Sync => Ended::Session(Status::NoCredit),
                 Work::Fetch => Ended::Fetched {
                     missed: 0,
                     unsent: EVENTS,
@@ -388,7 +388,7 @@ mod history_dial {
 
     /// The credit falls to 0 after the request checked it and before its dial, while it waits for room in the history
     /// pool (the finding of #606 on round 2 of the review of #1878): the walk page, the local set of the NIP-77
-    /// session and the body fetch wait no longer. The work ends at once, with no dial and no permit held: `budget`,
+    /// session and the body fetch wait no longer. The work ends at once, with no dial and no permit held: `no_credit`,
     /// or each id unsent. Before the fix each waited for credit with no end (no end in 48 h of the paused clock).
     /// Restricted: a credit of 1 B is no credit 0, and the work waits for room with no end. Race: a credit that falls
     /// to 0 and comes back before the wait reads it ends nothing, and the work is served. Source of truth: the credit
@@ -501,7 +501,7 @@ mod history_dial {
     /// The governor removes the credit while the dial of a history request waits for a place of a full address
     /// (the failing input of the review of #1878). No request waits for credit: the permits that the dial gave back do
     /// not come back, nothing goes out, and the work ends at once, also when the credit falls to 0 while they wait for
-    /// room: the walk and the NIP-77 session end `budget`, and the body fetch names each id unsent. Before the fix the
+    /// room: the walk and the NIP-77 session end `no_credit`, and the body fetch names each id unsent. Before the fix the
     /// walk waited for credit with no end (no session end in 48 h of the paused clock), and so did the fetch (the
     /// finding of #606 on round 2 of that review), which held the place of its socket for as long as the credit
     /// stayed 0. The socket stays: when the credit comes back, the work goes out on it, with no second connection.
@@ -543,7 +543,7 @@ mod history_dial {
     /// The spot check of a walk must dial: the host of the relay reset the history connection while the walk waited
     /// for the ids of its check, so the `CLOSE` of the page fails and the socket is gone. The governor removed the
     /// credit meanwhile. The dial gives the rest of the page's reservation back, and at credit 0 it does not come
-    /// back: the check does not go out, as one with no reservation left, and the walk ends `budget` at its last
+    /// back: the check does not go out, as one with no reservation left, and the walk ends `no_credit` at its last
     /// passed check (docs/spec/collect.md#spot-checks). Before the fix the check waited for credit with no end. The
     /// id asked is one that the relay holds: a check that went out would end the session `inconsistent`.
     #[tokio::test(start_paused = true)]
@@ -562,7 +562,7 @@ mod history_dial {
         settle(&s.run).await;
         s.run.pool.credit().set(0);
         s.run.actor.check(session, vec![s.ids[0]]);
-        assert_eq!(ended(&mut s.run).await, Ended::Session(Status::Budget));
+        assert_eq!(ended(&mut s.run).await, Ended::Session(Status::NoCredit));
         assert_eq!(s.upgrades(), 2, "the check dialled");
         assert_eq!(
             s.seen.lock().unwrap().len(),

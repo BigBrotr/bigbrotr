@@ -8,7 +8,8 @@
 //!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
 //! - a relay with `COLD_PER_RELAY` bytes in the cold buffers is not read until they go out;
 //! - the live state of the governor closes the live subscriptions: every one at `closed`, the relays above the
-//!   sole-source value at `sole_closed`; each opens again, with its gap asked as `req`, when the state allows it.
+//!   seen-on-no-other value at `no_other_closed`; each opens again, with its gap asked as `req`, when the state allows
+//!   it.
 //!
 //! At each tick the relay status rows go first, then the stage summary of the same instant (`stages`), then the
 //! governor row that carries it: the summary counts the socket states that those rows hold.
@@ -41,10 +42,10 @@ use crate::date::{now_ms, unix_ms};
 use crate::metrics::BigbrotrMetrics;
 use crate::render::form::ratio;
 
-/// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
-/// subscription first past the history guard (start value).
-pub(super) const SOLE_SOURCE_HIGH: f64 = 0.25;
-/// The sole-source share is counted in buckets of this many milliseconds, over `SHARE_BUCKETS` of them.
+/// `SeenOnNoOtherHigh` (docs/spec/flow.md#alerts): a relay whose seen-on-no-other share is above this value closes its
+/// live subscription first past the history guard (start value).
+pub(super) const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
+/// The seen-on-no-other share is counted in buckets of this many milliseconds, over `SHARE_BUCKETS` of them.
 const SHARE_BUCKET_MS: i64 = 3_600_000;
 const SHARE_BUCKETS: usize = 24;
 /// The chain times of acknowledged epochs that wait for the next governor tick; past it a time is dropped, never
@@ -73,23 +74,23 @@ pub(super) fn limits(d: &Derived, disk_free_min: config::DiskFreeMin) -> governo
     }
 }
 
-/// The sample of the sole-source share: 1 id in `every`, and no share while fewer than `floor` sampled ids are in
-/// the 24 h (docs/spec/flow.md#sole-source).
+/// The sample of the seen-on-no-other share: 1 id in `every`, and no share while fewer than `floor` sampled ids are in
+/// the 24 h (docs/spec/flow.md#seen-on-no-other).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sample {
     pub(super) every: u64,
     pub(super) floor: u64,
 }
 
-/// The sample of docs/spec/flow.md#sole-source: 1 id in 64, at least 1,000 ids.
+/// The sample of docs/spec/flow.md#seen-on-no-other: 1 id in 64, at least 1,000 ids.
 pub(super) const SAMPLE: Sample = Sample {
     every: 64,
     floor: 1_000,
 };
 
-/// The sole-source share of each relay (docs/spec/flow.md#sole-source): of the sampled bodies that a live copy made
-/// new in the last 24 h, the share whose first copy came on the relay's live subscription and of which no other
-/// relay gave a copy since. The admission stage tells it every copy; the flow reads. Clones share the counts.
+/// The seen-on-no-other share of each relay (docs/spec/flow.md#seen-on-no-other): of the sampled bodies that a live
+/// copy made new in the last 24 h, the share whose first copy came on the relay's live subscription and of which no
+/// other relay gave a copy since. The admission stage tells it every copy; the flow reads. Clones share the counts.
 #[derive(Clone)]
 pub(super) struct Shares(Arc<Mutex<Sampled>>);
 
@@ -304,14 +305,14 @@ impl Steer {
         }
     }
 
-    /// The live state of the governor at `now_ms`: `closed` closes every live subscription, `sole_closed` those of
-    /// the relays above `SOLE_SOURCE_HIGH`, `reading` none. A subscription that the state no longer closes opens
+    /// The live state of the governor at `now_ms`: `closed` closes every live subscription, `no_other_closed` those of
+    /// the relays above `SEEN_ON_NO_OTHER_HIGH`, `reading` none. A subscription that the state no longer closes opens
     /// again, and its actor asks the gap as `req` (docs/spec/collect.md#live, rule 4).
     pub(super) fn live(&mut self, live: Live, now_ms: i64) {
         let closed: HashSet<RelayId> = match live {
             Live::Reading => HashSet::new(),
             Live::Closed => read_actors(&self.actors).keys().copied().collect(),
-            Live::SoleClosed => self.shares.above(SOLE_SOURCE_HIGH, now_ms),
+            Live::NoOtherClosed => self.shares.above(SEEN_ON_NO_OTHER_HIGH, now_ms),
         };
         let actors = read_actors(&self.actors);
         for (relay, actor) in actors.iter() {
