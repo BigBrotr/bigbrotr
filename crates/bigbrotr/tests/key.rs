@@ -320,9 +320,9 @@ fn show_holds_no_secret() {
         "{raw}"
     );
     assert_eq!(raw.lines().count(), 1);
-    for words in [&["keys"][..], &["key", "new"], &["key", "import"]] {
-        let schema = bigbrotr(&dir, &[&["schema", "json"][..], words].concat());
-        assert_eq!(schema.status.code(), Some(0), "schema json {words:?}");
+    for name in ["keys", "key.new", "key.import"] {
+        let schema = bigbrotr(&dir, &["schema", "json", name]);
+        assert_eq!(schema.status.code(), Some(0), "schema json {name}");
     }
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["format"], "bigbrotr.keys/1");

@@ -49,8 +49,8 @@ fn main() -> ExitCode {
     ExitCode::from(run(cli.command, &cli.global, &out))
 }
 
-/// clap's own text on stderr (help and version on stdout, exit 0); a usage error exits 2, with `--json` also as a
-/// problem document.
+/// clap's own text on stderr (help and version on stdout, exit 0); a usage error exits 2 and an unknown question of
+/// `stats` 4, with `--json` also as a problem document.
 fn usage(e: &clap::Error) -> u8 {
     if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
         return match e.print() {
@@ -59,9 +59,9 @@ fn usage(e: &clap::Error) -> u8 {
         };
     }
     let _ = e.print();
-    if std::env::args().any(|a| a == "--json") {
+    let wrong = read::no_question(e).unwrap_or_else(|| {
         let detail = e.to_string();
-        let wrong = Failure::usage(
+        Failure::usage(
             "wrong usage".into(),
             detail
                 .lines()
@@ -70,10 +70,12 @@ fn usage(e: &clap::Error) -> u8 {
                 .trim_start_matches("error: ")
                 .to_owned(),
             vec!["bigbrotr --help".into()],
-        );
+        )
+    });
+    if std::env::args().any(|a| a == "--json") {
         cli::usage_doc(&wrong.problem);
     }
-    2
+    exit_code(wrong.class)
 }
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
@@ -87,7 +89,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
                 failed => failed,
             }
         }
-        Command::Schema(SchemaCmd::Json { name }) => schema_json(&name, out),
+        Command::Schema(SchemaCmd::Json { name }) => schema_json(name.as_deref(), out),
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
             &metrics::reference_registry(),
         ))),
@@ -196,13 +198,12 @@ fn ended(result: Result<u8, Failure>, out: &Out) -> u8 {
 }
 
 /// The schema of one document; with no name, the name of every document, one per line.
-fn schema_json(words: &[String], out: &Out) -> u8 {
-    let name = words.join(".");
+fn schema_json(name: Option<&str>, out: &Out) -> u8 {
     let documents = doc::documents();
-    if words.is_empty() {
+    let Some(name) = name else {
         let names: String = documents.iter().map(|d| format!("{}\n", d.name)).collect();
         return out.raw(&names);
-    }
+    };
     match documents.iter().find(|d| d.name == name) {
         Some(d) => match serde_json::to_string_pretty(&(d.schema)()) {
             Ok(text) => out.raw(&format!("{text}\n")),

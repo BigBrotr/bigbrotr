@@ -113,10 +113,10 @@ mod schema {
     use super::{committed, schema_dirs, schema_json};
 
     /// Property: `schema json` with no name prints the name of every document, one per line and each once, and each
-    /// of them is a name that `schema json` takes, as one word or as its words; a name that no document has, an
-    /// earlier name among them, exits 2 with nothing on stdout. Source of truth: the names of the
-    /// committed schemas, docs/spec/api.md#documents (`backups` and `keys` in place of `backup.list` and
-    /// `key.show`) and docs/spec/cli.md#short-commands.
+    /// of them is a name that `schema json` takes; a name that no document has, an earlier name among them, and the
+    /// words of a name one by one exit 2 with nothing on stdout. Source of truth: the names of the committed schemas,
+    /// docs/spec/api.md#documents (`backups` and `keys` in place of `backup.list` and `key.show`) and
+    /// docs/spec/cli.md#short-commands ("no second spelling").
     #[test]
     fn json_lists_every_name() {
         let out = schema_json(&[]);
@@ -135,15 +135,17 @@ mod schema {
         for name in names {
             assert_eq!(schema_json(&[name]).status.code(), Some(0), "{name}");
         }
-        assert_eq!(
-            schema_json(&["key", "new"]).stdout,
-            schema_json(&["key.new"]).stdout
-        );
-        for bad in ["nosuch", "backup.list", "key.show", "", "backups/1"] {
-            let out = schema_json(&[bad]);
+        for bad in [
+            &["nosuch"][..],
+            &["backup.list"],
+            &["key.show"],
+            &[""],
+            &["backups/1"],
+            &["key", "new"],
+        ] {
+            let out = schema_json(bad);
             assert_eq!(out.status.code(), Some(2), "{bad:?}");
             assert!(out.stdout.is_empty(), "{bad:?}");
         }
-        assert_eq!(schema_json(&["backup", "list"]).status.code(), Some(2));
     }
 }

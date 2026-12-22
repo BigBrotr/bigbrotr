@@ -413,7 +413,7 @@ async fn rebuilds_id_index() {
     assert_eq!(named, months);
     assert_eq!(id_index(&db).await, want);
     let schema = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-        .args(["schema", "json", "maintain", "rebuild"])
+        .args(["schema", "json", "maintain.rebuild"])
         .output()
         .unwrap();
     assert_eq!(schema.status.code(), Some(0));

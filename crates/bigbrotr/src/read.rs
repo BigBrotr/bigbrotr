@@ -3,8 +3,9 @@
 //! this build does not answer them yet.
 
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::{Instead, ProblemDoc, ProblemField, ProblemType, Question};
+use bigbrotr_core::doc::{Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought};
 use bigbrotr_core::nip19::{Input, decode};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 
 use crate::cli::read::{
     ArrivedSince, Asked, AuthorArgs, CoverageArgs, EventSort, QueryArgs, Range, StatsCmd,
@@ -68,6 +69,25 @@ pub(crate) fn stats(cmd: &StatsCmd) -> Result<u8, Failure> {
         relay_url(url)?;
     }
     Err(Failure::unbuilt(&command))
+}
+
+/// The failure of `stats <word>` with a word that is no question of this release (docs/spec/api.md#res-stats: a question
+/// of a later release is not found); `None` for another error of clap.
+pub(crate) fn no_question(e: &clap::Error) -> Option<Failure> {
+    // The usage line is where clap names the command that the word was given to.
+    let of_stats = e.kind() == ErrorKind::InvalidSubcommand
+        && matches!(
+            e.get(ContextKind::Usage),
+            Some(ContextValue::StyledStr(line)) if line.to_string().contains("bigbrotr stats")
+        );
+    of_stats.then(|| {
+        Failure::not_found(
+            Sought::Question,
+            "stats has no such question".into(),
+            "the word after stats is no question of this release".into(),
+            vec!["bigbrotr stats --help".into()],
+        )
+    })
 }
 
 /// The reference of `author`: a key, never an event. The reason of a refusal never holds the input: it can be a

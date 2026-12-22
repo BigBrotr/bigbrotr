@@ -616,8 +616,7 @@ async fn every_json_document_starts_with_format_then_ok() {
             );
             assert_eq!(doc["ok"] == true, out.status.code() == Some(0), "{args:?}");
         }
-        let words: Vec<&str> = name.split('.').collect();
-        let schema = bigbrotr(&[&["schema", "json"][..], &words].concat(), &[]);
+        let schema = bigbrotr(&["schema", "json", name], &[]);
         assert_eq!(schema.status.code(), Some(0), "schema json {name}");
         seen.push(name.to_owned());
     }
@@ -1053,7 +1052,6 @@ fn v04_tree() {
         "stats overlap --group-min-shared -1",
         "stats relay",
         "stats relay wss://relay.example.com --limit 3",
-        "stats arrival-spread",
         "rank",
         "query",
     ] {

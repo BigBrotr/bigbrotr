@@ -288,7 +288,7 @@ pub(crate) enum SchemaCmd {
     /// Print the JSON Schema of a document, or the name of every document
     Json {
         /// The name of the document, as in `bigbrotr schema json config.check`; default: print every name, one per line
-        name: Vec<String>,
+        name: Option<String>,
     },
     /// Print the metrics reference: name, type, unit and HELP text of every metric, as Markdown
     Metrics,

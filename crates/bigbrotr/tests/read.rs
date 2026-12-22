@@ -183,8 +183,10 @@ async fn exit_codes() {
 }
 
 // Property: a `not-found` says what does not exist: an unknown id is `event`, an unknown coordinate is `coordinate`, an
-// unknown relay URL is `relay` in `relay show` and `status relay`; each exits 4, and a reference that is no reference
-// exits 2 with no `what`. Source of truth: the row `not-found` of docs/spec/api.md#errors.
+// unknown relay URL is `relay` in `relay show` and `status relay`, an unknown question of `stats`, also
+// one of a later release, is `question`; each exits 4. A reference that is no reference and a word that is no command
+// exit 2 with no `what`. Source of truth: the row `not-found` of docs/spec/api.md#errors, and "A question of a later
+// release" of docs/spec/api.md#res-stats.
 #[tokio::test]
 async fn not_found_says_what() {
     let db = record::database().await;
@@ -203,6 +205,11 @@ async fn not_found_says_what() {
         (&["event", &coordinate], "coordinate"),
         (&["relay", "show", url], "relay"),
         (&["status", "relay", url], "relay"),
+        (&["stats", "nosuch"], "question"),
+        (
+            &["stats", "arrival-spread", "--since", "2026-11"],
+            "question",
+        ),
     ] {
         let (code, doc) = refused(args);
         assert_eq!(code, 4, "{args:?}: {doc}");
@@ -210,9 +217,16 @@ async fn not_found_says_what() {
         assert_eq!(doc["status"], 404, "{args:?}");
         assert_eq!(doc["what"], what, "{args:?}");
     }
-    let (code, doc) = refused(&["event", "no-reference"]);
-    assert_eq!(code, 2, "{doc}");
-    assert_eq!(doc.get("what"), None, "{doc}");
+    for args in [
+        &["event", "no-reference"][..],
+        &["nosuch"],
+        &["relay", "nosuch"],
+        &["stats", "events", "nosuch"],
+    ] {
+        let (code, doc) = refused(args);
+        assert_eq!(code, 2, "{args:?}: {doc}");
+        assert_eq!(doc.get("what"), None, "{args:?}: {doc}");
+    }
 }
 
 // Property: `relay show` of a relay in each case of docs/spec/census.md#reading prints the exact text of its line: a

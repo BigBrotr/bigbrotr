@@ -195,7 +195,7 @@ Release: per row
 | 1 | environment error during the run: a retry later can succeed | ClickHouse or PostgreSQL unreachable; not enough disk for an import; id index being rebuilt; no network; `migrate` waited 300 s for the schema lock |
 | 2 | usage or configuration: a retry without a change fails again | unknown option; invalid `bigbrotr.toml`; `--confirm` missing outside a terminal; schema newer than the binary; `init` without a terminal and without `--yes`; `query` over budget (`query-too-broad`); `prune` refused because the file still collects the data; `upgrade` that skips a release; `migrate` without the pre-upgrade backup; a backup target on the data file system |
 | 3 | the check completed and found a problem | `doctor` with an invariant above 0 or a broken detached part (also the alert `RecordPartBroken`); `scrub` with wrong rows; `scrub` or `reconcile` on a schema older than the binary; `backup verify` with different counts; `upgrade` with a checksum that does not match; `relay add` or `import` with rejected rows; `config check --strict` with a warning |
-| 4 | not found | `event`, `author`, `relay show`, `relay alias`, `restore` and `backup verify` with an id, a tag or a URL that names no backup |
+| 4 | not found | `event`, `author`, `relay show`, `relay alias`, `restore` and `backup verify` with an id, a tag or a URL that names no backup; `stats` with a word that is no question of the release |
 | 130 | interrupted with Ctrl-C | the command says what it already wrote |
 
 "Not found" (4) and "cannot answer" (1) are different: with an incomplete id index a command never says "not found".
