@@ -1,19 +1,22 @@
 //! The live part of an actor (docs/spec/collect.md#live, docs/spec/collect.md#backoff): one socket with the live
 //! subscription and its recovery, the keepalive, the brakes of the reads and the failure ladder. `subscription`
 //! keeps the live subscription as collect and the clock want it; `frames` reads each message and ends the sessions
-//! of the socket.
+//! of the socket. With `Shared::auth`, a live `REQ` or a recovery that the relay refused for AUTH keeps the socket
+//! while its one `AUTH` waits for its `OK`, and goes out once more after `OK true`; every session that opens on the
+//! socket from then on reads with `access = auth` (docs/spec/collect.md#auth).
 
 mod frames;
+mod nip42;
 mod subscription;
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use bigbrotr_core::Method;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::retry;
+use bigbrotr_core::{Access, Method};
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
@@ -25,6 +28,7 @@ use super::{
     stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
+use crate::auth::Nip42;
 use crate::dial::{DialError, Resolve, Socket};
 use crate::live::{Bucket, PAUSE_LIMIT, Pauses};
 use crate::msg::{ClientMsg, Filter};
@@ -292,6 +296,24 @@ struct Conn {
     renew_at: Option<Duration>,
     /// The token bucket held the reads at the last check of the brakes (`braked`).
     bucket_brakes: bool,
+    /// The NIP-42 state of the socket: its challenge and its one `AUTH` (`crate::auth`).
+    nip42: Nip42,
+    /// The access of every session that opens on the socket: `auth` from the `OK true` of its `AUTH`.
+    access: Access,
+    /// While the `AUTH` of the socket waits for its `OK`.
+    auth_wait: Option<AuthWait>,
+}
+
+/// The `AUTH` of a socket that waits for its `OK` (`nip42::auth_due`).
+#[derive(Clone, Copy)]
+struct AuthWait {
+    /// The clock time at which it went out.
+    at: Duration,
+    /// The time since then in which the socket was not read: a brake of ours, as in `Awaits`.
+    unread: Duration,
+    /// The prefix of the `CLOSED` that refused the live `REQ`, when the relay refused it: it goes out once more after
+    /// `OK true`. A refused recovery needs no mark: its gap is still there (`Actor::gap_from_ms`).
+    live: Option<Closed>,
 }
 
 impl Conn {
@@ -493,6 +515,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             pooled: Vec::new(),
             renew_at: None,
             bucket_brakes: false,
+            nip42: Nip42::default(),
+            access: Access::Anon,
+            auth_wait: None,
         };
         self.rate = Rate::new(now);
         let after = self.read_on(&mut c).await;
@@ -519,6 +544,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             if self.tick(c).await.is_err() {
                 return self.lost(c).await;
+            }
+            if let Some(after) = self.auth_late(c).await {
+                return after;
             }
             if c.slot.is_none() && (c.want_live.is_some() || c.want_gap) {
                 c.slot = Some(self.ctx.slot());
@@ -674,6 +702,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 if let Some(a) = c.live.awaits.as_mut() {
                     a.unread += span.min(since_req);
                 }
+                if let Some(w) = c.auth_wait.as_mut() {
+                    w.unread += span.min(now.saturating_sub(w.at));
+                }
             }
             // A report that waited past the pause limit: the limit decides before the next frame is read.
             if c.pauses.unread(now) <= PAUSE_LIMIT {
@@ -729,6 +760,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let times = [
             bucket_end,
             silence_at(c),
+            nip42::auth_due(c),
             c.resubscribe_at,
             self.quiet_until.filter(|_| !c.live.subscribed),
             c.renew_at,

@@ -1,0 +1,686 @@
+//! NIP-42 AUTH of the actor (docs/spec/collect.md#auth): the answer to a challenge, when it goes out, and what is
+//! asked after it. Sources of truth: the message sequence of docs/spec/collect.md#auth and NIP-42, written here by
+//! hand; the replay relay, which checks each `AUTH` with code of its own (`Hostile::AuthorOnly`, `Hostile::AuthRead`);
+//! the frames on the wire, from a tap in front of it or read by a relay that the test plays itself.
+
+// clippy.toml allows these in #[test] functions only; the helpers below are test code too.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+// The tests sit in `mod auth` so that their names are `auth::<name>`, the names of the issue.
+mod auth {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use bigbrotr_core::relay_state::CheckReason;
+    use bigbrotr_core::session::Status;
+    use bigbrotr_core::sign::Signer;
+    use bigbrotr_core::url::canonical;
+    use bigbrotr_core::verify::admit;
+    use bigbrotr_core::{Access, Class, Event, Kind, KindPolicy, Level, Method, SessionId, Window};
+    use bigbrotr_net::actor::{LiveSub, Report, SessionEnd, SessionOpen, Stop};
+    use bigbrotr_net::auth::{CHALLENGE_MAX, OK_WAIT, event};
+    use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, keys, received, signed, synthetic};
+    use bigbrotr_replay::{Class as Serves, Config, Hostile};
+    use tokio_tungstenite::tungstenite::Message;
+
+    use super::common::actor::{
+        BASE_MS, Run, config, replay, spawn_auth, spawn_history_auth, turn, unix_s,
+    };
+    use super::common::log::Lines;
+    use super::common::raw::{Conn, Raw, frame};
+    use super::common::tap::{Play, Tap, Up};
+
+    /// The key `[k; 32]`: a test key of `fixtures::keys`, number `k - 1`.
+    const KEY: u8 = 3;
+
+    fn signer() -> Signer {
+        Signer::from_secret([KEY; 32]).unwrap()
+    }
+
+    /// The window that holds every synthetic event.
+    const WINDOW: Window = Window {
+        t_from: SYNTHETIC_BASE - 10,
+        t_to: SYNTHETIC_BASE + 40,
+    };
+
+    /// The event of an `AUTH` frame of the actor.
+    fn auth_of(text: &str) -> Event {
+        let json = text
+            .strip_prefix(r#"["AUTH","#)
+            .and_then(|t| t.strip_suffix(']'))
+            .unwrap_or_else(|| panic!("want an AUTH: {text}"));
+        bigbrotr_core::parse(json.as_bytes()).unwrap().event
+    }
+
+    fn tag<'e>(e: &'e Event, name: &str) -> &'e str {
+        let tags: Vec<_> = e.tags.iter().filter(|t| t[0] == name).collect();
+        assert_eq!(tags.len(), 1, "one {name} tag");
+        assert_eq!(tags[0].len(), 2);
+        &tags[0][1]
+    }
+
+    fn ok(auth: &str, accepted: bool, message: &str) -> String {
+        let id = hex::encode(auth_of(auth).id.0);
+        format!(r#"["OK","{id}",{accepted},"{message}"]"#)
+    }
+
+    /// The text frames of the actor of type `kind` on connection `conn` of the tap.
+    fn sent(tap: &Tap, conn: usize, kind: &str) -> Vec<String> {
+        tap.log()
+            .into_iter()
+            .filter(|f| f.conn == conn && f.out && f.head().0 == kind)
+            .map(|f| f.text)
+            .collect()
+    }
+
+    /// The next text frame of the actor on a connection that the test plays; its pings are read past. `None`: the
+    /// actor ended the socket.
+    async fn heard(conn: &mut Conn) -> Option<String> {
+        loop {
+            match conn.next().await {
+                Some(Message::Text(text)) => return Some(text.to_string()),
+                Some(Message::Close(_)) | None => return None,
+                Some(_) => {}
+            }
+        }
+    }
+
+    async fn hear(conn: &mut Conn) -> String {
+        heard(conn).await.expect("a frame of the actor")
+    }
+
+    async fn say(conn: &mut Conn, text: &str) {
+        conn.send(&frame(true, 1, text.as_bytes())).await;
+    }
+
+    async fn say_event(conn: &mut Conn, sub: &str, e: &Event) {
+        let json = String::from_utf8(e.to_json()).unwrap();
+        say(conn, &format!(r#"["EVENT","{sub}",{json}]"#)).await;
+    }
+
+    /// The next report is the copy of `e` by `session`.
+    async fn copy(run: &mut Run, e: &Event, session: SessionId) {
+        match run.next().await {
+            Report::Copy { copy, .. } => {
+                assert_eq!((copy.event().id, copy.session()), (e.id, session));
+            }
+            other => panic!("want a copy, got {other:?}"),
+        }
+    }
+
+    /// A session of the live socket, as its open row says it; it retries no history session.
+    fn is(o: &SessionOpen, method: Method, access: Access) {
+        assert_eq!(
+            (o.method, o.access, o.retries),
+            (method, access, None),
+            "{o:?}"
+        );
+    }
+
+    /// The end of `open` with `status`, with the access of its open row.
+    fn ended(e: &SessionEnd, open: &SessionOpen, status: Status) {
+        assert_eq!(
+            (e.session, e.access, e.method, e.status),
+            (open.session, open.access, open.method, status),
+            "{e:?}"
+        );
+    }
+
+    /// The reports of the history session `open`, to its end: the ids of its copies. Its spot checks get no id.
+    async fn walked(run: &mut Run, open: &SessionOpen) -> (Vec<[u8; 32]>, SessionEnd) {
+        let mut ids = Vec::new();
+        loop {
+            match run.next().await {
+                Report::Copy { copy, .. } => {
+                    assert_eq!(copy.session(), open.session);
+                    ids.push(copy.event().id.0);
+                }
+                Report::Checkpoint { session, .. } => {
+                    assert_eq!(session, open.session);
+                    run.actor.check(session, Vec::new());
+                }
+                Report::SessionEnd(end) => return (ids, end),
+                other => panic!("want a report of the walk, got {other:?}"),
+            }
+        }
+    }
+
+    /// NIP-42: kind 22242, the tags `relay`, the canonical URL, and `challenge`, as the relay sent it with every
+    /// character that JSON escapes, an empty content, the time given. `admit` accepts the event: its id is the hash of
+    /// its fields and its signature is of the signer's key. The same arguments give the same event.
+    #[test]
+    fn event_shape() {
+        let url = canonical("WSS://Relay.Example.com:443/inbox/").unwrap();
+        for challenge in ["b1d9e7", "", "a\"b\\c\n\u{0}\u{1b}[31m\u{2028}\u{1f600}"] {
+            let e = event(challenge, &url, &signer(), 1_796_817_600, [9; 32]);
+            assert_eq!(e.kind, Kind(22242));
+            assert_eq!(e.created_at, 1_796_817_600);
+            assert_eq!(e.content, "");
+            assert_eq!(
+                e.tags,
+                [
+                    ["relay", "wss://relay.example.com/inbox"],
+                    ["challenge", challenge]
+                ]
+            );
+            let key = keys()[usize::from(KEY) - 1].x_only_public_key().0;
+            assert_eq!(e.pubkey.0, key.to_byte_array());
+            let admitted = admit(
+                &received(e.to_json()).unwrap(),
+                &KindPolicy::all(Level::Full),
+                512 << 10,
+                |_| None,
+            );
+            assert_eq!(*admitted.unwrap().event(), e);
+            assert_eq!(event(challenge, &url, &signer(), 1_796_817_600, [9; 32]), e);
+        }
+    }
+
+    /// The message sequence of docs/spec/collect.md#auth on an `AuthorOnly` relay, which challenges each connection
+    /// first: its challenge alone gets no answer in the 5 s before the `CLOSED`. Then the session ends `refused_auth`,
+    /// one `AUTH` by the author's key goes out, and after its `OK` the same `REQ` opens one new session with `access =
+    /// auth`, which gets the author's kind 30078.
+    #[tokio::test(start_paused = true)]
+    async fn answers_only_after_refusal() {
+        let net = replay(config(Vec::new(), 0, vec![Hostile::AuthorOnly])).await;
+        let refused = AtomicBool::new(false);
+        let play = Play {
+            up: Box::new(move |text| {
+                if refused.swap(true, Ordering::Relaxed) {
+                    return Up::Pass(text.to_owned());
+                }
+                let closed = r#"["CLOSED","live","auth-required: sign in"]"#;
+                Up::Later(vec![(Duration::from_secs(5), closed.to_owned())])
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_auth(tap.addr, None, Some(signer()));
+        let first = run.open().await;
+        is(&first, Method::Live, Access::Anon);
+        ended(&run.end().await, &first, Status::RefusedAuth);
+        let second = run.open().await;
+        is(&second, Method::Live, Access::Auth);
+
+        let mut log = tap.log();
+        // The two sides of the tap: the first frames of the relay and of the actor cross, in either order.
+        log[..2].sort_by_key(|f| f.out);
+        let wire: Vec<(bool, &str)> = log.iter().map(|f| (f.out, f.head().0)).collect();
+        let want = [
+            (false, "AUTH"),
+            (true, "REQ"),
+            (false, "CLOSED"),
+            (true, "AUTH"),
+            (false, "OK"),
+            (true, "REQ"),
+            (false, "EOSE"),
+        ];
+        assert_eq!(wire, want);
+        assert_eq!(log[5].text, log[1].text, "only the refused request");
+        let auth = auth_of(&log[3].text);
+        assert_eq!(auth.pubkey, signer().public_key());
+        assert_eq!(tag(&auth, "relay"), run.url.as_str());
+        assert_eq!(tag(&auth, "challenge"), log[0].head().1);
+        let at = auth.created_at;
+        let from = unix_s(BASE_MS) + 5;
+        assert!((from..=unix_s(second.started_ms)).contains(&at), "{at}");
+
+        let private = private(1);
+        net.publish(0, private.clone());
+        copy(&mut run, &private, second.session).await;
+    }
+
+    /// An event of kind 30078 by the signer's key, `n` seconds after the first synthetic event.
+    fn private(n: u64) -> Event {
+        let key = &keys()[usize::from(KEY) - 1];
+        let tags = vec![vec!["d".to_owned(), n.to_string()]];
+        signed(key, SYNTHETIC_BASE + n, Kind(30078), tags, String::new())
+    }
+
+    /// A relay that serves a live subscription anonymously and later refuses it: the anonymous session gets what the
+    /// relay serves to everyone, never the author's event, and no `AUTH` goes out while it runs. After the `CLOSED` and
+    /// the `AUTH`, the live `REQ` and the recovery of the gap both go out on the same socket with `access = auth`: the
+    /// recovery brings the author's event of before.
+    #[tokio::test(start_paused = true)]
+    async fn refusal_of_a_session_that_runs() {
+        let net = replay(config(Vec::new(), 0, vec![Hostile::AuthorOnly])).await;
+        let tap = Tap::spawn(net.addr(0), None).await;
+        let mut run = spawn_auth(tap.addr, None, Some(signer()));
+        let first = run.open().await;
+        is(&first, Method::Live, Access::Anon);
+        let plain = synthetic(1).remove(0);
+        net.publish(0, private(1));
+        net.publish(0, plain.clone());
+        copy(&mut run, &plain, first.session).await;
+        assert_eq!(sent(&tap, 0, "AUTH"), [] as [String; 0]);
+
+        net.closed(0, "restricted: members only");
+        ended(&run.end().await, &first, Status::RefusedAuth);
+        let gap = run.open().await;
+        is(&gap, Method::Req, Access::Auth);
+        let live = run.open().await;
+        is(&live, Method::Live, Access::Auth);
+        copy(&mut run, &private(1), gap.session).await;
+        copy(&mut run, &plain, gap.session).await;
+        let end = run.end().await;
+        ended(&end, &gap, Status::Interrupted);
+        assert_eq!(end.gap_from_ms, Some(None), "the recovery got its answer");
+        assert_eq!(sent(&tap, 0, "AUTH").len(), 1);
+        assert_eq!(net.counters(0).upgrades.len(), 1, "on the same socket");
+    }
+
+    /// A relay for members (`AuthRead`): the window that it refused is walked once more from its top with
+    /// `access = auth`, as a session that names the refused one, and covers the whole window with every event. The
+    /// authenticated socket ends with the window: the next window asks anonymously again on a new connection, and a
+    /// body fetch, which has no session of its own, is refused with no `AUTH`.
+    #[tokio::test(start_paused = true)]
+    async fn history_window_is_asked_once_more() {
+        let corpus = synthetic(30);
+        let mut want: Vec<[u8; 32]> = corpus.iter().map(|e| e.id.0).collect();
+        want.sort_unstable();
+        let net = replay(Config {
+            classes: vec![Serves::Paged],
+            ..config(corpus, 0, vec![Hostile::AuthRead])
+        })
+        .await;
+        let tap = Tap::spawn(net.addr(0), None).await;
+        let mut run = spawn_history_auth(tap.addr, Some(signer()));
+        for (conn, asked) in [(0, SessionId(100)), (1, SessionId(101))] {
+            run.actor.history(WINDOW, Class::Paged, asked, None);
+            let first = run.open().await;
+            assert_eq!(
+                (first.session, first.access, first.retries),
+                (asked, Access::Anon, None)
+            );
+            let (none, end) = walked(&mut run, &first).await;
+            assert_eq!(none.len(), 0);
+            ended(&end, &first, Status::RefusedAuth);
+            assert!(end.window.is_empty());
+
+            let second = run.open().await;
+            assert_eq!(
+                (second.access, second.method, second.retries),
+                (Access::Auth, Method::Req, Some(asked))
+            );
+            assert_eq!(second.filter, first.filter);
+            let (mut ids, end) = walked(&mut run, &second).await;
+            ids.sort_unstable();
+            assert_eq!(ids, want);
+            ended(&end, &second, Status::Ok);
+            assert_eq!(end.window, WINDOW);
+            assert_eq!(sent(&tap, conn, "AUTH").len(), 1, "connection {conn}");
+        }
+
+        let id = bigbrotr_core::EventId(want[0]);
+        run.actor.fetch(vec![id], SessionId(102));
+        let Report::Fetched { missed, .. } = run.next().await else {
+            panic!("want the end of the fetch");
+        };
+        assert_eq!(missed, [id]);
+        assert_eq!(sent(&tap, 2, "REQ").len(), 1);
+        assert_eq!(sent(&tap, 2, "AUTH"), [] as [String; 0]);
+    }
+
+    /// Without a signer an `AuthRead` relay gets no `AUTH`: the live session and the window end `refused_auth`, and
+    /// the live socket closes, as a refusal always did.
+    #[tokio::test(start_paused = true)]
+    async fn no_signer_never_answers() {
+        let net = replay(config(Vec::new(), 0, vec![Hostile::AuthRead])).await;
+        let tap = Tap::spawn(net.addr(0), None).await;
+        let mut run = spawn_auth(tap.addr, None, None);
+        let live = run.open().await;
+        ended(&run.end().await, &live, Status::RefusedAuth);
+        // The next connection of the ladder is refused the same way.
+        let again = run.open().await;
+        is(&again, Method::Live, Access::Anon);
+        ended(&run.end().await, &again, Status::RefusedAuth);
+        assert_eq!(net.counters(0).upgrades.len(), 2);
+
+        let mut history = spawn_history_auth(tap.addr, None);
+        history
+            .actor
+            .history(WINDOW, Class::Paged, SessionId(100), None);
+        let window = history.open().await;
+        ended(&history.end().await, &window, Status::RefusedAuth);
+        assert_eq!(history.stop(Stop::Clean).await.len(), 0);
+        let auths = |f: &super::common::tap::Frame| f.out && f.head().0 == "AUTH";
+        assert_eq!(tap.log().iter().filter(|f| auths(f)).count(), 0);
+        let challenged = |f: &super::common::tap::Frame| !f.out && f.head().0 == "AUTH";
+        assert_eq!(tap.log().iter().filter(|f| challenged(f)).count(), 3);
+    }
+
+    /// What the relay answers to the `AUTH`.
+    type AuthAnswer = fn(&str) -> Vec<String>;
+
+    /// An `AUTH` that the relay does not accept re-sends nothing, on either socket: `OK false` ends the wait at once;
+    /// silence, an `OK true` of another event and one that is not of its shape end it after `OK_WAIT`. The live socket
+    /// closes with the reason of its refusal; the history session stays the only one of its window.
+    #[tokio::test(start_paused = true)]
+    async fn refused_auth_sends_nothing_again() {
+        let other = |_: &str| vec![format!(r#"["OK","{}",true,""]"#, "0".repeat(64))];
+        let cases: [(AuthAnswer, Duration); 4] = [
+            (
+                |auth| vec![ok(auth, false, "restricted: not a member")],
+                Duration::ZERO,
+            ),
+            (|_| Vec::new(), OK_WAIT),
+            (other, OK_WAIT),
+            (
+                |auth| vec![ok(auth, true, "").replace("true", r#""true""#)],
+                OK_WAIT,
+            ),
+        ];
+        for (case, (answer, wait)) in cases.into_iter().enumerate() {
+            let relay = || async move {
+                let net = replay(config(synthetic(3), 0, vec![Hostile::AuthRead])).await;
+                let play = Play {
+                    up: Box::new(move |text| match text.starts_with(r#"["AUTH""#) {
+                        true => Up::Later(
+                            answer(text)
+                                .into_iter()
+                                .map(|t| (Duration::ZERO, t))
+                                .collect(),
+                        ),
+                        false => Up::Pass(text.to_owned()),
+                    }),
+                    ..Play::pass()
+                };
+                let tap = Tap::play(net.addr(0), play).await;
+                (net, tap)
+            };
+            let (net, tap) = relay().await;
+            let mut run = spawn_auth(tap.addr, None, Some(signer()));
+            let live = run.open().await;
+            let end = run.end().await;
+            ended(&end, &live, Status::RefusedAuth);
+            // The next session is of the next connection: the socket closed at the end of the wait, then the first
+            // wait of the ladder, 4 to 6 s.
+            let next = run.open().await;
+            is(&next, Method::Live, Access::Anon);
+            let gone =
+                Duration::from_millis(u64::try_from(next.started_ms - end.ended_ms).unwrap());
+            assert!(gone >= wait, "case {case}: {gone:?}");
+            assert!(
+                gone < wait + Duration::from_secs(10),
+                "case {case}: {gone:?}"
+            );
+            assert_eq!(
+                run.actor.status().last_error,
+                Some(CheckReason::AuthRequired),
+                "case {case}"
+            );
+            assert_eq!(sent(&tap, 0, "REQ").len(), 1, "case {case}");
+            assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "case {case}");
+            drop((run, net));
+
+            let (_net, tap) = relay().await;
+            let mut run = spawn_history_auth(tap.addr, Some(signer()));
+            run.actor
+                .history(WINDOW, Class::Paged, SessionId(100), None);
+            let window = run.open().await;
+            ended(&run.end().await, &window, Status::RefusedAuth);
+            // A fetch of nothing asks nothing, and its report comes when the window is done.
+            run.actor.fetch(Vec::new(), SessionId(101));
+            let next = run.next().await;
+            assert!(matches!(next, Report::Fetched { .. }), "{case}: {next:?}");
+            assert_eq!(sent(&tap, 0, "REQ").len(), 1, "case {case}");
+            assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "case {case}");
+        }
+    }
+
+    /// A relay that the test plays, with a connection that challenged with `challenge`.
+    async fn challenged(relay: &Raw, challenge: &str) -> Conn {
+        let mut conn = relay.accept().await;
+        say(&mut conn, &format!(r#"["AUTH","{challenge}"]"#)).await;
+        conn
+    }
+
+    /// The relay serves the live subscription anonymously and refuses the recovery. The `AUTH` holds for the whole
+    /// socket, so at its `OK` the anonymous live session ends `ok` and the next one starts at the same instant with
+    /// `access = auth`: a copy before it is anonymous, a copy after it is not, and no gap opens. The recovery goes out
+    /// once more.
+    #[tokio::test(start_paused = true)]
+    async fn live_session_changes_access_at_the_ok() {
+        let events = synthetic(4);
+        let gap_from = BASE_MS - 3_600_000;
+        let relay = Raw::bind().await;
+        let mut run = spawn_auth(relay.addr, Some(gap_from), Some(signer()));
+        let mut conn = challenged(&relay, "c-1").await;
+        assert!(hear(&mut conn).await.starts_with(r#"["REQ","live","#));
+        let asked = hear(&mut conn).await;
+        assert!(asked.starts_with(r#"["REQ","gap","#), "{asked}");
+        let gap = run.open().await;
+        is(&gap, Method::Req, Access::Anon);
+        say(&mut conn, r#"["EOSE","live"]"#).await;
+        let live = run.open().await;
+        is(&live, Method::Live, Access::Anon);
+
+        say(&mut conn, r#"["CLOSED","gap","auth-required: sign in"]"#).await;
+        ended(&run.end().await, &gap, Status::RefusedAuth);
+        let auth = hear(&mut conn).await;
+        assert_eq!(tag(&auth_of(&auth), "challenge"), "c-1");
+        say_event(&mut conn, "live", &events[0]).await;
+        copy(&mut run, &events[0], live.session).await;
+        say(&mut conn, &ok(&auth, true, "")).await;
+        say_event(&mut conn, "live", &events[1]).await;
+
+        let end = run.end().await;
+        ended(&end, &live, Status::Ok);
+        assert_eq!(
+            end.gap_from_ms,
+            Some(Some(gap_from)),
+            "only the gap of before"
+        );
+        let next = run.open().await;
+        is(&next, Method::Live, Access::Auth);
+        assert_eq!(next.started_ms, end.ended_ms);
+        let again = hear(&mut conn).await;
+        assert!(again.starts_with(r#"["REQ","gap-1","#), "{again}");
+        let gap = run.open().await;
+        is(&gap, Method::Req, Access::Auth);
+        copy(&mut run, &events[1], next.session).await;
+        say_event(&mut conn, "gap-1", &events[2]).await;
+        copy(&mut run, &events[2], gap.session).await;
+        say(&mut conn, r#"["EOSE","gap-1"]"#).await;
+        let end = run.end().await;
+        ended(&end, &gap, Status::Interrupted);
+        assert_eq!(end.gap_from_ms, Some(None));
+        assert_eq!(hear(&mut conn).await, r#"["CLOSE","gap-1"]"#);
+        let rest = run.stop(Stop::Clean).await;
+        let [Report::SessionEnd(end)] = &rest[..] else {
+            panic!("want the end of the live session: {rest:?}");
+        };
+        ended(end, &next, Status::Ok);
+    }
+
+    /// The relay refuses the live `REQ` and serves the recovery anonymously, still without its `EOSE` when the `OK`
+    /// comes: the anonymous recovery ends there, with its `CLOSE`, and the whole gap is asked again with the live `REQ`.
+    /// Two refusals on one socket give one `AUTH`: with both refused, both go out once more after it.
+    #[tokio::test(start_paused = true)]
+    async fn recovery_is_asked_again_at_the_ok() {
+        let events = synthetic(2);
+        for both in [false, true] {
+            let relay = Raw::bind().await;
+            let mut run = spawn_auth(relay.addr, Some(BASE_MS - 3_600_000), Some(signer()));
+            let mut conn = challenged(&relay, "c-1").await;
+            let live_req = hear(&mut conn).await;
+            let gap_req = hear(&mut conn).await;
+            let gap = run.open().await;
+            say(&mut conn, r#"["CLOSED","live","auth-required: sign in"]"#).await;
+            let live = run.open().await;
+            is(&live, Method::Live, Access::Anon);
+            ended(&run.end().await, &live, Status::RefusedAuth);
+            let auth = hear(&mut conn).await;
+            if both {
+                say(&mut conn, r#"["CLOSED","gap","auth-required: sign in"]"#).await;
+                ended(&run.end().await, &gap, Status::RefusedAuth);
+            } else {
+                say_event(&mut conn, "gap", &events[0]).await;
+                copy(&mut run, &events[0], gap.session).await;
+            }
+            say(&mut conn, &ok(&auth, true, "")).await;
+            if !both {
+                ended(&run.end().await, &gap, Status::Interrupted);
+                assert_eq!(hear(&mut conn).await, r#"["CLOSE","gap"]"#);
+            }
+            assert_eq!(hear(&mut conn).await, live_req);
+            let again = hear(&mut conn).await;
+            assert!(again.starts_with(r#"["REQ","gap-1","#), "{again}");
+            let since = |req: &str| req.split("\"since\":").nth(1).unwrap()[..10].to_owned();
+            assert_eq!(since(&again), since(&gap_req), "the whole gap");
+            is(&run.open().await, Method::Req, Access::Auth);
+            say(&mut conn, r#"["EOSE","live"]"#).await;
+            is(&run.open().await, Method::Live, Access::Auth);
+        }
+    }
+
+    /// One `AUTH` a socket, never a loop: a relay that takes the `AUTH` and refuses the `REQ` again, with a new
+    /// challenge, gets no other one; that session ends `refused_auth` with `access = auth`, and the socket closes. So
+    /// does the socket of a relay that refuses with no challenge at all, or with one above `CHALLENGE_MAX`; a challenge
+    /// of exactly `CHALLENGE_MAX` bytes is answered, and of two challenges the newest.
+    #[tokio::test(start_paused = true)]
+    async fn one_auth_a_socket() {
+        const REFUSED: &str = r#"["CLOSED","live","restricted: members only"]"#;
+        let relay = Raw::bind().await;
+        let mut run = spawn_auth(relay.addr, None, Some(signer()));
+        let mut conn = challenged(&relay, "old").await;
+        say(&mut conn, r#"["AUTH","new"]"#).await;
+        let req = hear(&mut conn).await;
+        say(&mut conn, REFUSED).await;
+        let first = run.open().await;
+        ended(&run.end().await, &first, Status::RefusedAuth);
+        let auth = hear(&mut conn).await;
+        assert_eq!(tag(&auth_of(&auth), "challenge"), "new");
+        say(&mut conn, &ok(&auth, true, "")).await;
+        assert_eq!(hear(&mut conn).await, req);
+        say(&mut conn, r#"["AUTH","third"]"#).await;
+        say(&mut conn, REFUSED).await;
+        let second = run.open().await;
+        is(&second, Method::Live, Access::Auth);
+        ended(&run.end().await, &second, Status::RefusedAuth);
+        assert_eq!(heard(&mut conn).await, None);
+        drop(run);
+
+        let most = "x".repeat(CHALLENGE_MAX);
+        let above = "x".repeat(CHALLENGE_MAX + 1);
+        for (challenges, answered) in [
+            (Vec::new(), None),
+            (vec![above.as_str()], None),
+            (vec!["short", above.as_str()], None),
+            (vec![most.as_str()], Some(most.as_str())),
+        ] {
+            let relay = Raw::bind().await;
+            let mut run = spawn_auth(relay.addr, None, Some(signer()));
+            let mut conn = relay.accept().await;
+            for challenge in &challenges {
+                say(&mut conn, &format!(r#"["AUTH","{challenge}"]"#)).await;
+            }
+            hear(&mut conn).await;
+            say(&mut conn, REFUSED).await;
+            let session = run.open().await;
+            ended(&run.end().await, &session, Status::RefusedAuth);
+            let next = heard(&mut conn).await.map(|text| auth_of(&text));
+            assert_eq!(next.as_ref().map(|e| tag(e, "challenge")), answered);
+        }
+    }
+
+    /// Races of the wait for the `OK`. Collect holds the reads (`Handle::hold_reads`): the time in which the socket is
+    /// not read is not the relay's, so an `OK` that waited unread for longer than `OK_WAIT` still counts. Collect
+    /// closes the live subscription: nothing goes out at the `OK`, and the `REQ` follows when it opens again. A clean
+    /// stop ends the actor with no session more.
+    #[tokio::test(start_paused = true)]
+    async fn collect_acts_while_the_auth_waits() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Act {
+            Hold,
+            Close,
+            Stop,
+        }
+        for act in [Act::Hold, Act::Close, Act::Stop] {
+            let relay = Raw::bind().await;
+            let mut run = spawn_auth(relay.addr, None, Some(signer()));
+            let mut conn = challenged(&relay, "c-1").await;
+            let req = hear(&mut conn).await;
+            say(&mut conn, r#"["CLOSED","live","auth-required: sign in"]"#).await;
+            let first = run.open().await;
+            ended(&run.end().await, &first, Status::RefusedAuth);
+            let auth = hear(&mut conn).await;
+            match act {
+                Act::Hold => run.actor.hold_reads(true),
+                Act::Close => run.actor.live(LiveSub::Close),
+                Act::Stop => {
+                    assert_eq!(run.stop(Stop::Clean).await.len(), 0);
+                    continue;
+                }
+            }
+            // The actor sees the wish before the `OK` is on the wire.
+            for _ in 0..100 {
+                turn().await;
+            }
+            say(&mut conn, &ok(&auth, true, "")).await;
+            let held = OK_WAIT * 3;
+            let quiet = tokio::time::timeout(held, hear(&mut conn)).await;
+            assert!(quiet.is_err(), "{act:?}: {quiet:?}");
+            match act {
+                Act::Hold => run.actor.hold_reads(false),
+                _ => run.actor.live(LiveSub::Open),
+            }
+            assert_eq!(hear(&mut conn).await, req, "{act:?}");
+            say(&mut conn, r#"["EOSE","live"]"#).await;
+            is(&run.open().await, Method::Live, Access::Auth);
+        }
+    }
+
+    /// No byte of the relay's challenge, of its `CLOSED` or of its `OK`, and no byte of the key, is in an event or a
+    /// span of any level, on the live and on the history socket, whether the `AUTH` is accepted or not
+    /// (docs/spec/code.md#logs). The markers are made here.
+    #[tokio::test(start_paused = true)]
+    async fn logs_hold_no_relay_bytes() {
+        let lines = Lines::everything();
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        for (accepted, history) in [(true, false), (true, true), (false, false), (false, true)] {
+            let play = Play {
+                // Every `REQ` is refused after a challenge, and the `AUTH` gets the answer of the case.
+                up: Box::new(move |text| {
+                    let sub = text.split('"').nth(3).unwrap();
+                    let answers = if text.starts_with(r#"["AUTH""#) {
+                        vec![ok(text, accepted, "restricted: markok")]
+                    } else {
+                        vec![
+                            r#"["AUTH","markchallenge"]"#.to_owned(),
+                            format!(r#"["CLOSED","{sub}","auth-required: markclosed"]"#),
+                        ]
+                    };
+                    Up::Later(answers.into_iter().map(|t| (Duration::ZERO, t)).collect())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = if history {
+                let run = spawn_history_auth(tap.addr, Some(signer()));
+                run.actor
+                    .history(WINDOW, Class::Paged, SessionId(100), None);
+                run
+            } else {
+                spawn_auth(tap.addr, None, Some(signer()))
+            };
+            for _ in 0..if accepted { 2 } else { 1 } {
+                let open = run.open().await;
+                ended(&run.end().await, &open, Status::RefusedAuth);
+            }
+            // What comes after the work of the first socket: a fetch of nothing, the live session of the next socket.
+            if history {
+                run.actor.fetch(Vec::new(), SessionId(101));
+            }
+            run.next().await;
+            assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "{accepted} {history}");
+        }
+        let text = lines.text();
+        assert!(text.contains("session end"), "the text has every level");
+        for marker in ["mark", &hex::encode([KEY; 32]), &format!("{:?}", [KEY; 32])] {
+            assert!(!text.contains(marker), "{marker}: {text}");
+        }
+    }
+}

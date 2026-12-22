@@ -677,6 +677,7 @@ pub(super) fn shared<R>(
         verify: bigbrotr_net::verify::Verify::per_core(),
         samples,
         evidence: true,
+        auth: None,
     }
 }
 

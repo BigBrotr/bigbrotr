@@ -1719,6 +1719,7 @@ mod tests {
             method,
             filter: filter.into(),
             started_ms: at,
+            retries: None,
         })
     }
 
@@ -3372,6 +3373,7 @@ mod tests {
                 bandwidth: None,
                 samples: false,
                 evidence: false,
+                auth: None,
             };
             let (sink, mut reports) = mpsc::channel(64);
             let (noted, saw) = mpsc::unbounded_channel();
