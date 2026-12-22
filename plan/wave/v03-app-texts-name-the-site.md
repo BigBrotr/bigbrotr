@@ -11,7 +11,7 @@ Lane: app, store, store-ops, census
 **Design.** One function gives `https://bigbrotr.com/docs/<major.minor>/<page>#<anchor>` from a page and an anchor of a closed list (`setup`, `backup`, `restore`, `requirements`, `disk`, `alerts`, `problems`); a crate below `app` takes the base as a value, never its own constant. Each message that named a repository file takes the page, and a message with no engine address says `this command needs a running installation; in the install folder: ./bigbrotr status`. A fix that was a part of a command becomes the whole command. Out of scope: the help texts (#v03-app-help-groups-examples), the pages themselves (#v03-docs-operator-pages).
 
 **Acceptance**
-- [ ] `texts::no_repository_path`: no string literal of a message, a fix or a hint under `crates/*/src` holds `docs/spec` or `.md#`; comments are not read
+- [ ] `texts::no_repository_path`: no string literal of a message, a fix or a hint under `crates/*/src` holds `docs/spec` or `.md#`; comments are not read. The two strings of `render/event.rs` and `render/relay.rs` belong to #v03-app-read-texts, which changes them with their examples
 - [ ] `texts::docs_urls_of_the_closed_list`: every documentation URL that the binary can print is a page and an anchor of the list, with the version of the binary
-- [ ] `status` with no engine address exits 2 with `this command needs a running installation` and the `./bigbrotr status` line
-- [ ] `config check` prints `setup` with `how: https://bigbrotr.com/docs/<version>/setup` and no file name of the repository
+- [ ] `status::no_engine_address_text`: `status` with no engine address exits 2 with `this command needs a running installation` and the `./bigbrotr status` line
+- [ ] `check::setup_line_names_the_page`: `config check` prints `setup` with `how: https://bigbrotr.com/docs/<version>/setup` and no file name of the repository

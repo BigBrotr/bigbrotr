@@ -11,8 +11,8 @@ Lane: app
 
 **Acceptance**
 - [ ] `version::long_form`: `--version` prints the version, a commit of 7 hex digits with its date, and the target; in an installation also `schema ch <n> pg <n>`
-- [ ] `schema json stats active-authors` prints the schema of `bigbrotr.stats.active_authors/1`; an unknown command exits 2 and lists the commands by their words
-- [ ] `--progress plain` exits 2; with `LANG=C` a progress bar prints `#` and `.`
+- [ ] `schema::json_by_command_words`: `schema json stats active-authors` prints the schema of `bigbrotr.stats.active_authors/1`; an unknown command exits 2 and lists the commands by their words
+- [ ] `cli::no_progress_flag`: `--progress plain` exits 2; with `LANG=C` a progress bar prints `#` and `.`
 - [ ] `key::import_from_stdin` and `texts::path_outside_the_install_folder`: `key import identity -` reads the key from standard input; `key import identity /nonexistent` in `/work` prints the container line
-- [ ] `event abc` exits 2 with `an id has 64 hex characters, and this has 3`; the text holds no byte of the input
+- [ ] `event::reference_text_never_echoes`: `event abc` exits 2 with `an id has 64 hex characters, and this has 3`; the text holds no byte of the input
 - [ ] `texts::no_build_phase_text` passes on the release profile

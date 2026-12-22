@@ -14,4 +14,4 @@ Lane: app
 - [ ] `help::examples_parse`: every command has one to three examples, and each example parses without an error
 - [ ] `help::global_options_apart`: in the help of each command its own options come first and the global ones under `Global options`; a usage error of `relay block` prints `Usage: bigbrotr relay block [OPTIONS] <RELAY>`
 - [ ] `texts::no_repository_path` (help part): no help text holds `docs/spec` or `.md#`
-- [ ] `bigbrotr completions --help` holds the install line of `bash`, `zsh` and `fish`
+- [ ] `help::completions_install_lines`: `bigbrotr completions --help` holds the install line of `bash`, `zsh` and `fish`

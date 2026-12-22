@@ -2,7 +2,7 @@ Title: status prints the first screen of cli.md in 80 columns, with a state mark
 Type: Feature
 Labels: critical
 Milestone: v0.3
-Lane: app, core
+Lane: app, core, store-ops
 Depends on: v03-app-status-parts
 
 **Goal.** `render::status` prints the first screen of `docs/spec/cli.md#status` from `bigbrotr.status/1`, and the render tests hold the look of every example, not only its words.

@@ -506,7 +506,9 @@ Release: v0.2.
 <a id="metrics"></a>
 ## Metrics
 
-From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the part of the product that each measures and follow the name rule of [code.md#metrics](code.md#metrics); the rows below print the names that the binary registers today, and the pull request that renames a metric changes its row with the code, because a gate test reads these tables. Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
+From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the part of the product that each measures and follow the name rule of [code.md#metrics](code.md#metrics).
+
+Built today: `v03-app-metric-names` replaces the names `bb_bigbrotr_…` and `bb_core_…` of the tables below, which a gate test reads (`metrics::every_metric_has_help_and_unit`). Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
 
 Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no item waits. How many items wait is the `IN FLIGHT` column of `bigbrotr status collect` ([#status](#status)).
 
@@ -577,6 +579,8 @@ The binary evaluates the alert rules. maintain evaluates every rule at each 10 s
 Each rule is defined once in the code, with its condition, its severity, what it says, the first thing to do (`fix`), and a stable anchor on the documentation page `alerts`: `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`, the name in lower case with hyphens (`DiskLow` → `#disk-low`). The notification, `status`, the status page and the generated Prometheus rules file show the same `fix` and anchor.
 
 **Severity and verdict.** Each alert has one severity: `critical` (the record or a role is at risk now) or `warn` (the installation works, a person must act soon). A firing `critical` alert or a stale role makes the status verdict `fail`; any other firing alert or warning makes it `warn`; else it is `ok`. The worst event of normal use is in the first group: at the collection guard collect closes its live subscriptions and writes the role state `paused`, `CollectionPaused` fires, the verdict is `fail` and the heartbeat stops, so the operator hears of it when live collection stops, not at the earlier `DiskLow` only ([cli.md#status](cli.md#status), [api.md#res-status](api.md#res-status)). **Setup gaps are not alerts**: no backup target, `notify_url` off, `heartbeat_url` off. `status` shows them on their own line (`setup  backup none · notify off · heartbeat off`), and they never set the verdict. So the default installation, which has none of the three, answers `ok` when it is healthy, and a real `warn` stays visible.
+
+Built today: `v03-app-status-parts` replaces `status --why …` and `status --stages` in the `fix` cells of the table below and of the warnings table, which a gate test reads (`alerts::tests::rules_match_spec`).
 
 | Alert | Severity | Condition (start value) | What it says | Fix |
 |---|---|---|---|---|

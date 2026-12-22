@@ -1,7 +1,8 @@
 Title: Every list command takes --all: every row as text, one page document per line with --json
 Type: Feature
+Labels: critical
 Milestone: v0.3
-Lane: app
+Lane: app, store-ops
 
 **Goal.** A script gets every relay, session, check or backup with one call, with no loop over `--cursor`.
 
@@ -13,4 +14,4 @@ Lane: app
 - [ ] `relay::list_all_pages` (real engines, 250 relays): `relay list --all -q` prints 250 URLs; `--json --all --limit 100` prints 3 lines, each a `bigbrotr.relays/1` page, the last with `"next": null`
 - [ ] `relay::sessions_and_checks_all`: `relay show <relay> --sessions --all` and `--checks --all` print every row once, in the order of the pages
 - [ ] `cli::all_conflicts_with_cursor`: `--all --cursor x` exits 2
-- [ ] `backup list --all` prints every complete backup of a target with 120 backups
+- [ ] `backup::list_all_pages`: `backup list --all` prints every complete backup of a target with 120 backups
