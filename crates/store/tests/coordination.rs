@@ -559,7 +559,8 @@ async fn postgres_schema_is_the_last_file() {
         })
         .max()
         .unwrap();
-    assert!(last >= 5, "{last}");
+    // The folder holds the schema file: `0001_record.sql`, the only file until the tag `0.10.0`.
+    assert!(last >= 1, "{last}");
 
     let db = TempDb::new().await;
     let pg = db.postgres();
