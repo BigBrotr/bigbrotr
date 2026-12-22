@@ -1891,6 +1891,31 @@ form.listform { margin: 0; }
 /* group event: the event page and the event list */
 /* end of group event */
 /* group author: the author page */
+/* the name in the facts line of an author: the avatar that the page draws from the key stands before it */
+.inline .who { display: inline-flex; align-items: center; gap: var(--s-2); }
+.inline .who .avatar { padding: 2px; }
+/* "What is kept of this key": sentences that keep the measure */
+.kept > p { max-width: var(--measure); color: var(--ink-2); }
+.kept > p + p { margin-top: var(--s-2); }
+.kept > p .d { color: var(--ink); }
+/* the "about" text of a profile: content of a stranger, in the face of the record */
+.block > p.p-about { max-width: var(--measure); font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+/* a distribution in a block: the bucket, its count, its share and a bar; the two figures over it */
+.block > .figs + .tbl.ranked { margin-top: var(--s-3); }
+.tbl.ranked.dist { width: 100%; }
+.tbl.ranked.dist th { white-space: normal; }
+.tbl.ranked.dist td.barc { width: 40%; min-width: 48px; }
+@media (max-width: 379px) { .tbl.ranked.dist :is(th:last-child, td.barc) { display: none; } }   /* the numbers stay; the bar needs room */
+/* a part of a block under a caption: apart from it */
+.block > p.cap + h3.minor:first-of-type { margin-top: var(--s-4); }
+/* the deletion requests of an author: one line per request over its targets */
+.tbl td.reqhead { padding-top: var(--s-3); color: var(--ink-2); white-space: normal; font-family: var(--font-text); }
+.tbl tr:first-child > td.reqhead { padding-top: var(--cell); }
+.tbl td.reqhead b { color: var(--ink); font-weight: 650; }
+.tbl td.reqhead.held { padding-top: var(--cell); color: var(--muted); }
+/* the earlier requests open under the latest ones, in the columns of the table above */
+.block > .tbl + details.fold { margin-top: var(--s-2); }
+.block > details.fold > .fold-b { margin-left: 0; }
 /* end of group author */
 /* group stats: the statistics index, the question pages, the headline numbers */
 /* end of group stats */
