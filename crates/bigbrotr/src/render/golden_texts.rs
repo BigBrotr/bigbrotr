@@ -100,7 +100,7 @@ fn sessions_of_api_md() {
 }
 
 /// One row of the table of docs/spec/cli.md#relay as an item of `bigbrotr.relays/1`; `seen` is the value of
-/// `events_30d` and the share of `seen_only_here` (v0.4), `None` before v0.4.
+/// `events_30d` and the share of `seen_on_no_other` (v0.4), `None` before v0.4.
 fn relay_item(
     url: &str,
     health: &str,
@@ -108,16 +108,16 @@ fn relay_item(
     rtt: Option<u64>,
     seen: Option<(u64, Option<f64>)>,
 ) -> Value {
-    let only_here = seen.and_then(|(_, share)| share).map(|share| {
+    let no_other = seen.and_then(|(_, share)| share).map(|share| {
         json!({ "month": "2026-11", "events": 0, "share": share,
                 "declared": { "yes": 0, "no": 0, "unknown": 0 },
-                "relays_covered": 1294, "relays_collected": 1482, "weighted_ratio": 0.91, "low_coverage": false })
+                "relays_covered": 1294, "relays_collected": 1482, "weighted_share": 0.91, "low_coverage": false })
     });
     json!({
         "url": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
         "collected": true, "class": class, "software": null, "version": null, "declared_nips": null,
-        "tested_nips": [], "open_ms_p50": rtt, "last_check_ms": 1_796_812_800_000_i64, "last_check_reason": null,
-        "country": null, "cdn": null, "events_30d": seen.map(|(n, _)| n), "seen_only_here": only_here,
+        "tested_nips": [], "open_p50_ms": rtt, "last_check_ms": 1_796_812_800_000_i64, "last_check_reason": null,
+        "country": null, "cdn": null, "events_30d": seen.map(|(n, _)| n), "seen_on_no_other": no_other,
         "removals": null, "history": null, "reach": null, "missing": {},
         "links": { "self": "/v1/relays/x" }
     })
@@ -187,7 +187,7 @@ fn relay_list_of_cli_md() {
     // At v0.3 the two statistics columns are `—` and nothing explains them; the rest is the same.
     let v03 = relays(&relay_page(false), &TTY);
     let (got, full) = (content(&v03), content(&want));
-    assert!(got[0].ends_with("SEEN 30D SEEN ONLY HERE"), "{v03}");
+    assert!(got[0].ends_with("SEEN 30D ON NO OTHER"), "{v03}");
     for (row, full_row) in got[1..7].iter().zip(&full[1..7]) {
         let cells: Vec<&str> = row.rsplitn(3, ' ').collect();
         assert_eq!(&cells[..2], ["—", "—"], "{row}");
@@ -220,8 +220,8 @@ fn relay_list_of_cli_md() {
 /// five relays that served or announced it. `references` is `null`, as before v0.4.
 fn attic_event() -> (EventDoc, SightingsDoc) {
     let at_ms = 1_810_287_672_000_i64;
-    let presence = json!({ "relays": 100, "served": 4, "announced": 1, "absent": 61, "stopped": null,
-        "unknown": 34, "stopped_by_cause": null,
+    let presence = json!({ "relays": 100, "served": 4, "announced": 1, "absent": 61, "gone": null,
+        "unknown": 34, "gone_by_cause": null,
         "unknown_by_reason": { "not_asked": 29, "refused": 3, "not_provable": 2, "restricted_kind": 0, "removed": 0 } });
     let mut event_presence = presence.clone();
     event_presence["at_ms"] = json!(at_ms);

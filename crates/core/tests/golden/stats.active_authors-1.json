@@ -18,14 +18,14 @@
       "month": "2026-10",
       "relays_covered": 1316,
       "relays_collected": 1508,
-      "weighted_ratio": 0.92,
+      "weighted_share": 0.92,
       "low_coverage": false
     },
     {
       "month": "2026-11",
       "relays_covered": 1294,
       "relays_collected": 1482,
-      "weighted_ratio": 0.91,
+      "weighted_share": 0.91,
       "low_coverage": false
     }
   ],

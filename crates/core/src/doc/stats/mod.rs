@@ -100,7 +100,7 @@ pub struct MonthCoverage {
     pub relays_covered: u64,
     pub relays_collected: u64,
     /// Null when the collected relays have no events in the 3 months before (docs/spec/statistics.md#coverage).
-    pub weighted_ratio: Option<f64>,
+    pub weighted_share: Option<f64>,
     pub low_coverage: bool,
 }
 
@@ -113,7 +113,7 @@ pub struct MonthKindCoverage {
     pub relays_covered: u64,
     pub relays_collected: u64,
     /// Null when the collected relays have no events in the 3 months before (docs/spec/statistics.md#coverage).
-    pub weighted_ratio: Option<f64>,
+    pub weighted_share: Option<f64>,
     pub low_coverage: bool,
 }
 
@@ -147,7 +147,7 @@ pub trait MonthRow {
 /// A month that is not recorded: provenance was off on an insert day that wrote an event of it
 /// (docs/spec/statistics.md#rules, rule 7), so the table lacks the sightings of the month and no row of it is a
 /// count. The item stands for every row of the month: each column of the row but `month` is null, and `missing`
-/// names each with `not recorded`, never a 0 and never a month left out.
+/// names each with `not_recorded`, never a 0 and never a month left out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotRecorded<R> {
     /// `YYYY-MM`.
@@ -200,11 +200,11 @@ impl<'de, R: MonthRow> Deserialize<'de> for NotRecorded<R> {
         }
         let words: serde_json::Map<String, Value> = R::COLUMNS
             .iter()
-            .map(|c| ((*c).to_owned(), json!("not recorded")))
+            .map(|c| ((*c).to_owned(), json!(MissingWord::NotRecorded)))
             .collect();
         if fields.get("missing") != Some(&Value::Object(words)) {
             return Err(D::Error::custom(
-                "missing names each column of a month not recorded with not recorded, and nothing else",
+                "missing names each column of a month not recorded with not_recorded, and nothing else",
             ));
         }
         Ok(NotRecorded::new(month))
@@ -227,7 +227,12 @@ impl<R: MonthRow> JsonSchema for NotRecorded<R> {
         }
         let words: serde_json::Map<String, Value> = R::COLUMNS
             .iter()
-            .map(|c| ((*c).to_owned(), json!({ "const": "not recorded" })))
+            .map(|c| {
+                (
+                    (*c).to_owned(),
+                    json!({ "const": MissingWord::NotRecorded }),
+                )
+            })
             .collect();
         properties.insert(
             "missing".to_owned(),
@@ -237,7 +242,7 @@ impl<R: MonthRow> JsonSchema for NotRecorded<R> {
         required.extend(R::COLUMNS);
         required.push("missing");
         json_schema!({
-            "description": "A month that is not recorded (provenance off): every column but `month` is null, named `not recorded` in `missing`.",
+            "description": "A month that is not recorded (provenance off): every column but `month` is null, named `not_recorded` in `missing`.",
             "type": "object",
             "properties": properties,
             "required": required,

@@ -86,9 +86,9 @@ pub struct SelectiveAbsenceFields {
     /// is 0.
     pub missing_share: Option<f64>,
     /// The limit of condition 5 that the relay's current NIP-11 document states, read at request time; null when it
-    /// states none, or with `not measured` in `missing` when the census does not run.
+    /// states none, or with `not_measured` in `missing` when the census does not run.
     pub stated_limit: Option<StatedLimit>,
-    /// `{"stated_limit": "not measured"}` when the census does not run; else empty.
+    /// `{"stated_limit": "not_measured"}` when the census does not run; else empty.
     pub missing: Missing,
 }
 

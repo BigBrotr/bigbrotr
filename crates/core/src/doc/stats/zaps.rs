@@ -21,8 +21,8 @@ sentence!(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ZapsDocFields {
     pub format: ZapsFormat,
-    /// Null with its word in `missing` when kind 9735 is stored at `skip` (`not collected`) or `meta` (`not
-    /// measured`).
+    /// Null with its word in `missing` when kind 9735 is stored at `skip` (`not_collected`) or `meta`
+    /// (`not_measured`).
     pub items: Option<Items<Zaps>>,
     /// The share of the receipts of the whole period that the 10 largest signers signed, whatever the target; null
     /// when the period has no receipt.

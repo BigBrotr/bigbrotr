@@ -36,13 +36,13 @@
         11,
         77
       ],
-      "open_ms_p50": 1904,
+      "open_p50_ms": 1904,
       "last_check_ms": 1796812800000,
       "last_check_reason": null,
       "country": null,
       "cdn": null,
       "events_30d": 410204,
-      "seen_only_here": {
+      "seen_on_no_other": {
         "month": "2026-11",
         "events": 29534,
         "share": 0.072,
@@ -53,7 +53,7 @@
         },
         "relays_covered": 1294,
         "relays_collected": 1482,
-        "weighted_ratio": 0.91,
+        "weighted_share": 0.91,
         "low_coverage": false
       },
       "removals": {
@@ -69,8 +69,8 @@
         "unexplained_share": 2.6e-6
       },
       "history": {
-        "from": 1717200000,
-        "covered_ratio": 1.0,
+        "t_from": 1717200000,
+        "covered_share": 1.0,
         "last_status": "ok"
       },
       "reach": {
@@ -102,21 +102,21 @@
       "tested_nips": [
         11
       ],
-      "open_ms_p50": null,
+      "open_p50_ms": null,
       "last_check_ms": 1796812740000,
       "last_check_reason": "timeout",
       "country": null,
       "cdn": null,
       "events_30d": null,
-      "seen_only_here": null,
+      "seen_on_no_other": null,
       "removals": null,
       "history": null,
       "reach": null,
       "missing": {
-        "events_30d": "not collected",
-        "seen_only_here": "not collected",
-        "removals": "not collected",
-        "history": "not collected"
+        "events_30d": "not_collected",
+        "seen_on_no_other": "not_collected",
+        "removals": "not_collected",
+        "history": "not_collected"
       },
       "links": {
         "self": "/v1/relays/ws/mlzqqphw…te63hyzr.onion"

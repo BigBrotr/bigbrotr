@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -71,7 +72,7 @@ pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use meta::{Nip85Surface, RankSurface};
 pub use page::Page;
 pub use presence::{
-    CountError, Presence, PresenceCounts, StoppedByCause, UnknownByReason, WriteRelayCounts,
+    CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
     WriteRelays,
 };
 use presence::{add_up, sum};
@@ -81,13 +82,13 @@ pub use rank::{
     RankFormat, RankedKey, RankedRun,
 };
 pub use relay::{
-    AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, Copies,
-    DayEvents, Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency,
-    Latest, Limitation, Limited, LimitedAnswer, LimitedRounds, Live, NetCheck, Nip11Check,
-    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck,
+    AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
+    Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
+    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, NetCheck, Nip11Check, OpenCheck,
+    OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck, Received,
     Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
     RelayLinks, RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError,
-    SeenOnlyHere, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
+    SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
     WriteProbe, YesNoUnknown,
 };
 pub use stats::{
@@ -133,7 +134,7 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         name: "status",
         major: 1,
-        schema: schema_of::<StatusDoc>,
+        schema: || schemars::schema_for!(StatusDoc),
     },
     Document {
         name: "event",
@@ -267,27 +268,38 @@ pub const DOCUMENTS: &[Document] = &[
     },
 ];
 
+/// The JSON Schema of a document as the binary writes it: `$id` is the name of its format, and every key that is always
+/// written is required, also one that can be null (docs/spec/api.md#conventions, "Unknown is not zero").
 fn schema_of<T: JsonSchema>() -> Schema {
-    schemars::schema_for!(T)
+    let mut schema = SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<T>();
+    let format = schema
+        .pointer("/properties/format/$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix('#'))
+        .and_then(|def| schema.pointer(&format!("{def}/enum/0")))
+        .cloned();
+    if let Some(format) = format {
+        schema.insert("$id".to_owned(), format);
+    }
+    schema
 }
 
-/// The words of docs/spec/api.md#conventions ("Missing words") for a `null` that is missing for a known cause.
+/// The tokens of docs/spec/api.md#conventions ("Missing words") for a `null` that is missing for a known cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum MissingWord {
     /// Provenance off.
-    #[serde(rename = "not recorded")]
     NotRecorded,
     /// The kind is `skip`, the relay is outside the collected set, or the installation runs only the census.
-    #[serde(rename = "not collected")]
     NotCollected,
     /// No `ok` audit covers it.
-    #[serde(rename = "not audited")]
     NotAudited,
     /// The census or the job that measures it is off, or an input kind is stored at `meta`.
-    #[serde(rename = "not measured")]
     NotMeasured,
     /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
-    #[serde(rename = "not kept per insert day")]
     NotKeptPerInsertDay,
 }
 
@@ -314,7 +326,7 @@ impl<'de> Deserialize<'de> for Missing {
             type Value = Missing;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object of missing words")
+                f.write_str("an object of tokens of missing")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Missing, A::Error> {

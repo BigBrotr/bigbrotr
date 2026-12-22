@@ -5,6 +5,7 @@
 
 mod addresses;
 mod fixture;
+mod names;
 mod presence;
 mod relays;
 mod world;
@@ -152,7 +153,7 @@ async fn write_relays_at_created_at() {
 
 // Property: a missing id is IndexIncomplete while an id_index day is marked, and NotFound once the mark is gone; a
 // mark of another locator changes nothing. Provenance off for the insert day gives null sightings, presence and
-// write_relays with the word "not recorded", a sightings page with no item and no summary, never 0, and no word on one
+// write_relays with the token `not_recorded`, a sightings page with no item and no summary, never 0, and no word on one
 // relay, not even an `absent` from a session that covered the event; an insert day
 // with an off period and a sighting of this installation written on it reads all, also after a later day wrote the
 // same sighting key again. A body with no sighting yet (an epoch between its steps) has null sighting counts, never 0.
@@ -452,7 +453,7 @@ async fn address_gives_the_current_version() {
         .await
         .unwrap()
         .doc;
-    assert_eq!(plain.ins, "2026-11-28");
+    assert_eq!(plain.insert_day, "2026-11-28");
     assert_eq!(
         plain.links.sightings,
         format!("/v1/events/{}/sightings", x.id)

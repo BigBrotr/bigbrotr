@@ -171,8 +171,8 @@ pub(crate) enum Sort {
     #[value(name = "events_30d")]
     Events30d,
     Url,
-    OpenMsP50,
-    LastCheck,
+    OpenP50Ms,
+    LastCheckMs,
 }
 
 /// The check types of v0.3: `open` and `read`; the others are v0.5.

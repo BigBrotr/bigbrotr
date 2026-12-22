@@ -73,7 +73,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `doctor [--full] [--strict]` | full check: engines, schema, invariants, detached parts, disk, memory, clock, census, backup, keys, alerts ([doctor](#doctor)) | v0.1 |
 | `health [<role>]` | exit 0 when the role is ready: the Compose healthcheck; with no role, exit 0 while the verdict is not `fail`: the one call of a script | v0.1; with no role v0.3 |
 | **Relays** | | |
-| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|flaky\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--sort events_30d\|url\|open_ms_p50\|last_check\|unexplained_share\|availability`, `--limit`, `--cursor`, `--all`, `--candidates`, `--aliases`) | v0.3; `--sort unexplained_share` v0.5; `--sort availability` v0.10 |
+| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|flaky\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--sort events_30d\|url\|open_p50_ms\|last_check_ms\|unexplained_share\|availability`, `--limit`, `--cursor`, `--all`, `--candidates`, `--aliases`) | v0.3; `--sort unexplained_share` v0.5; `--sort availability` v0.10 |
 | `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]]` | one relay: the fields of `bigbrotr.relay/1`; `--sessions` lists its sessions, `--checks` its checks | v0.3 |
 | `relay alias <url> --of <url>` · `relay alias <url> --none` | make an address an alias of a relay, or a relay of its own again (a new relay map version) | v0.4 |
 | `relay add <url>… [--file F\|-]` | add URLs as candidates and run their first validation attempt now | v0.3 |
@@ -698,7 +698,7 @@ Built today: `v03-app-read-texts` redraws the examples of this section, which a 
 
 ```
 $ ./bigbrotr relay list
-URL                       STATE   HEALTH CLASS RTT P50  SEEN 30D     SEEN ONLY HERE 2026-11
+URL                       STATE   HEALTH CLASS OPEN P50 SEEN 30D     ON NO OTHER 2026-11
 wss://relay.damus.io      active  up     nip77 121 ms   18,204,118   3.1 % (of 1,294 covering)
 wss://nos.lol             active  up     nip77 143 ms   16,912,005   1.9 % (of 1,294 covering)
 wss://relay.primal.net    active  up     paged 188 ms   14,880,417   4.4 % (of 1,294 covering)
@@ -708,14 +708,14 @@ wss://relay.example.net   active  down   —     —                 0   —
 … 1,476 more
 1,482 matching · collected 1,482 on 1,103 addresses and 58 CDN addresses · known 21,604 · paused (rate limit) 9 · refuse this installation 3 · candidates 1,184 (--candidates) · aliases 27 (--aliases)
 seen 30d: events of the last 30 days seen by this installation on the relay.
-seen only here: events of 2026-11 seen on this relay and on no other collected relay, restricted kinds
+on no other: events of 2026-11 seen on this relay and on no other collected relay, restricted kinds
 left out, as a share of its events that month; "of 1,294 covering" is relays_covered, the collected
 relays that covered the month and could have held its events (statistics.md#coverage).
 ```
 
-`CLASS` is the relay class found by `relay check` (`live`: the relay gives no history). `RTT P50` is `open_ms_p50`: the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation. `SEEN 30D` (`events_30d`) and `SEEN ONLY HERE` (`seen_only_here`) read the statistics and coverage tables, so they are `—` (null) before v0.4. `SEEN ONLY HERE` always carries its denominator `relays_covered`; `relay show` splits it by whether the author declares the relay. When `relays_covered / relays_collected` or `weighted_ratio` of that month is below `low_coverage_ratio`, the header reads `SEEN ONLY HERE 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr status census`.
+`CLASS` is the relay class found by `relay check` (`live`: the relay gives no history). `OPEN P50` is `open_p50_ms`: the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation. `SEEN 30D` (`events_30d`) and `ON NO OTHER` (`seen_on_no_other`) read the statistics and coverage tables, so they are `—` (null) before v0.4. `ON NO OTHER` always carries its denominator `relays_covered`; `relay show` splits it by whether the author declares the relay. When `relays_covered / relays_collected` or `weighted_share` of that month is below `low_coverage_ratio`, the header reads `ON NO OTHER 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr status census`.
 
-Filters and order use the words of the API: `--scope collected|known`, `--state`, `--health`, `--network`, `--nip` (tested where a test exists, else declared, [census.md#checks](census.md#checks)), `--software`, `--requires auth|payment`, `--sort events_30d|url|open_ms_p50|last_check`, from v0.5 `--sort unexplained_share` (the `unexplained` removals as a share of the ids audited in the last complete month, highest first; relays that are not audited last), and from v0.10 `--sort availability` (`reach.availability`, highest first; relays not measured last), `--limit`, `--cursor`. `--health down` and `--socket <state>` show the socket columns instead (socket state, attempts, next attempt, last error or last refusal; examples, `--socket refused` among them, in [collect.md#backoff](collect.md#backoff)). `-q` prints only URLs; outside a terminal the table is tab-separated with no header; `--json` prints a `bigbrotr.relays/1` page, the body of `GET /v1/relays` with the same filters.
+Filters and order use the words of the API: `--scope collected|known`, `--state`, `--health`, `--network`, `--nip` (tested where a test exists, else declared, [census.md#checks](census.md#checks)), `--software`, `--requires auth|payment`, `--sort events_30d|url|open_p50_ms|last_check_ms`, from v0.5 `--sort unexplained_share` (the `unexplained` removals as a share of the ids audited in the last complete month, highest first; relays that are not audited last), and from v0.10 `--sort availability` (`reach.availability`, highest first; relays not measured last), `--limit`, `--cursor`. `--health down` and `--socket <state>` show the socket columns instead (socket state, attempts, next attempt, last error or last refusal; examples, `--socket refused` among them, in [collect.md#backoff](collect.md#backoff)). `-q` prints only URLs; outside a terminal the table is tab-separated with no header; `--json` prints a `bigbrotr.relays/1` page, the body of `GET /v1/relays` with the same filters.
 
 ```
 $ ./bigbrotr relay list --health down,flaky -q
@@ -733,10 +733,10 @@ wss://relay.example.com · clearnet · state active · health up · class nip77
 discovered  2024-03-11 08:02:51 UTC · source event
 aliases     wss://relay.example.com/inbox · wss://relay.example.com/nostr (their sightings count here)
 twin        same host also as ws://relay.example.com
-live        socket live · sockets live 1, history 1 · session 4,118,022 open since 2026-12-09 04:20:00 UTC
-copies      544,918 in the sessions of the last 24 h · 1,733,207 in all sessions · 0 rejected
+live        socket connected · sockets live 1, history 1 · session 4,118,022 open since 2026-12-09 04:20:00 UTC
+received    544,918 in the sessions of the last 24 h · 1,733,207 in all sessions · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered by ok sessions · last history session ok
-collection  seen 30 d 38,204,117 · seen only here 2026-11: 0.4 % (of 1,294 covering; declared by the author 64 %)
+collection  seen 30 d 38,204,117 · on no other relay 2026-11: 0.4 % (of 1,294 covering; declared by the author 64 %)
 removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0 · unexplained 112 (0.009 % of 1,220,400 audited) · back 12
 checks      14:05 UTC · open 187 ms ok (dns 18 · tcp 61 · tls 72 · upgrade 54) v4 · read 243 ms ok · write —
 latency     24 h median from this installation: open 188 ms · read 240 ms (48 checks)
@@ -756,9 +756,9 @@ alerts      none
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
 | twin | `twin`, only when it is not `null` | v0.3 |
 | live | `live` (`socket`, `sockets`, `session`, `since_ms`) | v0.3 |
-| copies | `copies` (`d1`, `total`, `rejected`) | v0.3 |
+| received | `received` (`last_24h`, `total`, `rejected`) | v0.3 |
 | history | `collection.history` | v0.3 |
-| collection | `collection.events_30d`, `collection.seen_only_here` | v0.4 |
+| collection | `collection.events_30d`, `collection.seen_on_no_other` | v0.4 |
 | removals | `collection.removals`, by cause; "not audited" when `audited` is 0 | v0.5 |
 | checks | `latest.open` (with `phases_ms`, `family`), `latest.read`, `latest.write` | v0.3 (`open`, `read`); `write` v0.5 |
 | latency | `latency` | v0.3 |
@@ -857,7 +857,7 @@ $ echo $?
 
 `relay check` and `relay sync` print what collect does for one relay; examples in [collect.md#class](collect.md#class) and [collect.md#nip77](collect.md#nip77). `relay check` tests one relay now, and it is the one command that does: at v0.2 it finds the class of the relay, with no `nip-11` line before v0.5; from v0.5 it also runs every census check on the relay and prints it without storing it, and `--store` writes it as a round (example in [census.md#checks](census.md#checks)). `relay sync` takes one window: `--month`, or `--since` with `--until`. `relay add` (its validation), `relay check` and `relay sync` open their connections through the same per-relay and per-host connection budget as the roles: they read the host pause and count their connections and requests in the same PostgreSQL columns, so the total holds across the roles and the CLI ([collect.md#limits](collect.md#limits)). They write no `checks` row.
 
-Release: v0.2 (`check` with the class, `sync`), v0.3 (a relay by its host or its number, `list`, `show` with `live`, `copies`, `alerts`, `--sessions`, `--checks`; `add`, `normalize`, `block`, `unblock`), v0.4 (`SEEN 30D`, `SEEN ONLY HERE`, `relay alias`), v0.5 (the census checks of `check` and `--store`, every check in `show` and `--checks`, the `removals` line, `--sort unexplained_share`, NIP-11)
+Release: v0.2 (`check` with the class, `sync`), v0.3 (a relay by its host or its number, `list`, `show` with `live`, `received`, `alerts`, `--sessions`, `--checks`; `add`, `normalize`, `block`, `unblock`), v0.4 (`SEEN 30D`, `ON NO OTHER`, `relay alias`), v0.5 (the census checks of `check` and `--store`, every check in `show` and `--checks`, the `removals` line, `--sort unexplained_share`, NIP-11)
 
 <a id="census"></a>
 ## census
@@ -911,7 +911,7 @@ wss://relay.snort.social         absent    2026-12-02 15:10  served live 2026-11
 wss://nostr.einundzwanzig.space  absent    2026-12-03 13:00  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
 ```
 
-The third proof (v0.5) is a retention horizon ([api.md#res-sightings](api.md#res-sightings)): the audit session found that the relay holds nothing with `created_at` in `[t_from, t_min)`, and the event's `created_at` is in that range. Its PROOF prints `t_min` to the second, as the `created` line prints `created_at`, because the event and the horizon can fall on the same day: "served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)". With `served_before` `null` (the relay never served the event: `absent`, not `stopped`) the part up to the comma is left out: "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".
+The third proof (v0.5) is a retention horizon ([api.md#res-sightings](api.md#res-sightings)): the audit session found that the relay holds nothing with `created_at` in `[t_from, t_min)`, and the event's `created_at` is in that range. Its PROOF prints `t_min` to the second, as the `created` line prints `created_at`, because the event and the horizon can fall on the same day: "served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)". With `served_before` `null` (the relay never served the event: `absent`, not `gone`) the part up to the comma is left out: "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".
 
 `--raw` prints the signed event as one JSON line that any Nostr tool can verify. For a `lean` or `meta` event `--raw` refuses (exit 2), because the stored row no longer matches its id; `--json` gives the row.
 
@@ -948,10 +948,10 @@ $ echo $?
 
 ```
 $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --json | jq -c '{provenance, sightings, presence}'
-{"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"stopped":1,"unknown":252,"stopped_by_cause":{"retention":0,"superseded":0,"deleted":0,"expired":0,"not_classifiable":0,"unexplained":1},"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
+{"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"gone":1,"unknown":252,"gone_by_cause":{"retention":0,"superseded":0,"deleted":0,"expired":0,"not_classifiable":0,"unexplained":1},"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
 ```
 
-Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`stopped`, `stopped_by_cause`, the retention proof)
+Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`gone`, `gone_by_cause`, the retention proof)
 
 <a id="author-coverage-query"></a>
 ## author, coverage, query
@@ -997,7 +997,7 @@ paused     no covering session; a session over the month stopped at a host pause
 not asked  no session over the month yet; counts that need these relays are unknown, not zero
 ```
 
-The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_ratio` is below `low_coverage_ratio` (0.8) prints "low coverage" after its share. Without `--by month` the command prints one row per relay and method, with its windows.
+The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_share` is below `low_coverage_ratio` (0.8) prints "low coverage" after its share. Without `--by month` the command prints one row per relay and method, with its windows.
 
 Release: v0.4
 

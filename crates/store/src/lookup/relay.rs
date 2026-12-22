@@ -5,9 +5,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
-    Announced, Copies, Discovered, Health, Latency, Latest, Limited, LimitedRounds, Live, Missing,
-    MissingWord, OpenSuccess, Pace, PaceFields, Refused, RelayAlert, RelayDoc, RelayFormat,
-    RelayLinks, RelayState, RuleError, Sockets, Vantage,
+    Announced, Discovered, Health, Latency, Latest, Limited, LimitedRounds, Live, Missing,
+    MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RelayAlert, RelayDoc,
+    RelayFormat, RelayLinks, RelayState, RuleError, Sockets, Vantage,
 };
 use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
 use bigbrotr_core::retry;
@@ -79,7 +79,7 @@ pub(super) async fn relay(
         limited: measured.limited,
         pace: measured.pace,
         live: collected.then(|| sessions.live(&r)),
-        copies: sessions.copies(),
+        received: sessions.received(),
         alerts: alerts(store, &r, collect, now_ms).await?,
         latest: measured.latest,
         tested_nips: measured.tested_nips,
@@ -134,7 +134,7 @@ impl Measured {
     fn none(vantage: Vantage) -> Result<Measured, LookupError> {
         Ok(Measured {
             refused: Refused {
-                window: "7d".to_owned(),
+                last: "7d".to_owned(),
                 count: 0,
                 last_ms: None,
                 paused_until_ms: None,
@@ -143,7 +143,7 @@ impl Measured {
                 answer: None,
             },
             limited: Limited::try_from(LimitedRounds {
-                window: "24h".to_owned(),
+                last: "24h".to_owned(),
                 count: 0,
                 answer: None,
             })
@@ -153,7 +153,7 @@ impl Measured {
             tested_nips: Vec::new(),
             latency: latency(None, vantage),
             open_success: OpenSuccess {
-                window: "7d".to_owned(),
+                last: "7d".to_owned(),
                 attempted: 0,
                 ok: 0,
                 limited: 0,
@@ -189,7 +189,7 @@ impl Measured {
         let pace = pace(r, collect, &judged, words, &lines, host_active)?;
         Ok(Measured {
             refused: Refused {
-                window: "7d".to_owned(),
+                last: "7d".to_owned(),
                 count,
                 last_ms,
                 paused_until_ms: r.refused_until_ms.filter(|u| *u > now_ms),
@@ -236,10 +236,10 @@ fn latest(
 
 fn latency(facts: Option<&Facts>, vantage: Vantage) -> Latency {
     Latency {
-        window: "24h".to_owned(),
+        last: "24h".to_owned(),
         checks: facts.map_or(0, |f| f.opens),
-        open_ms_p50: facts.and_then(Facts::open_ms_p50),
-        read_ms_p50: facts.and_then(Facts::read_ms_p50),
+        open_p50_ms: facts.and_then(Facts::open_p50_ms),
+        read_p50_ms: facts.and_then(Facts::read_p50_ms),
         vantage,
     }
 }
@@ -377,17 +377,17 @@ async fn twin(store: &Store, url: &str) -> Result<Option<String>, Error> {
         .map(|t| t.url))
 }
 
-/// The sessions of one address, summed: the open ones for `live`, the closed ones for `copies`.
+/// The sessions of one address, summed: the open ones for `live`, the closed ones for `received`.
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct Sessions {
     live: u64,
     history: u64,
     session: u64,
     since_ms: i64,
-    d1: u64,
+    last_24h: u64,
     total: u64,
     rejected: u64,
-    announced_d1: u64,
+    announced_24h: u64,
     announced_total: u64,
 }
 
@@ -403,10 +403,10 @@ impl Sessions {
                 "SELECT countIf({open} AND method = 'live') AS live, countIf({open} AND method != 'live') AS history, \
                    argMaxIf(id, started, {open} AND method = 'live') AS session, \
                    toUnixTimestamp64Milli(maxIf(started, {open} AND method = 'live')) AS since_ms, \
-                   sumIf(found, {day} AND method != 'neg') AS d1, \
+                   sumIf(found, {day} AND method != 'neg') AS last_24h, \
                    sumIf(found, status != 'open' AND method != 'neg') AS total, \
                    sumIf(arraySum(mapValues(rejected)), status != 'open') AS rejected, \
-                   sumIf(found, {day} AND method = 'neg') AS announced_d1, \
+                   sumIf(found, {day} AND method = 'neg') AS announced_24h, \
                    sumIf(found, status != 'open' AND method = 'neg') AS announced_total \
                  FROM bb.session WHERE relay = ?"
             ))
@@ -431,13 +431,13 @@ impl Sessions {
         }
     }
 
-    fn copies(&self) -> Copies {
-        Copies {
-            d1: self.d1,
+    fn received(&self) -> Received {
+        Received {
+            last_24h: self.last_24h,
             total: self.total,
             rejected: self.rejected,
             announced: Announced {
-                d1: self.announced_d1,
+                last_24h: self.announced_24h,
                 total: self.announced_total,
             },
         }

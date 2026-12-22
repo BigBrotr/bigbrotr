@@ -10,12 +10,12 @@
       "p95_ms": null,
       "max_ms": null,
       "missing": {
-        "kind": "not recorded",
-        "k_band": "not recorded",
-        "events": "not recorded",
-        "p50_ms": "not recorded",
-        "p95_ms": "not recorded",
-        "max_ms": "not recorded"
+        "kind": "not_recorded",
+        "k_band": "not_recorded",
+        "events": "not_recorded",
+        "p50_ms": "not_recorded",
+        "p95_ms": "not_recorded",
+        "max_ms": "not_recorded"
       }
     },
     {

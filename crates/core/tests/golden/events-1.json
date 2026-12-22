@@ -11,9 +11,9 @@
       "sig": "a8d53343ff5c50c67a9be64afbdf892857aa14cf9a5eccaba865f9d0b0f3e0e87253947858ee48be75873d4203a08e85c70733bd5f719a051ee37e3ec832277b",
       "level": "full",
       "marks": {
-        "deleted": false,
+        "deletion_requested": false,
         "expired": false,
-        "vanished": false,
+        "vanish_requested": false,
         "replaced": false
       }
     },
@@ -36,9 +36,9 @@
       "sig": "1a26f3c041b7a011147fba838553109abe0a91ed7c90ba3374454e60f3d34d709403798fd869f4d46ed28e05c176e5c9c1de94e302e8d83086d0e638faeb2107",
       "level": "full",
       "marks": {
-        "deleted": false,
+        "deletion_requested": false,
         "expired": false,
-        "vanished": false,
+        "vanish_requested": false,
         "replaced": false
       }
     }

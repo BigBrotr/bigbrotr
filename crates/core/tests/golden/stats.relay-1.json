@@ -20,7 +20,7 @@
       "events": 15220456
     }
   ],
-  "seen_only_here": [
+  "seen_on_no_other": [
     {
       "month": "2026-11",
       "events": 152816,
@@ -32,7 +32,7 @@
       },
       "relays_covered": 1294,
       "relays_collected": 1482,
-      "weighted_ratio": 0.91,
+      "weighted_share": 0.91,
       "low_coverage": false
     }
   ],

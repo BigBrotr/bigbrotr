@@ -116,8 +116,8 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         sort: match args.sort {
             Some(Sort::Events30d) | None => lookup::Sort::Events30d,
             Some(Sort::Url) => lookup::Sort::Url,
-            Some(Sort::OpenMsP50) => lookup::Sort::OpenMsP50,
-            Some(Sort::LastCheck) => lookup::Sort::LastCheck,
+            Some(Sort::OpenP50Ms) => lookup::Sort::OpenP50Ms,
+            Some(Sort::LastCheckMs) => lookup::Sort::LastCheckMs,
         },
     }
 }

@@ -221,7 +221,7 @@ pub(super) async fn answers(
         .collect()
 }
 
-/// The presence summary of `answers`: the four words over the collected relays, `unknown` by reason; `stopped` is
+/// The presence summary of `answers`: the four words over the collected relays, `unknown` by reason; `gone` is
 /// `null` before the audit (v0.5).
 pub(super) fn summary(answers: &[Answer]) -> Result<Presence, LookupError> {
     let mut c = PresenceCounts {
@@ -229,9 +229,9 @@ pub(super) fn summary(answers: &[Answer]) -> Result<Presence, LookupError> {
         served: 0,
         announced: 0,
         absent: 0,
-        stopped: None,
+        gone: None,
         unknown: 0,
-        stopped_by_cause: None,
+        gone_by_cause: None,
         unknown_by_reason: UnknownByReason {
             not_asked: 0,
             refused: 0,

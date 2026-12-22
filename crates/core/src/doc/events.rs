@@ -9,7 +9,7 @@ use super::{EventBody, Marks, Missing, Page, Stored};
 format_word!(EventsFormat, "bigbrotr.events/1");
 
 /// A page of events. When every kind of the filter is stored at `skip`, `items` and `next` are null and `missing`
-/// is `{"items": "not collected"}`: an empty list would read as "none exist".
+/// is `{"items": "not_collected"}`: an empty list would read as "none exist".
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EventsDoc {
     pub format: EventsFormat,

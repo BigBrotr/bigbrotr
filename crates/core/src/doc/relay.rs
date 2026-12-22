@@ -8,7 +8,7 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{CheckStatus, Health, Missing, Network, RelayState, StoppedByCause};
+use super::{CheckStatus, GoneByCause, Health, Missing, Network, RelayState};
 use crate::relay_state::{CheckReason, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
@@ -75,7 +75,7 @@ pub struct RelayItem {
     /// The NIPs whose behaviour this installation saw.
     pub tested_nips: Vec<u16>,
     /// The median `ms` of the `ok` census `open` checks of the last 24 h.
-    pub open_ms_p50: Option<u64>,
+    pub open_p50_ms: Option<u64>,
     pub last_check_ms: Option<i64>,
     /// The reason of the latest check that ran when it is `fail` or `unknown`.
     pub last_check_reason: Option<String>,
@@ -85,7 +85,7 @@ pub struct RelayItem {
     /// Seen by this installation in the last 30 days (v0.4).
     pub events_30d: Option<u64>,
     /// v0.4.
-    pub seen_only_here: Option<SeenOnlyHere>,
+    pub seen_on_no_other: Option<SeenOnNoOther>,
     /// v0.5.
     pub removals: Option<Removals>,
     /// Null for a relay that is not collected or was never asked.
@@ -99,7 +99,7 @@ pub struct RelayItem {
 /// The events of the last complete month seen on this relay and on no other collected relay, with the coverage of
 /// the month (docs/spec/api.md#denominators).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SeenOnlyHere {
+pub struct SeenOnNoOther {
     /// `YYYY-MM`.
     pub month: String,
     pub events: u64,
@@ -109,7 +109,7 @@ pub struct SeenOnlyHere {
     pub relays_covered: u64,
     pub relays_collected: u64,
     /// Null when the collected relays have no events in the 3 months before (docs/spec/statistics.md#coverage).
-    pub weighted_ratio: Option<f64>,
+    pub weighted_share: Option<f64>,
     pub low_coverage: bool,
 }
 
@@ -151,7 +151,7 @@ pub struct Removals(RemovalFields);
 impl Removals {
     /// The removals of `month`: the copies gone by cause, the `back` transitions and the ids audited, with
     /// `unexplained_share` = `unexplained / audited`, null when `audited` is 0.
-    pub fn new(month: String, gone: &StoppedByCause, back: u64, audited: u64) -> Removals {
+    pub fn new(month: String, gone: &GoneByCause, back: u64, audited: u64) -> Removals {
         Removals(RemovalFields {
             month,
             retention: gone.retention,
@@ -209,8 +209,8 @@ impl TryFrom<RemovalFields> for Removals {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct History {
     /// The oldest `created_at` covered by an `ok` session; null with none.
-    pub from: Option<u64>,
-    pub covered_ratio: f64,
+    pub t_from: Option<u64>,
+    pub covered_share: f64,
     /// The status of the latest closed history session.
     pub last_status: Status,
 }
@@ -261,7 +261,7 @@ pub struct RelayDoc {
     pub pace: Option<Pace>,
     /// Null for a relay that is not collected.
     pub live: Option<Live>,
-    pub copies: Copies,
+    pub received: Received,
     pub alerts: Vec<RelayAlert>,
     pub latest: Latest,
     pub tested_nips: Vec<u16>,
@@ -285,7 +285,7 @@ pub struct Discovered {
 /// The refusals of the relay in 7 days and the pause in force (docs/spec/census.md#refused).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Refused {
-    pub window: String,
+    pub last: String,
     pub count: u64,
     pub last_ms: Option<i64>,
     pub paused_until_ms: Option<i64>,
@@ -310,7 +310,7 @@ pub struct RefusedAnswer {
 /// The `limited` rounds of the relay in the window as given; `Limited::try_from` checks them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LimitedRounds {
-    pub window: String,
+    pub last: String,
     /// The rounds whose outcome is `limited` (docs/spec/census.md#health-evidence).
     pub count: u64,
     /// The answer of the last of them; null with `count` 0.
@@ -465,9 +465,9 @@ pub struct Sockets {
 
 /// The copies the relay sent, from its closed sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Copies {
+pub struct Received {
     /// `found` of its `live` and `req` sessions that ended in the last 24 h.
-    pub d1: u64,
+    pub last_24h: u64,
     pub total: u64,
     pub rejected: u64,
     /// `found` of its `neg` sessions: ids listed, never sent, so never copies.
@@ -476,7 +476,7 @@ pub struct Copies {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Announced {
-    pub d1: u64,
+    pub last_24h: u64,
     pub total: u64,
 }
 
@@ -830,10 +830,10 @@ pub struct GeoCheck {
 /// The medians of the census checks of the window, from this installation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Latency {
-    pub window: String,
+    pub last: String,
     pub checks: u64,
-    pub open_ms_p50: Option<u64>,
-    pub read_ms_p50: Option<u64>,
+    pub open_p50_ms: Option<u64>,
+    pub read_p50_ms: Option<u64>,
     pub vantage: Vantage,
 }
 
@@ -858,14 +858,14 @@ pub struct HealthDay {
     pub failed: u32,
     pub refused: u32,
     pub unknown: u32,
-    pub open_ms_p50: Option<u64>,
-    pub read_ms_p50: Option<u64>,
+    pub open_p50_ms: Option<u64>,
+    pub read_p50_ms: Option<u64>,
 }
 
 /// Census rounds over the window by outcome: counts, never an uptime percentage.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OpenSuccess {
-    pub window: String,
+    pub last: String,
     pub attempted: u64,
     pub ok: u64,
     pub limited: u64,
@@ -877,7 +877,7 @@ pub struct OpenSuccess {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Collection {
     pub events_30d: u64,
-    pub seen_only_here: Option<SeenOnlyHere>,
+    pub seen_on_no_other: Option<SeenOnNoOther>,
     pub removals: Option<Removals>,
     pub history: Option<History>,
     /// New (event, relay) pairs per `created_at` day, the last 30 days.

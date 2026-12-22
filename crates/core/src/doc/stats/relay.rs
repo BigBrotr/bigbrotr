@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use super::overlap::Form;
 use super::relay_reach::RelayReach;
-use crate::doc::{Answer, DayEvents, Missing, Removals, SeenOnlyHere};
+use crate::doc::{Answer, DayEvents, Missing, Removals, SeenOnNoOther};
 
 format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
 
-/// The statistics of one relay: events per day, kinds per month, seen only here, and the relays that also hold its
+/// The statistics of one relay: events per day, kinds per month, seen on no other relay, and the relays that also hold its
 /// events.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsRelayDoc {
@@ -21,16 +21,16 @@ pub struct StatsRelayDoc {
     pub since: String,
     pub days: Vec<DayEvents>,
     pub kinds: Vec<KindMonth>,
-    /// Null with `not kept per insert day` in an answer whose `as_of` is before the current cut (docs/spec/api.md#cut).
-    pub seen_only_here: Option<Vec<SeenOnlyHere>>,
+    /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut (docs/spec/api.md#cut).
+    pub seen_on_no_other: Option<Vec<SeenOnNoOther>>,
     /// The arrival delay of copies on this relay, measured from this host (`relay_lag`); null before v0.5.
     pub arrival_delay: Option<Vec<ArrivalDelay>>,
     /// The copies that the relay stopped serving, by removal cause (`relay_removal_month`); null before v0.5.
     pub removals: Option<Vec<Removals>>,
-    /// The pairs of this relay, `relay` the other one; null as `seen_only_here`: `overlap` keeps only its last state.
+    /// The pairs of this relay, `relay` the other one; null as `seen_on_no_other`: `overlap` keeps only its last state.
     pub overlap: Option<Vec<RelayOverlap>>,
     /// The item of `stats.relay_reach` for this relay with the default read parameters; null before v0.10, and as
-    /// `seen_only_here`: `relay_reach` has no insert day.
+    /// `seen_on_no_other`: `relay_reach` has no insert day.
     pub reach: Option<RelayReach>,
     pub missing: Missing,
     #[serde(flatten)]

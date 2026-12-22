@@ -11,7 +11,7 @@ format_word!(CountFormat, "bigbrotr.count/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CountDoc {
     pub format: CountFormat,
-    /// Null when every kind of the filter is stored at `skip`, with `missing` `{"count": "not collected"}`.
+    /// Null when every kind of the filter is stored at `skip`, with `missing` `{"count": "not_collected"}`.
     pub count: Option<u64>,
     /// How it was counted: `distinct ids, <path> path` on a key range, or the statistics table (`stats.events`).
     pub basis: String,

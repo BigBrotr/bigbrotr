@@ -427,7 +427,7 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
             reason("removed")
         )
     );
-    assert_eq!((c.stopped, c.stopped_by_cause.clone()), (None, None));
+    assert_eq!((c.gone, c.gone_by_cause.clone()), (None, None));
     // lookup::presence, the one answer of a relay, on every sixth relay, others than those above
     for (i, (relay, a)) in want.iter().enumerate() {
         if (i + n + 3).is_multiple_of(6) {

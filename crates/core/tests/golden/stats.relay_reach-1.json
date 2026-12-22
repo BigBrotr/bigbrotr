@@ -11,8 +11,8 @@
       "refused_s": 0,
       "availability": 1.0,
       "checks": 1391,
-      "open_ms_p50": 96,
-      "read_ms_p50": 140,
+      "open_p50_ms": 96,
+      "read_p50_ms": 140,
       "latency_values": 1389
     },
     {
@@ -25,8 +25,8 @@
       "refused_s": 0,
       "availability": 0.9978448275862069,
       "checks": 1390,
-      "open_ms_p50": 104,
-      "read_ms_p50": 150,
+      "open_p50_ms": 104,
+      "read_p50_ms": 150,
       "latency_values": 1387
     },
     {
@@ -39,8 +39,8 @@
       "refused_s": 0,
       "availability": null,
       "checks": 3,
-      "open_ms_p50": 210,
-      "read_ms_p50": 260,
+      "open_p50_ms": 210,
+      "read_p50_ms": 260,
       "latency_values": 3
     },
     {
@@ -53,8 +53,8 @@
       "refused_s": 2505600,
       "availability": null,
       "checks": 1388,
-      "open_ms_p50": null,
-      "read_ms_p50": null,
+      "open_p50_ms": null,
+      "read_p50_ms": null,
       "latency_values": 0
     }
   ],

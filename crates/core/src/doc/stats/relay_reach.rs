@@ -22,7 +22,7 @@ sentence!(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayReachDocFields {
     pub format: RelayReachFormat,
-    /// By `availability`, highest first, then `relay`; a relay not measured last. Null with `not measured` in
+    /// By `availability`, highest first, then `relay`; a relay not measured last. Null with `not_measured` in
     /// `missing` when the census is off.
     pub items: Option<Vec<RelayReach>>,
     pub meaning: RelayReachMeaning,
@@ -135,9 +135,9 @@ pub struct RelayReach {
     /// The census `open` checks of the window that ran.
     pub checks: u64,
     /// The median of the census `open` times; null with no value.
-    pub open_ms_p50: Option<u32>,
+    pub open_p50_ms: Option<u32>,
     /// The median of the times from the REQ to the first EVENT or EOSE; null with no value.
-    pub read_ms_p50: Option<u32>,
+    pub read_p50_ms: Option<u32>,
     /// The values of the medians.
     pub latency_values: u64,
 }

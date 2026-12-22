@@ -743,11 +743,7 @@ A reader scans a page of numbers. Words that repeat beside every number are skip
 | `msat_p50` | `msat_median` |
 | `relay_a`, `relay_b` (the parameters of the overlap) | `a`, `b` |
 | `reachable_share`, `sort=reachable_share`, `measured_s` | `availability`, `sort=availability`, `judged_s` |
-| `open_p50_ms`, `read_p50_ms` | `open_ms_p50`, `read_ms_p50` |
-| `received.last_24h` | `copies.d1` |
-| `seen_on_no_other`, `collection.seen_on_no_other` | `seen_only_here`, `collection.seen_only_here` |
-| `presence.gone`, `gone_by_cause`, `transitions[].change` | `presence.stopped`, `stopped_by_cause`, `transitions[].state` |
-| `marks.deletion_requested`, `marks.vanish_requested` | `marks.deleted`, `marks.vanished` |
+| `transitions[].change` | `transitions[].state` |
 | `seen`, `expected`, `share` with `"last": "90d"` | `seen_90d`, `expected_90d`, `share_90d` |
 | `deletion_request {id, created_at}`, `declared_since`, `first_insert_day` of an item of `found_on` | no field yet |
 | the `missing` word `over_budget` | no word yet |
