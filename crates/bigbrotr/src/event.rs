@@ -215,15 +215,18 @@ fn hex(id: &EventId) -> String {
 /// (docs/spec/security.md#output); an id is printed from its decoded bytes.
 fn refused(e: &LookupError, input: &Input) -> Failure {
     match e {
-        LookupError::NotFound => Failure::not_found(
-            match input {
-                Input::Address(_) => Sought::Coordinate,
-                _ => Sought::Event,
-            },
-            "not found: no event with this id in the record".into(),
-            "an event of a skipped kind, or of a removed period, is never found".into(),
-            Vec::new(),
-        ),
+        LookupError::NotFound => {
+            let (what, by) = match input {
+                Input::Address(_) => (Sought::Coordinate, "coordinate"),
+                _ => (Sought::Event, "id"),
+            };
+            Failure::not_found(
+                what,
+                format!("not found: no event with this {by} in the record"),
+                "an event of a skipped kind, or of a removed period, is never found".into(),
+                Vec::new(),
+            )
+        }
         LookupError::IndexIncomplete => {
             let scan = match input {
                 Input::Event(id) | Input::Hex(id) => {

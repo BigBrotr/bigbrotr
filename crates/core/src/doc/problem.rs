@@ -71,7 +71,7 @@ problem_types! {
     RelayTimeout = "relay-timeout", 504;
     RelayRefused = "relay-refused", 429;
     HostPaused = "host-paused", 429;
-    BudgetSpent = "budget-spent", 429;
+    ProbeLimit = "probe-limit", 429;
     Interrupted = "interrupted", 499;
     BackupRefused = "backup-refused", 400;
     PruneRefused = "prune-refused", 400;

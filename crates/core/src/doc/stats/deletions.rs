@@ -57,7 +57,7 @@ pub struct Targets {
 /// The current winners of `current` that a request marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Marked {
-    pub deleted_by_id: u64,
-    pub deleted_by_address: u64,
-    pub vanished: u64,
+    pub deletion_requested_by_id: u64,
+    pub deletion_requested_by_coordinate: u64,
+    pub vanish_requested: u64,
 }

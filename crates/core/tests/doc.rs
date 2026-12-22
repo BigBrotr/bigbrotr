@@ -618,6 +618,19 @@ fn v04_names_of_the_vocabulary() {
         ("stats.replication", "/items/0", "relays_min", "relays_from"),
         ("stats.replication", "/items/0", "relays_max", "relays_to"),
         ("stats.deletions", "/targets", "coordinate", "address"),
+        (
+            "stats.deletions",
+            "/marked",
+            "deletion_requested_by_id",
+            "deleted_by_id",
+        ),
+        (
+            "stats.deletions",
+            "/marked",
+            "deletion_requested_by_coordinate",
+            "deleted_by_address",
+        ),
+        ("stats.deletions", "/marked", "vanish_requested", "vanished"),
         ("stats.relay", "", "seen_on_no_other", "seen_only_here"),
         ("stats.arrival_spread", "/items/1/p50_ms", "from_ms", "from"),
         ("stats.arrival_spread", "/items/1/max_ms", "to_ms", "to"),
@@ -833,8 +846,8 @@ fn optional_keys_of_the_convention() -> Vec<String> {
 }
 
 /// Property: in every document of the event, the relays, the counts, the author, the coverage and the statistics a key
-/// that can hold `null` is always there, so its schema requires it, and the optional keys are those of the convention: a document without a key that is `null` in
-/// it fails its schema.
+/// that can hold `null` is always there, so its schema requires it, and the optional keys are those of the convention: a
+/// document without a key that is `null` in it fails its schema.
 /// Source of truth: the list of optional keys in api.md#conventions, "Unknown is not zero", parsed here.
 #[test]
 fn no_value_absent_zero() {
@@ -1005,9 +1018,9 @@ fn string_paths(value: &Value, at: &str, out: &mut Vec<String>) {
 }
 
 /// Property: every value of a closed list in the golden documents of the event, the relays, the counts, the author, the
-/// coverage and the statistics is a value of that list, written as a snake_case token; a check reason and a state reason keep their hyphens. A value that no list has
-/// is refused by the type and by the schema wherever the field has the type of its list; the fields that hold the
-/// text of a row are named here.
+/// coverage and the statistics is a value of that list, written as a snake_case token; a check reason and a state reason
+/// keep their hyphens. A value that no list has is refused by the type and by the schema wherever the field has the type
+/// of its list; the fields that hold the text of a row are named here.
 /// Source of truth: the table of docs/spec/README.md#closed-lists, parsed here.
 #[test]
 fn closed_lists_are_tokens() {

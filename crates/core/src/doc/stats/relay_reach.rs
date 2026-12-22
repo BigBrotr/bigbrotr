@@ -90,7 +90,7 @@ impl TryFrom<RelayReachDocFields> for RelayReachDoc {
 pub struct RelayReachParams {
     /// The window: this many closed days; start value 30.
     pub days: u32,
-    /// An reachable_share needs at least this many checks; start value 5.
+    /// A `reachable_share` needs at least this many checks; start value 5.
     pub min_checks: u64,
     /// The one network of the items; absent when the answer has every network.
     #[serde(default, skip_serializing_if = "Option::is_none")]

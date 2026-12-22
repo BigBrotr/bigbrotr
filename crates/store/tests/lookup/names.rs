@@ -27,7 +27,7 @@ async fn numbers(db: &TempDb, select: &str) -> Vec<u64> {
 // record: `insert_day`, the marks, the presence words with `gone` and `gone_by_cause`, which hold `null` and never 0
 // while no audit runs (v0.5), `received` with its `last_24h`, the medians `open_p50_ms` and `read_p50_ms`, `last` of
 // each span, the socket word of the row, and the tokens of `missing`; no name of before is in either text. The
-// replaced version of an address carries its mark, and the current one does not; a relay with no session has counts
+// replaced version of a coordinate carries its mark, and the current one does not; a relay with no session has counts
 // of 0 and a relay that is not collected `null` with `not_collected`.
 // Source of truth: docs/spec/README.md#vocabulary for the names, and the SQL below on the rows of the fixture.
 #[tokio::test]
@@ -39,16 +39,16 @@ async fn documents_with_vocabulary_names() {
         .collect();
     registry(&db, &relays).await;
 
-    // Two versions of one address: the older is replaced. Relay 1 served it live, 2 announced it, an ok session of 3
+    // Two versions of one coordinate: the older is replaced. Relay 1 served it live, 2 announced it, an ok session of 3
     // covered its time without it, a session of 4 asked another time.
     let author = hex_of(3, 1);
     let created = u64::try_from(NOW / 1000 - 9 * 86_400).unwrap();
-    let address = |n: u64, at: u64| {
+    let version = |n: u64, at: u64| {
         let mut e = Ev::new(&hex_of(4, n), &author, 30_023, at);
         e.tags = vec![vec!["d".to_owned(), "names".to_owned()]];
         e
     };
-    let (old, new) = (address(1, created), address(2, created + 60));
+    let (old, new) = (version(1, created), version(2, created + 60));
     let seen = NOW - 8 * DAY;
     let rec = Rec {
         events: vec![old.clone(), new.clone()],

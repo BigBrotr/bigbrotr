@@ -9,9 +9,9 @@
     "vanish": 39
   },
   "marked": {
-    "deleted_by_id": 6120,
-    "deleted_by_address": 51877,
-    "vanished": 1204
+    "deletion_requested_by_id": 6120,
+    "deletion_requested_by_coordinate": 51877,
+    "vanish_requested": 1204
   },
   "items": [
     {

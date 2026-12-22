@@ -445,7 +445,7 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
                 (url.to_string(), CONNECTIONS_PER_RELAY)
             };
             ProblemDoc::new(
-                ProblemType::BudgetSpent,
+                ProblemType::ProbeLimit,
                 format!("{who} had its {n} new connections of this hour"),
                 format!(
                     "collect, the census and the CLI share them in each UTC hour (docs/spec/collect.md#limits); the \
