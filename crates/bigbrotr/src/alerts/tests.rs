@@ -206,12 +206,14 @@ const BY_HAND: [(&str, Edit, Edit); 6] = [
         |i| {
             i.backup = Some(Backup {
                 age_ms: Some(26 * 3_600_000),
+                none_done: false,
                 chain_bad: None,
             })
         },
         |i| {
             i.backup = Some(Backup {
                 age_ms: Some(26 * 3_600_000 + 1),
+                none_done: false,
                 chain_bad: None,
             })
         },
@@ -231,12 +233,14 @@ const BY_HAND: [(&str, Edit, Edit); 6] = [
         |i| {
             i.backup = Some(Backup {
                 age_ms: Some(0),
+                none_done: false,
                 chain_bad: Some(0),
             })
         },
         |i| {
             i.backup = Some(Backup {
                 age_ms: Some(0),
+                none_done: false,
                 chain_bad: Some(1),
             })
         },

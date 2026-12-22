@@ -525,6 +525,7 @@ async fn notify_has_no_relay_bytes() {
     let beside = Beside {
         backup: Some(Backup {
             age_ms: Some(27 * 3_600_000),
+            none_done: false,
             chain_bad: None,
         }),
         ..Beside::default()
