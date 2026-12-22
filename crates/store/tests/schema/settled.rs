@@ -265,11 +265,16 @@ fn compare_maps(
 /// the same way. Compared: the engine with its arguments, the sorting key, the primary key, the partition expression,
 /// the settings (index granularity, fsync, storage policy, merges), the data skipping indexes, and per column the type
 /// (with the enum values), the default and the codec; a dictionary by its whole definition. A column of `md` with a
-/// `DEFAULT` that the migrated table lacks is an additive column of a later stage, not built yet.
-async fn differences(db: &TempDb, md: &str) -> Vec<String> {
-    let migrated = tables(db.clickhouse(), db.name()).await;
-    let migrated_dictionaries = dictionaries(db.clickhouse(), db.name()).await;
+/// `DEFAULT` that the migrated table lacks is an additive column of a later stage, not built yet. With `changed_from`,
+/// only the objects whose text differs between it and `md` are built and compared.
+async fn differences(db: &TempDb, md: &str, changed_from: Option<&str>) -> Vec<String> {
+    let mut migrated = tables(db.clickhouse(), db.name()).await;
+    let mut migrated_dictionaries = dictionaries(db.clickhouse(), db.name()).await;
     let ddl = data_md_objects(md);
+    if let Some(from) = changed_from.map(data_md_objects) {
+        migrated.retain(|name, _| ddl.get(name) != from.get(name));
+        migrated_dictionaries.retain(|name, _| ddl.get(name) != from.get(name));
+    }
     let spec_db = TempDb::unmigrated().await;
     let mut out = Vec::new();
     for name in migrated.keys().chain(migrated_dictionaries.keys()) {
@@ -428,7 +433,7 @@ const V04: [&str; 26] = [
 async fn tables_match_data_md() {
     let db = TempDb::new().await;
     let md = spec_md();
-    assert_eq!(differences(&db, &md).await, Vec::<String>::new());
+    assert_eq!(differences(&db, &md, None).await, Vec::<String>::new());
 
     let objects: Vec<String> = db
         .clickhouse()
@@ -575,7 +580,8 @@ async fn tables_match_data_md() {
         ),
     ] {
         assert_eq!(md.matches(from).count(), 1, "{from}");
-        assert_eq!(differences(&db, &md.replacen(from, to, 1)).await, found);
+        let changed = md.replacen(from, to, 1);
+        assert_eq!(differences(&db, &changed, Some(&md)).await, found);
     }
 
     // PostgreSQL: the same, from the catalog of both databases.
