@@ -1477,30 +1477,22 @@ mod tests {
             Some(Ok(seeds)),
         );
         std::fs::remove_file(&path).unwrap();
-        checked.valid.unwrap()
+        let errors: Vec<&str> = checked.errors.iter().map(|f| f.message.as_str()).collect();
+        checked.valid.unwrap_or_else(|| panic!("{errors:?}"))
     }
 
     // Property: each run of the role, the first or one after a pause, starts its tally with none of the state that the
     // run before told of itself: a window that the runner of the run before left open is gone from the stage summary
-    // once the run has paused, as no part of this run (no relay, `since = "none"`) opens one. Restricted: a prune holds
-    // `prune_pause` from the start, so the run pauses at its first tick. Failing input (#2164, the review of #658): a
-    // `once` that took `self.tally.clone()` showed the window of the run before as `history.open_from`. Source of
-    // truth: docs/spec/cli.md#status (`history.open_from`: the oldest open window of the run), the doc of
-    // `stages::Run`; the window by hand.
+    // once the run has paused, as no part of this run (no relay, `since = "none"`) opens one. Restricted: a prune takes
+    // `prune_pause` once the start holds its locks, so the run pauses at a tick of its governor. Failing input (#2164,
+    // the review of #658): a `once` that took `self.tally.clone()` showed the window of the run before as
+    // `history.open_from`. Source of truth: docs/spec/cli.md#status (`history.open_from`: the oldest open window of the
+    // run), the doc of `stages::Run`; the window by hand.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn run_after_a_pause_starts_a_new_tally() {
+        const LIVE_ONLY: &str = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"none\"\n\n[resources]\nmemory = \"8GB\"\n";
         let db = TempDb::new().await;
-        db.postgres()
-            .execute(
-                "SELECT pg_advisory_lock(hashtext('prune_pause')::bigint)",
-                &[],
-            )
-            .await
-            .unwrap();
-        let (config, derived) = checked_of(
-            "next-run",
-            "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"none\"\n",
-        );
+        let (config, derived) = checked_of("next-run", LIVE_ONLY);
         let (_, handles) = crate::metrics::registry();
         let tally = stages::Tally::new(crate::date::now_ms(), "none", derived.split.collect);
         // What the runner of a run before the pause told: one open window, of November 2026.
@@ -1537,15 +1529,36 @@ mod tests {
                 clock: Arc::new(SystemTime::now),
             },
             tally: tally.clone(),
-            logged: logged_of(
-                "next-run-logged",
-                "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"none\"\n",
-            ),
+            logged: logged_of("next-run-logged", LIVE_ONLY),
             handles: &handles,
             resolver: Arc::new(Resolver::new().unwrap()),
         };
+        // The prune takes `prune_pause` after the start read it free: a start waits while it is held. The fact is the
+        // connection of the schema lock, which the start opens after that read; the poll has no wall-clock bound.
+        let prune = async {
+            let held = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                        AND application_name = 'bigbrotr collect'";
+            while db
+                .postgres()
+                .query_one(held, &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+                == 0
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            db.postgres()
+                .execute(
+                    "SELECT pg_advisory_lock(hashtext('prune_pause')::bigint)",
+                    &[],
+                )
+                .await
+                .unwrap();
+        };
         let mut signals = Signals::new().unwrap();
-        match Box::pin(inputs.once(&mut signals)).await {
+        let (end, ()) = tokio::join!(Box::pin(inputs.once(&mut signals)), prune);
+        match end {
             Ok(Outcome::Paused) => {}
             Ok(_) => panic!("another outcome"),
             Err(Ended::Store(e)) => panic!("{e}"),

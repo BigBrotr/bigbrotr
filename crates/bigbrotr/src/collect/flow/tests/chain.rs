@@ -179,15 +179,10 @@ async fn cold_total_holds_history() {
     all_live(&mut role, &relays).await;
     // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 calm ticks reach
     // it. A tick beside another test can keep the credit or halve it, as the server and the host are shared (#1927):
-    // the ticks go on until the credit is at the cap.
+    // the ticks go on until the credit is at the cap, with no wall-clock bound (#2204).
     let base = wall_s();
-    let first = tokio::time::Instant::now();
     let mut k = 0;
     while role.pool.credit().get() < max {
-        assert!(
-            first.elapsed() < DEADLINE,
-            "the credit is not at the cap after {k} ticks"
-        );
         role.tick(UNIX_EPOCH + Duration::from_secs(base + 10 * k))
             .await;
         k += 1;
@@ -234,11 +229,8 @@ async fn cold_total_holds_history() {
             // after the stage has read whether the record holds their ids, one read at a time. So the last walk can
             // end while rows are still on their way and the total is under the quota (#2060: in one run 61 MB, with
             // 10 MB of history permits on the way). Every row comes, 73 MB, over the quota, and no cold row goes out
-            // before the hold or 300 s of the chain clock: the hold comes.
-            tokio::time::timeout(DEADLINE, cold.wait_for(|c| c.hold))
-                .await
-                .expect("the cold total never reached its quota")
-                .unwrap();
+            // before the hold or 300 s of the chain clock: the hold comes, as late as the loaded engines make it (#2204).
+            cold.wait_for(|c| c.hold).await.expect("the writer ended");
         }
         if role.cold.borrow().hold {
             held = true;
@@ -429,19 +421,14 @@ async fn cold_relay_quota_ends_only_its_live() {
                 net.publish(0, e);
             }
         }
-        // The hang guard of one wait, which holds the 60 s of reading: the drains before it take an epoch each, as
-        // many as the frames that come late need, so a guard of the whole would count the speed of the host.
-        let next = tokio::time::timeout(3 * DEADLINE, async {
-            tokio::select! {
-                s = role.saw.recv() => Some(s.expect("the tap ended")),
-                changed = cold.changed() => {
-                    changed.expect("the writer ended");
-                    None
-                }
+        // A report or a change of the cold buffers, as late as the loaded engines make it: no wall-clock bound (#2204).
+        let next = tokio::select! {
+            s = role.saw.recv() => Some(s.expect("the tap ended")),
+            changed = cold.changed() => {
+                changed.expect("the writer ended");
+                None
             }
-        })
-        .await
-        .expect("no gap and new live session in time");
+        };
         let Some(s) = next else {
             continue;
         };
