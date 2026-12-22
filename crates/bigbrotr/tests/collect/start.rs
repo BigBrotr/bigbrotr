@@ -30,7 +30,7 @@ use super::{
     live_only, live_pos, pairs, recovery_since, relay_ids, w_ms,
 };
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

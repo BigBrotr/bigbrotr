@@ -1572,7 +1572,7 @@ async fn lost_schema_lock_taken_again() {
     match asked.expect("no ask in time") {
         Ok(Asked::Lost(why)) => assert!(
             why.starts_with("the schema changed, or cannot be read, while the lock was lost: ")
-                && why.contains(&later.to_string()),
+                && why.contains(&format!("{later:04}")),
             "{why}"
         ),
         asked => panic!("{asked:?}"),
@@ -1773,10 +1773,9 @@ async fn status_rows_tick() {
         role.live(*relay, Status::Open).await;
     }
     let first = relays[0].0;
-    for e in synthetic_at(5, wall_s()) {
-        net.publish(0, e);
-    }
-    reached("the live events reach the actor", || async {
+    // One event here and at each step below: once the actor read it, no later one changes the snapshot.
+    net.publish(0, synthetic_at(1, wall_s()).remove(0));
+    reached("the live event reaches the actor", || async {
         role.status(first).live_event_at_ms.is_some()
     })
     .await;
@@ -1801,22 +1800,25 @@ async fn status_rows_tick() {
     .await;
     role.board.wanted(first, 7);
 
-    // A tick between two equal snapshots wrote exactly them.
+    // Two ticks between two equal snapshots: the first wrote exactly them, the second had nothing to write. The live
+    // rate of an actor changes with no event, at the end of its span of 10 s, so the pair is tried again until no
+    // change falls into it.
     let mut s = wall_s();
-    let (at, quiet, cold) = loop {
+    let (at, quiet, cold, rows) = loop {
         let before = (role.snapshots(), role.cold.borrow().clone());
-        s += 10;
-        let at = UNIX_EPOCH + Duration::from_secs(s);
+        let at = UNIX_EPOCH + Duration::from_secs(s + 10);
+        s += 20;
         role.tick(at).await;
+        let rows = status_rows(&db).await;
+        role.tick(UNIX_EPOCH + Duration::from_secs(s)).await;
         if (role.snapshots(), role.cold.borrow().clone()) == before {
-            break (at, before.0, before.1);
+            break (at, before.0, before.1, rows);
         }
         assert!(
-            s < wall_s() + 100,
-            "the snapshots never stayed equal over a tick"
+            s < wall_s() + 200,
+            "the snapshots never stayed equal over two ticks"
         );
     };
-    let rows = status_rows(&db).await;
     // A row whose values did not change at the last tick keeps the time of the tick that wrote them.
     let mut written = BTreeMap::new();
     for (relay, snapshot) in &quiet {
@@ -1846,10 +1848,9 @@ async fn status_rows_tick() {
     }
 
     // A quiet tick writes no row.
-    role.tick(UNIX_EPOCH + Duration::from_secs(s + 10)).await;
-    assert_eq!(role.snapshots(), quiet, "the relays did not stay quiet");
+    let rows = status_rows(&db).await;
     for (relay, _) in &relays {
-        assert_eq!(row_of(&status_rows(&db).await, *relay).at, written[relay]);
+        assert_eq!(row_of(&rows, *relay).at, written[relay]);
     }
 
     // The runner writes a probe under the lock of the rows; the next tick keeps it.
@@ -1864,15 +1865,13 @@ async fn status_rows_tick() {
         let _rows = role.board.write().await;
         db.store().write_probe(first, at, &probe).await.unwrap();
     }
-    for e in synthetic_at(2, wall_s() + 1) {
-        net.publish(0, e);
-    }
     let seen = role.status(first).live_event_at_ms;
+    net.publish(0, synthetic_at(1, wall_s() + 1).remove(0));
     reached("a new live event", || async {
         role.status(first).live_event_at_ms != seen
     })
     .await;
-    let later = UNIX_EPOCH + Duration::from_secs(s + 20);
+    let later = UNIX_EPOCH + Duration::from_secs(s + 10);
     role.tick(later).await;
     let row = row_of(&status_rows(&db).await, first);
     assert_eq!(row.at, later);
@@ -1891,15 +1890,13 @@ async fn status_rows_tick() {
         )
         .await
         .unwrap();
-    for e in synthetic_at(2, wall_s() + 2) {
-        net.publish(0, e);
-    }
     let seen = role.status(first).live_event_at_ms;
+    net.publish(0, synthetic_at(1, wall_s() + 2).remove(0));
     reached("a new live event", || async {
         role.status(first).live_event_at_ms != seen
     })
     .await;
-    let back = UNIX_EPOCH + Duration::from_secs(s + 30);
+    let back = UNIX_EPOCH + Duration::from_secs(s + 20);
     role.tick(back).await;
     let governor = rows::governor::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!(governor.at, back, "the governor row did not come back");
