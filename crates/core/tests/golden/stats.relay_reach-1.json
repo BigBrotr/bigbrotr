@@ -1,0 +1,85 @@
+{
+  "format": "bigbrotr.stats.relay_reach/1",
+  "items": [
+    {
+      "relay": "wss://relay.example.org",
+      "network": "clearnet",
+      "days": 30,
+      "reachable_s": 2505600,
+      "unreachable_s": 0,
+      "unknown_s": 86400,
+      "refused_s": 0,
+      "availability": 1.0,
+      "checks": 1391,
+      "open_ms_p50": 96,
+      "read_ms_p50": 140,
+      "latency_values": 1389
+    },
+    {
+      "relay": "wss://relay.example.com",
+      "network": "clearnet",
+      "days": 30,
+      "reachable_s": 2500200,
+      "unreachable_s": 5400,
+      "unknown_s": 86400,
+      "refused_s": 0,
+      "availability": 0.9978448275862069,
+      "checks": 1390,
+      "open_ms_p50": 104,
+      "read_ms_p50": 150,
+      "latency_values": 1387
+    },
+    {
+      "relay": "wss://new.example.net",
+      "network": "clearnet",
+      "days": 30,
+      "reachable_s": 5400,
+      "unreachable_s": 0,
+      "unknown_s": 2586600,
+      "refused_s": 0,
+      "availability": null,
+      "checks": 3,
+      "open_ms_p50": 210,
+      "read_ms_p50": 260,
+      "latency_values": 3
+    },
+    {
+      "relay": "wss://refusing.example.net",
+      "network": "clearnet",
+      "days": 30,
+      "reachable_s": 0,
+      "unreachable_s": 0,
+      "unknown_s": 86400,
+      "refused_s": 2505600,
+      "availability": null,
+      "checks": 1388,
+      "open_ms_p50": null,
+      "read_ms_p50": null,
+      "latency_values": 0
+    }
+  ],
+  "meaning": "Two numbers per relay, each from this installation, never combined into one score: availability, the reachable time over the judged time, and latency, the median of the census open and read times of the window.",
+  "params": {
+    "days": 30,
+    "min_checks": 5,
+    "network": "clearnet"
+  },
+  "missing": {},
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "cut": {
+    "ins_max": "2026-12-09",
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.10.0"
+  },
+  "cite": "bigbrotr 0.10.0 · relay-reach 2026-11-10..2026-12-09 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · days 30 · min_checks 5 · network clearnet · bigbrotr stats relay-reach --days 30 --min-checks 5 --network clearnet",
+  "next": null,
+  "plan": "stats.relay_reach",
+  "as_of_ms": 1796863312104
+}

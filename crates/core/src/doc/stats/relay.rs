@@ -1,12 +1,12 @@
 //! `bigbrotr.stats.relay/1`: the statistics of one relay, one object (`relay_day`, `relay_kind_month`,
-//! `seen_only_here`, `overlap`, and from v0.5 `relay_lag` and `relay_removal_month`). The reach comes in v0.10: `null`
-//! until then, with no shape before its source.
+//! `seen_only_here`, `overlap`, from v0.5 `relay_lag` and `relay_removal_month`, and from v0.10 `relay_reach`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::overlap::Form;
-use crate::doc::{Answer, DayEvents, Later, Missing, Removals, SeenOnlyHere};
+use super::relay_reach::RelayReach;
+use crate::doc::{Answer, DayEvents, Missing, Removals, SeenOnlyHere};
 
 format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
 
@@ -29,8 +29,9 @@ pub struct StatsRelayDoc {
     pub removals: Option<Vec<Removals>>,
     /// The pairs of this relay, `relay` the other one; null as `seen_only_here`: `overlap` keeps only its last state.
     pub overlap: Option<Vec<RelayOverlap>>,
-    /// v0.10.
-    pub reach: Option<Later>,
+    /// The item of `stats.relay_reach` for this relay with the default read parameters; null before v0.10, and as
+    /// `seen_only_here`: `relay_reach` has no insert day.
+    pub reach: Option<RelayReach>,
     pub missing: Missing,
     #[serde(flatten)]
     pub answer: Answer,
