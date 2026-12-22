@@ -134,7 +134,7 @@ def tiles(low=False, summary=True):
                     f"{n(5)} relays were seen holding half of all events, {n(41)} holding {W.pct(0.9, 0)}"]),
         dict(label=f"First live arrival of a note, {m}",
              num=a("/stats/delay?month=2026-11&kinds=1", f'<span class="unit">under&nbsp;</span>{q(2, "s")}'),
-             lines=[f"for half of the notes{SEP}{W.pct(0.95, 0)} within {q(40, 's')}", f"of {n(14_204_118)} notes with a live arrival"]),
+             lines=[f"for half of the notes{SEP}{W.pct(0.95, 0)} within {q(64, 's')}", f"of {n(14_204_118)} notes with a live arrival"]),
         dict(label=f"Gone with no cause, {m}", num=a("/stats/removals?month=2026-11", W.pct(0.000011)),
              spark="home-spark-gone",
              lines=[f"{n(3_410)} of {n(310_204_118)} ids asked again", f"on {n(1_204)} relays audited"]),
@@ -185,7 +185,7 @@ def changed(monitor=False):
 
 
 def entry_points():
-    return W.entries([("Relays", "find and compare", "/relays"), ("Statistics", f"{d(31)} questions in {d(9)} themes", "/stats"),
+    return W.entries([("Relays", "find and compare", "/relays"), ("Statistics", f"{d(S.STATS_INDEX[0])} questions in {d(S.STATS_INDEX[1])} themes", "/stats"),
                       ("Coverage", "what was asked, and what was not", "/coverage"), ("About and method", "", "/about")])
 
 

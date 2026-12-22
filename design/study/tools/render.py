@@ -368,6 +368,11 @@ async def policy_page(browser, origin, path):
             if (answer.headers.get("content-security-policy") or "") != POLICY:
                 return [f"{rel}: the page was served without the policy header: the check did not run"]
             await page.evaluate("document.fonts.ready")
+            try:        # the faces that a page uses start to load at its first layout: on a loaded host they are not
+                await page.wait_for_function(       # there yet when fonts.ready answers; the check judges a loaded page
+                    "[...document.fonts].filter(f => f.status === 'loaded').length >= 2", timeout=8000)
+            except Exception:
+                pass
             r = await page.evaluate(UNDER_POLICY)
         finally:
             await ctx.close()

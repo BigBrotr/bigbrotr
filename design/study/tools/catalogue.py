@@ -24,7 +24,8 @@ FRAMES = [
     ("status.html", "The operator view", "The verdict, then the first screen of `bigbrotr status` in its order and its words, "
      "then the parts. In both themes.",
      [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
-    ("stats-events.html", "A statistics question", "Events per day and kind: one question, its chart, its table and its source.",
+    ("stats-replication.html", "A statistics question", "One question on the template: the question as the title, the answer with "
+     "its change, the chart with its numbers, how it is counted, and how to use the numbers.",
      [("wide", "light"), ("narrow", "dark")]),
 ]
 SCALES = ('<span class="at"><span class="s88">, shown at 88 %</span><span class="s78">, shown at 78 %</span>'
