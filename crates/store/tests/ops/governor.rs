@@ -1,6 +1,7 @@
 //! `prune --before` under the disk guards of the governor (docs/spec/flow.md#disk): the drop half of
 //! `governor::prune_under_history_guard`. The rewriting forms of v0.5 add the other half. And `Held`, the `governor`
-//! row of the tests of the commands that read the go-ahead before each block (compaction, `backup verify`).
+//! row of collect for the tests of the commands that ask the go-ahead before each block (compaction, `backup verify`,
+//! rebuild).
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -9,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as gov, Bulk, Disk, Live};
+use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::FutureExt as _;
@@ -48,12 +50,16 @@ pub(crate) fn at_guard(guard: Disk, bulk: Bulk) -> row::Governor {
 /// no go-ahead (docs/spec/flow.md#governor): 1 s leaves a slow host 29 s between two writes.
 const RENEW: Duration = Duration::from_secs(1);
 
-/// The `governor` row of a test, held as collect holds it: written at once, then again with a fresh `at` every `RENEW`
-/// while a command runs (`during`), on a PostgreSQL session of its own, as collect's is. A row written once is no
+/// The `governor` row of a test, held as collect holds it: under the collect lock of the test (with no session on it
+/// `go_ahead` runs a tick and does not read the row), written at once, then again with a fresh `at` every `RENEW` while
+/// a command runs (`during`), on a PostgreSQL session of its own, as collect's is. A row written once is no
 /// go-ahead 30 s later, so a command that reads it before each block would read `pause` at a later block on a slow
 /// host; a held row never ages. The renewal is collect's tick, not a wait: no test waits on a clock for it.
-pub(crate) struct Held {
+pub(crate) struct Held<'a> {
     pg: tokio_postgres::Client,
+    /// The row is collect's while this lock is held. A test takes it once and keeps it to its end: a second take while
+    /// the backend of a dropped lock still ends gives `CollectLocked`.
+    _collect: &'a CollectLock,
     /// The guard and the go-ahead of the row. Each write holds the lock, so a renewal never writes the value from
     /// before a `set` over it.
     row: Mutex<(Disk, Bulk)>,
@@ -61,15 +67,21 @@ pub(crate) struct Held {
     renewed: watch::Sender<()>,
 }
 
-impl Held {
+impl<'a> Held<'a> {
     /// Writes the row at `guard` with `bulk`.
-    pub(crate) async fn new(db: &TempDb, guard: Disk, bulk: Bulk) -> Held {
+    pub(crate) async fn new(
+        db: &TempDb,
+        collect: &'a CollectLock,
+        guard: Disk,
+        bulk: Bulk,
+    ) -> Held<'a> {
         let (pg, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
             .await
             .unwrap();
         tokio::spawn(connection);
         let held = Held {
             pg,
+            _collect: collect,
             row: Mutex::new((guard, bulk)),
             renewed: watch::channel(()).0,
         };
@@ -118,40 +130,61 @@ impl Held {
 }
 
 /// `work` while a held row gives bulk work the go-ahead (`may_start`, no disk guard).
-pub(crate) async fn with_go_ahead<T>(db: &TempDb, work: impl Future<Output = T>) -> T {
-    Held::new(db, Disk::None, Bulk::MayStart)
+pub(crate) async fn with_go_ahead<T>(
+    db: &TempDb,
+    collect: &CollectLock,
+    work: impl Future<Output = T>,
+) -> T {
+    Held::new(db, collect, Disk::None, Bulk::MayStart)
         .await
         .during(work)
         .await
 }
 
-// Property: with the `governor` row at the history guard (credit 0, bulk work paused) and then at the collection
-// guard (every live subscription closed, bulk work stopped), `prune --before` waits for no go-ahead: the drop runs,
-// and no part of a dropped partition holds a row afterwards, active or waiting for removal, so the space is free at
-// once. Source of truth: docs/spec/flow.md#disk ("Dropping whole partitions ... runs under every guard, also the
-// collection guard"), the governor rows written here, and `system.parts`, which lists a part until its files are gone.
+// Property: at the history guard (bulk work paused) and then at the collection guard (bulk work stopped), `prune
+// --before` waits for no go-ahead: the drop runs, and no part of a dropped partition holds a row afterwards, active or
+// waiting for removal, so the space is free at once. No session holds the collect lock, because the drop waits for a
+// free one, so the go-ahead of a job here is a tick under the `disk_free_min` of the case. Source of truth:
+// docs/spec/flow.md#disk ("Dropping whole partitions ... runs under every guard, also the collection guard"; the
+// collection guard at 4/3 and the history guard at 5/3 of `disk_free_min`) against the free space of `system.disks`
+// read here, and `system.parts`, which lists a part until its files are gone.
 #[tokio::test]
 async fn prune_under_history_guard() {
     let (db, _, _) = setup().await;
-    for (guard, bulk, before, gone) in [
-        (Disk::History, Bulk::Pause, "2024-12", "202411"),
-        (Disk::Collection, Bulk::Stop, "2025-01", "202412"),
+    let free: u64 = db
+        .clickhouse()
+        .query("SELECT min(free_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    // The free space is 3/2 of the first value, so between 4/3 and 5/3 of it, and under 4/3 of the second: each edge is
+    // at least a tenth of the free space away, more than the tests on this host write meanwhile.
+    for (guard, min, bulk, before, gone) in [
+        (
+            Disk::History,
+            free / 3 * 2,
+            Bulk::Pause,
+            "2024-12",
+            "202411",
+        ),
+        (Disk::Collection, free, Bulk::Stop, "2025-01", "202412"),
     ] {
-        let held = Held::new(&db, guard, bulk).await;
-        let doc = held
-            .during(async {
-                assert_eq!(gov::go_ahead(db.store(), DiskFreeMin::Auto).await, bulk);
-                prune::before(
-                    db.store(),
-                    month(before),
-                    History::LiveOnly,
-                    Some(before),
-                    false,
-                )
-                .await
-                .unwrap()
-            })
-            .await;
+        assert_eq!(
+            gov::go_ahead(db.store(), DiskFreeMin::Bytes(min)).await,
+            bulk,
+            "{guard:?}"
+        );
+        let tick = row::read(db.postgres()).await.unwrap().unwrap();
+        assert_eq!(tick.guard, guard, "{}", tick.reason);
+        let doc = prune::before(
+            db.store(),
+            month(before),
+            History::LiveOnly,
+            Some(before),
+            false,
+        )
+        .await
+        .unwrap();
         assert!(doc.bytes > 0, "{guard:?}");
         assert!(
             !partitions(&db).await.iter().any(|(_, p)| p == gone),
@@ -173,7 +206,7 @@ async fn prune_under_history_guard() {
 }
 
 /// The backend of the session that holds the row.
-async fn held_pid(held: &Held) -> i32 {
+async fn held_pid(held: &Held<'_>) -> i32 {
     held.pg
         .query_one("SELECT pg_backend_pid()", &[])
         .await
@@ -203,7 +236,8 @@ async fn backends(db: &TempDb, pid: i32, lock: bool) -> i64 {
 #[tokio::test]
 async fn held_returns_after_its_last_renewal() {
     let db = TempDb::new().await;
-    let held = Held::new(&db, Disk::None, Bulk::MayStart).await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let held = Held::new(&db, &collect, Disk::None, Bulk::MayStart).await;
     let pid = held_pid(&held).await;
     let (lock, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
@@ -245,7 +279,8 @@ async fn held_returns_after_its_last_renewal() {
 #[tokio::test]
 async fn held_session_ended_fails() {
     let db = TempDb::new().await;
-    let held = Held::new(&db, Disk::None, Bulk::MayStart).await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let held = Held::new(&db, &collect, Disk::None, Bulk::MayStart).await;
     let pid = held_pid(&held).await;
     let work = async {
         db.postgres()

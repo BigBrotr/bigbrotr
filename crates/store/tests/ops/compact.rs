@@ -27,7 +27,7 @@ use super::doctor::within;
 use super::governor::{Held, at_guard, with_go_ahead};
 
 /// `disk_free_min` of 1 byte: the history guard is 1 byte, so every partition of a test has room.
-const ROOM: DiskFreeMin = DiskFreeMin::Bytes(1);
+pub(crate) const ROOM: DiskFreeMin = DiskFreeMin::Bytes(1);
 
 /// The partition value of a month, YYYYMM.
 fn part(m: &str) -> i32 {
@@ -170,6 +170,7 @@ fn keys(targets: &[Target]) -> Vec<(Table, i32)> {
 #[tokio::test]
 async fn harm_rules() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let pg = db.postgres();
     let (a, b, c, d) = ("2025-01", "2025-02", "2025-03", "2025-04");
     parts_of_keys(&db, Table::Events, a, 31, 10).await;
@@ -210,7 +211,9 @@ async fn harm_rules() {
     let current_parts = parts(&db, Table::Events, current).await;
     assert_eq!(current_parts.len(), 31);
 
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
 
     let ev = |m: &str| (Table::Events, part(m));
     assert_eq!(keys(&report.done), vec![ev(d), ev(b), ev(a)]);
@@ -338,6 +341,7 @@ fn at_least(x: Option<(u128, u128)>, y: Option<(u128, u128)>) -> bool {
 #[tokio::test]
 async fn waits_for_bulk() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let m = "2025-01";
     parts_of_keys(&db, Table::Events, m, 31, 10).await;
     let before = parts(&db, Table::Events, part(m)).await;
@@ -348,7 +352,12 @@ async fn waits_for_bulk() {
     ] {
         let run = run(db.store(), ROOM);
         let report = match guard {
-            Some(guard) => Held::new(&db, guard, bulk).await.during(run).await,
+            Some(guard) => {
+                Held::new(&db, &collect, guard, bulk)
+                    .await
+                    .during(run)
+                    .await
+            }
             None => {
                 // Written once: the row only gets older.
                 let mut stale = at_guard(Disk::None, Bulk::MayStart);
@@ -363,7 +372,9 @@ async fn waits_for_bulk() {
         assert_eq!(keys(&report.waiting), vec![(Table::Events, part(m))]);
         assert_eq!(parts(&db, Table::Events, part(m)).await, before);
     }
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
     assert_eq!(keys(&report.done), vec![(Table::Events, part(m))]);
 }
 
@@ -374,6 +385,7 @@ async fn waits_for_bulk() {
 #[tokio::test]
 async fn exact_counts_unchanged() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let n = 1_000;
     for _ in 0..3 {
         write(&db, Table::Events, start("2025-01"), 0, n).await;
@@ -384,7 +396,9 @@ async fn exact_counts_unchanged() {
     let (exact, plain) = counts(&db).await;
     assert_eq!(exact, [n; 3]);
     assert_eq!(plain, 3 * n);
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
     assert_eq!(report.done.len(), 1);
     assert_eq!(counts(&db).await.0, [n; 3]);
 }
@@ -409,6 +423,7 @@ async fn snapshot_rows(db: &TempDb) -> Vec<(String, String, i64, i64, i64)> {
 #[tokio::test]
 async fn snapshot_matches_parts() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     parts_of_keys(&db, Table::Events, "2025-01", 31, 10).await;
     parts_of_keys(&db, Table::Sightings, "2025-02", 3, 10).await;
     db.clickhouse()
@@ -427,7 +442,9 @@ async fn snapshot_matches_parts() {
             .await
             .unwrap()
     };
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
     let parts = engine().await;
     assert_eq!(report.snapshot, u64::try_from(parts.len()).unwrap());
     assert!(parts.iter().any(|p| p.0 == "relays"));
@@ -447,11 +464,13 @@ async fn snapshot_matches_parts() {
 #[tokio::test]
 async fn second_run_is_busy() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     parts_of_keys(&db, Table::Events, "2025-01", 31, 10).await;
     parts_of_keys(&db, Table::Events, "2025-02", 31, 10).await;
     let other = another_store(&db).await;
     let report = with_go_ahead(
         &db,
+        &collect,
         run_with(
             db.store(),
             ROOM,
@@ -479,6 +498,7 @@ async fn second_run_is_busy() {
 #[tokio::test]
 async fn writes_during_rewrite_stay() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let m = "2025-01";
     for _ in 0..3 {
         write(&db, Table::Events, start(m), 0, 100).await;
@@ -497,6 +517,7 @@ async fn writes_during_rewrite_stay() {
     let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let report = with_go_ahead(
         &db,
+        &collect,
         run_with(
             db.store(),
             ROOM,
@@ -530,6 +551,7 @@ async fn writes_during_rewrite_stay() {
 #[tokio::test]
 async fn killed_after_rewrite() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let m = "2025-01";
     for _ in 0..3 {
         write(&db, Table::Events, start(m), 0, 100).await;
@@ -540,6 +562,7 @@ async fn killed_after_rewrite() {
     let before = counts(&db).await.0;
     let killed = with_go_ahead(
         &db,
+        &collect,
         run_with(db.store(), ROOM, Hooks::killed(Step::Rewritten)),
     )
     .await
@@ -548,7 +571,9 @@ async fn killed_after_rewrite() {
     assert_eq!(counts(&db).await.0, before);
     assert_eq!(counters(&db, Table::Events, part(m)).await, (200, None));
     assert_eq!(parts(&db, Table::Events, part(m)).await.len(), 1);
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
     assert_eq!(keys(&report.done), vec![(Table::Events, part(m))]);
     assert_eq!(counters(&db, Table::Events, part(m)).await, (0, None));
     assert_eq!(counts(&db).await.0, [100; 3]);
@@ -561,6 +586,7 @@ async fn killed_after_rewrite() {
 #[tokio::test]
 async fn no_room_no_rewrite() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let m = "2025-01";
     parts_of_keys(&db, Table::Events, m, 31, 10).await;
     let before = parts(&db, Table::Events, part(m)).await;
@@ -571,7 +597,7 @@ async fn no_room_no_rewrite() {
         .await
         .unwrap();
     // `disk_free_min` = the free space: the history guard is 5/3 of it, far above what a rewrite of a few KB leaves.
-    let report = with_go_ahead(&db, run(db.store(), DiskFreeMin::Bytes(free)))
+    let report = with_go_ahead(&db, &collect, run(db.store(), DiskFreeMin::Bytes(free)))
         .await
         .unwrap();
     assert!(report.done.is_empty());
@@ -585,6 +611,7 @@ async fn no_room_no_rewrite() {
 #[tokio::test]
 async fn user_without_grant() {
     let db = setup().await;
+    let lock = db.store().collect_lock().await.unwrap();
     let m = "2025-01";
     parts_of_keys(&db, Table::Events, m, 31, 10).await;
     repeats::add(db.postgres(), Table::Events, part(m), 1)
@@ -592,10 +619,16 @@ async fn user_without_grant() {
         .unwrap();
     let before = parts(&db, Table::Events, part(m)).await;
     let collect = db.store_as("collect").await;
-    assert!(with_go_ahead(&db, run(&collect, ROOM)).await.is_err());
+    assert!(
+        with_go_ahead(&db, &lock, run(&collect, ROOM))
+            .await
+            .is_err()
+    );
     assert_eq!(parts(&db, Table::Events, part(m)).await, before);
     assert_eq!(counters(&db, Table::Events, part(m)).await, (1, None));
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &lock, run(db.store(), ROOM))
+        .await
+        .unwrap();
     assert_eq!(report.done.len(), 1);
 }
 
@@ -605,11 +638,12 @@ async fn user_without_grant() {
 #[tokio::test]
 async fn pause_after_a_rewrite() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let (a, b) = ("2025-01", "2025-02");
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
     let before = parts(&db, Table::Events, part(b)).await;
-    let held = Held::new(&db, Disk::None, Bulk::MayStart).await;
+    let held = Held::new(&db, &collect, Disk::None, Bulk::MayStart).await;
     let report = held
         .during(run_with(
             db.store(),
@@ -634,10 +668,11 @@ async fn pause_after_a_rewrite() {
 #[tokio::test]
 async fn run_outlasts_a_row() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let (a, b) = ("2025-01", "2025-02");
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
-    let held = Held::new(&db, Disk::None, Bulk::MayStart).await;
+    let held = Held::new(&db, &collect, Disk::None, Bulk::MayStart).await;
     let mut renewed = held.renewed();
     let aged = async {
         let mut old = at_guard(Disk::None, Bulk::MayStart);
@@ -674,12 +709,14 @@ async fn run_outlasts_a_row() {
 #[tokio::test]
 async fn plan_read_again() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let (a, b, c) = ("2025-01", "2025-02", "2025-03");
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
     parts_of_keys(&db, Table::Sightings, c, 2, 10).await;
     let report = with_go_ahead(
         &db,
+        &collect,
         run_with(
             db.store(),
             ROOM,
@@ -767,6 +804,7 @@ async fn hold_partition(db: &TempDb, p: i32) {
 #[tokio::test]
 async fn noop_is_no_rewrite() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let (a, b) = ("2025-01", "2025-02");
     // One part of 500,000 rows: the mutation holds the partition for 1,000 s of engine time, far past the run.
     write(&db, Table::Events, start(a), 0, 500_000).await;
@@ -783,7 +821,9 @@ async fn noop_is_no_rewrite() {
     );
     assert!(harm.0 == 1_000 && harm.1.is_some());
     hold_partition(&db, part(a)).await;
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
     assert_eq!(open_mutations(&db).await, (1, String::new()));
     assert_eq!(keys(&report.held), vec![(Table::Events, part(a))]);
     assert_eq!(keys(&report.done), vec![(Table::Events, part(b))]);
@@ -817,7 +857,9 @@ async fn noop_is_no_rewrite() {
         .execute()
         .await
         .unwrap();
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
     assert_eq!(keys(&report.done), vec![(Table::Events, part(a))]);
     assert!(report.held.is_empty());
     assert_eq!(counters(&db, Table::Events, part(a)).await, (0, None));
@@ -872,13 +914,16 @@ async fn kill(db: &TempDb, id: &str) {
 #[tokio::test]
 async fn waits_for_a_left_rewrite() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let (a, b) = ("2025-01", "2025-02");
     parts_of_keys(&db, Table::Events, a, 31, 10).await;
     parts_of_keys(&db, Table::Sightings, b, 31, 10).await;
     let other = format!("compact_{}_x_events", db.name());
     let decoy = hold(&db, &other);
     until_running(&db, &other).await;
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
     assert_eq!(keys(&report.done).len(), 2);
     assert!(report.running.is_empty());
     kill(&db, &other).await;
@@ -893,7 +938,9 @@ async fn waits_for_a_left_rewrite() {
     let left = format!("compact_{}_sightings", db.name());
     let orphan = hold(&db, &left);
     until_running(&db, &left).await;
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
     kill(&db, &left).await;
     orphan.await.unwrap();
     assert!(report.done.is_empty());
@@ -1055,11 +1102,14 @@ async fn checkpoints(db: &TempDb) -> Vec<(String, i32, i64)> {
 #[tokio::test]
 async fn waits_for_replaced_parts() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let (a, b) = ("2025-01", "2025-02");
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
     let mut replaced = parts(&db, Table::Events, part(a)).await;
-    let report = with_go_ahead(&db, run(db.store(), ROOM)).await.unwrap();
+    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
+        .await
+        .unwrap();
     assert_eq!(
         keys(&report.done),
         vec![(Table::Events, part(a)), (Table::Events, part(b))]
@@ -1124,6 +1174,7 @@ async fn waits_for_replaced_parts() {
 #[tokio::test]
 async fn replaced_wait_limit() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let (a, b) = ("2025-01", "2025-02");
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
@@ -1136,6 +1187,7 @@ async fn replaced_wait_limit() {
     let at_once = || {
         with_go_ahead(
             &db,
+            &collect,
             compact::run_with(db.store(), ROOM, Hooks::bounded(Duration::ZERO)),
         )
     };
@@ -1179,12 +1231,13 @@ async fn replaced_wait_limit() {
 #[tokio::test]
 async fn pause_in_replaced_wait() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let (a, b) = ("2025-01", "2025-02");
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
     let other = parts(&db, Table::Events, part(b)).await;
     let read = HeldRead::start(&db).await;
-    let held = Held::new(&db, Disk::None, Bulk::MayStart).await;
+    let held = Held::new(&db, &collect, Disk::None, Bulk::MayStart).await;
     let report = held
         .during(run_with(
             db.store(),
@@ -1204,6 +1257,7 @@ async fn pause_in_replaced_wait() {
     // A wait of 10 min: the checkpoint is far younger than that on a slow host too.
     let report = with_go_ahead(
         &db,
+        &collect,
         compact::run_with(
             db.store(),
             ROOM,
@@ -1238,12 +1292,14 @@ async fn pause_in_replaced_wait() {
 #[tokio::test]
 async fn later_merge_not_waited() {
     let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let a = "2025-01";
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     let replaced = parts(&db, Table::Events, part(a)).await;
     let mut read = None;
     let report = with_go_ahead(
         &db,
+        &collect,
         compact::run_with(
             db.store(),
             ROOM,

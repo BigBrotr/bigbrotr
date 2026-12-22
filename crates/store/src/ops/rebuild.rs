@@ -15,8 +15,8 @@ use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, ch_error, pg_error};
 
-/// How often a rebuild that waits for the go-ahead reads the `governor` row again. collect writes it each 10 s; a read
-/// is one PostgreSQL row.
+/// How often a rebuild that waits for the go-ahead asks for it again. While collect runs an ask reads one PostgreSQL row,
+/// which collect writes each 10 s; with collect stopped it is one governor tick (`governor::go_ahead`).
 const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
 /// Every `TRUNCATE` of a rebuild passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
@@ -79,7 +79,7 @@ pub fn locator(name: &str) -> Result<Locator, String> {
 pub enum Step {
     /// The table is empty and `state` says `rebuilding`.
     Truncated,
-    /// The governor gave no go-ahead; the rebuild reads its row again in `GO_AHEAD_POLL`.
+    /// The governor gave no go-ahead; the rebuild asks again in `GO_AHEAD_POLL`.
     Waiting,
     /// Before the insert of month `n` of the list, counted from 0, once the go-ahead came.
     Month(usize),
@@ -111,14 +111,16 @@ pub struct MonthDone {
 }
 
 /// Rebuilds `tbl` from `events`: steps 1, 3, 4 and 7 of docs/spec/statistics.md#rebuild on the table itself, after a
-/// `TRUNCATE`. Before each month it waits until the governor gives bulk work the go-ahead (docs/spec/cli.md#rebuild).
+/// `TRUNCATE`. Before each month it waits until the governor gives bulk work the go-ahead (docs/spec/cli.md#rebuild);
+/// with collect stopped that is a tick under the guards of `disk_free_min`, the value of the file that collect runs with.
 /// `progress` gets each month once it is in the table.
 pub async fn run(
     store: &Store,
     tbl: Locator,
+    disk_free_min: DiskFreeMin,
     progress: &mut (dyn FnMut(&MonthDone) + Send),
 ) -> Result<Rebuild, Error> {
-    run_with(store, tbl, progress, Hooks::default()).await
+    run_with(store, tbl, disk_free_min, progress, Hooks::default()).await
 }
 
 /// `run` with the hooks of a test at its `Step`s. A `Kill` returns there as a kill of the role would: the lock goes
@@ -126,6 +128,7 @@ pub async fn run(
 pub async fn run_with(
     store: &Store,
     tbl: Locator,
+    disk_free_min: DiskFreeMin,
     progress: &mut (dyn FnMut(&MonthDone) + Send),
     mut hooks: Hooks<'_, Step>,
 ) -> Result<Rebuild, Error> {
@@ -164,7 +167,7 @@ pub async fn run_with(
         .map_err(ch_error("read the months of events"))?;
     // Step 4: one statement per month, every row of `events` in it, with no `ins` limit and no token.
     for (i, month) in months.iter().enumerate() {
-        while governor::go_ahead(store, DiskFreeMin::Auto).await != Bulk::MayStart {
+        while governor::go_ahead(store, disk_free_min).await != Bulk::MayStart {
             hooks.reached(|s| *s == Step::Waiting).await;
             tokio::time::sleep(GO_AHEAD_POLL).await;
         }
