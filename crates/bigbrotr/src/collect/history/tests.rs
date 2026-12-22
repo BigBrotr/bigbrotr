@@ -378,6 +378,9 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
     }
 }
 
+/// The months of history that the runner gave the chain, one entry per change (`Role::hot_months`).
+type SeenMonths = Arc<Mutex<Vec<BTreeSet<u32>>>>;
+
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
     acks: watch::Receiver<Option<Ack>>,
@@ -847,7 +850,7 @@ impl Role {
     }
 
     /// Every change of the hot months from now on, in order, and the task that writes it.
-    fn hot_months(&self) -> (Arc<Mutex<Vec<BTreeSet<u32>>>>, JoinHandle<()>) {
+    fn hot_months(&self) -> (SeenMonths, JoinHandle<()>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (mut hot, to) = (self.hot.clone(), Arc::clone(&seen));
         let watcher = tokio::spawn(async move {
@@ -2294,10 +2297,7 @@ async fn rate_limited_fetch_ends() {
         .position(|m| m.contains(&MONTHS[4]))
         .unwrap_or_else(|| panic!("2023-06 never hot: {seen:?}"));
     let of_the_four = BTreeSet::from_iter(MONTHS[..4].iter().copied());
-    assert!(
-        seen[..first_of_it].iter().any(|m| *m == of_the_four),
-        "{seen:?}"
-    );
+    assert!(seen[..first_of_it].contains(&of_the_four), "{seen:?}");
     assert!(seen.iter().any(|m| m.is_disjoint(&of_the_four)), "{seen:?}");
     assert!(seen.iter().all(|m| m.len() <= 4), "{seen:?}");
     assert!(
