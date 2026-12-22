@@ -346,7 +346,9 @@ async fn whole_range_is_no_cut() {
 
 // scheduler::whole_month_when_it_fits. Property: with memory left for the load of a month and the two reads of a day
 // beside it, the plan opens the month in one window, and each relay covers it with one session; with room for the
-// month but not for the reads, it opens more than one. Sources of truth: as `windows_fit_the_map`.
+// month but not for the reads, it opens more than one. A session row of the test covers both relays down to the month,
+// so their sessions in it start in one step: apart, the first could end and its window close before the second starts.
+// Sources of truth: as `windows_fit_the_map`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn whole_month_when_it_fits() {
     let walk = |windows| async move {
@@ -354,6 +356,8 @@ async fn whole_month_when_it_fits() {
         let events = november();
         stored_elsewhere(&db, &events).await;
         let (_net, relays) = two_relays(&db, &events).await;
+        covered_from(&db, 2, relays[0].0, DEC_1).await;
+        covered_from(&db, 3, relays[1].0, DEC_1).await;
         let wiring = Wiring {
             room: Room {
                 arrival: 0,
