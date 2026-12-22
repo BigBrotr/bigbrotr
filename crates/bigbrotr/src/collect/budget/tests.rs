@@ -169,12 +169,12 @@ async fn one_host(db: &TempDb, n: usize) -> (Handle, Vec<RelayUrl>) {
 }
 
 async fn budget(db: &TempDb, time: &Manual, urls: &[RelayUrl]) -> (Budget, Table) {
-    let clock = Arc::new(OfCollect {
+    let clock: Arc<dyn Clock> = Arc::new(OfCollect {
         time: time.clone(),
         waited_ms: AtomicI64::new(0),
     });
     let table = Table::with_cdn(
-        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&clock),
         &NetMetrics::default(),
         CdnRanges::default(),
     );
@@ -223,14 +223,11 @@ mod host {
             time: time.clone(),
             steps: steps.clone(),
         });
+        let of_table: Arc<dyn Clock> = clock.clone();
         let census = Net::new(
             Guard::default(),
             Loopback,
-            Table::with_cdn(
-                Arc::clone(&clock) as Arc<dyn Clock>,
-                &NetMetrics::default(),
-                CdnRanges::default(),
-            ),
+            Table::with_cdn(of_table, &NetMetrics::default(), CdnRanges::default()),
             clock,
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Duration::from_millis(200),
