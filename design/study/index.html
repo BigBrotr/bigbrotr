@@ -230,7 +230,7 @@ FROM bb.sighting
 WHERE id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071'</pre></td><td data-label="Rule">A view has a singular name. Its columns are the JSON fields.</td></tr>
         <tr><td>Configuration</td><td data-label="The same fact"><pre>[collect]
 provenance = "all"   # or "off"</pre></td><td data-label="Rule">A closed list is written out. The file never deletes data.</td></tr>
-        <tr><td>Metric</td><td class="d" data-label="The same fact">bigbrotr_chain_rows_total{table="sightings"}</td><td data-label="Rule">A label value is a closed-list value of the same name.</td></tr>
+        <tr><td>Metric</td><td class="d" data-label="The same fact">bb_store_epoch_rows_total{table="sightings"}</td><td data-label="Rule">A label value is a closed-list value of the same name.</td></tr>
         <tr><td>Rust</td><td data-label="The same fact"><pre>pub struct Sighting { relay, method, first_seen, … }
 pub enum Method { Live, Req, Neg, Import }</pre></td><td data-label="Rule">A type is the product word. An enum is the closed list.</td></tr>
       </tbody>

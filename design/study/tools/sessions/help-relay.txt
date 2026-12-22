@@ -13,7 +13,6 @@ The registry: every relay BigBrotr knows, with its state and its health.
   normalize <URL>...  Print the canonical form; writes nothing
   check <RELAY>       Test one relay now: its class, then every census check
   sync <RELAY>        Queue one history window of one relay
-  discover            Run one discovery pass now
 
 {b}Options of list:{/}
       --scope <S>     collected, known [default: collected]

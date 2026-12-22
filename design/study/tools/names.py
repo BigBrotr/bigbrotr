@@ -63,7 +63,7 @@ LISTS = {
     "presence": ("`presence`", {"ok": ["served"], "open": ["announced"], "none": ["absent"], "unknown": ["unknown"]}),
     "check_status": ("check `status`", {"ok": ["ok"], "down": ["fail"], "off": ["skip"], "unknown": ["unknown"]}),
     "session_status": ("session `status`", {"ok": ["ok"], "open": ["open"],
-                                            "part": ["interrupted", "saturated", "refused", "budget"],
+                                            "part": ["interrupted", "saturated", "refused", "no_credit"],
                                             "down": ["refused_auth", "refused_size", "refused_age", "violation",
                                                      "inconsistent"]}),
     # a stale role: no sign of life for 3 ticks; a paused collect: the collection guard closed the live
@@ -238,7 +238,7 @@ def gen_forms():
              ("error", "✗", "what failed, why with the numbers, `Ways forward:`, the state left behind; exit 1, 2 "
                             "or 3"),
              ("refusal", "✗", "what BigBrotr will not start, the arithmetic that decided it, `Ways forward:`, the "
-                              "state left behind; exit 1"),
+                              "state left behind; exit 2, or 1 when a retry can succeed (no space)"),
              ("not found", "○", "the parts of an error; printed only when the indexes are complete; exit 4"),
              ("cannot say now", "◌", "the parts of an error; while an index is rebuilt; exit 1")]
     rows = "".join(f'<tr><td>{esc(f)}</td><td data-label="Starts with"><code>{esc(m)}</code> (ASCII '

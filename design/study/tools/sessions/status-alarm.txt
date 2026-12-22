@@ -2,7 +2,7 @@ $ bigbrotr status
 verdict   fail {dim}·{/} CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 {b}bigbrotr 0.5.0{/} {dim}·{/} up 58 d 2 h {dim}·{/} config 5e1d07c2 applied {dim}·{/} 2027-07-09 09:40 UTC
-collect   {err}○{/} paused    since 09:12 UTC {dim}·{/} live subscriptions closed
+collect   {err}○{/} paused    live subscriptions closed
                       the live gap is fetched again when collection resumes
 census    {ok}●{/} running   last check 4 min ago
                       up 1,640 {dim}·{/} flaky 44 {dim}·{/} down 125 {dim}·{/} refuse 3

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """spec_sessions.py: write the sessions that are examples of the specification.
 
-Seven sessions of tools/sessions/ are not drawn by hand. Each is an example of docs/spec, so the
+Eight sessions of tools/sessions/ are not drawn by hand. Each is an example of docs/spec, so the
 design shows the characters that the specification has:
 
   status           the first screen of a healthy installation    cli.md#status
@@ -10,7 +10,8 @@ design shows the characters that the specification has:
   init             the default session                            cli.md#init
   doctor           a healthy run, then a run with a problem       cli.md#doctor
   help             the root help                                  cli.md#command-tree
-  config-check     the default file, in 80 columns                config.md#config-check
+  config-check     the default file, then a change not applied    config.md#config-check
+  status-not-applied  the `config` lines of the first screen      config.md#reload
 
 This script copies each example and adds the markup of tools/term.py: a mark gets its colour, a
 separator is faint, a heading is bold. A character that is not one of the thirteen marks of SPEC.md,
@@ -105,7 +106,14 @@ def main(argv):
     fitting = [e for e in examples if max(len(line) for line in e.split("\n")) <= 80]
     if not fitting:
         raise SystemExit("spec_sessions: config.md#config-check has no example of the default file in 80 columns")
-    write("config-check", markup(fitting[0]))
+    change = block(section(config, "config-check"), "$ bigbrotr config check\n✓ bigbrotr.toml · hash 5be091c2",
+                   "config.md#config-check")
+    # the specimen names no test corpus (the build refuses the word)
+    change = change.replace("on the test corpus", "on a smaller record")
+    write("config-check", markup(fitting[0] + "\n" + change))
+
+    waiting = block(section(config, "reload"), "bigbrotr 0.5.0 · up", "config.md#reload")
+    write("status-not-applied", markup("$ bigbrotr status\n…\n" + waiting + "\n…"))
     return 0
 
 

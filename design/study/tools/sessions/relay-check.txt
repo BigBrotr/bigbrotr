@@ -3,7 +3,7 @@ $ bigbrotr relay check relay.damus.io
 
   check   result       rtt
   dns     {ok}●{/} ok       14 ms
-  tls     {ok}●{/} ok       31 ms
+  ssl     {ok}●{/} ok       31 ms
   open    {ok}●{/} ok       88 ms
   read    {ok}●{/} ok      121 ms
-  asn     {dim}◌{/} skip         —  no_database
+  net     {dim}◌{/} skip         —  no-database

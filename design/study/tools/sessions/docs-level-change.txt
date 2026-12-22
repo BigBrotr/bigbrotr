@@ -1,13 +1,12 @@
 $ bigbrotr config check
-{ok}✓{/} {b}bigbrotr.toml is valid.{/} 14 keys set, 38 from defaults {dim}·{/} hash 3c1f9a02
-{warn}!{/} {b}It changes what is collected.{/} The roles still run 5b7d20e8.
-
-  collect.kinds."4"   full → lean
-    New events of kind 4 are stored without their content.
-    The 12,804,117 rows already stored stay full: the file never deletes.
-
-  Ways forward:
-    docker compose restart collect
-                            apply the file
-    bigbrotr prune --kind 4 --to lean --dry-run
-                            what deleting the old content frees
+{ok}✓{/} {b}bigbrotr.toml{/} {dim}·{/} hash 3c1f9a02 {dim}·{/} not applied: collect
+  collect has run since 2027-05-12 08:14 UTC
+changes against the running configuration
+  collect.kinds."4"         full → lean          line removed: default
+      new events of kind 4 are stored without content
+      the 12,804,117 rows already stored stay full; the file never
+      deletes. To free about 9.8 GB (estimate):
+        bigbrotr prune --kind 4 --to lean
+apply   bigbrotr config env && docker compose up -d
+        it restarts collect: live sockets close for a few seconds,
+        and the gap is fetched again as req

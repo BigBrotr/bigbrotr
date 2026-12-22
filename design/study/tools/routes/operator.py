@@ -7,7 +7,7 @@ where it reads, how a number is counted, what a relay operator can do; it is a p
 line of every public page links it.
 
 Files: config.html (a private installation, the default), config-public.html (`[serve] access = "public"`),
-config-restart.html (a role runs an older hash), about.html (an anonymous reader, public mode), login.html,
+config-restart.html (a role runs another hash than serve), about.html (an anonymous reader, public mode), login.html,
 login-refused.html.
 """
 import sample as S
@@ -120,33 +120,28 @@ EDITED = "9b62e0f4"            # the file after the edit of census.publish (conf
 
 
 def roles_block(stale=False, public=False):
-    def row(role, h, since, restart=False):
-        mark = (f'<span class="state part w">{W.signs.state_sign("part")}restart needed</span>' if restart
-                else W.lens("check_status", "ok", "current", True))
-        return [f"<code>{role}</code>", d(h), W.at(since), mark]
+    """The hash that each role loaded (web.md#config). serve sees neither bigbrotr.toml nor the install folder, so the
+    page never says "not applied": `bigbrotr status` and `bigbrotr config check` say it."""
     f = EDITED if stale else S.CONFIG_PUBLIC if public else S.CONFIG
-    rows = [row("collect", f, "2026-12-09 09:20:12Z" if stale else "2026-12-03 07:12:40Z"),
-            row("census", S.CONFIG_PUBLIC if public else S.CONFIG, "2026-12-03 07:12:40Z", stale),
-            row("serve", f, "2026-12-09 09:20:13Z" if stale else "2026-12-03 07:12:41Z"),
-            row("maintain", f, "2026-12-09 09:20:12Z" if stale else "2026-12-03 07:12:40Z")]
-    body = W.table([C("Role", "key"), C("Loaded hash", "val"), C("Since", "time"), C("Against the file", "state", r=True)],
-                   rows, size="mid")
+    rows = [[f"<code>{role}</code>", d(h), W.at(since)] for role, h, since in (
+        ("collect", f, "2026-12-09 09:20:12Z" if stale else "2026-12-03 07:12:40Z"),
+        ("census", S.CONFIG_PUBLIC if public else S.CONFIG, "2026-12-03 07:12:40Z"),
+        ("serve", f, "2026-12-09 09:20:13Z" if stale else "2026-12-03 07:12:41Z"),
+        ("maintain", f, "2026-12-09 09:20:12Z" if stale else "2026-12-03 07:12:40Z"))]
+    body = W.table([C("Role", "key"), C("Loaded hash", "val"), C("Since", "time")], rows, size="mid")
     if stale:
-        body += W.say(f"<code>census</code> runs the hash {d(S.CONFIG)}, from before the last edit of the file.")
-    return W.block("roles", "Hash loaded by each role", body,
-                   aside=f"the file: {d(f)}", source=CFG_ROWS)
+        body += W.say(f"<code>census</code> runs {d(S.CONFIG)}, another hash than <code>serve</code>.")
+    body += W.cap("Whether <code>bigbrotr.toml</code> is applied: <code>bigbrotr status</code> on the host says it.")
+    return W.block("roles", "Hash loaded by each role", body, source=CFG_ROWS)
 
 
 def change_block():
-    """The steps after a change of config.md#reload, the same on every surface."""
+    """The one way to apply a change (config.md#reload), the same on every surface."""
     steps = [("1", ["Edit <code>bigbrotr.toml</code> on the host."]),
              ("2", ["Check it: <code>bigbrotr config check</code>. It prints every effect, the rows already stored that "
-                    "change, and which roles to restart. A role never starts with a file that it refuses."]),
-             ("3", ["When it says that the generated files are stale: <code class='nowrap'>bigbrotr config env</code>, "
-                    "then <code class='nowrap'>docker compose up -d</code>, which recreates the services whose Compose "
-                    "definition changed."]),
-             ("4", ["Restart each role it names that <code>up -d</code> did not recreate, for example "
-                    "<code class='nowrap'>docker compose restart census</code>. A changed file alone needs the restart."])]
+                    "change, and the roles that restart."]),
+             ("3", ["Apply it: <code>bigbrotr config env &amp;&amp; docker compose up -d</code>. It writes one "
+                    "file for each role, and makes again exactly the roles whose keys changed."])]
     body = W.marks([(f'<span class="d">{k}</span>', v) for k, v in steps])
     return W.block("change", "How to change it", body,
                    aside="this page changes nothing (<a href=\"https://bigbrotr.com/docs/0.6/configuration\">configuration</a>)")
@@ -201,13 +196,6 @@ def config_body(stale=False, public=False):
     sub = ["read-only", "the configuration in force and what the binary derived from it",
            "the same as <code>bigbrotr config check</code>"]
     return (W.title("Configuration", json="/v1/config", sub=sub)
-            + (W.notice("warn", "A role runs an older configuration",
-                        f"<code>census</code> loaded the hash {d(S.CONFIG)}; the file is {d(EDITED)}. "
-                        "The edit set <code>census.publish.enabled</code> to <code>true</code>, which needs the secret "
-                        "<code>identity_key</code>, so the generated files are stale too. "
-                        "<a class=\"nowrap\" href=\"#roles\">See the roles</a>", ways=["bigbrotr config check", "bigbrotr config env",
-                                                                                    "docker compose up -d", "docker compose restart census"],
-                        sr="Warning") if stale else "")
             + roles_block(stale, public) + anon_block(public) + keys_block(stale, public)
             + W.grid(derived_block(), secrets_block()) + change_block())
 
@@ -399,12 +387,12 @@ def pages():
     anon = dict(operator=False, public=False)
     return [
         W.Page("config.html", "/config", "Configuration", config_body(), place="Config", json="/v1/config",
-               cli="bigbrotr config check", state="a private installation (the default): every role runs the file in force"),
+               cli="bigbrotr config check", state="a private installation (the default)"),
         W.Page("config-public.html", "/config", "Configuration", config_body(public=True), place="Config", json="/v1/config",
                cli="bigbrotr config check", public=True,
                state="a public installation: what an anonymous reader can open"),
         W.Page("config-restart.html", "/config", "Configuration", config_body(stale=True), place="Config",
-               json="/v1/config", cli="bigbrotr config check", state="a role runs an older hash: restart needed"),
+               json="/v1/config", cli="bigbrotr config check", state="a role runs another hash than serve: the hashes, and no judgement"),
         W.Page("about.html", "/about", "About this installation", about_body(), place="About", json="/v1/meta",
                operator=False, public=True,
                description=(f"{S.IDENTITY_NAME}: one BigBrotr installation, version {S.VERSION}. Who runs it, from where it "

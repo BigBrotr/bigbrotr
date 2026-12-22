@@ -5,7 +5,7 @@ $ bigbrotr doctor
 {ok}✓{/} schema      clickhouse 0014 {dim}·{/} postgres 0009 {dim}·{/} hashes match
 {ok}✓{/} config      valid {dim}·{/} applied to every role {dim}·{/} generated files current
               bind folders owned by uid 1000
-  data        events 1,712,408,113 {dim}·{/} sightings 16,203,557,004
+  data        events 857,204,118 {dim}·{/} sightings 8,301,557,004
               relays with sightings 1,688 {dim}·{/} in ./data
 {ok}✓{/} invariants  checked to insert day 2027-05-17, open day now
               sightings without event 0
