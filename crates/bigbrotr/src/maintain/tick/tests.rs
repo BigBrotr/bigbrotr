@@ -804,7 +804,8 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
 // `RepeatedBodies` that starts, not for the paused collect whose row gets old. After it, maintain ticks before collect,
 // on the old row: it posts nothing yet. With the first tick of collect each change that still holds is posted once and
 // stored, with the time of the tick that saw it, `RoleDown` never, and the heartbeat goes: by the same maintain when
-// the `migrate` gave up, and by a new one, which knows only the tables, when Compose replaced it. Source of truth: docs/spec/deploy.md#upgrade (step 2: "with no write but the `role_status` row of its tick") and
+// the `migrate` gave up, and by a new one, which knows only the tables, when Compose replaced it. Source of truth:
+// docs/spec/deploy.md#upgrade (step 2: "with no write but the `role_status` row of its tick") and
 // docs/spec/flow.md#alerts (one post when an alert starts and when it ends), the requests the receivers read, the rows
 // read here by SQL.
 #[tokio::test]
@@ -990,7 +991,7 @@ async fn no_governor_row_waits() {
 // with a sample of 24 h ends it (the flood is over, and a small installation gets too few ids for a share). A relay
 // that collect no longer asks ends it too, though its row keeps the last share: `relay block`, the `fix` of the alert,
 // and a list that lacks the relay. A share of 25% ends it, and one above fires it again. Source of truth:
-// docs/spec/flow.md#sole-source (when a share is known) and #alerts (above 25%), the rows planted here.
+// docs/spec/flow.md#seen-on-no-other (when a share is known) and #alerts (above 25%), the rows planted here.
 #[tokio::test]
 async fn seen_on_no_other_ends() {
     let db = TempDb::new().await;
@@ -1009,7 +1010,7 @@ async fn seen_on_no_other_ends() {
     let mut tick = async |m: &mut Maintain<'_>, share: Option<f32>, age_h: i64, enough: bool| {
         now += 10_000;
         let of = |relay: i32, share: Option<f32>| relay_status::Tick {
-            sole_source: share,
+            seen_on_no_other: share,
             ..relay_status::Tick::new(relay)
         };
         let rows = [of(*flood_id, share), of(*other_id, share.map(|_| 0.0))];

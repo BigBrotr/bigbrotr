@@ -585,7 +585,7 @@ async fn canonical_relay(db: &TempDb, url: &str) -> i32 {
         .0;
     let id = i32::try_from(id).unwrap();
     let tick = Tick {
-        sole_source: Some(0.61),
+        seen_on_no_other: Some(0.61),
         ..Tick::new(id)
     };
     relay_status::upsert_changed(

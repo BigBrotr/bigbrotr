@@ -308,11 +308,13 @@ async fn reads_equal_store() {
 // Property: a read of one relay URL gives three answers: `NoRelay` when no `relay` row has the URL, `NoRow` for a
 // relay that `Store::relay_id` registered and no tick has written a row for, and `Row` with the row once a tick wrote
 // it. Hostile URLs: spellings that differ by case, a trailing slash or the default port find the same relay through
-// the canonical form; another path or port is another URL, so `NoRelay`. A `relay_status` row of no relay cannot be
-// written (the foreign key). Restricted: a read-only session. Source of truth: the rows written here and read by SQL.
+// the canonical form; another path or port is another URL, so `NoRelay`. The number of the relay gives its URL, and a
+// number of no relay, of the pseudo relay of an import, or past the range of the column gives none. A `relay_status`
+// row of no relay cannot be written (the foreign key). Restricted: a read-only session. Source of truth: the rows
+// written here and read by SQL.
 #[tokio::test]
 async fn relay_lookup_three_answers() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let c = Coordination::connect(&read_only_url(&db)).await.unwrap();
     let id = db
@@ -370,12 +372,28 @@ async fn relay_lookup_three_answers() {
         assert_eq!(got, RelayLookup::NoRelay, "{u}");
     }
 
-    let max: i32 = pg
-        .query_one("SELECT max(id) FROM relay", &[])
+    let import: i32 = pg
+        .query_one(
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             VALUES ('import:7', 1, 'import', 'active', now(), now(), 'import:7') RETURNING id",
+            &[],
+        )
         .await
         .unwrap()
         .get(0);
-    let e = relay_status::upsert_changed(pg, t(6_000), &[Tick::new(max + 1)])
+    let number = |id: i32| RelayId(u32::try_from(id).unwrap());
+    let of = c.relay_url(number(id)).await.unwrap().unwrap();
+    assert_eq!(of.as_str(), stored);
+    for none in [
+        number(import),
+        number(import + 1),
+        RelayId(0),
+        RelayId(u32::MAX),
+    ] {
+        assert_eq!(c.relay_url(none).await.unwrap(), None, "{none:?}");
+    }
+
+    let e = relay_status::upsert_changed(pg, t(6_000), &[Tick::new(import + 1)])
         .await
         .unwrap_err();
     let Error::Postgres { source, .. } = &e else {
@@ -468,7 +486,7 @@ async fn until_blocked(watch: &tokio_postgres::Client, table: &str) {
 // state numbers written here, each in one transaction.
 #[tokio::test]
 async fn snapshot_is_one_state() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let url = read_only_url(&db);
     let writer = connect(&db.postgres_url()).await;
     let watch = connect(&db.postgres_url()).await;
@@ -566,7 +584,7 @@ async fn postgres_schema_is_the_last_file() {
     // The folder holds the schema file: `0001_record.sql`, the only file until the tag `0.10.0`.
     assert!(last >= 1, "{last}");
 
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let c = Coordination::connect(&read_only_url(&db)).await.unwrap();
     assert_eq!(c.postgres_schema().await.unwrap(), Some(last));
@@ -695,7 +713,7 @@ async fn host_relays(db: &TempDb) -> (Vec<RelayId>, RelayId) {
 // pauses of a host").
 #[tokio::test]
 async fn pause_host_writes_every_row() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let (r, other) = host_relays(&db).await;
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let base = 1_800_000_000_000;
@@ -794,7 +812,7 @@ async fn pause_host_writes_every_row() {
 // statements on two connections at once; the rows are new in the first round. Source of truth: the rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pause_and_tick_at_once() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let (r, _) = host_relays(&db).await;
     let one = Coordination::connect(&db.postgres_url()).await.unwrap();
     let two = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -831,7 +849,7 @@ async fn pause_and_tick_at_once() {
 // rows by SQL against rule 1 of docs/spec/collect.md#backoff.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_pauses_of_one_host_at_once() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let (r, _) = host_relays(&db).await;
     let one = Coordination::connect(&db.postgres_url()).await.unwrap();
     let two = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -933,7 +951,7 @@ async fn waiting_pid(watch: &tokio_postgres::Client) -> i32 {
 // 25006 and changes no row. Source of truth: the rows by SQL, and `pg_stat_activity` (the backend that was ended).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_tick_written() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let mut maintain = role(Role::Maintain, 10);
     maintain.fields.insert(
@@ -1046,7 +1064,7 @@ async fn day_counts(db: &TempDb, relay: RelayId) -> (i32, i32, serde_json::Value
 // gets the error of PostgreSQL. Source of truth: the calls that the test made, and the rows by SQL.
 #[tokio::test]
 async fn request_and_refusal_counts() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let (r, _) = host_relays(&db).await;
     let (a, b) = (r[0], r[1]);
     let url = canonical("wss://pause.example.com/a").unwrap();
@@ -1127,7 +1145,7 @@ async fn request_and_refusal_counts() {
 // #v03-collect-request-counts box 4 (a day-D count sent after the first D+1 count goes to D+1); the row by SQL.
 #[tokio::test]
 async fn count_takes_its_time() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let (r, _) = host_relays(&db).await;
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let next_day: i32 = 20_834;

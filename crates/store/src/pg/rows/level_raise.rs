@@ -10,7 +10,6 @@ use crate::{Error, pg_error};
 
 text_enum! {
     Table {
-        Current = "current",
         Deletion = "deletion",
     }
 }

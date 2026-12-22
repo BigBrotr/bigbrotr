@@ -6,9 +6,10 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::SetupGap;
 pub(crate) use bigbrotr_core::doc::thousands;
+use bigbrotr_store::ops::page::Page;
 use serde::Serialize;
 
-use super::inert::{LINE_CHARS, inert_line};
+use super::inert::{LINE_CHARS, inert_cut, inert_line};
 use crate::cli::Style;
 use crate::config::GB;
 use crate::date::Date;
@@ -250,13 +251,30 @@ pub(crate) fn table(
     right: &[usize],
     rows: &[Vec<String>],
 ) {
+    aligned(s, style, indent, header, right, rows, &mut Vec::new());
+}
+
+/// `table` for a part of one table: `widths` holds the columns of the parts before it, so only the first part has the
+/// header, and a column gets wider from the part with a longer cell on, never narrower.
+fn aligned(
+    s: &mut String,
+    style: &Style,
+    indent: &str,
+    header: &[&str],
+    right: &[usize],
+    rows: &[Vec<String>],
+    widths: &mut Vec<usize>,
+) {
     if !style.tty {
         for row in rows {
             let _ = writeln!(s, "{}", row.join("\t"));
         }
         return;
     }
-    let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
+    let first = widths.is_empty();
+    if first {
+        widths.extend(header.iter().map(|h| h.chars().count()));
+    }
     for row in rows {
         for (i, cell) in row.iter().enumerate() {
             if let Some(w) = widths.get_mut(i) {
@@ -283,9 +301,57 @@ pub(crate) fn table(
         }
         out.trim_end().to_owned()
     };
-    let _ = writeln!(s, "{}", line(&mut header.iter().copied(), &[]));
+    if first {
+        let _ = writeln!(s, "{}", line(&mut header.iter().copied(), &[]));
+    }
     for row in rows {
         let _ = writeln!(s, "{}", line(&mut row.iter().map(String::as_str), right));
+    }
+}
+
+/// The text of a list over its pages (docs/spec/cli.md#output): one table with one header, and the footer after the
+/// last page. The default is a list of one page.
+#[derive(Debug, Default)]
+pub(crate) struct Listing {
+    /// The columns of the pages before; empty before the first page.
+    widths: Vec<usize>,
+    /// `--all`: the walk reads every page, so none of them names the rest.
+    pub(crate) all: bool,
+    /// Another page of the walk follows, so the footer waits.
+    pub(crate) more: bool,
+}
+
+impl Listing {
+    /// Before the first page of the walk of `page`.
+    pub(crate) fn new(page: &Page) -> Listing {
+        Listing {
+            all: page.all,
+            ..Listing::default()
+        }
+    }
+
+    /// No page is printed yet, on a terminal.
+    pub(crate) fn first(&self) -> bool {
+        self.widths.is_empty()
+    }
+
+    /// The rows of the next page.
+    pub(crate) fn rows(
+        &mut self,
+        s: &mut String,
+        style: &Style,
+        header: &[&str],
+        right: &[usize],
+        rows: &[Vec<String>],
+    ) {
+        aligned(s, style, "", header, right, rows, &mut self.widths);
+    }
+
+    /// The way to the next page, on a terminal: the last line of a page that is not the last one.
+    pub(crate) fn next(&self, s: &mut String, style: &Style, next: Option<&String>) {
+        if let (true, false, Some(cursor)) = (style.tty, self.all, next) {
+            let _ = writeln!(s, "next: --cursor {}", inert_cut(cursor, LINE_CHARS));
+        }
     }
 }
 

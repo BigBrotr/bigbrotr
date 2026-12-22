@@ -171,8 +171,8 @@ pub(crate) struct Inputs {
     /// The offset of the host clock, seconds. No status row carries it yet (a finding on #600), so `inputs` gives
     /// `None` and `ClockOffset` does not hold.
     pub(crate) clock_offset_s: Option<f64>,
-    /// The relay with the highest seen-on-no-other share (docs/spec/flow.md#sole-source), and that share; `None` while
-    /// no relay has one.
+    /// The relay with the highest seen-on-no-other share (docs/spec/flow.md#seen-on-no-other), and that share; `None`
+    /// while no relay has one.
     pub(crate) seen_on_no_other: Option<(i32, f64)>,
     /// Whether `seen_on_no_other` is an answer: `None` is then "no relay has a share", else "not known yet".
     pub(crate) shares_read: bool,
@@ -666,7 +666,7 @@ pub(crate) fn inputs(
     let seen_on_no_other = relays
         .iter()
         .filter(|l| beside.collected.contains(&l.row.tick.relay))
-        .filter_map(|l| Some((l.row.tick.relay, f64::from(l.row.tick.sole_source?))))
+        .filter_map(|l| Some((l.row.tick.relay, f64::from(l.row.tick.seen_on_no_other?))))
         .filter(|(_, share)| share.is_finite())
         .max_by(|a, b| a.1.total_cmp(&b.1));
     let shares_read = collect.and_then(|c| c.no_other).is_some_and(|s| {

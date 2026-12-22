@@ -100,7 +100,7 @@ async fn list_equals_read() {
         .map(|(_, tick)| Tick {
             socket: Socket::Backoff,
             invalid: Some(json!({"bad_sig": 9})),
-            sole_source: None,
+            seen_on_no_other: None,
             ..tick.clone()
         })
         .collect();
@@ -160,7 +160,7 @@ async fn list_equals_read() {
            hour_start, conns_hour, day, conns_day, requests_day, refusals_day, refused_after_success, \
            spot_checks_day, broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
            bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, pinned, wanted, invalid, \
-           silence_closes, sole_source) \
+           silence_closes, seen_on_no_other) \
          VALUES ($1, '9999-12-31 23:59:59.999999+00', 'revisit', 'paged', '0001-01-01 00:00:00+00', 2147483647, \
            -9223372036854775808, false, '1969-12-31 23:59:59+00', -2147483648, '9999-12-31 00:00:00+00', 'failed', \
            'tls: ''quoted'' \"double\" ü 🦀', '0001-01-01 00:00:00+00', 32767, '1970-01-01 00:00:00+00', -32768, \
@@ -199,7 +199,7 @@ async fn list_equals_read() {
         )
     );
     assert_eq!(
-        (o.tick.live_rate, o.tick.bucket, o.tick.sole_source),
+        (o.tick.live_rate, o.tick.bucket, o.tick.seen_on_no_other),
         (Some(f32::MAX), Some(f32::MIN), Some(f32::MIN_POSITIVE))
     );
     assert_eq!(o.refusals_day, Some(json!({"429": i64::MAX})));

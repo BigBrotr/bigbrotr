@@ -37,8 +37,8 @@ pub(crate) struct MaintainSeen {
     pub(crate) restarts: Option<usize>,
 }
 
-/// The sample that gives each relay its seen-on-no-other share (docs/spec/flow.md#sole-source). With neither enough ids
-/// nor 24 h, a share of NULL is "not known yet"; with 24 h it is "no relay has a share".
+/// The sample that gives each relay its seen-on-no-other share (docs/spec/flow.md#seen-on-no-other). With neither
+/// enough ids nor 24 h, a share of NULL is "not known yet"; with 24 h it is "no relay has a share".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NoOther {

@@ -399,7 +399,7 @@ impl Rows {
                     pinned: cold.pinned.get(relay).copied(),
                     invalid: invalid.remove(relay),
                     wanted: wanted.get(relay).copied(),
-                    sole: shares
+                    no_other: shares
                         .as_ref()
                         .map(|m| m.get(relay).copied().unwrap_or(0.0)),
                 };
@@ -504,14 +504,14 @@ impl Rows {
 
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts of the day (`None`: none, NULL), the `wanted` rows that the runner
-/// counted (`None`: not counted, the row keeps its value) and the sole-source share (`None`: under the floor of the
-/// sample, NULL).
+/// counted (`None`: not counted, the row keeps its value) and the seen-on-no-other share (`None`: under the floor of
+/// the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
     invalid: Option<serde_json::Value>,
     wanted: Option<u64>,
-    sole: Option<f64>,
+    no_other: Option<f64>,
 }
 
 /// The tick columns of `relay`: the row's own `base` with the snapshot `s` and `ours` over it.
@@ -548,7 +548,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     if let Some(w) = ours.wanted {
         t.wanted = Some(i32::try_from(w).unwrap_or(i32::MAX));
     }
-    t.sole_source = ours.sole.map(real);
+    t.seen_on_no_other = ours.no_other.map(real);
     t
 }
 
@@ -589,10 +589,71 @@ fn real(x: f64) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::{EventId, Method};
+    use bigbrotr_net::addr::TokioClock;
+    use bigbrotr_net::metrics::NetMetrics;
+    use bigbrotr_store::testkit::TempDb;
+
     use super::*;
+
+    /// The rows of `relay` and `other` as the tick of collect writes them at `at`, both with no live socket, after
+    /// live made `bodies` bodies new at `live`, each on `relay` and on no other relay. The sample is the one of the
+    /// role, new at `live`; what the part of collect says of it at `at`.
+    pub(crate) async fn tick_after_live(
+        db: &TempDb,
+        relay: i32,
+        other: i32,
+        bodies: u64,
+        live: SystemTime,
+        at: SystemTime,
+    ) -> NoOther {
+        let [relay, other] = [relay, other].map(|r| RelayId(u32::try_from(r).unwrap()));
+        let shares = Shares::default();
+        for n in 0..bodies {
+            let mut id = [0; 32];
+            id[..8].copy_from_slice(&n.to_le_bytes());
+            shares.copy(relay, &EventId(id), Method::Live, true, unix_ms(live));
+        }
+        let rows = Rows::start(
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Table::new(Arc::new(TokioClock::default()), &NetMetrics::default()),
+            Board::default(),
+            Actors::default(),
+            shares,
+            watch::channel(ColdBytes::default()).1,
+        )
+        .await;
+        let down = snapshot(Socket::Backoff, Outcome::Failed(CheckReason::Timeout));
+        rows.last(at, vec![(relay, down.clone()), (other, down)])
+            .await;
+        rows.shares.sample(unix_ms(at))
+    }
+
+    /// A snapshot of an actor whose socket is in `socket` and whose last attempt gave `outcome`.
+    fn snapshot(socket: Socket, outcome: Outcome) -> Status {
+        Status {
+            socket,
+            outcome: Some(outcome),
+            outcome_at_ms: Some(1_700_000_000_000),
+            failed_run: 70_000,
+            attempts: 0,
+            next_attempt_ms: None,
+            last_error: None,
+            live_rate: 0.0,
+            live_event_at_ms: None,
+            bucket: 0.0,
+            credit_bytes: 0,
+            broad_filters_refused: None,
+            day: 0,
+            served_today: 0,
+            silence_closes: 0,
+            read_pause: Duration::ZERO,
+            host_wait: false,
+        }
+    }
 
     // Property: the outcome of a snapshot goes into the row as its words: a failure by the name of its check reason, a
     // refusal by its answer, as `refusals_day` keys it; the columns of other writers keep the row's values. Source of
@@ -625,31 +686,13 @@ mod tests {
         base.depth_limit = Some(1_700_000_000);
         base.wanted = Some(12);
         for (outcome, word, reason) in cases {
-            let s = Status {
-                socket: Socket::Connected,
-                outcome: Some(outcome),
-                outcome_at_ms: Some(1_700_000_000_000),
-                failed_run: 70_000,
-                attempts: 0,
-                next_attempt_ms: None,
-                last_error: None,
-                live_rate: 0.0,
-                live_event_at_ms: None,
-                bucket: 0.0,
-                credit_bytes: 0,
-                broad_filters_refused: None,
-                day: 0,
-                served_today: 0,
-                silence_closes: 0,
-                read_pause: Duration::ZERO,
-                host_wait: false,
-            };
+            let s = snapshot(Socket::Connected, outcome);
             let ours = Ours {
                 cold: 5,
                 pinned: None,
                 invalid: None,
                 wanted: None,
-                sole: None,
+                no_other: None,
             };
             let t = tick(7, Some(&base), &s, ours);
             assert_eq!(t.outcome.map(relay_status::Outcome::as_str), Some(word));
@@ -661,7 +704,7 @@ mod tests {
                     t.depth_limit,
                     t.wanted,
                     t.cold_bytes,
-                    t.sole_source
+                    t.seen_on_no_other
                 ),
                 (
                     Some(relay_status::Class::Nip77),

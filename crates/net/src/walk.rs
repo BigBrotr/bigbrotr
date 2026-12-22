@@ -66,7 +66,7 @@ pub struct Gap {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
-    /// `ok`, `interrupted`, `saturated`, `refused`, `refused_auth`, `violation`, `budget` or `inconsistent`.
+    /// `ok`, `interrupted`, `saturated`, `refused`, `refused_auth`, `violation`, `no_credit` or `inconsistent`.
     pub status: Status,
     /// `[t_from, t_to)` of the session row: the stretch read and checked; `t_from = t_to` when it covers nothing.
     pub window: Window,
@@ -110,8 +110,8 @@ enum After {
     Walk(u64),
     /// The end of the window: `ok`, or `saturated` with gaps.
     End,
-    /// `budget`: the credit stopped the next page (`on_budget`).
-    Budget,
+    /// `no_credit`: the credit stopped the next page (`on_no_credit`).
+    NoCredit,
 }
 
 /// The requests of one saturated second: one per kind present, then, with a kinds list, its other kinds together.
@@ -298,7 +298,7 @@ impl Walk {
                     match after {
                         After::Walk(until) => Mode::Walk { until },
                         After::End => Mode::End(self.finished()),
-                        After::Budget => Mode::End(Status::Budget),
+                        After::NoCredit => Mode::End(Status::NoCredit),
                     }
                 }
             };
@@ -323,8 +323,8 @@ impl Walk {
 
     /// The governor removed the credit, or the monthly cap: the next page cannot go out. A stretch walked since the
     /// last spot check gets its check first, which goes out at credit 0 from the reservation of the last page
-    /// (docs/spec/collect.md#spot-checks); the walk then ends `budget` with it.
-    pub fn on_budget(&mut self) {
+    /// (docs/spec/collect.md#spot-checks); the walk then ends `no_credit` with it.
+    pub fn on_no_credit(&mut self) {
         // Every second above the one that the next request asks is read: rule 2 asks the `until` second again, and
         // a split asks its second kind by kind.
         let walked = match &self.mode {
@@ -333,22 +333,22 @@ impl Walk {
             Mode::Check { .. } | Mode::End(_) => self.checked,
         };
         if walked >= self.checked {
-            return self.stop(Status::Budget);
+            return self.stop(Status::NoCredit);
         }
         self.mode = Mode::Check {
             stretch: Window {
                 t_from: walked,
                 t_to: self.checked,
             },
-            after: After::Budget,
+            after: After::NoCredit,
         };
     }
 
     /// At credit 0 the reservation does not cover the rest of an answer, of a page or of a check: the walk ends
-    /// `budget` at its last passed check, with no check of what it walked since. A check would hold no reservation
+    /// `no_credit` at its last passed check, with no check of what it walked since. A check would hold no reservation
     /// (docs/spec/collect.md#req-walk, rule 7).
     pub fn on_spent(&mut self) {
-        self.stop(Status::Budget);
+        self.stop(Status::NoCredit);
     }
 
     /// Invalid ids or signatures above 1% of the copies (docs/spec/collect.md#verification): the session covers

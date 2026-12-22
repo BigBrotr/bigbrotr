@@ -4272,6 +4272,7 @@ mod actor {
         assert_eq!((l.live_per_s, l.burst), (500, 5_000));
         assert_eq!(l.message_max, 513 * 1024);
         assert_eq!(l.neg_message_max, 2 * 1024 * 1024);
+        assert_eq!(l.neg_set_max, 1_000_000);
         assert_eq!(
             (l.silent_s, l.silent_tor_s, l.invalid_permille),
             (30, 90, 10)

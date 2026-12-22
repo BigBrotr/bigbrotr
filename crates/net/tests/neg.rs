@@ -24,7 +24,9 @@ use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Wind
 use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stop};
 use bigbrotr_net::addr::{Clock, REQUESTS_PER_MINUTE, Table};
 use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
-use bigbrotr_net::neg::{self, Caps, Client, MESSAGE_MAX, NegError, Refused, ServerSet, Step};
+use bigbrotr_net::neg::{
+    self, Caps, Client, MESSAGE_MAX, NegError, Refused, SET_MAX, ServerSet, Step,
+};
 use bigbrotr_replay::{Class as ReplayClass, Nip77};
 use common::DAY;
 use common::actor::{BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn_limits, turn};
@@ -106,8 +108,8 @@ fn exchange(
     mut answer: impl FnMut(&[u8]) -> Vec<u8>,
 ) -> Lists {
     let local = local.iter().map(|(at, id)| (*at, EventId(*id))).collect();
-    let mut client =
-        Client::new(of(window.clone()), local, usize::try_from(frame).unwrap()).unwrap();
+    let frame_limit = usize::try_from(frame).unwrap();
+    let mut client = Client::new(of(window.clone()), local, frame_limit, SET_MAX).unwrap();
     let sub = sub(&window);
     let open = client.open(None).encode();
     let head = format!(
@@ -228,7 +230,7 @@ proptest! {
 }
 
 fn small_client(window: Range<u64>) -> Client {
-    Client::new(of(window), vec![(10, EventId([0xaa; 32]))], 4_096).unwrap()
+    Client::new(of(window), vec![(10, EventId([0xaa; 32]))], 4_096, SET_MAX).unwrap()
 }
 
 /// The `NEG-MSG` or `NEG-ERR` of `text`. Neither borrows the frame.
@@ -312,7 +314,7 @@ fn over_limit_closes() {
     let remote: Vec<(u64, [u8; 32])> = (0..5_000).map(|i| (i % 900, rng.random())).collect();
     let local_ids: Vec<(u64, EventId)> = local.iter().map(|(at, id)| (*at, EventId(*id))).collect();
     for cycle in [1, 2] {
-        let mut client = Client::new(of(0..1_000), local_ids.clone(), 4_096).unwrap();
+        let mut client = Client::new(of(0..1_000), local_ids.clone(), 4_096, SET_MAX).unwrap();
         let mut relay = relay(&remote, 4_096);
         let mut sent = payload(&client.open(None).encode());
         let mut answers = Vec::new();
@@ -334,7 +336,7 @@ fn over_limit_closes() {
 
     // A relay that asks one range again with a new wrong fingerprint and 1,000 new ids below it each round: every
     // payload is new, but the client's answer is the same frame, so the second round ends the session.
-    let mut client = hostile_client();
+    let mut client = hostile_client(SET_MAX);
     let mut steps = Vec::new();
     for r in 0..2 {
         steps.push(client.on_msg(&relay_frame("neg-0-1000", &hostile_payload(r, 1_000, 0))));
@@ -344,11 +346,11 @@ fn over_limit_closes() {
 }
 
 /// The client of the fuzz target `neg_msg`: 64 ids at seconds 0, 7, …, 441 of the window `[0, 1000)`.
-fn hostile_client() -> Client {
+fn hostile_client(set_max: usize) -> Client {
     let local = (0u8..64)
         .map(|i| (u64::from(i) * 7, EventId([i; 32])))
         .collect();
-    Client::new(of(0..1_000), local, 4_096).unwrap()
+    Client::new(of(0..1_000), local, 4_096, set_max).unwrap()
 }
 
 /// A negentropy varint: base 128, most significant group first, the high bit set on every byte but the last.
@@ -383,23 +385,23 @@ fn hostile_payload(r: u32, ids: u32, top: u64) -> Vec<u8> {
 }
 
 /// A relay that names a new bound each round makes a new client frame each round, so the repeat check never fires.
-/// With new ids each round the session ends when `need` passes `SET_MAX` (1,000,000), in round 1,001; without ids,
-/// when the rounds pass 64 + (64 local ids + 1,000,000) / 16 = 62,568, the bound of `Client`.
+/// Under a largest set of 20,000, with 1,000 new ids each round the session ends when `need` passes it, in round 21;
+/// without ids, when the rounds pass 64 + (64 local ids + 20,000) / 16 = 1,318, the bound of `Client`.
 #[test]
 fn endless_relay_is_cut() {
     let run = |ids: u32| {
-        let mut client = hostile_client();
-        for r in 0..100_000u32 {
+        let mut client = hostile_client(20_000);
+        for r in 0..10_000u32 {
             let payload = hostile_payload(r, ids, 2_000 + u64::from(r));
             match client.on_msg(&relay_frame("neg-0-1000", &payload)) {
                 Step::Send(_) => {}
                 end => return (r + 1, end),
             }
         }
-        panic!("no end after 100,000 rounds");
+        panic!("no end after 10,000 rounds");
     };
-    assert_eq!(run(1_000), (1_001, Step::Error(NegError::SetTooLarge)));
-    assert_eq!(run(0), (62_569, Step::Error(NegError::TooManyRounds)));
+    assert_eq!(run(1_000), (21, Step::Error(NegError::SetTooLarge)));
+    assert_eq!(run(0), (1_319, Step::Error(NegError::TooManyRounds)));
 }
 
 #[test]
@@ -424,7 +426,7 @@ fn wrong_sub_and_late_frames_are_errors() {
         Step::Error(NegError::Protocol(_))
     ));
     assert!(matches!(
-        Client::new(of(5..5), Vec::new(), 4_096),
+        Client::new(of(5..5), Vec::new(), 4_096, SET_MAX),
         Err(NegError::EmptyWindow)
     ));
 }
@@ -591,7 +593,13 @@ fn frames_parse_strictly() {
 /// The frames the client writes, as NIP-77 spells them.
 #[test]
 fn client_frames_encode() {
-    let client = Client::new(of(1_000..2_000), vec![(1_500, EventId([0x11; 32]))], 4_096).unwrap();
+    let client = Client::new(
+        of(1_000..2_000),
+        vec![(1_500, EventId([0x11; 32]))],
+        4_096,
+        SET_MAX,
+    )
+    .unwrap();
     let open = client.open(None);
     let ClientMsg::NegOpen { payload, .. } = &open else {
         panic!("{open:?}")
@@ -720,9 +728,9 @@ fn frame_limit_held_in_bounds() {
     // 120,000 the largest frame is 77,830 B).
     let local: Vec<(u64, EventId)> = (0..150_000).map(|i| (i, EventId(rng.random()))).collect();
     let remote: Vec<(u64, [u8; 32])> = (0..150_000).map(|i| (i, rng.random())).collect();
-    assert!(Client::new(of(0..u64::MAX), local.clone(), 100).is_ok());
+    assert!(Client::new(of(0..u64::MAX), local.clone(), 100, SET_MAX).is_ok());
 
-    let mut client = Client::new(of(0..u64::MAX), local, usize::MAX).unwrap();
+    let mut client = Client::new(of(0..u64::MAX), local, usize::MAX, SET_MAX).unwrap();
     let mut relay = relay(&remote, 500_000);
     let mut sent = payload(&client.open(None).encode());
     let mut largest = 0;
@@ -1041,7 +1049,7 @@ fn server_answers_the_largest_set() {
         let mut need: Vec<EventId> = missing.iter().map(|i| set[*i].1).collect();
         need.sort_unstable();
         let mut session = server.open(1, set.iter().copied()).unwrap();
-        let mut client = Client::new(of(0..1_000_000), local, 500_000).unwrap();
+        let mut client = Client::new(of(0..1_000_000), local, 500_000, SET_MAX).unwrap();
         let mut step = Step::Send(client.open(None));
         // The frames stay bytes here: their text is the subject of `server_reconciles`.
         while let Step::Send(
@@ -1382,9 +1390,9 @@ async fn remote_ids() {
     }
 }
 
-/// Property: a window of 2,300,000 events is cut by `COUNT` into 3 pieces of at most 1,000,000 that tile it, and each
-/// is one reconciliation whose `need` is that piece's set; the relay's frames of 500,000 B (1 MB in hex) pass the
-/// NIP-77 message limit of the history socket, above the limit of a walk.
+/// Property: under a largest set of 30,000 a window of 69,000 events is cut by `COUNT` into 3 pieces of at most
+/// 30,000 that tile it, and each is one reconciliation whose `need` is that piece's set; the relay's frames of
+/// 500,000 B (1 MB in hex, 15,625 ids) pass the NIP-77 message limit of the history socket, above the limit of a walk.
 /// Source of truth: the corpus spread evenly over the window; the `COUNT` answers of the replay relay in the tap's log.
 #[tokio::test(start_paused = true)]
 async fn window_cut_by_count() {
@@ -1392,21 +1400,22 @@ async fn window_cut_by_count() {
         t_from: T0,
         t_to: T0 + 30 * DAY,
     };
-    let (_net, tap, mut run) =
-        nip77(spread(2_300_000, w, 4), 1_000_000, Play::pass(), limits()).await;
+    let mut small = limits();
+    small.neg_set_max = 30_000;
+    let (_net, tap, mut run) = nip77(spread(69_000, w, 4), 30_000, Play::pass(), small).await;
     run.actor.history(w, Class::Nip77, SessionId(101), None);
     let got = session(&mut run, SessionId(101)).await;
 
     assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
-    assert_eq!(got.end.remote_ids, 2_300_000);
+    assert_eq!(got.end.remote_ids, 69_000);
     let counts: Vec<u64> = frames(&tap, "COUNT", false)
         .iter()
         .map(|f| number(&f.text, "count"))
         .collect();
     assert_eq!(counts.len(), 4, "{counts:?}");
-    assert_eq!(counts[0], 2_300_000);
-    assert!(counts[1..].iter().all(|n| *n <= 1_000_000), "{counts:?}");
-    assert_eq!(counts[1..].iter().sum::<u64>(), 2_300_000);
+    assert_eq!(counts[0], 69_000);
+    assert!(counts[1..].iter().all(|n| *n <= 30_000), "{counts:?}");
+    assert_eq!(counts[1..].iter().sum::<u64>(), 69_000);
     let pieces: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
     assert_eq!(pieces.len(), 3);
     assert_tiles(&pieces, w);
@@ -1433,6 +1442,24 @@ async fn window_cut_by_count() {
         .max()
         .unwrap();
     assert!(largest > limits().message_max, "{largest}");
+}
+
+/// Hostile: a relay whose `COUNT` of a set of 1,000 is 250, under a largest set of 300. The window goes out whole, and
+/// the session ends `interrupted` when the relay names more ids than the largest set, with no list and no window.
+/// Source of truth: the corpus of the replay relay; the `COUNT` that the tap writes.
+#[tokio::test(start_paused = true)]
+async fn set_above_its_count_ends() {
+    let w = eight_days();
+    let mut small = limits();
+    small.neg_set_max = 300;
+    let play = count_above(250, None, cut_at_250);
+    let (_net, tap, mut run) = nip77(spread(1_000, w, 42), 1_000_000, play, small).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!(got.end.status, Status::Interrupted);
+    assert_eq!(got.end.window.t_from, got.end.window.t_to);
+    assert_eq!(counts(&tap), [250]);
+    assert!(got.need.is_empty() && got.pieces.is_empty());
 }
 
 /// One row of `blocked_halves_to_one_hour`: 1,000 events over 8 days, a relay that blocks a set above `max_sync`,
@@ -2511,7 +2538,7 @@ async fn stop_mid_reconciliation() {
 }
 
 /// Property: the local set holds history permits of 40 B per id while its session runs (docs/spec/flow.md#permits,
-/// item 4), and a local set that leaves no room for one answer beside it in the whole history pool ends `budget`
+/// item 4), and a local set that leaves no room for one answer beside it in the whole history pool ends `no_credit`
 /// with no request. Source of truth: the pool, read by the tap at the relay's first `NEG-MSG`, and the tap's log.
 #[tokio::test(start_paused = true)]
 async fn local_set_holds_permits() {
@@ -2548,7 +2575,7 @@ async fn local_set_holds_permits() {
         Some(LocalSet(local_of(&too_many))),
     );
     let got = session(&mut run, SessionId(102)).await;
-    assert_eq!(got.end.status, Status::Budget);
+    assert_eq!(got.end.status, Status::NoCredit);
     let requests = tap.log()[asked..]
         .iter()
         .filter(|f| f.out && matches!(f.head().0, "COUNT" | "NEG-OPEN"))
@@ -2556,10 +2583,10 @@ async fn local_set_holds_permits() {
     assert_eq!(requests, 0);
 }
 
-/// Property: with no history credit the session asks nothing and ends `budget`, its local set unheld; with credit
+/// Property: with no history credit the session asks nothing and ends `no_credit`, its local set unheld; with credit
 /// again the next session runs. Source of truth: the credit that the test sets; the tap's log.
 #[tokio::test(start_paused = true)]
-async fn no_credit_is_budget() {
+async fn no_credit_ends_the_session() {
     let w = Window {
         t_from: T0,
         t_to: T0 + DAY,
@@ -2570,7 +2597,7 @@ async fn no_credit_is_budget() {
     run.actor
         .history(w, Class::Nip77, SessionId(101), Some(local.clone()));
     let got = session(&mut run, SessionId(101)).await;
-    assert_eq!(got.end.status, Status::Budget);
+    assert_eq!(got.end.status, Status::NoCredit);
     assert!(tap.history().is_empty());
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 
@@ -2599,7 +2626,7 @@ enum Fall {
 
 /// Property (case table): no wait of a NIP-77 session for room outlasts the credit (docs/spec/collect.md#scheduler,
 /// "Budget"; docs/spec/collect.md#nip77): when the governor removes it mid-session, the `COUNT` answer, the
-/// `NEG-OPEN`, the next round and an answer past its reservation wait for no credit, and the session ends `budget` at
+/// `NEG-OPEN`, the next round and an answer past its reservation wait for no credit, and the session ends `no_credit` at
 /// once, covering nothing, with its local set given back. A reconciliation that the relay still holds gets its
 /// `NEG-CLOSE`. Before the fix each case waited for credit with no end (no session end in 48 h of the paused clock).
 /// Race: the credit falls while the request is on the wire (`AtOpen`): the answer that its reservation covers is still
@@ -2682,7 +2709,7 @@ async fn credit_falls_to_zero_mid_session() {
             run.pool.credit().set(0);
         }
         let got = session(&mut run, SessionId(101)).await;
-        assert_eq!(got.end.status, Status::Budget, "{case}");
+        assert_eq!(got.end.status, Status::NoCredit, "{case}");
         assert_eq!(run.pool.in_use(PoolKind::History), 0, "{case}");
         let out = |kind| frames(&tap, kind, true).len();
         let want = match fall {
@@ -2916,7 +2943,7 @@ async fn waiting_for_a_slot(
 }
 
 /// Property: the credit falls to 0 while the `COUNT` of a session waits for a slot of the host ceiling: when the slot
-/// comes, the `COUNT` does not go out, whose answer would not be read, and the session ends `budget`, covering nothing
+/// comes, the `COUNT` does not go out, whose answer would not be read, and the session ends `no_credit`, covering nothing
 /// (docs/spec/collect.md#nip77, "Windows"; docs/spec/collect.md#scheduler, "Budget"). Before the fix the `COUNT` went
 /// out after its slot (the finding of the review of PR #1920). Race: the credit falls after the check before the dial
 /// passed. Source of truth: the credit that the test sets; the tap's log; the pool's own count.
@@ -2929,7 +2956,10 @@ async fn credit_0_while_waiting_for_a_slot() {
     let (_net, tap, mut run, counts) = waiting_for_a_slot(w, None).await;
     run.pool.credit().set(0);
     let (before, end) = run.until_end().await;
-    assert_eq!((end.session, end.status), (SessionId(102), Status::Budget));
+    assert_eq!(
+        (end.session, end.status),
+        (SessionId(102), Status::NoCredit)
+    );
     assert_eq!(end.window.t_from, end.window.t_to);
     assert!(before.is_empty(), "{before:?}");
     assert_eq!(frames(&tap, "COUNT", true).len(), counts);

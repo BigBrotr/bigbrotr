@@ -29,6 +29,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::handshake::server::Request;
 
+pub mod cases;
 pub mod fixtures;
 pub mod generate;
 mod hostile;

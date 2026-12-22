@@ -8,9 +8,9 @@ use bigbrotr_core::doc::{
 };
 
 use super::ascii;
-use super::event::{absence, event};
-use super::examples::golden;
-use super::relay::{checks, relay, relays, sessions};
+use super::event::event;
+use super::examples::{absence, checks, golden, relays, sessions};
+use super::relay::relay;
 use super::status::status;
 use crate::cli::{Style, dumb_terminal, utf8_locale};
 
