@@ -71,6 +71,11 @@ CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
   PRIMARY KEY (id, relay)
 );
 
+CREATE TABLE wanted_count (              -- the rows of wanted, by relay: the sum of n over the rows of the relay
+  relay integer NOT NULL,
+  n     bigint NOT NULL                  -- the rows that one statement added (above 0) or deleted (below 0), or the sum of such rows
+);
+
 CREATE TABLE marked_day (                -- an insert day whose locator rows were skipped or may be lost
   tbl   text,
   ins   integer,
@@ -316,3 +321,20 @@ END
 $$;
 
 CREATE TRIGGER batch_fence BEFORE INSERT ON batch FOR EACH ROW EXECUTE FUNCTION batch_fence();
+
+-- The count of wanted beside the table (docs/spec/data.md#wanted-count): a count of the rows themselves reads the whole
+-- table. Each statement that adds or deletes rows of wanted writes one row for each relay it touched, in its own
+-- transaction, so a rollback takes the count back too. A row per statement and never an UPDATE of one row per relay: the
+-- epoch transaction would hold that row until its COMMIT, and every other writer of the relay would wait for it.
+CREATE FUNCTION wanted_count() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO wanted_count (relay, n)
+    SELECT relay, CASE TG_OP WHEN 'INSERT' THEN count(*) ELSE -count(*) END FROM changed GROUP BY relay;
+  RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER wanted_added AFTER INSERT ON wanted REFERENCING NEW TABLE AS changed
+  FOR EACH STATEMENT EXECUTE FUNCTION wanted_count();
+CREATE TRIGGER wanted_gone AFTER DELETE ON wanted REFERENCING OLD TABLE AS changed
+  FOR EACH STATEMENT EXECUTE FUNCTION wanted_count();
