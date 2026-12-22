@@ -1144,35 +1144,51 @@ Release: v0.4
 <a id="export"></a>
 ## export
 
-`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, relays) or JSONL (signed events only, plus `sightings.jsonl`). The manifest (`MANIFEST.json`, counts, BLAKE3 and SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
+`export` writes a subset of the record into a folder of Parquet files: events, sightings, sessions, relays, samples and checks. With `--format jsonl` the events and the sightings are lines of JSON, and the events only those that verify. The manifest (`MANIFEST.json`: the filter, the cut, the configurations of collect, the version, the rows and the SHA-256 of each file) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
 
 ```
-$ ./bigbrotr export --kinds 1,6,7 --since 2027-05-01 --until 2027-06-01 --out ./exports/notes-2027-05
-plan      filter kinds 1, 6, 7 · created_at 2027-05-01 → 2027-06-01 (UTC) · all authors · all relays
-          levels as stored (an export never adds content)
-          tables events, sightings, sessions, relays · format parquet
-          cut rows inserted up to insert day 2027-06-20
-          size about 10 M events, 68 M sightings, 3 GB (from part statistics, estimate)
-disk      ./exports has 391 GB free ✓
-events    ████████████████  10,088,104 rows                          1 min 04 s
-sightings ████████████████  67,590,297 rows                          1 min 49 s
-sessions  ████████████████  4,212 rows                               1 s
-relays    ████████████████  100 rows                                 0 s
-manifest  ✓ MANIFEST.json · BLAKE3 and SHA-256 of 31 files
-✓ ./exports/notes-2027-05 · 2.8 GB · 31 files · 2 min 58 s
-  config hash 5e1d07c2 recorded: a kind at skip is absent by choice, not by the network
-next time: bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json --out ./exports/notes-2027-06
+$ ./bigbrotr export --kinds 1,6,7 --since 2027-05-01 --until 2027-05-31 --out ./exports/notes-2027-05
+plan      filter kinds 1,6,7 · created_at 2027-05-01T00:00:00Z to 2027-05-31T23:59:59Z · every relay
+          levels as stored (an export never adds content) · format parquet
+          cut insert day 2027-06-20 · 412,330 rows entered after it and are in no folder · export --after this manifest once 2027-06-21 is closed
+          size at most 100 relays, 5,016 sessions, 1,912 samples, 24,410 checks, 10,411,520 events, 68,214,784 sightings · about 3.0 GB (from the indexes, estimate)
+relays    100 rows · 1 file
+sessions  4,212 rows · 1 file
+samples   1,740 rows · 1 file
+checks    24,410 rows · 1 file
+events    10,088,104 rows · 6 files
+sightings 67,590,297 rows · 14 files
+✓ ./exports/notes-2027-05 · 2.8 GB · 26 files
+next time: bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json --out <DIR> --kinds 1,6,7 --since 2027-05-01T00:00:00Z --until 2027-05-31T23:59:59Z
 ```
 
 ```
 $ ./bigbrotr export --relay wss://nos.lol --format jsonl --out ./exports/nos-lol
-filter    every kind · created_at 2026-11-14 → now · sightings on wss://nos.lol
-events    ████████████████  3,412,077 written · 1,208,334 left out (lean, meta, encrypted)    31 s
-✓ ./exports/nos-lol · 0.7 GB · events-*.jsonl.zst + sightings.jsonl.zst + MANIFEST.json
-! left out: rows without content. JSONL holds only events that verify. Parquet keeps them, with the level column.
+...
+events    3,412,077 rows · 9 files
+sightings 4,620,411 rows · 9 files
+left out  events 1,170,221 lean, 38,113 meta: JSONL holds only events that verify; Parquet keeps them, with their level
+✓ ./exports/nos-lol · 1.1 GB · 24 files
 ```
 
-`--dry-run` stops after the plan. Time is never predicted before the start. Export then `import export` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)).
+| Flag | What it selects |
+|---|---|
+| `--out <DIR>` | the folder to write: a new one, or an empty one |
+| `--kinds`, `--since`, `--until` | the events by kind and `created_at`, in the forms of [api.md#time-values](api.md#time-values), both ends included; the sightings of these events, and the sessions whose window overlaps |
+| `--relay <URL>` | the events seen on one relay, under each of its URLs, and their sightings there |
+| `--format parquet\|jsonl` | the form of the events and the sightings (default `parquet`) |
+| `--after <MANIFEST.json>` | only the rows that entered after the cut of that manifest. Give the filter of that folder again, as the line `next time` prints it: with another filter the two folders do not add up, and the plan says so |
+| `--dry-run` | stops after the plan and writes nothing |
+
+The command waits while collect needs the machine and says so (`waits`). Its reads share the machine with collect as every job does. Time is never predicted before the start.
+
+| Exit | When |
+|---|---|
+| 2 | the folder is not empty or cannot be made; a wrong value of a flag; no insert day is closed yet: the text names the first one and from when it can be exported |
+| 4 | the registry does not hold the relay of `--relay`; the text does not repeat the URL, which can hold a secret |
+| 1 | the export stopped after its start (a full disk, an engine that is down): the folder has no `MANIFEST.json`. Delete it and run again |
+
+An insert day is closed when its statistics job has ended, so an installation on its first day has nothing to export yet. Export then `import export` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)).
 
 Release: v0.4
 

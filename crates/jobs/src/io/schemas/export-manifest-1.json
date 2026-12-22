@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bigbrotr.export/1",
+  "description": "MANIFEST.json of an export folder (docs/spec/data.md#export). Every key is there; null is a fact that the writer does not know.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format", "created_ms", "software", "source", "coverage", "schema", "access_mode", "licence", "cite", "cut",
+    "filter", "collect", "left_out", "tables", "files"
+  ],
+  "properties": {
+    "format": { "const": "bigbrotr.export/1" },
+    "created_ms": { "description": "When the folder was written, Unix milliseconds.", "type": "integer", "minimum": 0 },
+    "software": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "commit"],
+      "properties": { "version": { "type": "string" }, "commit": { "type": "string" } }
+    },
+    "source": {
+      "description": "The installation that made the folder, and from where it observed.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["name", "npub", "vantage", "networks"],
+      "properties": {
+        "name": { "type": ["string", "null"] },
+        "npub": { "type": ["string", "null"], "pattern": "^npub1[0-9a-z]{58}$" },
+        "vantage": { "type": ["string", "null"], "pattern": "^[0-9a-z]{2}$" },
+        "networks": { "type": "array", "items": { "enum": ["clearnet", "tor", "i2p", "loki"] } }
+      }
+    },
+    "coverage": {
+      "description": "The sessions of the folder by their end, and the first and the last month that an ok one covers.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["sessions", "months"],
+      "properties": {
+        "sessions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ok", "other"],
+          "properties": {
+            "ok": { "type": "integer", "minimum": 0 },
+            "other": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "months": {
+          "type": ["array", "null"],
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" }
+        }
+      }
+    },
+    "schema": { "description": "The last applied ClickHouse migration.", "type": "integer", "minimum": 1 },
+    "access_mode": { "enum": ["private", "public"] },
+    "licence": { "description": "One SPDX word for the observations of the installation.", "type": ["string", "null"] },
+    "cite": { "description": "The line to quote.", "type": ["string", "null"] },
+    "cut": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["as_of", "canon", "imports", "after", "base_sha256"],
+      "properties": {
+        "as_of": { "description": "The last insert day of the files.", "$ref": "#/$defs/day" },
+        "canon": { "description": "The relay map version of the relay URLs.", "type": "integer", "minimum": 0 },
+        "imports": {
+          "description": "The import runs whose rows are in the files.",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        },
+        "after": {
+          "description": "The as_of of the manifest that --after named.",
+          "anyOf": [{ "$ref": "#/$defs/day" }, { "type": "null" }]
+        },
+        "base_sha256": {
+          "description": "The SHA-256 of that manifest.",
+          "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }]
+        }
+      }
+    },
+    "filter": {
+      "description": "The rows asked for; null is no limit. since and until are created_at seconds, both included.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kinds", "since", "until", "relay"],
+      "properties": {
+        "kinds": {
+          "type": ["array", "null"],
+          "minItems": 1,
+          "items": { "type": "integer", "minimum": 0, "maximum": 65535 }
+        },
+        "since": { "type": ["integer", "null"], "minimum": 0 },
+        "until": { "type": ["integer", "null"], "minimum": 0 },
+        "relay": { "type": ["string", "null"] }
+      }
+    },
+    "collect": {
+      "description": "The configurations of [collect] in force up to the cut, the oldest first.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from_ms", "to_ms", "config_hash", "provenance", "levels"],
+        "properties": {
+          "from_ms": { "type": "integer" },
+          "to_ms": { "description": "null: in force at the cut.", "type": ["integer", "null"] },
+          "config_hash": { "type": "string", "pattern": "^[0-9a-f]{12}$" },
+          "provenance": { "enum": ["all", "off"] },
+          "levels": { "description": "The level of each kind rule.", "type": "object" }
+        }
+      }
+    },
+    "left_out": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secret_paths"],
+      "properties": {
+        "secret_paths": { "description": "The secret relay paths replaced.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "tables": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rows", "files", "columns"],
+        "properties": {
+          "rows": { "type": "integer", "minimum": 0 },
+          "files": { "type": "integer", "minimum": 1 },
+          "columns": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "type", "meaning"],
+              "properties": {
+                "name": { "type": "string" },
+                "type": { "type": "string" },
+                "meaning": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "files": {
+      "description": "Every file of the folder but MANIFEST.json, MANIFEST.sig and SHA256SUMS, by path.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "bytes", "rows", "created_at", "sha256"],
+        "properties": {
+          "path": { "type": "string" },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "rows": { "description": "null: the file is no table.", "type": ["integer", "null"], "minimum": 0 },
+          "created_at": {
+            "description": "The first and the last created_at; null: no such column, or no row.",
+            "type": ["array", "null"],
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "integer", "minimum": 0 }
+          },
+          "sha256": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "day": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

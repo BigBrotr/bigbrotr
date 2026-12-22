@@ -360,16 +360,16 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 
 | Earlier name (in an example, in a text or in the code) | Name | Where | The issue that changes it |
 |---|---|---|---|
-| `ins` | `insert_day`, a date | `bigbrotr.event/1`; every `bb.*` view; the export files | #2387; #2385; #691 |
-| `cut.ins_max` (a date in a document, a day number in the manifest); `done_ins` | `cut.as_of`, a date everywhere; `as_of` in the views | the statistics documents, `bigbrotr.count/1`; `MANIFEST.json`; `bb.derived_state` | #2393; #691; #2385 |
+| `ins` | `insert_day`, a date | `bigbrotr.event/1`; every `bb.*` view | #2387; #2385 |
+| `cut.ins_max`; `done_ins` | `cut.as_of`, a date everywhere; `as_of` in the views | the statistics documents, `bigbrotr.count/1`; `bb.derived_state` | #2393; #2385 |
 | `as_of_ms` on a statistics document; the key order of a v0.8 and of a v0.10 page | no `as_of_ms`: the numbers are complete to `cut.as_of`; the one order of [Statistics](#res-stats) | every `bigbrotr.stats.*` document | #2393 |
 | a `cut` with no source; a `cite` that starts with `bigbrotr <version>` and holds `cut ins ≤ <ins_max>` | `cut.source {name, npub}`; a `cite` that starts with the source and holds `as of insert day <as_of>` ([Citing a number](#cut)) | every statistics document, `bigbrotr.count/1`; the `cite` lines of [cli.md#stats](cli.md#stats) | #2393 (the type and the line); #2394 (the name and the `npub`); #702 (the read commands pass them to the core) |
 | `422 invalid-filter` for an `as_of` that is not kept | `422 cut-not-kept` | the statistics reads; [cli.md#stats](cli.md#stats), [statistics.md](statistics.md), [web.md](web.md) | #2396 |
 | `src` (`0`: this installation); `"session": 0` of an imported sighting; `address`; `transitions[].state` | `import_id` (`null`: this installation); `"session": null`; `alias` (absent when the relay's own URL produced the sighting); `change` | an item of `bigbrotr.sightings/1`, which becomes `bigbrotr.event_relays/1` | #2395 |
 | `bigbrotr.sightings/1`; `GET /v1/events/{id}/sightings`; `links.sightings`; `event --absence` | `bigbrotr.event_relays/1`; `GET /v1/events/{id}/relays`; `links.relays`; `event --relays` | [Relays of an event](#res-event-relays) | #2395 |
-| `src`, `relay_url`, `canonical_url`, `alias_of_url`; `relay` as a number; `content_len`; `state` of `bb.transition`; `n` of `bb.retention`; `tbl` of `bb.derived_state`; `bb.sample` | `import_id`, `relay`, `relay`, `alias_of`; `relay_id`; `content_bytes`; `change`; `gone_events`; `table_name`; `bb.spot_check` | the base `bb.*` views ([data.md#views](data.md#views)); the recipes; the export files | #2385; #691 (the files) |
+| `src`, `relay_url`, `canonical_url`, `alias_of_url`; `relay` as a number; `content_len`; `state` of `bb.transition`; `n` of `bb.retention`; `tbl` of `bb.derived_state`; `bb.sample` | `import_id`, `relay`, `relay`, `alias_of`; `relay_id`; `content_bytes`; `change`; `gone_events`; `table_name`; `bb.spot_check` | the base `bb.*` views ([data.md#views](data.md#views)); the recipes | #2385 |
 | `k`, `n`, `b`, `bytes`, `relay_url` and `r2_url`, `first_ca`, `last_ca`, `posts`, `ins`, a month as `YYYYMM`, in the column lists of the views in `statistics.md` | `relays`, `events`, a bucket as its two bounds (`*_min` and `*_max` for a closed range of a count, `from_*` and `to_*` for a range of a measure), `content_bytes`, `relay_a` and `relay_b`, `first_created_at`, `last_created_at`, `notes`, `insert_day`, a month as the `Date` of its first day | the statistics views ([data.md#views](data.md#views), the row `bb.<statistics table>`) | #692 (the views of v0.4); a view of v0.8 or v0.10 takes the names with the issue that builds it |
-| `marks.deleted`, `marks.vanished`; the columns `deleted`, `vanished` | `marks.deletion_requested`, `marks.vanish_requested`; the same column names | `bigbrotr.event/1`; an item of `bigbrotr.events/1`; `bb.event`, `bb.current_*`; the events files | #2387; #2393; #2385, #692; #691 |
+| `marks.deleted`, `marks.vanished`; the columns `deleted`, `vanished` | `marks.deletion_requested`, `marks.vanish_requested`; the same column names | `bigbrotr.event/1`; an item of `bigbrotr.events/1`; `bb.event`, `bb.current_*` | #2387; #2393; #2385, #692 |
 | `presence.stopped`, `stopped_by_cause` | `presence.gone`, `gone_by_cause` | `bigbrotr.event/1`, the page of its relays | #2387 |
 | `copies {d1, total, rejected, announced {d1, total}}` | `received {last_24h, total, rejected, announced {last_24h, total}}` | `bigbrotr.relay/1` | #2387 |
 | `"window": "7d"`, `"window": "24h"` | `"last": "7d"`, `"last": "24h"` | `refused`, `limited`, `latency`, `open_success` of `bigbrotr.relay/1` | #2387 |
@@ -391,7 +391,6 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 | `last_ok_at`, `last_failure_at`, `snapshot_at` (RFC 3339 text); `epoch.ins` (a day number) | `last_ok_ms`, `last_failure_ms`, `snapshot_ms`; `epoch.insert_day`, a date | `bigbrotr.doctor/1`; `bigbrotr.backup/1` (`BACKUP.json`) | #2386 |
 | `bigbrotr.census.status/1`, `census status` | `bigbrotr.status.census/1`, `status census`: a part of the family `status` | [cli.md#census](cli.md#census) | #2410 |
 | `relay_status.sole_source`, the alert `SoleSourceHigh`, the step `sole_closed` | `seen_on_no_other`, `SeenOnNoOtherHigh`, `no_other_closed` | [flow.md#sole-source](flow.md#sole-source), [flow.md#alerts](flow.md#alerts), `alerts` of `bigbrotr.relay/1` | #2392 |
-| `created`, `schema_version`, `cut.ins_max`, `cut.as_of_ms`, `filter.ins_after`, `collect[].from`, `blake3`; the files `events-*.jsonl.zst` and `sightings.jsonl.zst` | `created_ms`, `schema`, `cut.as_of`, no key, `cut.after`, `from_ms`, no key; the tree of a Parquet folder | `MANIFEST.json` and the JSONL form ([data.md#export](data.md#export)) | #691 (the format); #712 (the command) |
 
 The names of `bigbrotr.status/1` and of the texts of the commands are in [cli.md](cli.md). A built name that the vocabulary refuses and that this table does not hold is a defect of the table: its fix adds the row with its issue.
 
@@ -1888,7 +1887,7 @@ exports/2026-11/
 |---|---|
 | Formats | Parquet (default, ZSTD level 3) and JSONL (ZSTD). CSV only through `bigbrotr sql --out x.csv`. |
 | Partitions | Month of `created_at`, Hive style (`month=2026-11`), the same cut as the store partitions. |
-| Files | 256 MB to 1 GB, sorted like the store key; row groups of at most 1 M rows and 512 MiB (ClickHouse defaults); event files with large content get smaller groups (130,818 to 654,090 rows measured). |
+| Files | At most 1 GB before compression, sorted like the store key; row groups of about 128 MiB before compression and at most 1 M rows ([data.md#export](data.md#export)). |
 | Columns | As the `bb.*` views, with their names and types ([The documented views](#sql-views)): hex ids, `level`, `content` null when not kept, the marks, `insert_day` as a date, and `import_id` on sightings; `sig` in hex on events; `level`, `method` and `access` as text. Strings are UTF-8 (`output_format_parquet_string_as_string = 1`). DuckDB refuses invalid UTF-8, so `import` refuses it like intake ([collect.md#verification](collect.md#verification)). The Parquet files carry no custom metadata (the ClickHouse writer has no setting for it): the manifest holds the schema number and the list of the columns of each table with their types and meanings, the data dictionary for a program. |
 | Selection | By first insert day, never by `created_at` alone. The cut is the last insert day that is closed and whose statistics job has ended, never the current day: a row that enters later on the day of the export is in the next folder, not lost between two. With no such day `export` exits 2, names the first day that can be exported and leaves no folder; the plan of the command counts the rows that entered after the cut and are in no folder ([data.md#export](data.md#export)). It is written in the manifest (`cut.as_of`, a date), with `canon`, the relay map version that the relay URLs of the files follow ([data.md#export](data.md#export)). `export` refuses a target folder that exists and is not empty. |
 | Incremental | `--after <MANIFEST.json>`: every row that entered after that cut, whatever its `created_at`. Correct when history arrives late. The manifest of such a folder names its base (`cut.after`, `cut.base_sha256`), and `views.sql` reads a list of folders as one: one row per key, as the views of the instance give ([data.md#export](data.md#export)). Two limits, said in the `README.md` of the folder: a body that became richer after the first cut is not in a delta (a full export has it), and a folder whose filter has no kind 5 and 62 cannot show a deletion or vanish request made after its cut. |
@@ -1903,15 +1902,15 @@ exports/2026-11/
 The manifest, with its one example and its fields, is in [data.md#export](data.md#export).
 
 ```text
-$ duckdb -init ./exports/2026-11/views.sql
+$ cd ./exports/2026-11 && duckdb -init views.sql
 D SELECT kind, level, count(*) AS events, count(content) AS with_content FROM bb.event GROUP BY ALL ORDER BY kind;
 ```
 
-A query written against the instance's `bb.*` views runs on the export with no change. Measured reference: the test corpus, 167.4 M events and 3.86 G sightings, takes 111 GB in Parquet (measured).
+DuckDB starts in the folder: `views.sql` names the files from there. A query written against the instance's `bb.*` views runs on the export with no change. Measured reference: the test corpus, 167.4 M events and 3.86 G sightings, takes 111 GB in Parquet (measured).
 
 Exit tests: an export read with DuckDB has the schema and counts of its manifest; export then import gives the same rows ([data.md](data.md)); two exports of the same cut have equal file lists and checksums ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4). At size, the full-density month goes through export and import in several orders with equal rows ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 6).
 
-Two exports of the same rows by the same ClickHouse version are byte-identical (measured, 968 MB file); `software` in the manifest names the version, so the checksums compare exports of one version.
+Two exports of the same rows by the same ClickHouse version are byte-identical ([data.md#export](data.md#export)); `software` in the manifest names the version, so the checksums compare exports of one version.
 
 Release: v0.4.
 

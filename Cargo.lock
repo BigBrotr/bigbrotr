@@ -200,12 +200,18 @@ dependencies = [
 name = "bigbrotr-jobs"
 version = "0.1.0"
 dependencies = [
+ "bigbrotr-core",
  "bigbrotr-store",
  "clap",
  "clickhouse",
+ "hex",
+ "nostr",
+ "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-postgres",
+ "zstd",
 ]
 
 [[package]]
