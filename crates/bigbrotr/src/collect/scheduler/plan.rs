@@ -1855,13 +1855,13 @@ mod tests {
         assert_eq!(left(&size, &inputs(vec![size.clone()])), None);
     }
 
-    // Property: while new NIP-77 sessions are held (`neg` is `hold`), a NIP-77 relay gets only the paged `REQ` of the
-    // top of a `refused_size` window, which adds no `wanted` row, and no other session, and its slot and its window go
-    // to no NEG session; a paged relay gets its session as before. With `may_start` the NIP-77 relay with no refused
-    // window gets its NEG session. Failing input (#2164, the review of PR #1924): `hold` and a NIP-77 relay whose
-    // newest gap ends at the top of a `refused_size` window got no session until `may_start`. Source of truth:
-    // docs/spec/flow.md#neg ("The bound holds only the work that adds `wanted` rows"), docs/spec/collect.md#history-asks
-    // (a `refused_size` window by paged `REQ`); the windows by hand.
+    // Property of the plan: while new NIP-77 sessions are held (`Inputs::nip77` is false), a NIP-77 relay of the
+    // inputs gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row, and no other
+    // session, and its slot and its window go to no NEG session; a paged relay gets its session as before. With `nip77`
+    // true the NIP-77 relay with no refused window gets its NEG session. That the runner gives the plan these relays in
+    // the hold: `scheduler::refused_size_window_asked_in_the_hold`. Source of truth: docs/spec/flow.md#neg ("The bound
+    // holds only the work that adds `wanted` rows"), docs/spec/collect.md#history-asks (a `refused_size` window by
+    // paged `REQ`); the windows by hand.
     #[test]
     fn held_nip77_keeps_the_paged_walk() {
         let mut size = relay(1, Class::Nip77, 0);
