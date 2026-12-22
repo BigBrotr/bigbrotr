@@ -80,7 +80,7 @@ $ ./bigbrotr status
 | `bigbrotr.toml` | `init`, once; then you | yes. No command writes it ([cli.md#rules](cli.md#rules)) |
 | `.env` | `init` writes your lines once; `config env` writes only the marked block | your lines yes; the block never |
 | `secrets/` | `init`, `init --secrets`, the `key` commands | you add `backup_credentials`, and copy keys in on a restore |
-| `deploy/` | `config env` (also run by `init`) | never: rewritten at each `config env` |
+| `deploy/` | `config env` (also run by `init`) | never: written again at each `config env`, but `deploy/roles/`, where no file is deleted |
 | `local/` | you | yes: your own Prometheus rules (`local/observe/rules/`) and Caddy additions (`local/caddy/`); no command writes here |
 | `compose.override.yaml` | you, optional | yes; `config env` adds it to `COMPOSE_FILE` when it exists |
 | `data/` | the engines (default data folder; `--data` moves it) | never by hand |
@@ -111,16 +111,18 @@ BIGBROTR_GENERATED=0.5.0 toml:5e1d07c2 env:9a41c3d0 secrets:3b07e911
 # <<< bigbrotr config env
 ```
 
-`config env` reads `bigbrotr.toml`, your lines of `.env` and the names of the files in `secrets/`, then writes `deploy/` and the marked block, creates the bind folders ([Where the data lives](#data-folder)), and touches nothing else. It never reads the content of a secret file, with one exception: it writes the SHA-256 of `secrets/ch_admin` into `deploy/clickhouse/users.d` as `password_sha256_hex`, because ClickHouse refuses to change a user that a configuration file defines (`ACCESS_STORAGE_READONLY`, measured on 26.8.59.11). The block records the version and the hashes of its inputs, the SHA-256 of `ch_admin` among them. `config check`, `status` and `doctor` compare them with the current files and the binary: after an edit of `memory`, `networks`, keys that need a secret, `BIGBROTR_BACKUP_URL`, `BIGBROTR_INSTANCE` or `COMPOSE_PROFILES`, after a new `ch_admin`, or after adding or removing an alert target file, they say "generated files are stale: run `bigbrotr config env`, then `docker compose up -d`" until it is done. A running role whose container was made before that run is named `not applied`, with the same fix ([config.md#reload](config.md#reload)).
+`config env` reads `bigbrotr.toml`, your lines of `.env` and the names of the files in `secrets/`, then writes `deploy/` and the marked block, creates the bind folders ([Where the data lives](#data-folder)), and touches nothing else. It never reads the content of a secret file, with one exception: it writes the SHA-256 of `secrets/ch_admin` into `deploy/clickhouse/users.d` as `password_sha256_hex`, because ClickHouse refuses to change a user that a configuration file defines (`ACCESS_STORAGE_READONLY`, measured on 26.8.59.11). The block records the version and the hashes of its inputs, the SHA-256 of `ch_admin` among them. `config check`, `status` and `doctor` compare them with the current files and the binary: after an edit of `bigbrotr.toml`, of `BIGBROTR_BACKUP_URL`, `BIGBROTR_INSTANCE` or `COMPOSE_PROFILES`, after a new `ch_admin`, or after adding or removing an alert target file, they say `generated files stale` until `config env` has run. That is one half. The other is whether each role runs the result: a role whose keys, lines of `.env` or secret files changed is named `not applied` until `docker compose up -d` has made it again, also after `config env` alone. Both have the one fix, `bigbrotr config env && docker compose up -d` ([config.md#reload](config.md#reload)).
 
-The memory limits are lines of the marked block (`BIGBROTR_MEM_<SERVICE>`, in bytes), and `compose.yaml` reads them, so the limits have one home. What `deploy/` holds, all generated: `deploy/compose.yaml` (for each role the hash of the keys that the role reads, as `BIGBROTR_CONFIG_HASH`, so that one command applies any change ([config.md#reload](config.md#reload)); the `scale` of collect and tor, the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the storage policies with the local disk `backups` for a `file://` target, the memory overlay, the system logs of [The system logs of ClickHouse](#system-logs)), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin`, and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again.
+The memory limits are lines of the marked block (`BIGBROTR_MEM_<SERVICE>`, in bytes), and `compose.yaml` reads them, so the limits have one home. What `deploy/` holds, all generated: `deploy/roles/` (one file for each role with the keys that the role reads, mode 0600, owned by `BIGBROTR_UID`; `config env` deletes none and gives no name other bytes, [config.md#reload](config.md#reload)), `deploy/config/` (below), `deploy/compose.yaml` (for each role the mount of its file of `deploy/roles/`, so that one command applies any change; for `migrate`, `maintain` and the `cli` the value of `BIGBROTR_BACKUP_URL`, and for `maintain` and the `cli` that of `BIGBROTR_INSTANCE`, each as the line of `.env` has it; the mount of `deploy/config/` in `maintain`; the `scale` of collect and tor, the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the storage policies with the local disk `backups` for a `file://` target, the memory overlay, the system logs of [The system logs of ClickHouse](#system-logs)), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin`, and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again.
+
+<a id="install-files"></a>**The copy for the backup.** `deploy/config/` holds `bigbrotr.toml`, the bytes of the file that `config env` checked, and `env`, your lines of `.env`; `config env` writes each new and renames it into place. `deploy/compose.yaml` mounts the folder read-only at `/etc/bigbrotr/install` into `maintain`; the `cli` reads it in the install folder, which it mounts whole, so the `cli` starts also when the folder is missing. Every backup, nightly or by hand, copies these two files ([Backup](#backup)). maintain has no other way to the file: its own file holds only its keys, and the install folder holds the secrets. A folder, not the two files: a container that mounts one file keeps the old bytes after an editor or `sed -i` replaced the file by a rename, and a folder mount shows the new file at once, to the same container (measured on Docker 29.10.1: a file written new and renamed into the folder, a `sed -i` and an added file were read by the container that was running). So a backup holds the configuration as the last `config env` read it; after a later edit `status` says `generated files stale`. Test: `backup::nightly_copies_the_install_files` (after a change of `[collect] since` and of `BIGBROTR_INSTANCE`, and `config env` alone, the next backup of the running maintain holds the new file and the new line; a backup by hand holds the same two files).
 
 Release: v0.3
 
 <a id="compose-yaml"></a>
 ## compose.yaml
 
-Built today: `#564` adds the variables of the terminal to the `cli` service of the text below, which a gate test reads (`tests/deploy/cli.rs`).
+Built today: `#564` adds the variables of the terminal to the `cli` service of the text below, which a gate test reads (`tests/deploy/cli.rs`). `v03-deploy-role-files` takes out of it the `volumes` line of the anchor `x-bigbrotr` and the lines `BIGBROTR_BACKUP_URL` and `BIGBROTR_INSTANCE` of `x-bigbrotr-env`: a role gets its file, and the services that read the two lines get their values, from `deploy/compose.yaml` alone ([config.md#reload](config.md#reload)). The `cli` keeps its own mount of `bigbrotr.toml`.
 
 The one `compose.yaml` of the product, as attached to the release (v0.6 form; each service shows its first release in a comment).
 
@@ -268,18 +270,35 @@ The generated file adds only what depends on `bigbrotr.toml` and `.env`, other t
 
 ```yaml
 # deploy/compose.yaml · generated by bigbrotr config env 0.6.0 · bigbrotr.toml 7c4e19a3 · .env 9a41c3d0 · do not edit
+x-file: &file {type: bind, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
 services:
   clickhouse: {volumes: ["/mnt/usb/bigbrotr-backups:/backups"]}
+  migrate:
+    environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups"}
+    volumes: [{<<: *file, source: ./deploy/roles/migrate.0c94e1b7a25d3f68.toml}]
+  collect:
+    volumes: [{<<: *file, source: ./deploy/roles/collect.5be091c2d7a4e630.toml}]
   census:
     secrets: [identity_key]          # [census.publish] enabled = true
     environment: {BIGBROTR_IDENTITY_KEY_FILE: /run/secrets/identity_key}
-  maintain:   {volumes: ["/mnt/usb/bigbrotr-backups:/backups"]}
+    volumes: [{<<: *file, source: ./deploy/roles/census.a81f3c5e09b7d264.toml}]
+  maintain:
+    environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr"}
+    volumes:
+      - {<<: *file, source: ./deploy/roles/maintain.63d7b0a9f1c2e845.toml}
+      - {<<: *file, source: ./deploy/config, target: /etc/bigbrotr/install}   # what a backup copies
+      - /mnt/usb/bigbrotr-backups:/backups
+  serve:                             # v0.6
+    volumes: [{<<: *file, source: ./deploy/roles/serve.7a1d0e4b93c65f12.toml}]
   cli:
+    environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr"}
     volumes: ["/mnt/usb/bigbrotr-backups:/backups"]
     secrets: [identity_key, serve_tokens]
 secrets:
   identity_key: {file: ./secrets/identity_key}    # paths are relative to the install folder
 ```
+
+A role mounts one file of `deploy/roles/`, named with the hash of the role, in the long form with `create_host_path: false`: with a missing file Docker refuses to make the container (`bind source path does not exist`) and makes no folder of root with that name, which the short form does (measured, Docker 29.10.1 and Compose v5.8.1). The `cli` names no such mount, so `./bigbrotr config env` runs whatever is missing (measured: `docker compose run cli` ends 0 while the file of a role is missing). The values of the two lines of `.env` are written as YAML strings with each `$` doubled, so Compose passes them as they are (measured with a value that holds `$`, `"`, a space and `#`).
 
 `config env` writes each limit into the `.env` block in bytes, because Compose reads the suffix `m` as MiB: `mem_limit: 2480m` becomes 2,600,468,480 B, 5% more than the 2.48 GB share (measured with `docker compose config`). The block above holds the limits for `memory = "11GB"` ([config.md#shares](config.md#shares)); the fixed limits of census and maintain are 1 GiB. `mem_limit: ${BIGBROTR_MEM_COLLECT:?…}` reads the byte value as it is (measured with `docker compose config`, Compose v5.8.1).
 
@@ -351,6 +370,8 @@ $ docker compose up -d --force-recreate                    # every role reads th
 The password never appears in a command argument: `psql` reads the file inside the container (measured on `postgres:18`: after the command the new password logs in over TCP and the old one is refused). A recreate is needed because Compose bind-mounts the file, and a new file is a new inode that a running container does not see. `init --secrets` runs in the `cli` service while `pg_bigbrotr` is missing, because the `cli` reads the engine passwords from `secrets/` and has none of them as a Compose secret ([above](#cli-secrets)).
 
 The keys are different: without the same `identity_key`, the installation has a new name on every relay, and its NIP-66 events come from another author. `init`, `key new` and `doctor` say which files to copy off the host.
+
+**A new content of a secret file is not a change of the configuration.** The hash of a role holds the content of no secret file, so `status` says `applied` before and after ([config.md#reload](config.md#reload)), and the one way makes no container again for it. The service that reads the file is made again by name, `docker compose up -d --force-recreate <service>`: the engine passwords have the steps above, and `key new` and `key import` print the line for a key ([cli.md#key](cli.md#key)). A secret file that is added or removed is a change of the list, and the one way applies it.
 
 Release: v0.3 (engine secrets, backup credentials, alert targets, the `identity_key`), v0.5 (the `probe_key`), v0.6 (serve tokens, `ch_reader_public`, `serve_cookie_key`)
 
@@ -546,7 +567,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 |---|---|---|
 | ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention` from v0.4, `transitions` from v0.5) and the statistics tables, `rank_runs` included | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
 | PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
-| `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
+| `bigbrotr.toml` and your lines of `.env` | copied as the last `config env` read them: the two files of `deploy/config/` ([The copy for the backup](#install-files)) | with each backup |
 | Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
 | The migration ledgers ([data.md#migrations](data.md#migrations)) | copied: the ClickHouse ledger `bigbrotr.schema_migrations` as a piece like a record table, the PostgreSQL ledger `schema_migrations` in the PostgreSQL copy like every PostgreSQL table; so the restored tables and their ledger come from one backup, and `migrate` after a restore sees the backup's own migrations and fingerprints | daily |
 | The working tables (`prune_keys`, `day_pairs`, `day_events`, `day_new`, `absence_pairs`, `follows_next`) | not copied: a working table is truncated or rebuilt at the start of each run | — |
@@ -691,6 +712,8 @@ $ ./bigbrotr doctor
 3. `migrate --dry-run` prints each pending migration with its type, rows, disk needed and an estimate. Reading it is optional.
 4. `docker compose up -d`: Compose pulls the new images, `migrate` applies the migrations, the roles start on the new schema.
 5. `doctor` proves the result.
+
+**An installation with no `deploy/roles/`** (made by a build that had no file for each role, or with the folder deleted) needs no step of its own. Step 2 writes `deploy/roles/`, `deploy/config/` and the mounts, and step 4 makes every role again. Where step 2 is left out, the new `compose.yaml` gives a role no file: `migrate` logs `not started; run: bigbrotr config env && docker compose up -d` and exits 2; Compose, which has made the container of every role again by then, starts none (measured with Compose v5.8.1), and `status` says `generated files stale`; the two commands then start everything. A rollback ([Restore](#restore)) runs the `config env` of the old `compose.yaml`: it writes `deploy/compose.yaml` again, with the files of its own table, or with no role file for a build that had none, whose `compose.yaml` mounts `bigbrotr.toml` itself. The files of the newer build stay in `deploy/roles/` and `deploy/config/`, a few KB that nothing names, and the next upgrade writes its own.
 
 **Two versions never write at the same time.** The rule lives in the binary, not in the order in which Compose recreates services. Every role holds the PostgreSQL schema advisory lock in shared mode while it runs and reads the table `migration_announce` at each governor tick (10 s) ([data.md#postgresql](data.md#postgresql)). `migrate` compares the migrations applied in each engine with its own list. With nothing pending it exits 0 at once: it announces nothing, takes no schema lock and changes no schema, so a plain `docker compose up -d`, which starts the exited `migrate` again, never pauses collect. Two steps still run at such a start: the user step ([Secrets](#secrets)) and, from v0.4, the mark of a database where collect never ran ([data.md#postgresql](data.md#postgresql), "Clean stop"), which writes only on such a database. With a migration pending:
 
@@ -864,7 +887,9 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | A role cannot write its data folder | `config check` or `doctor` exit 2: a bind folder not owned by `BIGBROTR_UID` | Docker created a missing bind folder as root, or another account copied it | the `chown` command that `doctor` prints, then `bigbrotr config env` and `docker compose up -d` ([Where the data lives](#data-folder)) |
 | An upgrade stops at `migrate` | `migrate` exit 1: roles still hold the schema lock after 300 s | maintain was cancelling a long backup or verify step; the old roles run on | `docker compose up -d` again a few minutes later ([Upgrade](#upgrade)) |
 | Clock offset | `ClockOffset` | no NTP on the host | install chrony or systemd-timesyncd; first-seen times are comparable again from then on |
-| Generated files stale | `status`, `config check` | `bigbrotr.toml`, `.env`, the list of files in `secrets/` or `ch_admin` changed after the last `config env` | `bigbrotr config env`, then `docker compose up -d` |
+| Generated files stale, or the configuration not applied | `status`, `config check`, a warning of `doctor` | `bigbrotr.toml`, `.env`, the list of files in `secrets/` or `ch_admin` changed after the last `config env`; or `config env` ran and `docker compose up -d` did not | `bigbrotr config env`, then `docker compose up -d` ([config.md#reload](config.md#reload)) |
+| A role does not start: `bind source path does not exist` | `docker compose up -d` or `docker compose restart` | a file of `deploy/roles/`, or the folder `deploy/config/`, was deleted by hand while a container named it | `bigbrotr config env`, then `docker compose up -d` |
+| `not applied` stays after both commands | `status`, `config check` | a file of `deploy/roles/` was changed by hand and its role started on it: `config env` wrote the file again, and the name did not change, so Compose made no container again | `docker compose restart <role>`: the role reads its file again ([config.md#reload](config.md#reload)) |
 | A relay gives no events | `bigbrotr relay show <url>` | AUTH required, paused (rate limit) or refuses this installation (class `refused`), unreachable from this installation (`down`) | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
 | Search off by itself | `TextIndexStopped`; `status`: "text index stopped: not enough memory" | the largest part of `events` holds more text than the ClickHouse share can index ([config.md#search-guard](config.md#search-guard)) | raise `memory` to the row of [config.md#search-cost](config.md#search-cost), or set `[search] enabled = false`; then `bigbrotr config env && docker compose up -d`, which restarts maintain |
 | Search by id: "index incomplete" | `DerivedLag` | locators rebuilding after a restore or a power loss | wait for maintain; the answer is not "not found" by design |

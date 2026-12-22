@@ -8,7 +8,7 @@ Commands named here are specified in [cli.md](cli.md); the `init` session itself
 <a id="rules"></a>
 ## The rules of the file
 
-- One file, `bigbrotr.toml`, read by every role in read-only mode. Default path `/etc/bigbrotr/bigbrotr.toml`; `-c <file>` or `BIGBROTR_CONFIG` names another.
+- One file, `bigbrotr.toml`. The commands read it. A role reads a file of its own, which `bigbrotr config env` writes from it with the keys of that role alone, so a role runs only what was applied ([How a change is applied](#reload)). Default path of both, each in its container: `/etc/bigbrotr/bigbrotr.toml`, read-only; `-c <file>` or `BIGBROTR_CONFIG` names another.
 - Format: TOML 1.0. Sub-tables (`[collect.kinds]`) in place of long inline tables, so each rule can carry a comment. Numeric keys go in quotes (`"7"`), because a bare TOML key cannot be a number.
 - The file holds no secrets. Passwords, keys and tokens are files named by `BIGBROTR_*_FILE` variables ([deploy.md#secrets](deploy.md#secrets)).
 - An unknown key is an error. From v1.0 a renamed key is an error that names the new key ([deploy.md#upgrade](deploy.md#upgrade), the promise); before v1.0 a renamed key is an unknown key, because the code keeps no old name ([README.md#no-trail](README.md#no-trail)). The file has no version key: the error already explains.
@@ -798,7 +798,7 @@ Release: v0.1
 <a id="config-check"></a>
 ## config check
 
-`bigbrotr config check [FILE]` reads the file, validates it, and translates it into effects. It changes nothing. A role runs the same code at start and never starts with a file that `config check` refuses.
+`bigbrotr config check [FILE]` reads the file, validates it, and translates it into effects. It changes nothing. `config env` runs the same code before it writes, and a role runs it on its own keys at start, so no role starts on a file that `config check` refuses ([How a change is applied](#reload)).
 
 It prints:
 
@@ -812,8 +812,8 @@ It prints:
 - one `setup` line, the same as in `status`: it names only the gaps (`setup  backup none · notify off · heartbeat off` when all three are open; no line when none is), never a URL. A setup gap is neither a note nor a warning;
 - notes (encrypted content not stored), warnings and errors. Notes do not count as warnings, so `--strict` passes on every file that `init` writes, except a file with `provenance = "off"` ([How the answers are tested](#init-tests));
 - whether the `.env` block that `config env` owns matches the file, and whether every bind source under `BIGBROTR_DATA` and the `file://` backup folder is owned by `BIGBROTR_UID` ([deploy.md#data-folder](deploy.md#data-folder));
-- for each change against what runs: its true effect on rows already written ([Changing a level](#change-level)), rows that the new file no longer collects with the `prune` command that would delete them, the derived tables that a raise from `meta` will rebuild with the estimated time of each ([statistics.md#level-raise](statistics.md#level-raise)), and which roles restart. A hash holds no old value, so the old value of a key is printed only where a row holds it: the levels and the provenance in the newest `config_log` row ([data.md#small-record](data.md#small-record)), `[search] enabled` in `text_index` of the status row of maintain, `[census.publish] enabled` in the status row of the census (v0.5). For every other key only the roles that differ are named;
-- an `apply` line, only when the file is not applied to a running role or the generated files are stale: the commands of the rule "The fix" of [How a change is applied](#reload), one per line, and under them the roles that they restart. After an edit that a role loaded at a restart and that was then taken back, the line is `apply   docker compose up -d --force-recreate collect`, because the one way would recreate nothing (test `check::apply_line_is_the_fix`).
+- for each change against what runs: the key with its old and its new value, its true effect on rows already written ([Changing a level](#change-level)), rows that the new file no longer collects with the `prune` command that would delete them, the derived tables that a raise from `meta` will rebuild with the estimated time of each ([statistics.md#level-raise](statistics.md#level-raise)), and which roles restart. The old value comes from the file that the role runs: `deploy/roles/<service>.<hash>.toml`, named by `config_loaded` of its status row, which no command deletes ([How a change is applied](#reload)); a key that the file does not hold had its default. Two roles that run different old values of one key get a line each. Where that file cannot be read (a role started outside the install folder) only the roles that differ are named; with no status row read (PostgreSQL down) no role is compared;
+- an `apply` line, only when the file is not applied to a running role or the generated files are stale: the one way of [How a change is applied](#reload), and under it the roles that it restarts (test `check::apply_line_is_the_one_way`).
 
 Example, the default installation.
 
@@ -927,23 +927,32 @@ Example, a change against the running configuration (v0.5, with `refetch`):
 
 ```
 $ bigbrotr config check
-✓ bigbrotr.toml · hash 5be0…91c2 · not applied: collect (running since 2027-11-02 08:14 UTC)
+✓ bigbrotr.toml · hash 5be091c2 · not applied: collect
+  collect has run since 2027-11-02 08:14 UTC
 changes against the running configuration
-  collect.kinds."30023"  lean → full                               bigbrotr.toml:21
+  collect.kinds."30023"     lean → full                   bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full: bigbrotr refetch --kind 30023
-        it asks the relays that served each id; an id that no relay serves any more stays lean
+      rows already stored stay lean. To make them full:
+        bigbrotr refetch --kind 30023
+      it asks the relays that served each id; an id that no relay
+      serves any more stays lean
       derived tables: none to rebuild (lean already has tags)
-  collect.kinds."30078"  meta → lean                               bigbrotr.toml:22
-      new and imported events of kind 30078 are stored with tags and signature
-      rows already stored stay meta until bigbrotr refetch --kind 30078 has run
-      then maintain rebuilds current: about 55 min at 1.4 G stored events (estimate: 389 s on the test corpus × 8.4, one pass; the sliced form is not measured)
-  collect.kinds.encrypted  full → lean                             line removed: default
-      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234 are stored without content
-      rows already stored stay full; the file never deletes. To free about 9.8 GB (estimate):
+  collect.kinds."30078"     meta → lean                   bigbrotr.toml:22
+      new and imported events of kind 30078 are stored with tags
+      and signature
+      rows already stored stay meta until this has run:
+        bigbrotr refetch --kind 30078
+      then maintain rebuilds current: about 55 min at 1.4 G stored
+      events (estimate: 389 s on the test corpus × 8.4, one pass;
+      the sliced form is not measured)
+  collect.kinds.encrypted   full → lean              line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
+      17375, 30024, 31234 are stored without content
+      rows already stored stay full; the file never deletes.
+      To free about 9.8 GB (estimate):
         bigbrotr prune --kind 4 --to lean
         bigbrotr prune --kind 1059 --to lean
-  collect.kinds."7"  full → skip                                   bigbrotr.toml:23
+  collect.kinds."7"         full → skip                   bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
 apply   bigbrotr config env && docker compose up -d
@@ -980,63 +989,76 @@ Release: v0.1; origins, the computed values and the effects of changes at v0.3; 
 <a id="reload"></a>
 ## How a change is applied
 
-A file change applies when the role that reads it restarts. There is one code path: quotas and reserves are computed at start.
+A file change applies when the role that reads it is made again. There is one code path: quotas and reserves are computed at start.
 
-**One way to apply any change**, the same for every key and in every text that says how to change the file (the configuration page, [deploy.md#troubleshooting](deploy.md#troubleshooting)): `bigbrotr config check`, to read what the change does; then `bigbrotr config env && docker compose up -d`. No key needs another command. A surface that says what is left to do on this installation (the `apply` line of `config check`, the `fix` lines of `status`, the warning of `doctor`) prints the commands of the rule "The fix" below, and no other: the one way where it changes something, and a `--force-recreate` line for the roles that it would not recreate. `config env` writes into `deploy/compose.yaml`, for each role, the hash of the values of the keys that the role reads (the last column of the table below is that list), as the environment value `BIGBROTR_CONFIG_HASH` of its service. So a changed key changes the Compose definition of exactly the roles that read it, and `docker compose up -d` recreates those roles and no other: a change of `[serve]` does not close a socket of collect. Where a key also moves a limit, a `scale` or a profile, its Effect cell says so, and the same command recreates or starts those services. Why not `docker compose restart <role>`: a person had to choose the command from the key, and `docker compose up -d` alone after an edit of `bigbrotr.toml` applied nothing and said nothing. Until both commands have run, `status`, `doctor` and `config check` name the roles that the file is not applied to. Tests: `deploy::config_hash_per_role` (each key that the parser accepts has a row of the table, and the table in the code equals it, a role marked "from vX.Y" from that release; a change of the key changes `BIGBROTR_CONFIG_HASH` of the roles of its last column and of no other service), `config::role_starts_from_its_keys` (below), `deploy::up_recreates_only_changed_roles` (after a change of `[collect] since`, `config env` and `docker compose up -d`, the container of collect is new and those of census and maintain are the same). A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
+**One way to apply any change**, the same for every key and in every text that says how to change the file (the configuration page, [deploy.md#troubleshooting](deploy.md#troubleshooting)): `bigbrotr config check`, to read what the change does; then `bigbrotr config env && docker compose up -d`. No key and no state of the table below needs another command. A surface that says what is left to do on this installation (the `apply` line of `config check`, the `fix` line of `status`, the warning of `doctor`) prints that one line, and `config_fix` of `bigbrotr.status/1` holds it, or `[]` ([api.md#res-status](api.md#res-status)). Why not `docker compose restart <role>`: a person had to choose the command from the key, and `docker compose up -d` alone after an edit of `bigbrotr.toml` applied nothing and said nothing. A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
 
-| Key | Effect | Roles that read it |
+**One file for each role.** A role never reads `bigbrotr.toml`. `config env` runs every check of `config check` on the whole file (an error is exit 2, and nothing is written), then writes one file for each service that reads the configuration: `deploy/roles/<service>.<hash>.toml` for `migrate`, `collect`, `census` and `maintain`, and for `serve` from v0.6. The file holds the keys of the rows of that service in the table below, each with the value of `bigbrotr.toml`, and no key at its default. Equal values give equal bytes, so a comment, the order of the keys or a key of another service changes no file. `deploy/compose.yaml` mounts the file of each service at `/etc/bigbrotr/bigbrotr.toml` ([deploy.md#compose-yaml](deploy.md#compose-yaml)). So a changed key changes the Compose definition of exactly the services that read it, and `docker compose up -d` makes those again and no other: a change of `[serve]` does not close a socket of collect. Where a key also moves a limit, a `scale` or a profile, its Effect cell says so, and the same command makes or starts those services.
+
+A container reads the file that it was made with, at each of its starts. So a restart, a crash or a reboot between an edit and its apply loads the values last applied: a typing error in `bigbrotr.toml` stops no role, a role never sizes its pools for a `memory` that its limit does not have, and a key that needs a secret is not read before the secret is mounted. `docker compose up -d` alone after an edit changes nothing, also for `migrate`, which Compose starts again at every `up`: it writes the reader limits from its own file ([flow.md#reader-limits](flow.md#reader-limits)).
+
+| Key | Effect | Read by |
 |---|---|---|
 | `relays` | new relays: actor and history from `since`; removed relays: sockets closed, rows stay; the list that `ListedRelayDown` watches ([flow.md#alerts](flow.md#alerts)) | collect, census, maintain |
-| `networks` | turns a network on or off; the `tor` service starts or stops (`scale`); with `"tor"` the 256 MiB of the proxy change the shares ([Shares](#shares)) | collect, census, maintain (from v0.5) |
+| `networks` | turns a network on or off; the `tor` service starts or stops (`scale`); with `"tor"` the 256 MiB of the proxy change the shares ([Shares](#shares)) | collect, census, maintain (from v0.5), migrate (from v0.5) |
 | `since` | further back: new windows; further forward: history stops asking for old months | collect |
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back; history asks no window below the first kept month | maintain, collect (from v0.4) |
 | `provenance` | from now on; rows already written stay | collect |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`); the census opens its own subscription when kinds 10002 and 30166 are not stored with tags ([census.md#sources](census.md#sources)) | collect, census (from v0.5) |
 | `max_event_size`, `auth` | from now on | collect |
 | `[identity]` | the `User-Agent` and the kind 0; the name of the installation in notifications | collect, census, maintain |
-| `memory` | the collect share and its sockets ([Shares](#shares)), the memory limit of a check of maintain; the limit of every service, so Compose recreates each one whose limit changed, the engines too | collect, maintain |
+| `memory` | the collect share and its sockets ([Shares](#shares)), the memory limit of a check of maintain, the reader limits that `migrate` writes ([flow.md#reader-limits](flow.md#reader-limits)); the limit of every service, so Compose makes again each one whose limit changed, the engines too | collect, maintain, migrate |
 | `connections` | new socket count | collect |
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
 | `bandwidth`, `transfer_per_month` | new governor limits | collect |
 | `new_connections_per_second` | the new gap between two opens of each role ([resources](#resources)) | collect, census |
 | `[census]`, `[census.publish]` | probe, publishing, databases | census |
-| `[rank] seeds` | the seeds of the next run; from none to some or back, the shares change ([Shares](#shares)) | maintain, collect (from v0.10) |
+| `[rank] seeds` | the seeds of the next run; from none to some or back, the shares change ([Shares](#shares)) | maintain, collect (from v0.10), migrate (from v0.10) |
 | `[rank.publish]` | NIP-85 publication: maintain signs, the census pushes | maintain, census |
 | `[serve]` | access, origins, proxies, surfaces | serve |
 | `[serve] url` (v0.9) | the public URL of the relay interface: serve checks NIP-42 against it, census and collect keep it out of the registry and of collection | serve, census, collect |
 | `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared; the `admin` profile of ClickHouse changes | maintain |
 
-**A role reads only its rows.** Each role starts from the file with every key that its rows do not name at its default, and its hash is taken over that value. `memory` is required and has no default: a role that its row does not name starts with `"6GB"`, the smallest supported memory ([Defaults](#defaults)). It is a value that the file accepts, so every value computed from it has a result, and the least one, so a role that read it by mistake would take less memory than the file gives, never more. So a change of `memory` leaves the hash of the census, and a role cannot run a value that its hash does not hold: a reader that a row lacks shows as a role that ignores the key, in the test of that feature, never as a wrong `applied`. A role marked "(from vX.Y)" reads the key from that release. From v0.6 serve reads every key, because it shows the file on `/v1/config` and on its page: every row also names serve, and the rows do not repeat it. A command (`status`, `doctor`, `relay add`) reads the file at each run and has no row. Test: `config::role_starts_from_its_keys` (a file with every key at a value that is not its default, and `memory` above `"6GB"`: what each role starts from has the value of the file for each key of its rows, and for every other key the default, `"6GB"` for `memory`).
+**The start of a role.** A role takes from its file the keys of its rows; a key that is missing has its default. `memory`, the one key with no default, is an error only when it is missing for a service whose row names it: the file of the census has none. A check across keys runs in a role only when its rows name every key of the check. A role that is given the whole `bigbrotr.toml` by hand (a Compose file of your own, the development stack) takes the same keys from it and no other. So a role cannot run a value that its hash does not hold: a reader that a row lacks shows as a role that ignores the key, in the test of that feature, never as a wrong `applied`. A service marked "(from vX.Y)" reads the key from that release. `migrate` reads the keys that set the ClickHouse share. From v0.6 serve reads every key, because it shows the file on `/v1/config` and on its page: every row also names serve, and the rows do not repeat it. A command (`status`, `doctor`, `relay add`) reads `bigbrotr.toml` at each run and has no row.
 
-**What `applied` means.** At its start a role writes two hashes into its status row: the hash that it computed from the values that it loaded, with the function of `config env`, and the `BIGBROTR_CONFIG_HASH` of its environment, the hash of the Compose definition that its container was made from (NULL for a role started outside Compose, which is then judged by the first alone). `status`, `doctor` and `config check` compute the same hash for each role from the file on disk. The file is applied to a running role when both hashes of the role equal it: the role loaded the values of the file, in a container that the one way made for the file. The configuration is `applied` when that holds for every running role; else the roles are named. A stopped role is not compared, and with no running role nothing is said (`null`). Why both hashes: a container that restarts by itself (a reboot, a crash, `docker compose restart`) can load the new values while its memory limit, the `tor` service and each `scale` are still those of the old definition, also when `config env` has run; the loaded hash alone would say `applied` there. Beside it, `generated files stale` says that an input of `config env` changed after its last run: the file, a line of `.env`, the list of the secret files, `ch_admin` ([deploy.md#compose](deploy.md#compose)). The hash of the whole file only names the file (`config 7a1d0e4b`); it is not what is compared, because a change of `[serve]` leaves the hash of collect as it was, and collect is not restarted for it.
+**The files stay.** No command deletes a file of `deploy/roles/` or gives a name other bytes. A container that was made before the last `config env` still names its file, and without the file it does not start again. Measured on Docker 29.10.1 with Compose v5.8.1, with the file of a running container deleted: the container reads on; `docker compose restart` fails with `open …: no such file or directory`, and `docker compose up -d` with `bind source path does not exist`; Docker makes no folder of that name, because the mount has `create_host_path: false`; once the file is there again, the same container starts. `config env` writes a file when none has its name, so an edit taken back names the first file again; it writes again, new and renamed into place, a file whose bytes are not those that it computes, which a person or a fault changed. Nobody cleans the folder, on purpose: no command sees which file a container names. It gains one file for each service whose keys changed, at a `config env` after a change. A file is some hundred bytes with `relays = "discovered"` or `"seeds:N"` (the keys of the largest file of [Examples](#examples) are 199 B), and about 30 B larger for each listed relay: 6.2 KB with 200 relays. 1,000 applied changes of such a list, each in the files of collect, census and maintain, are 3,000 files and under 20 MB (computed). After a `docker compose up -d` that ended with no error, every container names a file of `deploy/compose.yaml`, and a person may delete the other files by hand.
 
-**The fix** is the one way in every case but one. A role whose container has the hash of the file and that loaded other values restarted by itself on an edit that was then taken back; `docker compose up -d` sees no change and does not recreate it. For those roles the fix is `docker compose up -d --force-recreate <roles>`: alone when nothing else differs, as a second line after the one way when another role or the generated files differ too. One function gives the commands in their order, and `config_fix` of `bigbrotr.status/1` holds them ([api.md#res-status](api.md#res-status)). Every surface prints that list and no other command: `status` after `fix:`, `config check` on its `apply` line, `doctor` as the fix of its warning ([cli.md#doctor](cli.md#doctor)). So no surface names a command that changes nothing.
+**The hash of a role,** one for the name of its file, for its status row and, from v0.6, for `/v1/config`: SHA-256 over the bytes of the file, the lines of `.env` that the service gets, and the names of the optional secret files that it is given ([deploy.md#secrets](deploy.md#secrets)). The lines are `BIGBROTR_BACKUP_URL` for `migrate` and `maintain`, and `BIGBROTR_INSTANCE` for `maintain`. `config env` writes their values into `deploy/compose.yaml` for these services and for the `cli`, and `compose.yaml` passes neither: an edit of `.env` reaches a role by the one way alone, as an edit of the file does. Measured: with both lines passed by `compose.yaml` to every service, a changed `BIGBROTR_BACKUP_URL` and `docker compose up -d` alone made every container again, collect too, with the new line and with no `config env`. The file name holds the first 16 characters of the hash, the status row all 64, and a screen prints the first 8.
 
-| The file goes from A to B | Loaded | Container made for | Generated files | `status` says | The fix |
-|---|---|---|---|---|---|
-| no edit | A | A | A | `applied` | — |
-| edit; or edit and `docker compose up -d` alone | A | A | A | `not applied: <roles>` · `generated files stale` | the one way |
-| edit, `config env` alone | A | A | B | `not applied: <roles>` | the one way |
-| edit, both commands | B | B | B | `applied` | — |
-| edit, then a reboot or a restart of the same container | B | A | A | `not applied: <roles>` · `generated files stale` | the one way |
-| edit, `config env`, then a restart of the same container | B | A | B | `not applied: <roles>` | the one way |
-| edit, a restart of the same container, the edit taken back (the file is A) | B | A | A | `not applied: <roles>` | `--force-recreate` alone |
-| edit, both commands, the edit taken back (the file is A) | B | B | B | `not applied: <roles>` · `generated files stale` | the one way |
-| edit, `config env`, a restart of the same container, the edit taken back (the file is A) | B | A | B | `not applied: <roles>` · `generated files stale` | the one way, then `--force-recreate` |
-| a line of `.env` or a secret file changed | A | A | old | `applied` · `generated files stale` | the one way |
-| the role is stopped | — | — | — | not compared; its line says `stopped` | — |
+The hash holds nothing that can be a credential. It takes the backup target as parsed, never the line: the kind, then the folder, or the bucket, the prefix, the scheme, host and port of the endpoint, and the region ([deploy.md#backup](deploy.md#backup)). The rules of the target give a credential no place: they refuse a user, a password, a path or a query in the endpoint, and every query key but `endpoint` and `region`. A line that they refuse counts as the one word `refused`; `config check` and `config env` exit 2 on it, and `config env` writes nothing ([Errors and warnings](#errors)). The content of a secret file is in no hash of a role, so a new key or a new password has its own steps ([deploy.md#secrets](deploy.md#secrets), [cli.md#key](cli.md#key)). The hash is shown in three places, each open to the operator alone: a file name in the install folder; `config_loaded` in PostgreSQL, and so in the PostgreSQL copy of a backup, beside your lines of `.env` in `config/env`; and `/v1/config`, which needs the operator token.
 
-`status` prints the state on a line of its own, since the roles do not fit the version line in 80 columns ([cli.md#status](cli.md#status)):
+**What `applied` means.** A role computes its hash at its start from what it loaded, with the function of `config env`: the file again from the keys that it took, the two lines from its environment, the secret files from their variables. It writes the hash into its status row as `config_loaded`, and each tick writes it again (the upsert replaces every column). `status`, `doctor` and `config check` compute the hash of each role from the install folder, as `config env` would write it now. The file is applied to a role when the two are equal. The configuration is `applied` when that holds for every role whose state is `running`, `idle` or `paused`; else those roles are named. A `stopped` or `stale` role is not compared, and with no role to compare nothing is said (`null`). Beside it, `generated files stale` says that an input of `config env` changed after its last run: `bigbrotr.toml` (a comment too: the copy that a backup holds is then old), a line of `.env`, the list of the secret files, `ch_admin` ([deploy.md#compose](deploy.md#compose)). The hash of the whole file only names the file (`config 7a1d0e4b`); it is not what is compared, because a change of `[serve]` leaves the file of collect as it was.
+
+Every state that an edit of your files and the two commands can reach, with the file going from A to B:
+
+| State | The role runs | `status` says | The fix |
+|---|---|---|---|
+| no edit | A | `applied` | — |
+| edit, no command; also after a restart, a reboot or `docker compose up -d` alone | A | `not applied: <roles>` · `generated files stale` | the one way |
+| edit, `config env` alone; also after a restart or a reboot | A | `not applied: <roles>` | the one way |
+| edit, both commands | B | `applied` | — |
+| edit, taken back before `config env` | A | `applied` | — |
+| edit, `config env` alone, the edit taken back | A | `applied` · `generated files stale` | the one way; it makes no container again |
+| edit, both commands, the edit taken back | B | `not applied: <roles>` · `generated files stale` | the one way |
+| `BIGBROTR_BACKUP_URL` or `BIGBROTR_INSTANCE` changed, an optional secret file added or removed | the old one | `not applied: <roles>` · `generated files stale`; after `config env` alone, `not applied: <roles>` | the one way |
+| any other input of `config env` changed: a comment of the file, a key that no running role reads, another line of `.env`, `ch_admin` | A | `applied` · `generated files stale` | the one way |
+| the role is stopped or stale | — | not compared; its line says `stopped` or `stale` | — |
+
+A generated file that a person changed by hand is outside the table. `config env` writes it again; a role that had started on a changed file of `deploy/roles/` runs those values and is named `not applied` until `docker compose restart <role>`, because the name of its file did not change and Compose makes no container again ([deploy.md#troubleshooting](deploy.md#troubleshooting)).
+
+`status` prints the state on lines of its own: the roles on the first and the generated files under it, so that four roles fit 80 columns ([cli.md#status](cli.md#status)):
 
 ```
 bigbrotr 0.5.0 · up 6 d 3 h · config 7a1d0e4b · 2027-05-18 07:40 UTC
-config    not applied: collect · generated files stale !
+config    not applied: collect, census, maintain !
+          generated files stale !
           fix: bigbrotr config env && docker compose up -d
 ```
 
+Tests: `config::role_files_follow_the_table` (each key that the parser accepts has a row of the table, and the table in the code equals it, a service marked "from vX.Y" from that release; a change of a key gives a new file to the services of its row and to no other, and a changed comment gives none), `config::role_starts_from_its_keys` (a file with every key at a value that is not its default: what each role starts from has the value of the file for each key of its rows and the default for every other one; the file of the census has no `memory`, and a file of collect with none is exit 2), `config::role_file_is_a_fixpoint` (the file of each service, read by its role and written again, has the same bytes, so the hash that a role computes is the hash in its file name; a role that is given the whole `bigbrotr.toml` computes the same hash), `deploy::up_recreates_only_changed_roles` (after a change of `[collect] since` and the one way, the container of collect is new and those of census and maintain are the same; after the change is taken back and the one way, collect mounts the first file again), `deploy::restart_keeps_the_applied_file` (with a typing error in the file, and with a changed `memory`, a restart of each role before and after `config env` keeps the old values; `docker compose up -d` alone changes neither a role nor the reader limits), `deploy::role_files_stay` (three runs of `config env` with no `up`, then a restart: every role starts, and no file of `deploy/roles/` changed), `deploy::env_lines_through_config_env` (an edit of `BIGBROTR_BACKUP_URL` and `docker compose up -d` alone makes no container again; the one way makes maintain again and not collect), `deploy::hash_holds_no_credential` (two targets that differ only in a password inside the endpoint give one hash, and `config env` exits 2 on each).
 There is no hot reload. It is a reserved mechanism with a trigger: a load test shows that a collect restart on the whole network takes more than one minute, or coverage shows gaps from restarts.
 
-Release: v0.1
+Release: v0.1 (a change applies at a start); v0.3 (the one way, one file for each role, the hash of a role and `applied`)
 
 <a id="change-level"></a>
 ## Changing a level
@@ -1115,7 +1137,7 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 <a id="errors"></a>
 ## Errors and warnings
 
-An error stops: `config check` exits 2 and a role does not start. A warning flags a valid but costly combination: it does not block, `status` repeats it while it applies, and `config check --strict` turns it into exit 3. A note gives a fact (encrypted content not stored); it never changes the exit code. A setup gap (no backup target, notify or heartbeat off) is printed on the one `setup` line, as in `status`, and is neither a note nor a warning.
+An error stops: `config check` and `config env` exit 2, so nothing of the file is applied, and the roles run on, and start again, on the files last applied ([How a change is applied](#reload)); a role that is given a file with an error by hand does not start. A warning flags a valid but costly combination: it does not block, `status` repeats it while it applies, and `config check --strict` turns it into exit 3. A note gives a fact (encrypted content not stored); it never changes the exit code. A setup gap (no backup target, notify or heartbeat off) is printed on the one `setup` line, as in `status`, and is neither a note nor a warning.
 
 | Errors (exit 2) | Warnings |
 |---|---|
@@ -1132,6 +1154,7 @@ An error stops: `config check` exits 2 and a role does not start. A warning flag
 | an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
 | a bind source under `BIGBROTR_DATA`, or the folder of a `file://` backup target, that exists and is not owned by `BIGBROTR_UID`: the message names the folder and the fix `sudo chown -R <uid>:<gid> <folder>`; `config env` creates the missing ones, owned by the operator ([deploy.md#data-folder](deploy.md#data-folder)) | |
 | `COMPOSE_PROFILES` in `.env` holds `proxy` and `BIGBROTR_DOMAIN` is empty (v0.6): the message names the line to set in `.env` ([deploy.md#compose-override](deploy.md#compose-override)) | |
+| `BIGBROTR_BACKUP_URL` in `.env` that the rules of the target refuse (a user or a password, a query key other than `endpoint` and `region`): the message names the rule and never prints the value ([deploy.md#backup](deploy.md#backup)) | |
 | a network or a key of a later release | |
 
 The check runs in two phases. Phase one: syntax, keys, types, units. Phase two, only if phase one is clean: checks across keys. All errors of a phase come out together. Each message says where (file, line, column), which key and value, which rule, and one fix.
@@ -1170,7 +1193,7 @@ error: bigbrotr.toml:44:10: memory = "6GB" gives collect 1.08 GB; with relays = 
 1 error. Nothing was started.
 ```
 
-At start, a role with an invalid file logs the same messages as JSON lines on stderr and exits 2:
+A role reads a file that `config env` checked. One that is given another file by hand runs the checks of its keys at start: with an invalid file it logs the same messages as JSON lines on stderr and exits 2, and with no file at its path it logs `no configuration file at /etc/bigbrotr/bigbrotr.toml` and `not started; run: bigbrotr config env && docker compose up -d`, and exits 2:
 
 ```
 collect-1 | {"level":"error","msg":"configuration invalid","errors":1,"file":"/etc/bigbrotr/bigbrotr.toml"}
