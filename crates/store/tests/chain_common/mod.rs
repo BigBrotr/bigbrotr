@@ -606,3 +606,70 @@ pub(crate) async fn until_running<T>(db: &TempDb, id: &str, task: &tokio::task::
         );
     }
 }
+
+/// Makes the PostgreSQL table `table` (`n integer`) and holds it locked in a session on a thread of its own, until the
+/// returned sender goes. The thread ends the session then, also when the test panics: the runtime of the test
+/// polls no task while it drops the database, and that drop waits for every insert that waits on the lock.
+async fn hold_locked(db: &TempDb, table: String) -> tokio::sync::oneshot::Sender<()> {
+    let url = db.postgres_url();
+    let (locked, is_locked) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let (pg, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .unwrap();
+            let connection = tokio::spawn(connection);
+            // Two requests: one with BEGIN would make the CREATE a part of the held transaction.
+            pg.batch_execute(&format!("CREATE TABLE {table} (n integer)"))
+                .await
+                .unwrap();
+            pg.batch_execute(&format!(
+                "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
+            ))
+            .await
+            .unwrap();
+            let _ = locked.send(());
+            let _ = released.await;
+            drop(pg);
+            let _ = connection.await;
+        });
+    });
+    is_locked
+        .await
+        .unwrap_or_else(|_| panic!("the lock session ended before its lock"));
+    release
+}
+
+/// Holds each insert into `table` that has a row with `rows` (SQL), from here until the returned sender goes: a view of
+/// the table writes into a PostgreSQL table that a session of this test holds locked, so the insert waits on that lock,
+/// never on a clock (an insert delay of the table runs out under load, and KILL does not end it).
+pub(crate) async fn hold_inserts(
+    db: &TempDb,
+    table: &str,
+    rows: &str,
+) -> tokio::sync::oneshot::Sender<()> {
+    let release = hold_locked(db, format!("{table}_hold")).await;
+    // The PostgreSQL of the tests as ClickHouse reaches it on the network of compose.yaml, with the user and the
+    // password of BB_TEST_POSTGRES.
+    let pg: tokio_postgres::Config = db.postgres_url().parse().unwrap();
+    let password = String::from_utf8(pg.get_password().unwrap().to_vec()).unwrap();
+    for sql in [
+        format!(
+            "CREATE TABLE {table}_hold (n Int32) \
+             ENGINE = PostgreSQL('postgres:5432', '{}', '{table}_hold', '{}', '{password}')",
+            db.name(),
+            pg.get_user().unwrap()
+        ),
+        format!(
+            "CREATE MATERIALIZED VIEW {table}_held TO {table}_hold AS SELECT 1 AS n FROM {table} WHERE {rows}"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    release
+}

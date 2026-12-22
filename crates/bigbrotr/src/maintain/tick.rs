@@ -65,13 +65,20 @@ impl Maintain<'_> {
             }
         }
         match self.store.free_stopped_writers(now).await {
-            Ok(freed) => {
-                for (writer, numbers) in freed {
-                    tracing::info!(%writer, numbers, "open epoch numbers of a stopped writer released");
+            Ok(writers) => {
+                for (writer, freed) in writers {
+                    match freed {
+                        Ok(numbers) => {
+                            tracing::info!(%writer, numbers, "open epoch numbers of a stopped writer released");
+                        }
+                        Err(e) => {
+                            tracing::warn!(%writer, error = %e, "the open epoch numbers of a writer were not released; the next tick tries again");
+                        }
+                    }
                 }
             }
             Err(e) => {
-                tracing::warn!(error = %e, "the numbers of stopped writers were not released; the next tick releases them")
+                tracing::warn!(error = %e, "the writers of the open epoch numbers were not read; the next tick reads them")
             }
         }
         let evaluation = match self.evaluate(now_ms).await {

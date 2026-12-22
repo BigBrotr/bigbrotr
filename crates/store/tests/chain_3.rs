@@ -1310,44 +1310,6 @@ mod chain {
         run.stop().await;
     }
 
-    /// Makes the PostgreSQL table `table` (`n integer`) and holds it locked in a session on a thread of its own, until
-    /// the returned sender goes. The thread ends the session then, also when the test panics: the runtime of the test
-    /// polls no task while it drops the database, and that drop waits for every insert that waits on the lock.
-    async fn hold_locked(db: &TempDb, table: &'static str) -> tokio::sync::oneshot::Sender<()> {
-        let url = db.postgres_url();
-        let (locked, is_locked) = tokio::sync::oneshot::channel();
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            rt.block_on(async move {
-                let (pg, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
-                    .await
-                    .unwrap();
-                let connection = tokio::spawn(connection);
-                // Two requests: one with BEGIN would make the CREATE a part of the held transaction.
-                pg.batch_execute(&format!("CREATE TABLE {table} (n integer)"))
-                    .await
-                    .unwrap();
-                pg.batch_execute(&format!(
-                    "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
-                ))
-                .await
-                .unwrap();
-                let _ = locked.send(());
-                let _ = released.await;
-                drop(pg);
-                let _ = connection.await;
-            });
-        });
-        is_locked
-            .await
-            .unwrap_or_else(|_| panic!("the lock session ended before its lock"));
-        release
-    }
-
     /// Waits until `n` `id_index` inserts run (`system.processes`) and `n` sessions of this database wait on a lock
     /// (`pg_stat_activity`): the held inserts of `skipped_locator_runs_beside_next_epoch`. The server lists an insert,
     /// and its view reaches the lock, some time after the client sent it; neither count goes down while the lock is
@@ -1490,25 +1452,7 @@ mod chain {
         use bigbrotr_store::pg::rows::marked_day::{self, Locator};
         let db = TempDb::without_fsync().await;
         let token = token(&db).await;
-        let release = hold_locked(&db, "id_index_hold").await;
-        // The PostgreSQL of the tests as ClickHouse reaches it on the network of compose.yaml, with the user and the
-        // password of BB_TEST_POSTGRES.
-        let pg: tokio_postgres::Config = db.postgres_url().parse().unwrap();
-        let password = String::from_utf8(pg.get_password().unwrap().to_vec()).unwrap();
-        let ch = db.clickhouse();
-        ch.query(&format!(
-            "CREATE TABLE id_index_hold (n Int32) \
-             ENGINE = PostgreSQL('postgres:5432', '{}', 'id_index_hold', '{}', '{password}')",
-            db.name(),
-            pg.get_user().unwrap()
-        ))
-        .execute()
-        .await
-        .unwrap();
-        ch.query("CREATE MATERIALIZED VIEW id_index_held TO id_index_hold AS SELECT 1 AS n FROM id_index")
-            .execute()
-            .await
-            .unwrap();
+        let release = hold_inserts(&db, "id_index", "1").await;
         let relays = relays(&db, 2).await;
         let events = synthetic(40);
         let mut w = db.writer().await;
@@ -1530,6 +1474,7 @@ mod chain {
         );
         drop(release);
 
+        let ch = db.clickhouse();
         ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
         let ids: Vec<(String, String)> = ch
             .query(

@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::{Access, Event, Level, Method, RelayId};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::doctor::{Day, closed_days};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
@@ -471,6 +472,110 @@ async fn pauses_for_a_prune() {
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
 }
 
+// Property: a block whose call is dropped while it waits for a prune, with the job lock free, ends the run: a later
+// block writes nothing, and the lock stays free for the process that goes on, which writes the block. Source of truth:
+// the lock held here, `batch` and `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_in_a_pause_ends_the_run() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(2);
+    let run = import(&db, db.store()).await;
+    let (prune, pg) = (session(&db).await, session(&db).await);
+    let key = "hashtext('prune_pause')::bigint";
+    prune
+        .batch_execute(&format!("SELECT pg_advisory_lock({key})"))
+        .await
+        .unwrap();
+    let done = progress(json!({"a": 1}));
+    // The session of the run has its answer to the read of `prune_pause`: after the unlock, the block then waits for
+    // its next read. Twice, so that the block has that answer too.
+    let polls = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle' \
+                 AND query LIKE 'SELECT EXISTS%prune_pause%'";
+    let waits = async {
+        while !lock_is_free(&pg).await {}
+        while pg_count(&db, polls).await + pg_count(&db, polls).await < 2 {}
+    };
+    tokio::select! {
+        waited = run.block(block(&events[..1], relay), &done) => panic!("the block did not wait: {waited:?}"),
+        () = waits => {}
+    }
+    prune
+        .batch_execute(&format!("SELECT pg_advisory_unlock({key})"))
+        .await
+        .unwrap();
+    let later = run.block(block(&events[1..], relay), &done).await;
+    assert!(
+        matches!(later, Err(Error::Import { run: RUN, .. })),
+        "{later:?}"
+    );
+    assert!(lock_is_free(&pg).await);
+    assert_eq!(numbers(&db, "import:7").await, Vec::<u64>::new());
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
+    let next = import(&db, db.store()).await;
+    next.block(block(&events[1..], relay), &done).await.unwrap();
+    assert_eq!(numbers(&db, "import:7").await.len(), 1);
+}
+
+// Property: block A of a run is sealed on day D and still writes when block B, sealed on D + 1, is acknowledged: D stays
+// open until A is acknowledged, then it closes with the sightings of A in it. Also when the clock of collect was ahead,
+// so that the number of A is a millisecond of D + 1. Source of truth: the insert days of the clock set here, a lock of
+// this test that holds the bodies of A, and the rows of each day by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_block_keeps_its_day_open() {
+    let day = Day::from(SEAL_DAY);
+    let next_day = SEAL_MS + 5_100;
+    for ahead in [None, Some(SEAL_MS + 1_000)] {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let events = synthetic(2);
+        let pg = db.postgres();
+        pg.batch_execute("UPDATE collect_stop SET clean = true")
+            .await
+            .unwrap();
+        if let Some(epoch) = ahead {
+            pg.execute(
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)",
+                &[&epoch, &day],
+            )
+            .await
+            .unwrap();
+        }
+        let clock = Arc::new(Manual::new(SEAL_MS));
+        let run = import(&db, db.store()).await;
+        let run = Arc::new(run.with_clock(clock.clone()));
+        let held = format!("id = unhex('{}')", lower_hex(&events[0]));
+        let release = hold_inserts(&db, "events", &held).await;
+        let a = {
+            let (run, block) = (Arc::clone(&run), block(&events[..1], relay));
+            tokio::spawn(async move { run.block(block, &progress(json!({"a": 1}))).await })
+        };
+        let open = loop {
+            assert!(!a.is_finished(), "block A was not held");
+            if let [(number, _)] = open_rows(&db).await[..] {
+                break number;
+            }
+        };
+        assert_eq!(open, ahead.map_or(SEAL_MS, |n| n + 1));
+        clock.set(next_day);
+        let b = run
+            .block(block(&events[1..], relay), &progress(json!({"b": 1})))
+            .await
+            .unwrap();
+        assert_eq!(b.epoch, u64::try_from(next_day).unwrap());
+
+        let sightings = format!("SELECT count() FROM sightings WHERE ins = {day}");
+        let closed = async || closed_days(db.store(), day + 1).await.unwrap();
+        assert!(!a.is_finished(), "block A was not held");
+        assert_eq!(ch_count(&db, &sightings).await, 0);
+        assert_eq!(closed().await, Vec::<Day>::new(), "number {open}");
+        drop(release);
+        a.await.unwrap().unwrap();
+        assert_eq!(ch_count(&db, &sightings).await, 1);
+        assert_eq!(closed().await, vec![day]);
+    }
+}
+
 // Property: a block beside two epochs of collect is an epoch like them. `by_arrival` has one row per body row, under the
 // number of the `batch` row of its writer: for a new event and for a full body of an event that is stored `lean`, none
 // for an event that the record holds. The richer body keeps the stored insert day and counts as a repeat. Every body is
@@ -681,7 +786,10 @@ async fn run_that_goes_on_frees_first() {
 async fn stopped_run_frees_its_numbers() {
     let db = TempDb::without_fsync().await;
     let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    let free = async |now: SystemTime| db.store().free_stopped_writers(now).await.unwrap();
+    let free = async |now: SystemTime| -> Vec<(BodyWriter, u64)> {
+        let writers = db.store().free_stopped_writers(now).await.unwrap();
+        writers.into_iter().map(|(w, n)| (w, n.unwrap())).collect()
+    };
     assert_eq!(free(now).await, []);
     db.postgres()
         .batch_execute(
@@ -717,4 +825,34 @@ async fn stopped_run_frees_its_numbers() {
         .unwrap();
     assert!(db.store().free_stopped_writers(now).await.is_err());
     assert_eq!(open_rows(&db).await.len(), 1);
+}
+
+// Property: a release that fails for one stopped writer comes back as the error of that writer; the writer before it and
+// the one after it are freed and named, and the row of the failed one stays. Source of truth: a trigger of this test
+// that refuses the delete for run 4, and `open_epoch` by SQL.
+#[tokio::test]
+async fn failed_release_hides_no_other() {
+    let db = TempDb::without_fsync().await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO open_epoch VALUES (11, 'import:3'), (12, 'import:4'), (13, 'import:5'), (14, 'import:5'); \
+             CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+               $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER refuse BEFORE DELETE ON open_epoch FOR EACH ROW WHEN (OLD.writer = 'import:4') \
+               EXECUTE FUNCTION refuse()",
+        )
+        .await
+        .unwrap();
+    let writers = db.store().free_stopped_writers(UNIX_EPOCH).await.unwrap();
+    let of = |run| BodyWriter::Import(NonZeroU16::new(run).unwrap());
+    let [
+        (first, Ok(1)),
+        (failed, Err(Error::Postgres { .. })),
+        (last, Ok(2)),
+    ] = &writers[..]
+    else {
+        panic!("{writers:?}");
+    };
+    assert_eq!([*first, *failed, *last], [of(3), of(4), of(5)]);
+    assert_eq!(open_rows(&db).await, [(12, "import:4".to_owned())]);
 }

@@ -134,8 +134,9 @@ impl Store {
     /// The writer of the import run `run` (`imports.id`, taken from the sequence `import_id`). It takes the job lock
     /// `import:<run>`, writes the `running` row of the job or takes over the row of an earlier process, waits until no
     /// insert of that process runs, and releases the epoch numbers that it left open (docs/spec/flow.md#epoch-number,
-    /// rule 3). A run that is `done` can be written again, from an empty checkpoint. An error, and nothing is written,
-    /// while another process holds the lock, and when an earlier insert outlasts the wait.
+    /// rule 3). A run that is `done` can be written again, from an empty checkpoint. An error while another process
+    /// holds the lock: nothing is written. An error too when an earlier insert outlasts the wait: nothing is written to
+    /// the record, and the job row is `running` by then.
     pub async fn import(&self, run: NonZeroU16) -> Result<ImportWriter, Error> {
         let ended = |reason| Error::Import { run, reason };
         let lock = JobLock::take_within(self, lock::Key::import(run), LOCK_WAIT)
@@ -279,12 +280,10 @@ impl ImportWriter {
     /// While a prune holds `prune_pause`, the block waits before its first row, with the job lock free
     /// (docs/spec/collect.md#prune-pause, step 3). An error ends the run.
     pub async fn block(&self, block: Block, checkpoint: &Checkpoint) -> Result<BlockAck, Error> {
-        let written = async {
-            let _in_flight = self.pass_the_gate().await?;
-            self.write(block.0, checkpoint).await
-        }
-        .await;
+        let _in_flight = self.pass_the_gate().await?;
+        let written = self.write(block.0, checkpoint).await;
         if written.is_err() {
+            // Before the gate opens: a pause for a prune keeps the session to itself.
             self.session.lock().await.take();
         }
         written
@@ -312,13 +311,16 @@ impl ImportWriter {
         let (new, richer) = epoch.keep_richer(fallback::stored(&self.ch, &keys).await?);
 
         let start = Instant::now();
-        let sealed = self.clock.now_ms();
         let writer = BodyWriter::Import(self.run);
-        epoch.number = self
+        // The clock is read on the session, so the numbers of blocks beside each other rise in the order of their seals:
+        // the day closure rests on it (docs/spec/statistics.md#day-job).
+        let (sealed, number) = self
             .on_session("take an epoch number", async |pg| {
-                open_epoch::take(pg, writer, sealed).await
+                let sealed = self.clock.now_ms();
+                Ok((sealed, open_epoch::take(pg, writer, sealed).await?))
             })
             .await?;
+        epoch.number = number;
         epoch.seal(sealed, sealed);
         for s in epoch.sightings.values_mut() {
             s.src = self.run.get();
@@ -376,23 +378,34 @@ impl ImportWriter {
                 run = self.run,
                 "the import waits: a prune holds prune_pause"
             );
-            self.on_lock("free the job lock", async |lock| {
-                lock.unlock("free the job lock for a prune").await
-            })
-            .await?;
-            while self.prune_pause().await? {
-                tokio::time::sleep(POLL).await;
-            }
-            let taken = self
-                .on_lock("take the job lock", async |lock| {
-                    lock.lock_within(LOCK_WAIT).await
-                })
-                .await?;
-            if !taken {
-                return Err(self.error("another process took it during the pause of a prune"));
-            }
+            self.wait_unlocked().await?;
         }
         Ok(alone.downgrade())
+    }
+
+    /// Waits until no session holds `prune_pause`, with the job lock free, and takes the lock again. The session is back
+    /// in its place only with the lock: an error, or a caller that drops the call, ends the run.
+    async fn wait_unlocked(&self) -> Result<(), Error> {
+        let mut session = self.session.lock().await;
+        let lock = session.take().ok_or_else(|| self.ended())?;
+        self.answer(
+            "free the job lock",
+            lock.unlock("free the job lock for a prune"),
+        )
+        .await?;
+        let pause = lock::Key::PRUNE_PAUSE;
+        while self
+            .answer("read prune_pause", lock::held(&lock.pg, &pause))
+            .await?
+        {
+            tokio::time::sleep(POLL).await;
+        }
+        let taken = self.answer("take the job lock", lock.lock_within(LOCK_WAIT));
+        if !taken.await? {
+            return Err(self.error("another process took it during the pause of a prune"));
+        }
+        *session = Some(lock);
+        Ok(())
     }
 
     /// Whether a session holds `prune_pause`, read on the session of the job lock.
@@ -474,19 +487,30 @@ impl ImportWriter {
         call: impl AsyncFnOnce(&mut JobLock) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut session = self.session.lock().await;
-        let mut lock = session
-            .take()
-            .ok_or_else(|| self.error("it has ended: a request or a block failed"))?;
-        let answer = tokio::time::timeout(COMMIT_CEILING, call(&mut lock))
+        let mut lock = session.take().ok_or_else(|| self.ended())?;
+        let answer = self.answer(at, call(&mut lock)).await?;
+        *session = Some(lock);
+        Ok(answer)
+    }
+
+    /// The answer of `request`; an error with none in `COMMIT_CEILING`.
+    async fn answer<T>(
+        &self,
+        at: &str,
+        request: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        tokio::time::timeout(COMMIT_CEILING, request)
             .await
             .unwrap_or_else(|_| {
                 Err(Error::Timeout {
                     at: format!("{at} of import {}", self.run),
                     after_s: COMMIT_CEILING.as_secs(),
                 })
-            })?;
-        *session = Some(lock);
-        Ok(answer)
+            })
+    }
+
+    fn ended(&self) -> Error {
+        self.error("it has ended: a request or a block failed")
     }
 
     fn error(&self, reason: &'static str) -> Error {

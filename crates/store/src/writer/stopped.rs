@@ -41,19 +41,20 @@ impl Store {
     /// nobody starts again, does not hold the walk by arrival. One transaction for each writer: it takes the lock of
     /// the writer with no wait, so no process of that writer starts between the check and the delete. For `collect` it
     /// runs only when the heartbeat of collect at `now` is absent or older than 10 min, and it replaces the token of
-    /// the collect fence, so a writer that comes back ends at its next take of the lock. Returns each freed writer and
-    /// how many numbers it held.
+    /// the collect fence, so a writer that comes back ends at its next take of the lock. Returns each freed writer with
+    /// how many numbers it held, and each writer whose check or release failed with its error: the others are freed all
+    /// the same.
     pub async fn free_stopped_writers(
         &self,
         now: SystemTime,
-    ) -> Result<Vec<(BodyWriter, u64)>, Error> {
+    ) -> Result<Vec<(BodyWriter, Result<u64, Error>)>, Error> {
         let writers = self
             .postgres_run(Again::Always, open_epoch::writers)
             .await?;
         let mut freed = Vec::new();
         for writer in writers {
-            let numbers = self.free(writer, now).await?;
-            if numbers > 0 {
+            let numbers = self.free(writer, now).await;
+            if !matches!(numbers, Ok(0)) {
                 freed.push((writer, numbers));
             }
         }
