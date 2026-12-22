@@ -155,7 +155,9 @@ const PROBES: [(&str, usize, Set); 11] = [
     ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
     ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v)),
-    ("SoleSourceHigh", 0, |i, v| i.sole_source = Some((7, v))),
+    ("SeenOnNoOtherHigh", 0, |i, v| {
+        i.seen_on_no_other = Some((7, v))
+    }),
     ("RoleDown", 0, |i, v| {
         i.roles = vec![role("collect", (v * 1000.0) as i64)]
     }),
@@ -435,10 +437,10 @@ fn conditions_at_start_values() {
             "clock offset -101 ms",
         ),
         (
-            "SoleSourceHigh",
-            |i| i.sole_source = Some((912, 0.2501)),
-            |i| i.sole_source = Some((912, 0.25)),
-            "relay 912: sole source 25.0%",
+            "SeenOnNoOtherHigh",
+            |i| i.seen_on_no_other = Some((912, 0.2501)),
+            |i| i.seen_on_no_other = Some((912, 0.25)),
+            "relay 912: seen on no other 25.0%",
         ),
         (
             "RoleDown",
@@ -484,7 +486,7 @@ fn conditions_at_start_values() {
         rejected_inserts: None,
         repeated_bodies: None,
         clock_offset_s: None,
-        sole_source: None,
+        seen_on_no_other: None,
         roles: Vec::new(),
         parts: None,
         chain: None,
@@ -542,7 +544,7 @@ fn insert_rejected_reads_the_column() {
     );
 }
 
-/// A relay of the registry with `share` as its sole-source share.
+/// A relay of the registry with `share` as its seen-on-no-other share.
 async fn relay(db: &TempDb, url: &str, share: Option<f32>) -> i32 {
     let id = db
         .store()
@@ -552,7 +554,7 @@ async fn relay(db: &TempDb, url: &str, share: Option<f32>) -> i32 {
         .0;
     let id = i32::try_from(id).unwrap();
     let tick = Tick {
-        sole_source: share,
+        seen_on_no_other: share,
         ..Tick::new(id)
     };
     relay_status::upsert_changed(db.postgres(), at(NOW - 5_000), &[tick])
@@ -607,7 +609,7 @@ async fn inputs_from_status_rows() {
     let i = inputs(&rows, &relays, &derived(), &Beside::default(), NOW).unwrap();
     let ages: Vec<(&str, i64)> = i.roles.iter().map(|r| (r.role, r.age_ms)).collect();
     assert_eq!(
-        (i.sole_source, ages, i.rejected_total),
+        (i.seen_on_no_other, ages, i.rejected_total),
         (
             Some((hostile.row.tick.relay, f64::from(0.004_f32))),
             vec![("collect", 2_000)],
@@ -629,7 +631,7 @@ async fn inputs_from_status_rows() {
 // relay row with a share that is not a number hides no other relay: the highest share names its relay by id, with no
 // byte of any URL. A job's governor tick renews the row and keeps the part of a collect that stopped: `RoleDown` reads
 // the age of the part, never of the row, and holds exactly when `status` calls collect stale. A governor row with no
-// part of collect gives no role, so no `RoleDown`. Source of truth: docs/spec/flow.md#sole-source,
+// part of collect gives no role, so no `RoleDown`. Source of truth: docs/spec/flow.md#seen-on-no-other,
 // docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale"; a governor that no collect feeds keeps the
 // part), docs/spec/security.md#outbound (`notify_has_no_relay_bytes`).
 #[tokio::test]
@@ -682,16 +684,75 @@ async fn inputs_hostile_and_race() {
             stale
         );
         let i = inputs(&rows, &relays, &d, &Beside::default(), NOW).unwrap();
-        let mut want = vec!["SoleSourceHigh"];
+        let mut want = vec!["SeenOnNoOtherHigh"];
         if stale {
             want.push("RoleDown");
         }
         assert_eq!(holding(&i), want, "part at {part_ms}");
-        let value = (rule("SoleSourceHigh").condition)(&i).unwrap();
-        assert_eq!(value, format!("relay {flood}: sole source 61.0%"));
+        let value = (rule("SeenOnNoOtherHigh").condition)(&i).unwrap();
+        assert_eq!(value, format!("relay {flood}: seen on no other 61.0%"));
         for url in [hostile.as_str(), "wss://flood.example.net"] {
             assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
         }
+    }
+}
+
+// Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live
+// made new put about 470 ids in the sample of 1 in 64: no relay has a share, the column is NULL and no alert fires.
+// 100,000 put about 1,560 there: the relay alone on each of them has 100%, the other relay 0%, and one alert fires,
+// `warn`, with that relay as its subject, also while no socket of it is live. A tick that finds the sample under its
+// floor again makes the column NULL and ends the alert. Source of truth: docs/spec/flow.md#seen-on-no-other (1 id in
+// 64, no share under 1,000 sampled ids), docs/spec/flow.md#alerts (above 25%, its severity), the counts by hand.
+#[tokio::test]
+async fn seen_on_no_other_fires() {
+    let db = TempDb::new().await;
+    let alone = relay(&db, "wss://alone.example.net", None).await;
+    let other = relay(&db, "wss://other.example.org", None).await;
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    row::upsert(db.postgres(), &governor(NOW - 1_000, Some(part(NOW))))
+        .await
+        .unwrap();
+    let mut prev = Previous::default();
+    for (n, bodies, shares, change) in [
+        (0, 30_000, [None, None], None),
+        (
+            1,
+            100_000,
+            [Some(1.0), Some(0.0)],
+            Some(alert_state::State::Firing),
+        ),
+        (2, 30_000, [None, None], Some(alert_state::State::Resolved)),
+    ] {
+        let now = NOW + n * 10_000;
+        crate::collect::tick_after_live(&db, alone, other, bodies, at(now)).await;
+        let relays = c.relay_statuses().await.unwrap();
+        let of = |relay: i32| relays.iter().find(|l| l.row.tick.relay == relay).unwrap();
+        assert_eq!(
+            [alone, other].map(|r| of(r).row.tick.seen_on_no_other),
+            shares,
+            "{bodies} bodies"
+        );
+        assert_eq!(of(alone).row.tick.socket, relay_status::Socket::Backoff);
+        let rows = read(&mut c).await.unwrap();
+        let i = inputs(&rows, &relays, &derived(), &Beside::default(), now).unwrap();
+        let e = evaluate(&i, &prev, now);
+        let changes: Vec<_> = e
+            .changes
+            .iter()
+            .map(|c| (c.rule.name, c.rule.severity.word(), c.row.state))
+            .collect();
+        let want: Vec<_> = change
+            .map(|state| ("SeenOnNoOtherHigh", "warn", state))
+            .into_iter()
+            .collect();
+        assert_eq!(changes, want, "{bodies} bodies");
+        if change == Some(alert_state::State::Firing) {
+            assert_eq!(
+                e.changes[0].row.value,
+                Some(format!("relay {alone}: seen on no other 100.0%"))
+            );
+        }
+        prev = e.next;
     }
 }
 

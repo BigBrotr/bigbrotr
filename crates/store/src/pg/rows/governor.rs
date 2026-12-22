@@ -12,7 +12,7 @@ text_enum! {
     /// The live readers.
     Live {
         Reading = "reading",
-        SoleClosed = "sole_closed",
+        NoOtherClosed = "no_other_closed",
         Closed = "closed",
     }
 }

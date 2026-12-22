@@ -122,10 +122,10 @@ async fn all_live(role: &mut Role, relays: &[(RelayId, RelayUrl)]) {
 // chain::cold_total_holds_history. Property: with the total cold quota at 64 MB, 40 replay relays serve events of all
 // 242 partitions by history and live; no published cold total passes the quota, as a row that does not fit keeps its
 // permit; while the total holds, the history pool gives no permit (its credit is 0 and its bytes in use never grow),
-// a walk that needs one ends `budget`, and the cold buffers go out at once; below 3/4 of the quota the hold ends and
+// a walk that needs one ends `no_credit`, and the cold buffers go out at once; below 3/4 of the quota the hold ends and
 // the history pool gets the governor's credit again; no live session ends, as the live pool has room. Every event
 // reaches the record, in 242 partitions. Source of truth: docs/spec/flow.md#cold-quota (items 1 to 3, the end at
-// 3/4), docs/spec/flow.md#epoch (300 s, 8,192 rows), docs/spec/collect.md#req-walk (rule 7, `budget` at credit 0);
+// 3/4), docs/spec/flow.md#epoch (300 s, 8,192 rows), docs/spec/collect.md#req-walk (rule 7, `no_credit` at credit 0);
 // the quota and the sizes by hand: 40 × 242 events of 7 kB by history and of 500 B by live are 73 MB, over the quota,
 // and less than the quota plus the quarter that a hold sends out, so the run holds once; each month has at most 80
 // rows, far under 8,192; the chain clock never reaches 300 s, so only the hold sends a buffer out; the partitions by
@@ -212,7 +212,7 @@ async fn cold_total_holds_history() {
             n.publish(0, e);
         }
     }
-    // Each relay walks every partition; a walk that the hold ends `budget` is asked again after the hold, as the
+    // Each relay walks every partition; a walk that the hold ends `no_credit` is asked again after the hold, as the
     // runner asks the rest of a window again.
     let window = bigbrotr_core::Window {
         t_from: 0,
@@ -295,7 +295,7 @@ async fn cold_total_holds_history() {
                     (Method::Req, Status::Ok) => {
                         done.insert(s.relay);
                     }
-                    (Method::Req, Status::Budget) => again.push(s.relay),
+                    (Method::Req, Status::NoCredit) => again.push(s.relay),
                     (Method::Req, Status::Open) => {}
                     _ => panic!("{s:?}"),
                 }

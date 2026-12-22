@@ -443,7 +443,7 @@ impl Fixture {
         }
     }
 
-    /// The copies of the fixture as `bb.sighting` gives them: one row per event, relay, method, access and source,
+    /// The copies of the fixture as `bb.sighting` gives them: one row per event, relay, method, access and import run,
     /// with the first arrival.
     fn sightings(&self) -> Vec<Sighting<'_>> {
         let mut rows: BTreeMap<(usize, usize, &str, &str, u16), i64> = BTreeMap::new();
@@ -1013,7 +1013,7 @@ async fn confounding_rows_left_out() {
             },
         ),
         (
-            "src = 0 AND ",
+            "import_id IS NULL AND ",
             Filters {
                 local_only: false,
                 ..PAGE
