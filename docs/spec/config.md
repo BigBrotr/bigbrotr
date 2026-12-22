@@ -798,6 +798,7 @@ It prints:
 - every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` with its inputs for `connections` and `disk_free_min`. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
 - what is collected: relays and their count, networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
+- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound) that are on. It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it: who reads the pages and the API; the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget), [api.md#access](api.md#access)); that an event marked deleted, vanished or expired goes out without content; the level at which the kinds of the encrypted group are stored, because public mode serves what is stored; the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
 - the computed sockets and their parts (live, history pool, the relays out of live), the memory split, the collect share and what it holds, the disk guard and the thresholds in bytes, the network limits and the expected live traffic;
 - an estimate of bytes per event, disk for history and disk per month, from the header of the seed list ([What init writes](#init-files)), and the download of history: the most bytes (the mixed row of [deploy.md#sizing](deploy.md#sizing)) and the days to finish with their cause, the request budget of the largest hosts ([deploy.md#history-days](deploy.md#history-days)), marked "estimate"; from v0.9 the `search` line ([What the index costs](#search-cost));
 - with `keep` as a size: the free space when the ClickHouse data reaches that size, against the history guard at the steady partition size, and a warning when it is below ([keep](#keep));
@@ -881,17 +882,17 @@ $ bigbrotr config check
 changes against the running configuration
   collect.kinds."30023"  lean → full                               bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full: bigbrotr refetch --kind 30023
+      rows already stored stay lean. To make them full: bigbrotr refetch --kinds 30023
         it asks the relays that served each id; an id that no relay serves any more stays lean
       derived tables: none to rebuild (lean already has tags)
   collect.kinds."30078"  meta → lean                               bigbrotr.toml:22
       new and imported events of kind 30078 are stored with tags and signature
-      rows already stored stay meta until bigbrotr refetch --kind 30078 has run
+      rows already stored stay meta until bigbrotr refetch --kinds 30078 has run
       then maintain rebuilds current: about 55 min at 1.4 G stored events (estimate: 389 s on the test corpus × 8.4, one pass; the sliced form is not measured)
   collect.kinds.encrypted  full → lean                             line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234 are stored without content
       rows already stored stay full; the file never deletes. To free about 9.8 GB (estimate):
-        bigbrotr prune --kind 4 --kind 1059 --to lean
+        bigbrotr prune --kinds 4,1059 --to lean
   collect.kinds."7"  full → skip                                   bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
@@ -901,6 +902,36 @@ apply   bigbrotr config env && docker compose up -d
 ```
 
 Before v0.5 there is no `refetch`: a raise applies to new events and to imports, and `config check` says exactly that, with no row count.
+
+Example, the change to public mode (v0.6). With `[collect.kinds] encrypted = "full"` the `encrypted` line reads `stored full: their content is served as stored, to anyone`, and it carries `!`: the operator who keeps the direct messages of their relay must see this line before the change:
+
+```
+$ bigbrotr config check
+✓ bigbrotr.toml · hash 9e04d117 · running: serve 5e1d07c2
+changes against the running configuration
+  serve.access  private → public                        bigbrotr.toml:61
+      anyone who reaches the port reads the pages and /v1 with no token
+exposed
+  pages, api    to anyone, read-only · never without a token:
+                SQL, /metrics, the status and configuration pages
+  one request   at most 20 M rows, 5 s, 1 GB · 8 at once, 64 waiting
+  one address   200 M rows a minute, 4 requests at once
+  all readers   2 G rows a minute for all anonymous requests together,
+                then 429 with Retry-After
+  events        as stored; an event marked deleted, vanished or expired
+                goes out without content, tags and signature
+  encrypted     stored lean: no content of these kinds to serve
+  relay         off: "relay" is not in [serve] surfaces
+  published     NIP-66 off · NIP-85 off
+  proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
+apply   bigbrotr config env && docker compose up -d
+        it restarts serve
+then    from another network:
+          curl -sI https://bigbrotr.example.org/          → 200
+          curl -s  https://bigbrotr.example.org/v1/status → 401
+```
+
+Tests: `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and no line of a limit for anonymous readers), `check::exposed_block_public` (the example above, line by line), `check::exposed_names_stored_encrypted_content` (with `encrypted = "full"` and `access = "public"` the line has `!` and the document a warning `public-serves-encrypted-content`).
 
 Example, the warning of kinds 5 and 62, on a file written by hand (`init --kinds` adds the two lines itself):
 
@@ -966,7 +997,7 @@ Release: v0.1
 <a id="change-level"></a>
 ## Changing a level
 
-- Raising a level (`lean` → `full`, `meta` → `lean`): new and imported events are stored at the new level. Rows already stored keep their level: the dedupe map and the per-relay sets know their ids, so no live copy or audit brings the body again. From v0.5, `bigbrotr refetch --kind K [--since <date>]` makes them richer: it reads the ids of kind K below the target level from `events`, asks the relays that served each id (`REQ {"ids": […]}`, 500 per filter, through the `wanted` fetcher and its credit), writes the richer row with the stored `ins`, and ends the wait of `level_raise` ([cli.md](cli.md), [statistics.md#level-raise](statistics.md#level-raise)). An id that no relay serves any more keeps its level, and `refetch` prints how many. Before v0.5 an import of full JSONL events (v0.4) is the only path.
+- Raising a level (`lean` → `full`, `meta` → `lean`): new and imported events are stored at the new level. Rows already stored keep their level: the dedupe map and the per-relay sets know their ids, so no live copy or audit brings the body again. From v0.5, `bigbrotr refetch --kinds <list> [--since <date>]` makes them richer: it reads the ids of kind K below the target level from `events`, asks the relays that served each id (`REQ {"ids": […]}`, 500 per filter, through the `wanted` fetcher and its credit), writes the richer row with the stored `ins`, and ends the wait of `level_raise` ([cli.md](cli.md), [statistics.md#level-raise](statistics.md#level-raise)). An id that no relay serves any more keeps its level, and `refetch` prints how many. Before v0.5 an import of full JSONL events (v0.4) is the only path.
 - Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`current` for kinds 30000–39999, `deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. `config check` prints each table and its estimated rebuild time.
 - Lowering a level (`full` → `lean`): new copies are stored at the new level. Rows already written stay as they are. `config check` prints the space they hold and the `prune` command that frees it.
 - `skip` for a kind that was stored: rows stay; sessions from now on name the kind in their filter, so its absence stays "unknown", never "zero".
@@ -994,7 +1025,7 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 |---|---|---|---|
 | `--before YYYY-MM` | events, sightings and transitions of whole `created_at` months before that month, and the `samples` of the `asked_at` months before it | at once: whole partitions are dropped | v0.3 |
 | `--provenance --before YYYY-MM` | sightings of whole months before that month; events stay | at once: whole partitions are dropped | v0.5 |
-| `--kind N [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, tags and signature (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
+| `--kinds <list> [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, tags and signature (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
 | `--author <pubkey>` | every stored event of one author, with its sightings | when maintain compacts each partition it touched | v0.5 |
 | `--id <id>` | one event and its sightings | when maintain compacts each partition it touched | v0.5 |
 
@@ -1004,7 +1035,7 @@ The rewriting forms delete rows with a lightweight delete, which frees no space 
 
 `prune` stops (exit 2) when the file still collects what it would delete:
 
-- `--kind N` while the file stores kind N at a level richer than the target (change `[collect.kinds]` first);
+- `--kinds <list>` while the file stores kind N at a level richer than the target (change `[collect.kinds]` first);
 - `--before M` while `since` asks history for months before M (move `since` forward first);
 - `--provenance --before M` while `provenance = "all"` and `since` asks for months before M.
 
@@ -1012,7 +1043,7 @@ The file has no author or id filter, so events removed with `--author` or `--id`
 
 Each prune of a period leaves a `removed` marker ([data.md#prune](data.md#prune)). The marker is an input of the presence rule and of `bb.coverage`: a question about that period and that data answers `unknown` with the reason `removed` ([data.md#presence](data.md#presence)), never `absent`, "covered" or "zero". Sessions and census checks are never pruned, so past coverage stays readable.
 
-Tests: `prune_keeps_statistics` (after `prune --kind`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows); `keep_removes_whole_months` (months removed by duration and by size, the size counting all ClickHouse data of the installation; [../EXIT.md#v0.4](../EXIT.md#v0.4) row 11).
+Tests: `prune_keeps_statistics` (after `prune --kinds`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows); `keep_removes_whole_months` (months removed by duration and by size, the size counting all ClickHouse data of the installation; [../EXIT.md#v0.4](../EXIT.md#v0.4) row 11).
 
 Release: v0.3 (`--before`), v0.5 (the other forms)
 
@@ -1053,7 +1084,7 @@ An error stops: `config check` exits 2 and a role does not start. A warning flag
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing or `auth = "on"` without the identity key file (or `key_file`); a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
 | `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | the `.env` block differs from the one the file computes |
 | `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; `relays` with `enabled = false`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run) |
-| no tokens file for serve | |
+| no tokens file for serve | `access = "public"` with the encrypted group stored `full`: the content of those kinds is served to anyone (`public-serves-encrypted-content`) |
 | an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
 | a bind source under `BIGBROTR_DATA`, or the folder of a `file://` backup target, that exists and is not owned by `BIGBROTR_UID`: the message names the folder and the fix `sudo chown -R <uid>:<gid> <folder>`; `config env` creates the missing ones, owned by the operator ([deploy.md#data-folder](deploy.md#data-folder)) | |
 | `COMPOSE_PROFILES` in `.env` holds `proxy` and `BIGBROTR_DOMAIN` is empty (v0.6): the message names the line to set in `.env` ([deploy.md#compose-override](deploy.md#compose-override)) | |

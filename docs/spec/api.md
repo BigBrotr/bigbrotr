@@ -348,7 +348,7 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=500&curso
 - At the end of the data, `items` is empty and `next` is not `null`: it is the cursor to poll with next time. Polling more often than the epoch (2 s) gets nothing new.
 - Each item of an arrival page carries `arrived_ms`: the time `w` of the epoch of its `by_arrival` row, from the PostgreSQL table `batch` ([flow.md#epoch](flow.md#epoch)). Items of a page by `created_at` have no `arrived_ms`.
 - The other filter fields apply as usual. A body that becomes richer later (a level raise, a refetch) is a new arrival of the same id, with the `arrived_ms` of that later epoch.
-- The CLI has the same walk: `bigbrotr query --order arrival --cursor <next>`.
+- The CLI has the same walk: `bigbrotr query --sort arrival --cursor <next>`.
 - The archive relay uses the same walk for its live tail ([Archive relay](#archive-relay)).
 
 Test `arrival_walk_survives_locator_skip`: a client polls by arrival while the chain is forced to skip the `id_index`, `tags`, `by_time` and `by_author` inserts of one insert day, and `maintain` rebuilds that day; the client gets every id of the period exactly once.
