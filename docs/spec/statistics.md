@@ -802,7 +802,7 @@ WHERE t[1] IN ('e', 'a') AND length(t) >= 2 AND (t[1] = 'a' OR length(t[2]) = 64
 GROUP BY tk, target, pubkey;
 
 INSERT INTO bigbrotr.deletion                -- vanish requests (kind 62): the target is the author
-SELECT 'v', toString(pubkey), pubkey, scope, max(created_at)
+SELECT 'v', substring(pubkey, 1, 32), pubkey, scope, max(created_at)
 FROM (SELECT pubkey, created_at, arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'relay', tags)) AS r,
              multiIf(length(r) = 0, 'none', has(r, 'ALL_RELAYS'), '', arrayStringConcat(arraySort(r), ' ')) AS scope
       FROM bigbrotr.day_new WHERE kind = 62 AND readded = 0)
@@ -1090,9 +1090,10 @@ A relay may drop events that the NIPs let it drop: an older version of a replace
 | `superseded` | a newer version of the same coordinate is stored: `current` holds a winner after (`created_at`, id) of the event, for a replaceable kind (0, 3, 10000 to 19999) or an addressable kind (30000 to 39999, with its `d` tag) |
 | `deleted` | a kind 5 of the same author names the id (`e`), or names the coordinate (`a`) with a `created_at` at or after the event's; or a kind 62 of the author, at or after the event, is scoped to this relay or to `ALL_RELAYS` (`deletion`) |
 | `expired` | the event has an `expiration` tag (NIP-40) that is not after the end of the audit session (`at`) |
+| `not_classifiable` | no copy: the other causes hold at every level. The word leaves the documents together with their types |
 | `unexplained` | the rest |
 
-Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The rule reads `current` and `deletion` as of the day of the step, and holds at every level: `meta` keeps the tags `d` and `expiration` ([data.md#levels](data.md#levels)). Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
+Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The rule reads `current` and `deletion` as of the day of the step, and holds at every level: `meta` keeps the tags `d` and `expiration` ([data.md#levels](data.md#levels)). The cause `deleted` needs kinds 5 and 62 at `lean` or `full`; below that such a copy counts as `unexplained`. Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
 
 The classification of the `gone` rows of day *d*:
 
