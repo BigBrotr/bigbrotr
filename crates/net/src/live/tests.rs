@@ -6,6 +6,8 @@
 //! - Past the cap of kept spans, the sum only grows: a session can end earlier, never cover more unread time.
 //! - A pass is the relay's (`Pass::bucket`) exactly when a stop that the token bucket held has unread time in its
 //!   window, against the spans written here.
+//! - An answer to `limit:0` is of the relay's store from its 100th event or from an event more than 120 s old, and
+//!   not one event or one second before (docs/spec/collect.md#live).
 //! - The kind note of a live session row is short: the skipped kinds as runs, at most `RUNS_MAX`, and every skipped
 //!   kind inside one, against runs written here by hand from the rules of the policy.
 
@@ -19,7 +21,7 @@ use proptest::test_runner::RngSeed;
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::{Kind, KindPolicy, Level};
 
-use super::{Kinds, PAUSE_LIMIT, PAUSE_WINDOW, Pass, Pauses, RUNS_MAX, SPANS};
+use super::{Kinds, PAUSE_LIMIT, PAUSE_WINDOW, Pass, Pauses, RUNS_MAX, SPANS, from_store};
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -101,6 +103,31 @@ proptest! {
     #[test]
     fn over_at_is_the_first_pass(gaps in proptest::collection::vec((0u64..20_000, 0u64..9_000), 1..12)) {
         first_pass(&gaps)?;
+    }
+}
+
+/// Whether an answer to `limit:0` is of the store of the relay, by the number of its events and the age of the last.
+#[test]
+fn stored_answer_to_limit_zero() {
+    let now = 1_700_000_000;
+    for (events, created_at, stored) in [
+        (1, Some(now), false),
+        (1, Some(now - 120), false),
+        (1, Some(now - 121), true),
+        (1, Some(0), true),
+        // A clock ahead, up to the largest `created_at`.
+        (1, Some(u64::MAX), false),
+        // An event that failed its checks has no time to trust.
+        (1, None, false),
+        (99, Some(now), false),
+        (100, Some(now), true),
+        (100, None, true),
+    ] {
+        assert_eq!(
+            from_store(events, created_at, now),
+            stored,
+            "event {events} at {created_at:?}"
+        );
     }
 }
 

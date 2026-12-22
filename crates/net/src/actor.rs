@@ -26,6 +26,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
@@ -689,6 +690,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         broad: Arc::new(watch::channel(broad).0),
+        limit_zero_ignored: Arc::new(AtomicBool::new(false)),
         kinds,
         history_kinds,
         skips_stored,
@@ -737,6 +739,9 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
+    /// The relay answered `{"limit":0}` from its store: each live `REQ` to it asks from now (docs/spec/collect.md#live).
+    /// The live part sets it from the answer to its `REQ`; a probe sets it to what its step 1 got.
+    limit_zero_ignored: Arc<AtomicBool>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
@@ -758,6 +763,7 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
+            limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             kinds: Arc::clone(&self.kinds),
             history_kinds: Arc::clone(&self.history_kinds),
             skips_stored: self.skips_stored,
@@ -916,6 +922,15 @@ impl Running {
     /// A copy of a kind at `skip`: counted and dropped (docs/spec/collect.md#verification).
     fn skipped(&mut self) {
         *self.rejected.entry(Reject::SKIPPED.to_owned()).or_default() += 1;
+    }
+}
+
+/// The `created_at` of an `EVENT` that passed admission, or whose kind is at `skip`.
+fn created_at(copy: Result<&Admitted, Reject>) -> Option<u64> {
+    match copy {
+        Ok(copy) => Some(copy.event().created_at),
+        Err(Reject::Skipped { created_at, .. }) => Some(created_at),
+        Err(_) => None,
     }
 }
 

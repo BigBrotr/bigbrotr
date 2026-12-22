@@ -740,6 +740,45 @@ mod auth {
         }
     }
 
+    /// A relay that answers `limit:0` from its store and then refuses the live `REQ` for AUTH: the `REQ` that goes out
+    /// once more after `OK true` asks from its own time, so the store does not come again behind AUTH.
+    #[tokio::test(start_paused = true)]
+    async fn stored_answer_before_the_refusal_comes_once() {
+        let relay = Raw::bind().await;
+        let mut run = spawn_auth(relay.addr, None, Some(signer()));
+        let mut conn = challenged(&relay, "c-1").await;
+        assert_eq!(hear(&mut conn).await, r#"["REQ","live",{"limit":0}]"#);
+        let old = signed(
+            &keys()[0],
+            unix_s(BASE_MS) - 3_600,
+            Kind(1),
+            Vec::new(),
+            String::new(),
+        );
+        say_event(&mut conn, "live", &old).await;
+        let early = run.open().await;
+        is(&early, Method::Req, Access::Anon);
+        copy(&mut run, &old, early.session).await;
+        say(&mut conn, r#"["CLOSED","live","auth-required: sign in"]"#).await;
+        let auth = hear(&mut conn).await;
+        say(&mut conn, &ok(&auth, true, "")).await;
+        let req = hear(&mut conn).await;
+        let since = unix_s(run.clock.unix_ms_at(tokio::time::Instant::now()));
+        assert_eq!(
+            req,
+            format!(r#"["REQ","live",{{"since":{since},"limit":0}}]"#)
+        );
+        say(&mut conn, r#"["EOSE","live"]"#).await;
+        loop {
+            if let Report::SessionOpen(o) = run.next().await
+                && o.filter.contains("start")
+            {
+                is(&o, Method::Live, Access::Auth);
+                break;
+            }
+        }
+    }
+
     /// Races of the wait for the `OK`. Collect holds the reads (`Handle::hold_reads`): the time in which the socket is
     /// not read is not the relay's, so an `OK` that waited unread for longer than `OK_WAIT` still counts. Collect
     /// closes the live subscription: nothing goes out at the `OK`, and the `REQ` follows when it opens again. A clean

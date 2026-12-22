@@ -8,6 +8,7 @@
 //! did not go out. The result gives each step that went out, with its answer and its time. The answers are a
 //! measurement: no copy goes to collect and no session row is written.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
 use bigbrotr_core::permit::Permit;
@@ -19,8 +20,9 @@ use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
 use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER};
-use crate::actor::Running;
+use crate::actor::{Running, created_at};
 use crate::dial::Resolve;
+use crate::live::from_store;
 use crate::msg::{ClientMsg, Filter};
 use crate::probe::{self, Answers, End, Probed, Reconciliation, Step};
 use crate::walk::Fate;
@@ -38,12 +40,15 @@ static EVERY_KIND: LazyLock<Arc<KindPolicy>> =
 struct NoResult;
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
-    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flag before it answers; without one,
+    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flags before it answers; without one,
     /// `reply` drops and the actor keeps what it had.
     pub(super) async fn probe(&mut self, ids: &[EventId], reply: oneshot::Sender<Probed>) {
-        let Ok(steps) = self.steps(ids).await else {
+        let Ok((steps, stored)) = self.steps(ids).await else {
             return;
         };
+        if let Some(stored) = stored {
+            self.ctx.limit_zero_ignored.store(stored, Ordering::Relaxed);
+        }
         let page = u32::try_from(self.page).unwrap_or(u32::MAX);
         let probe = probe::classify(&Answers::of(&steps), page);
         self.frame_limit = usize::try_from(probe.frame_limit).unwrap_or(usize::MAX);
@@ -53,8 +58,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let _ = reply.send(Probed { probe, steps });
     }
 
-    /// Each step that went out, in order. Step 4 goes out only after an empty step 3 and with an id to ask.
-    async fn steps(&mut self, ids: &[EventId]) -> Result<Vec<Step>, NoResult> {
+    /// Each step that went out, in order, and whether the relay answered step 1 from its store (`from_store`), when
+    /// its answer tells. Step 4 goes out only after an empty step 3 and with an id to ask.
+    async fn steps(&mut self, ids: &[EventId]) -> Result<(Vec<Step>, Option<bool>), NoResult> {
         let now = crate::actor::unix_s(self.ctx.shared.clock.unix_ms());
         let mut steps = Vec::with_capacity(4);
 
@@ -62,10 +68,24 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             limit: Some(0),
             ..Filter::default()
         };
-        if let Some((end, ms)) = self
-            .step(|sub| ClientMsg::Req { sub, filter }, 0, false, |_| {})
-            .await?
-        {
+        let (mut events, mut stored) = (0u64, false);
+        let live = self
+            .step(
+                |sub| ClientMsg::Req { sub, filter },
+                0,
+                false,
+                |copy| {
+                    events = events.saturating_add(1);
+                    stored |= from_store(events, created_at(copy), now);
+                },
+            )
+            .await?;
+        // The store shows itself at its first old event; only the `EOSE` shows that none came.
+        let stored = match live {
+            Some((End::Eose, _)) => Some(stored),
+            _ => stored.then_some(true),
+        };
+        if let Some((end, ms)) = live {
             steps.push(Step::Live { end, ms });
         }
 
@@ -80,7 +100,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             until: Some(until),
             limit: Some(1),
         };
-        let (mut events, mut below, mut above, mut created_at) = (0u32, 0u32, 0u32, None);
+        let (mut events, mut below, mut above, mut first) = (0u32, 0u32, 0u32, None);
         let history = self
             .step(
                 |sub| ClientMsg::Req { sub, filter },
@@ -90,12 +110,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     events = events.saturating_add(1);
                     // An event of a kind at `skip` is an answer of the relay as any other: its `created_at` shows
                     // whether the relay keeps history and obeys `until`, whatever this installation keeps.
-                    let at = match copy {
-                        Ok(copy) => copy.event().created_at,
-                        Err(Reject::Skipped { created_at, .. }) => created_at,
-                        Err(_) => return,
+                    let Some(at) = created_at(copy) else {
+                        return;
                     };
-                    created_at.get_or_insert(at);
+                    first.get_or_insert(at);
                     if at <= until {
                         below = below.saturating_add(1);
                     } else {
@@ -105,20 +123,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             )
             .await?;
         let Some((end, ms)) = history else {
-            return Ok(steps);
+            return Ok((steps, stored));
         };
         steps.push(Step::History {
             end,
             events,
             below,
             above,
-            created_at,
+            created_at: first,
             ms,
         });
 
         let ids = &ids[..ids.len().min(IDS_PER_FILTER)];
         if Answers::of(&steps).history != probe::History::Empty(None) || ids.is_empty() {
-            return Ok(steps);
+            return Ok((steps, stored));
         }
         let mut served = 0u32;
         let answer = self
@@ -144,7 +162,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 ms,
             });
         }
-        Ok(steps)
+        Ok((steps, stored))
     }
 
     /// One `REQ` step on a new subscription, read to its end; `seen` gets each `EVENT` of it: the copy that passed

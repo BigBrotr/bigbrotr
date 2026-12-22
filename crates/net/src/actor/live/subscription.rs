@@ -2,6 +2,7 @@
 //! subscription, the 60 s restart after a pause, the 24 h renewal, the recovery `REQ`, and the requests that wait for
 //! their slot or for the end of a pause of the host.
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bigbrotr_core::refusal::Pause;
@@ -235,11 +236,16 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if let Some(filter) = c.want_live.take() {
             // Only the 24 h renewal asks a live `REQ` while a live session runs.
             let renews = c.live.session.is_some();
-            let filter = if renews {
+            let mut filter = if renews {
                 self.renewal(c).await?
             } else {
                 filter
             };
+            // A relay that ignores `limit:0` would answer with its store again.
+            if self.ctx.limit_zero_ignored.load(Ordering::Relaxed) {
+                let now_ms = self.ctx.shared.clock.unix_ms();
+                filter.since.get_or_insert(unix_s(now_ms));
+            }
             // After a `CLOSE` of the actor, an id of its own.
             if std::mem::take(&mut c.live.closed) {
                 let sub = sub_id(LIVE, c.live.subs);

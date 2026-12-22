@@ -1,7 +1,7 @@
 //! The live filter and the brakes of a live socket as pure state on an injected clock (docs/spec/collect.md#live):
-//! the kinds that the live `REQ` asks for, the token bucket of a relay, and the spans in which the actor did not read
-//! the socket, with the pause limit and the 60 s restart. No socket, no task: the actor gives each the time of its
-//! clock (`addr::Clock::now`) and asks what to do.
+//! the kinds that the live `REQ` asks for, whether a relay answers `limit:0` from its store, the token bucket of a
+//! relay, and the spans in which the actor did not read the socket, with the pause limit and the 60 s restart. No
+//! socket, no task: the actor gives each the time of its clock (`addr::Clock::now`) and asks what to do.
 
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
@@ -18,6 +18,19 @@ pub const KEPT_MAX: usize = 64;
 /// absence unknown, never a skipped kind as kept. So the note is at most 907 B: 64 runs of at most 13 B
 /// (`[65534,65535]`), 63 commas, 2 brackets and the 10 B of `"skipped":`.
 pub const RUNS_MAX: usize = 64;
+
+/// An answer to `{"limit":0}` comes from the store of the relay when it holds an event older than this, the usual clock
+/// error of relays and authors (start value).
+pub const STORED_AGE_S: u64 = 120;
+/// So it does with this many events, also when all of them are of now: a small page of a busy relay (start value).
+pub const STORED_EVENTS: u64 = 100;
+
+/// Whether the relay answers `{"limit":0}` from its store, so that it ignores the `limit`
+/// (docs/spec/collect.md#live): `events` events of the answer so far, the last one created at `created_at` (`None`:
+/// not known), at `now_s`. An event that comes live between the `REQ` and its `EOSE` does not show it.
+pub fn from_store(events: u64, created_at: Option<u64>, now_s: u64) -> bool {
+    events >= STORED_EVENTS || created_at.is_some_and(|at| at.saturating_add(STORED_AGE_S) < now_s)
+}
 
 /// What a `REQ` asks for, by the kind policy (docs/spec/collect.md#live, "The filter"), and the note of the `filter`
 /// column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions): `of` for the requests of the live

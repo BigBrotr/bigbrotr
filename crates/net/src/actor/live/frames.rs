@@ -1,6 +1,7 @@
 //! The messages of the live socket (docs/spec/collect.md#live, docs/spec/collect.md#verification): each frame to
 //! its session, the marks of the message limit, `EOSE` and `CLOSED`, and the end of the sessions of the socket.
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
@@ -16,9 +17,12 @@ use super::{
     Actor, After, Cause, Conn, EOSE_WAIT, GAP, LIVE_DROPS, LIVE_DROPS_SPAN, RENEW, close_live_sub,
     pooled, req_close, running, settle, stop_reading, unwant_live,
 };
-use crate::actor::{FirstAnswer, GOODBYE_WAIT, Report, Running, Stop, delivery, unix_s};
+use crate::actor::{
+    FirstAnswer, GOODBYE_WAIT, Report, Running, Stop, created_at, delivery, unix_s,
+};
 use crate::dial::Resolve;
 use crate::limit::Mark;
+use crate::live::from_store;
 use crate::msg::{Filter, RelayMsg};
 use crate::refused::Answer;
 
@@ -225,6 +229,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         permit: Permit,
         at: i64,
     ) -> Option<After> {
+        let of_live = sub == c.live.sub;
         let s = self.session(c, sub, at).await?;
         // The receive time is read after the last wait of the frame, its permit and the id of a session that it
         // opens: collect moves W up to 1 s before an instant at which no copy is on its channel, so only the checks,
@@ -242,6 +247,17 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         let admitted = s.admit(r, &self.ctx.shared).await;
         self.ctx.skip(s.skip.take()).await;
+        // An early event (`session`): from the first that shows the store of the relay, the actor remembers it, also
+        // when no `EOSE` follows.
+        if of_live
+            && s.method == Method::Req
+            && let Ok(verdict) = &admitted
+        {
+            let copy = verdict.as_ref().map(|(copy, _)| copy);
+            if from_store(s.received, created_at(copy.map_err(|r| *r)), unix_s(at)) {
+                self.ctx.limit_zero_ignored.store(true, Ordering::Relaxed);
+            }
+        }
         match admitted {
             Ok(Ok(_)) => s.found += 1,
             Ok(Err(Reject::Skipped { .. })) => s.skipped(),

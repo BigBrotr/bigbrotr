@@ -692,6 +692,57 @@ mod retry {
         )
     }
 
+    /// A run of refusals ends only after a quiet time (docs/spec/collect.md#backoff). A relay serves each live `REQ`
+    /// with its `EOSE` and then closes it with `rate-limited:`: the pauses are 60 s, 120 s, 240 s, … up to 6 h, though
+    /// a request succeeded before each refusal. No live `REQ` comes in a pause. After the last pause the relay serves
+    /// for the 6 h of that pause less 1 ms and refuses: the run goes on. Then it serves for the whole 6 h, and its
+    /// next refusal pauses 60 s: a new run. Source of truth: the frames of a scripted relay and their times, and the
+    /// start values of that section, by hand.
+    #[tokio::test(start_paused = true)]
+    async fn refusal_run_needs_quiet() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let mut relay = accept(&listener).await;
+        // The live `REQ` that comes next, answered.
+        async fn serve(relay: &mut Ws) {
+            while read(relay).await != LIVE_REQ {}
+            relay
+                .send(Message::text(r#"["EOSE","live"]"#))
+                .await
+                .unwrap();
+        }
+        // The refusal of the live subscription, now: the pause that it gives.
+        async fn refuse(relay: &mut Ws, run: &mut Run) -> Pause {
+            relay.send(Message::text(CLOSED_LIVE)).await.unwrap();
+            held_until(run, is_closed_refusal).await;
+            run.table.paused(&run.url).unwrap()
+        }
+
+        let mut pause = Pause {
+            until_ms: BASE_MS,
+            wait_s: 0,
+        };
+        for want in [
+            60, 120, 240, 480, 960, 1_920, 3_840, 7_680, 15_360, 21_600, 21_600,
+        ] {
+            serve(&mut relay).await;
+            assert!(run.clock.unix_ms_at(Instant::now()) >= pause.until_ms);
+            pause = refuse(&mut relay, &mut run).await;
+            assert_eq!(pause.wait_s, want);
+        }
+        for (short_ms, want) in [(1, 21_600), (0, 60)] {
+            serve(&mut relay).await;
+            let quiet_ms = pause.until_ms + i64::from(pause.wait_s) * 1_000 - short_ms;
+            let left = quiet_ms - run.clock.unix_ms_at(Instant::now());
+            let left = Duration::from_millis(u64::try_from(left).unwrap());
+            // The relay reads on, so that each ping gets its pong; the recovery `REQ` gets no answer.
+            let end = Instant::now() + left;
+            while tokio::time::timeout_at(end, read(&mut relay)).await.is_ok() {}
+            pause = refuse(&mut relay, &mut run).await;
+            assert_eq!(pause.wait_s, want, "{short_ms} ms short of the quiet time");
+        }
+    }
+
     /// Moves the paused clock to the end of `pause`, to the millisecond.
     async fn to_the_end(run: &Run, pause: Pause) {
         let now = run.clock.unix_ms_at(Instant::now());

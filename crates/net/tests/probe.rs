@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -816,6 +816,81 @@ async fn flagged_relay_has_no_live_req() {
     );
     assert_eq!(run.open().await.method, Method::Live);
     assert_eq!(lives(&net), before + 1);
+}
+
+/// The probe measures again whether the relay ignores `limit:0` (docs/spec/collect.md#live), and the live part asks by
+/// it from its next connection on. The relay reads `limit:0` as its page of 500, or keeps to it. (a) Its first live
+/// `REQ` got the store, and so does step 1 of the probe: `since` beside `limit:0`. (b) At the next probe the relay
+/// keeps to it: `limit:0` alone. (c) Only step 1 of a probe gets the store: `since` again. Two probes tell nothing, and
+/// the `since` stays: (d) the relay refuses step 3, so there is no result; (e) the relay dropped the history socket,
+/// so step 1 does not go out. Source of truth: the live `REQ`s at the tap.
+#[tokio::test(start_paused = true)]
+async fn limit_zero_is_measured_again() {
+    let net = replay(config(old_events(20), 1, Vec::new())).await;
+    let ignores = Arc::new(AtomicBool::new(true));
+    let refuses = Arc::new(AtomicBool::new(false));
+    let mut play = Play::pass();
+    play.up = Box::new({
+        let (ignores, refuses) = (ignores.clone(), refuses.clone());
+        move |text| {
+            if refuses.load(Ordering::SeqCst) && step_of(text) == Some(3) {
+                let sub = sub_of(text);
+                return Up::Answer(format!(r#"["CLOSED","{sub}","rate-limited: slow down"]"#));
+            }
+            Up::Pass(if ignores.load(Ordering::SeqCst) {
+                text.replace(r#""limit":0"#, r#""limit":500"#)
+            } else {
+                text.to_owned()
+            })
+        }
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    // The next live session, past the other reports.
+    async fn live(run: &mut Run) {
+        loop {
+            if let Report::SessionOpen(o) = run.next().await
+                && o.method == Method::Live
+            {
+                return;
+            }
+        }
+    }
+    live(&mut run).await;
+    let all = Some(vec![1, 2, 3]);
+    for (case, ignored, steps, from_now) in [
+        ("a", true, all.clone(), true),
+        ("b", false, all.clone(), false),
+        ("c", true, all, true),
+        ("d", false, None, true),
+        ("e", false, Some(vec![2, 3]), true),
+    ] {
+        refuses.store(steps.is_none(), Ordering::SeqCst);
+        if case == "e" {
+            tap.reset.notify_waiters();
+            live(&mut run).await;
+        }
+        ignores.store(ignored, Ordering::SeqCst);
+        let got = probed(&run, Vec::new()).await;
+        assert_eq!(got.map(|p| numbers(&p.steps)), steps, "{case}");
+        // The relay keeps to `limit:0` at each later live `REQ`: only the probe can tell the actor otherwise.
+        ignores.store(false, Ordering::SeqCst);
+        net.closed(0, "error: the relay starts again");
+        live(&mut run).await;
+        let asked = tap
+            .log()
+            .into_iter()
+            .rfind(|f| f.out && f.head() == ("REQ", "live"))
+            .unwrap()
+            .text;
+        let want = if from_now {
+            r#"["REQ","live",{"since":"#
+        } else {
+            r#"["REQ","live",{"limit":0}]"#
+        };
+        assert!(asked.starts_with(want), "{case}: {asked}");
+        assert!(asked.ends_with(r#""limit":0}]"#), "{case}: {asked}");
+    }
 }
 
 /// The probe of a relay whose step 3 is empty and whose step 4, for the id `asked`, is the `EVENT` of `body`, a kind

@@ -424,7 +424,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         retry::failure(self.failures, now.saturating_sub(first), spread())
     }
 
-    /// A successful request ends the run of failures, and the run of refusals of the host.
+    /// A successful request ends the run of failures; the table hears of it for the run of refusals of the host.
     fn success(&mut self) {
         self.failures = 0;
         self.first_failure = None;

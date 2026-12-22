@@ -4,10 +4,11 @@
 //! send that a relay does not take within 10 s ends the socket the same way, on the history socket too; one that does
 //! not fit the 1 MiB send
 //! buffer ends it at once, and a relay that pings and reads nothing gets no more pongs than the kernel and that buffer
-//! hold.
+//! hold. A relay that answers `limit:0` from its store sends that page once.
 //! Source of truth: the replay server's counts of pings, upgrades and requests, with the time of each; for an order
 //! of messages that the replay server cannot send, the frames of a relay scripted in the test, in the NIP-01 form
-//! written here by hand; for the bytes on the way, the queues of both sockets in `/proc/net/tcp`.
+//! written here by hand, or the wire at a tap in front of the replay server; for the bytes on the way, the queues of
+//! both sockets in `/proc/net/tcp`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -17,8 +18,9 @@ mod live {
     use std::net::SocketAddr;
     use std::time::Duration;
 
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
+    use std::collections::{BTreeMap, HashSet};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use bigbrotr_core::policy::Selector;
     use bigbrotr_core::session::Status;
@@ -34,6 +36,7 @@ mod live {
     use crate::common::actor::{
         BASE_MS, Run, config, replay, spawn, spawn_admitting, spawn_at, turn, unix_s,
     };
+    use crate::common::tap::{Play, Tap, Up};
 
     /// The payload of each ping of a relay that fills the socket buffers: 125 bytes, the most a control frame holds
     /// (RFC 6455, 5.5).
@@ -532,6 +535,192 @@ mod live {
         assert_eq!(second_end.session, second.session);
         assert_eq!(second_end.status, Status::Interrupted);
         assert_eq!(second_end.ended_ms, second.started_ms);
+    }
+
+    /// The reports of `run` up to `until`, on the paused clock: a full channel would hold the actor.
+    async fn drain(run: &mut Run, until: Instant) -> Vec<Report> {
+        let mut got = Vec::new();
+        while let Ok(r) = tokio::time::timeout_at(until, run.reports.recv()).await {
+            got.push(r.expect("the actor ended"));
+        }
+        got
+    }
+
+    /// Where the relay of `limit_zero_ignored_once` puts its `CLOSED rate-limited:`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Refuses {
+        /// In place of the `EOSE` of each answer.
+        NoEose,
+        /// Right after the `EOSE` of each answer.
+        AfterEose,
+        /// In answer to the `REQ` that replaces the subscription.
+        Replacement,
+    }
+
+    /// A relay that reads `limit:0` as its page of 500, the newest of its 600 events, and refuses the live
+    /// subscription with `CLOSED rate-limited:`, in each order of frames of `Refuses`. The page comes once in 10
+    /// minutes, across the pauses and a lost connection: the first live `REQ` has `limit:0` alone, each later one
+    /// `since` = its own time beside it. When the relay refuses no more, the live session starts, gets a new event,
+    /// and its renewal after 24 h asks from the time of that `REQ`. Source of truth: the frames at the tap, with the
+    /// time of each live `REQ`.
+    #[tokio::test(start_paused = true)]
+    async fn limit_zero_ignored_once() {
+        for order in [Refuses::NoEose, Refuses::AfterEose, Refuses::Replacement] {
+            limit_zero_ignored(order).await;
+        }
+    }
+
+    async fn limit_zero_ignored(order: Refuses) {
+        const PLAIN: &str = r#"["REQ","live",{"limit":0}]"#;
+        const SLOW: &str = "rate-limited: slow down";
+        let secs = Duration::from_secs;
+        let store = fixtures::synthetic_at(600, unix_s(BASE_MS) - 1_800);
+        let net = Arc::new(replay(config(store, 1, Vec::new())).await);
+        let asked: Arc<Mutex<Vec<(Instant, String)>>> = Arc::default();
+        let refuses = Arc::new(AtomicBool::new(true));
+        let closed = format!(r#"["CLOSED","live","{SLOW}"]"#);
+        let play = Play {
+            up: Box::new({
+                let (asked, refuses, closed) = (asked.clone(), refuses.clone(), closed.clone());
+                move |text| {
+                    if text.starts_with(r#"["REQ","live"#) {
+                        let at = Instant::now();
+                        asked.lock().unwrap().push((at, text.to_owned()));
+                        let refused = order == Refuses::Replacement && text != PLAIN;
+                        if refused && refuses.load(Ordering::SeqCst) {
+                            return Up::Answer(closed.clone());
+                        }
+                    }
+                    Up::Pass(text.replace(r#""limit":0"#, r#""limit":500"#))
+                }
+            }),
+            down: Box::new({
+                let (refuses, net) = (refuses.clone(), net.clone());
+                move |text| {
+                    if text == r#"["EOSE","live"]"# && refuses.load(Ordering::SeqCst) {
+                        match order {
+                            Refuses::NoEose => return Some(closed.clone()),
+                            Refuses::AfterEose => net.closed(0, SLOW),
+                            Refuses::Replacement => {}
+                        }
+                    }
+                    Some(text.to_owned())
+                }
+            }),
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let start = Instant::now();
+        let mut run = spawn_at(Some(tap.addr), None);
+        let mut got = drain(&mut run, start + secs(300)).await;
+        tap.reset.notify_waiters();
+        got.extend(drain(&mut run, start + secs(600)).await);
+
+        let served = || {
+            tap.log()
+                .iter()
+                .filter(|f| !f.out && f.head() == ("EVENT", "live"))
+                .count()
+        };
+        assert_eq!(served(), 500, "{order:?}");
+        let copies: Vec<_> = got
+            .iter()
+            .filter_map(|r| match r {
+                Report::Copy { copy, .. } => Some((copy.event().id, copy.method())),
+                _ => None,
+            })
+            .collect();
+        assert!(copies.iter().all(|(_, method)| *method == Method::Req));
+        let ids: HashSet<_> = copies.iter().map(|(id, _)| *id).collect();
+        assert_eq!((copies.len(), ids.len()), (500, 500), "{order:?}");
+        // A live `REQ` that asks from now went out on each of the two connections.
+        for conn in [0, 1] {
+            let from_now = tap
+                .log()
+                .iter()
+                .any(|f| f.conn == conn && f.out && f.head() == ("REQ", "live") && f.text != PLAIN);
+            assert!(from_now, "{order:?}, connection {conn}");
+        }
+
+        refuses.store(false, Ordering::SeqCst);
+        let live = loop {
+            match run.next().await {
+                Report::SessionOpen(o) if o.filter.contains("start") => break o,
+                _ => {}
+            }
+        };
+        let since = unix_s(
+            run.clock
+                .unix_ms_at(asked.lock().unwrap().last().unwrap().0),
+        );
+        assert_eq!(
+            live.filter,
+            format!(r#"{{"since":{since},"limit":0,"start":"since"}}"#)
+        );
+        let key = &fixtures::keys()[0];
+        let new = fixtures::signed(key, since, Kind(1), Vec::new(), "new".to_owned());
+        net.publish(0, new.clone());
+        loop {
+            match run.next().await {
+                // The recovery of a session that the relay refused can bring the event too.
+                Report::Copy { copy, .. } if copy.method() == Method::Live => {
+                    assert_eq!((copy.event().id, copy.session()), (new.id, live.session));
+                }
+                Report::SessionEnd(e) if e.session == live.session => {
+                    assert_eq!((e.status, e.found), (Status::Ok, 1), "the renewal");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        while run.open().await.method != Method::Live {}
+        assert_eq!(served(), 501, "the page and the new event");
+
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked[0].1, PLAIN);
+        assert!(asked.len() > 3, "{asked:?}");
+        for (n, (at, text)) in asked.iter().enumerate().skip(1) {
+            let since = unix_s(run.clock.unix_ms_at(*at));
+            let sub = if n + 1 == asked.len() {
+                "live-1"
+            } else {
+                "live"
+            };
+            let want = format!(r#"["REQ","{sub}",{{"since":{since},"limit":0}}]"#);
+            assert_eq!(*text, want, "{order:?}");
+        }
+    }
+
+    /// An event that comes live between the `REQ` and its `EOSE` is no store: a relay that keeps to `limit:0` and
+    /// sends one event of now there gets `limit:0` alone again on its next connection, so its live subscription
+    /// brings the old events that someone publishes late. After one event of its store, 121 s old, the next live
+    /// `REQ` asks from now. Source of truth: the frames that a scripted relay reads.
+    #[tokio::test(start_paused = true)]
+    async fn live_event_before_eose_is_no_store() {
+        let key = &fixtures::keys()[0];
+        for (age_s, stored) in [(0, false), (120, false), (121, true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+            let mut relay = accept(&listener).await;
+            assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+            let now = unix_s(run.clock.unix_ms_at(Instant::now()));
+            let e = fixtures::signed(key, now - age_s, Kind(1), Vec::new(), String::new());
+            write(&mut relay, &event_msg("live", &e)).await;
+            let Report::SessionOpen(early) = run.held().await else {
+                panic!("want the session of the early event");
+            };
+            assert_eq!(early.method, Method::Req);
+            assert!(matches!(run.held().await, Report::Copy { .. }));
+            drop(relay);
+            let mut relay = accept(&listener).await;
+            let req = read(&mut relay).await;
+            let now = unix_s(run.clock.unix_ms_at(Instant::now()));
+            let want = if stored {
+                format!(r#"["REQ","live",{{"since":{now},"limit":0}}]"#)
+            } else {
+                r#"["REQ","live",{"limit":0}]"#.to_owned()
+            };
+            assert_eq!(req, want, "an event {age_s} s old");
+        }
     }
 
     /// A scripted relay that reads only the upgrade: its receive buffer is at the kernel minimum, so the actor's
