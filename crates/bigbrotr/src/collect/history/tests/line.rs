@@ -172,7 +172,7 @@ struct Proxy {
 
 /// More than any statement of the runner but the read of the rows of a session with more than 3,000 wanted ids, which
 /// has 32 B for each.
-const LARGE: usize = 100_000;
+const LARGE: u64 = 100_000;
 
 impl Proxy {
     async fn to(db: &TempDb) -> Proxy {
@@ -205,7 +205,7 @@ impl Proxy {
                     let mut buf = vec![0; 1 << 16];
                     while let Ok(n @ 1..) = from_client.read(&mut buf).await {
                         let n64 = u64::try_from(n).unwrap();
-                        if sent.fetch_add(n64, Ordering::SeqCst) + n64 > LARGE as u64 {
+                        if sent.fetch_add(n64, Ordering::SeqCst) + n64 > LARGE {
                             stop.send_replace(true);
                             let _ = passes.wait_for(|p| *p).await;
                         }

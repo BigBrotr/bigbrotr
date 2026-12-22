@@ -40,10 +40,10 @@ async fn evaluated(db: &TempDb, prev: &mut Previous, at: SystemTime) -> Option<S
 // alerts::live_lag_high_while_an_epoch_is_held (#2313). Property: while an epoch is held for good and a live copy waits
 // for it, `LiveLagHigh` fires once the lag has been above 5 s for 5 min, with the age of the copy, stays while the epoch
 // is held, and ends once it is acknowledged; with a lag of 0 for longer than the 5 min it does not fire. Restricted:
-// PostgreSQL refuses the `batch` row of the epoch, so ClickHouse has the copy and no epoch is acknowledged. Race: the
-// chain tries the epoch again between the ticks. Source of truth: docs/spec/flow.md#alerts (the row `LiveLagHigh`, "for
-// 5 min" of ticks each 10 s: the 31st tick with a lag above 5 s is the first that fires); the receive time by SQL
-// (`sightings.first_seen`); the time of each tick by hand.
+// PostgreSQL refuses the `batch` row of each epoch, so none is acknowledged. Race: the held epoch is that of the copy or
+// one sealed just before it, and the chain tries it again between the ticks. Source of truth: docs/spec/flow.md#alerts
+// (the row `LiveLagHigh`, "for 5 min" of ticks each 10 s: the 31st tick with a lag above 5 s is the first that fires);
+// the receive time by SQL (`sightings.first_seen`); the time of each tick by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_lag_high_while_an_epoch_is_held() {
     let db = TempDb::new().await;
@@ -71,15 +71,25 @@ async fn live_lag_high_while_an_epoch_is_held() {
     db.refuse_insert_postgres("batch").await;
     let e = synthetic_at(1, wall_s()).remove(0);
     net.publish(0, e.clone());
-    let received = received_by_sql(&db, *relay, &e).await;
-    for n in 1..=40 {
+    let tally = role.tally.clone();
+    reached("the copy waits", || async {
+        tally.live_lag_s(now_ms() + 1_000) > 0.0
+    })
+    .await;
+    let mut held = Vec::new();
+    for _ in 1..=40 {
         let fires = tick(&mut role, &db, &mut prev, &mut at).await;
-        let age = float(u64::try_from(unix_ms(at) - received).unwrap()) / 1000.0;
-        let want = (n > 30).then(|| format!("live lag {age:.2} s"));
-        assert_eq!(fires, want, "tick {n} with the epoch held");
+        held.push((unix_ms(at), fires));
     }
 
     db.allow_insert_postgres("batch").await;
+    // Only now: the held epoch can be one before that of the copy, which then has no row yet.
+    let received = received_by_sql(&db, *relay, &e).await;
+    for (n, (at, fires)) in (1..).zip(held) {
+        let age = float(u64::try_from(at - received).unwrap()) / 1000.0;
+        let want = (n > 30).then(|| format!("live lag {age:.2} s"));
+        assert_eq!(fires, want, "tick {n} with the epoch held");
+    }
     let at = lag_gone(&mut role, at).await;
     assert_eq!(evaluated(&db, &mut prev, at).await, None);
     role.stop().await;
