@@ -7,7 +7,7 @@ mod backup;
 mod day;
 mod parts;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -19,7 +19,7 @@ pub use parts::{Parts, broken_parts};
 
 use super::progress::{self, Bar};
 use super::prune::Run;
-use super::{Facts, PER_PARTITION};
+use super::{Facts, PER_PARTITION, reconcile};
 use crate::migrations::{self, Mode, Step};
 use crate::pg::lock;
 use crate::pg::rows::epoch_journal::{self, Journal};
@@ -128,8 +128,9 @@ pub struct Invariants {
     /// Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of
     /// coverage that no acknowledged epoch holds.
     pub sessions_beyond_data: u64,
-    /// Cursors that claim progress the record does not hold: a live cursor after W, or a history cursor that no
-    /// closed `req` or `neg` session of its relay reaches (`t_from` at or below it, docs/spec/collect.md#start-stop-crash).
+    /// Cursors that claim progress the record does not hold, which `reconcile` moves back: a live cursor after W, or a
+    /// history cursor that the written window of no closed `req` or `neg` session of its relay holds
+    /// (docs/spec/collect.md#start-stop-crash).
     pub cursors_beyond_acknowledged: u64,
     /// Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.
     pub relays_missing_in_clickhouse: u64,
@@ -778,7 +779,8 @@ async fn invariants(
     for partition in partitions {
         for (check, found) in CHECKS.into_iter().zip(&mut first) {
             let at = read_at(check, memory);
-            for part in day::parts(ch, check, Days { partition, ..days }, memory, &at).await? {
+            let read = |sql: &str| ch.query(sql);
+            for part in day::parts(read, check, Days { partition, ..days }, memory, &at).await? {
                 let keys = keys(ch, check, part, memory).await?;
                 if !keys.is_empty() {
                     found.push((part, keys));
@@ -859,7 +861,11 @@ async fn invariants(
         sightings_without_event,
         events_without_sighting,
         sessions_beyond_data: crate::count(sessions_beyond_data),
-        cursors_beyond_acknowledged: cursors_beyond(store, &progress).await?,
+        cursors_beyond_acknowledged: crate::count(
+            reconcile::beyond(store, &progress.cursors, Some(progress.w))
+                .await?
+                .len(),
+        ),
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     };
@@ -1081,8 +1087,8 @@ struct Progress {
     w: i64,
     relay_next: i64,
     session_next: i64,
-    /// `(relay, stream, pos)`; a cursor with no position claims nothing and is left out.
-    cursors: Vec<(i32, String, i64)>,
+    /// A cursor with no position claims nothing and is left out.
+    cursors: Vec<reconcile::Cursor>,
 }
 
 impl Progress {
@@ -1111,38 +1117,11 @@ impl Progress {
                 .iter()
                 .filter_map(|r| {
                     let pos: i64 = r.get::<_, Option<i64>>(5)?;
-                    Some((r.get(3), r.get(4), pos))
+                    reconcile::Cursor::of(r.get(3), r.get(4), pos)
                 })
                 .collect(),
         })
     }
-}
-
-/// A live cursor after W, or a history cursor that no closed `req` or `neg` session of its relay reaches. The
-/// sessions are read after the cursors: a history cursor moves only after its final session row is written.
-async fn cursors_beyond(store: &Store, progress: &Progress) -> Result<u64, Error> {
-    let reached: HashMap<u32, u64> = store
-        .clickhouse()
-        .query(
-            "SELECT relay, min(t_from) FROM sessions FINAL \
-             WHERE method IN ('req', 'neg') AND status != 'open' GROUP BY relay",
-        )
-        .fetch_all::<(u32, u64)>()
-        .await
-        .map_err(ch_error("read the history sessions"))?
-        .into_iter()
-        .collect();
-    let beyond = progress
-        .cursors
-        .iter()
-        .filter(|(relay, stream, pos)| match stream.as_str() {
-            "live" => *pos > progress.w,
-            _ => u32::try_from(*relay)
-                .ok()
-                .and_then(|r| reached.get(&r))
-                .is_none_or(|t_from| i128::from(*t_from) > i128::from(*pos)),
-        });
-    Ok(u64::try_from(beyond.count()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

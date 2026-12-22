@@ -30,6 +30,14 @@ const TWIN1: &str = "aaaaaaaaaaaaaaaa0000000000000000000000000000000000000000000
 const TWIN2: &str = "aaaaaaaaaaaaaaaa000000000000000000000000000000000000000000000002";
 /// An id that no body has.
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
+/// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may
+/// set for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql), so no limit of the test's own.
+/// The time of a statement on the shared server is no property of an answer: while a disk sync stalls, the whole server
+/// waits, `SELECT 1` too, 20 to 30 s measured, and `Budget::OPERATOR` gives a request 10 s.
+const ANSWER: Budget = Budget {
+    max_time: Duration::from_secs(3_600),
+    ..Budget::OPERATOR
+};
 
 /// The id of body `i`: its first byte out of the order of `i`, so the id order is not the insert order.
 fn id_of(i: usize) -> String {
@@ -284,7 +292,7 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Plan) {
     let mut replayed = false;
     loop {
         let page = q
-            .events(f, after.as_ref(), Budget::OPERATOR)
+            .events(f, after.as_ref(), ANSWER)
             .await
             .unwrap_or_else(|e| panic!("{}: {e:?}", f.canonical()));
         plans.push(page.plan);
@@ -297,8 +305,8 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Plan) {
         after = Some(Cursor::parse(&text).unwrap());
         if !replayed {
             // the same cursor twice gives the same page: the server keeps no state that a replay changes
-            let once = q.events(f, after.as_ref(), Budget::OPERATOR).await.unwrap();
-            let twice = q.events(f, after.as_ref(), Budget::OPERATOR).await.unwrap();
+            let once = q.events(f, after.as_ref(), ANSWER).await.unwrap();
+            let twice = q.events(f, after.as_ref(), ANSWER).await.unwrap();
             assert_eq!(once, twice);
             replayed = true;
         }
@@ -467,7 +475,7 @@ async fn paths_equal_direct() {
             assert_eq!(got, *plan, "{json}");
             assert_eq!(ids, expected, "{json}, limit {n}");
         }
-        let count = q.count(&filter(json), Budget::OPERATOR).await.unwrap();
+        let count = q.count(&filter(json), ANSWER).await.unwrap();
         assert_eq!(
             count.count,
             u64::try_from(expected.len()).unwrap(),
@@ -554,7 +562,7 @@ async fn paths_equal_direct() {
             assert_eq!(plan, Plan::IdIndex, "{json}");
             assert_eq!(ids, both, "{json}, limit {limit}");
         }
-        let count = q.count(&filter(&json), Budget::OPERATOR).await.unwrap();
+        let count = q.count(&filter(&json), ANSWER).await.unwrap();
         assert_eq!(
             (count.count, count.plan),
             (u64::try_from(n).unwrap(), Plan::IdIndex),
@@ -582,7 +590,7 @@ async fn pages_and_refusals() {
                 id_of(9)
             )),
             None,
-            Budget::OPERATOR,
+            ANSWER,
         )
         .await
         .unwrap();
@@ -606,16 +614,12 @@ async fn pages_and_refusals() {
     assert_eq!(full.event.sig, Some(id_of(9).repeat(2)));
 
     let empty = q
-        .events(
-            &filter(r#"{"kinds": [1], "limit": 0}"#),
-            None,
-            Budget::OPERATOR,
-        )
+        .events(&filter(r#"{"kinds": [1], "limit": 0}"#), None, ANSWER)
         .await
         .unwrap();
     assert!(empty.items.is_empty() && empty.next.is_none());
     let none = q
-        .events(&filter(r#"{"kinds": [9999]}"#), None, Budget::OPERATOR)
+        .events(&filter(r#"{"kinds": [9999]}"#), None, ANSWER)
         .await
         .unwrap();
     assert!(none.items.is_empty() && none.next.is_none());
@@ -633,7 +637,7 @@ async fn pages_and_refusals() {
             q.events(
                 &filter(r#"{"relay": "wss://unknown.example.com"}"#),
                 None,
-                Budget::OPERATOR
+                ANSWER
             )
             .await
         ),
@@ -655,24 +659,19 @@ async fn pages_and_refusals() {
         ),
     ] {
         assert_eq!(
-            refused(q.events(&filter(json), None, Budget::OPERATOR).await),
+            refused(q.events(&filter(json), None, ANSWER).await),
             (status, format!("/docs/problems#{kind}")),
             "{json}"
         );
     }
     // a cursor of another filter, on the engine path too
     let a = filter(r#"{"kinds": [1], "limit": 2}"#);
-    let next = q
-        .events(&a, None, Budget::OPERATOR)
-        .await
-        .unwrap()
-        .next
-        .unwrap();
+    let next = q.events(&a, None, ANSWER).await.unwrap().next.unwrap();
     assert!(matches!(
         q.events(
             &filter(r#"{"kinds": [7], "limit": 2}"#),
             Some(&next),
-            Budget::OPERATOR
+            ANSWER
         )
         .await,
         Err(ReadError::CursorFilterMismatch)
@@ -682,7 +681,7 @@ async fn pages_and_refusals() {
         .events(
             &filter(r#"{"kinds": [1], "limit": 500}"#),
             Some(&next),
-            Budget::OPERATOR,
+            ANSWER,
         )
         .await
         .unwrap();
@@ -697,11 +696,12 @@ async fn pages_and_refusals() {
 }
 
 // Property: a filter with every list at its limit (1,000 values each, 64-character tag values) and `limit` 500 runs
-// on each path it takes, inside the statement limits of the engine and the operator budget, and gives the ids of the
-// direct query; 1,000 addresses give the current version of each, and with 1,000 ids those of the ids; every statement
-// of the address reads carries the limits of the budget. Source of truth: docs/spec/security.md#input-limits, a direct
-// query over `events`, the versions of the fixture under docs/spec/data.md#current-state (the newest version of each
-// `d` that is no more than a day after its first sighting), and `system.query_log` of the engine, read as admin.
+// on each path it takes, inside the statement limits of the engine and the rows of the operator budget, and gives the
+// ids of the direct query; 1,000 addresses give the current version of each, and with 1,000 ids those of the ids;
+// every statement of the address reads carries the limits of the budget. Source of truth:
+// docs/spec/security.md#input-limits, a direct query over `events`, the versions of the fixture under
+// docs/spec/data.md#current-state (the newest version of each `d` that is no more than a day after its first
+// sighting), and `system.query_log` of the engine, read as admin.
 #[tokio::test]
 async fn limits_run() {
     let db = fixture().await;
@@ -771,7 +771,7 @@ async fn limits_run() {
         let expected = direct(&db, cond).await;
         assert!(!expected.is_empty());
         let page = q
-            .events(&f, None, Budget::OPERATOR)
+            .events(&f, None, ANSWER)
             .await
             .unwrap_or_else(|e| panic!("{plan:?}: {e:?}"));
         assert_eq!(page.plan, *plan);
@@ -842,12 +842,12 @@ async fn limits_run() {
         quoted(&asked),
         list.join(", ")
     ));
-    let page = q.events(&f, None, Budget::OPERATOR).await.unwrap();
+    let page = q.events(&f, None, ANSWER).await.unwrap();
     assert_eq!(page.plan, Plan::IdIndex);
     assert!(page.next.is_none());
     let got: Vec<String> = page.items.into_iter().map(|e| e.event.id).collect();
     assert_eq!(got, both);
-    assert_eq!(q.count(&f, Budget::OPERATOR).await.unwrap().count, 500);
+    assert_eq!(q.count(&f, ANSWER).await.unwrap().count, 500);
 
     for extra in ["", r##", "#t": ["x"]"##] {
         let f = filter(&format!(
@@ -857,16 +857,17 @@ async fn limits_run() {
         let (ids, plan) = walk(&q, &f).await;
         assert_eq!(plan, Plan::Address);
         assert_eq!(ids, expected, "{extra}");
-        let count = q.count(&f, Budget::OPERATOR).await.unwrap();
+        let count = q.count(&f, ANSWER).await.unwrap();
         assert_eq!(count.count, 1_000);
     }
 
     // The address reads ran under the budget, on the path of `addresses` and on the path of `ids` with `addresses`:
-    // each read comes after its own estimate, each statement has the time left of the 10 s as its time limit, and each
-    // read the row limit of the budget. Their number does not follow the number of coordinates: a request of the
-    // 1,000 addresses is 8 estimates and 8 reads (the versions of the one (kind, pubkey), the arrivals of the 2,010
-    // versions in 5 chunks, the bodies of the 1,000 winners in 2), and there were 10 (for each of the two filters
-    // page 1, page 2 three times in `walk`, and the count).
+    // each read comes after its own estimate, each statement has the time left of the budget as its time limit (over
+    // the 600 s that the profile of the reader sets by itself), and each read the row limit of the budget. Their number
+    // does not follow the number of coordinates: a request of the 1,000 addresses is 8 estimates and 8 reads (the
+    // versions of the one (kind, pubkey), the arrivals of the 2,010 versions in 5 chunks, the bodies of the 1,000
+    // winners in 2), and there were 10 (for each of the two filters page 1, page 2 three times in `walk`, and the
+    // count).
     let reader = db.reader().await;
     for (plan, n) in [("address", 160), ("id_index", 2)] {
         let log: Vec<(String, String, String)> = db
@@ -894,9 +895,9 @@ async fn limits_run() {
             );
             for (step, seconds, _) in pair {
                 let seconds: u64 = seconds.parse().unwrap_or(0);
-                assert!((1..=10).contains(&seconds), "{step}: {seconds} s");
+                assert!((601..=3_600).contains(&seconds), "{step}: {seconds} s");
             }
-            assert_eq!(pair[1].2, Budget::OPERATOR.max_rows_to_read.to_string());
+            assert_eq!(pair[1].2, ANSWER.max_rows_to_read.to_string());
         }
     }
 }
@@ -918,8 +919,9 @@ async fn many(db: &TempDb, n: u64) {
 // Property: a filter whose estimate is over the budget gets `422 query-too-broad` with the budget, the estimate and
 // the fields to add, and ClickHouse ran no read for it: the query log of the reader holds the `EXPLAIN ESTIMATE` of
 // the path and nothing else, while the same filter inside the budget shows its reads there. The versions of an
-// address are such a read, on the path of `addresses` and on the path of `ids` with `addresses`. Source of truth:
-// `system.query_log` of the engine, read as admin, and docs/spec/api.md#budget.
+// address are such a read, on the path of `addresses` and on the path of `ids` with `addresses`. The statements of the
+// page inside the operator budget carry its limits. Source of truth: `system.query_log` of the engine, read as admin,
+// and docs/spec/api.md#budget.
 #[tokio::test]
 async fn budget_refuses_before_running() {
     let db = TempDb::new().await;
@@ -947,7 +949,7 @@ async fn budget_refuses_before_running() {
     let reader = db.reader().await;
     let small = Budget {
         max_rows_to_read: 1_000,
-        max_time: Duration::from_secs(10),
+        ..ANSWER
     };
     let refused = |err: &ReadError, json: &str, plan: &str| {
         let p = err.problem();
@@ -959,7 +961,7 @@ async fn budget_refuses_before_running() {
         let budget = p.budget.unwrap();
         assert_eq!(
             (budget.max_rows_to_read, budget.max_time_ms),
-            (1_000, 10_000)
+            (1_000, 3_600_000)
         );
         let estimate = p.estimate.unwrap();
         assert_eq!(estimate.plan, plan);
@@ -999,10 +1001,11 @@ async fn budget_refuses_before_running() {
         .unwrap();
     assert_eq!(page.items.len(), 100);
 
-    let log: Vec<(String, String, u64)> = db
+    let log: Vec<(String, String, u64, String, String)> = db
         .query_log(
             &format!(
-                "SELECT log_comment, toString(query_kind), ProfileEvents['ReadCompressedBytes'] FROM system.query_log \
+                "SELECT log_comment, toString(query_kind), ProfileEvents['ReadCompressedBytes'], \
+                 Settings['max_execution_time'], Settings['max_rows_to_read'] FROM system.query_log \
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
@@ -1037,11 +1040,19 @@ async fn budget_refuses_before_running() {
     );
     // `ReadCompressedBytes`: the bytes that a statement read from the column files of a table (an estimate reads
     // only the primary index, which the engine keeps in memory)
-    for (comment, kind, rows) in log.iter().filter(|r| r.0.ends_with(" estimate")) {
-        assert_eq!((kind.as_str(), *rows), ("Explain", 0), "{comment}");
+    for (comment, kind, bytes, ..) in log.iter().filter(|r| r.0.ends_with(" estimate")) {
+        assert_eq!((kind.as_str(), *bytes), ("Explain", 0), "{comment}");
     }
     let read: Vec<u64> = log[12..].iter().map(|r| r.2).collect();
     assert!(read[0] > 0 && read[2] > 0, "{log:?}");
+    // the page of the operator: each statement has the time left of its 10 s, each read its row limit
+    for (comment, _, _, seconds, rows) in &log[11..] {
+        let seconds: u64 = seconds.parse().unwrap_or(0);
+        assert!((1..=10).contains(&seconds), "{comment}: {seconds} s");
+        if comment.ends_with(" read") {
+            assert_eq!(*rows, Budget::OPERATOR.max_rows_to_read.to_string());
+        }
+    }
     let failed: Vec<String> = db
         .query_log(
             &format!(
@@ -1104,7 +1115,7 @@ async fn incomplete_not_absent() {
     }
     let ids = filter(&format!(r#"{{"ids": ["{}", "{MISSING}"]}}"#, id_of(2)));
     assert!(matches!(
-        q.events(&ids, None, Budget::OPERATOR).await,
+        q.events(&ids, None, ANSWER).await,
         Err(ReadError::IndexIncomplete {
             locator: "id_index",
             ..
@@ -1112,16 +1123,9 @@ async fn incomplete_not_absent() {
     ));
     // a found id is no miss: the page answers while the day is marked
     let found = filter(&format!(r#"{{"ids": ["{}"]}}"#, id_of(1)));
-    assert_eq!(
-        q.events(&found, None, Budget::OPERATOR)
-            .await
-            .unwrap()
-            .items
-            .len(),
-        1
-    );
+    assert_eq!(q.events(&found, None, ANSWER).await.unwrap().items.len(), 1);
     let tagged = filter(r##"{"#t": ["nostr"]}"##);
-    let err = q.events(&tagged, None, Budget::OPERATOR).await.unwrap_err();
+    let err = q.events(&tagged, None, ANSWER).await.unwrap_err();
     assert!(
         matches!(&err, ReadError::IndexIncomplete { locator: "tags", days } if days == &[INS]),
         "{err:?}"
@@ -1131,7 +1135,7 @@ async fn incomplete_not_absent() {
     assert_eq!(q.event(&id(&id_of(2))).await.unwrap().event.id, id_of(2));
     let err = q.event(&id(MISSING)).await.unwrap_err();
     assert_eq!((err.problem().status, err.exit_code()), (404, 4));
-    let page = q.events(&ids, None, Budget::OPERATOR).await.unwrap();
+    let page = q.events(&ids, None, ANSWER).await.unwrap();
     assert_eq!(
         page.items
             .iter()
@@ -1139,6 +1143,6 @@ async fn incomplete_not_absent() {
             .collect::<Vec<_>>(),
         [id_of(2)]
     );
-    let page = q.events(&tagged, None, Budget::OPERATOR).await.unwrap();
+    let page = q.events(&tagged, None, ANSWER).await.unwrap();
     assert_eq!(page.items.len(), 2);
 }
