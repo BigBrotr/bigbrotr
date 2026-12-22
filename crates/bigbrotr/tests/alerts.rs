@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -109,27 +110,83 @@ async fn collect_ticks(db: &TempDb) {
     row::upsert(db.postgres(), &g).await.unwrap();
 }
 
-/// Every row of every PostgreSQL table as text: a backup holds each of these tables whole (docs/spec/deploy.md#backup),
-/// and maintain writes what it knows of the targets into them alone.
-async fn every_row(db: &TempDb) -> String {
-    let pg = db.postgres();
-    let tables = "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' ORDER BY 1";
-    let mut text = String::new();
-    for table in pg.query(tables, &[]).await.unwrap() {
-        let table: String = table.get(0);
-        let sql = format!("SELECT t::text FROM \"{table}\" t");
-        for r in pg.query(&sql, &[]).await.unwrap() {
-            text.push_str(&format!("{table}: {}\n", r.get::<_, String>(0)));
+/// `docker compose` on the compose.yaml of this checkout.
+fn compose(args: &[&str]) -> std::process::Output {
+    Command::new("docker")
+        .args(["compose", "-f"])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// `bigbrotr backup run` in the install folder `dir` to the service s3 of compose.yaml, in a folder of the test bucket
+/// named as the database: the output, then each file of the backup, its PostgreSQL copies unpacked. The key and the
+/// bucket are those of `crates/store/tests/ops/backup.rs`: ClickHouse keeps them in one named collection of the server,
+/// so every test writes the same.
+async fn backup(db: &TempDb, dir: &Path, env: &[(&str, String)]) -> Vec<(String, String)> {
+    const KEYS: &str = "bigbrotr-test bigbrotr-test-secret";
+    let up = compose(&["up", "-d", "--wait", "--no-recreate", "s3"]);
+    assert!(up.status.success(), "{up:?}");
+    // Exit 1 when an earlier test made it.
+    let bucket = "echo 's3.bucket.create -name bigbrotr-test' | weed shell";
+    compose(&["exec", "-T", "s3", "sh", "-c", bucket]);
+    let url = format!(
+        "s3://bigbrotr-test/{}?endpoint=http://127.0.0.1:18333",
+        db.name()
+    );
+    let target = Target::parse(&url, || Ok(KEYS.to_owned())).unwrap();
+    // The server answers its health URL before it takes a write; a PUT waits for that.
+    let mut ready = false;
+    for _ in 0..4 {
+        ready = ready || target.put("backups/ready", b"ready".to_vec()).await.is_ok();
+    }
+    assert!(ready, "the test S3 takes no object write");
+    target.delete("backups/ready").await.unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["backup", "run"])
+        .envs(env.iter().map(|(k, v)| (*k, v)))
+        .env("BIGBROTR_BACKUP_URL", url)
+        .env(
+            "BIGBROTR_BACKUP_CREDENTIALS_FILE",
+            secret(dir, "backup_credentials", KEYS),
+        )
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    let text = String::from_utf8_lossy(&text).into_owned();
+    assert!(out.status.success(), "{text}");
+    let mut found = vec![("backup run".to_owned(), text)];
+    let mut folders = vec!["backups".to_owned(), "pieces".to_owned()];
+    while let Some(folder) = folders.pop() {
+        for name in target.children(&folder).await.unwrap() {
+            let path = format!("{folder}/{name}");
+            match target.get(&path).await.unwrap() {
+                None => folders.push(path),
+                Some(bytes) => {
+                    let bytes = match path.ends_with(".zst") {
+                        true => zstd::decode_all(bytes.as_slice()).unwrap(),
+                        false => bytes,
+                    };
+                    found.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+                }
+            }
         }
     }
-    text
+    target.remove("backups").await.unwrap();
+    target.remove("pieces").await.unwrap();
+    found
 }
 
 // alert_urls_never_printed, alerts::targets_never_printed. Property: with a URL in each secret file that holds a name,
 // a password, a path and a query, `bigbrotr maintain` posts to the first (which answers 503) and sends the heartbeat to
 // the second. `config check` and `status` say that both are on, `status` since when the posts fail. No byte of either
 // URL is in the output of `config check`, `status` and `doctor`, as text or as JSON, in the log of maintain at its most
-// verbose level through a failed post and a clean stop, or in a row of a PostgreSQL table, which a backup copies.
+// verbose level through a failed post and a clean stop, or in a file of a backup of the install folder that holds the
+// two secret files, taken after the posts.
 // Source of truth: docs/spec/security.md#secrets and #outbound (the test of that name), the markers written here, the
 // requests that the receivers read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -144,19 +201,23 @@ async fn alert_urls_never_printed() {
     let url = |port: u16, m: &str| {
         format!("http://user-{m}:word-{m}@127.0.0.1:{port}/path-{m}?token=query-{m}")
     };
+    let secrets = dir.join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
     let mut env = env(&db, &["wss://relay.example.org".to_owned()]);
     env.retain(|(k, _)| *k != "BIGBROTR_CLICKHOUSE_URL" && *k != "BB_TEST_HOSTS");
     env.extend([
         ("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)),
         (
             "BIGBROTR_NOTIFY_URL_FILE",
-            secret(&dir, "notify_url", &url(hook, "5d2b81e0")),
+            secret(&secrets, "notify_url", &url(hook, "5d2b81e0")),
         ),
         (
             "BIGBROTR_HEARTBEAT_URL_FILE",
-            secret(&dir, "heartbeat_url", &url(dead_man, "7f3a9c1e")),
+            secret(&secrets, "heartbeat_url", &url(dead_man, "7f3a9c1e")),
         ),
     ]);
+    let lines: String = env.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+    std::fs::write(dir.join(".env"), lines).unwrap();
     collect_ticks(&db).await;
     let maintain = Collect::role("maintain", &env, &["-vv"], Stdio::null());
     wait_until("the failed post and the heartbeat are stored", &maintain, || async {
@@ -221,9 +282,20 @@ async fn alert_urls_never_printed() {
         "the failed post is in the log: {log}"
     );
     texts.push(("the log of maintain".to_owned(), log));
-    let rows = every_row(&db).await;
-    assert!(rows.contains("alert_state: (RepeatedBodies,"), "{rows}");
-    texts.push(("the PostgreSQL tables".to_owned(), rows));
+    let files = backup(&db, &dir, &env).await;
+    for (file, part) in [
+        ("/postgres/alert_state.copy.zst", "RepeatedBodies"),
+        ("/postgres/role_status.copy.zst", "maintain"),
+        ("/config/env", "BIGBROTR_NOTIFY_URL_FILE="),
+    ] {
+        assert!(
+            files
+                .iter()
+                .any(|(f, text)| f.ends_with(file) && text.contains(part)),
+            "no {file} with {part}"
+        );
+    }
+    texts.extend(files);
     let markers = [
         "5d2b81e0".to_owned(),
         "7f3a9c1e".to_owned(),
