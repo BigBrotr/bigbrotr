@@ -610,7 +610,7 @@ impl<R: Resolve + Sync> Net<R> {
                 (open, None, false)
             }
             Ok(dialed) => {
-                let peer: IpAddr = dialed.socket.peer.ip();
+                let peer: Option<IpAddr> = dialed.socket.peer.map(|p| p.ip());
                 let mut socket = dialed.socket;
                 let ((read, requested), families) = tokio::join!(
                     read(&mut socket, &net.table, url),
@@ -621,9 +621,9 @@ impl<R: Resolve + Sync> Net<R> {
                     failure: None,
                     phases: dialed.phases,
                     families,
-                    peer: Some(peer),
+                    peer,
                     kept: Default::default(),
-                    cdn: net.table.cdn(peer).map(str::to_owned),
+                    cdn: peer.and_then(|ip| net.table.cdn(ip)).map(str::to_owned),
                     host_sockets,
                 };
                 (open, Some(read), requested)
