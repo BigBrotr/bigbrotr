@@ -29,8 +29,7 @@ const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
 pub struct Job<'s> {
     pub store: &'s Store,
     /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
-    /// go-ahead while collect does not run (docs/spec/flow.md#governor). Not read before #1998: until then a job waits
-    /// while collect is stopped.
+    /// go-ahead while collect does not run (docs/spec/flow.md#governor).
     pub disk_free_min: DiskFreeMin,
 }
 
@@ -68,7 +67,7 @@ pub async fn rows<T: RowOwned + RowRead>(
 /// The wait before a block that is not one statement of this module: a file of `export`, a block of `import`, a month of
 /// `keep`.
 pub async fn may_start(job: Job<'_>) {
-    while governor::go_ahead(job.store).await != Bulk::MayStart {
+    while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
         tokio::time::sleep(GO_AHEAD_POLL).await;
     }
 }

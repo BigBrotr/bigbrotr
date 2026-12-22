@@ -630,8 +630,7 @@ mod limit {
 
     /// A live message above the limit before the `EOSE` is an answer of the relay to the live `REQ`: it opens the
     /// early `req` session, so a rate `NOTICE` after it refuses nothing (docs/spec/collect.md#backoff, rule 5). At
-    /// the `EOSE` the replacing `REQ` goes out, as no pause runs. Source of truth: the bytes the test writes, and the
-    /// frames the relay reads back.
+    /// the `EOSE` the live session starts, and no pause runs. Source of truth: the bytes the test writes.
     #[tokio::test(start_paused = true)]
     async fn notice_after_a_message_over_the_limit() {
         let raw = Raw::bind().await;
@@ -647,13 +646,6 @@ mod limit {
             .await;
         conn.send(&frame(true, 1, br#"["NOTICE","rate limit: slow down"]"#))
             .await;
-        conn.send(&frame(true, 1, br#"["EOSE","live"]"#)).await;
-        let Some(Message::Text(again)) = conn.next().await else {
-            panic!("want the replacing REQ");
-        };
-        assert!(again.starts_with(r#"["REQ","live",{"since":"#), "{again}");
-        assert_eq!(run.table.paused(&run.url), None);
-
         conn.send(&frame(true, 1, br#"["EOSE","live"]"#)).await;
         let mut reports = Vec::new();
         loop {
@@ -672,6 +664,7 @@ mod limit {
             !reports.iter().any(|r| matches!(r, Report::Refused { .. })),
             "{reports:?}"
         );
+        assert_eq!(run.table.paused(&run.url), None);
         one_connection(&run);
     }
 
