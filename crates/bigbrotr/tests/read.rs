@@ -193,6 +193,57 @@ async fn exit_codes() {
     assert_eq!(state, "blocked");
 }
 
+// Property: a `not-found` says what does not exist: an unknown id is `event`, an unknown coordinate is `coordinate`, an
+// unknown relay URL is `relay` in `relay show` and `status relay`, an unknown question of `stats`, also
+// one of a later release, is `question`; each exits 4. A reference that is no reference and a word that is no command
+// exit 2 with no `what`. Source of truth: the row `not-found` of docs/spec/api.md#errors, and "A question of a later
+// release" of docs/spec/api.md#res-stats.
+#[tokio::test]
+async fn not_found_says_what() {
+    let db = record::database().await;
+    let file = config(&db, "what", &["wss://listed.example.net"], None);
+    let env = env(&db, &file).await;
+    let id = record::hex_of(9, 9);
+    let coordinate = format!("30023:{}:nothing", record::hex_of(9, 8));
+    let url = "wss://no.such.example.net";
+    let refused = |args: &[&str]| {
+        let out = bigbrotr(&[&["--json"], args].concat(), &env, "");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code().unwrap(), doc)
+    };
+    for (args, what) in [
+        (&["event", &id][..], "event"),
+        (&["event", &coordinate], "coordinate"),
+        (&["relay", "show", url], "relay"),
+        (&["status", "relay", url], "relay"),
+        (&["stats", "nosuch"], "question"),
+        (
+            &["stats", "arrival-spread", "--since", "2026-11"],
+            "question",
+        ),
+        (
+            &["stats", "delay", "--month", "2026-11", "--kinds", "1"],
+            "question",
+        ),
+    ] {
+        let (code, doc) = refused(args);
+        assert_eq!(code, 4, "{args:?}: {doc}");
+        assert_eq!(doc["type"], "/docs/problems#not-found", "{args:?}");
+        assert_eq!(doc["status"], 404, "{args:?}");
+        assert_eq!(doc["what"], what, "{args:?}");
+    }
+    for args in [
+        &["event", "no-reference"][..],
+        &["nosuch"],
+        &["relay", "nosuch"],
+        &["stats", "events", "nosuch"],
+    ] {
+        let (code, doc) = refused(args);
+        assert_eq!(code, 2, "{args:?}: {doc}");
+        assert_eq!(doc.get("what"), None, "{args:?}: {doc}");
+    }
+}
+
 // Property: `relay show` of a relay in each case of docs/spec/census.md#reading prints the exact text of its line: a
 // run of HTTP 429 with `Retry-After` shorter than 7 days whose pause is in force, a run of 8 days of HTTP 403 with
 // `cf-mitigated`, 2 limited rounds in 24 h (HTTP 503 without `Retry-After` while a socket to the host was open), and a
@@ -398,6 +449,52 @@ async fn terminal_output_is_inert() {
             .contains("\u{202e}\u{2060}\u{2066}"),
         "{doc}"
     );
+}
+
+// Property: `relay show --json` of a relay whose share of the bodies that no other relay gave is above 25% lists the
+// alert `SeenOnNoOtherHigh` with the share, also with no live socket; with no share, or with exactly 25%, it lists
+// none. Source of truth: docs/spec/api.md#res-relay (`alerts`), docs/spec/flow.md#alerts, the rows written here.
+#[tokio::test]
+async fn show_lists_seen_on_no_other() {
+    let db = record::database().await;
+    let now = record::now_ms();
+    let shares = [(1, "0.31"), (2, "NULL"), (3, "0.25")];
+    let relays = shares.map(|(id, _)| (id, format!("wss://r{id}.example")));
+    let rows: Vec<R> = relays
+        .iter()
+        .map(|(id, url)| R::active(*id, url, *id, "up"))
+        .collect();
+    record::registry(&db, &rows, now).await;
+    for (id, share) in shares {
+        db.postgres()
+            .execute(
+                &format!(
+                    "INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) \
+                     VALUES ({id}, now(), 'backoff', 3, {share})"
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    let file = config(&db, "alerts", &["wss://listed.example.net"], None);
+    let env = env(&db, &file).await;
+    let mut got = Vec::new();
+    for (_, url) in &relays {
+        let out = bigbrotr(&["relay", "show", url, "--json"], &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let alerts = inert_json(&out)["alerts"].take();
+        got.push(
+            alerts
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| (a["name"].clone(), a["value"].clone()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    let fires = ("SeenOnNoOtherHigh".into(), "seen on no other 31.0%".into());
+    assert_eq!(got, [vec![fires], vec![], vec![]]);
 }
 
 // Property: `relay add <url>` validates a replay relay in the CLI process: it becomes an `active` relay with a

@@ -20,6 +20,14 @@ use tick::Maintain;
 /// The tick of maintain, as the tick of every role (docs/spec/code.md#roles).
 const TICK: Duration = Duration::from_secs(10);
 
+/// The name of the installation in notifications (docs/spec/config.md#identity). `folder` is `BIGBROTR_INSTANCE`:
+/// `init` writes the name of the install folder; a hand-made `.env` without it still names the installation.
+pub(crate) fn instance(config: &config::Config, folder: Option<String>) -> String {
+    let name = config.identity.name.clone();
+    name.or_else(|| folder.filter(|f| !f.trim().is_empty()))
+        .unwrap_or_else(|| "bigbrotr".to_owned())
+}
+
 /// The role: the targets of the alerts and the configuration first, so a broken secret file or `bigbrotr.toml`
 /// stops it with exit 2 before any engine is asked (docs/spec/security.md#secrets); then the start, and one tick
 /// every 10 s until a signal. A clean stop writes the status row `stopped`: the operator stopped maintain, so
@@ -48,10 +56,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    // `init` writes the name of the install folder; a hand-made `.env` without it still names the installation.
-    let instance = env("BIGBROTR_INSTANCE")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "bigbrotr".to_owned());
+    let instance = instance(&config, env("BIGBROTR_INSTANCE"));
     // The switch of the posts: maintain reads both target files under the file rules above, so a broken file stops it
     // with exit 2, but it posts nothing to them until it keeps the alert state in `alert_state` (#2042). With the
     // state in memory only, a restart loses a `resolved` post, posts a `firing` again with a new `since`, and a

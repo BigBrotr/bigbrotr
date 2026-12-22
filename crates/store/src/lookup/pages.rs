@@ -171,7 +171,7 @@ struct SessionRow {
     t_from: u64,
     t_to: u64,
     started_ms: i64,
-    ended_ms: i64,
+    ended_ms: Option<i64>,
     found: u64,
     missing: u64,
     status: String,
@@ -216,7 +216,7 @@ pub(super) async fn sessions(
             "SELECT id, toString(method) AS method, toString(access) AS access, t_from, t_to, \
                toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms, found, \
                missing, toString(status) AS status \
-             FROM bb.session WHERE relay = ?{cond} \
+             FROM bb.session WHERE relay_id = ?{cond} \
              ORDER BY started DESC, id DESC LIMIT ?"
         ))
         .bind(r.id)
@@ -235,7 +235,6 @@ pub(super) async fn sessions(
         .iter()
         .take(limit)
         .map(|s| {
-            let status: Status = word(&s.status, at)?;
             Ok(SessionItem {
                 id: s.id,
                 method: word(&s.method, at)?,
@@ -243,10 +242,10 @@ pub(super) async fn sessions(
                 t_from: s.t_from,
                 t_to: s.t_to,
                 started_ms: s.started_ms,
-                ended_ms: (status != Status::Open).then_some(s.ended_ms),
+                ended_ms: s.ended_ms,
                 found: s.found,
                 missing: s.missing,
-                status,
+                status: word(&s.status, at)?,
             })
         })
         .collect::<Result<_, crate::Error>>()?;

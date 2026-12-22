@@ -3,7 +3,8 @@
 
 use askama::Template;
 
-use super::{Cell, Frame, Numbers, Row, Tables, nothing};
+use super::draw::portions;
+use super::{Cell, Frame, Head, figure, no_rows, table};
 use crate::web::fmt;
 use crate::web::html::Html;
 
@@ -69,15 +70,13 @@ struct Bar<'a> {
     parts: Vec<Drawn>,
 }
 
+/// The line for a wide and for a narrow box, and its key.
 #[derive(Template)]
 #[template(path = "chart-meter.html")]
-struct Figure {
-    /// For a wide and for a narrow box.
+struct Forms {
     wide: Html,
     narrow: Html,
     parts: Vec<Drawn>,
-    numbers: Html,
-    source: Html,
 }
 
 /// The smallest boxes of the two forms of a chart, in pixels.
@@ -87,7 +86,7 @@ const NARROW: u64 = 236;
 /// A meter with its key, its numbers and its source line: two to five parts, which add up to the whole.
 pub fn meter(frame: &Frame<'_>, parts: &[Part]) -> Html {
     if parts.iter().all(|part| part.count == 0) {
-        return nothing(frame);
+        return no_rows(frame);
     }
     let bar = |box_px| {
         Html::of(&Bar {
@@ -96,26 +95,27 @@ pub fn meter(frame: &Frame<'_>, parts: &[Part]) -> Html {
             parts: drawn(parts, box_px),
         })
     };
-    let rows = drawn(parts, WIDE)
-        .into_iter()
-        .map(|part| {
-            let cells = vec![Cell::Number(part.count), Cell::Share(part.ratio)];
-            Row::Values(part.name.to_owned(), cells, String::new())
-        })
-        .collect();
-    Html::of(&Figure {
+    let body = Html::of(&Forms {
         wide: bar(WIDE),
         narrow: bar(NARROW),
         parts: drawn(parts, WIDE),
-        numbers: Html::of(&Numbers {
-            id: frame.id,
-            open: frame.tables == Tables::Open,
-            head: ["Part", "Count", "Share"].map(ToOwned::to_owned).into(),
-            noted: false,
-            rows,
-        }),
-        source: frame.source.clone().into(),
-    })
+    });
+    let head = vec![
+        Head::Words("Part".to_owned()),
+        Head::Number("Count".to_owned()),
+        Head::Number("Share".to_owned()),
+    ];
+    let rows = drawn(parts, WIDE)
+        .into_iter()
+        .map(|part| {
+            vec![
+                Cell::Text(part.name.to_owned()),
+                Cell::Number(part.count),
+                Cell::Quantity(part.ratio),
+            ]
+        })
+        .collect();
+    figure(frame, Html::default(), body, table(frame, head, rows))
 }
 
 /// The line alone, for a place whose words or cells have its numbers beside it. Nothing for a whole of 0.
@@ -149,45 +149,17 @@ fn drawn(parts: &[Part], box_px: u64) -> Vec<Drawn> {
 }
 
 /// The thousandths of the width that each part takes. A part that is not zero is at least 10 px wide in a box of
-/// `box_px`, so that it can be seen; it takes them from the parts that are wider. The parts stand 1 px apart.
+/// `box_px`, so that it can be seen. The parts stand 1 px apart.
 fn widths(parts: &[Part], box_px: u64) -> Vec<u64> {
     let boxes =
         u64::try_from(parts.iter().filter(|part| part.count > 0).count()).unwrap_or(u64::MAX);
     let least = 10_000_u64.div_ceil(box_px.saturating_sub(boxes.saturating_sub(1)).max(1));
-    let mut small = vec![false; parts.len()];
-    loop {
-        let held = small.iter().filter(|s| **s).map(|_| least).sum::<u64>();
-        let rest = 1000_u64.saturating_sub(held);
-        let free: u128 = parts
-            .iter()
-            .zip(&small)
-            .filter(|(_, s)| !**s)
-            .map(|(p, _)| u128::from(p.count))
-            .sum();
-        // to the nearest thousandth
-        let widths: Vec<u64> = parts
-            .iter()
-            .zip(&small)
-            .map(|(part, small)| match (part.count, small) {
-                (0, _) => 0,
-                (_, true) => least,
-                (count, false) => {
-                    let share = (u128::from(count) * u128::from(rest) * 2 + free) / (free * 2);
-                    u64::try_from(share).unwrap_or(rest)
-                }
-            })
-            .collect();
-        let mut settled = true;
-        for ((small, width), part) in small.iter_mut().zip(&widths).zip(parts) {
-            if part.count > 0 && !*small && *width < least {
-                *small = true;
-                settled = false;
-            }
-        }
-        if settled {
-            return widths;
-        }
-    }
+    let parts: Vec<(f64, f64)> = parts
+        .iter()
+        .map(|part| (fmt::float(part.count), fmt::float(least)))
+        .collect();
+    let widths = portions(&parts, 1000.0).into_iter();
+    widths.map(|width| fmt::whole(width.round())).collect()
 }
 
 /// The classes of a width: a digit 0 has none.

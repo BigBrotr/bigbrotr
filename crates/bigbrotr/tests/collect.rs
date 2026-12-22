@@ -40,8 +40,8 @@ use common::role::{
 };
 
 /// The environment of `common::role::env` with `since = "none"` in its file. These tests check the live part of
-/// collect: with history on, a process that lives past its second plan step (`collect::history::READ_EVERY`) starts
-/// history sessions, and its rows would depend on the time the test takes.
+/// collect: with history on, a process starts history sessions at its first credit (docs/spec/flow.md#history-start),
+/// and its rows would depend on the time the test takes.
 fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
     let mut env = common::role::env(db, urls);
     for (key, value) in &mut env {

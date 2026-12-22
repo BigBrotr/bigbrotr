@@ -108,7 +108,7 @@ fn record(seed: u64) -> Rec {
         "refused_age",
         "refused",
         "violation",
-        "budget",
+        "no_credit",
         "inconsistent",
     ];
     let mut id = 1_000;
@@ -345,13 +345,13 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         "pages of {} at {t}",
         e.id
     );
-    // bb.presence for every relay at once (relay_url = '', the form of bb.presence_of), then one relay at a time on
+    // bb.presence for every relay at once (relay = '', the form of bb.presence_of), then one relay at a time on
     // every sixth relay
     let sql = crate::views(
         db,
         &format!(
-            "SELECT relay_url, presence, reason, toUnixTimestamp64Milli(absent_as_of) \
-             FROM bb.presence(relay_url = '', id = '{}', at = {t}) ORDER BY relay_url",
+            "SELECT relay, presence, ifNull(reason, ''), toUnixTimestamp64Milli(absent_as_of) \
+             FROM bb.presence(relay = '', id = '{}', at = {t}) ORDER BY relay",
             e.id
         ),
     );
@@ -370,8 +370,8 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         let sql = crate::views(
             db,
             &format!(
-                "SELECT presence, reason, toUnixTimestamp64Milli(absent_as_of) \
-                 FROM bb.presence(relay_url = '{relay}', id = '{}', at = {t})",
+                "SELECT presence, ifNull(reason, ''), toUnixTimestamp64Milli(absent_as_of) \
+                 FROM bb.presence(relay = '{relay}', id = '{}', at = {t})",
                 e.id
             ),
         );
@@ -427,7 +427,7 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
             reason("removed")
         )
     );
-    assert_eq!((c.stopped, c.stopped_by_cause.clone()), (None, None));
+    assert_eq!((c.gone, c.gone_by_cause.clone()), (None, None));
     // lookup::presence, the one answer of a relay, on every sixth relay, others than those above
     for (i, (relay, a)) in want.iter().enumerate() {
         if (i + n + 3).is_multiple_of(6) {

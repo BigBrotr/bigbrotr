@@ -473,10 +473,10 @@ Optional. Who runs this installation, as relays and readers see it.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation. It names the installation in every `cite` line and in the manifest of an export (`cut.source.name`, [api.md#cut](api.md#cut)) |
+| `name` | one line of text, at most 64 characters (start value) | the name of the person or group that runs the installation. It names the installation in every `cite` line and in the manifest of an export (`cut.source.name`, [api.md#cut](api.md#cut)) |
 | `contact` | a URI: `https:`, `mailto:` or `nostr:npub1…` | how a relay operator reaches them |
 | `nip05` | a NIP-05 identifier | shown in the identity key's kind 0 |
-| `licence` | an SPDX identifier (`CC0-1.0`, `CC-BY-4.0`) | the licence that the operator gives to the observations of this installation (its sightings, sessions and checks) in an export folder: the key `licence` of the manifest and a line of its `README.md` ([data.md#export](data.md#export)). Unset: the manifest says `null` and the README says "no licence stated". It says nothing about the events: they belong to their authors |
+| `licence` | an SPDX identifier (`CC0-1.0`, `CC-BY-4.0`) of the SPDX License List in the binary, without the deprecated ones | the licence that the operator gives to the observations of this installation (its sightings, sessions and checks) in an export folder: the key `licence` of the manifest and a line of its `README.md` ([data.md#export](data.md#export)). Unset: the manifest says `null` and the README says "no licence stated". It says nothing about the events: they belong to their authors |
 
 Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<version> (+<operators page URL>)` ([Constants](#constants)). The operators page says what BigBrotr asks, how often, and how to rate-limit or block it. With `contact` set, the contact is added: `bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)`. The `User-Agent` is never a browser value and never random.
 
@@ -547,7 +547,7 @@ Release: v0.10
 <a id="resources"></a>
 ## [resources]
 
-The six keys are limits, not targets. When one bites, the program gives up work always in the same order: history, audit, rebuilds, epoch length, live reads of the relays above the sole-source value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
+The six keys are limits, not targets. When one bites, the program gives up work always in the same order: history, audit, rebuilds, epoch length, live reads of the relays above the seen-on-no-other value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
@@ -877,7 +877,7 @@ $ bigbrotr config check
 [rank.publish]
   enabled       false                                     default
 [resources]
-  memory        11GB                                      bigbrotr.toml:44
+  memory        11GB                                      bigbrotr.toml:45
   connections   2,212 → 1,812 live + 400 history          computed
                 from: active relays, bandwidth
   disk_free_min 10GB                                      computed
@@ -1076,7 +1076,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`); the census opens its own subscription when kinds 10002 and 30166 are not stored with tags ([census.md#sources](census.md#sources)) | collect, census (from v0.5) |
 | `marked` | the events that become marked from now on; nothing that was lowered comes back | maintain |
 | `max_event_size`, `auth` | from now on | collect |
-| `[identity] name`, `contact`, `nip05` | the `User-Agent` and the kind 0; the name of the installation in notifications; `name` also in the next answer of a read command and the next export, which read `bigbrotr.toml` at each run | collect (from v0.5), census (from v0.5), maintain (from v0.5) |
+| `[identity] name`, `contact`, `nip05` | the `User-Agent` and the kind 0; the name of the installation in notifications; `name` also in the next answer of a read command and the next export, which read `bigbrotr.toml` at each run | collect (from v0.5), census (from v0.5), maintain |
 | `[identity] licence` | the next export, which reads `bigbrotr.toml` at its run | — |
 | `memory` | the collect share and its sockets ([Shares](#shares)), the memory limit of a check of maintain, the reader limits that `migrate` writes ([flow.md#reader-limits](flow.md#reader-limits)); the limit of every service, so Compose makes again each one whose limit changed, the engines too | collect, maintain, migrate |
 | `connections` | new socket count | collect |
@@ -1282,7 +1282,7 @@ The smallest memory with the whole network (the error of [Shares](#shares)):
 
 ```
 $ bigbrotr config check
-error: bigbrotr.toml:44:10: memory = "6GB" gives collect 1.08 GB; with relays
+error: bigbrotr.toml:45:10: memory = "6GB" gives collect 1.08 GB; with relays
   = "discovered" (1,812 active relays, 3.0 M events a day) its fixed parts need
   1.16 GB: message pool 0.07, dedupe map 0.38, work 0.50, pool floor 0.20,
   history floor 20 × 576 KiB = 0.01. Write memory >= "7GB" (331 of 1,812 relays
@@ -1355,6 +1355,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # name = ""                          # who runs this installation; nobody is named unless you write it
 # contact = ""                       # https:, mailto: or nostr:npub1…; added to the User-Agent relays see
 # nip05 = ""
+# licence = ""                      # SPDX licence of your observations in an export folder ("CC0-1.0"); empty: none stated
 
 [census]
 # canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days

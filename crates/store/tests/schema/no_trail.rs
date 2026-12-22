@@ -6,10 +6,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::migrations::statements;
 use regex::Regex;
-
-use crate::cases::Cases;
 
 /// The folders and the file that the checks read, from the root of the repository: the paths of the product. A test
 /// file, a study of `gates/` and a tool hold relay paths and test inputs that are no mark of the product.
@@ -563,5 +562,4 @@ fn no_trail_finds_each_planted_case() {
     }
     t.case("no finding outside of the planted lines");
     t.eq(new, Vec::<String>::new());
-    t.end();
 }

@@ -305,7 +305,8 @@ async fn stopped_is_last_after_a_stall() {
     .await
     .unwrap();
     let (_read, fields) = watch::channel(Map::new());
-    let beat = Beat::start(&db.postgres_url(), fields, WRITE_WAIT).await;
+    // The stall ends when the test says, so the order does not depend on how long a wait is: a short one.
+    let beat = Beat::start(&db.postgres_url(), fields, Duration::from_secs(1)).await;
     // On a busy host a tick can be given up before its commit: the ticks go on until one waits there.
     let mut n = 0;
     until("a commit stalls", async || {

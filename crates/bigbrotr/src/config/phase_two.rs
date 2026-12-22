@@ -412,8 +412,17 @@ impl File {
             Connections::Auto => format!("computed: {inputs}, bandwidth"),
             Connections::Fixed(_) => origin("resources.connections"),
         };
+        values.extend([setting("ephemeral kinds", json!("skip"), "default".into())]);
+        // A key of `[identity]` has no default, so a file without it has no value to print.
+        for (key, value) in [
+            ("identity.name", &config.identity.name),
+            ("identity.licence", &config.identity.licence),
+        ] {
+            if let Some(value) = value {
+                values.push(plain(key, json!(value)));
+            }
+        }
         values.extend([
-            setting("ephemeral kinds", json!("skip"), "default".into()),
             plain("census.canary", urls(&config.canary)),
             plain("resources.memory", json!(derived.memory)),
             setting(

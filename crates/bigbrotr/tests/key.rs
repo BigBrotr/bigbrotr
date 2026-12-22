@@ -303,7 +303,7 @@ fn new_keeps_old() {
     std::fs::remove_dir_all(&first).unwrap();
 }
 
-// Property: `key show --json` prints one line `bigbrotr.key.show/1`, `"format"` then `"ok"`, with the npub of the key
+// Property: `key show --json` prints one line `bigbrotr.keys/1`, `"format"` then `"ok"`, with the npub of the key
 // of the file, its path and mode, and `used_by` `[]`; `schema json` knows the three key documents; neither it nor the
 // text, with every log level on, holds the key in hex (either case) or in its nsec form. Source of truth:
 // docs/spec/cli.md#key ("npubs and users only, never a secret; `used_by` is `[]` before v0.5"),
@@ -316,16 +316,16 @@ fn show_holds_no_secret() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let raw = String::from_utf8(out.stdout.clone()).unwrap();
     assert!(
-        raw.starts_with("{\"format\":\"bigbrotr.key.show/1\",\"ok\":true,"),
+        raw.starts_with("{\"format\":\"bigbrotr.keys/1\",\"ok\":true,"),
         "{raw}"
     );
     assert_eq!(raw.lines().count(), 1);
-    for words in [&["key", "show"][..], &["key", "new"], &["key", "import"]] {
-        let schema = bigbrotr(&dir, &[&["schema", "json"][..], words].concat());
-        assert_eq!(schema.status.code(), Some(0), "schema json {words:?}");
+    for name in ["keys", "key.new", "key.import"] {
+        let schema = bigbrotr(&dir, &["schema", "json", name]);
+        assert_eq!(schema.status.code(), Some(0), "schema json {name}");
     }
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["format"], "bigbrotr.key.show/1");
+    assert_eq!(doc["format"], "bigbrotr.keys/1");
     assert_eq!(doc["ok"], true);
     let key = &doc["keys"][0];
     assert_eq!(key["name"], "identity");

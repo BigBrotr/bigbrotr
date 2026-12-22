@@ -127,7 +127,7 @@ pub(crate) enum Command {
     Coverage(CoverageArgs),
     /// Run a NIP-01 filter through the query core
     Query(QueryArgs),
-    /// events | replication | active-authors | delay | deletions | overlap | relay
+    /// events | replication | authors | delay | deletions | overlap | relay
     #[command(subcommand)]
     Stats(StatsCmd),
     /// json | metrics
@@ -236,11 +236,10 @@ pub(crate) enum ConfigCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum SchemaCmd {
-    /// Print the JSON Schema of a --json document
+    /// Print the JSON Schema of a document, or the name of every document
     Json {
-        /// The name of the document in words, as `config check` of "bigbrotr.config.check/1"
-        #[arg(required = true)]
-        command: Vec<String>,
+        /// The name of the document, as in `bigbrotr schema json config.check`; default: print every name, one per line
+        name: Option<String>,
     },
     /// Print the metrics reference: name, type, unit and HELP text of every metric, as Markdown
     Metrics,

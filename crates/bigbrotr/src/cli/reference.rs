@@ -2,6 +2,7 @@
 //! of every command that looks a relay up. `relay add` and `relay normalize` judge a URL, so they do not use it.
 
 use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::Sought;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_store::coordination::Coordination;
 
@@ -78,6 +79,7 @@ fn has_scheme(text: &str) -> bool {
 
 fn no_number(number: &str) -> Failure {
     Failure::not_found(
+        Sought::Relay,
         "not found: no relay with this number in the registry".into(),
         format!("{number} is the number of no relay"),
         vec!["bigbrotr relay list --scope known".into()],

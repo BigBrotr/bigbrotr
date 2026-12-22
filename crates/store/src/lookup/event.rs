@@ -117,7 +117,7 @@ impl Reads<'_> {
                 let arrival_ms = arrivals
                     .get(&v.id)
                     .copied()
-                    .unwrap_or((i64::from(v.ins) + 1) * DAY_MS);
+                    .unwrap_or((i64::from(v.insert_day) + 1) * DAY_MS);
                 i128::from(v.created_at) * 1000 <= i128::from(arrival_ms) + FUTURE_MS
             });
             if winner.is_some() {
@@ -153,7 +153,7 @@ impl Reads<'_> {
     /// with provenance `off` holds some instant of its insert day (the newest row at or before the day's start, or a
     /// row inside the day) and no sighting of this installation was written on that day.
     pub(super) async fn provenance(&self, body: &Body) -> Result<Provenance, Error> {
-        let start = i64::from(body.ins) * DAY_MS;
+        let start = i64::from(body.insert_day) * DAY_MS;
         let periods: Vec<(i64, String)> = self
             .query(
                 "SELECT toUnixTimestamp64Milli(at), toString(provenance) FROM bigbrotr.config_log \
@@ -181,7 +181,7 @@ impl Reads<'_> {
             .query(&format!(
                 "SELECT count() FROM bigbrotr.sightings FINAL \
                  WHERE created_at = {} AND id = unhex('{}') AND src = 0 AND ins = {}",
-                body.created_at, body.id, body.ins
+                body.created_at, body.id, body.insert_day
             ))
             .fetch_one()
             .await
@@ -236,15 +236,15 @@ impl Reads<'_> {
                 sig: true,
                 at: VerifiedAt::Admission,
             },
-            ins: date(body.ins),
+            insert_day: calendar::date(u64::from(body.insert_day)),
             provenance,
             sightings,
             presence,
             write_relays,
             marks: Marks {
-                deleted: None,
+                deletion_requested: None,
                 expired: None,
-                vanished: None,
+                vanish_requested: None,
                 replaced,
             },
             versions,
@@ -330,7 +330,7 @@ impl Reads<'_> {
         let mut canonical = BTreeMap::new();
         for list in lists(urls.iter().map(String::as_str)) {
             let rows: Vec<(String, String)> = self
-                .query("SELECT url, canonical_url FROM bb.relay WHERE has(?, url)")
+                .query("SELECT url, relay FROM bb.relay WHERE has(?, url)")
                 .bind(list)
                 .fetch_all()
                 .await
@@ -346,7 +346,7 @@ fn counts(rows: &[page::Row]) -> Option<SightingCounts> {
     let first_seen_ms = rows.iter().map(|r| r.first_seen_ms).min()?;
     let first_live_ms = rows
         .iter()
-        .filter(|r| r.method == "live" && r.src == 0)
+        .filter(|r| r.method == "live" && r.import_id.is_none())
         .map(|r| r.first_seen_ms)
         .min();
     let by = |m: &str| crate::count(rows.iter().filter(|r| r.method == m).count());
@@ -373,10 +373,4 @@ fn stored(level: &str) -> Result<Stored, LookupError> {
             detail: format!("level {other}"),
         }),
     }
-}
-
-/// `YYYY-MM-DD` of an insert day.
-fn date(ins: u16) -> String {
-    let (y, m, d) = calendar::civil(u64::from(ins));
-    format!("{y:04}-{m:02}-{d:02}")
 }

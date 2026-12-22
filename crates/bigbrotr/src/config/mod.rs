@@ -42,7 +42,7 @@ use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};
 
-/// The release whose keys this binary reads.
+/// The last release whose every key this binary reads; `[identity]` is read ahead of the rest of v0.4.
 const RELEASE: &str = "v0.3";
 
 const SMALLEST_MEMORY: u64 = 6 * GB;
@@ -74,6 +74,7 @@ pub(crate) struct Config {
     /// `default` and `[collect.kinds]`.
     pub(crate) kinds: Kinds,
     pub(crate) max_event_size: u64,
+    pub(crate) identity: Identity,
     /// `[census] canary`; empty: the pool of the census (docs/spec/census.md#canary).
     pub(crate) canary: Vec<RelayUrl>,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
@@ -88,6 +89,14 @@ pub(crate) struct Config {
     pub(crate) new_connections_per_second: usize,
 }
 
+/// `[identity]`: who runs this installation. An empty text is a key that is not set, as in the file of `init`.
+#[derive(Debug, Default)]
+pub(crate) struct Identity {
+    pub(crate) name: Option<String>,
+    /// An SPDX identifier: what an export folder says about the observations of this installation.
+    pub(crate) licence: Option<String>,
+}
+
 impl Default for Config {
     fn default() -> Config {
         Config {
@@ -97,6 +106,7 @@ impl Default for Config {
             provenance: true,
             kinds: Kinds::default(),
             max_event_size: MAX_EVENT_SIZE,
+            identity: Identity::default(),
             canary: Vec::new(),
             memory: None,
             disk_free_min: DiskFreeMin::Auto,
@@ -238,7 +248,7 @@ pub(crate) struct Finding {
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
-    /// `deletions`, `toml`, `file`, `no-file`, `this-build`, `secret-file`.
+    /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `this-build`, `secret-file`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -340,7 +350,7 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, 
     (gaps, errors)
 }
 
-/// The `User-Agent` that relays see (docs/spec/config.md#identity): no operator contact before `[identity]`.
+/// The `User-Agent` that relays see (docs/spec/config.md#identity): no operator contact before `[identity] contact`.
 pub(crate) fn relays_see() -> String {
     format!("{}, no operator contact", bigbrotr_net::USER_AGENT)
 }
@@ -385,6 +395,10 @@ impl Origin {
     }
 }
 
+/// The most characters of `[identity] name`.
+const NAME_MAX: usize = 64;
+/// One identifier a line, after the line that names the list.
+const LICENCES: &str = include_str!("licences.txt");
 const KINDS_KEYS: &[&str] = &["encrypted", "regular", "replaceable", "addressable"];
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
@@ -636,6 +650,63 @@ impl File {
         }
         config.kinds = self.kinds(config.kinds)?;
         Some(config)
+    }
+
+    fn identity_name(&mut self, item: &Item<'_>) -> Option<String> {
+        let at = item.span().start;
+        let DeValue::String(name) = item.get_ref() else {
+            let message = format!(
+                "name = {}: wrong type; write the name in quotes",
+                self.written(item)
+            );
+            self.error_at("identity.name", at, "type", message);
+            return None;
+        };
+        let length = name.chars().count();
+        if length > NAME_MAX {
+            let message = format!(
+                "name has {length} characters; the most is {NAME_MAX}, as it stands in every line that cites a \
+                 number; write a shorter one"
+            );
+            self.error_at("identity.name", at, "identity-name", message);
+        } else if name.chars().any(char::is_control) {
+            let message = "name holds a line break or another control character; it stands in every line that cites a \
+                           number; write one line of text"
+                .to_owned();
+            self.error_at("identity.name", at, "identity-name", message);
+        }
+        Some(name.trim().to_owned()).filter(|n| !n.is_empty())
+    }
+
+    fn licence(&mut self, item: &Item<'_>) -> Option<String> {
+        let written = self.written(item);
+        let at = item.span().start;
+        let DeValue::String(id) = item.get_ref() else {
+            let message =
+                format!("licence = {written}: wrong type; write an SPDX identifier in quotes");
+            self.error_at("identity.licence", at, "type", message);
+            return None;
+        };
+        if id.is_empty() {
+            return None;
+        }
+        let mut list = LICENCES.lines().skip(1);
+        match list.find(|known| known.eq_ignore_ascii_case(id)) {
+            Some(known) if known == id.as_ref() => Some(known.to_owned()),
+            Some(known) => {
+                let message = format!("licence = {written}: did you mean \"{known}\"?");
+                self.error_at("identity.licence", at, "licence", message);
+                None
+            }
+            None => {
+                let message = format!(
+                    "licence = {written} is no SPDX identifier (https://spdx.org/licenses/); write one, for example \
+                     \"CC0-1.0\" or \"CC-BY-4.0\", or remove the line"
+                );
+                self.error_at("identity.licence", at, "licence", message);
+                None
+            }
+        }
     }
 
     /// Takes each key of `table`, a table of `keys::KEYS`. The value of a key that the service does not read is not

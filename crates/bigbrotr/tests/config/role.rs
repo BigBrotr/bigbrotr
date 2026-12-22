@@ -12,8 +12,9 @@ use sha2::{Digest, Sha256};
 use super::check_tests::seed_list;
 use super::keys::{self, KEYS};
 use super::role::{Given, for_role, role_file, role_hash};
-use super::{Config, File, Finding, RELEASE, Service, kinds};
+use super::{Config, File, Finding, Identity, RELEASE, Service, kinds};
 use crate::date::Date;
+use crate::maintain;
 
 const SERVICES: [(Service, &str); 4] = [
     (Service::Migrate, "migrate"),
@@ -24,7 +25,7 @@ const SERVICES: [(Service, &str); 4] = [
 
 /// A value of each key that is not its default, as the file writes it. `networks` has one value in this build, its
 /// default: `"tor"` is an error until v0.5 (`role_files_follow_the_table` checks that it still is).
-const SET: [(&str, &str); 13] = [
+const SET: [(&str, &str); 15] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -37,6 +38,8 @@ const SET: [(&str, &str); 13] = [
         "{ \"9\" = \"meta\", \"10002\" = \"full\", \"30000-30099\" = \"skip\", replaceable = \"full\", encrypted = \"skip\" }",
     ),
     ("collect.max_event_size", "\"256KiB\""),
+    ("identity.name", "\"Example \\\"Observatory\\\"\""),
+    ("identity.licence", "\"CC0-1.0\""),
     ("resources.memory", "\"12500MB\""),
     ("resources.connections", "64"),
     ("resources.disk_free_min", "\"15%\""),
@@ -56,6 +59,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         provenance,
         kinds: levels,
         max_event_size,
+        identity: Identity { name, licence },
         canary,
         memory,
         disk_free_min,
@@ -76,6 +80,8 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("default", kinds::text(&levels.default)),
         ("kinds", rules.join(", ")),
         ("max_event_size", format!("{max_event_size:?}")),
+        ("name", format!("{name:?}")),
+        ("licence", format!("{licence:?}")),
         ("canary", format!("{canary:?}")),
         ("memory", format!("{memory:?}")),
         ("disk_free_min", format!("{disk_free_min:?}")),
@@ -286,7 +292,7 @@ fn role_starts_from_its_keys() {
     let text = toml(&SET);
     let whole = whole("every-key", &text);
     let default = Config::default();
-    assert_eq!(changed(&whole).len(), 13, "every key but networks is set");
+    assert_eq!(changed(&whole).len(), 15, "every key but networks is set");
     let spec = table_of_the_spec();
     for (service, name) in SERVICES {
         let own = role_file(&whole, service);
@@ -342,6 +348,35 @@ fn role_starts_from_its_keys() {
             assert!(errors[0].message.contains("wss://…@relay.example.com"));
         } else {
             assert_eq!(service, Service::Migrate, "it does not read relays");
+        }
+    }
+}
+
+/// Property: maintain names the installation in its notifications with `[identity] name`, from the whole file and from
+/// its own; with no name or an empty one, with `BIGBROTR_INSTANCE`. Source of truth: "The name of the installation in
+/// notifications" of docs/spec/config.md#identity.
+#[test]
+fn maintain_starts_with_the_name_of_the_file() {
+    let identity = |line: &str| {
+        format!(
+            "[collect]\nrelays = [\"wss://a.example.com\"]\n[identity]\n{line}[resources]\nmemory = \"6GB\"\n"
+        )
+    };
+    for (case, line, want) in [
+        (
+            "set",
+            "name = \"Example Observatory\"\n",
+            "Example Observatory",
+        ),
+        ("empty", "name = \"\"\n", "attic"),
+        ("none", "", "attic"),
+    ] {
+        let text = identity(line);
+        let own = role_file(&whole(case, &text), Service::Maintain);
+        for text in [&text, &own] {
+            let start = start(Service::Maintain, &format!("name-{case}"), text).unwrap();
+            let name = maintain::instance(&start.config, Some("attic".to_owned()));
+            assert_eq!(name, want, "{case}: {text}");
         }
     }
 }

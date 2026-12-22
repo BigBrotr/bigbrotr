@@ -138,12 +138,12 @@ async fn relays(
     out
 }
 
-// Property: past the history guard only the relays above the sole-source value get `CLOSE`; at the collection guard
-// all do; no live socket is held unread meanwhile; on resume each relay subscribes again and asks its gap as `req`
-// from the end of its live coverage − 120 s; every session of the run ends in the record. Source of truth:
-// docs/spec/flow.md#governor (`sole_closed`, `closed`, `SoleSourceHigh` 25%), docs/spec/collect.md#live (rule 4, the
-// 120 s margin of the recovery), docs/spec/flow.md#sole-source; the shares by hand: once both other relays read
-// live, the test publishes the same 100 bodies on each, so each body that one makes new the other also gives, and
+// Property: past the history guard only the relays above the seen-on-no-other value get `CLOSE`; at the collection
+// guard all do; no live socket is held unread meanwhile; on resume each relay subscribes again and asks its gap as
+// `req` from the end of its live coverage − 120 s; every session of the run ends in the record. Source of truth:
+// docs/spec/flow.md#governor (`no_other_closed`, `closed`, `SeenOnNoOtherHigh` 25%), docs/spec/collect.md#live (rule 4,
+// the 120 s margin of the recovery), docs/spec/flow.md#seen-on-no-other; the shares by hand: once both other relays
+// read live, the test publishes the same 100 bodies on each, so each body that one makes new the other also gives, and
 // neither is alone on any (by the first copy, each would hold about 50 of them); the flooding relay pushes bodies of
 // its own at 20/s, so it alone passes 25%. The sample takes every id from 30 ids on, so a test of seconds reaches
 // the floor. Hostile: a relay that floods new bodies. Race: the states change while copies flow. The admission stage
@@ -265,6 +265,7 @@ async fn guard_closes_subscriptions() {
     let mut steer = Steer::new(
         pool.credit(),
         Pool::new(0, 1, 0).credit(),
+        watch::channel(governor::State::START.neg).0,
         Arc::clone(&actors),
         shares.clone(),
     );
@@ -294,7 +295,7 @@ async fn guard_closes_subscriptions() {
             let alone = alone(&shares);
             if all == 100
                 && others.iter().all(|r| !alone.contains_key(r))
-                && shares.above(SOLE_SOURCE_HIGH, now_ms()) == only_flood
+                && shares.above(SEEN_ON_NO_OTHER_HIGH, now_ms()) == only_flood
             {
                 break;
             }
@@ -304,13 +305,13 @@ async fn guard_closes_subscriptions() {
     .await
     .expect("the flooding relay never alone gave more than 25% of the new bodies");
 
-    // `sole_closed`: the flooding relay closes; no live session of another relay ends.
-    let sole_close_s = now_ms() / 1_000;
-    steer.live(Live::SoleClosed, now_ms());
+    // `no_other_closed`: the flooding relay closes; no live session of another relay ends.
+    let no_other_close_s = now_ms() / 1_000;
+    steer.live(Live::NoOtherClosed, now_ms());
     let live_end = |s: &Saw| s.method == Method::Live && s.status != Status::Open;
     let ended = until(
         &mut saw,
-        "sole_closed",
+        "no_other_closed",
         |s| live_end(s) && s.relay == flood,
         |s| live_end(s) && s.relay != flood,
     )
@@ -356,8 +357,8 @@ async fn guard_closes_subscriptions() {
     }
     let since = gaps[&flood];
     assert!(
-        (sole_close_s - 120..=before_close_s + 1 - 120).contains(&since),
-        "the flooding relay asks from {since}: its live coverage ended in [{sole_close_s}, {before_close_s}]"
+        (no_other_close_s - 120..=before_close_s + 1 - 120).contains(&since),
+        "the flooding relay asks from {since}: its live coverage ended in [{no_other_close_s}, {before_close_s}]"
     );
     assert_eq!(
         net_metrics.read_pause_seconds.get(),
@@ -411,16 +412,17 @@ fn cold_hold_keeps_the_governor_credit() {
     let steer = Steer::new(
         pool.credit(),
         wanted.clone(),
+        watch::channel(governor::State::START.neg).0,
         Arc::default(),
         Shares::default(),
     );
     let mut cold = ColdBytes::default();
     wanted.set(800);
-    steer.credit(&cold);
+    steer.credit(&cold, None);
     let before = pool.try_take(PoolKind::History, 300).unwrap();
 
     cold.hold = true;
-    steer.credit(&cold);
+    steer.credit(&cold, None);
     assert_eq!(pool.credit().get(), 0);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
     assert_eq!(
@@ -430,12 +432,12 @@ fn cold_hold_keeps_the_governor_credit() {
     );
     // A tick during the hold: the governor raises its credit, the pool stays at 0.
     wanted.set(1_000);
-    steer.credit(&cold);
+    steer.credit(&cold, None);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
     assert_eq!(wanted.get(), 1_000);
 
     cold.hold = false;
-    steer.credit(&cold);
+    steer.credit(&cold, None);
     assert_eq!(
         pool.credit().get(),
         1_000,
@@ -443,6 +445,97 @@ fn cold_hold_keeps_the_governor_credit() {
     );
     drop(before);
     assert!(pool.try_take(PoolKind::History, 1_000).is_some());
+}
+
+// Property: the history runner is woken exactly when it may start what it could not before: the credit of the pool
+// rises from 0, or `neg` goes to `may_start`; the credit is set by then. Race: a credit that comes, goes and comes
+// before the runner looks wakes it once. Restricted: `wanted` above its bound, so the credit comes and `neg` stays
+// `hold`; a first tick that is not calm, so `neg` comes and the credit stays 0. Hostile: a cold hold that ends gives
+// the credit back between two ticks. Source of truth: docs/spec/flow.md#history-start and #cold-quota (item 1), each
+// case worked by hand.
+#[test]
+fn history_is_woken_when_it_may_start_more() {
+    use governor::Neg::{Hold, MayStart};
+    let pool = Pool::new(1, 1_000, 1);
+    let wanted = Pool::new(0, 1_000, 0).credit();
+    let (neg, mut runner) = watch::channel(governor::State::START.neg);
+    let steer = Steer::new(
+        pool.credit(),
+        wanted.clone(),
+        neg,
+        Arc::default(),
+        Shares::default(),
+    );
+    // What comes before the runner looks, each as the governor's credit, whether the cold total holds, and the `neg` of
+    // a tick; then whether the runner is woken, and the credit that it finds.
+    type Change = (u64, bool, Option<governor::Neg>);
+    let cases: [(&str, &[Change], bool, u64); 12] = [
+        (
+            "no read of the engines",
+            &[(0, false, Some(Hold))],
+            false,
+            0,
+        ),
+        (
+            "a first tick that is not calm",
+            &[(0, false, Some(MayStart))],
+            true,
+            0,
+        ),
+        ("the credit comes", &[(50, false, Some(MayStart))], true, 50),
+        (
+            "the credit grows",
+            &[(100, false, Some(MayStart))],
+            false,
+            100,
+        ),
+        ("both go", &[(0, false, Some(Hold))], false, 0),
+        (
+            "the credit comes, `wanted` holds",
+            &[(50, false, Some(Hold))],
+            true,
+            50,
+        ),
+        (
+            "`wanted` is under its bound",
+            &[(50, false, Some(MayStart))],
+            true,
+            50,
+        ),
+        ("a cold hold", &[(50, true, None)], false, 0),
+        (
+            "a tick in the hold",
+            &[(100, true, Some(MayStart))],
+            false,
+            0,
+        ),
+        ("the hold ends", &[(100, false, None)], true, 100),
+        (
+            "the credit goes, comes, goes and comes",
+            &[
+                (0, false, Some(Hold)),
+                (50, false, Some(MayStart)),
+                (50, true, None),
+                (50, false, None),
+            ],
+            true,
+            50,
+        ),
+        ("`neg` stops", &[(50, false, Some(Hold))], false, 50),
+    ];
+    for (case, changes, woken, credit) in cases {
+        for &(credit, hold, neg) in changes {
+            wanted.set(credit);
+            let cold = ColdBytes {
+                hold,
+                ..ColdBytes::default()
+            };
+            steer.credit(&cold, neg);
+        }
+        assert_eq!(runner.has_changed().unwrap(), woken, "{case}");
+        assert_eq!(pool.credit().get(), credit, "{case}");
+        runner.mark_unchanged();
+    }
 }
 
 /// The id of number `n`: distinct for each `n`.
@@ -465,11 +558,11 @@ fn alone(shares: &Shares) -> HashMap<RelayId, usize> {
 // Property: the share counts only the bodies of a relay that no other relay gave: a relay whose live bodies a second
 // relay also sends, by any method and verdict, is not above the value, while a relay that floods bodies of its own
 // is; a second copy from the same relay changes nothing; history bodies are in no share. Source of truth:
-// docs/spec/flow.md#sole-source with the sample of the spec (1 in 64, floor 1,000); the counts by hand: relay 1 makes
-// 60,000 bodies new and relay 2 sends each of them, relay 3 makes 40,000 new alone, so relay 3 holds 40% and relay 1
-// 0% (by the first copy, relay 1 would hold 60%). Hostile: the flooding relay; it also sends each body twice.
+// docs/spec/flow.md#seen-on-no-other with the sample of the spec (1 in 64, floor 1,000); the counts by hand: relay 1
+// makes 60,000 bodies new and relay 2 sends each of them, relay 3 makes 40,000 new alone, so relay 3 holds 40% and
+// relay 1 0% (by the first copy, relay 1 would hold 60%). Hostile: the flooding relay; it also sends each body twice.
 #[test]
-fn sole_source_counts_only_this_relay() {
+fn no_other_counts_only_this_relay() {
     let shares = Shares::default();
     let now = 1_000 * 3_600_000;
     let methods = [Method::Live, Method::Req, Method::Neg];
@@ -490,7 +583,7 @@ fn sole_source_counts_only_this_relay() {
     // 100,000 / 64 = 1,562; 6 standard deviations either way.
     assert!((1_330..=1_800).contains(&sampled), "{sampled} ids sampled");
     assert_eq!(
-        shares.above(SOLE_SOURCE_HIGH, now),
+        shares.above(SEEN_ON_NO_OTHER_HIGH, now),
         [RelayId(3)].into(),
         "only the relay alone on its bodies is above 25%"
     );
@@ -498,17 +591,17 @@ fn sole_source_counts_only_this_relay() {
 }
 
 // Property: below the floor of sampled ids no relay has a share, even one alone on every body; at the floor it has.
-// The key of each process draws its own sample. Source of truth: docs/spec/flow.md#sole-source (fewer than 1,000
+// The key of each process draws its own sample. Source of truth: docs/spec/flow.md#seen-on-no-other (fewer than 1,000
 // sampled ids: no share; a hash under a key of the process); the counts by hand.
 #[test]
-fn sole_source_floor_and_key() {
+fn no_other_floor_and_key() {
     let now = 1_000 * 3_600_000;
     let shares = Shares::default();
     // 30,000 / 64 = 469 sampled ids, far under 1,000.
     for n in 0..30_000 {
         shares.copy(RelayId(1), &id(n), Method::Live, true, now);
     }
-    assert!(shares.above(SOLE_SOURCE_HIGH, now).is_empty());
+    assert!(shares.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty());
     let few = Shares::new(Sample {
         every: 1,
         floor: 10,
@@ -516,9 +609,12 @@ fn sole_source_floor_and_key() {
     for n in 0..9 {
         few.copy(RelayId(1), &id(n), Method::Live, true, now);
     }
-    assert!(few.above(SOLE_SOURCE_HIGH, now).is_empty(), "9 ids of 10");
+    assert!(
+        few.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty(),
+        "9 ids of 10"
+    );
     few.copy(RelayId(1), &id(9), Method::Live, true, now);
-    assert_eq!(few.above(SOLE_SOURCE_HIGH, now), [RelayId(1)].into());
+    assert_eq!(few.above(SEEN_ON_NO_OTHER_HIGH, now), [RelayId(1)].into());
     // Two processes sample other ids: a relay cannot learn the sample of one from another.
     let other = Shares::default();
     for n in 0..30_000 {
@@ -532,10 +628,10 @@ fn sole_source_floor_and_key() {
 
 // Property: the share covers the last 24 h: an hour older than 24 h leaves the sum and its ids leave the sample, so a
 // copy that comes later changes no share; a relay at exactly the value is not above it. Source of truth:
-// docs/spec/flow.md#sole-source (the last 24 h, hourly buckets), docs/spec/flow.md#alerts (more than 25%); the counts
-// by hand.
+// docs/spec/flow.md#seen-on-no-other (the last 24 h, hourly buckets), docs/spec/flow.md#alerts (more than 25%); the
+// counts by hand.
 #[test]
-fn sole_source_of_the_last_24_hours() {
+fn no_other_of_the_last_24_hours() {
     let shares = Shares::new(Sample { every: 1, floor: 1 });
     let hour = 3_600_000;
     let start = 1_000 * hour;
@@ -548,12 +644,12 @@ fn sole_source_of_the_last_24_hours() {
     }
     // 6, 2, 2 of 10: only relay 1 is above 25%.
     assert_eq!(
-        shares.above(SOLE_SOURCE_HIGH, start + hour),
+        shares.above(SEEN_ON_NO_OTHER_HIGH, start + hour),
         [RelayId(1)].into()
     );
     // 24 h after the first hour it leaves: 2 and 2 of 4 are 50% each.
     assert_eq!(
-        shares.above(SOLE_SOURCE_HIGH, start + 24 * hour),
+        shares.above(SEEN_ON_NO_OTHER_HIGH, start + 24 * hour),
         [RelayId(2), RelayId(3)].into()
     );
     // A live body of the next hour drops the ids of the first one from the sample.
@@ -564,8 +660,12 @@ fn sole_source_of_the_last_24_hours() {
     for r in 1..=4 {
         even.copy(RelayId(r), &id(u64::from(r)), Method::Live, true, start);
     }
-    assert!(even.above(SOLE_SOURCE_HIGH, start).is_empty());
-    assert!(Shares::default().above(SOLE_SOURCE_HIGH, start).is_empty());
+    assert!(even.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
+    assert!(
+        Shares::default()
+            .above(SEEN_ON_NO_OTHER_HIGH, start)
+            .is_empty()
+    );
 }
 
 /// Session ids from a counter: no PostgreSQL connection, so an actor opens its sessions while PostgreSQL refuses
@@ -1831,14 +1931,14 @@ async fn paused_role_waits_without_the_lock() {
 }
 
 // Property: at each tick every relay's `relay_status` row holds the snapshot of its actor and collect's own values
-// (the cold bytes that the writer publishes, the `wanted` rows that the runner counted, no sole-source share under
+// (the cold bytes that the writer publishes, the `wanted` rows that the runner counted, no seen-on-no-other share under
 // the floor of the sample), and the probe fields that the runner wrote keep
 // their values; a quiet tick changes no row (`at` stays); after PostgreSQL ends collect's connections, the next tick
 // writes the rows and the `governor` row again; at the stop each row holds the last snapshot of its actor. Source of
 // truth: `Handle::status` before and after the tick (equal, so the tick read exactly them), mapped by hand from
 // docs/spec/data.md#postgresql; docs/spec/flow.md#status (upserted at the 10 s tick for the relays whose values
-// changed); docs/spec/flow.md#sole-source (NULL under 1,000 sampled ids). Hostile: PostgreSQL ends every connection of
-// collect. Race: a probe written between two ticks.
+// changed); docs/spec/flow.md#seen-on-no-other (NULL under 1,000 sampled ids). Hostile: PostgreSQL ends every
+// connection of collect. Race: a probe written between two ticks.
 #[tokio::test]
 async fn status_rows_tick() {
     let db = TempDb::new().await;
@@ -1932,7 +2032,7 @@ async fn status_rows_tick() {
             (
                 row.tick.cold_bytes,
                 row.tick.wanted,
-                row.tick.sole_source,
+                row.tick.seen_on_no_other,
                 row.tick.class
             ),
             (Some(i64::try_from(cold).unwrap()), wanted, None, None),

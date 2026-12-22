@@ -1060,7 +1060,7 @@ async fn history_ends_in_order() {
             9,
             relay,
             Req,
-            Status::Budget,
+            Status::NoCredit,
             (800, 900),
             &filter(800, 899),
             started,
@@ -1105,7 +1105,7 @@ async fn history_ends_in_order() {
     let window = |t_from, t_to| Window { t_from, t_to };
     let want = [
         (Method::Req, Status::Ok, window(100, 200), probe_s),
-        (Method::Req, Status::Budget, window(800, 900), probe_s + 2),
+        (Method::Req, Status::NoCredit, window(800, 900), probe_s + 2),
         (
             Method::Neg,
             Status::Inconsistent,

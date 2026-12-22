@@ -546,8 +546,8 @@ async fn collect_with(
 // an ephemeral kind), `disk_free_min`, `bandwidth` and `transfer_per_month`. The table of the test is what a collect
 // process does with the same file: the level of the body of one event of each kind of `SENT` (`skip`: none), the
 // sightings, its disk threshold on `/metrics`, and the bytes that its governor counts in the month. A mark that stays
-// names the open issue that removes it. `since` and `bandwidth` show their effect only on history, after a plan step
-// of 30 s, and as a rate: their rows carry no mark, and the collect tests
+// names the open issue that removes it. `since` and `bandwidth` show their effect only on history, after its first
+// credit, and as a rate: their rows carry no mark, and the collect tests
 // `collect::scheduler::plan::tests::overflow_edges` (the window from `since`) and
 // `collect::flow::tests::bandwidth_caps_history` are their sources. Hostile: an ephemeral kind that no rule names comes
 // on the live socket. Source of truth: the rows of the collect process by SQL and its `/metrics`; the events signed

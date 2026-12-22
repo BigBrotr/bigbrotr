@@ -265,7 +265,7 @@ fn texts_follow_the_spec_examples() {
             npub: npub.clone(),
             file: "secrets/identity_key".into(),
             mode: "0600".into(),
-            written_at: "2027-05-18T09:11:00Z".into(),
+            written_ms: 1_810_631_460_000,
             used_by: Vec::new(),
             used_for: IDENTITY_USES.map(str::to_owned).to_vec(),
             used_from: Some(USED_FROM.into()),

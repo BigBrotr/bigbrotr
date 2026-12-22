@@ -41,9 +41,9 @@ pub enum Sort {
     Events30d,
     Url,
     /// Lowest first, relays with none last.
-    OpenMsP50,
+    OpenP50Ms,
     /// Newest first, relays with none last.
-    LastCheck,
+    LastCheckMs,
 }
 
 /// What a relay asks of a client before it serves (`requires`, docs/spec/api.md#res-relays).
@@ -149,8 +149,8 @@ impl RelayFilter {
         let value = match self.sort {
             Sort::Events30d => i.events_30d.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
             Sort::Url => None,
-            Sort::OpenMsP50 => i.open_ms_p50.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
-            Sort::LastCheck => i.last_check_ms,
+            Sort::OpenP50Ms => i.open_p50_ms.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+            Sort::LastCheckMs => i.last_check_ms,
         };
         (value, i.url.clone())
     }
@@ -158,7 +158,7 @@ impl RelayFilter {
     /// The order of two keys: the value in the direction of the sort, none last, then the URL.
     fn order(&self, a: &Key, b: &Key) -> Ordering {
         let by_value = match (a.0, b.0) {
-            (Some(x), Some(y)) if self.sort == Sort::OpenMsP50 => x.cmp(&y),
+            (Some(x), Some(y)) if self.sort == Sort::OpenP50Ms => x.cmp(&y),
             (Some(x), Some(y)) => y.cmp(&x),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
@@ -294,14 +294,14 @@ async fn counts(
 }
 
 /// The item of one relay, with the `health` that the list shows. The fields of the record are `null` before v0.4
-/// (`events_30d`, `seen_only_here`) and v0.5 (`removals`, NIP-11 and `geo`), and for a relay that is not collected,
-/// with `missing` "not collected".
+/// (`events_30d`, `seen_on_no_other`) and v0.5 (`removals`, NIP-11 and `geo`), and for a relay that is not collected,
+/// with `not_collected` in `missing`.
 fn item(r: &Registered, health: Health, facts: Option<&Facts>, collect: &Collect) -> RelayItem {
     let collected = collect.collects(r);
     let missing = if collected {
         Vec::new()
     } else {
-        ["events_30d", "seen_only_here", "removals", "history"]
+        ["events_30d", "seen_on_no_other", "removals", "history"]
             .into_iter()
             .map(|k| (k.to_owned(), MissingWord::NotCollected))
             .collect()
@@ -318,13 +318,13 @@ fn item(r: &Registered, health: Health, facts: Option<&Facts>, collect: &Collect
         version: None,
         declared_nips: None,
         tested_nips: evidence::tested_nips(facts, r.class),
-        open_ms_p50: facts.and_then(Facts::open_ms_p50),
+        open_p50_ms: facts.and_then(Facts::open_p50_ms),
         last_check_ms: facts.and_then(|f| f.last_ms),
         last_check_reason: facts.and_then(Facts::last_check_reason),
         country: None,
         cdn: facts.map(|f| f.cdn.clone()).filter(|c| !c.is_empty()),
         events_30d: None,
-        seen_only_here: None,
+        seen_on_no_other: None,
         removals: None,
         history: None,
         reach: None,

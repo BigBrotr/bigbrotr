@@ -1,42 +1,31 @@
 //! Lines over time: the values of a period stand at its middle, a line joins two neighbours and never crosses a gap.
 
 use super::axis::{centre, index};
-use super::draw::{Across, Anchor, Drawing, FIELD, Mark, Part, Pc, Px, Scale, Text, spread, width};
-use super::{Frame, Plot, Value, figure, gaps, nothing, number, numbers, shown, silent};
-use crate::web::fmt;
+use super::draw::{
+    Across, Anchor, Drawing, FIELD, Mark, Part, Path, Pc, Px, Scale, Text, cut, spread, width,
+};
+use super::{
+    Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
+};
 use crate::web::html::Html;
 
-/// One line of a chart: at most four in one drawing (docs/spec/web.md#charts).
-#[derive(Clone, Debug)]
-pub struct Line<'a> {
-    /// Beside its last value, where there is more than one line.
-    pub name: &'a str,
-    pub values: Vec<Value>,
-}
-
-/// Lines from 0, each with its last, its largest and its smallest value beside it.
-pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Line<'_>]) -> Html {
-    let n = lines
-        .iter()
-        .map(|line| line.values.len())
-        .max()
-        .unwrap_or(0);
+/// Lines from 0, each with its last, its largest and its smallest value beside it, and where there are more its name:
+/// at most four in one drawing (docs/spec/web.md#charts).
+pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Html {
+    let (lines, n) = named(lines);
     if n == 0 {
         return nothing(frame);
     }
-    let lines: Vec<(String, Vec<Value>)> = lines
-        .iter()
-        .map(|line| (fmt::visible(line.name), shown(&line.values, n)))
-        .collect();
-    let forms = [false, true].map(|narrow| draw(plot, &lines, n, narrow));
-    let columns: Vec<(String, Vec<Value>)> = match lines.as_slice() {
+    let forms = [false, true].map(|narrow| draw(plot, &lines, n, narrow, 0.0));
+    let columns: Vec<Column> = match lines.as_slice() {
         [(_, values)] => vec![(plot.unit.to_owned(), values.clone())],
         many => many
             .iter()
             .map(|(name, values)| (format!("{name}, {}", plot.unit), values.clone()))
             .collect(),
     };
-    figure(frame, plot, n, forms, numbers(frame, plot, n, &columns))
+    let numbers = numbers(frame, plot, n, &columns);
+    plotted(frame, plot, n, Vec::new(), forms, numbers)
 }
 
 /// A value of a line at its place.
@@ -46,7 +35,14 @@ struct Point {
     v: f64,
 }
 
-fn draw(plot: &Plot<'_>, lines: &[(String, Vec<Value>)], n: usize, narrow: bool) -> Drawing {
+/// `room`: the least room at the right of the plot, for the labels of a drawing on the same axis over this one.
+pub(super) fn draw(
+    plot: &Plot<'_>,
+    lines: &[Column],
+    n: usize,
+    narrow: bool,
+    room: f64,
+) -> Drawing {
     const TOP: f64 = 24.0;
     let many = lines.len() > 1;
     let numbers = || {
@@ -93,15 +89,11 @@ fn draw(plot: &Plot<'_>, lines: &[(String, Vec<Value>)], n: usize, narrow: bool)
     };
     let left = scale.room().max(if narrow { 44.0 } else { 52.0 });
     let class = if narrow { "ch-series n" } else { "ch-series" };
-    let mut drawing = Drawing::new(narrow, class, left, right);
+    let mut drawing = Drawing::new(narrow, class, left, right.max(room));
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 
-    for (first, last, words) in gaps(n, |k| silent(lines, k)) {
-        let title = format!("{words} · {} to {}", plot.x.key(first), plot.x.key(last));
-        let span = (index(first) / index(n), index(last + 1) / index(n));
-        drawing.gap(span, TOP, scale.height, words, title);
-    }
+    draw_gaps(&mut drawing, plot, lines, n, (TOP, scale.height));
     for (name, values) in lines {
         for (k, value) in values.iter().enumerate() {
             if let Value::Low(v) = value {
@@ -130,12 +122,18 @@ fn draw(plot: &Plot<'_>, lines: &[(String, Vec<Value>)], n: usize, narrow: bool)
     for (i, points) in points.iter().enumerate() {
         let class = colour(i, many);
         if !many {
-            paths.push((format!("area {class}"), path(points, n, scale.top, true)));
+            paths.push(Path::line(
+                format!("area {class}"),
+                path(points, n, scale.top, true),
+            ));
         }
-        paths.push((format!("line {class}"), path(points, n, scale.top, false)));
+        paths.push(Path::line(
+            format!("line {class}"),
+            path(points, n, scale.top, false),
+        ));
     }
-    paths.retain(|(_, d)| !d.is_empty());
-    drawing.marks.push(Mark::Lines {
+    paths.retain(|path| !path.d.is_empty());
+    drawing.marks.push(Mark::Paths {
         y: Px(TOP),
         height: Px(scale.height),
         paths,
@@ -155,6 +153,7 @@ fn draw(plot: &Plot<'_>, lines: &[(String, Vec<Value>)], n: usize, narrow: bool)
         drawing.marks.push(Mark::Dot {
             x,
             y: Px(y),
+            radius: Px(3.5),
             class: colour(*i, many),
             title,
         });
@@ -189,7 +188,7 @@ fn draw(plot: &Plot<'_>, lines: &[(String, Vec<Value>)], n: usize, narrow: bool)
 
 /// The colour of a line: ink for one, else the data colours of the design system in their order. The label of the line
 /// says the same.
-fn colour(i: usize, many: bool) -> String {
+pub(super) fn colour(i: usize, many: bool) -> String {
     match i {
         _ if !many => "c-ink".to_owned(),
         0..=3 => format!("cp-{}", i + 1),
@@ -212,11 +211,7 @@ fn end_label(
     let label = |longest: usize, unit: bool| {
         let mut parts = Vec::new();
         if many {
-            let mut name = name.to_owned();
-            if name.chars().count() > longest {
-                name = name.chars().take(longest - 1).chain(['…']).collect();
-            }
-            parts.push(("meth", format!("{name} ")));
+            parts.push(("meth", format!("{} ", cut(name, longest))));
         }
         parts.push(("val", number(last.v)));
         if unit && !beside {

@@ -1476,7 +1476,7 @@ async fn id_list(db: &TempDb, sql: &str) -> String {
 // are `skip`, keeps the `last_check_ms` of its last check before the pause. `socket` reads the status row of collect
 // (none: `probe`), `requires auth` its `auth_required`. Hostile input: a `q` of SQL quotes matches no URL and is no
 // error; a socket set with a repeated word is the set; a cursor of another sort is `Cursor`. Source of truth:
-// docs/spec/api.md#res-relays (filters, `matching`, `collected`, `last_check_ms`, `open_ms_p50`), docs/spec/cli.md
+// docs/spec/api.md#res-relays (filters, `matching`, `collected`, `last_check_ms`, `open_p50_ms`), docs/spec/cli.md
 // (`relay list --socket`), as SQL below.
 #[tokio::test]
 async fn relay_list_filters() {
@@ -1716,8 +1716,8 @@ async fn relay_list_filters() {
         v.into_iter().map(|x| x.1).collect::<Vec<_>>()
     };
     for (sort, want) in [
-        (Sort::OpenMsP50, order(&p50, true)),
-        (Sort::LastCheck, order(&last, false)),
+        (Sort::OpenP50Ms, order(&p50, true)),
+        (Sort::LastCheckMs, order(&last, false)),
     ] {
         let filter = known(RelayFilter {
             sort,
@@ -1749,7 +1749,7 @@ async fn relay_list_filters() {
         (item(9).last_check_ms, item(9).last_check_reason.as_deref()),
         (Some(NOW - 30 * MIN), Some("timeout"))
     );
-    assert_eq!(item(4).open_ms_p50, None);
+    assert_eq!(item(4).open_p50_ms, None);
     assert_eq!(item(4).missing.0, Vec::new());
     let dormant = item(7);
     assert!(!dormant.collected);
@@ -1782,7 +1782,7 @@ async fn relay_list_filters() {
         .next
         .unwrap();
     let other = RelayFilter {
-        sort: Sort::LastCheck,
+        sort: Sort::LastCheckMs,
         ..RelayFilter::default()
     };
     let got = lookup::relays(&store, &collect, &other, 3, Some(&next), NOW).await;
@@ -2048,9 +2048,9 @@ async fn checks_page() {
 // Property: the sessions page of an address lists its sessions, open ones with `ended_ms` null, by `started` newest
 // first; `method`, `status`, `since` and `until` filter (a bound whose milliseconds pass `i64::MAX` is the end of
 // time), the walk by cursor gives each once. `live` of the relay document counts its open live and history sessions
-// and names the open live one; `copies` sums the `found` of its closed `live` and `req` sessions (`d1`: ended in
+// and names the open live one; `received` sums the `found` of its closed `live` and `req` sessions (`last_24h`: ended in
 // 24 h), the `neg` ones apart, and `rejected` over all closed sessions. Source of truth: docs/spec/api.md#res-relay
-// (`live`, `copies`, `-/sessions`), against the rows below.
+// (`live`, `received`, `-/sessions`), against the rows below.
 #[tokio::test]
 async fn sessions_page() {
     let db = fixture::database().await;
@@ -2196,9 +2196,15 @@ async fn sessions_page() {
         ),
         ("connected", 1, 1, Some(13), Some(NOW - 2 * HOUR))
     );
-    let c = &doc.copies;
+    let c = &doc.received;
     assert_eq!(
-        (c.d1, c.total, c.rejected, c.announced.d1, c.announced.total),
+        (
+            c.last_24h,
+            c.total,
+            c.rejected,
+            c.announced.last_24h,
+            c.announced.total
+        ),
         (5, 35, 2, 30, 30)
     );
     // a collected relay with no status row and no open session: the socket of a new row, no session
@@ -2221,7 +2227,7 @@ async fn sessions_page() {
 // an answering relay, the smallest multiple of 30 min that keeps its host under 60 new connections an hour (40 active
 // relays: 60 min, `stretched`); for a `down` relay the larger of 900 and `core::retry::failure` of its run of failed
 // connections of both writers since its last answer, never stretched; `null` for a relay outside `[collect] relays`.
-// `alerts`: `SoleSourceHigh` above a share of 25%, `ListedRelayDown` for a listed relay `flaky` or `down` for 5 min,
+// `alerts`: `SeenOnNoOtherHigh` above a share of 25%, `ListedRelayDown` for a listed relay `flaky` or `down` for 5 min,
 // since then. Source of truth: docs/spec/api.md#res-relay (`pace`, `alerts`), docs/spec/flow.md#alerts, the rows below.
 #[tokio::test]
 async fn relay_pace_and_alerts() {
@@ -2241,7 +2247,7 @@ async fn relay_pace_and_alerts() {
         &Status {
             socket: "connected",
             at: NOW - 3 * HOUR,
-            sole_source: Some(0.31),
+            seen_on_no_other: Some(0.31),
             ..Status::default()
         },
     )
@@ -2319,7 +2325,11 @@ async fn relay_pace_and_alerts() {
     assert_eq!(
         alerts,
         [
-            ("SoleSourceHigh", NOW - 3 * HOUR, "sole source 31.0%"),
+            (
+                "SeenOnNoOtherHigh",
+                NOW - 3 * HOUR,
+                "seen on no other 31.0%"
+            ),
             ("ListedRelayDown", NOW - 40 * MIN + 5 * MIN, "flaky")
         ]
     );
@@ -2349,7 +2359,7 @@ async fn relay_pace_and_alerts() {
             .iter()
             .map(|a| a.name.as_str())
             .collect::<Vec<_>>(),
-        ["SoleSourceHigh"]
+        ["SeenOnNoOtherHigh"]
     );
 }
 

@@ -33,7 +33,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::policy::{PolicyError, Selector};
 use bigbrotr_core::url::RelayUrl;
@@ -196,7 +196,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         }
         Err(Ended::Engine(host)) => no_address(&host, "collect").print(out),
         Err(Ended::SchemaLost(why)) => Failure::unavailable(
-            "schema-lost",
+            ProblemType::SchemaLost,
             "collect lost its schema lock and ended with no clean stop".into(),
             format!(
                 "{why}; its last epoch would be written with no hold of the schema lock (docs/spec/deploy.md#upgrade)"
@@ -755,7 +755,7 @@ fn governed_flow(
     );
     flow::Flow {
         governor,
-        steer: flow::Steer::new(summary.pool.credit(), wanted, actors, shares),
+        steer: flow::Steer::new(summary.pool.credit(), wanted, neg, actors, shares),
         cold: chain.cold,
         acks: chain.acks,
         running: chain.running,
@@ -768,7 +768,6 @@ fn governed_flow(
         dedupe_entries: metrics.dedupe_entries.clone(),
         map_entries: None,
         collect,
-        neg,
     }
 }
 
@@ -785,13 +784,13 @@ impl governor::Clock for Until {
 }
 
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
-/// takes the collect lock outside the pause of a prune (`collect_lock`), then the schema lock in shared mode
-/// (`schema`); step 3 is `repair`; step 4 loads the dedupe map; the actors dial at 4 opens per second per address in
-/// `net::addr` (step 5); for step 6 `stored` gives each relay the live `pos` from which its actor asks its gap, and the
-/// flag that keeps its live part closed. A resume after a pause runs the same steps, so its map is loaded after the
-/// prune. After step 3 each start, a resume too, writes the `config_log` row of `logged` with its own time
-/// (docs/spec/data.md#small-record): only the holder of the collect lock writes one, so each row is the start of a
-/// period of the record.
+/// waits for the tables of this binary (`migrated`), takes the collect lock outside the pause of a prune
+/// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 loads the dedupe map;
+/// the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 `stored` gives each relay the
+/// live `pos` from which its actor asks its gap, and the flag that keeps its live part closed. A resume after a pause
+/// runs the same steps, so its map is loaded after the prune. After step 3 each start, a resume too, writes the
+/// `config_log` row of `logged` with its own time (docs/spec/data.md#small-record): only the holder of the collect lock
+/// writes one, so each row is the start of a period of the record.
 async fn start(
     ch: &str,
     pg: &str,
@@ -800,6 +799,7 @@ async fn start(
     metrics: &StoreMetrics,
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
+    migrated(&store).await?;
     let lock = collect_lock(&store, || connect(ch, pg)).await?;
     let schema = schema(&store).await?;
     let mut writer = store
@@ -973,7 +973,7 @@ pub(crate) async fn engine_addresses(
 /// The problem of an engine host with no address, for `who`, the command that dials no relay without it.
 pub(crate) fn no_address(host: &str, who: &str) -> Failure {
     Failure::unavailable(
-        "store-unavailable",
+        ProblemType::StoreUnavailable,
         format!("the engine host {host} has no address"),
         format!(
             "{who} dials no relay before it knows every address of the engines (docs/spec/collect.md#dial-guard)"
@@ -995,6 +995,31 @@ async fn connect(ch: &str, pg: &str) -> Result<Store, Error> {
                 tokio::time::sleep(ENGINES_RETRY).await;
             }
         }
+    }
+}
+
+/// Start step 2 before the first take of the collect lock: the take writes `collect_fence` and `collect_stop`, which a
+/// database has only once `migrate` applied the files of this binary. So collect waits here on an older database and
+/// holds no lock between two reads. Each read is under the schema lock: in the middle of an apply a ledger can hold the
+/// mark of a file that this binary does not know, which is no database to build again. An announcement does not wait
+/// here but in `schema`, under the collect lock, so a second collect still ends at once.
+async fn migrated(store: &Store) -> Result<(), Error> {
+    let mut said = false;
+    loop {
+        let lock = SchemaLock::read(store, flow::ROLE).await?;
+        let pending = migrations::migrate(store, Mode::Check).await?;
+        lock.release().await?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        if !said {
+            tracing::warn!(
+                why = "the schema is older than this binary",
+                "collect waits for migrate"
+            );
+            said = true;
+        }
+        tokio::time::sleep(SCHEMA_WAIT).await;
     }
 }
 
@@ -1229,6 +1254,10 @@ impl Signals {
 // Test code only: the NIP-77 harness that the tests of `history` and `scheduler` share.
 #[cfg(test)]
 mod neg_tests;
+
+// Test code only: the tests of `alerts` read the rows that a tick of collect writes.
+#[cfg(test)]
+pub(crate) use rows::tests::tick_after_live;
 
 #[cfg(test)]
 mod tests {
@@ -1599,16 +1628,15 @@ mod tests {
             resolver: Arc::new(Resolver::new().unwrap()),
         };
         // The prune takes `prune_pause` after the start read it free: a start waits while it is held. The fact is the
-        // connection of the schema lock, which the start opens after that read; the poll has no wall-clock bound.
+        // `config_log` row of the start, which only the holder of the collect lock writes; a connection of the schema
+        // lock comes before that read too. The poll has no wall-clock bound.
         let prune = async {
-            let held = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                        AND application_name = 'bigbrotr collect'";
             while db
-                .postgres()
-                .query_one(held, &[])
+                .clickhouse()
+                .query("SELECT count() FROM config_log")
+                .fetch_one::<u64>()
                 .await
                 .unwrap()
-                .get::<_, i64>(0)
                 == 0
             {
                 tokio::time::sleep(Duration::from_millis(20)).await;

@@ -23,11 +23,11 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
     };
     let mut state = BackupState {
         target: kind.to_owned(),
-        last_ok_at: None,
+        last_ok_ms: None,
         verify: VerifyState {
             cycle_done: 0,
             cycle_total: 0,
-            last_failure_at: None,
+            last_failure_ms: None,
         },
     };
     let filled = match target {
@@ -64,10 +64,9 @@ async fn fill(
     state: &mut BackupState,
 ) -> Result<Option<String>, Error> {
     let pg = store.postgres();
-    state.verify.last_failure_at = pg
+    state.verify.last_failure_ms = pg
         .query_one(
-            "SELECT to_char(max(proven_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM backup_proof \
-             WHERE result = 'fail'",
+            "SELECT (extract(epoch FROM max(proven_at)) * 1000)::bigint FROM backup_proof WHERE result = 'fail'",
             &[],
         )
         .await
@@ -78,11 +77,7 @@ async fn fill(
     let Some(m) = all.last() else {
         return Ok(None);
     };
-    // `2027-05-16T0911Z`: the start minute. An id of another form is shown as it is.
-    state.last_ok_at = Some(match (m.id.get(..13), m.id.get(13..15)) {
-        (Some(hour), Some(minute)) if m.id.len() == 16 => format!("{hour}:{minute}:00Z"),
-        _ => m.id.clone(),
-    });
+    state.last_ok_ms = m.started_ms();
     let (_, done) = cycle_of(pg, m).await?;
     state.verify.cycle_done = done;
     state.verify.cycle_total = u64::try_from(m.tables.len()).unwrap_or(u64::MAX);
