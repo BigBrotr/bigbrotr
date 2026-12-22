@@ -139,10 +139,10 @@ PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"]
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
 # Every file an agent reads at each start has a cap: it protects the attention and cost of every session start.
 # docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone (DECISIONS.md, word caps).
-# 2026-12-21: 900, 1300, 1900 and 900 before; each file was at its cap, and the rules of the phase build came on top.
-WORDS = {"AGENTS.md": 1200, "docs/LOOP.md": 1550, "ROADMAP.md": 2000, "docs/ARCHITECTURE.md": 2600}
+# Rules only shrink (the playbook, rule 17): when a file loses rules, its cap goes down to its size, rounded up to 50.
+WORDS = {"AGENTS.md": 1200, "docs/LOOP.md": 1350, "ROADMAP.md": 2000, "docs/ARCHITECTURE.md": 2600}
 OPTIONAL_FILES = ("docs/ARCHITECTURE.md",)  # a missing one is allowed
-AGENT_WORDS = 1200    # each file of .claude/agents/
+AGENT_WORDS = 1150    # each file of .claude/agents/
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
 STAMP = re.compile(r"^--- (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) (.*)")
 PHASES = ("build", "harden")
