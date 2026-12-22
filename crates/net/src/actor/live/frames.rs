@@ -1,6 +1,7 @@
 //! The messages of the live socket (docs/spec/collect.md#live, docs/spec/collect.md#verification): each frame to
 //! its session, the marks of the message limit, `EOSE` and `CLOSED`, and the end of the sessions of the socket.
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
@@ -13,10 +14,12 @@ use bytes::Bytes;
 use tokio::sync::mpsc::error::TrySendError;
 
 use super::{
-    Actor, After, Cause, Conn, EOSE_WAIT, GAP, LIVE_DROPS, LIVE_DROPS_SPAN, RENEW, close_live_sub,
-    pooled, req_close, running, settle, stop_reading, unwant_live,
+    Actor, After, Cause, Conn, GAP, LIVE_DROPS, LIVE_DROPS_SPAN, RENEW, close_live_sub, pooled,
+    req_close, running, settle, stop_reading, unwant_live,
 };
-use crate::actor::{FirstAnswer, GOODBYE_WAIT, Report, Running, Stop, delivery, unix_s};
+use crate::actor::{
+    FirstAnswer, GOODBYE_WAIT, Report, Running, Stop, created_at, delivery, unix_s,
+};
 use crate::dial::Resolve;
 use crate::limit::Mark;
 use crate::msg::{Filter, RelayMsg};
@@ -225,6 +228,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         permit: Permit,
         at: i64,
     ) -> Option<After> {
+        let early = sub == c.live.sub && c.live.waits_at(self.ctx.shared.clock.now());
         let s = self.session(c, sub, at).await?;
         // The receive time is read after the last wait of the frame, its permit and the id of a session that it
         // opens: collect moves W up to 1 s before an instant at which no copy is on its channel, so only the checks,
@@ -249,6 +253,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
         // A session that the keepalive ends, ends at its last frame: never before a copy of it.
         c.last_frame_ms = recv_ms;
+        if early && let Ok(verdict) = &admitted {
+            let copy = verdict.as_ref().map(|(copy, _)| copy);
+            let created = created_at(copy.map_err(|r| *r));
+            c.live.stored.event(created, unix_s(recv_ms));
+            // At once: no `EOSE` may follow.
+            if c.live.stored.is_page() {
+                self.ctx.limit_zero_ignored.store(true, Ordering::Relaxed);
+            }
+        }
         match admitted {
             Ok(Ok((copy, permit))) => {
                 self.emit(c, Report::Copy { copy, permit }).await;
@@ -269,8 +282,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         match sub {
             _ if sub == c.live.sub && c.live.session.is_some() => c.live.session.as_mut(),
             _ if sub == c.live.sub && c.live.unanswered > 0 => {
-                let late = self.ctx.shared.clock.now().saturating_sub(c.live.asked_at) >= EOSE_WAIT;
-                if late {
+                if !c.live.waits_at(self.ctx.shared.clock.now()) {
                     // No `EOSE` within 30 s: the live session starts at this event, and the relay answered, as with
                     // an `EOSE` (docs/spec/collect.md#backoff). Events before the limit reset nothing: they can be
                     // the stored answer of a relay that ignores `limit:0` and then drops.
@@ -281,7 +293,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     // A renewal: events of the subscription before the new `EOSE` (docs/spec/collect.md#live).
                     c.live.next.as_mut()
                 } else {
-                    // Before `EOSE` the relay ignores `limit:0`: these are `req` copies of their own session.
+                    // The store of the relay can send these: they are `req` copies of their own session.
                     if c.live.early.is_none() {
                         let filter = c.live.filter.clone();
                         let early = self.open(c, Method::Req, filter, at).await;
@@ -410,15 +422,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 if c.live.session.is_some() || c.live.unanswered > 0 {
                     return None;
                 }
-                if c.live.early.is_some() && c.live.filter.since.is_none() {
-                    // The relay ignored `limit:0`: the subscription is replaced with one from now, a new request that
-                    // waits for its slot. In a pause of the host it does not go out (`wait_pause`).
-                    c.want_live = Some(Filter {
-                        since: Some(unix_s(at)),
-                        ..c.live.filter.clone()
-                    });
-                    return None;
-                }
                 let how = if c.live.filter.since.is_some() {
                     "since"
                 } else {
@@ -434,9 +437,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     self.success();
                     s.page(len);
                     // The recovery asked up to its request time: the gap that stays starts at the earliest time
-                    // after it that no live session read. A subscription that still waits for its answer (its
-                    // `REQ`, or the `REQ` that replaces it) reads from the request on once its session starts
-                    // (`start_live`).
+                    // after it that no live session read. A subscription that still waits for its answer reads from
+                    // the request on once its session starts (`start_live`).
                     self.gap_from_ms = c.gap_unread.take();
                     c.live.reads_gap = c.gap_waits.take();
                     self.end(c, s, Status::Interrupted, at).await;

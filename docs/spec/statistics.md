@@ -21,7 +21,7 @@ Every number marked `(measured)` comes from the whole test corpus (167,425,709 e
 11. **A statistic says what was measured, and its name claims no more** ([README.md#claims](README.md#claims)). Its name survives a reader who knows Nostr: clients send events to relays, relays do not fetch them, a relay may drop what the NIPs let it drop, and one installation is one point of view. A statement that a relay holds, lacks or is late on an event counts only events that the relay was expected to hold: events whose author declares it ([#write-relay-span](#write-relay-span)), inside covered windows, and with removals classed by cause ([#removal-causes](#removal-causes)). Every number has a named denominator, a count of things, shown with it. An author statistic counts authors only ([README.md#vocabulary](README.md#vocabulary)): no kind 1059 event enters it. Words that assert intent or value ("censorship", "mirror", "quality", "cannot be replaced", "dead", "on purpose", "loses data") name no statistic.
 12. **The work follows the change, in bounded slices.** The job of day *d* reads only the events that got a row on day *d*, one slice at a time ([#slices](#slices)); a monthly table is computed one month at a time; a rebuild reads one month at a time, and one table is rebuilt alone. No statement computes over the whole record.
 13. **Rows go in place whole.** A step writes into `<table>_next`, and one statement puts the rows in place ([#in-place](#in-place)): a reader sees the table before or after it, never between.
-14. **The jobs take nothing from the writer or the readers, and freshness is not a goal.** Every job statement has a thread and a memory limit and starts on the governor's go-ahead ([#limits](#limits)). A table can be a day behind, or more while history fills old months; every answer is exact for the `as_of` it names.
+14. **The jobs take nothing from the writer or the readers, and freshness gives way first** ([product.md#principles](product.md#principles), P13). Every job statement has a thread and a memory limit and starts on the governor's go-ahead ([#limits](#limits)). A table can be a day behind, or more while history fills old months; every answer is exact for the `as_of` it names.
 
 Release: v0.4
 
@@ -47,7 +47,7 @@ SELECT intDiv(created_at, 3600) AS h, count() AS n FROM bigbrotr.sightings WHERE
 SELECT intDiv(created_at, 3600) AS h, count() AS n FROM bigbrotr.events    WHERE ins = {d} GROUP BY h ORDER BY h;
 ```
 
-The job packs whole hours into slices, the oldest first, and splits an hour above K by minute, then by second; a second above K is one slice. Each statement of the pass reads one slice `[{a}, {b})`, so its key set holds at most K keys. A key took 150 to 220 B (measured, 4 threads, a month of 29.6 M rows: the pass of 1.32 M keys took 287 MiB in key order and 1.22 GiB with a hash `GROUP BY`). So a history day of 91 M events is 20 to 45 slices, not one set of 13 to 20 GB (estimate).
+The job packs whole hours into slices, the oldest first, and splits an hour above K by minute, then by second; a second above K is one slice. Each statement of the pass reads one slice `[{a}, {b}]`, so its key set holds at most K keys. Both ends are in the slice: a relay can send `created_at` = 2^64 − 1 ([data.md#conventions](data.md#conventions)), and no `UInt64` end is above it. A key took 150 to 220 B (measured, 4 threads, a month of 29.6 M rows: the pass of 1.32 M keys took 287 MiB in key order and 1.22 GiB with a hash `GROUP BY`). So a history day of 91 M events is 20 to 45 slices, not one set of 13 to 20 GB (estimate).
 
 A day costs what it changed. Live data touches the newest one or two months and a few late rows: the late-row test read one month in 0.67 s (measured). A day with rows spread over every month (a history import, from v0.5 every audit day) reads every granule that holds one of its keys, at most the whole `sightings` table: 3.23 G rows in 20.9 s per test corpus day (measured), about 10.5 to 22 min at 10 G events (estimate, linear). The job cannot skip old months: a late row in any month changes its statistics.
 
@@ -90,7 +90,7 @@ CREATE TABLE bigbrotr.day_new (
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 ```
 
-One slice `[{a}, {b})` of the pass. `{keys}` is, in the day job, `AND (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d} AND created_at >= {a} AND created_at < {b})`, and `{new_keys}` the same on the full `events` key with `FROM bigbrotr.events`; a rebuild leaves both out. `mon(t)` is the partition value of [data.md#conventions](data.md#conventions):
+One slice `[{a}, {b}]` of the pass. `{keys}` is, in the day job, `AND (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d} AND created_at >= {a} AND created_at <= {b})`, and `{new_keys}` the same on the full `events` key with `FROM bigbrotr.events`; a rebuild leaves both out. `mon(t)` is the partition value of [data.md#conventions](data.md#conventions):
 
 ```sql
 INSERT INTO bigbrotr.day_pairs
@@ -104,11 +104,11 @@ FROM (SELECT created_at, id,
              minIf(ins, method IN ('live', 'live_auth') AND src = 0) AS ll,
              has({removed_sg}, mon(created_at)) AS readded
       FROM bigbrotr.sightings
-      WHERE created_at >= {a} AND created_at < {b} {keys} AND ins <= {d2}
+      WHERE created_at >= {a} AND created_at <= {b} {keys} AND ins <= {d2}
         AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')   -- pseudo relays
       GROUP BY created_at, id, canon) AS p
 LEFT JOIN (SELECT created_at, id, any(pubkey) AS pubkey FROM bigbrotr.events        -- the authors of the slice
-           WHERE created_at >= {a} AND created_at < {b} {keys} AND ins <= {d2} GROUP BY created_at, id) AS a
+           WHERE created_at >= {a} AND created_at <= {b} {keys} AND ins <= {d2} GROUP BY created_at, id) AS a
        ON a.created_at = p.created_at AND a.id = p.id
 SETTINGS optimize_aggregation_in_order = 1;   -- the pairs stream in the order of the sightings key
 
@@ -121,7 +121,7 @@ SELECT created_at, id, kind, x,
        if(empty(lv), 0, lv[1].4)
 FROM (SELECT created_at, id, any(kind) AS kind, groupArray((mi, fs, fl, relay, ll)) AS ps
       FROM bigbrotr.day_pairs
-      WHERE readded = 0 AND created_at >= {a} AND created_at < {b} GROUP BY created_at, id)
+      WHERE readded = 0 AND created_at >= {a} AND created_at <= {b} GROUP BY created_at, id)
 ARRAY JOIN arrayDistinct(arrayFilter(m -> m BETWEEN {d1} AND {d2}, arrayMap(t -> t.1, ps))) AS x;
 
 -- New in d1..d2: the first body row of the key has ins = fi. Checked on the body store, never on sightings
@@ -134,11 +134,11 @@ FROM (SELECT kind, pubkey, created_at, id, any(content_len) AS content_len, max(
                 argMax(events.tags, events.level), []) AS tgs,
              min(ins) AS fi                                  -- a key stored on an earlier day is not new
       FROM bigbrotr.events
-      WHERE created_at >= {a} AND created_at < {b} {new_keys} AND ins <= {d2}
+      WHERE created_at >= {a} AND created_at <= {b} {new_keys} AND ins <= {d2}
       GROUP BY kind, pubkey, created_at, id
       HAVING fi BETWEEN {d1} AND {d2}) AS e
 LEFT JOIN (SELECT created_at, id, x, fs FROM bigbrotr.day_events
-           WHERE created_at >= {a} AND created_at < {b}) AS de
+           WHERE created_at >= {a} AND created_at <= {b}) AS de
        ON de.created_at = e.created_at AND de.id = e.id AND de.x = e.fi;
 ```
 
@@ -346,7 +346,7 @@ Three tables need the whole set of relays of each event of a month, so one job b
 - It runs for month M on the first closed day after M ends.
 - <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, or `relay_removal_month` that the relays removed at least 1% of the month's pairs since then. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the oldest run first. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that.
 - `overlap` covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)). `seen_only_here` and `replication_month` cover every relay.
-- It reads M in slices of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
+- It reads M in slices `[{a}, {b}]` of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
 - One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)). Every slice reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
 - Each table keeps only its latest state per month (`as_of`), so a request with `as_of` gets `422 invalid-filter` ([api.md#cut](api.md#cut)).
 
@@ -1194,7 +1194,7 @@ SELECT p.1 AS r1, {M} AS month, p.2 AS r2, count() AS n, {d} AS as_of
 FROM (SELECT arrayJoin(arrayFlatten(arrayMap(a -> arrayMap(b -> (a, b), rs), rs))) AS p   -- each pair both ways, and (r, r)
       FROM (SELECT groupUniqArray(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay)) AS rs
             FROM bigbrotr.sightings       -- per event, its canonical relays of the stored set, all sources
-            WHERE created_at >= {s_from} AND created_at < {s_to} AND ins <= {d}
+            WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
               AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
               AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN (SELECT relay FROM top)
             GROUP BY created_at, id))
@@ -1268,7 +1268,7 @@ WITH one AS (
   SELECT created_at, id, any(c) AS relay
   FROM (SELECT created_at, id, kind, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
         FROM bigbrotr.sightings
-        WHERE created_at >= {s_from} AND created_at < {s_to} AND ins <= {d}
+        WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
           AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import'))
   GROUP BY created_at, id
   HAVING uniqExact(c) = 1 AND any(kind) NOT IN (4, 78, 1059, 30078)),  -- restricted kinds: served only to a party
@@ -1329,7 +1329,7 @@ FROM (
   SELECT any(s.kind) AS kind, uniqExact(if(g.grp = 0, s.c, g.grp)) AS k   -- outside the stored set: a group of one
   FROM (SELECT created_at, id, kind, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
         FROM bigbrotr.sightings
-        WHERE created_at >= {s_from} AND created_at < {s_to} AND ins <= {d}
+        WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
           AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')) AS s
   LEFT JOIN groups AS g ON g.relay = s.c
   GROUP BY s.created_at, s.id)
@@ -1558,12 +1558,13 @@ CREATE TABLE bigbrotr.no_holder_left (
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
+-- one slice of month M (monthly job)
 INSERT INTO bigbrotr.no_holder_left
 WITH
   holders AS (SELECT created_at, id, any(kind) AS kind,
                      dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS fs
               FROM bigbrotr.sightings
-              WHERE created_at >= {m_start} AND created_at < {m_end}
+              WHERE created_at >= {a} AND created_at <= {b}
                 AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
               GROUP BY created_at, id, r),
   audits AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, t_from, t_to, ended

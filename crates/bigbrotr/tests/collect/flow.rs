@@ -485,8 +485,8 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
 // request by ids (`Refusal::RateLimitedIds`), whose fetch of its wanted ids is refused, so its session ends `refused`.
 // Hostile: the refusal, the announced ids that are never served, the slow relay. Restricted: a full address. Race: the
 // stop of the relays while a request is out and while 2 dials wait. Source of truth: the pool's own count on
-// `/metrics` (`bb_core_permits_bytes{pool="history"}`) against the bytes of each relay's history requests
-// (`relay_status.credit_bytes`), both in the message of a failure; `sessions FINAL`; the spec rule that a leaked permit
+// `/metrics` (`bb_core_permits_bytes{pool="history"}`) and the bytes that the session of each relay holds
+// (`relay_status.credit_bytes`), both 0, and in the message of a failure with each session; `sessions FINAL`; the spec rule that a leaked permit
 // never returns, so a leak fails at the deadline. On the code before #1878 the 2 waiting dials held 1,250,000 B each,
 // the page reservation of a walk, until the idle sockets closed 600 s later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -585,8 +585,10 @@ async fn history_pool_returns_to_zero() {
             let mut waiting = 0;
             for &r in &full_ids {
                 let s = statuses(&db, r).await;
-                ok += usize::from(s.iter().any(|s| s == "ok"));
-                waiting += usize::from(s == ["open"]);
+                let done = s.iter().any(|s| s == "ok");
+                ok += usize::from(done);
+                // On slow engines the credit can be 0 at first: then a session that ended `budget` comes before it.
+                waiting += usize::from(!done && s.last().is_some_and(|s| s == "open"));
             }
             let failed_fetch: u64 = db
                 .clickhouse()
@@ -640,14 +642,25 @@ async fn history_pool_returns_to_zero() {
             .map(|r| (r.get(0), r.get(1)))
             .collect();
         let pool = now.get(&bytes("history")).copied();
-        if now.get("bb_store_cold_bytes") == Some(&0.0) && pool == Some(0.0) {
+        if now.get("bb_store_cold_bytes") == Some(&0.0) && pool == Some(0.0) && held.is_empty() {
             break;
         }
-        assert!(
-            first.elapsed() < DEADLINE,
-            "history pool {pool:?} B; history bytes by relay {held:?}; full relays {full_ids:?}; log:\n{}",
-            c.log()
-        );
+        if first.elapsed() >= DEADLINE {
+            let sessions: Vec<(u32, u64, String, u64)> = db
+                .clickhouse()
+                .query(
+                    "SELECT relay, id, toString(status), bytes FROM sessions FINAL \
+                     WHERE method IN ('req', 'neg') ORDER BY relay, id",
+                )
+                .fetch_all()
+                .await
+                .unwrap();
+            panic!(
+                "history pool {pool:?} B; history bytes by relay {held:?}; full relays {full_ids:?}; sessions \
+                 (relay, id, status, bytes) {sessions:?}; log:\n{}",
+                c.log()
+            );
+        }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     idle_reads_zero(&c, addr).await;

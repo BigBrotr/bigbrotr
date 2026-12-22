@@ -58,9 +58,10 @@ fn ticking(ms: i64, credit: i64, limit_ms: u64) -> row::Governor {
 // a collect status row 31 s old (a job's tick renews the `governor` row, not the part) fires `RoleDown` and the verdict
 // `fail`, whose reason is `RoleDown` while a `warn` rule fires too; a backup target with the last backup 27 h old fires
 // `BackupLate`; without a target the rule has no row. The rules fed by the `governor` row hold nothing on a row older
-// than 3 ticks: the race of a collect that stopped with the limit high. Source of truth: docs/spec/flow.md#alerts (the
-// conditions with their hold times, the alert state, severity and verdict) and #status (`at_ms` older than 30 s is
-// stale), the rows written here.
+// than 3 ticks: the race of a collect that stopped with the limit high. Credit 0 in the rows of a job for 30 min 10 s
+// after collect stopped is not collect's credit and fires no `HistoryCreditZero`. Source of truth:
+// docs/spec/flow.md#alerts (the conditions with their hold times, "only while collect ticks", the alert state, severity
+// and verdict) and #status (`at_ms` older than 30 s is stale), the rows written here.
 #[tokio::test]
 async fn state_rows_follow_rules() {
     let db = TempDb::new().await;
@@ -159,8 +160,18 @@ async fn state_rows_follow_rules() {
             );
         }
     }
+    // The job goes on alone past the 30 min of `HistoryCreditZero`: its credit 0 is not collect's.
+    let mut now = stopped + 31_000;
+    while now < stopped + 31_000 + 30 * MIN + 10_000 {
+        now += 10_000;
+        let mut job = governor(now, None);
+        job.credit = 0;
+        row::upsert(db.postgres(), &job).await.unwrap();
+        prev = tick(&mut c, &none, &prev, now).await.next;
+        assert_eq!(firing(&prev), ["RoleDown"], "at +{} ms", now - stopped);
+    }
     // collect's last row, itself 31 s old, with credit 0 and the limit high: no rule of the row holds on it.
-    let late = stopped + 100_000;
+    let late = now + 100_000;
     row::upsert(db.postgres(), &ticking(late - 31_000, 0, 15_000))
         .await
         .unwrap();

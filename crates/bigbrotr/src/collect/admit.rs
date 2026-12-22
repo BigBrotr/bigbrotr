@@ -118,11 +118,6 @@ pub(super) enum Toward {
         budget: bool,
         violation: bool,
     },
-    /// A walk of the runner waits for the ids of the spot check of `stretch` (`Handle::check`).
-    Checkpoint {
-        session: SessionId,
-        stretch: Stretch,
-    },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
     End(SessionEnd),
     /// A live recovery of `relay` ended: history asks its asked window (docs/spec/collect.md#recovery-windows).
@@ -130,6 +125,16 @@ pub(super) enum Toward {
         relay: RelayId,
         window: bigbrotr_core::Window,
     },
+}
+
+/// The walk `session` of `relay` waits for the ids of the spot check of `stretch` (`Handle::check`), with what is left
+/// of a page reservation in its hands. It goes to `history::Checker` and not to the runner, whose plan step can take
+/// minutes.
+#[derive(Debug)]
+pub(super) struct SpotCheck {
+    pub(super) session: SessionId,
+    pub(super) relay: RelayId,
+    pub(super) stretch: Stretch,
 }
 
 /// A body that came for a session of the runner: `server` served it, at `at_ms`.
@@ -162,6 +167,7 @@ struct Ending {
 #[derive(Clone)]
 pub(super) struct Hub {
     tx: mpsc::UnboundedSender<Toward>,
+    checks: mpsc::UnboundedSender<SpotCheck>,
     state: Arc<Mutex<HubState>>,
 }
 
@@ -185,16 +191,26 @@ struct HubState {
     /// The void `wanted` rows of each NIP-77 session that failed its checks, with its relay, in id order, until the
     /// runner takes its Tally (`Hub::void`).
     void: HashMap<SessionId, (RelayId, Arc<[EventId]>)>,
+    /// The top of the highest stretch of each walk whose known ids were not read for its spot check
+    /// (`Hub::unproved`), until its end takes it.
+    unproved: HashMap<SessionId, u64>,
 }
 
 impl Hub {
-    pub(super) fn new() -> (Hub, mpsc::UnboundedReceiver<Toward>) {
-        let (tx, rx) = mpsc::unbounded_channel();
+    /// The hub, what it gives the runner, and the checks that it gives `history::Checker`.
+    pub(super) fn new() -> (
+        Hub,
+        mpsc::UnboundedReceiver<Toward>,
+        mpsc::UnboundedReceiver<SpotCheck>,
+    ) {
+        let (tx, toward) = mpsc::unbounded_channel();
+        let (checks_tx, checks) = mpsc::unbounded_channel();
         let hub = Hub {
             tx,
+            checks: checks_tx,
             state: Arc::default(),
         };
-        (hub, rx)
+        (hub, toward, checks)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, HubState> {
@@ -343,8 +359,40 @@ impl Hub {
         }
     }
 
+    /// Gives `check` to `history::Checker` when the runner runs its walk: else nobody waits for it.
+    fn spot_check(&self, check: SpotCheck) {
+        let s = self.state();
+        if !s.closed && s.sessions.contains(&check.session) {
+            // A checker that has ended answers nothing: the stop of the actor ends the walk.
+            let _ = self.checks.send(check);
+        }
+    }
+
+    /// The known ids of a stretch of the walk `session` with the top `top` were not read for its spot check. Said
+    /// before the check is answered, so before the end of the walk, whoever writes it.
+    pub(super) fn unproved(&self, session: SessionId, top: u64) {
+        let mut s = self.state();
+        if s.sessions.contains(&session) {
+            let t = s.unproved.entry(session).or_default();
+            *t = top.max(*t);
+        }
+    }
+
+    /// Takes out of the end `e` of a walk what `unproved` said of it: the walk covers only what lies above that top,
+    /// and is not `ok`.
+    pub(super) fn cut_unproved(&self, e: &mut SessionEnd) {
+        if let Some(top) = self.state().unproved.remove(&e.session)
+            && e.window.t_from < top
+        {
+            e.window.t_from = top.min(e.window.t_to);
+            if e.status == Status::Ok {
+                e.status = Status::Interrupted;
+            }
+        }
+    }
+
     /// The end that the actor reported: `None` when it went to the runner, else the end to write.
-    fn ended(&self, e: SessionEnd) -> Option<SessionEnd> {
+    fn ended(&self, mut e: SessionEnd) -> Option<SessionEnd> {
         let mut s = self.state();
         if !s.sessions.remove(&e.session) {
             return Some(e);
@@ -361,6 +409,8 @@ impl Hub {
                 }
             };
         }
+        drop(s);
+        self.cut_unproved(&mut e);
         Some(interrupted(e))
     }
 }
@@ -670,10 +720,6 @@ struct Stage {
     /// The bytes of the copies in `queue`, `asked` and `waiting`.
     held_bytes: u64,
     sessions: HashMap<SessionId, Open>,
-    /// Copies that the map was asked about, and those whose id it knew: `bb_bigbrotr_dedupe_hit_ratio`. Floats count
-    /// exactly up to 2^53 copies.
-    lookups: f64,
-    hits: f64,
     expired_ms: i64,
     shares: Shares,
     hub: Option<Hub>,
@@ -708,8 +754,6 @@ impl Stage {
             waiting: VecDeque::new(),
             held_bytes: 0,
             sessions: HashMap::new(),
-            lookups: 0.0,
-            hits: 0.0,
             expired_ms: admission.clock.now_ms(),
             shares: admission.shares,
             hub: admission.hub,
@@ -781,8 +825,11 @@ impl Stage {
                 stretch,
                 saturated,
             } => {
-                let stretch = self.stretch(session, stretch, saturated);
-                self.give(session, Toward::Checkpoint { session, stretch });
+                if let Some(check) = self.spot_check(session, stretch, saturated)
+                    && let Some(hub) = &self.hub
+                {
+                    hub.spot_check(check);
+                }
                 Ok(())
             }
             // The have list is sampled here; the gone records of v0.5 come from it too.
@@ -912,6 +959,9 @@ impl Stage {
         if let Some(walked) = open.walked.as_mut() {
             walked.push((copy.event().created_at, copy.event().id));
         }
+        if copy.method() == Method::Live {
+            self.tally.live(copy.recv_ms());
+        }
         let p = Pending {
             hold: open.hold(copy.method()),
             copy,
@@ -919,10 +969,8 @@ impl Stage {
         };
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
-        self.lookups += 1.0;
         let seen = read_map(&self.map).lookup(&p.copy.event().id);
         if let Seen::Known { .. } = seen {
-            self.hits += 1.0;
             return self.write(p, By::Map).await;
         }
         open.pending += 1;
@@ -987,23 +1035,17 @@ impl Stage {
         wanted
     }
 
-    /// The stretch of a spot check of `session`, with the ids that its walk returned in it. Those of the seconds
+    /// The spot check of a stretch of `session`, with the ids that its walk returned in it. Those of the seconds
     /// below it stay: the second at the bottom of a stretch is asked again by the next page, whose copies of it are not
-    /// new (`net::walk::Fate::Seen`), so it is part of the next stretch.
-    fn stretch(
+    /// new (`net::walk::Fate::Seen`), so it is part of the next stretch. An actor opens each session before it reports
+    /// on it.
+    fn spot_check(
         &mut self,
         session: SessionId,
         window: bigbrotr_core::Window,
         saturated: Vec<u64>,
-    ) -> Stretch {
-        let Some(open) = self.sessions.get_mut(&session) else {
-            return Stretch {
-                window,
-                saturated,
-                kinds: None,
-                returned: HashSet::new(),
-            };
-        };
+    ) -> Option<SpotCheck> {
+        let open = self.sessions.get_mut(&session)?;
         let (returned, below): (Vec<_>, Vec<_>) = open
             .walked
             .take()
@@ -1011,12 +1053,16 @@ impl Stage {
             .into_iter()
             .partition(|(at, _)| *at >= window.t_from);
         open.walked = Some(below);
-        Stretch {
-            window,
-            saturated,
-            kinds: open.asked.kinds.clone(),
-            returned: returned.into_iter().map(|(_, id)| id).collect(),
-        }
+        Some(SpotCheck {
+            session,
+            relay: open.relay,
+            stretch: Stretch {
+                window,
+                saturated,
+                kinds: open.asked.kinds.clone(),
+                returned: returned.into_iter().map(|(_, id)| id).collect(),
+            },
+        })
     }
 
     /// The end of a NIP-77 session as its actor reported it (`spot::Verdict`). Its `neg` sightings go to the writer
@@ -1228,8 +1274,7 @@ impl Stage {
         );
         self.metrics.count(result, 1);
         // Before the copy goes: the W that covers it goes after it.
-        self.tally
-            .copy(now, p.copy.recv_ms(), p.copy.method(), by.decided(seen));
+        self.tally.copy(now, p.copy.recv_ms(), by.decided(seen));
         let (id, server, at_ms, session) = (
             p.copy.event().id,
             p.copy.relay(),
@@ -1379,9 +1424,6 @@ impl Stage {
     }
 
     async fn tick(&mut self, now: i64) -> Result<(), Closed> {
-        if self.lookups > 0.0 {
-            self.metrics.dedupe_hit_ratio.set(self.hits / self.lookups);
-        }
         if now - self.expired_ms >= EXPIRE_EVERY_MS {
             write_map(&self.map).expire(now);
             self.expired_ms = now;

@@ -26,6 +26,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
@@ -256,9 +257,9 @@ pub enum Report {
         ms: Option<i64>,
         answer: FirstAnswer,
     },
-    /// With `Shared::evidence`: what one socket part of the actor (live, or history) received in one bucket. The
-    /// live part reports a bucket at its end, the history part at its next message or at the end of its work item;
-    /// each part also at the end of its socket or of the actor. Two reports of one relay and bucket add up.
+    /// With `Shared::evidence`: what one socket part of the actor (live, or history) received in one bucket. Each
+    /// part reports a bucket at its end on the clock of the table, whatever it waits for; the live part also at the end
+    /// of its socket, the history part at the end of a work item. Two reports of one relay and bucket add up.
     Delivered(Delivered),
     SessionOpen(SessionOpen),
     SessionEnd(SessionEnd),
@@ -390,6 +391,40 @@ impl Deliveries {
     /// Unix milliseconds of the end of the bucket that holds counts.
     fn ends_ms(&self) -> Option<i64> {
         self.0.map(|d| d.bucket_ms + BUCKET_MS)
+    }
+}
+
+/// Reports each bucket of `counts` to `sink` at its end on `clock`, beside a part of the actor that counts there and
+/// waits elsewhere (`History::run`). It takes the counts only with a place on the channel in hand, so each count goes
+/// out once, and none is lost when this future drops at a wait. It ends when collect stops.
+async fn report_ends(counts: &watch::Sender<Deliveries>, clock: &dyn Clock, sink: &Sink) {
+    let mut bucket = counts.subscribe();
+    loop {
+        let counted = bucket.wait_for(|d| d.ends_ms().is_some()).await;
+        let Some(ends_ms) = counted.ok().and_then(|d| d.ends_ms()) else {
+            return;
+        };
+        let left = u64::try_from(ends_ms.saturating_sub(clock.unix_ms())).unwrap_or(0);
+        if left > 0 {
+            tokio::select! {
+                () = clock.sleep(Duration::from_millis(left)) => {}
+                // The counts of another bucket.
+                _ = bucket.changed() => {}
+            }
+            continue;
+        }
+        let Ok(place) = sink.reserve().await else {
+            return;
+        };
+        let now_ms = clock.unix_ms();
+        let mut done = None;
+        counts.send_if_modified(|d| {
+            done = d.ended(now_ms);
+            false
+        });
+        if let Some(done) = done {
+            place.send(Report::Delivered(done));
+        }
     }
 }
 
@@ -689,6 +724,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         broad: Arc::new(watch::channel(broad).0),
+        limit_zero_ignored: Arc::new(AtomicBool::new(false)),
         kinds,
         history_kinds,
         skips_stored,
@@ -737,6 +773,9 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
+    /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
+    /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
+    limit_zero_ignored: Arc<AtomicBool>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
@@ -758,6 +797,7 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
+            limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             kinds: Arc::clone(&self.kinds),
             history_kinds: Arc::clone(&self.history_kinds),
             skips_stored: self.skips_stored,
@@ -806,6 +846,9 @@ struct Running {
     skip: Option<Skipped>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
+    /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
+    /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
+    within: Option<Duration>,
     span: Span,
 }
 
@@ -919,6 +962,15 @@ impl Running {
     }
 }
 
+/// The `created_at` of an `EVENT` that passed admission, or whose kind is at `skip`.
+fn created_at(copy: Result<&Admitted, Reject>) -> Option<u64> {
+    match copy {
+        Ok(copy) => Some(copy.event().created_at),
+        Err(Reject::Skipped { created_at, .. }) => Some(created_at),
+        Err(_) => None,
+    }
+}
+
 impl<R> Ctx<R> {
     /// A session that runs and counts from `at` with `access`, with no row of its own yet, no window and no `start`
     /// note; its row notes the kinds of its method (`Running::kinds`).
@@ -964,6 +1016,7 @@ impl<R> Ctx<R> {
             skips_stored: self.skips_stored,
             skip: None,
             sent: None,
+            within: None,
             span,
         }
     }
@@ -1192,8 +1245,7 @@ impl<R: Resolve> Ctx<R> {
 /// The wait for the slot of one request (`Table::request`): `Err` with the pause of the host when it runs.
 type SlotWait = Pin<Box<dyn Future<Output = Result<RequestSlot, Pause>> + Send>>;
 
-/// Sends one request of the actor: a `REQ`, also one that replaces a subscription, a `COUNT`, a `NEG-OPEN`, a `REQ`
-/// by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
+/// Sends one request of the actor: a `REQ`, a `COUNT`, a `NEG-OPEN`, a `REQ` by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
 /// host gave for it, used up by the send (docs/spec/collect.md#req-walk, rule 6). The caller starts its silence clock
 /// after the send: the wait for the slot is not silence. `Err` as `write`.
 pub(super) async fn request(

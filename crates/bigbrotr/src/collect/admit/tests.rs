@@ -297,6 +297,52 @@ async fn sightings_of(db: &TempDb, e: &Event) -> u64 {
         .unwrap()
 }
 
+// Property: a walk of which a stretch was not read for its spot check covers only what lies above the highest such
+// stretch, and is not `ok`, whoever writes its end: the runner (`Hub::cut_unproved`), or the stage once the runner
+// has ended (`Hub::ended`), as when collect stops between the failed read and the end of the walk. An end takes
+// the mark once; a session that the runner does not run gets none. Race: the stop of the runner comes between the
+// two. Source of truth: the window of a walk's row, "the stretch read and checked" (`bigbrotr_net::walk::Outcome`).
+#[test]
+fn unread_check_covers_nothing_across_a_stop() {
+    let (hub, _toward, _checks) = Hub::new();
+    let walk = |id| {
+        let Report::SessionEnd(mut e) =
+            end_with(id, RelayId(1), Method::Req, (0, 1), 0, BTreeMap::new())
+        else {
+            panic!("no end");
+        };
+        e.window = Window {
+            t_from: 100,
+            t_to: 500,
+        };
+        e
+    };
+    for id in [1, 2, 3] {
+        hub.run(SessionId(id), RelayId(1), false);
+    }
+    for (id, top) in [(1, 300), (1, 200), (2, 300), (4, 300)] {
+        hub.unproved(SessionId(id), top);
+    }
+    let read = |e: &SessionEnd| (e.status, e.window.t_from, e.window.t_to);
+    let mut of_runner = walk(1);
+    hub.cut_unproved(&mut of_runner);
+    assert_eq!(read(&of_runner), (Status::Interrupted, 300, 500));
+    let mut again = walk(1);
+    hub.cut_unproved(&mut again);
+    assert_eq!(
+        read(&again),
+        (Status::Ok, 100, 500),
+        "the mark is taken once"
+    );
+
+    hub.close();
+    let of_stage = |id| read(&hub.ended(walk(id)).expect("the stage writes it"));
+    assert_eq!(of_stage(2), (Status::Interrupted, 300, 500));
+    assert_eq!(of_stage(3), (Status::Ok, 100, 500), "every stretch read");
+    assert_eq!(of_stage(4), (Status::Ok, 100, 500), "not of the runner");
+    assert!(hub.state().unproved.is_empty());
+}
+
 // Property: what the history runner attaches to a final row goes to the chain after that row, in this order: the
 // `neg` sighting of each relay that announced a body and did not serve it, then the delete of the body's `wanted`
 // rows of every announcer, then the cursor move. So no cursor and no delete is in an epoch before the row that
@@ -326,7 +372,7 @@ async fn runner_rows_with(provenance: bool) {
         panic!("no copy");
     };
     write_map(&map).enter(&known, 1, Hold::Arrival);
-    let (hub, mut toward) = Hub::new();
+    let (hub, mut toward, _) = Hub::new();
     let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
     // The `wanted` rows as the stage reads them when the row goes: C wrote its row of the first body after the
     // runner asked for it, and the runner's own list of holders is gone from `Body`.
@@ -492,7 +538,7 @@ fn hub_stage_read(
     Hub,
     mpsc::UnboundedReceiver<Toward>,
 ) {
-    let (hub, toward) = Hub::new();
+    let (hub, toward, _) = Hub::new();
     let of_runner = hub.clone();
     let announcers: Announcers = Arc::new(move |ids: Vec<EventId>| {
         let pairs = ids
@@ -2507,7 +2553,7 @@ mod dedupe {
 
     async fn sessions(db: &TempDb, a: RelayId, now: i64, (from, to): (u64, u64)) -> Sessions {
         let clock = Manual::new(now);
-        let (hub, toward) = Hub::new();
+        let (hub, toward, _) = Hub::new();
         let run = Run::start_on(
             db,
             8,
@@ -2727,7 +2773,7 @@ mod dedupe {
         let now = now_ms();
         let clock = Manual::new(now);
         let gate = Arc::new(Semaphore::new(0));
-        let (hub, _toward) = Hub::new();
+        let (hub, _toward, _) = Hub::new();
         let mut run = Run::start_on(
             &db,
             8,
@@ -2773,7 +2819,7 @@ mod dedupe {
         let (a, b) = (RelayId(1), RelayId(2));
         let (items, _chain) = mpsc::channel(64);
         let (cold_tx, cold) = watch::channel(ColdBytes::default());
-        let (hub, _toward) = Hub::new();
+        let (hub, _toward, _) = Hub::new();
         hub.sweep(SessionId(3));
         let admission = Admission {
             cold,

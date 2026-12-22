@@ -1344,24 +1344,96 @@ mod addr {
         assert_eq!(metrics.hosts_paused.get(), 1);
     }
 
-    /// A relay that answers between its refusals to keep its rate: a success starts a new run of refusals at the
-    /// first wait, while a pause that runs stays, and the halved rate does not come back by an answer, only by its
-    /// rise of 1 a minute every 10 min. Source of truth: docs/spec/collect.md#backoff and #limits, by hand.
+    /// A relay that answers between its refusals to keep its rate: the answer leaves a pause that runs as it is, and
+    /// the run of refusals goes on until the host has been quiet for the wait of its last pause, to the millisecond;
+    /// then the next refusal starts at the first wait. A host that answered nothing since its pause began goes on
+    /// with its run, however long ago that was. The halved rate does not come back by an answer, only by its rise of
+    /// 1 a minute every 10 min. Source of truth: docs/spec/collect.md#backoff and #limits, by hand.
     #[test]
     fn answer_between_refusals() {
         let clock = FakeClock::new();
         let (table, _) = table(&clock);
         let r = relay(0, 0);
-        let pause = table.refused(&r, Refusal::Http(429), None, 0);
+        let refused = |own_s| table.refused(&r, Refusal::Http(429), own_s, 0).wait_s;
+        assert_eq!(refused(None), 60);
+        let pause = table.paused(&r);
         table.on_success(&r);
-        assert_eq!(table.paused(&r).map(|p| p.until_ms), Some(pause.until_ms));
+        assert_eq!(table.paused(&r), pause);
         clock.advance(MINUTE);
-        let next = table.refused(&r, Refusal::Http(429), None, 0);
-        assert_eq!(next.wait_s, 60, "a success ends the run");
+        assert_eq!(refused(None), 120, "at the end of the pause");
         assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 4);
-        // Without the success the run goes on: the next refusal doubles.
-        clock.advance(MINUTE);
-        assert_eq!(table.refused(&r, Refusal::Http(429), None, 0).wait_s, 120);
+
+        // The pause of 120 s, then its quiet time less 1 ms.
+        clock.advance(2 * MINUTE);
+        table.on_success(&r);
+        clock.advance(2 * MINUTE - Duration::from_millis(1));
+        assert_eq!(refused(None), 240);
+        // A refusal in the pause makes it longer, to 300 s here; it takes no answer back.
+        table.on_success(&r);
+        clock.advance(2 * MINUTE);
+        assert_eq!(refused(Some(180)), 240);
+        clock.advance(3 * MINUTE + 4 * MINUTE);
+        assert_eq!(refused(None), 60, "240 s after the longer pause");
+        // No answer since that pause began: a refusal in a row, also a day later.
+        clock.advance(24 * HOUR);
+        assert_eq!(refused(None), 120);
+    }
+
+    /// The pause that another role wrote with a longer wait raises the wait of the run: an answer of before it ends
+    /// nothing, and the next refusal doubles that wait. Source of truth: docs/spec/collect.md#backoff, by hand.
+    #[test]
+    fn pause_of_another_role_goes_on_with_its_run() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let r = relay(0, 0);
+        table.on_success(&r);
+        let pause = Pause {
+            until_ms: UNIX0_MS + 1_000,
+            wait_s: 480,
+        };
+        table.pause(&r, pause);
+        clock.advance(Duration::from_secs(1 + 480));
+        assert_eq!(table.refused(&r, Refusal::Http(429), None, 0).wait_s, 960);
+    }
+
+    /// The census counts a run of its own, so its first refusal writes 60 s while collect is at 3,840 s: the wait of
+    /// the run stays, though a request succeeded and half an hour was quiet before that refusal. Once the run ended by
+    /// its quiet time, a pause of 60 s starts the new one. Source of truth: docs/spec/collect.md#backoff, by hand.
+    #[test]
+    fn shorter_pause_of_another_role_keeps_the_run() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let r = relay(0, 0);
+        let secs = Duration::from_secs;
+        let refused = || {
+            let wait_s = table.refused(&r, Refusal::Http(429), None, 0).wait_s;
+            clock.advance(secs(u64::from(wait_s)));
+            wait_s
+        };
+        // The first refusal of the census now, to its end.
+        let census = || {
+            let until_ms = clock.unix_ms() + 60_000;
+            table.pause(
+                &r,
+                Pause {
+                    until_ms,
+                    wait_s: 60,
+                },
+            );
+            assert_eq!(table.paused(&r).unwrap().until_ms, until_ms);
+            clock.advance(secs(60));
+        };
+        let waits: Vec<u32> = (0..7).map(|_| refused()).collect();
+        assert_eq!(waits, [60, 120, 240, 480, 960, 1_920, 3_840]);
+        table.on_success(&r);
+        clock.advance(secs(1_800));
+        census();
+        assert_eq!(refused(), 7_680);
+
+        table.on_success(&r);
+        clock.advance(secs(7_680));
+        census();
+        assert_eq!(refused(), 120);
     }
 
     /// `bb_net_hosts_paused` counts the hosts whose pause runs: a host leaves it at the first call of the table at

@@ -54,7 +54,6 @@ use bigbrotr_store::pg::{CollectLock, SessionIds};
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Hot, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
-use prometheus_client::registry::Registry;
 use sha2::{Digest, Sha256};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -123,7 +122,7 @@ impl From<Error> for Ended {
 
 /// `bigbrotr collect`: exit 0 after SIGTERM once the last epoch is acknowledged; 2 with a file or a schema that is not
 /// valid for it; 1 when the database has another collect or an engine stays unreachable (docs/spec/cli.md#short-commands).
-/// The net and store parts count on `handles`, the handles of the registry that `/metrics` serves.
+/// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let checked = config::check(path, Date::today(), Seeds::load());
     let Some((config, derived)) = checked.valid else {
@@ -276,10 +275,15 @@ async fn run(
             Outcome::Stopped(how) => return Ok(how),
             // Paused: nothing is written until the announcement and the pause of a prune are gone, then the role
             // resumes as after a start.
-            Outcome::Paused => tokio::select! {
-                () = gone_after_free(|| connect(ch, pg)) => {}
-                how = signals.next() => return Ok(how),
-            },
+            Outcome::Paused => {
+                // No tick sets them until the resume: every live copy is acknowledged, and no relay has an actor.
+                handles.bigbrotr.live_lag_seconds.set(0.0);
+                handles.bigbrotr.relays_without_live.set(0);
+                tokio::select! {
+                    () = gone_after_free(|| connect(ch, pg)) => {}
+                    how = signals.next() => return Ok(how),
+                }
+            }
         }
     }
 }
@@ -354,12 +358,9 @@ impl Inputs<'_> {
         // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
         let (neg, neg_rx) = watch::channel(governor::State::START.neg);
         let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
-        // No endpoint serves this registry: the admission metrics count on it until the served registry registers
-        // them (#1329, then #1396).
-        let mut registry = Registry::default();
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
-        let (hub, toward) = admit::Hub::new();
+        let (hub, toward, checks) = admit::Hub::new();
         let board = rows::Board::default();
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
@@ -367,7 +368,7 @@ impl Inputs<'_> {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
             announcers: admit::announcers_of(Arc::clone(&store)),
-            metrics: metrics::register(&mut registry),
+            metrics: handles.admission.clone(),
             queue_max: fallback::BATCH,
             map,
             shares: shares.clone(),
@@ -418,6 +419,7 @@ impl Inputs<'_> {
             pool: pool.clone(),
             net: handles.net.clone(),
             map: map_of_flow,
+            gauges: handles.bigbrotr.clone(),
         };
         let flow = tokio::spawn(
             governed_flow(
@@ -465,7 +467,7 @@ impl Inputs<'_> {
             self.setup.clone(),
         );
         let (runner_stop, runner_stopped) = oneshot::channel();
-        let runner = tokio::spawn(runner.run(runner_stopped));
+        let runner = tokio::spawn(runner.run(runner_stopped, checks));
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
             reports_rx,

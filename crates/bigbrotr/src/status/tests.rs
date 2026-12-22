@@ -258,6 +258,37 @@ fn work_left_from_the_document() {
     assert_eq!(left.doc.roles.collect.unwrap().bottleneck, "sockets");
 }
 
+// Property: with collect stopped, the credit 0 that the tick of a job writes into the row is not read as collect's: a
+// stale part of collect with no stage at its limit gives `none` with no history work left and `sockets` with work left,
+// and the last line of `--stages` says so; the same row with a fresh part and credit 0 gives `permits`. A part exactly
+// 30 s old is fresh, 1 ms more is stale. Source of truth: docs/spec/flow.md#status, "The bottleneck", step 2 ("while
+// the `collect` part is fresh") and step 4, and #governor (the tick of a job: credit 0 and cap 0); the rows written here.
+#[test]
+fn bottleneck_reads_collects_credit_only() {
+    let d = derived();
+    for (age_ms, work_left, want) in [
+        (31_000, false, "none"),
+        (30_001, false, "none"),
+        (31_000, true, "sockets"),
+        (30_000, false, "permits"),
+        (1_000, false, "permits"),
+    ] {
+        let mut p = part(NOW - age_ms);
+        if !work_left {
+            p["relays"]["history_done"] = p["relays"]["history"].clone();
+        }
+        let mut job = governor(NOW, Some(p));
+        (job.credit, job.cap, job.wanted, job.l) = (0, 0, 0, Some(0.0));
+        let v = build(&rows(job), &d, NOW).unwrap();
+        let stages = text::status(&v, Variant::Stages, &PIPE);
+        assert!(
+            stages.ends_with(&format!("bottleneck now: {want}.\n")),
+            "{age_ms} ms, work left {work_left}: {stages}"
+        );
+        assert_eq!(v.doc.roles.collect.unwrap().bottleneck, want);
+    }
+}
+
 /// The relay of the hostile case: a URL with a path, an error text with an escape sequence and a bidirectional
 /// override, and a reject reason key with a control character.
 pub(crate) async fn hostile_relay(db: &TempDb) -> RelayUrl {

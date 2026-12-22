@@ -24,18 +24,34 @@ fn last(engine: &str) -> u32 {
         .unwrap()
 }
 
-/// Removes the newest row of the ClickHouse or the PostgreSQL ledger: the schema of an older binary, as the ledger
-/// tells it. Returns the version now last in that ledger.
+/// Removes the newest row of the ClickHouse or the PostgreSQL ledger: a schema behind this binary, as the ledger tells
+/// it. In ClickHouse the ledger then has the mark of that file, as a `migrate` that stopped before the row leaves it
+/// (docs/spec/data.md#migrations, "Run again"): tables with no row and no mark are a database of another build.
+/// Returns the version now last in that ledger.
 async fn ledger_behind(db: &TempDb, engine: &str) -> u32 {
     let version = last(engine);
     match engine {
-        "clickhouse" => db
-            .clickhouse()
-            .query("DELETE FROM schema_migrations WHERE version = ?")
-            .bind(version)
-            .execute()
-            .await
-            .unwrap(),
+        "clickhouse" => {
+            db.clickhouse()
+                .query("DELETE FROM schema_migrations WHERE version = ?")
+                .bind(version)
+                .execute()
+                .await
+                .unwrap();
+            let file = bigbrotr_store::migrations::CLICKHOUSE
+                .iter()
+                .find(|m| m.version == version)
+                .unwrap();
+            db.clickhouse()
+                .query_raw(&format!(
+                    "ALTER TABLE schema_migrations MODIFY COMMENT 'applying {} {}'",
+                    file.full_name(),
+                    file.sha256()
+                ))
+                .execute()
+                .await
+                .unwrap();
+        }
         _ => {
             db.postgres()
                 .execute(
