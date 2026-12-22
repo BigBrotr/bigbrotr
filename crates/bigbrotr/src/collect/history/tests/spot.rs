@@ -367,17 +367,17 @@ async fn walk_check_unread_covers_nothing() {
     assert_eq!(rows[1].0, "inconsistent");
 }
 
-// spot::walk_check_answered_during_a_plan_step (#1860). Property: a walk that waits for the ids of its spot check gets
-// them while the runner is inside a plan step, so the bytes of its page reservation go back to the history pool however
+// spot::walk_check_answered_during_a_plan_step. Property: a walk that waits for the ids of its spot check gets them
+// while the runner is inside a plan step, so the bytes of its page reservation go back to the history pool however
 // long that step takes. Two paged relays hold 10 events of 2023-11 each. The tap holds the check of each walk of
 // 2023-11: both walks have read their pages and stand on what is left of a reservation. Then a second session takes
 // `LOCK TABLE wanted`, so the plan step stops in the read of the sweep, as it stops in the load of a large window, and
 // the relays stop. The test gives the checks to the stage: the history pool reads 0 while the step still waits on the
 // lock. Hostile: relays that stop while a check waits. Race: the check comes while the runner is in a step. With the
-// lock gone the runner writes both ends `ok` over the whole window. Before the fix the pool kept 1,249,987 B for each
-// walk until the step ended. Source of truth: the pool's own count, against the bytes of each walk
-// (`Status::credit_bytes`) while the checks wait; `pg_locks`, which says that the step waits; `sessions FINAL`, read
-// with SQL of this test; docs/spec/flow.md#idle-pools (no permit is held once no relay can send).
+// lock gone the runner writes both ends `ok` over the whole window. Source of truth: the pool's own count, against the
+// bytes of each walk (`Status::credit_bytes`) while the checks wait; `pg_locks`, which says that the step waits;
+// `sessions FINAL`, read with SQL of this test; docs/spec/flow.md#idle-pools (no permit is held once no relay can
+// send).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn walk_check_answered_during_a_plan_step() {
     let db = TempDb::new().await;
@@ -430,7 +430,8 @@ async fn walk_check_answered_during_a_plan_step() {
     drop(net);
     let pool = role.pool.clone();
     // Each relay has one session, its walk, which holds the reservation of its last page (500 events of 2,500 B) less
-    // the one frame that came for it, `["EOSE","h1"]`. The copies of the pages before go back at their acknowledgement.
+    // the `EOSE` of a subscription id with one digit, 13 B. The copies of the pages before go back at their
+    // acknowledgement.
     let of_walks: BTreeMap<RelayId, u64> = read_actors(&role.actors)
         .iter()
         .map(|(relay, a)| (*relay, a.status().credit_bytes))

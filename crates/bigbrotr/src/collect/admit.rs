@@ -128,7 +128,7 @@ pub(super) enum Toward {
 
 /// The walk `session` of `relay` waits for the ids of the spot check of `stretch` (`Handle::check`), with what is left
 /// of a page reservation in its hands. It goes to `history::Checker` and not to the runner, whose plan step can take
-/// minutes: the walk held those bytes of the history pool until the step ended (#1860).
+/// minutes.
 #[derive(Debug)]
 pub(super) struct SpotCheck {
     pub(super) session: SessionId,

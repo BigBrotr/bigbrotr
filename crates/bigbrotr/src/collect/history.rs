@@ -1419,7 +1419,7 @@ struct Checker {
 }
 
 impl Checker {
-    /// Runs until the last `Hub` is gone; the runner ends it before.
+    /// Runs until the runner ends it.
     async fn run(self, mut checks: mpsc::UnboundedReceiver<SpotCheck>) {
         while let Some(check) = checks.recv().await {
             let ids = match self.ids(&check).await {
