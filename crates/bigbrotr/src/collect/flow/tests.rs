@@ -245,7 +245,7 @@ async fn guard_closes_subscriptions() {
                 let a = actor::spawn(
                     *id,
                     url.clone(),
-                    None,
+                    actor::Stored::default(),
                     shared.clone(),
                     pool.clone(),
                     tap.clone(),
@@ -880,7 +880,7 @@ impl Role {
         let a = actor::spawn(
             relay,
             url.clone(),
-            None,
+            actor::Stored::default(),
             self.shared.clone(),
             self.pool.clone(),
             self.tap.clone(),
@@ -2515,7 +2515,14 @@ async fn bandwidth_caps_history() {
     for i in 0..RELAYS {
         let url = canonical(&format!("ws://r{i}.replay.test:{}", net[i].addr(0).port())).unwrap();
         let relay = RelayId(u32::try_from(i).unwrap() + 1);
-        let a = actor::spawn(relay, url, None, shared.clone(), pool.clone(), sink.clone());
+        let a = actor::spawn(
+            relay,
+            url,
+            actor::Stored::default(),
+            shared.clone(),
+            pool.clone(),
+            sink.clone(),
+        );
         a.history(
             window,
             bigbrotr_core::Class::Paged,

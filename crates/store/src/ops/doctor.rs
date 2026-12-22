@@ -121,9 +121,9 @@ pub struct Data {
 pub struct Invariants {
     /// Event keys `(created_at, id)` of `sightings` with no row in `events`.
     pub sightings_without_event: u64,
-    /// Event keys of `events` with no row in `sightings`. Provenance is `all` at v0.1: the key `provenance` starts at
-    /// v0.3, and with it the periods this check leaves out. From v0.2 a key that an `epoch_journal` row holds after
-    /// the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).
+    /// Event keys of `events` with no row in `sightings`. The insert days that had provenance `off` for any part of
+    /// the day (`config_log`) are left out: collect writes no sighting then. From v0.2 a key that an `epoch_journal`
+    /// row holds after the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).
     pub events_without_sighting: u64,
     /// Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of
     /// coverage that no acknowledged epoch holds.

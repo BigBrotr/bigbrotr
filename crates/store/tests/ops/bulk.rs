@@ -488,3 +488,211 @@ async fn every_bulk_statement_has_an_id() {
         ["backup", "rebuild", "repair", "restore", "scrub", "verify"]
     );
 }
+
+/// A table `src` of the numbers 0 to 999 and an empty table `dst` of the same column, in the database of `db`.
+async fn tables(db: &TempDb) {
+    for sql in [
+        "CREATE TABLE src (n UInt64) ENGINE = MergeTree ORDER BY n",
+        "INSERT INTO src SELECT number FROM numbers(1000)",
+        "CREATE TABLE dst (n UInt64) ENGINE = MergeTree ORDER BY n",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+}
+
+/// The id and the rows written of each finished statement of `db` whose text starts with `start`, in the order of
+/// their end, once there are `n`.
+async fn finished(db: &TempDb, start: &str, n: usize) -> Vec<(String, u64)> {
+    db.query_log(
+        &format!(
+            "SELECT query_id, written_rows FROM system.query_log WHERE type = 'QueryFinish' \
+             AND current_database = ? AND startsWith(query, '{start}') ORDER BY event_time_microseconds"
+        ),
+        n,
+    )
+    .await
+}
+
+/// True when `id` is a bulk id of `db` and `kind`: `bulk:<database>:<kind>.<16 hex digits>`.
+fn bulk_id_of(db: &TempDb, kind: &str, id: &str) -> bool {
+    id.strip_prefix(&format!("{}{kind}.", prefix(db)))
+        .is_some_and(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+// Property (#2137; docs/spec/flow.md#jobs-limits, the door is the one path from `crates/jobs` to ClickHouse): from
+// outside the crate, an `INSERT … SELECT` through `Store::job_query`, with a value bound by the caller, runs with a
+// bulk id of its database and its kind (`bulk:<database>:<kind>.<16 hex digits>`, which `bulk::cancel` finds) and
+// writes the rows of its `SELECT`. Source of truth: `system.query_log` as the admin user, and the test's own count of
+// the source rows that the `SELECT` names.
+#[tokio::test]
+async fn job_query_from_outside() {
+    let db = TempDb::new().await;
+    tables(&db).await;
+    let own: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM src WHERE n % 3 = 0")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(own, 334);
+    db.store()
+        .job_query(
+            "INSERT INTO dst SELECT n FROM src WHERE n % ? = 0",
+            "day_pass.v-1",
+        )
+        .unwrap()
+        .bind(3)
+        .execute()
+        .await
+        .unwrap();
+    let logged = finished(&db, "INSERT INTO dst", 1).await;
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let (id, written) = &logged[0];
+    assert!(bulk_id_of(&db, "day_pass.v-1", id), "{id}");
+    assert_eq!(*written, own);
+    let stored: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM dst")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(stored, own);
+}
+
+// Property (#2137): a `SELECT` through `Store::job_query` returns the rows that the test's own read of the same table
+// gives, in the same order, and runs with a bulk id of its kind. Source of truth: the read of the test's client, and
+// `system.query_log` as the admin user.
+#[tokio::test]
+async fn job_query_select() {
+    let db = TempDb::new().await;
+    tables(&db).await;
+    let got: Vec<u64> = db
+        .store()
+        .job_query("SELECT n FROM src WHERE n >= ? ORDER BY n DESC", "read")
+        .unwrap()
+        .bind(990)
+        .fetch_all()
+        .await
+        .unwrap();
+    let own: Vec<u64> = db
+        .clickhouse()
+        .query("SELECT n FROM src WHERE n >= 990 ORDER BY n DESC")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(own, (990..1000).rev().collect::<Vec<u64>>());
+    assert_eq!(got, own);
+    let logged = finished(&db, "SELECT n FROM src WHERE n >= ", 2).await;
+    let ids: Vec<&String> = logged
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| id.starts_with(&prefix(&db)))
+        .collect();
+    assert_eq!(ids.len(), 1, "{logged:?}");
+    assert!(bulk_id_of(&db, "read", ids[0]), "{}", ids[0]);
+}
+
+// Property (race, #2137): two statements of one kind at once each run with an id of their own; the engine refuses a
+// query whose id runs (code 216), so with one id the second would fail. The first holds until the test kills it.
+// Source of truth: `system.processes` and `system.query_log` as the admin user.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn job_query_same_kind_at_once() {
+    let db = TempDb::new().await;
+    let start = format!("{}same.", prefix(&db));
+    let first = db
+        .store()
+        .job_query(
+            "SELECT count() FROM numbers(600) WHERE sleepEachRow(0.1) = 0 SETTINGS max_block_size = 1",
+            "same",
+        )
+        .unwrap();
+    let (held, (running, second)) = tokio::join!(first.fetch_one::<u64>(), async {
+        let running: String = within("the first statement runs", async {
+            loop {
+                let ids: Vec<String> = db
+                    .clickhouse()
+                    .query("SELECT query_id FROM system.processes WHERE startsWith(query_id, ?)")
+                    .bind(&start)
+                    .fetch_all()
+                    .await
+                    .unwrap();
+                if let Some(id) = ids.into_iter().next() {
+                    break id;
+                }
+            }
+        })
+        .await;
+        let second: u64 = db
+            .store()
+            .job_query("SELECT toUInt64(7)", "same")
+            .unwrap()
+            .fetch_one()
+            .await
+            .unwrap();
+        db.clickhouse()
+            .query("KILL QUERY WHERE query_id = ? SYNC")
+            .bind(&running)
+            .execute()
+            .await
+            .unwrap();
+        (running, second)
+    });
+    assert_eq!(second, 7);
+    let e = held.unwrap_err().to_string();
+    assert!(e.contains("QUERY_WAS_CANCELLED"), "{e}");
+    let logged = finished(&db, "SELECT toUInt64(7)", 1).await;
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(bulk_id_of(&db, "same", &running), "{running}");
+    assert!(bulk_id_of(&db, "same", &logged[0].0), "{logged:?}");
+    assert_ne!(logged[0].0, running);
+}
+
+// Property (hostile input, #2137): a kind with `:` (its ids would not be found by the cancel), an empty kind, a kind
+// with a space, an upper-case letter, a `/` or a non-ASCII letter is refused before any statement exists, with an
+// error that names the kind; no statement of the database runs with a bulk id but the one sent after them with a
+// good kind. Source of truth: `system.query_log` as the admin user, read once the good statement is logged.
+#[tokio::test]
+async fn job_query_kind_refused() {
+    let db = TempDb::new().await;
+    for kind in ["a:b", "", "a b", "A", "a/b", "é"] {
+        let Err(e) = db.store().job_query("SELECT 1", kind) else {
+            panic!("kind {kind:?} taken");
+        };
+        assert!(e.to_string().contains(&format!("{kind:?}")), "{e}");
+        assert_eq!(e.exit_code(), 1, "{e}");
+    }
+    let one: u8 = db
+        .store()
+        .job_query("SELECT 1", "ok")
+        .unwrap()
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(one, 1);
+    let ids: Vec<String> = db
+        .query_log(
+            "SELECT query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND startsWith(query_id, 'bulk:')",
+            1,
+        )
+        .await;
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    assert!(bulk_id_of(&db, "ok", &ids[0]), "{ids:?}");
+}
+
+// Property (restricted, #2137): a store whose ClickHouse URL names no database runs in the default database of its
+// user, whose name the store does not know, so the id of a job statement would name no database that the cancel
+// reads: `job_query` refuses, as a configuration error (exit 2) that names the form of the URL. Source of truth: the URL
+// of the test engine without its database.
+#[tokio::test]
+async fn job_query_needs_a_database() {
+    let db = TempDb::new().await;
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let store = Store::connect(&ch, &db.postgres_url()).await.unwrap();
+    let Err(e) = store.job_query("SELECT 1", "read") else {
+        panic!("a store with no database took a job statement");
+    };
+    assert!(e.to_string().contains("names no database"), "{e}");
+    assert_eq!(e.exit_code(), 2, "{e}");
+}

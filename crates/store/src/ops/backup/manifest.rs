@@ -124,14 +124,17 @@ pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, chain_bad: bo
     }
 }
 
-/// The ids that expiry keeps: every backup at or after `cutoff` (the id of the time 35 days ago; ids sort as times),
-/// the newest whose tag starts with `pre-` (the rollback point of `upgrade`) and the newest with any other tag.
+/// The ids that expiry keeps of the complete backups `manifests`: every backup at or after `cutoff` (the id of the time
+/// 35 days ago; ids sort as times), the newest of all, the newest whose tag starts with `pre-` (the rollback point of
+/// `upgrade`) and the newest with any other tag. The newest is kept at any age: the expiry before a backup runs while
+/// the new one is not complete, and a run that then fails would leave the target with no backup (#2162).
 pub fn kept(manifests: &[Manifest], cutoff: &str) -> BTreeSet<String> {
     let mut keep: BTreeSet<String> = manifests
         .iter()
         .filter(|m| m.id.as_str() >= cutoff)
         .map(|m| m.id.clone())
         .collect();
+    keep.extend(manifests.iter().map(|m| m.id.clone()).max());
     let newest = |pre: bool| {
         manifests
             .iter()
@@ -252,6 +255,19 @@ mod tests {
             .map(str::to_owned)
             .collect();
         assert_eq!(keep, want);
+    }
+
+    // Property (#2162): the newest complete backup is kept at any age, with no tag, also when every backup is older
+    // than the cutoff; no backup gives an empty set. Source of truth: the example ids, sorted by hand.
+    #[test]
+    fn kept_holds_the_newest() {
+        let ms = vec![
+            manifest("2027-01-01T0300Z", None, vec![]),
+            manifest("2027-01-02T0300Z", None, vec![]),
+        ];
+        let keep = kept(&ms, "2027-03-01T0300Z");
+        assert_eq!(keep, BTreeSet::from(["2027-01-02T0300Z".to_owned()]));
+        assert_eq!(kept(&[], "2027-03-01T0300Z"), BTreeSet::new());
     }
 
     // Property: a piece is needed while a kept manifest names it, as its piece or in a chain. Source of truth: two

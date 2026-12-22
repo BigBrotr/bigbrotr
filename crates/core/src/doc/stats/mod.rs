@@ -1,9 +1,8 @@
 //! The statistics documents (docs/spec/api.md#res-stats), one per question: `bigbrotr.stats.<question>/1`. Each
 //! carries the keys of [`Answer`] (how complete its tables are, the cut and the `cite` line); a document whose
-//! numbers depend on what was asked carries its coverage, one item per month (docs/spec/api.md#denominators).
-//! `stats.delay` and the parts of `stats.relay` that read the second set come in v0.5. The analytics documents of
-//! v0.8 carry beside their rows the words of their section: `meaning`, `params` and, for `selective-absence`,
-//! `explanations`.
+//! numbers depend on what was asked carries its coverage, one item per month (docs/spec/api.md#denominators). The
+//! analytics documents of v0.8 carry beside their rows the words of their section: `meaning`, `params` and, for
+//! `selective-absence`, `explanations`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +41,7 @@ macro_rules! sentence {
 
 mod active_authors;
 mod arrival_spread;
+mod delay;
 mod deletion_compliance;
 mod deletions;
 mod events;
@@ -57,6 +57,7 @@ pub use arrival_spread::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem,
     ArrivalSpreadMeaning, KBand, SpreadBounds, SpreadBucket,
 };
+pub use delay::{DelayBucket, DelayFields, Late, StatsDelayDoc, StatsDelayFormat};
 pub use deletion_compliance::{
     DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
     DeletionComplianceItem, DeletionComplianceMeaning,
