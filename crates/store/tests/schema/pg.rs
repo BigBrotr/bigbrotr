@@ -1336,3 +1336,47 @@ async fn alert_rows_of_one_tick() {
         "{read:?}"
     );
 }
+
+// Property: an import run gets an id that fits `sightings.src`: two sessions at once get two ids, a transaction that
+// rolls back gives its id to nobody, the 65,535th id is the last, and the next `nextval` fails, now and at the next
+// try, and never starts again at 1. Source of truth: docs/spec/data.md#small-record ("an installation has at most
+// 65,535 import runs", "never reused") and u16::MAX.
+#[tokio::test]
+async fn import_id_bounds() {
+    let db = TempDb::new().await;
+    let next = |pg| async move {
+        let row = tokio_postgres::Client::query_one(pg, "SELECT nextval('import_id')", &[]).await?;
+        Ok::<i64, tokio_postgres::Error>(row.get(0))
+    };
+    let (other, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let (a, b) = tokio::join!(next(db.postgres()), next(&other));
+    let mut both = [a.unwrap(), b.unwrap()];
+    both.sort_unstable();
+    assert_eq!(both, [1, 2]);
+
+    other.batch_execute("BEGIN").await.unwrap();
+    assert_eq!(next(&other).await.unwrap(), 3);
+    other.batch_execute("ROLLBACK").await.unwrap();
+
+    let last: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT max(nextval('import_id')) FROM generate_series(4, 65535)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(last, i64::from(u16::MAX));
+    for pg in [db.postgres(), &other] {
+        let e = next(pg).await.unwrap_err();
+        assert_eq!(
+            e.code(),
+            Some(&tokio_postgres::error::SqlState::SEQUENCE_GENERATOR_LIMIT_EXCEEDED),
+            "{e}"
+        );
+    }
+}
