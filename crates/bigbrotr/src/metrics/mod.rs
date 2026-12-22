@@ -1,9 +1,7 @@
 //! The metrics of the process (docs/spec/code.md#metrics): one explicit registry, with the sub-registry of each crate
 //! (`bb_core`, `bb_net`, `bb_store`, `bb_census`, `bb_bigbrotr`), the `bb_bigbrotr_*` names of
 //! docs/spec/flow.md#metrics, and the metrics reference that `bigbrotr schema metrics` prints from the HELP lines.
-//! The endpoints are in `serve`. The admission names (`admitted`, `dedupe_hit_ratio`, `fallback_queue`) are
-//! registered once, by `collect/metrics.rs`, with the verdict words of docs/spec/collect.md#verification; the served
-//! registry takes them with #1329.
+//! The endpoints are in `serve`. The names of the admission stage are registered by `collect/metrics.rs`.
 //!
 //! No label value comes from a relay: each label of this crate is an enum of fixed words.
 
@@ -21,6 +19,8 @@ use prometheus_client::registry::Registry;
 
 pub(crate) use serve::serving;
 
+use crate::collect::metrics::AdmitMetrics;
+
 /// The handles that the `register` of each crate returns. Clones count into the same series.
 #[derive(Clone, Debug)]
 pub(crate) struct Handles {
@@ -28,11 +28,8 @@ pub(crate) struct Handles {
     pub(crate) net: bigbrotr_net::metrics::NetMetrics,
     pub(crate) store: bigbrotr_store::metrics::StoreMetrics,
     // The reference needs no placeholder series of this crate: every series exists from the start.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "collect counts into it with #1286")
-    )]
     pub(crate) bigbrotr: BigbrotrMetrics,
+    pub(crate) admission: AdmitMetrics,
     pub(crate) census: bigbrotr_census::metrics::CensusMetrics,
 }
 
@@ -46,6 +43,7 @@ pub(crate) fn registry() -> (Registry, Handles) {
         net: bigbrotr_net::metrics::register(&mut registry),
         store: bigbrotr_store::metrics::register(&mut registry),
         bigbrotr: register(&mut registry),
+        admission: crate::collect::metrics::register(&mut registry),
         census: bigbrotr_census::metrics::register(&mut registry),
     };
     (registry, handles)
@@ -170,16 +168,19 @@ pub(crate) struct SpotLabel {
     pub(crate) result: SpotResult,
 }
 
-/// The handles of the `bb_bigbrotr_*` metrics. Clones count into the same series.
+/// The handles of the `bb_bigbrotr_*` metrics but those of the admission stage. Clones count into the same series. The
+/// tick of collect sets each gauge from its stage summary.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BigbrotrMetrics {
     pub(crate) live_lag_seconds: Gauge<f64, AtomicU64>,
-    pub(crate) spot_checks: Family<SpotLabel, Counter>,
     pub(crate) relays_without_live: Gauge,
-    pub(crate) clock_offset_seconds: Gauge<f64, AtomicU64>,
+    pub(crate) dedupe_hit_ratio: Gauge<f64, AtomicU64>,
+    /// At 0 until the checks count into it (#586).
+    pub(crate) spot_checks: Family<SpotLabel, Counter>,
 }
 
-/// Registers every `bb_bigbrotr_*` metric but the admission ones and returns the handles. One call per registry.
+/// Registers every `bb_bigbrotr_*` metric but those of the admission stage and returns the handles. One call per
+/// registry.
 /// Each series of a family exists from the start at 0, so a scrape lists every name and a rate has its first point.
 pub(crate) fn register(registry: &mut Registry) -> BigbrotrMetrics {
     let m = BigbrotrMetrics::default();
@@ -188,6 +189,8 @@ pub(crate) fn register(registry: &mut Registry) -> BigbrotrMetrics {
             let _ = m.spot_checks.get_or_create(&SpotLabel { kind, result });
         }
     }
+    // As in the stage summary: no copy needed a read while none came.
+    m.dedupe_hit_ratio.set(1.0);
     let r = registry.sub_registry_with_prefix("bb_bigbrotr");
     r.register(
         "live_lag_seconds",
@@ -195,19 +198,19 @@ pub(crate) fn register(registry: &mut Registry) -> BigbrotrMetrics {
         m.live_lag_seconds.clone(),
     );
     r.register(
-        "spot_checks",
-        "Spot checks of the claims of relays, by kind and result",
-        m.spot_checks.clone(),
-    );
-    r.register(
         "relays_without_live",
         "Listed relays outside the live budget, collected by the daily req revisit",
         m.relays_without_live.clone(),
     );
     r.register(
-        "clock_offset_seconds",
-        "Offset of the clock of this host from network time",
-        m.clock_offset_seconds.clone(),
+        "dedupe_hit_ratio",
+        "The share of copies of known ids that the dedupe map answered without a read of the engine, since the start of collect",
+        m.dedupe_hit_ratio.clone(),
+    );
+    r.register(
+        "spot_checks",
+        "Spot checks of the claims of relays, by kind and result",
+        m.spot_checks.clone(),
     );
     m
 }
@@ -604,11 +607,11 @@ mod tests {
                 labels += 1;
             }
         }
-        // 5 x 3 spot checks with two labels each; one answer; one table in each of the two
+        // 5 x 3 spot checks with two labels each; the 12 verdicts of admission; one answer; one table in each of the two
         // table families; one step on each of the 13 bucket samples, the sum and the count of the chain histogram;
         // one pool in each of the two permit families; one method of the received bytes; one socket state; one state
         // and health of the census relays.
-        assert_eq!(labels, 15 * 2 + 1 + 2 + (13 + 2) + 2 + 1 + 1 + 2);
+        assert_eq!(labels, 15 * 2 + 12 + 1 + 2 + (13 + 2) + 2 + 1 + 1 + 2);
     }
 
     // Property: the registry that `/metrics` serves and the one that the reference reads hold the same metrics of the
@@ -626,6 +629,7 @@ mod tests {
             "bb_net_requests",
             "bb_store_parts_max",
             "bb_bigbrotr_live_lag_seconds",
+            "bb_bigbrotr_admitted",
             "bb_census_canary_ok",
         ] {
             assert!(served.iter().any(|n| n == name), "{name}: {served:?}");

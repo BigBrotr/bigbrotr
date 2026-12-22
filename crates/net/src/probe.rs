@@ -9,14 +9,14 @@ use crate::neg::{FRAME_MAX, FRAME_MIN};
 /// The page of a relay until a walk measures a lower cut (docs/spec/collect.md#class, start value).
 pub const PAGE_START: u32 = 500;
 
-/// The result of the probe, which the actor keeps in RAM: `page` follows each walk's measured page, and
+/// The result of the probe, which the actor keeps in RAM: a walk lowers `page` to the cut that it measures, and
 /// `frame_limit` halves after a close or a `NOTICE` right after one of our NIP-77 frames, until the next probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Probe {
     pub class: Class,
     /// Step 1 got `CLOSED auth-required:` or `restricted:`.
     pub auth_required: bool,
-    /// The page of the walks.
+    /// The page of the walks and of the live recovery.
     pub page: u32,
     /// The largest negentropy frame of the client, in bytes before hex.
     pub frame_limit: u32,
@@ -28,7 +28,7 @@ pub struct Probe {
 /// How step 1, `REQ {"limit":0}`, ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Live {
-    /// `EOSE` arrived: the step passed.
+    /// The step passed: `EOSE` arrived, or an event came and the 30 s of the step passed.
     Eose,
     /// `CLOSED auth-required:` or `restricted:`.
     AuthRequired,
@@ -94,11 +94,10 @@ impl Step {
 /// How a `REQ` step ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
+    /// `EOSE`; at step 1 also the end of its 30 s once an event came.
     Eose,
     /// `CLOSED`; `access`: its prefix is `auth-required:` or `restricted:`. Its text is relay data and is not kept.
-    Closed {
-        access: bool,
-    },
+    Closed { access: bool },
     /// No end came: silence, the socket closed, a message above the limit.
     Lost,
     /// Invalid events ended the request by the 1% rule (docs/spec/collect.md#verification).
@@ -191,8 +190,8 @@ impl Answers {
 /// Step 5 (docs/spec/collect.md#class): step 2 passed → `nip77`; else step 3 passed → `paged`; else `live`. An id
 /// served at step 4, after an empty step 3, flags `broad filters refused`. The frame limit is the largest frame of
 /// step 2, held between `FRAME_MIN` (the smallest the negentropy reference takes) and `FRAME_MAX` (the strfry frame).
-/// `page` is the page known so far: the probe does not measure it, a walk does.
-pub fn classify(answers: &Answers, page: u32) -> Probe {
+/// `page` is `PAGE_START`: the probe does not measure it, and a real cut shows again at the first short page of a walk.
+pub fn classify(answers: &Answers) -> Probe {
     let class = if answers.nip77.is_some() {
         Class::Nip77
     } else if answers.history == History::Passed {
@@ -204,7 +203,7 @@ pub fn classify(answers: &Answers, page: u32) -> Probe {
     Probe {
         class,
         auth_required: answers.live == Live::AuthRequired,
-        page,
+        page: PAGE_START,
         frame_limit: u32::try_from(largest).unwrap_or(u32::MAX),
         broad_filters_refused: answers.history == History::Empty(Some(true)),
     }

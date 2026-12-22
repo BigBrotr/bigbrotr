@@ -21,13 +21,13 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 1. Reads `gh issue view <each> --comments`. One bundle = the branch of the start line (pushed by an earlier run, else new, named after the first) = one PR = one review = one train entry.
 2. Makes it work end to end, then right: tests on real engines, clean code.
-3. Runs `tools/gate fast` and every test of each crate the change touches (the command: `implementer.md`), never `tools/gate full` (the train does); reads its whole diff (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration, a shorter way to the same result), fixes what it finds; pushes once.
+3. Runs `tools/gate fast` and the tests of its change, never `tools/gate full` (the train does); reads its whole diff (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration, a shorter way to the same result), fixes what it finds; pushes once.
 4. Opens the PR (`--body-file`): one `Closes #N` line per issue, the boxes of each, ticked with evidence (a box that names `tools/gate full`: the output of the tests it names, and "full gate: the train runs it"); an open box names its leftover issue; a "Spec change:" line per changed spec section.
 5. Work beyond boxes, lane or locks: end and say so.
 
 ## Hard rules
 
-- Nothing without a wave issue. New work enters only for a red `dev`, a security or correctness defect (label `correctness`), or a change that an issue waits for; else a finding line on "Hardening v1.0: <lane>" (with none: on "Close"), or a one-sentence `later` issue.
+- Nothing without a wave issue. New work enters only for a red `dev`, a security or correctness defect (label `correctness`), or a change that an issue waits for; else a one-sentence `later` issue. A small finding: repaired in its PR, else a line on its lane's unstarted gaps issue, else "Hardening v1.0: <lane>" (none: "Close").
 - One cause, one issue: before `gh issue create`, search the open issues for its test or symbol; a match: comment there.
 - Never edit an issue after work starts. Never drop a leftover (`.claude/agents/implementer.md`, step 4).
 - Never relax a criterion or weaken a test. A check looks wrong: say so in the PR.
@@ -56,7 +56,7 @@ Only in the phase `build` (`tools/project.json`; `DECISIONS.md`, "Build first, h
 
 | Rule | Replaces in the playbook |
 |---|---|
-| One PR = a bundle of up to 12 issues and 16 boxes in the lanes of its first, of one stage, no line limit | rule 7: under 400 lines |
+| One PR = a bundle of up to 12 issues and 16 boxes in the lanes of its first, no line limit | rule 7: under 400 lines |
 | A fresh reviewer reads every PR and every commit after the last "Review:"; escalation: the rule in `DECISIONS.md` | rule 14: by risk; round 4 goes to the plan |
 | Stages v0.1 to v0.10, then v1.0 "validate"; no patch release but a serious security or data-loss fix from v1.0 | rule 19: any version |
 | Build first, harden after: no close or tag per stage; one close, of v1.0 | rule 16: a close pass at each milestone |

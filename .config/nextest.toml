@@ -34,9 +34,8 @@ test-group = "server-global"
 # memory of the host: one such test is several server processes, and each waits for its servers with a time limit.
 # Measured on hosted runners (4 cores, 2026-12-20), the seconds of cli::restore_sets_each_user_from_its_file and of
 # install::install_failure_keeps_the_old_stack: 168 and 87 with no group (8 tests at a time, run 50659198376), 65
-# and 28 one at a time (run 50660402627), 58 and 24 two at a time (run 50661960866). Two at a time: one at a time
-# the tests of the group wait behind postgres::tcp_answers_right_after_up_wait, which starts 120 PostgreSQL servers
-# and takes 137 to 262 s.
+# and 28 one at a time (run 50660402627), 58 and 24 two at a time (run 50661960866). Two at a time: these two are no
+# slower than alone, and one long test does not hold back the rest of the group.
 # The whole binary is in the group: its other tests take milliseconds, and a new deploy test is in the group at
 # once. priority: the group starts first, beside the other tests; in the order of the names it would start late and
 # run on alone after the last other test.

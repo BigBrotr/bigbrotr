@@ -1,8 +1,24 @@
 -- online
--- The v0.1 tables of the record: events, sightings, sessions, relays, config_log, and the locators id_index and
--- tags; the user collect. The DDL is the one of docs/spec/data.md, without the database name: migrate runs each
--- statement in the database of its engine URL (bigbrotr in an installation, t_<unix>_<random> in a test).
--- Each statement is safe to run again: a migrate that stopped half way runs the whole file again on its next start.
+-- The whole ClickHouse schema (docs/spec/data.md#fold): the record tables and the locators, the relay map, the
+-- census record, the statistics tables, the SQL users with their grants, the limits of reader, and the views of bb.
+-- Until the tag 0.10.0 a schema change edits this file in place, with the DDL of docs/spec/ and SCHEMA.md: no second
+-- file, and no ALTER TABLE, DROP or RENAME. migrate refuses a database that an earlier content of this file made, and
+-- it is built again.
+-- A table name has no database: migrate runs each statement in the database of its engine URL (bigbrotr in an
+-- installation, t_<unix>_<random> in a test) and puts that name in place of every bigbrotr. of a statement, so the
+-- source query of the dictionary reads the table of its own database. The views go to bb, which in a test database D
+-- is D itself with the prefix bb_ (D.bb_event), so that the drop of D removes them and their grants.
+-- {password:String} is the password of the engine URL; the user step of migrate then sets the one of each secret
+-- file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host: migrate writes it into the text,
+-- because the engine takes no query parameter in a SETTINGS clause.
+-- Each statement is safe to run again: ClickHouse has no transaction, so a migrate that stopped half way runs the
+-- whole file again on its next start. The users, the settings profiles, the resource and the workloads belong to the
+-- whole server, and every test database runs this file on the shared engines: each of their statements gives its
+-- object the definition of this file on a server that has another one, and takes nothing from another database
+-- (docs/spec/data.md#global-objects, docs/spec/code.md#isolation).
+
+-- The record: events, sightings, sessions, relays, config_log, and the locators id_index and tags
+-- (docs/spec/data.md).
 
 CREATE TABLE IF NOT EXISTS events (
   kind        UInt16               CODEC(ZSTD(3)),
@@ -49,7 +65,6 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
          storage_policy = 'record';
 
--- compared (v0.5) and missing_known (v0.3) are additive columns of later files.
 CREATE TABLE IF NOT EXISTS sessions (
   id      UInt64 CODEC(LZ4),                        -- PostgreSQL sequence session_id, never reused
   relay   UInt32 CODEC(LZ4),
@@ -71,10 +86,24 @@ CREATE TABLE IF NOT EXISTS sessions (
   tls     Enum8('none' = 0, 'verified' = 1) CODEC(LZ4), -- ws, or wss with a valid chain
   status  Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
-                'budget' = 9, 'inconsistent' = 10) CODEC(LZ4)
+                'budget' = 9, 'inconsistent' = 10) CODEC(LZ4),
+  missing_known UInt64 DEFAULT 0 CODEC(LZ4)         -- req: known ids of the walked stretches that the walk did not return (v0.3)
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (relay, method, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- One row per ok audit session (neg, anonymous or auth) that found a horizon; empty until the audit
+CREATE TABLE IF NOT EXISTS retention (
+  relay   UInt32         COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
+  at      DateTime64(3)  COMMENT 'End of the session.' CODEC(ZSTD(3)),
+  session UInt64         COMMENT 'sessions.id of the audit session.' CODEC(ZSTD(3)),
+  access  Enum8('anon' = 1, 'auth' = 2) COMMENT 'Access of the session.' CODEC(LZ4),
+  t_from  UInt64         COMMENT 'Start of the audited window.' CODEC(ZSTD(3)),
+  t_min   UInt64         COMMENT 'The relay holds nothing with created_at in [t_from, t_min).' CODEC(ZSTD(3)),
+  n       UInt64         COMMENT 'Ids of the local set in [t_from, t_min): gone since the last horizon.' CODEC(ZSTD(3))
+) ENGINE = MergeTree ORDER BY (relay, at)
+SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
+         fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE IF NOT EXISTS relays (
   id           UInt32 CODEC(LZ4),
@@ -118,6 +147,516 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
 ORDER BY (name, value, created_at, kind, pk4, id4)
 SETTINGS storage_policy = 'derived';
 
+-- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_canon with its
+-- dictionary canon, samples, the prune log, the import runs, and the checkpoint of the derived tables
+-- (docs/spec/data.md, docs/spec/statistics.md#checkpoint).
+
+CREATE TABLE IF NOT EXISTS by_time (                  -- feed of a kind, newest first
+  kind       UInt16         CODEC(ZSTD(3)),
+  created_at UInt64         CODEC(Delta, ZSTD(3)),
+  id8        FixedString(8) CODEC(ZSTD(3)),
+  pk4        FixedString(4) CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree
+ORDER BY (kind, created_at, id8, pk4)
+SETTINGS index_granularity = 1024, storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author, newest first
+  pk8        FixedString(8) CODEC(ZSTD(3)),
+  created_at UInt64         CODEC(Delta, ZSTD(3)),
+  kind       UInt16         CODEC(ZSTD(3)),
+  id8        FixedString(8) CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree
+ORDER BY (pk8, created_at, kind, id8)
+SETTINGS index_granularity = 1024, storage_policy = 'derived';
+
+-- Body rows in acknowledged order: written in the step of events, so synced like a record table
+CREATE TABLE IF NOT EXISTS by_arrival (
+  epoch      UInt64         COMMENT 'Number of the batch that acknowledges the row.' CODEC(Delta, ZSTD(3)),
+  id8        FixedString(8) COMMENT 'First 8 bytes of the event id.' CODEC(ZSTD(3)),
+  kind       UInt16         COMMENT 'Event kind.' CODEC(ZSTD(3)),
+  created_at UInt64         COMMENT 'created_at of the event.' CODEC(ZSTD(3)),
+  pk4        FixedString(4) COMMENT 'First 4 bytes of the author.' CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree
+ORDER BY (epoch, id8, kind, created_at, pk4)
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+         storage_policy = 'derived';
+
+-- One row per change: from version `version` on, address `relay` counts as `canonical`
+CREATE TABLE IF NOT EXISTS relay_canon (
+  relay     UInt32 CODEC(LZ4),
+  canonical UInt32 CODEC(LZ4),              -- = relay when the address is not an alias
+  version   UInt32 CODEC(LZ4),              -- map version; +1 at each reload that changes a row
+  at        DateTime64(3) CODEC(LZ4),
+  reason    LowCardinality(String) CODEC(LZ4) -- e.g. 'alias-test', 'alias-retest', 'import:12', 'operator'
+) ENGINE = MergeTree ORDER BY (relay, version)   -- every version stays
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- The loaded map: an address without a row is its own canonical relay. The source user canon_loader is defined in
+-- deploy/clickhouse/users.d, never here. OR REPLACE, as for a view: a dictionary holds no row of the record, and a
+-- run again leaves exactly the definition of this file, never an older one.
+CREATE OR REPLACE DICTIONARY canon (relay UInt64, canonical UInt32)   -- a simple dictionary key is UInt64
+PRIMARY KEY relay
+SOURCE(CLICKHOUSE(USER 'canon_loader'
+                  QUERY 'SELECT toUInt64(relay), argMax(canonical, version) FROM bigbrotr.relay_canon GROUP BY relay'))
+-- LIFETIME(0): the dictionary never reloads by itself.
+LAYOUT(HASHED()) LIFETIME(0);
+
+CREATE TABLE IF NOT EXISTS samples (
+  relay      UInt32          CODEC(ZSTD(3)),   -- the address asked, as sessions.relay
+  session    UInt64          CODEC(ZSTD(3)),   -- sessions.id of the session that sampled the id
+  id         FixedString(32) CODEC(ZSTD(3)),
+  created_at UInt64          CODEC(ZSTD(3)),   -- of the event, for joins on the sightings key head
+  kind       UInt16          CODEC(ZSTD(3)),
+  claim      Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4) CODEC(LZ4),
+  outcome    Enum8('served' = 1, 'not_served' = 2, 'not_checkable' = 3) CODEC(LZ4),
+  asked_at   DateTime64(3)   CODEC(ZSTD(3)),   -- the last request for the id
+  ins        UInt16          CODEC(ZSTD(3))    -- insert day of the epoch that wrote the row
+) ENGINE = ReplacingMergeTree
+PARTITION BY toYYYYMM(asked_at)
+ORDER BY (relay, session, id)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- One row per prune or keep action; a new version of the row after each step
+CREATE TABLE IF NOT EXISTS prune_log (
+  id         UInt64 CODEC(LZ4),            -- one above every id here, taken under the job lock prune
+  at         DateTime64(3) CODEC(LZ4),     -- start of the action
+  what       Enum8('months' = 1, 'provenance' = 2, 'kind' = 3, 'author' = 4, 'id' = 5,
+                   'keep' = 6, 'import' = 7, 'level' = 8) CODEC(LZ4),
+  arg        String CODEC(ZSTD(3)),        -- months, kind list, pubkey, id list, import id or target level, as JSON
+  tables     Array(LowCardinality(String)) CODEC(LZ4),
+  state      Enum8('running' = 1, 'done' = 2) CODEC(LZ4),
+  step       UInt8 CODEC(LZ4),             -- the last step finished: 0 to 3
+  rows       UInt64 CODEC(LZ4),            -- rows removed, counted as each step ends
+  updated    DateTime64(3) CODEC(LZ4)      -- the version: the time this row was written
+) ENGINE = ReplacingMergeTree(updated) ORDER BY id
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- The keys of the events that one prune action removes, written before any delete
+CREATE TABLE IF NOT EXISTS prune_keys (
+  run        UInt64,                       -- prune_log.id
+  created_at UInt64           CODEC(Delta, ZSTD(3)),
+  id         FixedString(32)  CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
+SETTINGS storage_policy = 'derived';
+
+-- One row per import run
+CREATE TABLE IF NOT EXISTS imports (
+  id        UInt16 COMMENT 'The src value of its sightings: the PostgreSQL sequence import_id, never reused.' CODEC(LZ4),
+  job       UInt64 COMMENT 'The PostgreSQL job id (job name import:<id>).' CODEC(LZ4),
+  source    String COMMENT 'What was imported, such as jsonl:v0l-2026-03 or export:<name>.' CODEC(LZ4),
+  format    Enum8('jsonl' = 1, 'export' = 2) COMMENT 'Format of the source.' CODEC(LZ4),
+  relay     UInt32 COMMENT 'Pseudo relay of the source; 0 when every row names a real address.' CODEC(LZ4),
+  alias_map String COMMENT 'Name of the alias decisions the import brought, such as export:<name>:canon-14; empty: none.' CODEC(LZ4),
+  started   DateTime64(3) COMMENT 'Start of the run.' CODEC(LZ4),
+  ended     DateTime64(3) COMMENT 'End of the run; the version of the row.' CODEC(LZ4),
+  events    UInt64 COMMENT 'Events written.' CODEC(LZ4),
+  sightings UInt64 COMMENT 'Sightings written.' CODEC(LZ4),
+  not_verifiable UInt64 COMMENT 'lean and meta rows imported as the source states them: no id or signature check.' CODEC(LZ4),
+  rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4)
+) ENGINE = ReplacingMergeTree(ended) ORDER BY id
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- A copy of the checkpoint of each derived table, for SQL readers; PostgreSQL derived is the authority
+CREATE TABLE IF NOT EXISTS derived_state (
+  tbl      LowCardinality(String),
+  done_ins UInt16,
+  epoch    UInt32,
+  canon    UInt32,                         -- relay map version the table was built with
+  canon_removed UInt32,                    -- oldest map version of the rows kept for removed months; 0: none
+  kept_months Array(UInt32),               -- months (YYYYMM) a monthly job keeps because their source was removed
+  state    Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3),
+  updated  DateTime64(3)
+) ENGINE = ReplacingMergeTree(updated) ORDER BY tbl
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+
+-- The census record: hosts, the relay_state_log copy, rounds, checks, and the derived relay_latest
+-- (docs/spec/data.md#relays, #census-tables, #census-derived).
+
+CREATE TABLE IF NOT EXISTS hosts (
+  id      UInt32 CODEC(LZ4),
+  name    String CODEC(LZ4),               -- lower case, IDN in punycode
+  network Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4) CODEC(LZ4)
+) ENGINE = ReplacingMergeTree ORDER BY id
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- Copy of the PostgreSQL relay_state_log: one row per change of state, health or round outcome
+CREATE TABLE IF NOT EXISTS relay_state_log (
+  relay      UInt32 CODEC(LZ4),
+  at         DateTime64(3) CODEC(LZ4),
+  from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
+  to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
+  health     Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) CODEC(LZ4), -- after the change
+  round_outcome Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3,
+                      'refused' = 4, 'unknown' = 5) CODEC(LZ4), -- '' when no round wrote the row
+  alias_of   UInt32 CODEC(LZ4),            -- 0 unless to_state = 'alias'
+  reason     LowCardinality(String) CODEC(LZ4), -- closed list with round 0: docs/spec/data.md#relays
+  round      UInt32 CODEC(LZ4)             -- 0 when not from a census round
+) ENGINE = MergeTree ORDER BY (relay, at)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS rounds (
+  round    UInt32 CODEC(LZ4),
+  monitor  UInt16 CODEC(LZ4),                   -- vantage id of this census: 1 (one census per database)
+  started  DateTime64(3) CODEC(LZ4),
+  finished DateTime64(3) CODEC(LZ4),
+  canary   Enum8('ok' = 1, 'fail' = 2) CODEC(LZ4),
+  status   Enum8('ok' = 1, 'unknown' = 2) CODEC(LZ4), -- unknown: the canary failed; nothing is relay evidence
+  subjects UInt32 CODEC(LZ4),
+  families Enum8('' = 0, 'v4' = 4, 'v6' = 6, 'v4v6' = 10) CODEC(LZ4), -- address families whose canary passed
+  vantage  LowCardinality(String) CODEC(LZ4),   -- 2-character geohash of the vantage; '' = unknown or turned off
+  vantage_asn Nullable(UInt32) CODEC(LZ4)       -- AS number of the egress address (asn_database); never the address
+) ENGINE = MergeTree ORDER BY round
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- One row per check per subject per round; v0.3 writes open, read and live, the other types are v0.5
+CREATE TABLE IF NOT EXISTS checks (
+  type   Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5,
+               'dns' = 6, 'ssl' = 7, 'net' = 8, 'geo' = 9, 'stored' = 10, 'retained' = 11,
+               'live' = 12) CODEC(LZ4),          -- live: written by collect only
+  host   UInt32 CODEC(LZ4),                      -- always set
+  relay  UInt32 CODEC(LZ4),                      -- 0 for host and address checks (dns, ssl, net, geo)
+  at     DateTime64(3) CODEC(LZ4),               -- start of the check
+  port   UInt16 CODEC(LZ4),                      -- ssl: the port of the handshake; 0 otherwise
+  round  UInt32 CODEC(LZ4),                      -- 0 for a row of collect
+  monitor UInt16 CODEC(LZ4),                     -- vantage id of this census
+  method UInt8 CODEC(LZ4),                       -- census from 1 (census-v1 = 1), collect from 128 (collect-v1 = 128)
+  status Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) CODEC(LZ4),
+  reason Enum8('' = 0, 'timeout' = 1, 'dns' = 2, 'port-closed' = 3, 'unreachable' = 4, 'tls' = 5,
+               'http' = 6, 'protocol' = 7, 'auth-required' = 8, 'payment-required' = 9, 'pow' = 10,
+               'restricted' = 11, 'blocked' = 12, 'rate-limited' = 13, 'invalid' = 14,
+               'duplicate' = 15, 'error' = 16, 'disabled' = 17, 'not-applicable' = 18,
+               'no-database' = 19, 'dependency' = 20, 'monitor' = 21, 'missing' = 22,
+               'replaced' = 23, 'after-auth' = 24, 'blocked-address' = 25, 'mute' = 26,
+               'unsupported' = 27) CODEC(LZ4), -- the closed list of census.md#check-result
+  reason_text LowCardinality(String) CODEC(LZ4), -- raw text, URL and IP replaced, at most 200 chars
+  http_status Nullable(UInt16) CODEC(LZ4),
+  ms          Nullable(UInt32) CODEC(LZ4),       -- the time of the check; open: TCP connect start to upgrade (no DNS)
+  dns_ms      Nullable(UInt32) CODEC(LZ4),       -- open: the phases; NULL when not reached or not used
+  tcp_ms      Nullable(UInt32) CODEC(LZ4),
+  tls_ms      Nullable(UInt32) CODEC(LZ4),
+  upgrade_ms  Nullable(UInt32) CODEC(LZ4),
+  family      Nullable(Enum8('v4' = 4, 'v6' = 6)) CODEC(LZ4),
+  ip          Nullable(IPv6) CODEC(LZ4),         -- address used (v4 mapped)
+  tcp_v4      Enum8('' = 0, 'ok' = 1, 'not-tried' = 2, 'timeout' = 3, 'port-closed' = 4,
+                    'unreachable' = 5, 'monitor' = 6) CODEC(LZ4), -- open of the census: TCP outcome per family;
+  tcp_v6      Enum8('' = 0, 'ok' = 1, 'not-tried' = 2, 'timeout' = 3, 'port-closed' = 4,
+                    'unreachable' = 5, 'monitor' = 6) CODEC(LZ4), -- '' = no address of that family
+  cdn         LowCardinality(String) CODEC(LZ4), -- open: provider when the address is in the CDN ranges; '' otherwise
+  host_sockets UInt16 CODEC(LZ4),                -- open: sockets of this installation open to the host at the start
+  retry_after LowCardinality(Nullable(String)) CODEC(LZ4), -- open, answer other than 101: kept headers, at most 64 chars
+  cf_mitigated LowCardinality(Nullable(String)) CODEC(LZ4),
+  via         LowCardinality(Nullable(String)) CODEC(LZ4),
+  auth_challenge UInt8 CODEC(LZ4),               -- read: 1 when an AUTH challenge arrived
+  events      Nullable(UInt32) CODEC(LZ4),       -- read: events before EOSE; live: EVENT messages in the bucket
+  last_at     Nullable(DateTime64(3)) CODEC(LZ4), -- live: last message or pong of the bucket (at = the first)
+  doc         Nullable(FixedString(32)) CODEC(LZ4), -- nip11: sha256 of the raw body -> docs
+  doc_norm    Nullable(FixedString(32)) CODEC(LZ4), -- nip11: hash without volatile fields (change detection)
+  server      LowCardinality(Nullable(String)) CODEC(LZ4), -- http, and open with an answer other than 101
+  a           Array(IPv4) CODEC(LZ4),            -- dns, sorted
+  aaaa        Array(IPv6) CODEC(LZ4),
+  cname       Nullable(String) CODEC(LZ4),
+  ns          Array(String) CODEC(LZ4),
+  ptr         Nullable(String) CODEC(LZ4),
+  cert        Nullable(FixedString(32)) CODEC(LZ4), -- ssl: fingerprint -> certs
+  verify      Enum8('' = 0, 'ok' = 1, 'expired' = 2, 'not-yet-valid' = 3, 'hostname' = 4,
+                    'untrusted' = 5, 'self-signed' = 6, 'incomplete-chain' = 7, 'revoked' = 8,
+                    'error' = 9) CODEC(LZ4),
+  tls_version LowCardinality(Nullable(String)) CODEC(LZ4),
+  ip_edition  LowCardinality(Nullable(String)) CODEC(LZ4), -- net, geo: edition of the address database -> ip_info
+  probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
+  probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2) CODEC(LZ4),
+  probe_age_s Nullable(UInt32) CODEC(LZ4)        -- retained: age of the previous probe event
+) ENGINE = MergeTree
+PARTITION BY toYYYYMM(at)
+ORDER BY (type, host, relay, at)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- Latest check per relay (or host) and type, with the health word of the relay
+CREATE TABLE IF NOT EXISTS relay_latest (
+  host   UInt32,
+  relay  UInt32,
+  type   Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5,
+               'dns' = 6, 'ssl' = 7, 'net' = 8, 'geo' = 9, 'stored' = 10, 'retained' = 11),
+  port   UInt16,                             -- as checks.port: the ssl port; 0 otherwise
+  at     DateTime64(3),
+  status Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4),
+  reason LowCardinality(String),
+  ms     Nullable(UInt32),
+  doc    Nullable(FixedString(32)),
+  cert   Nullable(FixedString(32)),          -- ssl: fingerprint -> certs
+  health Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)
+) ENGINE = ReplacingMergeTree(at)
+ORDER BY (relay, host, type, port)
+SETTINGS storage_policy = 'derived';
+
+-- The statistics tables (docs/spec/statistics.md#v03). maintain is their only writer. A step fills <table>_next, made
+-- AS the table, and puts its rows in place with one statement, so a table that a day step attaches to has no partition
+-- key (docs/spec/statistics.md#in-place). Each names one codec for all its columns in a setting
+-- (docs/spec/data.md#codec-rule).
+
+-- The three working tables of the day pass, made new at the start of each day (docs/spec/statistics.md#day-job): no
+-- fsync, because a crash runs the day again.
+
+CREATE TABLE IF NOT EXISTS day_pairs (
+  created_at UInt64                  COMMENT 'created_at of the event.',
+  id         FixedString(32)         COMMENT 'Event id.',
+  relay      UInt32                  COMMENT 'Canonical relay.',
+  kind       UInt16                  COMMENT 'Event kind.',
+  pubkey     FixedString(32)         COMMENT 'The author, from events; 32 zero bytes: no body row.',
+  mi         UInt16                  COMMENT 'First insert day of the pair, over all its addresses, methods and sources.',
+  fs         DateTime64(3)           COMMENT 'first_seen of the pair on insert day mi, any method, any source.',
+  fo         Nullable(DateTime64(3)) COMMENT 'first_seen on the first insert day with a local row (src 0), any method; NULL: none.',
+  fl         Nullable(DateTime64(3)) COMMENT 'first_seen on insert day ll, of the local live arrivals; NULL: none.',
+  ll         UInt16                  COMMENT 'First insert day with a local live arrival (src 0, method live or live_auth); 0: none.',
+  la         UInt16                  COMMENT 'First insert day with a local row served with no AUTH (src 0, method live or req); 0: none.',
+  readded    UInt8                   COMMENT '1: the created_at month of the pair was removed from sightings as a whole.'
+) ENGINE = MergeTree ORDER BY (created_at, id, relay) SETTINGS storage_policy = 'derived';
+
+-- One row per event of day_pairs and insert day x on which a pair of the event is new
+CREATE TABLE IF NOT EXISTS day_events (
+  created_at UInt64                  COMMENT 'created_at of the event.',
+  id         FixedString(32)         COMMENT 'Event id.',
+  kind       UInt16                  COMMENT 'Event kind.',
+  x          UInt16                  COMMENT 'The insert day of the change.',
+  k_before   UInt32                  COMMENT 'Relays with mi < x.',
+  k_after    UInt32                  COMMENT 'Relays with mi <= x.',
+  fs         DateTime64(3)           COMMENT 'First sighting anywhere among the pairs with mi <= x.',
+  fl         Nullable(DateTime64(3)) COMMENT 'First local live arrival among the pairs with ll <= x; NULL: none.',
+  fl_relay   UInt32                  COMMENT 'The relay of that first local live arrival; 0: none.',
+  pubkey     FixedString(32)         COMMENT 'The author, as in day_pairs.',
+  lr         Array(UInt32)           COMMENT 'The relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival.'
+) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived';
+
+-- The events whose first body row has an insert day of the pass
+CREATE TABLE IF NOT EXISTS day_new (
+  kind        UInt16                                       COMMENT 'Event kind.',
+  pubkey      FixedString(32)                              COMMENT 'The author.',
+  created_at  UInt64                                       COMMENT 'created_at of the event.',
+  id          FixedString(32)                              COMMENT 'Event id.',
+  content_len UInt32                                       COMMENT 'Bytes of content as received.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The richest level stored.',
+  tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
+  exp         UInt64                                       COMMENT 'The first expiration tag (NIP-40), Unix seconds, for every kind; 0: none, no number, 0, or above UInt64.',
+  fi          UInt16                                       COMMENT 'The first insert day of the event.',
+  arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
+  readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, and until the facet tables are filled.'
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+
+-- The tables of the day job, one step each. A key with ins: a run again writes the same row.
+
+CREATE TABLE IF NOT EXISTS kind_day (
+  day     Date   COMMENT 'Day of created_at, UTC.',
+  kind    UInt16 COMMENT 'Event kind.',
+  ins     UInt16 COMMENT 'Insert day.',
+  n       UInt64 COMMENT 'New events.',
+  bytes   UInt64 COMMENT 'Sum of content_len of the new events.',
+  readded UInt64 COMMENT 'Events of a removed month that arrived again; never in n or bytes.'
+) ENGINE = ReplacingMergeTree ORDER BY (day, kind, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS relay_day (
+  relay   UInt32 COMMENT 'Canonical relay.',
+  day     Date   COMMENT 'Day of created_at, UTC.',
+  ins     UInt16 COMMENT 'Insert day.',
+  n       UInt64 COMMENT 'New (event, relay) pairs.',
+  readded UInt64 COMMENT 'Pairs of a removed month that arrived again; never in n.'
+) ENGINE = ReplacingMergeTree ORDER BY (relay, day, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS relay_kind_month (
+  relay UInt32 COMMENT 'Canonical relay.',
+  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  kind  UInt16 COMMENT 'Event kind.',
+  ins   UInt16 COMMENT 'Insert day.',
+  n     UInt64 COMMENT 'New (event, relay) pairs.'
+) ENGINE = ReplacingMergeTree ORDER BY (relay, month, kind, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS relay_span (
+  relay      UInt32 COMMENT 'Canonical relay.',
+  first_ca   SimpleAggregateFunction(min, UInt64) COMMENT 'Smallest created_at seen on the relay.',
+  last_ca    SimpleAggregateFunction(max, UInt64) COMMENT 'Largest created_at seen on the relay.',
+  first_seen SimpleAggregateFunction(min, Nullable(DateTime64(3))) COMMENT 'First local sighting on this relay; NULL: only imported rows.',
+  last_seen  SimpleAggregateFunction(max, Nullable(DateTime64(3))) COMMENT 'Latest first local sighting on this relay; NULL: only imported rows.'
+) ENGINE = AggregatingMergeTree ORDER BY relay
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS replication (
+  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  kind  UInt16 COMMENT 'Event kind.',
+  k     UInt32 COMMENT 'Relays seen holding the event at any time.',
+  ins   UInt16 COMMENT 'Insert day of the change.',
+  delta Int64  COMMENT 'Signed change of the events on exactly k relays: the sum over ins is the histogram.'
+) ENGINE = ReplacingMergeTree ORDER BY (month, kind, k, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- n is a sum: a day is put in place once, under the mark of the table (docs/spec/statistics.md#sum-once)
+CREATE TABLE IF NOT EXISTS author_kind (
+  pubkey    FixedString(32) COMMENT 'The key, gift-wrap keys included.',
+  kind      UInt16 COMMENT 'Event kind.',
+  n         SimpleAggregateFunction(sum, UInt64) COMMENT 'Events.',
+  first_ca  SimpleAggregateFunction(min, UInt64) COMMENT 'Smallest created_at.',
+  last_ca   SimpleAggregateFunction(max, UInt64) COMMENT 'Largest created_at.',
+  first_ins SimpleAggregateFunction(min, UInt16) COMMENT 'Insert day on which this installation first stored such an event.'
+) ENGINE = AggregatingMergeTree ORDER BY (pubkey, kind)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The merged covering windows of one relay, access and method (docs/spec/statistics.md#coverage)
+CREATE TABLE IF NOT EXISTS coverage_span (
+  relay  UInt32 COMMENT 'Canonical relay.',
+  access Enum8('anon' = 1, 'auth' = 2) COMMENT 'Access of the sessions.',
+  method Enum8('req' = 2, 'neg' = 3) COMMENT 'Method of the sessions; live covers no created_at window.',
+  spans  Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(UInt16), kept UInt8)) COMMENT 'Covered windows, sorted, disjoint. skipped: the skipped kinds; with kept = 1 the kept kinds, every other kind is skipped.',
+  holes  Array(UInt64) COMMENT 'Saturated seconds inside the spans.',
+  failed Array(Tuple(t_from UInt64, t_to UInt64, status LowCardinality(String))) COMMENT 'Asked windows that did not cover, by final status.',
+  as_of  UInt16 COMMENT 'Insert day of the row; the latest replaces the others.'
+) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, access, method)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS coverage_month (
+  relay     UInt32 COMMENT 'Canonical relay.',
+  month     UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  access    Enum8('anon' = 1, 'auth' = 2) COMMENT 'Access of the sessions.',
+  method    Enum8('req' = 2, 'neg' = 3) COMMENT 'Method of the sessions.',
+  covered_s UInt32 COMMENT 'Seconds of the month inside the covered windows, removed windows kept.',
+  window_s  UInt32 COMMENT 'Seconds of the month inside the configured time window and before the end of day as_of.',
+  kinds_skipped Array(UInt16) COMMENT 'Kinds skipped by any session that covered part of the month.',
+  kinds_kept UInt8 COMMENT '1: kinds_skipped holds the only kinds that no such session skipped.',
+  statuses  Map(LowCardinality(String), UInt32) COMMENT 'Sessions that asked the month, by final status.',
+  as_of     UInt16 COMMENT 'Insert day of the row; the latest replaces the others.'
+) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, month, access, method)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The exact set of active authors per day: no kind 1059 event makes an author active
+CREATE TABLE IF NOT EXISTS author_day (
+  day Date           COMMENT 'Day of created_at, UTC.',
+  pk8 FixedString(8) COMMENT 'First 8 bytes of the author.'
+) ENGINE = ReplacingMergeTree ORDER BY (day, pk8)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS active_authors (
+  period Enum8('day' = 1, 'week' = 2, 'month' = 3) COMMENT 'Length of the period.',
+  start  Date   COMMENT 'First day of the period, UTC; a week starts on Monday.',
+  n      UInt64 COMMENT 'Authors active in the period, exact.',
+  as_of  UInt16 COMMENT 'Insert day of the count; the latest replaces the others.'
+) ENGINE = ReplacingMergeTree(as_of) ORDER BY (period, start)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The winning version of each replaceable and addressable event (docs/spec/data.md#current-state). versions is a sum:
+-- a day is put in place once, as for author_kind
+CREATE TABLE IF NOT EXISTS current (
+  kind     UInt16          COMMENT 'Event kind.',
+  pubkey   FixedString(32) COMMENT 'The author.',
+  d        String          COMMENT 'Value of the first d tag; empty for a replaceable kind.',
+  w        SimpleAggregateFunction(max, Tuple(UInt64, FixedString(32))) COMMENT 'The winner: (created_at, bitNot(id)), so at equal created_at the lowest id wins.',
+  versions SimpleAggregateFunction(sum, UInt64) COMMENT 'Versions that competed.'
+) ENGINE = AggregatingMergeTree ORDER BY (kind, pubkey, d)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS deletion (
+  tk     Enum8('e' = 1, 'a' = 2, 'v' = 3) COMMENT 'What the target is: e an event id, a a coordinate, v the author (vanish, kind 62).',
+  target String          COMMENT 'e: the 32 id bytes; a: kind:pubkey:d; v: the 32 pubkey bytes.',
+  author FixedString(32) COMMENT 'The author of the request.',
+  scope  String          COMMENT 'v: empty for ALL_RELAYS, none with no relay tag, else the canonical relay tags, sorted, separated by a space.',
+  del_ca SimpleAggregateFunction(max, UInt64) COMMENT 'Largest created_at of such a request.'
+) ENGINE = AggregatingMergeTree ORDER BY (tk, target, author, scope)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- follows, relay_list, write_relay_span and relay_declared are built whole after their input changes and swapped in.
+
+CREATE TABLE IF NOT EXISTS follows (
+  dst FixedString(32) COMMENT 'The followed key: a valid p tag of the current kind 3 of src.',
+  src FixedString(32) COMMENT 'The author of the kind 3.'
+) ENGINE = MergeTree ORDER BY (dst, src)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS relay_list (
+  pubkey FixedString(32)        COMMENT 'The author of the current kind 10002.',
+  url    String                 COMMENT 'The listed relay, canonical by the URL rules, as relays.url.',
+  marker LowCardinality(String) COMMENT 'read, write, or empty for both.'
+) ENGINE = MergeTree ORDER BY (pubkey, url)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS write_relay_span (
+  pubkey     FixedString(32) COMMENT 'The author of the kind 10002 version.',
+  url        String          COMMENT 'A write relay of the version, canonical by the URL rules; empty on the row of the version itself.',
+  t_from     UInt64          COMMENT 'created_at of the version.',
+  t_to       UInt64          COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.',
+  list       FixedString(32) COMMENT 'Id of the version.',
+  tags_known UInt8           COMMENT '0: the version is stored at meta, so its relays are not known.'
+) ENGINE = MergeTree ORDER BY (pubkey, url, t_from)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS author_relay (
+  pk8   FixedString(8) COMMENT 'First 8 bytes of the author.',
+  relay UInt32         COMMENT 'Canonical relay.',
+  ins   UInt16         COMMENT 'Insert day.',
+  n     UInt64         COMMENT 'New (event, relay) pairs of this author, no kind 1059 event.'
+) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS relay_declared (
+  relay            UInt32 COMMENT 'Canonical relay.',
+  events           UInt64 COMMENT '(event, relay) pairs of authors on this relay, from author_relay.',
+  declared         UInt64 COMMENT 'Of them, the pairs of authors whose current kind 10002 lists the relay.',
+  authors_seen     UInt64 COMMENT 'Authors with an event seen on this relay.',
+  declared_authors UInt64 COMMENT 'Of them, the authors whose current kind 10002 lists the relay.'
+) ENGINE = MergeTree ORDER BY relay
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The monthly tables: the partition is the created_at month, so a run replaces one month whole.
+
+CREATE TABLE IF NOT EXISTS overlap (
+  r1    UInt32 COMMENT 'Canonical relay; each pair is stored in both directions.',
+  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  r2    UInt32 COMMENT 'The other relay; r1 itself on the row that holds the events of r1.',
+  n     UInt64 COMMENT 'Events seen on both; r1 = r2: events of the relay.',
+  as_of UInt16 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree PARTITION BY month ORDER BY (r1, month, r2)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS seen_only_here (
+  relay    UInt32 COMMENT 'Canonical relay.',
+  month    UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  declared Enum8('yes' = 1, 'no' = 2, 'unknown' = 3) COMMENT 'Whether the author declares the relay as a write relay at created_at.',
+  n        UInt64 COMMENT 'Events of the month seen on this relay and on no other collected relay.',
+  as_of    UInt16 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree PARTITION BY month ORDER BY (relay, month, declared)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS replication_month (
+  month    UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  kind     UInt16 COMMENT 'Event kind.',
+  count_by Enum8('held_at_last_audit' = 1, 'content_groups' = 2) COMMENT 'What k counts: relays that held the event at the last audit, or distinct content groups.',
+  k        UInt32 COMMENT 'Relays or content groups that hold the event.',
+  n        UInt64 COMMENT 'Events on exactly k of them.',
+  as_of    UInt16 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind, count_by, k)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The writer users. A grant names the database of the engine URL or one system table, never system.* or *.*.
+
 -- The writer user of collect (docs/spec/code.md#isolation). Users are global and every test database migrates
 -- at once, so the user is created only when missing and never altered here. Its password is the one of the
 -- engine URL that migrate connects with, a development value until init writes the secret files (v0.3).
@@ -125,3 +664,697 @@ CREATE USER IF NOT EXISTS collect IDENTIFIED WITH sha256_password BY {password:S
 
 -- SELECT and INSERT on the tables of this database only: no DROP, no ALTER, never *.*.
 GRANT SELECT, INSERT ON * TO collect;
+
+-- census is the one executor of relay state: collect keeps its database-wide grant, checks
+-- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
+REVOKE INSERT ON relay_state_log FROM collect;
+
+-- The disk volume, which doctor and the governor read (crates/store/src/disk.rs, docs/spec/flow.md#disk). The two
+-- tables hold no row of any database, only the disks and their policies.
+
+GRANT SELECT ON system.disks TO collect;
+GRANT SELECT ON system.storage_policies TO collect;
+
+-- The signals of each governor tick (docs/spec/flow.md#governor): system.parts (P and the "auto" disk thresholds),
+-- system.metrics (M) and system.events (the delayed and rejected inserts). system.parts shows only the parts of
+-- tables the user may read, and the other two hold server counters, no row of any database.
+
+GRANT SELECT ON system.parts TO collect;
+GRANT SELECT ON system.metrics TO collect;
+GRANT SELECT ON system.events TO collect;
+
+-- Whether an insert with a chain query id still runs, which doctor reads in the collect service
+-- (docs/spec/data.md#writer-stopped, docs/spec/cli.md#doctor). The column query_id only: user, query and KILL QUERY
+-- stay refused (ACCESS_DENIED), and no other user gets it, because a chain id ends in the token of chain_token.
+
+GRANT SELECT(query_id) ON system.processes TO collect;
+
+-- The parts that the engine set aside: doctor in the collect service counts the broken parts of the record tables
+-- (docs/spec/cli.md#doctor, docs/spec/data.md#write-chain). system.detached_parts shows only the parts of tables the
+-- user may read, and holds no query and no error text.
+
+GRANT SELECT ON system.detached_parts TO collect;
+
+-- The error counts of the governor tick: an insert that ClickHouse refuses for free disk (code 243,
+-- NOT_ENOUGH_SPACE) leaves RejectedInserts as it was, and only system.errors counts it by its code
+-- (docs/spec/flow.md#governor, #1936). The columns name, value and remote only: last_error_message,
+-- last_error_format_string, last_error_trace and query_id can hold the text or the id of a query of another user, so
+-- they stay refused (ACCESS_DENIED), and no other user gets the grant (docs/spec/security.md, "A reader cannot hold a
+-- query id of the writer").
+
+GRANT SELECT(name, value, remote) ON system.errors TO collect;
+
+-- The writer user of census (docs/spec/code.md#roles). Users are global and every test database migrates at once,
+-- so the user is created only when missing and never altered here; the user step of migrate sets its password from
+-- the secret file ch_census (docs/spec/deploy.md#secrets).
+CREATE USER IF NOT EXISTS census IDENTIFIED WITH sha256_password BY {password:String};
+
+-- census reads the database and inserts only into its own tables and the copies; never into events, sightings,
+-- sessions, transitions or samples. Each grant names a table of this database only, never *.*.
+GRANT SELECT ON * TO census;
+
+GRANT INSERT ON rounds TO census;
+GRANT INSERT ON checks TO census;
+GRANT INSERT ON relay_latest TO census;
+GRANT INSERT ON relays TO census;
+GRANT INSERT ON hosts TO census;
+GRANT INSERT ON relay_state_log TO census;
+
+-- The read-only SQL surface: the database bb, the CPU workloads, the user reader with its two settings profiles,
+-- and the views (docs/spec/api.md#sql-limits, docs/spec/data.md#views, docs/spec/data.md#presence).
+
+CREATE DATABASE IF NOT EXISTS bb;
+
+-- The CPU share of every read: reads take at most half the cores; inside the reads the operator comes first.
+-- The writers have no workload: a query with none is not scheduled, so a writer never waits for a CPU slot.
+-- Replaced at each run, so a server with other values takes these: the engine has no ALTER WORKLOAD, a replaced
+-- workload keeps its children, and no read sees the replace (docs/spec/data.md#global-objects).
+CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
+CREATE OR REPLACE WORKLOAD all;
+CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};
+CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
+
+-- readonly = 2 lets a query set every setting that has no constraint: each setting that would pass a limit is CONST
+-- (docs/spec/api.md#sql-limits). A profile is created empty when it is missing and then set whole, so a server with
+-- an older one takes these values and keeps the id that reader names; CREATE ... OR REPLACE would give it a new id,
+-- and reader would have no profile.
+
+CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader;
+ALTER SETTINGS PROFILE bb_reader SETTINGS
+    readonly = 2,                              -- SELECT; SET only inside these constraints
+    max_execution_time = 600 MIN 1 MAX 3600,   -- a session may raise it, up to one hour; 0 (no limit) is refused
+    max_memory_usage = 4000000000 CONST,
+    max_threads = 4 CONST,
+    max_concurrent_queries_for_user = 16 CONST,  -- the operator's slots (start value)
+    use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
+    max_result_bytes = 1000000000 CONST,
+    workload = 'reads_operator' CONST;
+
+-- A query of reader that reaches a limit fails with an error, never with a short answer that looks complete
+-- (docs/spec/api.md#overflow). readonly = 2 lets reader set every limit that has no constraint (max_result_rows,
+-- max_rows_to_read, ...), so each of the 11 overflow modes of ClickHouse 26.8 is 'throw' with CONST: a SETTINGS
+-- clause, a SET or an HTTP parameter with 'break' (or 'any') is refused, and 'throw' itself is accepted.
+
+CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader_modes;
+ALTER SETTINGS PROFILE bb_reader_modes SETTINGS
+    read_overflow_mode = 'throw' CONST,
+    read_overflow_mode_leaf = 'throw' CONST,
+    timeout_overflow_mode = 'throw' CONST,
+    timeout_overflow_mode_leaf = 'throw' CONST,
+    result_overflow_mode = 'throw' CONST,
+    sort_overflow_mode = 'throw' CONST,
+    group_by_overflow_mode = 'throw' CONST,
+    distinct_overflow_mode = 'throw' CONST,
+    set_overflow_mode = 'throw' CONST,
+    join_overflow_mode = 'throw' CONST,
+    transfer_overflow_mode = 'throw' CONST;
+
+-- The CREATE names the password only, and leaves a reader that is already there as it is, with any password and any
+-- number of them. The first ALTER sets the one password and nothing else, so the profile list is never short while
+-- another test reads. The second ALTER is the one statement that sets the profile list, whole.
+CREATE USER IF NOT EXISTS reader IDENTIFIED WITH sha256_password BY {password:String};
+ALTER USER reader IDENTIFIED WITH sha256_password BY {password:String};
+ALTER USER reader SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes';
+
+-- The raw tables, the views, and the relay map that every view applies (docs/spec/data.md#canonical). Never *.*.
+GRANT SELECT ON bigbrotr.* TO reader;
+GRANT SELECT ON bb.* TO reader;
+GRANT dictGet ON bigbrotr.canon TO reader;
+
+-- Scan views. Each merges with FINAL per partition, so its memory is bounded by the largest month
+-- (docs/spec/data.md#exact-counts). A filter on a hex column reads every row the view covers: give a kind and a
+-- created_at range, or use a lookup view.
+
+CREATE OR REPLACE VIEW bb.event (
+  id          String                                       COMMENT 'Event id, lower-case hex.',
+  pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
+  kind        UInt16                                       COMMENT 'Event kind.',
+  created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1.',
+  tags        Array(Array(String))                         COMMENT 'The tags; [] at level meta.',
+  content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
+  sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level: full keeps everything, lean drops content, meta also drops tags and sig.',
+  content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
+  ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level: days since 1970-01-01, UTC.'
+) AS
+SELECT lower(hex(id)) AS id, lower(hex(pubkey)) AS pubkey, kind, created_at, tags,
+       if(level = 'full', content, NULL) AS content, if(level = 'meta', NULL, lower(hex(sig))) AS sig, level,
+       content_len, ins
+FROM bigbrotr.events FINAL
+SETTINGS do_not_merge_across_partitions_select_final = 1
+COMMENT 'One row per event id. Slow: give a kind and a created_at range; one id is bb.event_by_id. content is NULL unless level = full. Exact: rows merged with FINAL, per month.';
+
+CREATE OR REPLACE VIEW bb.sighting (
+  id         String        COMMENT 'Event id, lower-case hex.',
+  created_at UInt64        COMMENT 'created_at of the event.',
+  kind       UInt16        COMMENT 'Kind of the event.',
+  relay_url  String        COMMENT 'The canonical relay: the address, or the relay it is an alias of (relay map).',
+  method     String        COMMENT 'How the copy came: live, req, neg (announced by NIP-77, not served) or import.',
+  access     String        COMMENT 'anon, or auth when the relay asked for NIP-42 AUTH.',
+  src        UInt16        COMMENT '0: this installation; N: the import run N.',
+  first_seen DateTime64(3) COMMENT 'First arrival over the addresses of the relay, UTC milliseconds; live: local receive time.',
+  ins        UInt16        COMMENT 'First insert day of the row: days since 1970-01-01, UTC.'
+) AS
+SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, CAST(any(s.kind) AS UInt16) AS kind, r.url AS relay_url,
+       replaceOne(toString(s.method), '_auth', '') AS method,
+       if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
+       s.src AS src, CAST(min(s.first_seen) AS DateTime64(3)) AS first_seen, CAST(min(s.ins) AS UInt16) AS ins
+FROM bigbrotr.sightings AS s
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
+        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
+GROUP BY s.created_at, s.id, relay_url, method, access, src
+SETTINGS optimize_aggregation_in_order = 1
+COMMENT 'One row per event, canonical relay, method, access and source. Slow: give a kind and a created_at range; one id is bb.sightings_of. Exact: grouped by the key.';
+
+CREATE OR REPLACE VIEW bb.relay (
+  relay_id          UInt32                   COMMENT 'Registry id of the address.',
+  url               String                   COMMENT 'The address: canonical URL with its path.',
+  canonical_url     String                   COMMENT 'The relay the address counts as in every other view (relay map): url itself unless an alias.',
+  network           Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) COMMENT 'Network of the address; import for the pseudo relay of an import.',
+  state             Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) COMMENT 'State from the latest relay_state_log row; empty when the address has none.',
+  state_reason      String                   COMMENT 'Reason of the latest row that changed the state, such as down-7d or refused-30d for a dormant relay.',
+  health            Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) COMMENT 'Health from the latest relay_state_log row.',
+  round_outcome     Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5) COMMENT 'Outcome of the latest census round that changed it; empty when no round wrote a row.',
+  alias_of_url      Nullable(String)         COMMENT 'The canonical relay of the target when state = alias, else NULL.',
+  discovered_at     DateTime64(3)            COMMENT 'When the address entered the registry, UTC milliseconds.',
+  discovered_source String                   COMMENT 'Where the address was found first.'
+) AS
+SELECT r.id AS relay_id, r.url AS url, c.url AS canonical_url, r.network AS network, l.state AS state,
+       toString(l.state_reason) AS state_reason, l.health AS health, l.round_outcome AS round_outcome,
+       if(l.state = 'alias', a.url, NULL) AS alias_of_url, r.discovered_at AS discovered_at,
+       toString(r.discovered_source) AS discovered_source
+FROM bigbrotr.relays AS r FINAL
+LEFT JOIN (SELECT relay, argMax(to_state, at) AS state, argMaxIf(reason, at, from_state != to_state) AS state_reason,
+                  argMax(health, at) AS health, argMax(round_outcome, at) AS round_outcome,
+                  argMax(alias_of, at) AS alias_of
+           FROM bigbrotr.relay_state_log GROUP BY relay) AS l ON l.relay = r.id
+LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS c
+       ON c.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id)
+LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS a
+       ON a.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(l.alias_of), l.alias_of)
+SETTINGS join_use_nulls = 0
+COMMENT 'One row per relay address, with its latest state. url is the address; canonical_url applies the relay map.';
+
+CREATE OR REPLACE VIEW bb.session (
+  id            UInt64                          COMMENT 'Session id, never reused.',
+  relay_url     String                          COMMENT 'The address that was asked (no relay map: the address is the fact).',
+  relay         UInt32                          COMMENT 'Registry id of the address.',
+  access        Enum8('anon' = 1, 'auth' = 2)   COMMENT 'anon, or auth after NIP-42 AUTH.',
+  method        Enum8('live' = 1, 'req' = 2, 'neg' = 3) COMMENT 'live (arrival window), req (REQ walk) or neg (NIP-77).',
+  filter        String                          COMMENT 'The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds.',
+  t_from        UInt64                          COMMENT 'req, neg: start of the created_at window covered, included.',
+  t_to          UInt64                          COMMENT 'req, neg: end of the created_at window covered, excluded; t_from = t_to covers nothing.',
+  started       DateTime64(3)                   COMMENT 'When the session started; live: start of the arrival window covered.',
+  ended         DateTime64(3)                   COMMENT 'When the session ended; 1970-01-01 while open.',
+  found         UInt64                          COMMENT 'Copies or ids found.',
+  missing       UInt64                          COMMENT 'neg: ids unserved by the relay (docs/spec/collect.md#nip77).',
+  remote_ids    UInt64                          COMMENT 'neg: size of the set of the relay for the window; 0 for req and live.',
+  bytes         UInt64                          COMMENT 'Bytes received in the session.',
+  messages      UInt64                          COMMENT 'Relay messages received.',
+  pages         UInt32                          COMMENT 'REQ pages or NEG-MSG rounds.',
+  rejected      Map(String, UInt32)             COMMENT 'Copies not stored, by reason.',
+  unserved      Array(String)                   COMMENT 'neg: the first 100 unserved ids, lower-case hex.',
+  tls           Enum8('none' = 0, 'verified' = 1) COMMENT 'ws, or wss with a valid chain.',
+  status        Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
+                      'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
+                      'budget' = 9, 'inconsistent' = 10) COMMENT 'How the session ended (docs/spec/data.md#sessions).',
+  missing_known UInt64                          COMMENT 'req: known ids of the walked stretches that the walk did not return.'
+) AS
+SELECT s.id AS id, r.url AS relay_url, s.relay AS relay, s.access AS access, s.method AS method, s.filter AS filter,
+       s.t_from AS t_from, s.t_to AS t_to, s.started AS started, s.ended AS ended, s.found AS found,
+       s.missing AS missing, s.remote_ids AS remote_ids, s.bytes AS bytes, s.messages AS messages, s.pages AS pages,
+       CAST(s.rejected, 'Map(String, UInt32)') AS rejected, arrayMap(x -> lower(hex(x)), s.unserved) AS unserved,
+       s.tls AS tls, s.status AS status, s.missing_known AS missing_known
+FROM bigbrotr.sessions AS s FINAL
+LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
+SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0
+COMMENT 'One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Slow: give a relay, the registry id. Exact: rows merged with FINAL.';
+
+CREATE OR REPLACE VIEW bb.sample (
+  id         String        COMMENT 'The event id asked, lower-case hex.',
+  created_at UInt64        COMMENT 'created_at of the event.',
+  kind       UInt16        COMMENT 'Kind of the event.',
+  relay_url  String        COMMENT 'The canonical relay of the address asked (relay map).',
+  session    UInt64        COMMENT 'The session that sampled the id (bb.session).',
+  claim      Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4) COMMENT 'Why the id was asked.',
+  outcome    Enum8('served' = 1, 'not_served' = 2, 'not_checkable' = 3) COMMENT 'What the relay did with the request.',
+  asked_at   DateTime64(3) COMMENT 'The last request for the id, UTC milliseconds.',
+  ins        UInt16        COMMENT 'Insert day of the epoch that wrote the row.'
+) AS
+SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, s.kind AS kind, r.url AS relay_url, s.session AS session,
+       s.claim AS claim, s.outcome AS outcome, s.asked_at AS asked_at, s.ins AS ins
+FROM bigbrotr.samples AS s FINAL
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
+        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
+SETTINGS do_not_merge_across_partitions_select_final = 1
+COMMENT 'One row per id that a spot check asked a relay again, with the claim and the outcome. Exact: rows merged with FINAL, per month.';
+
+CREATE OR REPLACE VIEW bb.relay_check_latest (
+  relay_url String        COMMENT 'The canonical relay (relay map).',
+  type      Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5, 'dns' = 6, 'ssl' = 7, 'net' = 8,
+                  'geo' = 9, 'stored' = 10, 'retained' = 11) COMMENT 'The check; dns, ssl, net and geo are checks of the host of the relay.',
+  at        DateTime64(3) COMMENT 'Start of the latest check of this type, UTC milliseconds.',
+  status    Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) COMMENT 'Result of the check.',
+  reason    String        COMMENT 'Why it failed or was skipped, from a closed list; empty when ok.',
+  ms        Nullable(UInt32) COMMENT 'Time of the check in milliseconds; NULL when not measured.',
+  health    Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) COMMENT 'Health of the relay after its latest check.'
+) AS
+-- the latest row as one tuple: argMax of a Nullable column alone would skip a NULL ms
+SELECT r.url AS relay_url, l.type AS type, max(l.at) AS at,
+       argMax(tuple(l.status, toString(l.reason), l.ms), l.at) AS latest,
+       latest.1 AS status, latest.2 AS reason, latest.3 AS ms, any(h.health) AS health
+FROM (SELECT relay, type, at, status, reason, ms FROM bigbrotr.relay_latest FINAL WHERE relay != 0
+      UNION ALL
+      SELECT x.id AS relay, l.type, l.at, l.status, l.reason, l.ms
+      FROM bigbrotr.relay_latest AS l FINAL
+      INNER JOIN (SELECT id, any(host) AS host FROM bigbrotr.relays GROUP BY id) AS x ON x.host = l.host
+      WHERE l.relay = 0) AS l
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
+        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(l.relay), l.relay)
+LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
+                  argMax(health, at) AS health
+           FROM bigbrotr.relay_latest FINAL WHERE relay != 0 GROUP BY c) AS h
+       ON h.c = r.id
+GROUP BY relay_url, type
+SETTINGS join_use_nulls = 0
+COMMENT 'The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks.';
+
+CREATE OR REPLACE VIEW bb.derived_state (
+  tbl           String        COMMENT 'The derived table.',
+  done_ins      UInt16        COMMENT 'The last insert day the table holds: days since 1970-01-01, UTC.',
+  epoch         UInt32        COMMENT 'Build epoch; a rebuild starts a new one.',
+  canon         UInt32        COMMENT 'Relay map version the table was built with.',
+  canon_removed UInt32        COMMENT 'Oldest relay map version of the rows kept for removed months; 0: none.',
+  kept_months   Array(UInt32) COMMENT 'Months (YYYYMM) kept because their source was removed.',
+  state         Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3) COMMENT 'ok, rebuilding or failed.',
+  updated       DateTime64(3) COMMENT 'When the row was written, UTC milliseconds.'
+) AS
+SELECT toString(tbl) AS tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated
+FROM bigbrotr.derived_state FINAL
+COMMENT 'Freshness of each derived table and the relay map version it was built with.';
+
+-- Lookup views: parametric, each hits a key. The id, author and value parameters are hex.
+
+CREATE OR REPLACE VIEW bb.event_by_id (
+  id          String                                       COMMENT 'Event id, lower-case hex.',
+  pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
+  kind        UInt16                                       COMMENT 'Event kind.',
+  created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed.',
+  tags        Array(Array(String))                         COMMENT 'The tags; [] at level meta.',
+  content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
+  sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
+  content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
+  ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level.'
+) AS
+WITH
+  -- the id_index rows of the 8-byte prefix: prefixes collide, so up to 8 events (a 64-bit multi-collision of 9 ids)
+  (SELECT groupArray((kind, created_at, pk4)) FROM (
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index WHERE id8 = substring(unhex({id:String}), 1, 8)
+     LIMIT 8)) AS l
+SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
+       e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
+       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_len, e.ins AS ins
+FROM bigbrotr.events AS e FINAL
+-- the events key range of each row, as in bb.feed: kind and created_at from the tuple in has(l, ...), the pubkey
+-- prefix from startsWith, one term per row
+WHERE (startsWith(e.pubkey, l[1].3) OR startsWith(e.pubkey, l[2].3) OR startsWith(e.pubkey, l[3].3) OR startsWith(e.pubkey, l[4].3)
+       OR startsWith(e.pubkey, l[5].3) OR startsWith(e.pubkey, l[6].3) OR startsWith(e.pubkey, l[7].3) OR startsWith(e.pubkey, l[8].3))
+  AND has(l, (e.kind, e.created_at, substring(e.pubkey, 1, 4)))
+  AND e.id = unhex({id:String})
+SETTINGS do_not_merge_across_partitions_select_final = 1
+COMMENT 'The event {id}, as bb.event: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.';
+
+CREATE OR REPLACE VIEW bb.sightings_of (
+  id         String           COMMENT 'Event id, lower-case hex.',
+  relay_url  String           COMMENT 'The canonical relay (relay map).',
+  method     String           COMMENT 'live, req, neg (announced, not served) or import.',
+  access     String           COMMENT 'anon or auth.',
+  src        UInt16           COMMENT '0: this installation; N: the import run N.',
+  first_seen DateTime64(3)    COMMENT 'First arrival over the addresses of the relay, UTC milliseconds.',
+  delay_ms   Nullable(Int64)  COMMENT 'first_seen - created_at in milliseconds, for local live sightings only; else NULL.'
+) AS
+WITH loc AS (SELECT created_at FROM bigbrotr.id_index
+             WHERE id8 = substring(unhex({id:String}), 1, 8))   -- every id8 match: prefixes collide
+SELECT lower({id:String}) AS id, r.url AS relay_url,
+       replaceOne(toString(s.method), '_auth', '') AS method,
+       if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
+       s.src AS src, CAST(min(s.first_seen) AS DateTime64(3)) AS first_seen,
+       -- a created_at from year 10000 on has no delay that fits: NULL
+       if(method = 'live' AND src = 0 AND any(s.created_at) < 253402300800,
+          toUnixTimestamp64Milli(min(s.first_seen)) - toInt64(any(s.created_at)) * 1000, NULL) AS delay_ms
+FROM bigbrotr.sightings AS s
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
+        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
+WHERE s.created_at IN (SELECT created_at FROM loc) AND s.id = unhex({id:String})
+GROUP BY relay_url, method, access, src
+COMMENT 'Which relays had event {id}, by method, access and source, first seen when. No row when provenance was off: config_log tells not recorded from no relay.';
+
+CREATE OR REPLACE VIEW bb.events_of (
+  id          String                                       COMMENT 'Event id, lower-case hex.',
+  pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
+  kind        UInt16                                       COMMENT 'Event kind.',
+  created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed.',
+  tags        Array(Array(String))                         COMMENT 'The tags; [] at level meta.',
+  content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
+  sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
+  content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
+  ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level.'
+) AS
+SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
+       e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
+       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_len, e.ins AS ins
+FROM bigbrotr.events AS e FINAL
+WHERE e.pubkey = unhex({author:String})
+  AND (has({kinds:Array(UInt16)}, e.kind)                     -- the events key, per kind
+       OR (empty({kinds:Array(UInt16)})                       -- every kind: through by_author
+           AND (e.kind, e.created_at) IN (SELECT kind, created_at FROM bigbrotr.by_author
+                                          WHERE pk8 = substring(unhex({author:String}), 1, 8))))
+ORDER BY created_at DESC, id
+SETTINGS do_not_merge_across_partitions_select_final = 1
+COMMENT 'The events of {author} of the kinds {kinds}, newest first, as bb.event; kinds = [] gives every kind, through by_author.';
+
+CREATE OR REPLACE VIEW bb.feed (
+  id          String                                       COMMENT 'Event id, lower-case hex.',
+  pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
+  kind        UInt16                                       COMMENT 'Event kind.',
+  created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed.',
+  tags        Array(Array(String))                         COMMENT 'The tags; [] at level meta.',
+  content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
+  sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
+  content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
+  ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level.'
+) AS
+WITH
+  -- The newest 100 locator rows of the kind. Unmerged parts hold a row any number of times (a replayed epoch, a level
+  -- raise and a rebuilt day each write it again), and it counts once: the read goes in key order from the end of each
+  -- part, the copies of a row meet in the merge of the parts, and the read stops at row 100. So it reads the copies of
+  -- those 100 rows and about 2 granules of each part, never the kind. The first two settings do that: with no LIMIT at
+  -- the read (DISTINCT stops it), the engine buffers each part before the merge (2.1 M rows read of 3 M) and reads
+  -- blocks of 65,409 rows (162,000 of 1.2 M). The other three are the defaults of the engine: a caller that sets one
+  -- to 0 would turn the read in key order off and read every by_time row of the kind. A setting of this SELECT wins
+  -- over the caller's; on the inner SELECT the three have no effect (measured).
+  (SELECT groupArray((created_at, id8, pk4)) FROM (
+     SELECT DISTINCT created_at, id8, pk4 FROM bigbrotr.by_time WHERE kind = {kind:UInt16}
+     ORDER BY created_at DESC, id8 DESC, pk4 DESC LIMIT 100)
+   SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024,   -- a block is one granule of by_time
+            optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1) AS n
+SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
+       e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
+       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_len, e.ins AS ins
+FROM bigbrotr.events AS e FINAL
+-- One key range of events per locator row: the kind, the pubkey prefix pk4, and created_at, which the engine takes
+-- from the tuple in has(n, ...). It finds no key range through substring(pubkey, 1, 4) or an array of prefixes, only
+-- through a constant prefix in startsWith: so one term per row, and the rows read do not grow with the kind. A row of
+-- n that does not exist is a tuple of zeros: its range holds no row of n.
+WHERE e.kind = {kind:UInt16}
+  AND (startsWith(e.pubkey, n[1].3) OR startsWith(e.pubkey, n[2].3) OR startsWith(e.pubkey, n[3].3)
+       OR startsWith(e.pubkey, n[4].3) OR startsWith(e.pubkey, n[5].3) OR startsWith(e.pubkey, n[6].3)
+       OR startsWith(e.pubkey, n[7].3) OR startsWith(e.pubkey, n[8].3) OR startsWith(e.pubkey, n[9].3)
+       OR startsWith(e.pubkey, n[10].3) OR startsWith(e.pubkey, n[11].3) OR startsWith(e.pubkey, n[12].3)
+       OR startsWith(e.pubkey, n[13].3) OR startsWith(e.pubkey, n[14].3) OR startsWith(e.pubkey, n[15].3)
+       OR startsWith(e.pubkey, n[16].3) OR startsWith(e.pubkey, n[17].3) OR startsWith(e.pubkey, n[18].3)
+       OR startsWith(e.pubkey, n[19].3) OR startsWith(e.pubkey, n[20].3) OR startsWith(e.pubkey, n[21].3)
+       OR startsWith(e.pubkey, n[22].3) OR startsWith(e.pubkey, n[23].3) OR startsWith(e.pubkey, n[24].3)
+       OR startsWith(e.pubkey, n[25].3) OR startsWith(e.pubkey, n[26].3) OR startsWith(e.pubkey, n[27].3)
+       OR startsWith(e.pubkey, n[28].3) OR startsWith(e.pubkey, n[29].3) OR startsWith(e.pubkey, n[30].3)
+       OR startsWith(e.pubkey, n[31].3) OR startsWith(e.pubkey, n[32].3) OR startsWith(e.pubkey, n[33].3)
+       OR startsWith(e.pubkey, n[34].3) OR startsWith(e.pubkey, n[35].3) OR startsWith(e.pubkey, n[36].3)
+       OR startsWith(e.pubkey, n[37].3) OR startsWith(e.pubkey, n[38].3) OR startsWith(e.pubkey, n[39].3)
+       OR startsWith(e.pubkey, n[40].3) OR startsWith(e.pubkey, n[41].3) OR startsWith(e.pubkey, n[42].3)
+       OR startsWith(e.pubkey, n[43].3) OR startsWith(e.pubkey, n[44].3) OR startsWith(e.pubkey, n[45].3)
+       OR startsWith(e.pubkey, n[46].3) OR startsWith(e.pubkey, n[47].3) OR startsWith(e.pubkey, n[48].3)
+       OR startsWith(e.pubkey, n[49].3) OR startsWith(e.pubkey, n[50].3) OR startsWith(e.pubkey, n[51].3)
+       OR startsWith(e.pubkey, n[52].3) OR startsWith(e.pubkey, n[53].3) OR startsWith(e.pubkey, n[54].3)
+       OR startsWith(e.pubkey, n[55].3) OR startsWith(e.pubkey, n[56].3) OR startsWith(e.pubkey, n[57].3)
+       OR startsWith(e.pubkey, n[58].3) OR startsWith(e.pubkey, n[59].3) OR startsWith(e.pubkey, n[60].3)
+       OR startsWith(e.pubkey, n[61].3) OR startsWith(e.pubkey, n[62].3) OR startsWith(e.pubkey, n[63].3)
+       OR startsWith(e.pubkey, n[64].3) OR startsWith(e.pubkey, n[65].3) OR startsWith(e.pubkey, n[66].3)
+       OR startsWith(e.pubkey, n[67].3) OR startsWith(e.pubkey, n[68].3) OR startsWith(e.pubkey, n[69].3)
+       OR startsWith(e.pubkey, n[70].3) OR startsWith(e.pubkey, n[71].3) OR startsWith(e.pubkey, n[72].3)
+       OR startsWith(e.pubkey, n[73].3) OR startsWith(e.pubkey, n[74].3) OR startsWith(e.pubkey, n[75].3)
+       OR startsWith(e.pubkey, n[76].3) OR startsWith(e.pubkey, n[77].3) OR startsWith(e.pubkey, n[78].3)
+       OR startsWith(e.pubkey, n[79].3) OR startsWith(e.pubkey, n[80].3) OR startsWith(e.pubkey, n[81].3)
+       OR startsWith(e.pubkey, n[82].3) OR startsWith(e.pubkey, n[83].3) OR startsWith(e.pubkey, n[84].3)
+       OR startsWith(e.pubkey, n[85].3) OR startsWith(e.pubkey, n[86].3) OR startsWith(e.pubkey, n[87].3)
+       OR startsWith(e.pubkey, n[88].3) OR startsWith(e.pubkey, n[89].3) OR startsWith(e.pubkey, n[90].3)
+       OR startsWith(e.pubkey, n[91].3) OR startsWith(e.pubkey, n[92].3) OR startsWith(e.pubkey, n[93].3)
+       OR startsWith(e.pubkey, n[94].3) OR startsWith(e.pubkey, n[95].3) OR startsWith(e.pubkey, n[96].3)
+       OR startsWith(e.pubkey, n[97].3) OR startsWith(e.pubkey, n[98].3) OR startsWith(e.pubkey, n[99].3)
+       OR startsWith(e.pubkey, n[100].3))
+  -- prefixes collide: the row decides
+  AND has(n, (e.created_at, substring(e.id, 1, 8), substring(e.pubkey, 1, 4)))
+ORDER BY created_at DESC, id
+SETTINGS do_not_merge_across_partitions_select_final = 1
+COMMENT 'The newest 100 events of kind {kind}, newest first, as bb.event: the newest 100 rows of by_time, each read on its own events key range. Older events of a kind: bb.event with the kind and a created_at range.';
+
+CREATE OR REPLACE VIEW bb.tagged (
+  id         String COMMENT 'Event id, lower-case hex.',
+  kind       UInt16 COMMENT 'Event kind.',
+  pubkey     String COMMENT 'Public key of the author, lower-case hex.',
+  created_at UInt64 COMMENT 'The time the author wrote, Unix seconds, as signed.'
+) AS
+WITH
+  -- the pubkey prefixes of the tag rows, 101 at most: more than 100 authors have no key range each
+  (SELECT groupArray(pk4) FROM (
+     SELECT DISTINCT pk4 FROM bigbrotr.tags WHERE name = {name:String} AND value = {value:String} LIMIT 101)) AS a
+SELECT lower(hex(e.id)) AS id, e.kind AS kind, lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at
+FROM bigbrotr.events AS e FINAL
+-- The events key range of each author, as in bb.feed: kind and created_at from the tuple, the pubkey prefix from
+-- startsWith. A tag of more than 100 authors reads every event of the kinds and months of its rows.
+WHERE (length(a) > 100
+       OR startsWith(e.pubkey, a[1]) OR startsWith(e.pubkey, a[2]) OR startsWith(e.pubkey, a[3]) OR startsWith(e.pubkey, a[4])
+       OR startsWith(e.pubkey, a[5]) OR startsWith(e.pubkey, a[6]) OR startsWith(e.pubkey, a[7]) OR startsWith(e.pubkey, a[8])
+       OR startsWith(e.pubkey, a[9]) OR startsWith(e.pubkey, a[10]) OR startsWith(e.pubkey, a[11]) OR startsWith(e.pubkey, a[12])
+       OR startsWith(e.pubkey, a[13]) OR startsWith(e.pubkey, a[14]) OR startsWith(e.pubkey, a[15]) OR startsWith(e.pubkey, a[16])
+       OR startsWith(e.pubkey, a[17]) OR startsWith(e.pubkey, a[18]) OR startsWith(e.pubkey, a[19]) OR startsWith(e.pubkey, a[20])
+       OR startsWith(e.pubkey, a[21]) OR startsWith(e.pubkey, a[22]) OR startsWith(e.pubkey, a[23]) OR startsWith(e.pubkey, a[24])
+       OR startsWith(e.pubkey, a[25]) OR startsWith(e.pubkey, a[26]) OR startsWith(e.pubkey, a[27]) OR startsWith(e.pubkey, a[28])
+       OR startsWith(e.pubkey, a[29]) OR startsWith(e.pubkey, a[30]) OR startsWith(e.pubkey, a[31]) OR startsWith(e.pubkey, a[32])
+       OR startsWith(e.pubkey, a[33]) OR startsWith(e.pubkey, a[34]) OR startsWith(e.pubkey, a[35]) OR startsWith(e.pubkey, a[36])
+       OR startsWith(e.pubkey, a[37]) OR startsWith(e.pubkey, a[38]) OR startsWith(e.pubkey, a[39]) OR startsWith(e.pubkey, a[40])
+       OR startsWith(e.pubkey, a[41]) OR startsWith(e.pubkey, a[42]) OR startsWith(e.pubkey, a[43]) OR startsWith(e.pubkey, a[44])
+       OR startsWith(e.pubkey, a[45]) OR startsWith(e.pubkey, a[46]) OR startsWith(e.pubkey, a[47]) OR startsWith(e.pubkey, a[48])
+       OR startsWith(e.pubkey, a[49]) OR startsWith(e.pubkey, a[50]) OR startsWith(e.pubkey, a[51]) OR startsWith(e.pubkey, a[52])
+       OR startsWith(e.pubkey, a[53]) OR startsWith(e.pubkey, a[54]) OR startsWith(e.pubkey, a[55]) OR startsWith(e.pubkey, a[56])
+       OR startsWith(e.pubkey, a[57]) OR startsWith(e.pubkey, a[58]) OR startsWith(e.pubkey, a[59]) OR startsWith(e.pubkey, a[60])
+       OR startsWith(e.pubkey, a[61]) OR startsWith(e.pubkey, a[62]) OR startsWith(e.pubkey, a[63]) OR startsWith(e.pubkey, a[64])
+       OR startsWith(e.pubkey, a[65]) OR startsWith(e.pubkey, a[66]) OR startsWith(e.pubkey, a[67]) OR startsWith(e.pubkey, a[68])
+       OR startsWith(e.pubkey, a[69]) OR startsWith(e.pubkey, a[70]) OR startsWith(e.pubkey, a[71]) OR startsWith(e.pubkey, a[72])
+       OR startsWith(e.pubkey, a[73]) OR startsWith(e.pubkey, a[74]) OR startsWith(e.pubkey, a[75]) OR startsWith(e.pubkey, a[76])
+       OR startsWith(e.pubkey, a[77]) OR startsWith(e.pubkey, a[78]) OR startsWith(e.pubkey, a[79]) OR startsWith(e.pubkey, a[80])
+       OR startsWith(e.pubkey, a[81]) OR startsWith(e.pubkey, a[82]) OR startsWith(e.pubkey, a[83]) OR startsWith(e.pubkey, a[84])
+       OR startsWith(e.pubkey, a[85]) OR startsWith(e.pubkey, a[86]) OR startsWith(e.pubkey, a[87]) OR startsWith(e.pubkey, a[88])
+       OR startsWith(e.pubkey, a[89]) OR startsWith(e.pubkey, a[90]) OR startsWith(e.pubkey, a[91]) OR startsWith(e.pubkey, a[92])
+       OR startsWith(e.pubkey, a[93]) OR startsWith(e.pubkey, a[94]) OR startsWith(e.pubkey, a[95]) OR startsWith(e.pubkey, a[96])
+       OR startsWith(e.pubkey, a[97]) OR startsWith(e.pubkey, a[98]) OR startsWith(e.pubkey, a[99]) OR startsWith(e.pubkey, a[100]))
+  AND (e.kind, e.created_at, substring(e.pubkey, 1, 4), substring(e.id, 1, 4)) IN
+      (SELECT kind, created_at, pk4, id4 FROM bigbrotr.tags WHERE name = {name:String} AND value = {value:String})
+  -- a prefix only narrows: the tags of the event decide
+  AND arrayExists(t -> t[1] = {name:String} AND t[2] = {value:String}, e.tags)
+SETTINGS do_not_merge_across_partitions_select_final = 1
+COMMENT 'The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. Events at level meta keep no tags.';
+
+-- bb.coverage and bb.presence read the sessions of every address that the relay map counts as the relay, and the
+-- removed windows from prune_log (docs/spec/data.md#presence): the arg of months, provenance and keep is the JSON array
+-- of the removed months, as mon(created_at) values. A row by kind, author or id removes some events of a window, not
+-- the window, so only bb.presence reads it; a level row removes no sighting and no event, so neither does.
+
+CREATE OR REPLACE VIEW bb.coverage (
+  t_from   UInt64 COMMENT 'Start of a covered created_at window, included, Unix seconds.',
+  t_to     UInt64 COMMENT 'End of the window, excluded.',
+  sessions UInt64 COMMENT 'Closed sessions whose written windows make up the window.'
+) AS
+WITH
+  target AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays
+             WHERE url = {relay_url:String}),
+  addresses AS (SELECT id FROM bigbrotr.relays
+                WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN target),
+  removed AS (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m FROM bigbrotr.prune_log FINAL
+              WHERE what IN ('months', 'provenance', 'keep')),
+  -- the removed months as created_at windows, sorted: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1
+  cuts AS (SELECT arraySort(groupUniqArray(multiIf(m = 0, (toUInt64(0), toUInt64(1577836800)),
+                                                   m = 1, (toUInt64(2208988800), toUInt64(18446744073709551615)),
+                                                   (toUInt64(toUnixTimestamp(toDateTime(toDate(concat(toString(m), '01'), 'UTC'), 'UTC'))),
+                                                    toUInt64(toUnixTimestamp(toDateTime(addMonths(toDate(concat(toString(m), '01'), 'UTC'), 1), 'UTC'))))))) AS c
+           FROM removed),
+  -- each written window less its saturated seconds and the removed months
+  pieces AS (
+    SELECT arrayJoin(arrayFilter(p -> p.1 < p.2,
+             arrayMap((f, t) -> (greatest(f, s.t_from), least(t, s.t_to)),
+                      arrayConcat([s.t_from], arrayMap(c -> c.2, cut)),
+                      arrayConcat(arrayMap(c -> c.1, cut), [s.t_to])))) AS p,
+           p.1 AS t_from, p.2 AS t_to, s.id AS session
+    FROM (SELECT id, t_from, t_to,
+                 arraySort(arrayConcat(
+                   arrayFilter(c -> c.2 > t_from AND c.1 < t_to, (SELECT c FROM cuts)),
+                   -- a saturated second inside a removed month is already cut
+                   arrayMap(x -> (x, x + 1),
+                            arrayFilter(x -> x >= t_from AND x < t_to
+                                             AND NOT arrayExists(c -> x >= c.1 AND x < c.2, (SELECT c FROM cuts)),
+                                        arrayDistinct(JSONExtract(filter, 'saturated', 'Array(Tuple(second UInt64, kinds Array(UInt16)))').second))))) AS cut
+          FROM bigbrotr.sessions FINAL
+          WHERE relay IN addresses AND toString(method) = {method:String} AND toString(access) = {access:String}
+            AND method IN ('req', 'neg') AND status != 'open' AND t_from < t_to) AS s),
+  -- the pieces in order; a piece that starts after every earlier end starts a new window
+  ordered AS (SELECT t_from, t_to, session,
+                     max(t_to) OVER (ORDER BY t_from, t_to ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
+              FROM pieces),
+  grouped AS (SELECT t_from, t_to, session,
+                     sum(if(t_from > reach OR reach = 0, 1, 0)) OVER (ORDER BY t_from, t_to ROWS UNBOUNDED PRECEDING) AS g
+              FROM ordered)
+SELECT min(t_from) AS t_from, max(t_to) AS t_to, uniqExact(session) AS sessions
+FROM grouped GROUP BY g ORDER BY t_from
+COMMENT 'The created_at windows that the closed {method} sessions with access {access} covered on the relay {relay_url} and its aliases: the union of their written windows, less their saturated seconds and the removed months. A window not listed is not covered.';
+
+-- The presence rule of v0.3 (docs/spec/data.md#presence), for one canonical relay or, with relay_url = '', for every
+-- relay that collect read up to {at}: a session started, or a connection row of collect in checks. A neg session
+-- proves no absence of its unserved ids: the relay said that it holds them.
+CREATE OR REPLACE VIEW bb.presence (
+  id           String                  COMMENT 'Event id, lower-case hex.',
+  relay_url    String                  COMMENT 'The canonical relay (relay map).',
+  presence     String                  COMMENT 'served, announced (only NIP-77 announcements), absent, or unknown at the instant at.',
+  reason       String                  COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else empty.',
+  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the end of the session that proves it; else NULL.',
+  cause        String                  COMMENT 'The removal cause of a removal proof (from v0.5); else empty.',
+  proof        String                  COMMENT 'The evidence as JSON: the first sighting, the proving or refused session, or the prune_log row; {} when there is none.'
+) AS
+WITH
+  {at:DateTime64(3)} AS t,
+  unhex({id:String}) AS eid,
+  -- the locator rows of the first 8 bytes of the id, and the stored events on them, each by its events key range, as in
+  -- bb.event_by_id. A text that is no whole id names no event.
+  (SELECT groupArray((kind, created_at, pk4)) FROM (
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index
+     WHERE length(eid) = 32 AND id8 = substring(eid, 1, 8) ORDER BY created_at LIMIT 8)) AS l,
+  (SELECT groupUniqArray((kind, created_at, toFixedString(substring(pubkey, 1, 4), 4), pubkey, id)) FROM bigbrotr.events
+   WHERE (startsWith(pubkey, l[1].3) OR startsWith(pubkey, l[2].3) OR startsWith(pubkey, l[3].3) OR startsWith(pubkey, l[4].3)
+          OR startsWith(pubkey, l[5].3) OR startsWith(pubkey, l[6].3) OR startsWith(pubkey, l[7].3) OR startsWith(pubkey, l[8].3))
+     AND has(l, (kind, created_at, substring(pubkey, 1, 4))) AND substring(id, 1, 8) = substring(eid, 1, 8)) AS b,
+  -- the event: its body, else (gone = 1) its locator row when the body was removed, with the first 4 bytes of the
+  -- author. A locator row of a stored event with another id is not that row.
+  arrayFilter(x -> x.5 = eid, b) AS body,
+  arrayFilter(x -> NOT has(arrayMap(y -> (y.1, y.2, y.3), b), x), l) AS lost,
+  empty(body) AS gone,
+  gone = 0 OR notEmpty(lost) AS known,
+  if(gone, lost[1].2, body[1].2) AS ca,
+  if(gone, lost[1].1, body[1].1) AS k,
+  lower(if(gone, hex(lost[1].3), hex(body[1].4))) AS author,
+  toYYYYMM(toDateTime(least(ca, 4294967295), 'UTC')) AS month,
+  -- the actions that removed the event or its sightings: how many, the last start day of one that still runs (0: none
+  -- runs), and the newest. An id row names the event, so it holds also when no table knows the id any more. A kind row
+  -- with no month and an author row end at their start: a body that is here and newer came after them.
+  (SELECT (count(), toUInt16(toDate(maxIf(at, state = 'running'), 'UTC')),
+           argMax((id, toString(what), toUnixTimestamp64Milli(at)), id))
+   FROM bigbrotr.prune_log FINAL
+   WHERE if(what = 'id', position(arg, concat('"', lower(hex(eid)), '"')) > 0,
+            known = 1 AND multiIf(
+              what IN ('months', 'provenance', 'keep'),
+                has(JSONExtract(arg, 'Array(UInt32)'), multiIf(ca < 1577836800, 0, ca >= 2208988800, 1, month)),
+              what = 'kind',
+                has(JSONExtract(arg, 'kinds', 'Array(UInt16)'), k)
+                  AND if(JSONHas(arg, 'before'), month < JSONExtractUInt(arg, 'before'),
+                         gone = 1 OR ca <= toUnixTimestamp(at)),
+              what = 'author', startsWith(arg, concat('"', author)) AND (gone = 1 OR ca <= toUnixTimestamp(at)),
+              0))) AS removal,
+  removal.1 AS removed,
+  rs AS (SELECT DISTINCT c FROM (
+           SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
+           FROM bigbrotr.sessions WHERE {relay_url:String} = '' AND started <= t
+           UNION ALL
+           SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
+           FROM bigbrotr.checks WHERE {relay_url:String} = '' AND method >= 128 AND relay != 0 AND at <= t
+           UNION ALL
+           SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS c
+           FROM bigbrotr.relays WHERE url = {relay_url:String} AND {relay_url:String} != '')),
+  addr AS (SELECT id AS a, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS c
+           FROM bigbrotr.relays WHERE c IN rs),
+  -- sightings up to the instant. An action that is done has deleted all that it removes, so a sighting that is still
+  -- here was written after it; beside one that runs only those written after its day count.
+  sight AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
+                   countIf(method NOT IN ('neg', 'neg_auth')) AS served,
+                   countIf(method IN ('neg', 'neg_auth')) AS announced,
+                   argMin(tuple(replaceOne(toString(method), '_auth', ''),
+                                if(endsWith(toString(method), '_auth'), 'auth', 'anon'), src,
+                                toUnixTimestamp64Milli(first_seen)),
+                          tuple(method IN ('neg', 'neg_auth'), first_seen)) AS first
+            FROM (SELECT relay, method, src, min(first_seen) AS first_seen, min(ins) AS ins
+                  FROM bigbrotr.sightings WHERE created_at = ca AND id = eid AND known = 1
+                  GROUP BY relay, method, src)
+            WHERE first_seen <= t AND ins > removal.2 AND c IN rs
+            GROUP BY c),
+  -- the closed history sessions up to the instant, each with what it says about created_at
+  sess AS (SELECT c, id, method, access, t_from, t_to, status, ended,
+                  -- the kind is skipped: inside a run [first, last] of skipped, or inside no run of kept
+                  if(JSONHas(filter, 'kept'),
+                     NOT arrayExists(r -> r.1 <= k AND k <= r.2,
+                                     JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))')),
+                     arrayExists(r -> r.1 <= k AND k <= r.2,
+                                 JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))'))) AS skipped,
+                  has(JSONExtract(filter, 'saturated', 'Array(Tuple(second UInt64, kinds Array(UInt16)))').second, ca)
+                    AS saturated,
+                  -- the asked window: since and until of the filter, both included
+                  ca >= JSONExtractUInt(filter, 'since')
+                    AND (NOT JSONHas(filter, 'until') OR ca <= JSONExtractUInt(filter, 'until')) AS asked,
+                  -- the relay announced the id and did not serve it: in unserved, or one of the ids past its 100
+                  method = 'neg' AND (has(unserved, eid) OR missing > length(unserved)) AS unserved_e,
+                  t_from <= ca AND ca < t_to AND NOT skipped AND NOT saturated AND NOT unserved_e AS proves
+           FROM (SELECT s.*, x.c AS c FROM bigbrotr.sessions AS s FINAL INNER JOIN addr AS x ON x.a = s.relay
+                 WHERE s.relay IN (SELECT a FROM addr))
+           WHERE known = 1 AND method IN ('req', 'neg') AND status != 'open' AND ended <= t),
+  facts AS (SELECT c,
+                   countIf(proves) AS proving,
+                   maxIf(ended, proves) AS absent_at,
+                   argMaxIf(tuple(id, toString(method), toString(access), t_from, t_to, toString(status),
+                                  toUnixTimestamp64Milli(ended)), ended, proves) AS proving_session,
+                   countIf(asked AND (status = 'inconsistent' OR skipped OR saturated OR unserved_e)) AS unprovable,
+                   argMaxIf(tuple(id, toString(method), toString(access), t_from, t_to, toString(status),
+                                  toUnixTimestamp64Milli(ended)), ended,
+                            asked AND (status = 'inconsistent' OR skipped OR saturated OR unserved_e))
+                     AS unprovable_session,
+                   countIf(asked AND status IN ('refused_auth', 'refused_size', 'refused_age')) AS refusals,
+                   argMaxIf(tuple(id, toString(method), toString(access), t_from, t_to, toString(status),
+                                  toUnixTimestamp64Milli(ended)), ended,
+                            asked AND status IN ('refused_auth', 'refused_size', 'refused_age')) AS refused_session
+            FROM sess GROUP BY c),
+  -- the four restricted kinds of docs/spec/collect.md#restricted: no session proves their absence
+  has([4, 1059, 78, 30078], k) AS restricted,
+  'Tuple(session Tuple(id UInt64, method String, access String, t_from UInt64, t_to UInt64, status String, ended_ms Int64))'
+    AS session_json
+SELECT lower({id:String}) AS id, u.url AS relay_url,
+       multiIf(g.served > 0, 'served', g.announced > 0, 'announced', removed > 0 OR restricted, 'unknown',
+               f.proving > 0, 'absent', 'unknown') AS presence,
+       multiIf(presence != 'unknown', '', removed > 0, 'removed', restricted, 'restricted_kind',
+               f.unprovable > 0, 'not_provable', f.refusals > 0, 'refused', 'not_asked') AS reason,
+       if(presence = 'absent', f.absent_at, NULL) AS absent_as_of,
+       '' AS cause,
+       multiIf(presence IN ('served', 'announced'),
+                 toJSONString(CAST(tuple(g.first),
+                                   'Tuple(sighting Tuple(method String, access String, src UInt16, first_seen_ms Int64))')),
+               presence = 'absent', toJSONString(CAST(tuple(f.proving_session), session_json)),
+               reason = 'removed',
+                 toJSONString(CAST(tuple(removal.3), 'Tuple(prune Tuple(id UInt64, what String, at_ms Int64))')),
+               reason = 'not_provable', toJSONString(CAST(tuple(f.unprovable_session), session_json)),
+               reason = 'refused', toJSONString(CAST(tuple(f.refused_session), session_json)),
+               '{}') AS proof
+FROM rs
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS u ON u.id = rs.c
+LEFT JOIN sight AS g ON g.c = rs.c
+LEFT JOIN facts AS f ON f.c = rs.c
+WHERE known = 1 OR removed > 0
+SETTINGS join_use_nulls = 0
+COMMENT 'Did the relay {relay_url} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay_url = '''' gives every relay that collect read up to {at}: bb.presence_of.';
+
+CREATE OR REPLACE VIEW bb.presence_of (
+  id           String                  COMMENT 'Event id, lower-case hex.',
+  relay_url    String                  COMMENT 'The canonical relay (relay map).',
+  presence     String                  COMMENT 'served, announced, absent or unknown at the instant at.',
+  reason       String                  COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else empty.',
+  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the end of the session that proves it; else NULL.',
+  cause        String                  COMMENT 'The removal cause of a removal proof (from v0.5); else empty.',
+  proof        String                  COMMENT 'The evidence as JSON, as in bb.presence.'
+) AS
+SELECT * FROM bb.presence(relay_url = '', id = {id:String}, at = {at:DateTime64(3)})
+COMMENT 'The presence of the event {id} at the instant {at} on every relay that collect read up to then, one row per canonical relay: the summary of an event counts these rows.';

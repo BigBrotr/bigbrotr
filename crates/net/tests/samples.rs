@@ -1,9 +1,9 @@
-//! Property: a NIP-77 session whose pieces all completed asks the three samples that collect gives by id before it
-//! ends (docs/spec/collect.md#spot-checks): the need sample up to 3 times, the have and the held-elsewhere samples
-//! once, each answer read out of the reservation of the session, also at credit 0 on the socket that the session
-//! holds, never during a host pause. A request that must dial at credit 0 does not go out: the session ends `budget`.
-//! A need id never served ends it `violation`, a served have or held-elsewhere id `inconsistent`; a `CLOSED` that
-//! refuses nothing and an answer with no `EOSE` are not checkable; no ids pass.
+//! Property: a NIP-77 session whose pieces all completed asks the three samples that collect gives by id before it ends
+//! (docs/spec/collect.md#spot-checks): the need sample until 3 answers served none of the ids left, the have and the
+//! held-elsewhere samples once, each answer read out of the reservation of the session, also at credit 0 on the socket
+//! that the session holds, never during a host pause. A request that must dial at credit 0 does not go out: the session
+//! ends `budget`. A need id never served ends it `violation`, a served have or held-elsewhere id `inconsistent`; a
+//! `CLOSED` that refuses nothing and an answer with no `EOSE` are not checkable; no ids pass.
 //! Source of truth: what each replay relay holds and serves (its hostile mode), the `REQ` filters that it logged, and
 //! the frames of the tap; never the code of the actor.
 
@@ -13,7 +13,7 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bigbrotr_core::permit::PoolKind;
@@ -26,7 +26,7 @@ use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic};
 use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77};
 use common::DAY;
 use common::actor::{POOL_BYTES, Run, config, limits, replay, spawn_sampling};
-use common::tap::{Play, Tap, Up};
+use common::tap::{Play, Tap, Up, lower_limit};
 use tokio::sync::{Notify, oneshot};
 
 /// The window of every session: the generated events lie in its first hour after `SYNTHETIC_BASE`.
@@ -248,6 +248,70 @@ async fn need_served_again_and_absent_ids_pass() {
     );
     // `c` was in the need list, not in the sample: never asked.
     assert!(asked(&net).iter().all(|ids| !ids.contains(&c)));
+}
+
+/// A relay that serves at most 5 events per filter (`max_limit`, NIP-11) and holds the 20 need ids of the sample: each
+/// answer that serves some of them can be a cut and counts no attempt, so 4 requests serve all, and the session ends
+/// `ok`. The have and the held-elsewhere id go out in the first request
+/// only. Hostile: with 6 need ids that the relay announces and never serves beside 9 that it serves, the ids left get
+/// their 3 attempts after the cut answers, and the session ends `violation`. Race: the relay closes the socket on the
+/// request after a cut answer: the ids left are not checkable, and the session ends `ok`. Source of truth: the corpus,
+/// the `REQ`s in the log of the tap, and the filters that the relay got.
+#[tokio::test(start_paused = true)]
+async fn cut_need_sample_counts_no_attempt() {
+    let corpus = synthetic(20);
+    let absent: Vec<EventId> = (0xb1..=0xb6).map(|n| EventId([n; 32])).collect();
+    let once = [made_up(0xa1).1, made_up(0xe1).1];
+    let mut some = ids(&corpus.iter().take(9).collect::<Vec<_>>());
+    some.extend(&absent);
+    let all = ids(&corpus.iter().collect::<Vec<_>>());
+    let cases = [
+        ("cut", all.clone(), 4, Status::Ok),
+        ("absent", some, 5, Status::Violation),
+        ("closed", all, 2, Status::Ok),
+    ];
+    for (case, need, requests, status) in cases {
+        let nth = AtomicUsize::new(0);
+        let play = Play {
+            up: Box::new(move |text| {
+                if text.contains(r#""ids":"#) {
+                    let n = nth.fetch_add(1, Ordering::SeqCst);
+                    if case == "closed" && n == 1 {
+                        return Up::Close;
+                    }
+                }
+                Up::Pass(lower_limit(text, 5))
+            }),
+            ..Play::pass()
+        };
+        let (net, tap, mut run) = relay(&corpus, None, play).await;
+        let given = Samples {
+            need,
+            have: vec![once[0]],
+            elsewhere: vec![once[1]],
+        };
+        let (copies, end) = sampled(&mut run, SessionId(101), LocalSet::default(), given).await;
+        assert_eq!(end.status, status, "{case}");
+        let served = match case {
+            "cut" => 20,
+            "absent" => 9,
+            _ => 5,
+        };
+        assert_eq!(copies.len(), served, "{case}");
+        let sent = tap
+            .history()
+            .iter()
+            .filter(|f| f.out && f.head().0 == "REQ")
+            .count();
+        assert_eq!(sent, requests, "{case}");
+        // The second request of `closed` did not reach the relay.
+        let asked = asked(&net);
+        assert!(set(&once).is_subset(&asked[0]), "{case}");
+        assert!(
+            asked[1..].iter().all(|ids| ids.is_disjoint(&set(&once))),
+            "{case}"
+        );
+    }
 }
 
 /// A relay that leaves half of its events out of its NIP-77 set and serves them by id (`HideFromSet`): a hidden event

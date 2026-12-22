@@ -31,15 +31,17 @@ use std::io::{self, Write as _};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::doc::thousands;
+use bigbrotr_core::unix_ms;
 use serde_json::{Value, json};
 
 use crate::{Class, Config, Handle, LiveBudget, Nip77, Rate, ServedLog, Server};
 use ch::Ch;
 use feed::Source;
 use pass::{ROWS, Verdict};
-use report::{Measure, thousands};
+use report::Measure;
 use row0::{Completeness, LogCursor};
 use sample::Sampler;
 use stack::{Container, PG_FROM_CH, RELAYS_AT, Shape, Stack};
@@ -161,9 +163,7 @@ pub fn rows_of(text: &str) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    u64::try_from(unix_ms(SystemTime::now())).unwrap_or(0)
 }
 
 /// `v` as a float, exact up to 2^53.

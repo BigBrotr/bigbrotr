@@ -286,8 +286,9 @@ pub(crate) struct Inputs {
     pub(crate) live_bytes: u64,
     pub(crate) live_pool: u64,
     pub(crate) history_bytes: u64,
-    /// The history credit of the governor, bytes.
-    pub(crate) credit: u64,
+    /// The history credit of collect, bytes; `None` while its part is stale: the tick of a job writes credit 0 then
+    /// (docs/spec/flow.md#governor).
+    pub(crate) credit: Option<u64>,
     pub(crate) hosts_holding: u32,
 }
 
@@ -338,8 +339,9 @@ impl Inputs {
             (
                 Stage::Permits,
                 (self.live_pool > 0 && ninety(self.live_bytes, self.live_pool))
-                    || self.credit == 0
-                    || ninety(self.history_bytes, self.credit),
+                    || self
+                        .credit
+                        .is_some_and(|c| c == 0 || ninety(self.history_bytes, c)),
             ),
         ];
         checks.into_iter().find(|(_, hit)| *hit).map(|(s, _)| s)
@@ -398,7 +400,7 @@ mod tests {
             live_bytes: 4 * MB,
             live_pool: 152 * MB,
             history_bytes: 100 * MB,
-            credit: 640 * MB,
+            credit: Some(640 * MB),
             hosts_holding: 0,
         }
     }
@@ -448,7 +450,7 @@ mod tests {
                 "engine and permits at their limit",
                 Inputs {
                     parts: Some(412.0),
-                    credit: 0,
+                    credit: Some(0),
                     ..calm()
                 },
                 Stage::Engine,
@@ -476,7 +478,7 @@ mod tests {
                 "chain 0.51 and permits",
                 Inputs {
                     chain: Some(0.51),
-                    credit: 0,
+                    credit: Some(0),
                     ..calm()
                 },
                 Stage::Chain,
@@ -539,7 +541,7 @@ mod tests {
             (
                 "credit 0",
                 Inputs {
-                    credit: 0,
+                    credit: Some(0),
                     ..calm()
                 },
                 Stage::Permits,
@@ -548,8 +550,27 @@ mod tests {
             (
                 "credit 0, no work left",
                 Inputs {
-                    credit: 0,
+                    credit: Some(0),
                     ..none_left
+                },
+                Stage::Permits,
+                false,
+            ),
+            (
+                "a stale part: no credit of collect",
+                Inputs {
+                    credit: None,
+                    ..calm()
+                },
+                Stage::Sockets,
+                false,
+            ),
+            (
+                "a stale part with the live pool 90% in use",
+                Inputs {
+                    credit: None,
+                    live_bytes: 137 * MB,
+                    ..calm()
                 },
                 Stage::Permits,
                 false,
@@ -630,7 +651,13 @@ mod tests {
                 share(),
             ),
             (big(), big(), 0..100_000u64, 0.0..1.0f64, big()),
-            (big(), big(), big(), big(), 0..3u32),
+            (
+                big(),
+                big(),
+                big(),
+                prop_oneof![Just(None), big().prop_map(Some)],
+                0..3u32,
+            ),
         )
             .prop_map(|(a, b, c, d)| Inputs {
                 work_left: a.0,

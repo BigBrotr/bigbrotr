@@ -3,16 +3,73 @@
 
 use std::fmt;
 
-use bigbrotr_core::doc::{self, ProblemDoc};
+use bigbrotr_core::doc::{self, ProblemDoc, ProblemField};
 
-use crate::filter::FieldError;
 use crate::{Budget, Plan};
 
-/// What the plan would read, when the core estimated it.
+/// The rows of the reads of a plan, as the core estimated them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Estimate {
     pub rows: u64,
     pub plan: Plan,
+}
+
+/// Why a request does not fit its budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooBroad {
+    /// No path of this build answers the filter.
+    NoPath,
+    /// The request would read more rows than the budget.
+    OverBudget(Estimate),
+    /// The next read is under the budget and over what the request has left for it.
+    OverRest(Estimate),
+    /// ClickHouse counted a read over the row limit of the user: it refused to estimate the read (`None`), or it stopped
+    /// it, after reads of this estimate.
+    RowLimit(Option<Estimate>),
+    /// The time of the request ended, after reads of this estimate.
+    Time(Estimate),
+}
+
+impl TooBroad {
+    fn estimate(&self) -> Option<Estimate> {
+        match *self {
+            TooBroad::NoPath => None,
+            TooBroad::OverBudget(e) | TooBroad::OverRest(e) | TooBroad::Time(e) => Some(e),
+            TooBroad::RowLimit(e) => e,
+        }
+    }
+}
+
+impl fmt::Display for TooBroad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TooBroad::NoPath => {
+                f.write_str("no read path of this build answers the filter inside the budget")
+            }
+            TooBroad::OverBudget(e) => write!(
+                f,
+                "the plan {} would read about {} rows",
+                e.plan.as_str(),
+                e.rows
+            ),
+            TooBroad::OverRest(e) => write!(
+                f,
+                "the next read of the plan {} takes about {} rows, more than this request has left for it (a quarter \
+                 of the budget is kept for the reads that follow)",
+                e.plan.as_str(),
+                e.rows
+            ),
+            TooBroad::RowLimit(_) => {
+                f.write_str("ClickHouse counted more rows for one read than its row limit")
+            }
+            TooBroad::Time(e) => write!(
+                f,
+                "the time of the request ended in the plan {}, with reads estimated at about {} rows",
+                e.plan.as_str(),
+                e.rows
+            ),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -20,16 +77,16 @@ pub enum ReadError {
     /// `invalid-filter`: 400 for a field of the wrong form, 422 for a field that this installation cannot answer.
     InvalidFilter {
         status: u16,
-        errors: Vec<FieldError>,
+        /// One entry per refused field.
+        errors: Vec<ProblemField>,
     },
     /// `400 cursor-filter-mismatch`: a cursor of another filter.
     CursorFilterMismatch,
-    /// `422 query-too-broad`: the estimate is over the budget, ClickHouse stopped the read at the budget, or no path
-    /// of this build answers the filter (`estimate` is then `None`). `fix` names the fields to add.
+    /// `422 query-too-broad`. `fix` names what to change: fields to add, fewer values of a field, a lower `limit`.
     QueryTooBroad {
         budget: Budget,
-        estimate: Option<Estimate>,
-        fix: Vec<&'static str>,
+        cause: TooBroad,
+        fix: Vec<String>,
     },
     /// `503 index-incomplete`: a miss while `locator` is marked for a rebuild on these insert days (days since
     /// 1970-01-01), or a list read through it then: the record may hold what the locator misses.
@@ -50,14 +107,17 @@ impl ReadError {
     pub fn problem(&self) -> ProblemDoc {
         match self {
             ReadError::InvalidFilter { status, errors } => {
-                let fields: Vec<String> = errors.iter().map(FieldError::to_string).collect();
-                ProblemDoc::new(
-                    "invalid-filter",
-                    "The filter is not valid".to_owned(),
-                    *status,
-                    fields.join("; "),
-                    vec!["fix the fields shown".to_owned()],
-                )
+                let fields: Vec<String> = errors.iter().map(field_text).collect();
+                ProblemDoc {
+                    errors: errors.clone(),
+                    ..ProblemDoc::new(
+                        "invalid-filter",
+                        "The filter is not valid".to_owned(),
+                        *status,
+                        fields.join("; "),
+                        vec!["fix the fields shown".to_owned()],
+                    )
+                }
             }
             ReadError::CursorFilterMismatch => ProblemDoc::new(
                 "cursor-filter-mismatch",
@@ -66,32 +126,18 @@ impl ReadError {
                 "the cursor was made for a page of another filter".to_owned(),
                 vec!["start again without a cursor".to_owned()],
             ),
-            ReadError::QueryTooBroad {
-                budget,
-                estimate,
-                fix,
-            } => {
-                let limit = format!(
-                    "the budget is {} rows or {} s",
+            ReadError::QueryTooBroad { budget, cause, fix } => {
+                let detail = format!(
+                    "{cause}; the budget is {} rows or {} s",
                     budget.max_rows_to_read,
                     budget.max_time.as_secs()
                 );
-                let detail = match estimate {
-                    Some(e) => format!(
-                        "the plan {} would read about {} rows; {limit}",
-                        e.plan.as_str(),
-                        e.rows
-                    ),
-                    None => format!(
-                        "no read path of this build answers the filter inside the budget; {limit}"
-                    ),
-                };
                 ProblemDoc {
                     budget: Some(doc::Budget {
                         max_rows_to_read: budget.max_rows_to_read,
                         max_time_ms: u64::try_from(budget.max_time.as_millis()).unwrap_or(u64::MAX),
                     }),
-                    estimate: estimate.map(|e| doc::Estimate {
+                    estimate: cause.estimate().map(|e| doc::Estimate {
                         rows: e.rows,
                         plan: e.plan.as_str().to_owned(),
                     }),
@@ -100,7 +146,7 @@ impl ReadError {
                         "The filter needs more than one request budget".to_owned(),
                         422,
                         detail,
-                        fix.iter().map(|f| (*f).to_owned()).collect(),
+                        fix.clone(),
                     )
                 }
             }
@@ -177,6 +223,15 @@ impl std::error::Error for ReadError {
     }
 }
 
+/// A refused field in the `detail` of the problem.
+fn field_text(f: &ProblemField) -> String {
+    if f.field.is_empty() {
+        f.reason.clone()
+    } else {
+        format!("{}: {}", f.field, f.reason)
+    }
+}
+
 /// `YYYY-MM-DD` of a day number, days since 1970-01-01 (the civil calendar of H. Hinnant, "chrono-Compatible
 /// Low-Level Date Algorithms").
 fn date(days: i32) -> String {
@@ -194,7 +249,86 @@ fn date(days: i32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::date;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::{Cursor, Filter};
+
+    /// The JSON answer to `command` in docs/spec/api.md#errors.
+    fn example(command: &str) -> &'static str {
+        let section = include_str!("../../../docs/spec/api.md")
+            .split("<a id=\"errors\"></a>")
+            .nth(1)
+            .unwrap();
+        let answer = section.split(command).nth(1).unwrap();
+        answer.split("```").next().unwrap()
+    }
+
+    // Property: the problem of a refused filter is the document of the specification, each refused field in `errors`
+    // with its name cut at 256 characters, and a problem of another type has no `errors` key. Source of truth: the
+    // `invalid-filter` example and the echo rule of docs/spec/api.md#errors.
+    #[test]
+    fn invalid_filter_errors() {
+        let problem = |json: &str| Filter::parse(json.as_bytes()).unwrap_err().problem();
+        let documented: ProblemDoc = serde_json::from_str(example(
+            "$ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'",
+        ))
+        .unwrap();
+        assert_eq!(
+            problem(r#"{"kinds":[70000],"limit":501}"#),
+            ProblemDoc {
+                request_id: None,
+                ..documented
+            }
+        );
+
+        let long = problem(&format!(r#"{{"{}":1}}"#, "é".repeat(10_000)));
+        let (cut, reason) = (
+            "é".repeat(256),
+            "an unknown field; a tag is # and one letter",
+        );
+        assert_eq!(long.detail, format!("{cut}: {reason}"));
+        assert_eq!(
+            long.errors,
+            [ProblemField {
+                field: cut,
+                reason: reason.to_owned()
+            }]
+        );
+
+        // the whole filter refused: no name before the reason
+        let whole = problem("[]");
+        assert_eq!(whole.errors.len(), 1);
+        assert_eq!(whole.errors[0].field, "");
+        assert_eq!(whole.detail, whole.errors[0].reason);
+
+        let page = Cursor::after(
+            &Filter::default(),
+            crate::cursor::Key {
+                at: 1,
+                id: bigbrotr_core::EventId([1; 32]),
+            },
+        );
+        let other = Filter {
+            kinds: vec![1],
+            ..Filter::default()
+        };
+        let mismatch = page.key(&other).unwrap_err().problem();
+        let broad = ReadError::QueryTooBroad {
+            budget: Budget::OPERATOR,
+            cause: TooBroad::NoPath,
+            fix: vec!["add authors".to_owned()],
+        }
+        .problem();
+        for (doc, name) in [
+            (mismatch, "cursor-filter-mismatch"),
+            (broad, "query-too-broad"),
+        ] {
+            assert_eq!(doc.kind, format!("/docs/problems#{name}"));
+            let json: Value = serde_json::to_value(&doc).unwrap();
+            assert!(json.get("errors").is_none(), "{json}");
+        }
+    }
 
     // Property: the day number of a date gives that date. Source of truth: `date -u -d @<days * 86400> +%F` of
     // GNU date, and the fixtures of docs/spec/api.md (20785 is 2026-11-28).
@@ -204,5 +338,59 @@ mod tests {
         assert_eq!(date(20_785), "2026-11-28");
         assert_eq!(date(11_016), "2000-02-29");
         assert_eq!(date(-1), "1969-12-31");
+    }
+
+    // Property: a refusal says why in one sentence for each cause, true also when its rows are under the budget, with
+    // the budget after it; the `estimate` of the document is that of the cause. Source of truth: docs/spec/api.md#errors
+    // (the `detail` of `query-too-broad`), the texts written by hand.
+    #[test]
+    fn too_broad_says_why() {
+        let e = |rows| Estimate {
+            rows,
+            plan: Plan::ByAuthor,
+        };
+        let budget = "the budget is 200000000 rows or 10 s";
+        for (cause, rows, why) in [
+            (
+                TooBroad::NoPath,
+                None,
+                "no read path of this build answers the filter inside the budget",
+            ),
+            (
+                TooBroad::OverBudget(e(1_900_000_000)),
+                Some(1_900_000_000),
+                "the plan by_author would read about 1900000000 rows",
+            ),
+            (
+                TooBroad::OverRest(e(73_728)),
+                Some(73_728),
+                "the next read of the plan by_author takes about 73728 rows, more than this request has left for it (a \
+                 quarter of the budget is kept for the reads that follow)",
+            ),
+            (
+                TooBroad::RowLimit(None),
+                None,
+                "ClickHouse counted more rows for one read than its row limit",
+            ),
+            (
+                TooBroad::RowLimit(Some(e(5))),
+                Some(5),
+                "ClickHouse counted more rows for one read than its row limit",
+            ),
+            (
+                TooBroad::Time(e(3_000_000)),
+                Some(3_000_000),
+                "the time of the request ended in the plan by_author, with reads estimated at about 3000000 rows",
+            ),
+        ] {
+            let problem = ReadError::QueryTooBroad {
+                budget: Budget::OPERATOR,
+                cause,
+                fix: Vec::new(),
+            }
+            .problem();
+            assert_eq!(problem.detail, format!("{why}; {budget}"), "{cause:?}");
+            assert_eq!(problem.estimate.map(|e| e.rows), rows, "{cause:?}");
+        }
     }
 }

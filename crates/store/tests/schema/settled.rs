@@ -11,6 +11,8 @@ use bigbrotr_store::migrations::{Files, Migration, Options, Target, list, run, s
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
+use crate::statistics::{STATISTICS, WORKING};
+
 /// The tables of the logical model settled at the v0.2 close: the record tables of v0.1 (docs/spec/data.md#freeze).
 /// A table added later is not in the list, so it leaves the hash as it is.
 const LOGICAL_TABLES: [&str; 5] = ["config_log", "events", "relays", "sessions", "sightings"];
@@ -265,11 +267,16 @@ fn compare_maps(
 /// the same way. Compared: the engine with its arguments, the sorting key, the primary key, the partition expression,
 /// the settings (index granularity, fsync, storage policy, merges), the data skipping indexes, and per column the type
 /// (with the enum values), the default and the codec; a dictionary by its whole definition. A column of `md` with a
-/// `DEFAULT` that the migrated table lacks is an additive column of a later file.
-async fn differences(db: &TempDb, md: &str) -> Vec<String> {
-    let migrated = tables(db.clickhouse(), db.name()).await;
-    let migrated_dictionaries = dictionaries(db.clickhouse(), db.name()).await;
+/// `DEFAULT` that the migrated table lacks is an additive column of a later stage, not built yet. With `changed_from`,
+/// only the objects whose text differs between it and `md` are built and compared.
+async fn differences(db: &TempDb, md: &str, changed_from: Option<&str>) -> Vec<String> {
+    let mut migrated = tables(db.clickhouse(), db.name()).await;
+    let mut migrated_dictionaries = dictionaries(db.clickhouse(), db.name()).await;
     let ddl = data_md_objects(md);
+    if let Some(from) = changed_from.map(data_md_objects) {
+        migrated.retain(|name, _| ddl.get(name) != from.get(name));
+        migrated_dictionaries.retain(|name, _| ddl.get(name) != from.get(name));
+    }
     let spec_db = TempDb::unmigrated().await;
     let mut out = Vec::new();
     for name in migrated.keys().chain(migrated_dictionaries.keys()) {
@@ -384,20 +391,25 @@ const V03: [&str; 14] = [
     "sessions.missing_known",
 ];
 
+/// The tables of v0.4 beside the statistics and working tables. Source of truth: the release lines of
+/// docs/spec/data.md (#transitions, #small-record, #locators).
+const V04: [&str; 3] = ["by_arrival", "imports", "retention"];
+
 // Property: the tables and dictionaries that the migrations build equal their DDL in the spec: engine, keys, partition
 // expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
-// dictionary whole; and every v0.3 object is there. The PostgreSQL tables and sequences equal the PostgreSQL block of
-// docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, every check, key, foreign
-// key and index, every sequence; and every v0.3 table, the two relay_status columns and the samples columns of
-// epoch_journal are there. Source of truth: the `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks
-// of docs/spec/data.md and statistics.md, and the PostgreSQL block, each built by its engine in a database of its own
-// and read from the catalog. A copy of the spec with one type, codec, partition, setting, key, check, default, null
-// rule, sequence or dictionary source changed is found by that item.
+// dictionary whole; and every v0.3 object and v0.4 table is there. The PostgreSQL tables and sequences equal the
+// PostgreSQL block of docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, every
+// check, key, foreign key and index, every sequence; and every v0.3 table, the two relay_status columns, the samples
+// columns of epoch_journal and the sequence import_id of v0.4 are there. Source of truth: the
+// `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, and the
+// PostgreSQL block, each built by its engine in a database of its own and read from the catalog. A copy of the spec
+// with one type, codec, partition, setting, key, check, default, null rule, sequence or dictionary source changed is
+// found by that item.
 #[tokio::test]
 async fn tables_match_data_md() {
     let db = TempDb::new().await;
     let md = spec_md();
-    assert_eq!(differences(&db, &md).await, Vec::<String>::new());
+    assert_eq!(differences(&db, &md, None).await, Vec::<String>::new());
 
     let objects: Vec<String> = db
         .clickhouse()
@@ -408,7 +420,8 @@ async fn tables_match_data_md() {
         .fetch_all()
         .await
         .unwrap();
-    for name in V03 {
+    let built = V03.iter().chain(&V04).chain(&STATISTICS).chain(&WORKING);
+    for name in built {
         assert!(objects.iter().any(|o| o == name), "{name} is not migrated");
     }
 
@@ -500,6 +513,37 @@ async fn tables_match_data_md() {
             ],
         ),
         (
+            "  bytes UInt64,           -- sum of content_len",
+            "  bytes UInt32,           -- sum of content_len",
+            &["kind_day.bytes: type UInt64 in the migrated table, UInt32 in data.md"],
+        ),
+        (
+            "ENGINE = MergeTree PARTITION BY month ORDER BY (r1, month, r2)",
+            "ENGINE = MergeTree ORDER BY (r1, month, r2)",
+            &["overlap: partition expression month in the migrated table,  in data.md"],
+        ),
+        (
+            "ORDER BY (created_at, id, x) SETTINGS",
+            "ORDER BY (created_at, id) SETTINGS",
+            &[
+                "day_events: sorting key created_at, id, x in the migrated table, created_at, id in data.md",
+                "day_events: primary key created_at, id, x in the migrated table, created_at, id in data.md",
+            ],
+        ),
+        (
+            "SETTINGS non_replicated_deduplication_window = 10000,",
+            "SETTINGS non_replicated_deduplication_window = 100,",
+            &[
+                "retention: setting non_replicated_deduplication_window: 10000 in the migrated table, 100 in data.md",
+            ],
+        ),
+        (
+            "SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,\n         \
+             storage_policy = 'derived'",
+            "SETTINGS index_granularity = 1024, fsync_after_insert = 1,\n         storage_policy = 'derived'",
+            &["by_arrival: setting fsync_part_directory: 1 in the migrated table, none in data.md"],
+        ),
+        (
             "SOURCE(CLICKHOUSE(USER 'canon_loader'",
             "SOURCE(CLICKHOUSE(USER 'reader'",
             &[
@@ -513,13 +557,14 @@ async fn tables_match_data_md() {
         ),
     ] {
         assert_eq!(md.matches(from).count(), 1, "{from}");
-        assert_eq!(differences(&db, &md.replacen(from, to, 1)).await, found);
+        let changed = md.replacen(from, to, 1);
+        assert_eq!(differences(&db, &changed, Some(&md)).await, found);
     }
 
     // PostgreSQL: the same, from the catalog of both databases.
     assert_eq!(pg_differences(&db, &md).await, Vec::<String>::new());
     let migrated = pg_tables(db.postgres()).await;
-    for name in V03_PG {
+    for name in V03_PG.into_iter().chain(["import_id"]) {
         let found = match name.split_once('.') {
             Some((table, column)) => migrated
                 .get(table)
@@ -593,6 +638,16 @@ async fn tables_match_data_md() {
             ],
         ),
         (
+            "CREATE SEQUENCE import_id MAXVALUE 65535;",
+            "CREATE SEQUENCE import_id;",
+            &[
+                "import_id: sequence bigint start 1 min 1 max 65535 increment 1 cycle f cache 1 in the migrated \
+                 table only",
+                "import_id: sequence bigint start 1 min 1 max 9223372036854775807 increment 1 cycle f cache 1 \
+                 in data.md only",
+            ],
+        ),
+        (
             "CREATE TABLE level_raise (",
             "CREATE TABLE level_raised (",
             &["level_raise: no CREATE of level_raise in data.md"],
@@ -612,13 +667,14 @@ async fn tables_match_data_md() {
 
 /// The PostgreSQL tables of v0.3, the two `relay_status` columns that v0.3 reads and the samples columns of
 /// `epoch_journal`. Source of truth: the release line of docs/spec/data.md#postgresql.
-const V03_PG: [&str; 19] = [
+const V03_PG: [&str; 20] = [
     "alert_state",
     "backup_proof",
     "candidate",
     "collect_fence",
     "collect_stop",
     "derived",
+    "disk_day",
     "endpoint",
     "epoch_journal.m",
     "epoch_journal.samples",
@@ -916,7 +972,7 @@ async fn physical_hash_moves_on_physical_items_only() {
     let text = || physical_text(db.clickhouse(), db.name());
 
     let head = "CREATE TABLE IF NOT EXISTS samples (";
-    let samples = statements(list(Engine::ClickHouse)[1].sql)
+    let samples = statements(list(Engine::ClickHouse)[0].sql)
         .into_iter()
         .find_map(|s| s.find(head).map(|at| &s[at..]))
         .unwrap();

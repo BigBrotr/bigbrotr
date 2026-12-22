@@ -333,8 +333,9 @@ async fn walk_check_unread_covers_nothing() {
     })
     .await;
     role.hold_chain.send_replace(true);
+    let user = db.user("collect");
     let grant =
-        |verb: &str, to: &str| format!("{verb} SELECT ON {}.sightings {to} collect", db.name());
+        |verb: &str, to: &str| format!("{verb} SELECT ON {}.sightings {to} {user}", db.name());
     db.clickhouse()
         .query(&grant("REVOKE", "FROM"))
         .execute()
@@ -365,6 +366,190 @@ async fn walk_check_unread_covers_nothing() {
     assert_eq!(status, "interrupted");
     assert_eq!(t_from, t_to, "covers nothing");
     assert_eq!(rows[1].0, "inconsistent");
+}
+
+/// Whether a session waits for a lock on `wanted` that the session of `db` holds.
+async fn step_waits(db: &TempDb) -> bool {
+    let n: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FROM pg_locks WHERE relation = 'wanted'::regclass AND NOT granted",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    n > 0
+}
+
+// spot::walk_check_answered_during_a_plan_step. Property: a walk that waits for the ids of its spot check gets them
+// while the runner is inside a plan step, so the bytes of its page reservation go back to the history pool however
+// long that step takes. Two paged relays hold 10 events of 2023-11 each. The tap holds the check of each walk of
+// 2023-11: both walks have read their pages and stand on what is left of a reservation. Then a second session takes
+// `LOCK TABLE wanted`, so the plan step stops in the read of the sweep, as it stops in the load of a large window, and
+// the relays stop. The test gives the checks to the stage: the history pool reads 0 while the step still waits on the
+// lock. Hostile: relays that stop while a check waits. Race: the check comes while the runner is in a step. With the
+// lock gone the runner writes both ends `ok` over the whole window. Source of truth: the pool's own count, against the
+// bytes of each walk (`Status::credit_bytes`) while the checks wait; `pg_locks`, which says that the step waits;
+// `sessions FINAL`, read with SQL of this test; docs/spec/flow.md#idle-pools (no permit is held once no relay can
+// send).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn walk_check_answered_during_a_plan_step() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(10),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged; 2],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let walks: BTreeSet<RelayId> = relays.iter().map(|(id, _)| *id).collect();
+    let wiring = Wiring {
+        hold_from: walks.iter().map(|&w| (w, Trigger::Check(NOV_1))).collect(),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("the check of each walk of 2023-11 held", || async {
+        let t = tapped.lock().unwrap();
+        let held = t.held_from.iter();
+        held.filter(|(_, r)| matches!(r, Report::Checkpoint { .. }))
+            .map(|(of, _)| *of)
+            .collect::<BTreeSet<_>>()
+            == walks
+    })
+    .await;
+
+    let lock = db.postgres();
+    lock.batch_execute("BEGIN; LOCK TABLE wanted IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    role.until("the plan step waits on the lock", || step_waits(&db))
+        .await;
+    let step = role.steps();
+    drop(net);
+    let pool = role.pool.clone();
+    // Each relay has one session, its walk, which holds the reservation of its last page (500 events of 2,500 B) less
+    // the `EOSE` of a subscription id with one digit, 13 B. The copies of the pages before go back at their
+    // acknowledgement.
+    let of_walks: BTreeMap<RelayId, u64> = read_actors(&role.actors)
+        .iter()
+        .map(|(relay, a)| (*relay, a.status().credit_bytes))
+        .collect();
+    let of_walk = 500 * 2_500 - 13;
+    assert_eq!(of_walks, walks.iter().map(|&w| (w, of_walk)).collect());
+    role.until("only the walks hold history bytes", || async {
+        pool.in_use(PoolKind::History) == 2 * of_walk
+    })
+    .await;
+    for &w in &walks {
+        role.release(w);
+    }
+    role.until("the history pool at 0 during the step", || async {
+        pool.in_use(PoolKind::History) == 0
+    })
+    .await;
+    assert!(step_waits(&db).await, "the step ended before the reading");
+    assert_eq!(role.steps(), step, "another step ran before the reading");
+
+    lock.batch_execute("COMMIT").await.unwrap();
+    role.until("both walks of 2023-11 closed", || async {
+        for &w in &walks {
+            if asked_november(&db, w, "req").await.is_empty() {
+                return false;
+            }
+        }
+        true
+    })
+    .await;
+    role.stop().await;
+    for &w in &walks {
+        let (status, t_from, t_to, ..) = asked_november(&db, w, "req").await.remove(0);
+        assert_eq!((status.as_str(), t_from, t_to), ("ok", NOV_1, DEC_1));
+    }
+}
+
+// spot::walk_ends_during_the_last_plan_step. Property: a clean stop closes every session, also one whose actor
+// reported its end while the runner was inside a plan step and did not read it before the stop. Eight paged relays
+// hold 10 events of 2023-11 each. The tap holds the check of each walk of 2023-11; the plan step stops on `LOCK TABLE
+// wanted`, as in `walk_check_answered_during_a_plan_step`; the test gives the checks to the stage, so the walks end
+// while the step waits. Race: the stop is sent before the lock goes, so the runner finds the stop and the eight ends
+// at the same time. Each walk has its final row, `ok` over the whole window, and no row is `open`. Source of truth:
+// `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#start-stop-crash ("Clean stop": close every
+// session at W; step 3: an `open` row is the sign of an unclean stop).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn walk_ends_during_the_last_plan_step() {
+    const WALKS: usize = 8;
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(10),
+        relays: WALKS,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged; WALKS],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let walks: BTreeSet<RelayId> = relays.iter().map(|(id, _)| *id).collect();
+    let wiring = Wiring {
+        hold_from: walks.iter().map(|&w| (w, Trigger::Check(NOV_1))).collect(),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("the check of each walk of 2023-11 held", || async {
+        let t = tapped.lock().unwrap();
+        t.held_from
+            .iter()
+            .map(|(of, _)| *of)
+            .collect::<BTreeSet<_>>()
+            == walks
+    })
+    .await;
+    let lock = db.postgres();
+    lock.batch_execute("BEGIN; LOCK TABLE wanted IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    role.until("the plan step waits on the lock", || step_waits(&db))
+        .await;
+    for &w in &walks {
+        role.release(w);
+    }
+    let november = Window {
+        t_from: NOV_1,
+        t_to: DEC_1,
+    };
+    role.until("the end of each walk given to the stage", || async {
+        let t = tapped.lock().unwrap();
+        walks.iter().all(|&w| t.walked.contains(&(w, november)))
+    })
+    .await;
+    assert!(step_waits(&db).await, "the step ended before the stop");
+
+    // The first poll of the stop sends it; the lock goes after.
+    let ((), committed) = tokio::join!(role.stop(), lock.batch_execute("COMMIT"));
+    committed.unwrap();
+    for &w in &walks {
+        let rows = asked_november(&db, w, "req").await;
+        let windows: Vec<_> = rows
+            .iter()
+            .map(|(s, f, t, ..)| (s.as_str(), *f, *t))
+            .collect();
+        assert_eq!(windows, [("ok", NOV_1, DEC_1)], "relay {}", w.0);
+    }
+    let open: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM sessions FINAL WHERE status = 'open'")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(open, 0);
 }
 
 // spot::walk_missing_known_id_gone_is_ok. Property: a known id that a walk does not return and that its relay does not
@@ -568,7 +753,7 @@ async fn known_set_of_wide_window() {
             &format!(
                 "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
                  AND query_kind = 'Select' AND has(tables, '{}.sightings') \
-                 AND startsWith(query, 'SELECT DISTINCT created_at, id, relay, src, kind')",
+                 AND startsWith(query, 'SELECT created_at, id, relay, src, kind')",
                 db.name()
             ),
             32,

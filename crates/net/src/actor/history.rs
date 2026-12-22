@@ -13,8 +13,9 @@
 mod probe;
 mod sync;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -29,8 +30,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    Control, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, request,
-    stop_signal, write,
+    Control, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, report_ends,
+    request, stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
 use crate::auth::{self, Nip42};
@@ -91,16 +92,14 @@ pub(super) struct History<R> {
     /// (`Sub`): a relay can still send an `EVENT` of a subscription after its `EOSE`, or a `CLOSED` in answer to its
     /// `CLOSE`, and such a frame must not count for the next request.
     subs: u64,
-    /// The relay's page (docs/spec/collect.md#class): each walk starts with the cut that the walk before measured.
-    page: usize,
     /// The largest negentropy frame of the client, in bytes before hex (docs/spec/collect.md#class): halved, down to
     /// `neg::FRAME_MIN`, by a close or a `NOTICE` that refuses nothing right after one of our NIP-77 frames.
     frame_limit: usize,
     /// The history permit of the local set of the running NIP-77 session, with the answers of its samples until its
     /// spot checks take them (`sync`).
     local: Option<Permit>,
-    /// What the history socket received in the bucket that runs (`Report::Delivered`).
-    delivered: Deliveries,
+    /// What the history socket received in the bucket that runs (`Report::Delivered`), shared with `report_ends`.
+    delivered: Arc<watch::Sender<Deliveries>>,
     /// The NIP-42 state of the history socket: new with each dial.
     nip42: Nip42,
 }
@@ -133,7 +132,7 @@ enum Read {
 
 /// How one request ended.
 enum Answer {
-    /// `EOSE`: the subscription stays open on the relay until its `CLOSE`.
+    /// `EOSE`, or the end of `Running::within`: the subscription stays open on the relay until its `CLOSE`.
     Eose,
     /// `CLOSED`, with the relay's text: the relay ended the subscription.
     Closed(String),
@@ -202,16 +201,30 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             control,
             socket: None,
             subs: 0,
-            page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
             local: None,
-            delivered: Deliveries::default(),
+            delivered: Arc::default(),
             nip42: Nip42::default(),
         }
     }
 
+    /// The work until its end, and beside it the report of each bucket at its end: a walk can wait past it for
+    /// credit, a request slot, a permit or a frame.
+    pub(super) async fn run(self) {
+        let delivered = Arc::clone(&self.delivered);
+        let (clock, sink) = (Arc::clone(&self.ctx.shared.clock), self.ctx.sink.clone());
+        let work = self.work();
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            () = &mut work => {}
+            // Collect stops: the work sees it and ends.
+            () = report_ends(&delivered, &*clock, &sink) => work.await,
+        }
+    }
+
     /// Takes the work in turn until `stop`, the end of the `Handle`, or the end of collect.
-    pub(super) async fn run(mut self) {
+    async fn work(mut self) {
         loop {
             let open = self.socket.is_some();
             let work = tokio::select! {
@@ -242,7 +255,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// The bucket in progress to collect (`Report::Delivered`).
     async fn deliveries_done(&mut self) {
-        if let Some(done) = self.delivered.0.take() {
+        let mut done = None;
+        self.delivered.send_if_modified(|d| {
+            done = d.0.take();
+            false
+        });
+        if let Some(done) = done {
             self.ctx.report(Report::Delivered(done)).await;
         }
     }
@@ -259,7 +277,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Some(Some(event)) => event,
             Some(None) => return,
         };
-        if let Some(done) = self.delivered.add(self.ctx.relay, at, event) {
+        let mut done = None;
+        self.delivered.send_if_modified(|d| {
+            let before = d.ends_ms();
+            done = d.add(self.ctx.relay, at, event);
+            // Another bucket: `report_ends` waits for its end.
+            d.ends_ms() != before
+        });
+        if let Some(done) = done {
             let before = self.ctx.shared.clock.now();
             self.ctx.report(Report::Delivered(done)).await;
             *deadline += self.ctx.shared.clock.now().saturating_sub(before);
@@ -328,7 +353,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut s = self
             .open_window(w, session, retries, Method::Req, kinds.clone())
             .await;
-        let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), self.page);
+        let page = usize::try_from(self.ctx.page.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
+        let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), page);
         let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -422,7 +448,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.credit(&None);
         self.unsubscribe(&sub).await;
         if let Some(page) = outcome.page {
-            self.page = page;
+            let page = u32::try_from(page).unwrap_or(u32::MAX);
+            self.ctx.page.store(page, Ordering::Relaxed);
         }
         s.window = outcome.window;
         s.saturated = outcome.saturated;
@@ -537,32 +564,37 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// Bodies by id for `session`, one filter of at most 500 ids at a time on one subscription, each id once. The
-    /// copies are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the
-    /// sweep has none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`.
-    /// The fetch ends with that report: the ids that did not come, those of a request that went out apart from the
-    /// others. A request that does not go out or is refused ends the fetch: the requests after it are unsent too. So
-    /// does the credit 0: a request does not go out, and an answer past its reservation ends there; the relay failed
-    /// no attempt, so the ids that did not come are unsent, and the report says `budget` (docs/spec/collect.md#nip77).
-    /// So does the 1% rule, over all the copies of the fetch (docs/spec/collect.md#verification): the report says
-    /// `violation`. `stop` ends it with no report.
+    /// Bodies by id for `session`, one filter of at most 500 ids at a time on one subscription. The ids that an answer
+    /// with `EOSE` left, when it gave some of its ids, are asked again in a request of their own, until an answer gives
+    /// none of them (docs/spec/collect.md#class, "Limits from measurement"); every other id is asked once. The copies
+    /// are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the sweep has
+    /// none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`. The fetch
+    /// ends with that report: the ids that did not come, those of a request that went out apart from the others. A
+    /// request that does not go out or is refused ends the fetch: the requests after it are unsent too. So does the
+    /// credit 0: a request does not go out, and an answer past its reservation ends there; the relay failed no attempt,
+    /// so the ids that did not come are unsent, and the report says `budget` (docs/spec/collect.md#nip77). So does the
+    /// 1% rule, over the copies of the fetch that it counts (docs/spec/collect.md#verification, "The 1% rule"): the
+    /// report says `violation`. `stop` ends it with no report.
     async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
         let at = self.ctx.shared.clock.unix_ms();
         let mut s = self
             .ctx
             .running(session, Access::Anon, Method::Req, Filter::default(), at);
+        s.bad = Some(HashMap::new());
         let mut once = HashSet::with_capacity(ids.len());
         let ids: Vec<EventId> = ids.iter().copied().filter(|id| once.insert(*id)).collect();
         let mut sub = self.sub();
         let (mut missed, mut unsent) = (Vec::new(), Vec::new());
         let (mut refused, mut budget, mut violation) = (false, false, false);
-        let mut chunks = ids.chunks(IDS_PER_FILTER);
-        for chunk in chunks.by_ref() {
+        // The requests that did not go out yet.
+        let mut requests: VecDeque<Vec<EventId>> =
+            ids.chunks(IDS_PER_FILTER).map(<[_]>::to_vec).collect();
+        while let Some(chunk) = requests.pop_front() {
             if self.paused() {
                 // A host pause that stops a request is a refusal (docs/spec/collect.md#backoff): nothing goes out,
                 // and the socket is not dialled.
                 refused = true;
-                unsent.extend_from_slice(chunk);
+                unsent.extend(chunk);
                 break;
             }
             let mut reserve = match self
@@ -572,40 +604,44 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Ok(permit) => Some(permit),
                 Err(Answer::NoPermit) => {
                     budget = true;
-                    unsent.extend_from_slice(chunk);
+                    unsent.extend(chunk);
                     break;
                 }
                 // `stop`.
                 Err(_) => return,
             };
-            let ids = chunk.to_vec();
-            let mut answered = vec![false; chunk.len()];
+            let ids = chunk.clone();
+            // The ids that nothing came for, and those that came as a kind at `skip`: no body of them is kept.
+            let (mut left, mut skipped) = (chunk.clone(), Vec::new());
             let answer = self
                 .ask(
                     |sub| ClientMsg::ReqIds { sub, ids },
                     &mut sub,
                     &mut s,
                     &mut reserve,
-                    |copy| {
-                        let Ok(copy) = copy else {
-                            return Fate::Out;
-                        };
-                        // An id not asked, or a body that fails verification, answers nothing.
-                        match chunk.iter().position(|id| *id == copy.event().id) {
-                            Some(i) => {
-                                answered[i] = true;
-                                Fate::New
-                            }
-                            None => Fate::Out,
+                    // An id not asked, or a body that fails verification, answers nothing.
+                    |copy| match copy {
+                        Ok(copy) if chunk.contains(&copy.event().id) => {
+                            left.retain(|id| *id != copy.event().id);
+                            skipped.retain(|id| *id != copy.event().id);
+                            Fate::New
                         }
+                        Err(Reject::Skipped { id, .. }) => {
+                            skipped.extend(left.extract_if(.., |asked| *asked == id));
+                            Fate::Out
+                        }
+                        _ => Fate::Out,
                     },
                 )
                 .await;
-            let rest = chunk
-                .iter()
-                .zip(&answered)
-                .filter(|(_, a)| !**a)
-                .map(|(id, _)| *id);
+            if matches!(answer, Answer::Eose) && (1..chunk.len()).contains(&left.len()) {
+                // Some of its ids and not all: the relay can have cut the answer at its own limit. Each such answer
+                // leaves fewer ids, so the requests end.
+                missed.extend(skipped);
+                requests.push_front(left);
+                continue;
+            }
+            let rest = left.into_iter().chain(skipped);
             match answer {
                 // The relay answered the request: the next one goes on the same socket.
                 Answer::Eose | Answer::Closed(_) => missed.extend(rest),
@@ -635,9 +671,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
             }
         }
-        for chunk in chunks {
-            unsent.extend_from_slice(chunk);
-        }
+        unsent.extend(requests.into_iter().flatten());
         // After `stop` the fetch reports nothing: also a stop that comes during the `CLOSE`.
         self.unsubscribe(&sub).await;
         if self.stopping() {
@@ -795,12 +829,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut deadline = self.deadline();
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
         let mut answered = false;
+        let within = s.within.map(|within| clock.now() + within);
+        let over = || within.is_some_and(|end| clock.now() >= end);
         loop {
             let (text, permit, at) = match self
                 .read(&mut socket, Some(s), reserve, &mut deadline)
                 .await
             {
                 Read::Text(text, permit, at) => (text, permit, at),
+                Read::Silent if answered && over() => {
+                    self.keep(socket);
+                    return Answer::Eose;
+                }
                 Read::Silent => {
                     self.ctx.silence();
                     return Answer::Lost;
@@ -816,6 +856,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s.frame(text.len());
             match RelayMsg::parse(&text) {
                 Ok(RelayMsg::Event { sub: of, event }) if of == sub => {
+                    // A busy relay gives the read no silent moment.
+                    if over() {
+                        self.keep(socket);
+                        return Answer::Eose;
+                    }
                     answered = true;
                     let r = Received {
                         relay: self.ctx.relay,
@@ -854,6 +899,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     // collect for room in its channel is not silence (rule 7). No other frame moves the deadline
                     // (docs/spec/collect.md#req-walk, rule 8).
                     deadline = self.deadline();
+                    if let Some(end) = within {
+                        deadline = deadline.min(end);
+                    }
                 }
                 Ok(RelayMsg::Eose { sub: of }) if of == sub => {
                     s.pages += 1;
@@ -894,12 +942,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// The clock time by which the answer to the request just sent must come: `silent_s` from now. Frames that are
+    /// The clock time by which the answer to the request just sent must come: `Ctx::silent` from now. Frames that are
     /// not that answer do not move it, so a relay that sends other frames cannot hold a request open
     /// (docs/spec/collect.md#req-walk, rule 8).
     fn deadline(&self) -> Duration {
-        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
-        self.ctx.shared.clock.now() + silent
+        self.ctx.shared.clock.now() + self.ctx.silent()
     }
 
     /// The next text frame before `deadline`, with the permit of its bytes out of `reserve` (`Ctx::carve`), for a REQ
@@ -916,7 +963,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) -> Read {
         let clock = self.ctx.shared.clock.clone();
         self.credit(reserve);
-        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
+        let silent = self.ctx.silent();
         let (text, at) = loop {
             let wait = deadline.saturating_sub(clock.now());
             let starved = socket.ws.get_ref().starved();

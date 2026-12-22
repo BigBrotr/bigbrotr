@@ -3,9 +3,23 @@
 
 use std::panic::AssertUnwindSafe;
 
-use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::migrations::{Mode, migrate};
+use bigbrotr_store::testkit::TempDb;
 use futures_util::FutureExt;
-use tokio::task::JoinSet;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::runtime::Builder;
+use tokio::task::{JoinError, JoinSet};
+use tokio_postgres::config::Host;
+
+/// Runs `test` to its end on a runtime of its own from `runtime`, as `#[tokio::test]` runs a test. When this returns,
+/// that runtime has ended, so the pairs made in it are gone (`TempDb`).
+async fn ended<T: Send + 'static>(
+    mut runtime: Builder,
+    test: impl Future<Output = T> + Send + 'static,
+) -> Result<T, JoinError> {
+    tokio::task::spawn_blocking(move || runtime.enable_all().build().unwrap().block_on(test)).await
+}
 
 // Property: the user collect that the migration creates can insert into events and cannot drop it.
 // Source of truth: the grants of docs/spec/code.md#isolation (SELECT and INSERT, no DROP) and the ClickHouse access
@@ -47,25 +61,29 @@ async fn collect_user_cannot_drop() {
 #[tokio::test]
 async fn parallel_databases() {
     let probe = TempDb::new().await;
-    let mut set = JoinSet::new();
-    for _ in 0..16 {
-        set.spawn(TempDb::new());
-    }
-    let dbs = set.join_all().await;
-    let mut names: Vec<String> = dbs.iter().map(|d| d.name().to_owned()).collect();
-    names.sort();
-    names.dedup();
-    assert_eq!(names.len(), 16);
-    for db in &dbs {
-        let ledger: u64 = db
-            .clickhouse()
-            .query("SELECT count() FROM schema_migrations")
-            .fetch_one()
-            .await
-            .unwrap();
-        assert!(ledger > 0, "{} is not migrated", db.name());
-    }
-    drop(dbs);
+    let names = ended(Builder::new_current_thread(), async {
+        let mut set = JoinSet::new();
+        for _ in 0..16 {
+            set.spawn(TempDb::new());
+        }
+        let dbs = set.join_all().await;
+        let mut names: Vec<String> = dbs.iter().map(|d| d.name().to_owned()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 16);
+        for db in &dbs {
+            let ledger: u64 = db
+                .clickhouse()
+                .query("SELECT count() FROM schema_migrations")
+                .fetch_one()
+                .await
+                .unwrap();
+            assert!(ledger > 0, "{} is not migrated", db.name());
+        }
+        names
+    })
+    .await
+    .unwrap();
 
     let users: u64 = probe
         .clickhouse()
@@ -85,14 +103,7 @@ async fn parallel_databases() {
         .get(0);
     assert_eq!(roles, 1, "the PostgreSQL role bigbrotr");
 
-    let left: u64 = probe
-        .clickhouse()
-        .query("SELECT count() FROM system.databases WHERE has(?, name)")
-        .bind(&names)
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(left, 0, "ClickHouse databases left");
+    assert_eq!(left(&probe, &names).await, (0, 0), "databases left");
     let grants: u64 = probe
         .clickhouse()
         .query("SELECT count() FROM system.grants WHERE has(?, database)")
@@ -101,16 +112,6 @@ async fn parallel_databases() {
         .await
         .unwrap();
     assert_eq!(grants, 0, "grants on removed databases");
-    let left: i64 = probe
-        .postgres()
-        .query_one(
-            "SELECT count(*) FROM pg_database WHERE datname = ANY($1)",
-            &[&names],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(left, 0, "PostgreSQL databases left");
     // The pair that lived on is still whole.
     let ledger: u64 = probe
         .clickhouse()
@@ -119,6 +120,98 @@ async fn parallel_databases() {
         .await
         .unwrap();
     assert!(ledger > 0);
+}
+
+/// How many databases of `names` the ClickHouse server has, and the PostgreSQL server.
+async fn left(db: &TempDb, names: &[String]) -> (u64, i64) {
+    let clickhouse = db
+        .clickhouse()
+        .query("SELECT count() FROM system.databases WHERE has(?, name)")
+        .bind(names)
+        .fetch_one()
+        .await
+        .unwrap();
+    let postgres = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FROM pg_database WHERE datname = ANY($1)",
+            &[&names],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    (clickhouse, postgres)
+}
+
+// Property: the pairs of a test are gone when its runtime has ended: the pair that the test drops as its last step,
+// also when the runtime has an idle blocking thread at that moment (tokio then drops the blocking task of the drop
+// before it starts), and the pair of a task that still runs, which the end of the runtime drops; on a runtime of one
+// thread and of several. With no runtime around it, the drop returns after the removal. Source of truth:
+// system.databases and pg_database, read once, through a pair that lives on.
+#[tokio::test]
+async fn pairs_are_gone_when_their_runtime_ends() {
+    let probe = TempDb::unmigrated().await;
+    let runtimes: [fn() -> Builder; 2] = [Builder::new_current_thread, Builder::new_multi_thread];
+    for (threads, runtime) in ["one", "several"].into_iter().zip(runtimes) {
+        for idle in [false, true] {
+            let names = ended(runtime(), async move {
+                let (last, held) = tokio::join!(TempDb::unmigrated(), TempDb::unmigrated());
+                let names = [last.name().to_owned(), held.name().to_owned()];
+                tokio::spawn(async move {
+                    let _held = held;
+                    std::future::pending::<()>().await;
+                });
+                if idle {
+                    tokio::task::spawn_blocking(|| ()).await.unwrap();
+                }
+                names
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                left(&probe, &names).await,
+                (0, 0),
+                "threads: {threads}, idle blocking thread: {idle}"
+            );
+        }
+    }
+
+    let outside = TempDb::unmigrated().await;
+    let names = [outside.name().to_owned()];
+    std::thread::spawn(move || drop(outside)).join().unwrap();
+    assert_eq!(left(&probe, &names).await, (0, 0), "no runtime");
+}
+
+// Property: the drop of a pair does not stop a login of another task of its thread. The login is held where the server
+// asks for the SCRAM answer: its backend takes no barrier there, and DROP DATABASE of PostgreSQL waits for the barrier
+// of every backend. A drop that waits for the removal ends at `authentication_timeout` (60 s), and the login fails with
+// "connection closed". Source of truth: the request for SCRAM of the PostgreSQL protocol (`R`, code 10), and the answer
+// of the server to the login.
+#[tokio::test]
+async fn drop_does_not_stop_a_login() {
+    let (db, other) = tokio::join!(TempDb::unmigrated(), TempDb::unmigrated());
+    let config: tokio_postgres::Config = other.postgres_url().parse().unwrap();
+    let Host::Tcp(host) = &config.get_hosts()[0] else {
+        panic!("PostgreSQL of BB_TEST_POSTGRES by TCP");
+    };
+    let mut server = TcpStream::connect((host.as_str(), config.get_ports()[0]))
+        .await
+        .unwrap();
+    let (client, mut wire) = tokio::io::duplex(8192);
+    let login =
+        tokio::spawn(async move { config.connect_raw(client, tokio_postgres::NoTls).await });
+    let mut message = [0; 1024];
+    let n = wire.read(&mut message).await.unwrap();
+    server.write_all(&message[..n]).await.unwrap();
+    let n = server.read(&mut message).await.unwrap();
+    assert_eq!((message[0], &message[5..9]), (b'R', &[0, 0, 0, 10][..]));
+
+    drop(db);
+
+    wire.write_all(&message[..n]).await.unwrap();
+    tokio::spawn(async move { tokio::io::copy_bidirectional(&mut wire, &mut server).await });
+    let done = login.await.unwrap();
+    assert!(done.is_ok(), "the login: {:?}", done.err());
 }
 
 // Property: a pair of `TempDb::without_fsync` has no table that fsyncs a part, and an insert of the user `collect` into
@@ -134,7 +227,7 @@ async fn without_fsync_writes_parts_with_no_fsync() {
                   VALUES (1, unhex(repeat('aa', 32)), 1700000000, unhex(repeat('bb', 32)), unhex(repeat('cc', 64)), \
                   [], '', 0, 'full', 20000)";
     let fsyncs = "SELECT ProfileEvents['FileSync'] FROM system.query_log WHERE current_database = ? \
-                  AND type = 'QueryFinish' AND query_kind = 'Insert' AND user = 'collect'";
+                  AND type = 'QueryFinish' AND query_kind = 'Insert' AND endsWith(user, '_collect')";
     let mut seen = Vec::new();
     for db in [&synced, &unsynced] {
         let tables: u64 = db
@@ -209,6 +302,25 @@ async fn reader_has_what_reader_has() {
         .unwrap();
     assert!(!mine.is_empty());
     assert_eq!(mine, of_reader, "grants");
+    same_but_grants(&db, &user, "reader").await;
+
+    let reader = db.clickhouse_as(&user);
+    let me: String = reader
+        .query("SELECT currentUser()")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(me, user);
+    let events: u64 = reader
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+}
+
+/// Asserts that `user` has the roles, the settings profiles and the login of `shared`.
+async fn same_but_grants(db: &TempDb, user: &str, shared: &str) {
     for (what, sql) in [
         (
             "roles",
@@ -227,24 +339,131 @@ async fn reader_has_what_reader_has() {
              grantees_list, grantees_except, default_database)) FROM system.users WHERE name = ?",
         ),
     ] {
-        let mine = access(&db, sql, &user).await;
-        assert_eq!(mine, access(&db, sql, "reader").await, "{what}");
-        assert!(what == "roles" || !mine.is_empty(), "{what}");
+        let mine = access(db, sql, user).await;
+        assert_eq!(mine, access(db, sql, shared).await, "{user}: {what}");
+        let none = what == "roles" || (what == "profiles" && shared != "reader");
+        assert_eq!(mine.is_empty(), none, "{user}: {what}");
     }
+}
 
-    let reader = db.clickhouse_as(&user);
-    let me: String = reader
-        .query("SELECT currentUser()")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(me, user);
-    let events: u64 = reader
-        .query("SELECT count() FROM events")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(events, 0);
+// Property: the `collect` and the `census` of a migrated pair have on its database what `migrate` gives the shared user
+// of that name on a database, no grant on another one, and no system table that the shared user has not; the same
+// roles, profiles and login; and the shared users have no grant on that database, so no user holds more grants when
+// more tests run. A pair that the test migrates itself has the shared users, as an installation. Source of
+// truth: system.grants of the shared users on a pair that `migrate` alone made, and the system tables of `access`.
+#[tokio::test]
+async fn users_of_a_pair_have_what_the_roles_have() {
+    /// The database and the text of each grant of `user`.
+    async fn grants(db: &TempDb, user: &str) -> Vec<(String, String)> {
+        db.clickhouse()
+            .query(
+                "SELECT ifNull(database, ''), \
+                 toString(tuple(access_type, table, column, is_partial_revoke, grant_option)) AS grant \
+                 FROM system.grants WHERE user_name = ? ORDER BY grant",
+            )
+            .bind(user)
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+    fn on<'a>(grants: &'a [(String, String)], database: &str) -> Vec<&'a str> {
+        let of = grants.iter().filter(|(d, _)| d == database);
+        of.map(|(_, grant)| grant.as_str()).collect()
+    }
+    let (db, alone) = tokio::join!(TempDb::new(), TempDb::unmigrated());
+    migrate(alone.store(), Mode::Apply).await.unwrap();
+    for role in ["collect", "census"] {
+        let user = db.user(role);
+        assert_eq!(user, format!("{}_{role}", db.name()));
+        assert_eq!(alone.user(role), role);
+        let mine = grants(&db, &user).await;
+        let shared = grants(&db, role).await;
+        let (record, system) = (on(&mine, db.name()), on(&mine, "system"));
+        assert!(!record.is_empty(), "{role}");
+        assert_eq!(record, on(&shared, alone.name()), "{role}");
+        assert_eq!(on(&shared, db.name()), [""; 0], "{role}");
+        assert_eq!(mine.len(), record.len() + system.len(), "{user}: {mine:?}");
+        // The shared server can keep a grant on a system table that the file had before.
+        let of_role = on(&shared, "system");
+        assert!(system.iter().all(|g| of_role.contains(g)), "{system:?}");
+        assert_eq!(system.is_empty(), role == "census", "{system:?}");
+        same_but_grants(&db, &user, role).await;
+        let me: String = db
+            .clickhouse_as(role)
+            .query("SELECT currentUser()")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(me, user);
+    }
+}
+
+// Property: the drop of a pair leaves no database whose name starts with its name, in either engine, no user of such a
+// name and no grant on one of them, also of a shared user; and the pair beside it stays whole. The companions are those
+// that `backup verify` leaves and that a killed `backup run` leaves. Source of truth: the system tables of both
+// engines, read through the pair beside it.
+#[tokio::test]
+async fn drop_leaves_nothing_of_its_name() {
+    /// The databases of both engines and the users whose name starts with `name`, and the user of each grant on them.
+    async fn named(db: &TempDb, name: &str) -> Vec<String> {
+        let mut names: Vec<String> = db
+            .clickhouse()
+            .query(
+                "SELECT concat('clickhouse ', name) FROM system.databases WHERE startsWith(name, ?) \
+                 UNION ALL SELECT concat('user ', name) FROM system.users WHERE startsWith(name, ?) \
+                 UNION ALL SELECT DISTINCT concat('grant on ', assumeNotNull(database), ' to ', \
+                 assumeNotNull(user_name)) FROM system.grants WHERE startsWith(database, ?)",
+            )
+            .bind(name)
+            .bind(name)
+            .bind(name)
+            .fetch_all()
+            .await
+            .unwrap();
+        let sql = "SELECT 'postgres ' || datname FROM pg_database WHERE starts_with(datname, $1)";
+        let rows = db.postgres().query(sql, &[&name]).await.unwrap();
+        names.extend(rows.iter().map(|r| r.get::<_, String>(0)));
+        names.sort();
+        names
+    }
+    let (beside, db) = tokio::join!(TempDb::new(), TempDb::new());
+    let name = db.name().to_owned();
+    db.reader().await;
+    for companion in [format!("{name}_verify"), format!("{name}_piece")] {
+        for sql in [
+            format!("CREATE DATABASE {companion}"),
+            format!("CREATE TABLE {companion}.x (a UInt8) ENGINE = MergeTree ORDER BY a"),
+            format!("GRANT SELECT ON {companion}.* TO census"),
+        ] {
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        let sql = format!("CREATE DATABASE {companion}");
+        beside.postgres().batch_execute(&sql).await.unwrap();
+    }
+    let before = named(&beside, beside.name()).await;
+    let mut made: Vec<String> = ["", "_verify", "_piece"]
+        .iter()
+        .flat_map(|s| {
+            [
+                format!("clickhouse {name}{s}"),
+                format!("postgres {name}{s}"),
+            ]
+        })
+        .chain(["collect", "census", "reader"].map(|role| format!("user {name}_{role}")))
+        .chain(["collect", "census", "reader"].map(|r| format!("grant on {name} to {name}_{r}")))
+        .chain([
+            format!("grant on {name} to reader"),
+            format!("grant on {name}_verify to census"),
+            format!("grant on {name}_piece to census"),
+        ])
+        .collect();
+    made.sort();
+    assert_eq!(named(&beside, &name).await, made);
+
+    // With no runtime around it the drop waits for the removal.
+    std::thread::spawn(move || drop(db)).join().unwrap();
+    assert_eq!(named(&beside, &name).await, [""; 0]);
+    assert_eq!(named(&beside, beside.name()).await, before);
 }
 
 /// A query of `user` in `db` that runs until it is killed, or until its client goes: a test that fails ends it.
@@ -311,52 +530,32 @@ async fn reader_has_query_slots_of_its_own() {
     }
 }
 
-// Property: no reader of a test outlives the test. Its user goes with the pair at the drop, also when the test panics;
-// a reader that a killed test left (a user `t_<unix>_<hex>_reader` whose database is gone) goes when the next reader is
-// made, and the reader of a live test and a user of another name stay. Source of truth: system.users, read through a
-// pair that lives on.
+// Property: no reader of a test outlives the test. Its user goes with the pair of a test that ends, also by a panic.
+// What a killed test leaves: `testkit::tests::left_pairs_go` of the crate. Source of truth: system.users, read through
+// a pair that lives on.
 #[tokio::test]
 async fn reader_leaves_no_user() {
     let probe = TempDb::unmigrated().await;
-    let db = TempDb::new().await;
-    let user = db.reader().await;
-    assert_eq!(users_named(&probe, &user).await, 1);
-    drop(db);
+    let user = ended(Builder::new_current_thread(), async {
+        let db = TempDb::new().await;
+        let user = db.reader().await;
+        assert_eq!(users_named(&db, &user).await, 1);
+        user
+    })
+    .await
+    .unwrap();
     assert_eq!(users_named(&probe, &user).await, 0, "after the drop");
 
     let (made, user) = tokio::sync::oneshot::channel();
-    let failed = tokio::spawn(async move {
+    let failed = ended::<()>(Builder::new_current_thread(), async {
         let db = TempDb::new().await;
         made.send(db.reader().await).unwrap();
         panic!("a test that fails with its reader made");
-    });
+    })
+    .await;
+    assert!(failed.unwrap_err().is_panic());
     let user = user.await.unwrap();
-    assert!(failed.await.unwrap_err().is_panic());
     assert_eq!(users_named(&probe, &user).await, 0, "after the panic");
-
-    let live = TempDb::new().await;
-    let live_user = live.reader().await;
-    let left = format!("{}_reader", testkit::fresh_name());
-    let other = format!("{}_readers", testkit::fresh_name());
-    for name in [&left, &other] {
-        probe
-            .clickhouse()
-            .query(&format!("CREATE USER `{name}` HOST NONE"))
-            .execute()
-            .await
-            .unwrap();
-    }
-    let next = TempDb::new().await;
-    next.reader().await;
-    assert_eq!(users_named(&probe, &left).await, 0, "left by a killed test");
-    assert_eq!(users_named(&probe, &live_user).await, 1, "of a live test");
-    assert_eq!(users_named(&probe, &other).await, 1, "of another name");
-    probe
-        .clickhouse()
-        .query(&format!("DROP USER `{other}`"))
-        .execute()
-        .await
-        .unwrap();
 }
 
 // Property: a reader is made only of a migrated pair. It takes the settings profiles that migrate makes for the whole

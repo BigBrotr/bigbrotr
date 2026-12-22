@@ -34,7 +34,7 @@ use crate::walk::Fate;
 const HOUR: u64 = 3_600;
 /// The bytes of one id of the local set in RAM: its `created_at` and the id (docs/spec/flow.md#permits, item 4).
 const LOCAL_ID_BYTES: usize = 40;
-/// The requests of the need sample: an id not served by the last is not served (docs/spec/collect.md#spot-checks).
+/// The attempts of the need sample: an id not served by the last is not served (docs/spec/collect.md#spot-checks).
 const NEED_ATTEMPTS: usize = 3;
 /// The reservation of the answers of the three samples: one event of the p95 size per id
 /// (docs/spec/collect.md#spot-checks, docs/spec/flow.md#permits, item 3).
@@ -536,8 +536,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     have,
                     remote_ids,
                 } => {
-                    // A complete NIP-77 round: the next refusal of the host starts a new run
-                    // (docs/spec/collect.md#backoff).
+                    // A complete NIP-77 round is a successful request (docs/spec/collect.md#backoff).
                     self.ctx.shared.table.on_success(&self.ctx.url);
                     self.neg_close(socket, &sub).await;
                     return Reconciled::Done {
@@ -580,7 +579,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// ids of its three samples on the reply of `Report::Samples`, and the actor asks them by id on one subscription,
     /// each answer read out of `answers`, the reservation of the session: also at credit 0, where a message past it
     /// ends the request (`Answer::Budget`). The first request asks the three samples together; the need ids that it did
-    /// not serve are asked again, up to `NEED_ATTEMPTS` requests in all. A copy that passes admission proves its id
+    /// not serve are asked again, up to `NEED_ATTEMPTS` answers that serve none of them: an answer that served some can
+    /// be a cut (docs/spec/collect.md#class, "Limits from measurement"). A copy that passes admission proves its id
     /// served, whatever ends the answer; a `CLOSED` that refuses nothing (`auth-required:`, `restricted:` or another
     /// prefix) and an answer with no `EOSE` (silence, a closed socket, a message above the limit) leave the ids of
     /// the request not checkable. The copies are `req` copies of the session, as the bodies of a fetch: their
@@ -613,7 +613,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut sub = self.sub();
         let mut inconsistent = false;
         let mut ended = None;
-        for _ in 0..NEED_ATTEMPTS {
+        let mut attempts = 0;
+        while attempts < NEED_ATTEMPTS {
             let ids: Vec<EventId> = need.iter().chain(&once).copied().collect();
             if ids.is_empty() {
                 break;
@@ -648,9 +649,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 .await;
             inconsistent |= once.iter().any(|id| served.contains(id));
             once.clear();
+            let asked = need.len();
             need.retain(|id| !served.contains(id));
             ended = match answer {
-                Answer::Eose => None,
+                Answer::Eose => {
+                    // Some of the need ids: the relay can have cut the answer, so the ids left count no attempt.
+                    if need.len() == asked {
+                        attempts += 1;
+                    }
+                    None
+                }
                 Answer::Closed(_) => {
                     need.clear();
                     None

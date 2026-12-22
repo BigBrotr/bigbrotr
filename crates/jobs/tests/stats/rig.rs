@@ -1,0 +1,310 @@
+//! A test database as the day job finds it, and the rows of the record that a test writes with SQL.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_jobs::stats::day::{self, Report};
+use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_store::Store;
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::testkit::TempDb;
+
+/// The first insert day of the tests: 2026-12-09.
+pub(crate) const D: i32 = 20_796;
+/// The first second of that day, Unix time.
+pub(crate) const T: u64 = 20_796 * DAY;
+pub(crate) const DAY: u64 = 86_400;
+
+/// A slice that holds every row of a test.
+pub(crate) const ONE: u64 = 1_000_000_000;
+
+/// The tables of the day job, in the order of docs/spec/statistics.md#day-job.
+pub(crate) const TABLES: [&str; 8] = [
+    "author_kind",
+    "author_day",
+    "active_authors",
+    "current",
+    "deletion",
+    "follows",
+    "relay_list",
+    "author_relay",
+];
+
+pub(crate) const A: &str = "wss://a.example";
+pub(crate) const B: &str = "wss://b.example";
+/// Another address of the relay `A`.
+pub(crate) const ALIAS: &str = "wss://alias.example";
+
+pub(crate) struct Rig {
+    pub(crate) db: TempDb,
+    url: String,
+}
+
+impl Rig {
+    /// A migrated pair with the relays 1 (`A`), 2 (`B`), 3 (`ALIAS`, an alias of 1) and 4 (the pseudo relay of an
+    /// import), each table done up to the day before `D`, and collect stopped cleanly: every day before now is closed.
+    pub(crate) async fn new() -> Rig {
+        let db = TempDb::new().await;
+        let rig = Rig {
+            url: db.postgres_url(),
+            db,
+        };
+        // The dictionary logs in as this user, which an installation defines in `deploy/clickhouse/users.d`.
+        rig.ch(
+            "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'",
+        )
+        .await;
+        rig.ch(&format!(
+            "GRANT SELECT ON {}.relay_canon TO canon_loader",
+            rig.db.name()
+        ))
+        .await;
+        rig.ch(&format!(
+            "INSERT INTO relays (id, url, network, host) VALUES (1, '{A}', 'clearnet', 1), (2, '{B}', 'clearnet', 2), \
+             (3, '{ALIAS}', 'clearnet', 3), (4, 'import:corpus', 'import', 0)"
+        ))
+        .await;
+        rig.ch("INSERT INTO relay_canon VALUES (3, 1, 1, now64(3), 'alias-test')")
+            .await;
+        rig.ch(&format!("SYSTEM RELOAD DICTIONARY {}.canon", rig.db.name()))
+            .await;
+        for table in TABLES {
+            rig.checkpoint(table, D - 1, "ok").await;
+        }
+        rig.pg("UPDATE collect_stop SET clean = true").await;
+        rig
+    }
+
+    pub(crate) fn job(&self) -> Job<'_> {
+        self.job_on(self.db.store())
+    }
+
+    /// No disk is that full: with no session on the collect lock the go-ahead of the job is its own.
+    pub(crate) fn job_on<'s>(&'s self, store: &'s Store) -> Job<'s> {
+        Job {
+            store,
+            postgres_url: &self.url,
+            disk_free_min: DiskFreeMin::Bytes(1),
+        }
+    }
+
+    /// A statement of the test itself in ClickHouse.
+    pub(crate) async fn ch(&self, sql: &str) {
+        if let Err(e) = self.db.clickhouse().query_raw(sql).execute().await {
+            panic!("{sql}: {e}");
+        }
+    }
+
+    /// A statement of the test itself in PostgreSQL.
+    pub(crate) async fn pg(&self, sql: &str) {
+        if let Err(e) = self.db.postgres().batch_execute(sql).await {
+            panic!("{sql}: {e}");
+        }
+    }
+
+    /// The rows of `sql` as text, one per line, the columns apart by one space.
+    pub(crate) async fn read(&self, sql: &str) -> Vec<String> {
+        let csv = self
+            .db
+            .clickhouse()
+            .query_raw(sql)
+            .fetch_bytes("TSVRaw")
+            .unwrap()
+            .collect()
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let text = String::from_utf8(csv.to_vec()).unwrap();
+        text.lines().map(|l| l.replace('\t', " ")).collect()
+    }
+
+    /// Writes the `derived` row of `table`, with a map version and months that no step may change.
+    pub(crate) async fn checkpoint(&self, table: &str, done: i32, state: &str) {
+        self.pg(&format!(
+            "INSERT INTO derived (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+             VALUES ('{table}', {done}, 3, 7, 2, '{{202401}}', '{state}', now()) \
+             ON CONFLICT (tbl) DO UPDATE SET done_ins = EXCLUDED.done_ins, state = EXCLUDED.state"
+        ))
+        .await;
+    }
+
+    /// Each table of the job with its `done_ins` and its `state`, in the order of `TABLES`.
+    pub(crate) async fn checkpoints(&self) -> Vec<(String, i32, String)> {
+        let rows = self
+            .db
+            .postgres()
+            .query(
+                "SELECT tbl, done_ins, state FROM derived ORDER BY array_position($1::text[], tbl)",
+                &[&TABLES.as_slice()],
+            )
+            .await
+            .unwrap();
+        rows.iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect()
+    }
+
+    /// Runs the job at 00:15 UTC after the insert day `day`, with slices of `k` rows.
+    pub(crate) async fn run_k(&self, day: i32, k: u64) -> Report {
+        let report = day::run(self.job(), after(day), k).await.unwrap();
+        report.unwrap_or_else(|| panic!("another run holds the working tables"))
+    }
+
+    /// Runs the job up to the insert day `day`, and no step of it fails.
+    pub(crate) async fn run(&self, day: i32) -> Report {
+        let report = self.run_k(day, ONE).await;
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        report
+    }
+
+    /// Writes `events` with their sightings, as one epoch: one insert per table.
+    pub(crate) async fn write(&self, events: &[Ev]) {
+        let bodies: Vec<String> = events.iter().map(Ev::body).collect();
+        self.ch(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) VALUES {}",
+            bodies.join(", ")
+        ))
+        .await;
+        let sightings: Vec<String> = events.iter().flat_map(Ev::sightings).collect();
+        if !sightings.is_empty() {
+            self.ch(&format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+                sightings.join(", ")
+            ))
+            .await;
+        }
+    }
+}
+
+/// 00:15 UTC on the day after the insert day `day`.
+pub(crate) fn after(day: i32) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs((u64::try_from(day).unwrap() + 1) * DAY + 900)
+}
+
+/// 32 bytes in hex: the first byte is `first`, the others are the number `n`.
+pub(crate) fn hex32(first: u8, n: u64) -> String {
+    format!("{first:02x}{n:062x}")
+}
+
+/// A sighting of an event.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen {
+    pub(crate) relay: u32,
+    pub(crate) method: &'static str,
+    pub(crate) src: u16,
+    /// Unix seconds.
+    pub(crate) at: u64,
+    pub(crate) ins: i32,
+}
+
+/// An event of the record with its sightings.
+#[derive(Clone, Debug)]
+pub(crate) struct Ev {
+    pub(crate) kind: u16,
+    pub(crate) author: String,
+    pub(crate) at: u64,
+    pub(crate) id: String,
+    pub(crate) tags: Vec<Vec<String>>,
+    pub(crate) level: &'static str,
+    pub(crate) ins: i32,
+    pub(crate) seen: Vec<Seen>,
+}
+
+impl Ev {
+    /// An event at `full` that relay 1 served live on the insert day `ins`, at the second `at` or, for a later day, at
+    /// noon of it.
+    pub(crate) fn new(kind: u16, author: &str, at: u64, id: &str, ins: i32) -> Ev {
+        let day = u64::try_from(ins).unwrap() * DAY;
+        let arrived = if (day..day + DAY).contains(&at) {
+            at
+        } else {
+            day + DAY / 2
+        };
+        Ev {
+            kind,
+            author: author.to_owned(),
+            at,
+            id: id.to_owned(),
+            tags: Vec::new(),
+            level: "full",
+            ins,
+            seen: vec![Seen {
+                relay: 1,
+                method: "live",
+                src: 0,
+                at: arrived,
+                ins,
+            }],
+        }
+    }
+
+    pub(crate) fn tag(mut self, tag: &[&str]) -> Ev {
+        self.tags.push(tag.iter().map(|&t| t.to_owned()).collect());
+        self
+    }
+
+    pub(crate) fn level(mut self, level: &'static str) -> Ev {
+        self.level = level;
+        self
+    }
+
+    /// One more sighting.
+    pub(crate) fn seen(mut self, relay: u32, method: &'static str, at: u64, ins: i32) -> Ev {
+        let src = u16::from(method == "import");
+        self.seen.push(Seen {
+            relay,
+            method,
+            src,
+            at,
+            ins,
+        });
+        self
+    }
+
+    /// The first sighting comes at the second `at`.
+    pub(crate) fn arrives(mut self, at: u64) -> Ev {
+        self.seen[0].at = at;
+        self
+    }
+
+    /// No sighting at all, as with provenance `off`.
+    pub(crate) fn unseen(mut self) -> Ev {
+        self.seen.clear();
+        self
+    }
+
+    fn body(&self) -> String {
+        let tags: Vec<String> = self
+            .tags
+            .iter()
+            .map(|tag| {
+                let values: Vec<String> = tag.iter().map(|v| quote(v)).collect();
+                format!("[{}]", values.join(", "))
+            })
+            .collect();
+        format!(
+            "({}, unhex('{}'), {}, unhex('{}'), [{}], 1, '{}', {})",
+            self.kind,
+            self.author,
+            self.at,
+            self.id,
+            tags.join(", "),
+            self.level,
+            self.ins
+        )
+    }
+
+    fn sightings(&self) -> Vec<String> {
+        self.seen
+            .iter()
+            .map(|s| {
+                format!(
+                    "({}, unhex('{}'), {}, '{}', {}, toDateTime64({}, 3, 'UTC'), {}, {})",
+                    self.at, self.id, s.relay, s.method, s.src, s.at, s.ins, self.kind
+                )
+            })
+            .collect()
+    }
+}
+
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}

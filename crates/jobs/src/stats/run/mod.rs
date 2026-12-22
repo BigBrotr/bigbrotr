@@ -6,6 +6,7 @@
 //! holds the job lock of the table meanwhile: two steps of one table would fill the same `<table>_next`.
 
 pub mod place;
+mod session;
 mod slices;
 
 use std::time::Duration;
@@ -19,6 +20,8 @@ use serde_json::Value;
 
 use crate::Error;
 
+pub use session::Session;
+pub(crate) use session::pg_failed;
 pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
@@ -28,9 +31,10 @@ const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy)]
 pub struct Job<'s> {
     pub store: &'s Store,
+    /// The PostgreSQL URL of `store`: a job lock lives on a session of its own (`Session`).
+    pub postgres_url: &'s str,
     /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
-    /// go-ahead while collect does not run (docs/spec/flow.md#governor). Not read before #1998: until then a job waits
-    /// while collect is stopped.
+    /// go-ahead while collect does not run (docs/spec/flow.md#governor).
     pub disk_free_min: DiskFreeMin,
 }
 
@@ -39,17 +43,25 @@ pub struct Job<'s> {
 /// (`http_max_field_value_size`), about 20,000 relay ids: a longer list is a table that the SQL reads.
 pub type Params<'a> = &'a [(&'a str, Value)];
 
-/// Runs one block of a job: waits until the governor gives bulk work the go-ahead, then sends `sql`, an
-/// `INSERT … SELECT`, and returns when the engine has ended it. `kind` names the statement in its query id: the name of
-/// its SQL file. A block that fails wrote whole parts or nothing, into a `<table>_next` that the next run makes new.
+/// Runs one block of a job: waits until the governor gives bulk work the go-ahead, proves that `session` still holds the
+/// job lock of the table that it fills, then sends `sql`, an `INSERT … SELECT`, and returns when the engine has ended it.
+/// `kind` names the statement in its query id: the name of its SQL file. A block that fails wrote whole parts or
+/// nothing, into a `<table>_next` that the next run makes new.
+///
+/// The proof is the last thing before the send, because the wait can take hours: a run that lost its session, and with
+/// it the lock, sends nothing into the table of the run that has the lock now. A block that the engine works on when the
+/// session ends is not waited for and not killed: its rows follow the table that it opened, and the other run drops
+/// that table before its own first block (docs/spec/statistics.md#working-new, #in-place).
 pub async fn statement(
     job: Job<'_>,
+    session: &Session,
     sql: &str,
     params: Params<'_>,
     kind: &str,
 ) -> Result<(), Error> {
     let query = open(job.store, sql, params, kind)?;
     may_start(job).await;
+    session.prove().await?;
     query.execute().await.map_err(failed(kind))
 }
 
@@ -68,7 +80,7 @@ pub async fn rows<T: RowOwned + RowRead>(
 /// The wait before a block that is not one statement of this module: a file of `export`, a block of `import`, a month of
 /// `keep`.
 pub async fn may_start(job: Job<'_>) {
-    while governor::go_ahead(job.store).await != Bulk::MayStart {
+    while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
         tokio::time::sleep(GO_AHEAD_POLL).await;
     }
 }

@@ -1937,11 +1937,11 @@ async fn unwant_races_want_and_the_epoch() {
 }
 
 // Property: the SQL user `reader` has no way to the door: PostgreSQL has one role, `bigbrotr`, and none for a reader of
-// SQL, so a store as `reader` with the password of the engine URL gets no PostgreSQL connection (a refused login,
-// SQLSTATE class 28), and no row goes. This checks the login, not the door: the door itself has no grant to check.
-// The store of collect deletes the same rows. Source of truth: docs/spec/code.md#isolation ("PostgreSQL has one
-// role"), docs/spec/data.md, "Who can know the token" ("PostgreSQL has no user for a reader of SQL"), and the rows by
-// SQL.
+// SQL, so a store as the reader of the test in ClickHouse and as `reader` in PostgreSQL, with the password of the
+// engine URL, gets no PostgreSQL connection (a refused login, SQLSTATE class 28), and no row goes. This checks the
+// login, not the door: the door itself has no grant to check. The store of collect deletes the same rows. Source of
+// truth: docs/spec/code.md#isolation ("PostgreSQL has one role"), docs/spec/data.md, "Who can know the token"
+// ("PostgreSQL has no user for a reader of SQL"), and the rows by SQL.
 #[tokio::test]
 async fn unwant_refused_to_the_reader() {
     let db = TempDb::new().await;
@@ -1950,7 +1950,7 @@ async fn unwant_refused_to_the_reader() {
     let url = db.postgres_url();
     let sep = if url.contains("://") { '&' } else { ' ' };
     let Err(e) = Store::connect(
-        &ch_url(&db, Some("reader")),
+        &ch_url(&db, Some(&db.reader().await)),
         &format!("{url}{sep}user=reader"),
     )
     .await
@@ -2012,8 +2012,8 @@ fn pg_url_as(db: &TempDb, name: &str) -> String {
     )
 }
 
-/// The ClickHouse URL of this database as `user`, a user that a migration created (the password of the engine URL),
-/// or as the admin user of the engine URL.
+/// The ClickHouse URL of this database as `TempDb::user(user)` (the password of the engine URL), or as the admin user
+/// of the engine URL.
 fn ch_url(db: &TempDb, user: Option<&str>) -> String {
     let ch = std::env::var("BB_TEST_CLICKHOUSE")
         .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
@@ -2022,7 +2022,7 @@ fn ch_url(db: &TempDb, user: Option<&str>) -> String {
     let (admin, password) = userinfo.split_once(':').unwrap();
     format!(
         "{scheme}://{}:{password}@{host}/{}",
-        user.unwrap_or(admin),
+        user.map_or_else(|| admin.to_owned(), |user| db.user(user)),
         db.name()
     )
 }

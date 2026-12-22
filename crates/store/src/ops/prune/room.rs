@@ -4,15 +4,17 @@
 //! collection guard, one partition at a time, smallest first, and only while free space minus the partition stays
 //! above the engine refusal. A drop runs under every guard and reads none of this.
 //!
-//! The refusal is the one that maintain writes into the record tables (`disk::apply_engine_setting`), so this reads
-//! the engine and needs no file: the collection guard is 4/3 of it (`disk::thresholds`). A fresh `governor` row with
-//! the go-ahead `stop` is the collection guard too: collect computes it from `disk_free_min` of the file.
+//! The refusal is the one that maintain writes into the record tables from `disk_free_min` of the file
+//! (`disk::apply_engine_setting`), so this reads the engine and needs no file: the collection guard is 4/3 of it
+//! (`disk::thresholds`). The go-ahead `stop` of the governor is the collection guard too: while collect runs it is the
+//! one of collect's row, and with collect stopped it is the one of a tick under this refusal (`governor::go_ahead`).
 //!
 //! One rule before step 0, before a start finishes a row, and before each partition: the room of the next partition
 //! that the steps rewrite. With none, the prune exits 1 (not enough disk: a retry with room goes on,
 //! docs/spec/cli.md#exit-codes), and a start leaves the row `running` and takes no pause for it.
 
 use super::{Form, Run, Stop, keys, level, partition_name};
+use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::ops::gigabytes;
 use crate::{Error, Store, ch_error, disk};
@@ -47,7 +49,7 @@ impl Room {
         Ok(Room {
             free: volume.free,
             refuse,
-            stopped: governor::go_ahead(store).await == Bulk::Stop,
+            stopped: governor::go_ahead(store, DiskFreeMin::Bytes(refuse)).await == Bulk::Stop,
         })
     }
 

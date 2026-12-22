@@ -19,9 +19,10 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, reached};
 use tokio::sync::{Notify, mpsc};
 
@@ -91,10 +92,7 @@ impl Clock for TokioClock {
     }
 
     fn unix_ms(&self) -> i64 {
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        unix_ms(SystemTime::now())
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
@@ -148,7 +146,7 @@ impl Default for Part {
 /// One socket place on an address; the place returns when the slot drops, so the socket holds it.
 pub struct SocketSlot {
     table: Arc<Inner>,
-    /// `None` on a CDN address: no cap, nothing to return.
+    /// `None` on a CDN address and behind a proxy: no cap, nothing to return.
     counted: Option<(IpAddr, Kind)>,
     /// The host whose open sockets count this one (`Table::host_sockets`): set on the socket that the dial opened,
     /// never on a place that lost the race.
@@ -341,8 +339,10 @@ struct Host {
     requests: Window,
     connections: Hourly,
     ceiling: Ceiling,
-    /// The last pause; its `wait_s` is the wait of the run of refusals, 0 after a success.
+    /// The last pause; its `wait_s` is the wait of the run of refusals.
     pause: Option<Pause>,
+    /// A request to the host succeeded since that pause began (`Table::on_success`).
+    answered: bool,
     /// The host counts in `bb_net_hosts_paused`.
     counted: bool,
     /// Live connections that wait for room on this host: the host keeps that many places from other connections.
@@ -360,6 +360,7 @@ impl Default for Host {
                 since: Duration::ZERO,
             },
             pause: None,
+            answered: false,
             counted: false,
             live_waiting: 0,
         }
@@ -376,6 +377,20 @@ impl Host {
                 since: now,
             };
         }
+    }
+
+    /// The wait that a refusal at `unix_ms`, with no pause running, doubles; 0: it starts a new run. A run ends when a
+    /// request succeeded since its last pause began and the wait of that pause has passed after it with no refusal
+    /// (docs/spec/collect.md#backoff).
+    fn run_wait_s(&self, unix_ms: i64) -> u32 {
+        let Some(last) = self.pause else { return 0 };
+        let quiet_ms = last
+            .until_ms
+            .saturating_add(i64::from(last.wait_s).saturating_mul(1000));
+        if self.answered && unix_ms >= quiet_ms {
+            return 0;
+        }
+        last.wait_s
     }
 
     /// The rest of the refusal pause at `unix_ms`, if any.
@@ -457,6 +472,10 @@ impl State {
     ) -> bool {
         let host = self.host(relay, unix_ms, metrics);
         let moved = !host.counted || host.pause.is_none_or(|p| p.until_ms != pause.until_ms);
+        // A pause that begins, not one that a late refusal makes longer.
+        if host.paused_for(unix_ms).is_none() {
+            host.answered = false;
+        }
         host.pause = Some(pause);
         if !host.counted {
             host.counted = true;
@@ -620,22 +639,36 @@ impl Table {
 
     /// One connection open to `ip` now, or the wait until the address and the global pace have room.
     pub fn try_open(&self, ip: IpAddr) -> Result<(), Duration> {
+        self.turn(Some(ip))
+    }
+
+    /// `try_open`; with no address, the global pace alone.
+    fn turn(&self, ip: Option<IpAddr>) -> Result<(), Duration> {
         let now = self.inner.clock.now();
         let mut guard = self.inner.state();
         let state = &mut *guard;
-        let opens = state.opens.entry(reached(ip)).or_default();
-        opens.room(now, SECOND, OPENS_PER_SECOND)?;
+        let mut opens = ip.map(|ip| state.opens.entry(reached(ip)).or_default());
+        if let Some(opens) = &mut opens {
+            opens.room(now, SECOND, OPENS_PER_SECOND)?;
+        }
         if let Some(gap) = state.pace {
             state.all_opens.room(now, gap, 1)?;
             state.all_opens.take(now);
         }
-        opens.take(now);
+        if let Some(opens) = opens {
+            opens.take(now);
+        }
         Ok(())
     }
 
     /// Waits until `ip` and the global pace have room for one more open, and counts it.
     pub async fn open(&self, ip: IpAddr) {
         self.wait(|| self.try_open(ip).map_err(Some)).await;
+    }
+
+    /// `open` for a connection through a proxy, whose address at the relay's end is not known: the global pace alone.
+    pub(crate) async fn open_proxied(&self) {
+        self.wait(|| self.turn(None).map_err(Some)).await;
     }
 
     /// `place` alone, for the tests of the caps.
@@ -649,11 +682,7 @@ impl Table {
     fn place(&self, state: &mut State, ip: IpAddr, kind: Kind) -> Option<SocketSlot> {
         let ip = reached(ip);
         if self.cdn(ip).is_some() {
-            return Some(SocketSlot {
-                table: Arc::clone(&self.inner),
-                counted: None,
-                host: None,
-            });
+            return Some(self.uncapped());
         }
         let cap = state.cap(kind);
         let held = state.sockets.entry((ip, kind)).or_default();
@@ -668,6 +697,15 @@ impl Table {
         })
     }
 
+    /// A place that no cap counts.
+    fn uncapped(&self) -> SocketSlot {
+        SocketSlot {
+            table: Arc::clone(&self.inner),
+            counted: None,
+            host: None,
+        }
+    }
+
     /// `step` once, with no wait and no place kept, for the tests of the limits.
     #[cfg(feature = "testkit")]
     pub fn try_admit(
@@ -676,7 +714,7 @@ impl Table {
         addrs: &[SocketAddr],
         kind: Kind,
     ) -> Result<Vec<(SocketAddr, SocketSlot)>, Option<Duration>> {
-        self.step(relay, addrs, kind, &mut Waiter::Other(&mut false))
+        self.step(relay, Some(addrs), kind, &mut Waiter::Other(&mut false))
     }
 
     /// Waits until `step` gives its answer. A live connection that waits on the host count alone keeps a place of
@@ -690,6 +728,28 @@ impl Table {
         &self,
         relay: &RelayUrl,
         addrs: &[SocketAddr],
+        kind: Kind,
+    ) -> Result<Vec<(SocketAddr, SocketSlot)>, Pause> {
+        self.admitted(relay, Some(addrs), kind).await
+    }
+
+    /// `admit` for a connection through a proxy: the address of the relay is not known, so no cap of an address holds
+    /// and a live connection always has a place. The counts and the pause of the host hold as for every relay
+    /// (docs/spec/collect.md#limits).
+    pub(crate) async fn admit_proxied(
+        &self,
+        relay: &RelayUrl,
+        kind: Kind,
+    ) -> Result<SocketSlot, Pause> {
+        self.admitted(relay, None, kind).await?;
+        Ok(self.uncapped())
+    }
+
+    /// `admit`, or with no `addrs` the wait of `admit_proxied`, which gives no place.
+    async fn admitted(
+        &self,
+        relay: &RelayUrl,
+        addrs: Option<&[SocketAddr]>,
         kind: Kind,
     ) -> Result<Vec<(SocketAddr, SocketSlot)>, Pause> {
         let mut waiter = LiveWaiting {
@@ -720,12 +780,13 @@ impl Table {
     /// of the host, the count of the relay in the UTC hour, the count of the host in the UTC hour, each with the
     /// connections of the other roles (`others`), a full one until the hour ends; then a place on each address that
     /// has one (none for `Kind::Other`: the wait for a returned place). A connection that is not live leaves the
-    /// places of the live connections that wait on the host count. The connection goes to `new_connections` in the
-    /// step that counts it, so it goes there once.
+    /// places of the live connections that wait on the host count. With no `addrs` there is no address to have a place
+    /// on, and the answer is empty (`admit_proxied`). The connection goes to `new_connections` in the step that counts
+    /// it, so it goes there once.
     fn step(
         &self,
         relay: &RelayUrl,
-        addrs: &[SocketAddr],
+        addrs: Option<&[SocketAddr]>,
         kind: Kind,
         waiter: &mut Waiter<'_>,
     ) -> Result<Vec<(SocketAddr, SocketSlot)>, Option<Duration>> {
@@ -737,7 +798,7 @@ impl Table {
             let ip = reached(ip);
             self.cdn(ip).is_some() || state.sockets.get(&(ip, kind)).copied().unwrap_or(0) < cap
         };
-        let no_place = !addrs.iter().any(|a| room(a.ip()));
+        let no_place = addrs.is_some_and(|addrs| !addrs.iter().any(|a| room(a.ip())));
         state.sweep(unix_ms, &self.inner.metrics);
         let host = state.hosts.entry(relay.host().to_owned()).or_default();
         if kind == Kind::Live && no_place {
@@ -787,6 +848,7 @@ impl Table {
         }
         // Every check is done: no slot made below drops while the lock is held.
         Ok(addrs
+            .unwrap_or_default()
             .iter()
             .filter_map(|a| self.place(state, a.ip(), kind).map(|slot| (*a, slot)))
             .collect())
@@ -930,7 +992,7 @@ impl Table {
                 }
             }
             _ => {
-                let prev = host.pause.map_or(0, |p| p.wait_s);
+                let prev = host.run_wait_s(unix_ms);
                 host.halve(now, part);
                 Pause::next(refusal, own_s, prev, unix_ms, spread)
             }
@@ -941,28 +1003,26 @@ impl Table {
         pause
     }
 
-    /// A successful request to `relay` (docs/spec/collect.md#backoff): the next refusal of its host starts a new run
-    /// at the first wait. A pause that runs stays.
+    /// A successful request to `relay` (docs/spec/collect.md#backoff): the run of refusals of its host ends once the
+    /// host has also been quiet for the wait of its last pause (`Host::run_wait_s`). A pause that runs stays.
     pub fn on_success(&self, relay: &RelayUrl) {
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
-        if let Some(p) = state
-            .host(relay, unix_ms, &self.inner.metrics)
-            .pause
-            .as_mut()
-        {
-            p.wait_s = 0;
-        }
+        state.host(relay, unix_ms, &self.inner.metrics).answered = true;
     }
 
     /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`,
-    /// whatever budget is left.
-    pub fn pause(&self, relay: &RelayUrl, pause: Pause) {
+    /// whatever budget is left. The pause comes from another role, which counts a run of refusals of its own: its wait
+    /// can raise the wait of the run here and never lowers it (docs/spec/collect.md#backoff).
+    pub fn pause(&self, relay: &RelayUrl, mut pause: Pause) {
         let unix_ms = self.inner.clock.unix_ms();
-        let moved = self
-            .inner
-            .state()
-            .set_pause(relay, pause, unix_ms, &self.inner.metrics);
+        let mut state = self.inner.state();
+        let run = state
+            .host(relay, unix_ms, &self.inner.metrics)
+            .run_wait_s(unix_ms);
+        pause.wait_s = pause.wait_s.max(run);
+        let moved = state.set_pause(relay, pause, unix_ms, &self.inner.metrics);
+        drop(state);
         if moved {
             self.inner.room.notify_waiters();
         }

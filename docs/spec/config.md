@@ -8,7 +8,7 @@ Commands named here are specified in [cli.md](cli.md); the `init` session itself
 <a id="rules"></a>
 ## The rules of the file
 
-- One file, `bigbrotr.toml`, read by every role in read-only mode. Default path `/etc/bigbrotr/bigbrotr.toml`; `-c <file>` or `BIGBROTR_CONFIG` names another.
+- One file, `bigbrotr.toml`. The commands read it. A role reads a file of its own, which `bigbrotr config env` writes from it with the keys of that role alone, so a role runs only what was applied ([How a change is applied](#reload)). Default path of both, each in its container: `/etc/bigbrotr/bigbrotr.toml`, read-only; `-c <file>` or `BIGBROTR_CONFIG` names another.
 - Format: TOML 1.0. Sub-tables (`[collect.kinds]`) in place of long inline tables, so each rule can carry a comment. Numeric keys go in quotes (`"7"`), because a bare TOML key cannot be a number.
 - The file holds no secrets. Passwords, keys and tokens are files named by `BIGBROTR_*_FILE` variables ([deploy.md#secrets](deploy.md#secrets)).
 - An unknown key is an error. From v1.0 a renamed key is an error that names the new key ([deploy.md#upgrade](deploy.md#upgrade), the promise); before v1.0 a renamed key is an unknown key, because the code keeps no old name ([README.md#no-trail](README.md#no-trail)). The file has no version key: the error already explains.
@@ -45,11 +45,12 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[collect] keep` | `"off"` | the file never deletes unless the user writes it | — |
 | `[collect] provenance` | `"all"` | 52 B per event against 368 to 646 B for the rest; without it history loses its per-relay NIP-77 sets | measured (whole test corpus); totals estimate |
 | `[collect] default` | `"full"` | every byte an analysis can read stays, and an event can be served back as it was signed | — |
+| `[collect] marked` | `"full"` | the file takes nothing from a stored event unless the user writes it | — |
 | `[collect] max_event_size` | `"512KiB"` | 73 of 167.4 M test corpus events (0.00004%) are above 512 KiB; no kind with 1,000 events or more has 0.2% of its events above it; at 1 MiB one small kind is still above 1% of its events, so 1 MiB fixes nothing | start value; shares measured (test corpus, #522) |
 | `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (test corpus; live NIP-66 feed) |
 | `[collect.kinds] encrypted` | `"lean"` | ciphertext has no use for analysis; the encrypted kinds are 9.8% of events and 43.5% of the raw content bytes; the sender, the recipient tag, the time and the size stay. A relay backup writes `"full"` | measured (buckets 00 and 01) |
 | ephemeral kinds (no rule) | `skip` | relays do not store them, so history can never cover them | — |
-| `[identity] name`, `contact`, `nip05` | unset | nobody is named without consent (P12); relays see the software and the operators page | — |
+| `[identity] name`, `contact`, `nip05`, `licence` | unset | nobody is named without consent (P12); relays see the software and the operators page; an export states no licence | — |
 | `[census] canary` | `[]`: a pool of 9 `active` relays on 9 hosts with the most answered census checks in the last 7 days, 3 per probe ([census.md#canary](census.md#canary)) | a fault of this machine's network reads `unknown`, not a relay fault | start value |
 | `[census] directories` | `[]` | an outbound connection only to a list the user names | — |
 | `[census] write_probe` | `false` | a write to Nostr needs a key and consent (P12) | — |
@@ -71,7 +72,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[resources] new_connections_per_second` | `20` | not a measured limit: through a tunnel to a rented server the development host carried 600 of 600 new connections at 20 a second and 1,500 of 1,500 at 50; through the carrier-grade NAT of its ISP its path broke at 20 and at 5 a second and held 1 for an hour (measured, [DECISIONS.md](../../DECISIONS.md)). At 20 collect opens the live sockets of the example in about 2.6 min and the census part holds about 5,740 relays ([resources](#resources)) | start value |
 | `[resources] connections` | `"auto"`: live first, one socket per active relay, then the history pool, at least the history floor of 20 sockets, capped by the collect share | the user cannot know the number, and the program can compute it ([Shares](#shares)) | start value (factors) |
 | `[serve] access` | `"private"` | the peer address is never a security boundary; every request needs a token | — |
-| `[serve] allowed_origins` | `[]` | no CORS headers unless an origin is named | — |
+| `[serve] allowed_origins` | `[]` | no origin may send a token; an anonymous read in `public` mode answers `*` without it | — |
 | `[serve] trusted_proxies` | `[]` | `X-Forwarded-For` is believed only from a known proxy; the `edge` subnet of the `proxy` service (without its gateway address) is trusted without this key, by the one rule of [security.md#public-mode](security.md#public-mode) | — |
 | `[serve] surfaces` | every surface of the release | a surface the user does not want is turned off, not turned on | — |
 
@@ -92,7 +93,7 @@ Every other choice is a key with a default. `init` writes nothing that an answer
 |---|---|---|---|---|
 | Which relays | yes | 100× | yes | question 1 |
 | What to store of each event | yes | about 640 → 200 B per event, or nothing | yes, by aim | question 2 |
-| How far back | yes | about 1.4 G events of history, or live only | yes | question 3 |
+| How far back | yes | about 1.4 billion events of history, or live only | yes | question 3 |
 | Memory | the need can be computed; the free share of the machine cannot be known | yes | yes | question 4; default: the computed need |
 | Which kinds | yes | 10× for a service that needs four kinds | no: needs kind numbers | flag `--kinds`; the file shows a commented example |
 | Encrypted content | yes | about 1.3× the bytes per event | no: needs to know what is encrypted | flag `--encrypted full`; the summary says what is not stored and the line that keeps it |
@@ -132,6 +133,7 @@ The other flags, which no question asks:
 | `--data <dir>` | nothing in `bigbrotr.toml`: the data folder goes into `.env` ([deploy.md#compose](deploy.md#compose)) |
 | `--yes` | nothing: no questions; every question takes its flag or its default |
 | `--force` | nothing: `init` writes the files on a machine below the smallest supported memory, for another host ([Machine detection](#detection)) |
+| `--backup <url>` | nothing in `bigbrotr.toml`: the backup target goes into `.env` as `BIGBROTR_BACKUP_URL` ([deploy.md#backup](deploy.md#backup)); a URL that is not `file://` or `s3://` exits 2 |
 
 `--store meta` also writes `encrypted = "meta"`, and `--store nothing` and `--kinds` also write `encrypted = "skip"`, because `encrypted` ranks above `default` ([Kinds](#kinds)): without that line the encrypted kinds would stay `lean` and be stored richer than every other kind. `--encrypted` wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`. `--store meta` and `--kinds` write kinds 5 and 62 at `lean` because a replaceable or addressable kind kept without its deletion and vanish requests shows deleted events as live ([Filters](#filters)); so the file that `init` writes carries no warning. The file then says the truth on its own.
 
@@ -186,15 +188,13 @@ Release: v0.3 (`init` with the four questions; `--store nothing` at v0.5)
 
 | Table | Family | Read by | From |
 |---|---|---|---|
-| `[collect]`, `[collect.kinds]` | what to collect and store | collect; census reads `relays` and `networks`, and from v0.5 `default` and `[collect.kinds]`; maintain reads `relays` and `keep`, and from v0.5 `networks` (the ClickHouse share) | v0.1 |
-| `[identity]` | who runs the installation, as relays see it | collect, census; maintain for its notifications | v0.5 |
+| `[collect]`, `[collect.kinds]` | what to collect and store | collect; census, maintain and `migrate` read some keys ([How a change is applied](#reload)) | v0.1 |
+| `[identity]` | who runs the installation, as relays and readers see it | collect, census, maintain; the read commands, `export` and serve read `name` and `licence` | v0.4 (`name`, `licence`), v0.5 (`contact`, `nip05`) |
 | `[census]`, `[census.publish]` | what to measure and publish | census | v0.3 (`canary`), v0.5 (the rest) |
-| `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays`; collect reads `seeds` (its share) | v0.10 |
-| `[resources]` | how much of the machine | collect, census, maintain, each its keys ([How a change is applied](#reload)); `config env` | v0.1 |
+| `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
+| `[resources]` | how much of the machine | every role, `config env` | v0.1 |
 | `[serve]` | who may read the instance | serve | v0.6 |
 | `[search]` | whether the text index of NIP-50 search is built | maintain | v0.9 |
-
-From v0.6 serve reads every key, because it shows the file ([How a change is applied](#reload)).
 
 What is not in the file, and where it lives:
 
@@ -223,6 +223,7 @@ Defaults and their reasons: [Defaults](#defaults).
 | `keep` | `"off"`, a duration in months or years, or a size | the oldest whole `created_at` months are removed by maintain past the duration or above the size ([keep](#keep)) | v0.4 |
 | `provenance` | `"all"` or `"off"` | write sightings or not ([Provenance](#provenance)) | v0.3 |
 | `default` | level | level of a kind that no rule covers ([Levels](#levels)) | v0.3 |
+| `marked` | `"full"`, `"lean"` or `"meta"` | the highest level at which an event that is deleted, vanished or expired is kept ([Marked events](#marked)) | v0.5 |
 | `max_event_size` | size, `"1KiB"` to `"512KiB"` | an event whose canonical size is larger than this is rejected and counted; the WebSocket message limit is this value + 1 KiB ([Event size](#event-size)) | v0.1 |
 | `auth` | `"off"` or `"on"` | `"on"`: answer NIP-42 challenges with the identity key after a relay refuses a read ([AUTH](#auth)) | v0.5 |
 | `[collect.kinds]` | table: rule → level | level per kind, range, the `encrypted` group or NIP-01 class ([Kinds](#kinds)) | v0.3 |
@@ -238,10 +239,10 @@ A level says how much of an event of a kind is stored. Verification always happe
 |---|---|---|
 | `full` | `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, plus `content_len` | nothing |
 | `lean` | `id`, `pubkey`, `created_at`, `kind`, `tags`, `sig`, plus `content_len` | `content` (stored as `''`) |
-| `meta` | `id`, `pubkey`, `created_at`, `kind`, plus `content_len` | `tags` (stored as `[]`), `content`, `sig` (stored as zeros) |
+| `meta` | `id`, `pubkey`, `created_at`, `kind`, the tags `d` (addressable kinds) and `expiration`, plus `content_len` | the other `tags`, `content`, `sig` (stored as zeros) |
 | `skip` | nothing; the event is counted per kind in its session | everything |
 
-`content_len` is the byte length of the received content. It is not signed; it keeps byte statistics exact at every stored level. The levels are ordered: `full` > `lean` > `meta` > `skip`. In the schema they are `meta = 10`, `lean = 20`, `full = 30`, so the version rule of `events` always keeps the richest row and a future level can sit between two of them ([data.md#events](data.md#events)). The same three names are the answers of the `init` store question: one vocabulary.
+`content_len` is the byte length of the received content. It is not signed; it keeps byte statistics exact at every stored level. The levels are ordered: `full` > `lean` > `meta` > `skip`. In the schema they are `meta = 10`, `lean = 20`, `full = 30`, so the version rule of `events` keeps the richest row, except of a marked event that was lowered ([Marked events](#marked)), and a future level can sit between two of them ([data.md#events](data.md#events)). The same three names are the answers of the `init` store question: one vocabulary.
 
 Why the signature stays at `lean` and not at `meta`: the id is the sha256 of six fields and the signature signs the id. At `lean` the id, the tags and the signature stay, so if the content comes back later from another source, the id and the signature can be checked without trust. At `meta` the fields that the id covers are gone, so a signature would only prove "key P signed hash E"; `meta` is for counting and dating.
 
@@ -253,8 +254,8 @@ What each level still allows:
 | Check the signature again later | yes | yes (on the id) | no | — |
 | Prove that the id matches the fields | yes | no | no | — |
 | Provenance and NIP-77 sets (need id and `created_at`) | yes | yes | yes | no |
-| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | no | no |
-| Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | replaceable yes; addressable no (no `d` tag) | no |
+| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | only `#d` of addressable kinds | no |
+| Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | yes | no |
 | Deletion and vanish marks (kinds 5 and 62) | yes | yes | no: the `e`, `a` and `relay` tags are gone | no |
 | Text search (v0.9) | yes | no | no | no |
 | Serve the event back (API, archive relay, JSONL) | yes, a valid signed event | API: partial object, `"level": "lean"`, `content` null; never on the archive relay or in JSONL | API: partial object, `"level": "meta"`, `content`, `tags` and `sig` null | no |
@@ -310,7 +311,7 @@ Release: v0.3
 | 30024 | long-form draft, self-encrypted with NIP-04 (NIP-23 now sends drafts to NIP-37; still on relays: 430 events in test corpus buckets 00 and 01, measured) | NIP-23 |
 | 31234 | draft wrap | NIP-37 |
 
-A kind is in the group only when its NIP says that its content is ciphertext. A kind that is only heavy or carries application data (30078) is not in it, and neither is a kind whose content may hold some encrypted items (the NIP-51 lists). Ephemeral ciphertext kinds (21059, 24133, the NIP-47 requests) are not in it: they follow the ephemeral rule. In the test corpus the group is 9.8% of events and 43.5% of the raw content bytes; kinds 4 and 1059 alone are 58% of the compressed content (measured on buckets 00 and 01; the compressed share on bucket 00). With `encrypted = "lean"` the default event takes about 480 B in total instead of about 640 B with every kind `full` (estimate, from the coefficients of [deploy.md#sizing](deploy.md#sizing)).
+The group is the lines of the kind registry with the mark `encrypted` ([data.md#kind-registry](data.md#kind-registry)): the code holds no second list. A kind is in the group only when its NIP says that its content is ciphertext. A kind that is only heavy or carries application data (30078) is not in it, and neither is a kind whose content may hold some encrypted items (the NIP-51 lists). Ephemeral ciphertext kinds (21059, 24133, the NIP-47 requests) are not in it: they follow the ephemeral rule. In the test corpus the group is 9.8% of events and 43.5% of the raw content bytes; kinds 4 and 1059 alone are 58% of the compressed content (measured on buckets 00 and 01; the compressed share on bucket 00). With `encrypted = "lean"` the default event takes about 480 B in total instead of about 640 B with every kind `full` (estimate, from the coefficients of [deploy.md#sizing](deploy.md#sizing)).
 
 The group is a storage group only: it decides how much of an event is stored, never what a session can prove. Which kinds a relay serves only to an authenticated party, so that their absence is never claimed, is a separate set, `restricted` (kinds 4, 78, 1059 and 30078), owned by [collect.md#restricted](collect.md#restricted) and part of the logical model; this file has no key for it. The group is the only named list of kinds in the file. It is defined by a fact of the protocol, not by taste, so it changes only when a NIP defines a new ciphertext kind. Such a change comes with a release: its notes name the kind, and `config check` after the upgrade shows the kind's new level as a change against the running configuration, so nothing changes without a line the user can read. A user who wants another level for one encrypted kind writes that kind by number, which ranks above the group. No other themed group (`dm`, `social`) exists: `init --kinds` expands a list into numbers once, and the file holds only numbers.
 
@@ -324,7 +325,9 @@ Release: v0.3
 - `skip` inside an open default: relays keep those events and list their ids in NIP-77 sets, so every audit would fetch them again to drop them. Dropped ids stay in the dedupe map for 48 h as skipped; `config check` warns and proposes `meta` (about 42 B per event, estimate), which stops the refetch.
 - Kinds 5 and 62 carry the deletion and vanish requests. When a file keeps replaceable or addressable kinds but stores kind 5 or 62 below `lean`, `bb.current_*` shows deleted and vanished events as live; `config check` warns and proposes `"5" = "lean"` and `"62" = "lean"` ([data.md#current-state](data.md#current-state)).
 
-`config check --kind` explains which rule decides a kind:
+`config check --kinds <list>` explains which rule decides each kind of the list.
+
+Built today: #2416 replaces the text below, which a gate test reads (the `--kind` example test of `tests/config/check.rs`).
 
 ```
 $ bigbrotr config check --kind 1 --kind 4 --kind 7 --kind 30023 --kind 20001 --kind 24133 --kind 45000
@@ -360,7 +363,7 @@ What `off` costs and what it loses:
 | Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole test corpus after the alias merge, times in seconds); live times in milliseconds add 1.53 B per sighting (measured on the live staging record, [data.md#codecs](data.md#codecs)), about 67 B per event in total (estimate) | 0 |
 | Which relays had an event, presence and absence, replication, overlap, arrival spread, respect of deletions | yes | "not recorded" for the period |
 | Relay statistics (`relay_day`, `seen_only_here`, `overlap`, …; they read sightings) | yes | not built for the period ([statistics.md](statistics.md)) |
-| History and audit with NIP-77 | a local set per relay: only differences travel, 64 B per id once (measured) | no set per relay: each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 G events, estimate) |
+| History and audit with NIP-77 | a local set per relay: only differences travel, 64 B per id once (measured) | no set per relay: each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 billion events, estimate) |
 | `gone` and `back` transitions | yes | no |
 
 Provenance is never an `init` question: it saves 10 to 15% of the bytes per event (estimate) and its cost in traffic is hidden. The flag `init --provenance off` writes the key.
@@ -412,6 +415,34 @@ One grammar for durations in `since` and `keep`: a whole number, a space, a unit
 
 Release: v0.2 (`since`), v0.4 (`keep`)
 
+<a id="marked"></a>
+### Marked events
+
+An event is **marked** when its author deleted it (a kind 5) or vanished (a kind 62 with `ALL_RELAYS`), or when its `expiration` passed. `[collect] marked` is the highest level at which the record keeps such an event:
+
+| Value | A marked event keeps |
+|---|---|
+| `"full"` (default) | what the level of its kind keeps |
+| `"lean"` | at most its tags and its signature: the content goes |
+| `"meta"` | at most id, author, kind, time and the tags `d` and `expiration` |
+
+- The lower of the two levels holds: with `"7" = "meta"` a marked kind 7 stays at `meta`.
+- The marks, and where and when the event was seen, always stay, so the answers about deletion do not change. The requests themselves (kinds 5 and 62) are never lowered.
+- `maintain` lowers an event when the insert day closes on which it became marked ([data.md#marked-level](data.md#marked-level)). Until then the event is stored and served whole, also one that was marked already when its first copy came in; longer when the day job is behind.
+- Another value of the key acts on the events that become marked from then on. Those marked before stay whole until `bigbrotr prune --marked --to lean|meta` ([Prune](#prune)).
+- It is for good: no later copy, import, `refetch` or raised level brings the rest back. Only a restore does: it brings back each event as the backup holds it, and a `prune --marked` of after the backup must run again ([deploy.md#restore](deploy.md#restore)).
+- An import takes the value of the installation that imports. An operator who wants the whole record and a public face without the content of marked events runs two installations.
+
+When the rest is gone, counted from the close of that day (start values; [data.md#marked-gone](data.md#marked-gone)):
+
+| From | When |
+|---|---|
+| every page, route, view and export | at once |
+| the disk, and SQL on the table `bigbrotr.events` without `FINAL` | when the month is rewritten: at most 90 days later, or later while there is no room for it (1.4 × the month above the history guard) |
+| the backups | 35 days after that rewrite; a backup with a tag holds it until a newer one takes its place |
+
+Release: v0.5
+
 <a id="event-size"></a>
 ## Event size limit
 
@@ -439,21 +470,24 @@ Release: v0.5
 <a id="identity"></a>
 ## [identity]
 
-Optional. Who runs this installation, as relays see it.
+Optional. Who runs this installation, as relays and readers see it.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation |
+| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation. It names the installation in every `cite` line and in the manifest of an export (`cut.source.name`, [api.md#cut](api.md#cut)) |
 | `contact` | a URI: `https:`, `mailto:` or `nostr:npub1…` | how a relay operator reaches them |
 | `nip05` | a NIP-05 identifier | shown in the identity key's kind 0 |
+| `licence` | an SPDX identifier (`CC0-1.0`, `CC-BY-4.0`) | the licence that the operator gives to the observations of this installation (its sightings, sessions and checks) in an export folder: the key `licence` of the manifest and a line of its `README.md` ([data.md#export](data.md#export)). Unset: the manifest says `null` and the README says "no licence stated". It says nothing about the events: they belong to their authors |
 
 Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<version> (+<operators page URL>)` ([Constants](#constants)). The operators page says what BigBrotr asks, how often, and how to rate-limit or block it. With `contact` set, the contact is added: `bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)`. The `User-Agent` is never a browser value and never random.
 
 The name of the installation in notifications (the `instance` field) is `[identity] name` when set; otherwise it is `BIGBROTR_INSTANCE` in `.env`, which `init` writes with the name of the install folder (from v0.3, [deploy.md#monitoring](deploy.md#monitoring)). Never the host name: inside a container it changes at each recreate.
 
-When NIP-66 publishing is on and `name` is set, the identity key publishes a kind 0 with `name`, `nip05` and an `about` line made from the version and `contact`. Without `[identity]` no kind 0 is published (P12), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
+A document and an export folder name the installation by `[identity] name` only, and by `null` when it is not set: `BIGBROTR_INSTANCE` is the name of a folder on the operator's disk and does not leave the machine. The second name of the source is the public part of the identity key ([census.md#keys](census.md#keys)). `bigbrotr config env` is its one writer: at each run it reads `secrets/identity_key` and writes the public part as the line `BIGBROTR_IDENTITY_NPUB` inside the marked block of `.env` ([deploy.md#compose](deploy.md#compose)); with no key file the block has no such line. `init`, `bigbrotr key new identity` and `bigbrotr key import identity` run it, and a restore runs it after the kept key is copied in ([deploy.md#restore](deploy.md#restore), step 5), so the line never names a key that was thrown away. The read commands and serve name the installation from this line, without the key file, which only the roles that sign hold ([security.md#secrets](security.md#secrets)). `export` does not read the line: it takes `source.npub` from the key file that signs its manifest ([data.md#export](data.md#export)).
 
-Release: v0.3 (the `User-Agent`), v0.5 (the table)
+When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor-identity](nip66.md#monitor-identity)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints the line `relays see  bigbrotr/<version> (+https://bigbrotr.com/operators), no operator contact` ([config check](#config-check)).
+
+Release: v0.3 (the `User-Agent`), v0.4 (`name`, `licence`, `BIGBROTR_IDENTITY_NPUB`), v0.5 (`contact`, `nip05`, the kind 0)
 
 <a id="census"></a>
 ## [census]
@@ -479,7 +513,7 @@ Census reads `[collect] relays` and `networks` to know what to measure; there is
 | `extended` | boolean | also publish the extended facts as extra tags; the monitor's own 10166 then carries one tag that names the format and its documentation URL ([nip66.md](nip66.md)) | v0.5 |
 | `vantage` | string: `"auto"`, a 2-character geohash, or `""` | the `g` tag of the monitor's own 10166 and the `vantage` of each `rounds` row: where this installation measures from ([nip66.md#announcement](nip66.md#announcement)); `""` leaves it out of both. `config check` prints the value in force when publication is on | v0.5 |
 
-Keys: the identity key (`BIGBROTR_IDENTITY_KEY_FILE`) is the installation's one name. It signs NIP-66 when publishing is on and answers AUTH when `auth = "on"`; `init` makes it from v0.3, though it is used from v0.5 (AUTH and publication); `bigbrotr key new identity` makes a new one. The probe key (`BIGBROTR_PROBE_KEY_FILE`) is separate and made only when the write probe is turned on (`bigbrotr key new probe`): a relay that allow-lists the monitor would otherwise answer "open" to the probe. One separation rule: the probe key is never the identity key and never the `key_file` key; `config check` refuses the same key in two of these roles. The key file format is in [census.md#keys](census.md#keys). `bigbrotr key show` prints both npubs and the roles that use them ([cli.md](cli.md)).
+Keys: the identity key (`BIGBROTR_IDENTITY_KEY_FILE`) is the installation's one name. It signs NIP-66 when publishing is on and answers AUTH when `auth = "on"`; `init` makes it from v0.3; `export` signs `MANIFEST.sig` with it from v0.4 ([data.md#export](data.md#export)), and the roles use it from v0.5 (AUTH and publication); `bigbrotr key new identity` makes a new one. The probe key (`BIGBROTR_PROBE_KEY_FILE`) is separate and made only when the write probe is turned on (`bigbrotr key new probe`): a relay that allow-lists the monitor would otherwise answer "open" to the probe. One separation rule: the probe key is never the identity key and never the `key_file` key; `config check` refuses the same key in two of these roles. The key file format is in [census.md#keys](census.md#keys). `bigbrotr key show` prints both npubs and the roles that use them ([cli.md](cli.md)).
 
 The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`, v0.10) is a third key file, made only by `bigbrotr key new nip85`; the separation rule covers it ([[rank]](#rank)).
 
@@ -507,7 +541,7 @@ With no seeds there is no ranking job and no rank on any surface; `status` and `
 
 The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`) never signs: the service key of each view is derived from it, the algorithm version and the seed hash ([nip85.md#service-key](nip85.md#service-key)). It is never the identity key, the probe key or the `key_file` key: the separation rule covers all four. A change of `[rank] seeds` gives a new service key; `config check` says so and prints the new npub. `config check` prints where the events go (served, pushed, or both) and warns, with the size of the floor set of the last run, for each listed relay that is not the operator's own.
 
-Restart: maintain (the next run uses the new seeds and settings); census (the push list); collect for `seeds` (its share, [Shares](#shares)).
+Restart: maintain (the next run uses the new seeds and settings); census (the push list).
 
 Release: v0.10
 
@@ -626,9 +660,10 @@ Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the compu
 | Key | Type | Meaning | From |
 |---|---|---|---|
 | `access` | `"private"` or `"public"` | who may read: [access modes](#access-modes) | v0.6 |
-| `allowed_origins` | array of origins | origins allowed by CORS, for a third-party page that reads `/v1`; empty: no CORS headers | v0.6 |
+| `allowed_origins` | array of origins | the origins whose pages may send a token or a cookie, and any origin in `private` mode; an anonymous `GET` in `public` mode answers `*` without it ([api.md#access](api.md#access)) | v0.6 |
 | `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode) | v0.6 |
 | `surfaces` | array of `"web"`, `"api"`, `"relay"` | which read surfaces serve opens | v0.6 (`web`, `api`), v0.9 (`relay`) |
+| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). `config check` refuses a value that the URL rules refuse, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
 
 Release: v0.6
 
@@ -640,7 +675,7 @@ The peer address is never a security boundary. Every operator resource needs a t
 | Mode | Token | What is served without a token | Listen address |
 |---|---|---|---|
 | `private` (default) | required on every request, from the file named by `BIGBROTR_TOKENS_FILE`; `init` writes one operator token, and `bigbrotr open` prints a login URL that sets a signed cookie | nothing | any; the release `compose.yaml` publishes the port on `127.0.0.1:7070` only |
-| `public` | required for the operator resources | the web pages and the read API under `/v1`, read-only, through their own reader user, with a budget per request and a rate limit per address. Never without a token: SQL, `/metrics`, `/status`, `/config` | any; TLS from a reverse proxy, for example the `proxy` Compose profile ([deploy.md#compose-override](deploy.md#compose-override)) |
+| `public` | required for operator resources and credentials only ([api.md#access](api.md#access)) | every other page and route, the record as it is stored, read-only, through their own reader user, with a budget per request and a rate limit per address | any; TLS from a reverse proxy, for example the `proxy` Compose profile ([deploy.md#compose-override](deploy.md#compose-override)) |
 
 serve refuses to start without a tokens file. The budgets, quotas and error forms are in [api.md](api.md); the threat model and its tests are in [security.md](security.md).
 
@@ -697,7 +732,7 @@ Where the user sees it:
 
 - **`init`.** With search on, the summary names the index in the disk estimate and in the memory need. The computed memory need, the default of question 4, is the larger of the need of [Shares](#shares) and the `memory` of the table row for the estimated month. When the available memory is below it, the rule of [Machine detection](#detection) applies: `init` says so and names the narrower answers that fit (`--search off`, a smaller `seeds:N`); it changes nothing itself.
 - **`config check`, the values.** The line `search.enabled` with its origin, and one computed line `search`: disk and memory, each marked `estimate` (with the seed-list date) or `archive`. With no data it prints the ratio, the table row of the estimated month, and "the numbers of this archive come with its data". A memory row above the ClickHouse share is a warning, never an error: it names the `memory` of the row and `enabled = false`, and says what happens otherwise: the index stops by itself and collection goes on. The warning reads facts only when there is data; a listed URL that is not in the seed list gives "unknown until 24 h of collection", as the disk estimate does.
-- **`config check`, the change block** ([config check](#config-check)): `enabled` `false → true` prints the costs from the facts of the archive (disk; memory against the share), that maintain builds one partition at a time, that search answers `503 index-incomplete` until `ready`, and a time only as an estimate with its basis (the build rate of [api.md#search](api.md#search), on one core per partition); `true → false` prints that the index data is cleared, the disk it frees, and that search answers "search off".
+- **`config check`, the change block** ([config check](#config-check)): `enabled` `false → true` prints the costs from the facts of the archive (disk; memory against the share), that maintain builds one partition at a time, that search answers `503 search-building` until `ready`, and a time only as an estimate with its basis (the build rate of [api.md#search](api.md#search), on one core per partition); `true → false` prints that the index data is cleared, the disk it frees, and that search answers "search off".
 
 ```
 search.enabled                 true                                               default
@@ -711,7 +746,8 @@ changes against the running configuration
       disk about 18.1 GB more (content 17.4 GB × 1.04)
       memory 0.65 GB of the clickhouse share 5.49 GB (estimate: row ≤ 48 GB of text; largest part 5.2 GB of text)
       about 1 h (estimate: 434.4 M rows took 3.6 h on one core; here 120.4 M rows, one partition at a time)
-apply   restart maintain and serve: docker compose restart maintain serve
+apply   bigbrotr config env && docker compose up -d
+        it restarts maintain
 ```
 
 Release: v0.9
@@ -727,7 +763,7 @@ The table is a plan; the guard acts on facts of the engine, so search never stop
 
 Then maintain applies Off and records in its status row the reason `memory`, the time, the ClickHouse share, and the rows and text of the largest part. Collection goes on: the chain sends the epoch of an insert that failed again, as when ClickHouse is down ([collect.md#start-stop-crash](collect.md#start-stop-crash); an epoch sent again adds no second row, [data.md#transitions](data.md#transitions)), and merges go on without the index (the test `search::memory_stop` below). There is no retry loop: with the key on, maintain starts the build again only when the ClickHouse share is larger than the recorded one, or after the key went off and on ([On](#search)).
 
-The operator sees it in `maintain.text_index` of Status ([api.md#res-status](api.md#res-status)), in `bigbrotr status`, on the Status page ([web.md#status](web.md#status)), as the warning `TextIndexStopped` ([flow.md#alerts](flow.md#alerts)) and in [deploy.md#troubleshooting](deploy.md#troubleshooting): "text index stopped: not enough memory (largest part 434.4 M rows, 238 GB of text; clickhouse share 3.01 GB)", with the fix: raise `memory` to the row of the table (maintain compares the share at its start), or set `enabled = false`; then `bigbrotr config check` and the commands of its `apply` line ([How a change is applied](#reload)). `status` also prints the largest peak of an index merge or build in the last 7 days of `system.part_log` against the ClickHouse share.
+The operator sees it in `maintain.text_index` of Status ([api.md#res-status](api.md#res-status)), in `bigbrotr status`, on the Status page ([web.md#status](web.md#status)), as the warning `TextIndexStopped` ([flow.md#alerts](flow.md#alerts)) and in [deploy.md#troubleshooting](deploy.md#troubleshooting): "text index stopped: not enough memory (largest part 434.4 M rows, 238 GB of text; clickhouse share 3.01 GB)", with the fix: raise `memory` to the row of the table (then `bigbrotr config env && docker compose up -d`, which restarts maintain: it compares the share at its start), or set `enabled = false`. `status` also prints the largest peak of an index merge or build in the last 7 days of `system.part_log` against the ClickHouse share.
 
 Test: `config::search_cost` (v0.9):
 
@@ -795,23 +831,27 @@ Release: v0.1
 <a id="config-check"></a>
 ## config check
 
-`bigbrotr config check [FILE]` reads the file, validates it, and translates it into effects. It changes nothing. A role runs the same code at start and never starts with a file that `config check` refuses.
+`bigbrotr config check [FILE]` reads the file, validates it, and translates it into effects. It changes nothing. `config env` runs the same code before it writes, and a role runs it on its own keys at start, so no role starts on a file that `config check` refuses ([How a change is applied](#reload)).
 
 It prints:
 
-- the hash of the file, and the hash of the configuration that each running role started with, from its `config_run` row ([data.md#postgresql](data.md#postgresql)). The hash is the sha256 of the normalized configuration: the JSON text, with sorted keys and no spaces, of every table with each key that the build reads at its value or its default (the rule of the `config_log` row, [data.md#small-record](data.md#small-record), over the whole file). It prints its first 8 hex digits, so order, comments and keys written at their default change no hash. The hash only names a configuration: what a change does is compared per role, on each key that the role reads, which are the keys whose Restart column names it ([#reload](#reload)). With PostgreSQL unreachable the line says `running: not read`;
-- every value used, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed: <inputs>` for `connections` and `disk_free_min`;
+- the hash of the file, and the running roles that the file is not applied to, from the status row of each (`not applied: <roles>`, [How a change is applied](#reload));
+- every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` with its inputs for `connections` and `disk_free_min`. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
 - what is collected: relays and their count, networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
+- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound). It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it. In `private` mode it is the line `pages, api    with a token only` and a line for each of the relay interface, NIP-66 and NIP-85 that is on. In `public` mode it has every line: what goes to anyone and what needs a token, by the one rule of [api.md#access](api.md#access); the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget)); that marked events are served with their marks, and what `[collect] marked` leaves of them ([marked](#marked)); the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
 - the computed sockets and their parts (live, history pool, the relays out of live), the memory split, the collect share and what it holds, the disk guard and the thresholds in bytes, the network limits and the expected live traffic;
 - an estimate of bytes per event, disk for history and disk per month, from the header of the seed list ([What init writes](#init-files)), and the download of history: the most bytes (the mixed row of [deploy.md#sizing](deploy.md#sizing)) and the days to finish with their cause, the request budget of the largest hosts ([deploy.md#history-days](deploy.md#history-days)), marked "estimate"; from v0.9 the `search` line ([What the index costs](#search-cost));
 - with `keep` as a size: the free space when the ClickHouse data reaches that size, against the history guard at the steady partition size, and a warning when it is below ([keep](#keep));
 - one `setup` line, the same as in `status`: it names only the gaps (`setup  backup none · notify off · heartbeat off` when all three are open; no line when none is), never a URL. A setup gap is neither a note nor a warning;
 - notes (encrypted content not stored), warnings and errors. Notes do not count as warnings, so `--strict` passes on every file that `init` writes, except a file with `provenance = "off"` ([How the answers are tested](#init-tests));
 - whether the `.env` block that `config env` owns matches the file, and whether every bind source under `BIGBROTR_DATA` and the `file://` backup folder is owned by `BIGBROTR_UID` ([deploy.md#data-folder](deploy.md#data-folder));
-- for each change against the running file: its true effect on rows already written ([Changing a level](#change-level)), rows that the new file no longer collects with the `prune` command that would delete them, the derived tables that a raise from `meta` will rebuild with the estimated time of each ([statistics.md#level-raise](statistics.md#level-raise)), and which roles to restart.
+- for each change against what runs: the key with its old and its new value, its true effect on rows already written ([Changing a level](#change-level)), rows that the new file no longer collects with the `prune` command that would delete them, the derived tables that a raise will rebuild with the estimated time of each ([statistics.md#level-raise](statistics.md#level-raise)), and which roles restart. The old value comes from the file that the role runs: `deploy/roles/<service>.<hash>.toml`, named by `config_loaded` of its status row, which no command deletes ([How a change is applied](#reload)); a key that the file does not hold had its default. Two roles that run different old values of one key get a line each. Where that file cannot be read (a role started outside the install folder) only the roles that differ are named; with no status row read (PostgreSQL down) no role is compared;
+- an `apply` line, only when the file is not applied to a running role or the generated files are stale: the one way of [How a change is applied](#reload), and under it the roles that it restarts (test `check::apply_line_is_the_one_way`).
 
-Example, the default installation:
+Example, the default installation.
+
+Built today: #2416 replaces the text below, which a gate test reads (the test `check_origins` of `tests/config/check.rs`).
 
 ```
 $ bigbrotr config check
@@ -850,33 +890,167 @@ files     .env generated block matches · bind sources under ./data owned by uid
 0 errors, 0 warnings
 ```
 
+The same file as #2416 prints it: under the tables of the file, in 80 columns.
+
+```
+$ bigbrotr config check
+✓ bigbrotr.toml · hash 5e1d07c2 · 2 keys set, every other one a default
+[collect]
+  relays        discovered → 1,812 active relays          bigbrotr.toml:9
+  networks      clearnet                                  default
+  since         all                                       default
+  keep          off                                       default
+  provenance    all                                       default
+  default       full                                      default
+  auth          off                                       default
+[collect.kinds]
+  encrypted     lean                                      default
+                → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+                  30024, 31234
+  ephemeral     skip → 20000-29999                        default
+[census.publish]
+  enabled       false                                     default
+[rank]
+  seeds         none: no ranking                          default
+[rank.publish]
+  enabled       false                                     default
+[resources]
+  memory        11GB                                      bigbrotr.toml:44
+  connections   2,212 → 1,812 live + 400 history          computed
+                from: active relays, bandwidth
+  disk_free_min 10GB                                      computed
+                from: auto, the 10 GB floor (no partition yet)
+  bandwidth     5MB/s                                     default
+  transfer_per_month
+                no limit                                  default
+  new_connections_per_second
+                20 → collect 67 ms · census 200 ms        default
+                between opens
+filters     live and history ask for all kinds;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
+            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
+collect     needs 2.46 of its 2.48 GB
+            sockets 2,212 × 576 KiB = 1.30 GB · message pool 0.07
+            dedupe map 0.38 (3.0 M events a day) · work 0.50
+            pool floor 0.20
+            every active relay has a live socket; history pool 400
+            (room for 2,250 sockets)
+disk        inserts refused at 10 GB free · live stops at 13.3 GB
+            history stops at 16.7 GB · ./data has 3.6 TB free
+            at 3.0 M events a day the guard grows to about 31 GB:
+            history stops at about 52 GB free (estimate)
+traffic     live about 2.2 TB a month (estimate)
+            history at most 5MB/s: at most 37 to 74 TB once,
+            about 20 to 33 days, set by the largest hosts (estimate)
+estimate    about 481 B per event · history about 673 GB once
+            then about 44 GB a month · history guard in about 5 years
+            (estimate; seeds.txt 2027-10-01)
+note        encrypted content is not stored
+            to keep it: encrypted = "full" in [collect.kinds]
+exposed
+  pages, api    with a token only
+setup       backup none · notify off · heartbeat off
+            how: https://bigbrotr.com/docs/0.6/setup
+files       .env generated block matches
+            bind sources under ./data owned by uid 1000
+0 errors, 0 warnings
+```
+
 Example, a change against the running configuration (v0.5, with `refetch`):
 
 ```
 $ bigbrotr config check
-✓ bigbrotr.toml · hash 5be0…91c2 · running: collect 3f9a…07d1 (since 2027-11-02 08:14 UTC)
+✓ bigbrotr.toml · hash 5be091c2 · not applied: collect, census, maintain
+  collect has run since 2027-11-02 08:14 UTC
 changes against the running configuration
-  collect.kinds."30023"  lean → full                               bigbrotr.toml:21
+  collect.kinds."30023"     lean → full                   bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full: bigbrotr refetch --kind 30023
-        it asks the relays that served each id; an id that no relay serves any more stays lean
-      derived tables: none to rebuild (lean already has tags)
-  collect.kinds."30078"  meta → lean                               bigbrotr.toml:22
-      new and imported events of kind 30078 are stored with tags and signature
-      rows already stored stay meta until bigbrotr refetch --kind 30078 has run
-      then maintain rebuilds current: about 55 min at 1.4 G stored events (estimate: 389 s on the test corpus × 8.4, one pass; the sliced form is not measured)
-  collect.kinds.encrypted  full → lean                             line removed: default
-      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234 are stored without content
-      rows already stored stay full; the file never deletes. To free about 9.8 GB (estimate):
-        bigbrotr prune --kind 4 --kind 1059 --to lean
-  collect.kinds."7"  full → skip                                   bigbrotr.toml:23
+      rows already stored stay lean. To make them full:
+        bigbrotr refetch --kinds 30023
+      it asks the relays that served each id; an id that no relay
+      serves any more stays lean
+      then maintain rebuilds facet_month, which counts the events of
+      each level (time not measured)
+  collect.kinds."5"         meta → lean                   bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and
+      signature
+      rows already stored stay meta until this has run:
+        bigbrotr refetch --kinds 5
+      then maintain rebuilds deletion: about 3 min at 1.4 G stored
+      events (estimate: 20 s on the test corpus × 8.4), and
+      facet_month (time not measured)
+  collect.kinds.encrypted   full → lean              line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
+      17375, 30024, 31234 are stored without content
+      rows already stored stay full; the file never deletes.
+      To free about 9.8 GB (estimate):
+        bigbrotr prune --kinds 4,1059 --to lean
+  collect.kinds."7"         full → skip                   bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-apply   restart collect: docker compose restart collect
-        live sockets close for a few seconds; the gap is fetched again as req
+  collect.marked            full → lean                   bigbrotr.toml:12
+      an event that becomes deleted, vanished or expired from now on
+      loses its content, for good, once the day on which it was
+      marked has closed; it is gone from the disk up to 90 days later,
+      or later while there is no room for the rewrite, and from the
+      backups 35 days after that
+      events marked before stay whole. To lower them:
+        bigbrotr prune --marked --to lean    (--dry-run counts them)
+apply   bigbrotr config env && docker compose up -d
+        it restarts collect, census and maintain: live sockets close for
+        a few seconds, and the gap is fetched again as req
 ```
 
+A higher value of `marked` prints `an event that becomes marked from now on keeps up to <level>; events already lowered stay lowered`. From v0.6 the line under `apply` names `serve` too for a change of `marked`, because `/v1/meta` prints the value that `serve` loaded. With `marked` below `"full"`, the line on the rebuild of `deletion` (a raise of kind 5 or 62 from `meta`) goes on with `, and lowers the events that it then marks (collect.marked = lean)`.
+
 Before v0.5 there is no `refetch`: a raise applies to new events and to imports, and `config check` says exactly that, with no row count.
+
+Example, the change to public mode (v0.6):
+
+```
+$ bigbrotr config check
+✓ bigbrotr.toml · hash 9e04d117 · not applied: serve
+changes against the running configuration
+  serve.access  private → public                        bigbrotr.toml:61
+      anyone who reaches the port reads the pages and /v1 with no token
+exposed
+  pages, api    to anyone, read-only: the record as it is stored
+                with a token only: the status and configuration pages,
+                the path of a relay with a secret path
+                never on this port: SQL, /metrics
+  one request   at most 20 M rows, 5 s, 1 GB
+  one address   200 M rows a minute, 4 requests at once
+  all readers   with no token, together: 2 G rows a minute (then 429),
+                8 requests at once and 64 waiting (then 503)
+  events        marked deleted, vanished or expired: served with their
+                marks · collect.marked = full: whole
+  relay         off: "relay" is not in [serve] surfaces
+  published     NIP-66 off · NIP-85 off
+  proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
+apply   bigbrotr config env && docker compose up -d
+        it restarts serve
+then    from another network:
+          curl -sI https://bigbrotr.example.org/          → 200
+          curl -s  https://bigbrotr.example.org/v1/status → 401
+```
+
+With `marked = "lean"` the line `events` is this one, and with `"meta"` it says `without content, signature and tags`:
+
+```
+  events        marked deleted, vanished or expired: served with their
+                marks · collect.marked = lean:
+                  without content once the day on which they were
+                  marked has closed; whole until then
+                  those marked before the key was set: whole until
+                  bigbrotr prune --marked --to lean
+```
+
+With `"relay"` in `[serve] surfaces` (v0.9) the line `relay` says that it sends only events that are stored full, so a lowered event is never on it.
+
+Tests: `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and there is no limit of an anonymous reader), `check::exposed_block_public` (the example above, line by line; no warning, and `--strict` exits 0), `check::public_says_marked` (the line `events` for `full`, `lean` and `meta`).
 
 Example, the warning of kinds 5 and 62, on a file written by hand (`init --kinds` adds the two lines itself):
 
@@ -885,56 +1059,107 @@ $ bigbrotr config check
 warning: bigbrotr.toml:9:1: default = "skip" keeps replaceable kinds 0, 3, 10002 but not kinds 5 and 62: deleted and vanished events show as live in bb.current_*; add "5" = "lean" and "62" = "lean"
 ```
 
-`--json` prints one `bigbrotr.config.check/1` document ([cli.md#json-contract](cli.md#json-contract)); each value carries `origin`. `--strict` treats warnings as errors (exit 3). `--kind N` explains the level of kind N ([Kinds](#kinds)). `-q` prints only warnings and errors.
+`--json` prints one `bigbrotr.config.check/1` document ([cli.md#json-contract](cli.md#json-contract)); each value carries `origin`. `--strict` treats warnings as errors (exit 3). `--kinds <list>` explains the level of each kind of the list ([Kinds](#kinds)). `-q` prints only warnings and errors.
+
+A file that is refused prints its errors and the count line, and nothing that the file would have decided (no `relays see` line, no `setup` line). A file that is not there is one error with the two ways to name a file:
+
+```
+$ bigbrotr config check
+error: no configuration file at /etc/bigbrotr/bigbrotr.toml
+  in an install folder: ./bigbrotr config check
+  another file:         bigbrotr config check <FILE>
+$ echo $?
+2
+```
+
+Tests: `check::text_fits_80_columns` (the default file, a file with 200 relays and each example file of [Example files](#examples): no line of the text is longer than 80 columns, and `--json` holds every relay), `check::refused_file_prints_only_errors`, `check::missing_file_is_one_error`, `check::values_print_as_written`.
 
 Release: v0.1; origins, the computed values and the effects of changes at v0.3; the `refetch` line at v0.5
 
 <a id="reload"></a>
 ## How a change is applied
 
-A file change applies when the role that reads it restarts. There is one code path: quotas and reserves are computed at start.
+A file change applies when the role that reads it is made again. There is one code path: quotas and reserves are computed at start.
 
-**The steps after a change**, the same on every surface (the `apply` line of `config check`, the `fix` lists of `status`, the configuration page, [deploy.md#troubleshooting](deploy.md#troubleshooting)): `bigbrotr config check`; when it says that the generated files are stale (the last column of the table below names `config env`), `bigbrotr config env` and then `docker compose up -d`, which recreates the services whose Compose definition changed; then `docker compose restart <role>` for each role of the Restart column that `up -d` did not recreate. `docker compose up -d` alone does not restart a role whose container is unchanged, so a change of `bigbrotr.toml` alone needs the restart. A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
+**One way to apply any change**, the same for every key and in every text that says how to change the file (the configuration page, [deploy.md#troubleshooting](deploy.md#troubleshooting)): `bigbrotr config check`, to read what the change does; then `bigbrotr config env && docker compose up -d`. No key and no state of the table below needs another command. A surface that says what is left to do on this installation (the `apply` line of `config check`, the `fix` line of `status`, the warning of `doctor`) prints that one line, and `config_fix` of `bigbrotr.status/1` holds it, or `[]` ([api.md#res-status](api.md#res-status)). Why not `docker compose restart <role>`: a person had to choose the command from the key, and `docker compose up -d` alone after an edit of `bigbrotr.toml` applied nothing and said nothing. A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
 
-| Key | Effect | Restart |
+**One file for each role.** A role never reads `bigbrotr.toml`. `config env` runs every check of `config check` on the whole file (an error is exit 2, and nothing is written), then writes one file for each service that reads the configuration: `deploy/roles/<service>.<hash>.toml` for `migrate`, `collect`, `census` and `maintain`, and for `serve` from v0.6. The file holds the keys of the rows of that service in the table below, each with the value of `bigbrotr.toml`, and no key at its default. Equal values give equal bytes, so a comment, the order of the keys or a key of another service changes no file. `deploy/compose.yaml` mounts the file of each service at `/etc/bigbrotr/bigbrotr.toml` ([deploy.md#compose-yaml](deploy.md#compose-yaml)). So a changed key changes the Compose definition of exactly the services that read it, and `docker compose up -d` makes those again and no other: a change of `[serve]` does not close a socket of collect. Where a key also moves a limit, a `scale` or a profile, its Effect cell says so, and the same command makes or starts those services.
+
+A container reads the file that it was made with, at each of its starts. So a restart, a crash or a reboot between an edit and its apply loads the values last applied: a typing error in `bigbrotr.toml` stops no role, a role never sizes its pools for a `memory` that its limit does not have, and a key that needs a secret is not read before the secret is mounted. `docker compose up -d` alone after an edit changes nothing, also for `migrate`, which Compose starts again at every `up`: it writes the reader limits from its own file ([flow.md#reader-limits](flow.md#reader-limits)).
+
+| Key | Effect | Read by |
 |---|---|---|
 | `relays` | new relays: actor and history from `since`; removed relays: sockets closed, rows stay; the list that `ListedRelayDown` watches ([flow.md#alerts](flow.md#alerts)) | collect, census, maintain |
-| `networks` | turns a network on or off; from v0.5, with `"tor"`, the fixed 256 MiB of the proxy changes the shares ([Shares](#shares)), so maintain reads the ClickHouse share | collect, census, maintain (from v0.5), and `config env` + `docker compose up -d` for the proxy service |
+| `networks` | turns a network on or off; the `tor` service starts or stops (`scale`); with `"tor"` the 256 MiB of the proxy change the shares ([Shares](#shares)) | collect, census, maintain (from v0.5), migrate (from v0.5) |
 | `since` | further back: new windows; further forward: history stops asking for old months | collect |
-| `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back; collect asks history no window below the first month that a duration keeps ([collect.md#history-asks](collect.md#history-asks)) | maintain, collect (from v0.4) |
+| `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back; history asks no window below the first kept month | maintain, collect (from v0.4) |
 | `provenance` | from now on; rows already written stay | collect |
-| `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, also `config env` + `docker compose up -d` for the `collect` service; the census opens its own small subscription when kinds 10002 and 30166 are both stored at `meta` or `skip` ([census.md#sources](census.md#sources)) | collect, census (from v0.5) |
+| `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`); the census opens its own subscription when kinds 10002 and 30166 are not stored with tags ([census.md#sources](census.md#sources)) | collect, census (from v0.5) |
+| `marked` | the events that become marked from now on; nothing that was lowered comes back | maintain |
 | `max_event_size`, `auth` | from now on | collect |
-| `[identity]` | the `User-Agent` and the kind 0; the name of the installation in notifications | collect, census, maintain |
-| `memory` | new limits for every service; the collect share and the sockets it holds ([Shares](#shares)); in maintain the memory limit of a check ([data.md#write-chain](data.md#write-chain)), from v0.9 the share that the search guard compares ([The memory guard](#search-guard)), from v0.10 the ranking bound ([[rank]](#rank)) | collect, maintain, and `config env` + `docker compose up -d` for the limits |
+| `[identity] name`, `contact`, `nip05` | the `User-Agent` and the kind 0; the name of the installation in notifications; `name` also in the next answer of a read command and the next export, which read `bigbrotr.toml` at each run | collect (from v0.5), census (from v0.5), maintain (from v0.5) |
+| `[identity] licence` | the next export, which reads `bigbrotr.toml` at its run | — |
+| `memory` | the collect share and its sockets ([Shares](#shares)), the memory limit of a check of maintain, the reader limits that `migrate` writes ([flow.md#reader-limits](flow.md#reader-limits)); the limit of every service, so Compose makes again each one whose limit changed, the engines too | collect, maintain, migrate |
 | `connections` | new socket count | collect |
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
 | `bandwidth`, `transfer_per_month` | new governor limits | collect |
 | `new_connections_per_second` | the new gap between two opens of each role ([resources](#resources)) | collect, census |
 | `[census]`, `[census.publish]` | probe, publishing, databases | census |
-| `[rank] seeds` | the seeds of the next run; when they go from none to some or back, the ranking bound and the walk graph of serve change the shares ([Shares](#shares)), and collect computes its share from them: also `config env` + `docker compose up -d` | maintain, collect (from v0.10) |
-| `[rank.publish]` | NIP-85 publication: maintain signs (`enabled`), the census pushes (`relays`) | maintain, census |
+| `[rank] seeds` | the seeds of the next run; from none to some or back, the shares change ([Shares](#shares)) | maintain, collect (from v0.10), migrate (from v0.10) |
+| `[rank.publish]` | NIP-85 publication: maintain signs, the census pushes | maintain, census |
 | `[serve]` | access, origins, proxies, surfaces | serve |
-| `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared | maintain; `config env` for the `admin` profile |
+| `[serve] url` (v0.9) | the public URL of the relay interface: serve checks NIP-42 against it, census and collect keep it out of the registry and of collection | serve, census, collect |
+| `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared; the `admin` profile of ClickHouse changes | maintain |
 
-The table has a row for every key of the file, and the Restart column of a row names every role that reads the key: the key, or a value that the role computes from it at start (a share, a gap, a threshold, a bottom of history), sets what the role does or shows after its start. A role marked "(from vX.Y)" reads the key from that release; before it, a change does not restart it. serve shows the file as it loaded it: the whole file on `/v1/config`, facts of it on `/v1/meta` ([api.md#res-meta](api.md#res-meta)), and both on their pages. So from v0.6 serve reads every key: every row also names serve, and the rows and the `Restart:` line of a section do not repeat it; the `[serve]` row names serve because no other role reads it. A command (`relay add`, `doctor`, `status`) reads the file at each run and has no row. Two tests hold the rule. `config::restarts_cover_every_key`: a key of the normalized configuration with no row fails, and so does a row whose Restart cell names no role, which would leave the key to the serve of v0.6 alone. `config::restarts_name_every_reader`: each role takes the file at start through one view of its own keys and of what it computes from them, and a key whose change changes the view of a role that its row leaves out fails.
+**The start of a role.** A role takes from its file the keys of its rows; a key that is missing has its default. `memory`, the one key with no default, is an error only when it is missing for a service whose row names it: the file of the census has none. A check across keys runs in a role only when its rows name every key of the check. A role that is given the whole `bigbrotr.toml` by hand (a Compose file of your own, the development stack) takes the same keys from it and no other. So a role cannot run a value that its hash does not hold: a reader that a row lacks shows as a role that ignores the key, in the test of that feature, never as a wrong `applied`. A service marked "(from vX.Y)" reads the key from that release. `migrate` reads the keys that set the ClickHouse share. From v0.6 serve reads every key, because it shows the file on `/v1/config` and on its page: every row also names serve, and the rows do not repeat it. A command (`status`, `doctor`, `relay add`) reads `bigbrotr.toml` at each run and has no row.
 
-Every role writes the hash and the normalized values of its configuration into its `config_run` row at start ([data.md#postgresql](data.md#postgresql)), and logs the hash. The file is applied when each running role runs the file's value of each key that it reads, which are the keys whose Restart column names that role, read from the `config` values of its row; a row whose values the build cannot read is applied only when its hash is the hash of the file. So after a change of a `[census]` key and a restart of census (and of serve from v0.6) the file is applied, while the row of collect keeps its older hash; after a change of `new_connections_per_second` it is applied only when collect and census both run the new value. serve does not see the file on disk: it gets `bigbrotr.toml` through a bind mount of one file, and an editor that writes a new file and renames it leaves a running container with the old one, while a restart of the container (`docker compose restart`) mounts the new one (measured with `docker restart` on Docker 29.10.1). So serve compares with the `config_run` rows only: on `/v1/status` `config_hash` and `config_applied` are `null`, and `/v1/config` gives `applied` per role against the newest row, by `at`, the time at which the role read the file ([api.md#res-status](api.md#res-status)); with one file, `bigbrotr status --json` and `/v1/status` differ in these two keys only ([api.md#documents](api.md#documents), [api.md#res-status](api.md#res-status)). `status` flags a file that is not applied (`config_hash`, `config_applied` of [api.md#res-status](api.md#res-status)), with the hash of the row of a role that does not run it and the hash of the file; `config check` lists, for each running role, each of its keys that differs, with the effect of the change:
+**The files stay.** No command deletes a file of `deploy/roles/` or gives a name other bytes. A container that was made before the last `config env` still names its file, and without the file it does not start again. Measured on Docker 29.10.1 with Compose v5.8.1, with the file of a running container deleted: the container reads on; `docker compose restart` fails with `open …: no such file or directory`, and `docker compose up -d` with `bind source path does not exist`; Docker makes no folder of that name, because the mount has `create_host_path: false`; once the file is there again, the same container starts. `config env` writes a file when none has its name, so an edit taken back names the first file again; it writes again, new and renamed into place, a file whose bytes are not those that it computes, which a person or a fault changed. Two runs at once, and a run that stops half way, leave no half file and no name without its file ([deploy.md#one-run](deploy.md#one-run)). Nobody cleans the folder, on purpose: no command sees which file a container names. It gains one file for each service whose keys changed, at a `config env` after a change. A file is some hundred bytes with `relays = "discovered"` or `"seeds:N"` (the keys of the largest file of [Examples](#examples) are 199 B), and about 30 B larger for each listed relay: 6.2 KB with 200 relays. 1,000 applied changes of such a list, each in the files of collect, census and maintain, are 3,000 files and under 20 MB (computed). After a `docker compose up -d` that ended with no error, every container names a file of `deploy/compose.yaml`, and a person may delete the other files by hand.
+
+**The hash of a role,** one for the name of its file, for its status row and, from v0.6, for `/v1/config`: SHA-256 over the bytes of the file, the lines of `.env` that the service gets, and the names of the optional secret files that it is given ([deploy.md#secrets](deploy.md#secrets)). The lines are `BIGBROTR_BACKUP_URL` for `migrate` and `maintain`, and `BIGBROTR_INSTANCE` for `maintain`. `config env` writes their values into `deploy/compose.yaml` for these services and for the `cli`, and `compose.yaml` passes neither: an edit of `.env` reaches a role by the one way alone, as an edit of the file does. The environment of the `cli` so holds the values last applied, and `config env`, `config check`, `status` and `doctor` read the two lines from the file `.env`. Measured: with both lines passed by `compose.yaml` to every service, a changed `BIGBROTR_BACKUP_URL` and `docker compose up -d` alone made every container again, collect too, with the new line and with no `config env`. The file name holds the first 16 characters of the hash, the status row all 64, and a screen prints the first 8.
+
+The hash holds nothing that can be a credential. It takes the backup target as parsed, never the line: the kind, then the folder, or the bucket, the prefix, the scheme, host and port of the endpoint, and the region ([deploy.md#backup](deploy.md#backup)). The rules of the target give a credential no place: they refuse a user, a password, a path or a query in the endpoint, and every query key but `endpoint` and `region`. A line that they refuse counts as the one word `refused`; `config check` and `config env` exit 2 on it, and `config env` writes nothing ([Errors and warnings](#errors)). The content of a secret file is in no hash of a role, so a new key or a new password has its own steps ([deploy.md#secrets](deploy.md#secrets), [cli.md#key](cli.md#key)). The hash is shown in three places, each open to the operator alone: a file name in the install folder; `config_loaded` in PostgreSQL, and so in the PostgreSQL copy of a backup, beside your lines of `.env` in `config/env`; and `/v1/config`, which needs the operator token.
+
+**What `applied` means.** A role computes its hash at its start from what it loaded, with the function of `config env`: the file again from the keys that it took, the two lines from its environment, the secret files from their variables. It writes the hash into its status row as `config_loaded`, and each tick writes it again (the upsert replaces every column). `status`, `doctor` and `config check` compute the hash of each role from the install folder, as `config env` would write it now. The file is applied to a role when the two are equal. The configuration is `applied` when that holds for every role whose state is `running`, `idle` or `paused`; else those roles are named. A `stopped` or `stale` role is not compared, and with no role to compare nothing is said (`null`). Beside it, `generated files stale` says that an input of `config env` changed after its last run: `bigbrotr.toml` (a comment too: the copy that a backup holds is then old), a line of `.env`, the list of the secret files, `ch_admin` or, from v0.4, `identity_key` ([deploy.md#compose](deploy.md#compose)). The hash of the whole file only names the file (`config 7a1d0e4b`); it is not what is compared, because a change of `[serve]` leaves the file of collect as it was.
+
+Every state that an edit of your files and the two commands can reach, with the file going from A to B:
+
+| State | The role runs | `status` says | The fix |
+|---|---|---|---|
+| no edit | A | `applied` | — |
+| edit, no command; also after a restart, a reboot or `docker compose up -d` alone | A | `not applied: <roles>` · `generated files stale` | the one way |
+| edit, `config env` alone, or with an `up` that failed before it made the role again; also after a restart or a reboot | A | `not applied: <roles>` | the one way |
+| edit, both commands | B | `applied` | — |
+| edit, taken back before `config env` | A | `applied` | — |
+| edit, `config env` alone, the edit taken back | A | `applied` · `generated files stale` | the one way; it makes no container again |
+| edit, both commands, the edit taken back | B | `not applied: <roles>` · `generated files stale` | the one way |
+| `BIGBROTR_BACKUP_URL` or `BIGBROTR_INSTANCE` changed, an optional secret file added or removed | the old one | `not applied: <roles>` · `generated files stale`; after `config env` alone, `not applied: <roles>` | the one way |
+| any other input of `config env` changed: a comment of the file, a key that no running role reads, another line of `.env`, `ch_admin`, `identity_key` (from v0.4) | A | `applied` · `generated files stale` | the one way |
+| the role is stopped or stale | — | not compared; its line says `stopped` or `stale` | — |
+
+A generated file that a person changed by hand is outside the table. `config env` writes it again; a role that had started on a changed file of `deploy/roles/` runs those values and is named `not applied` until `docker compose restart <role>`, because the name of its file did not change and Compose makes no container again ([deploy.md#troubleshooting](deploy.md#troubleshooting)).
+
+`applied` judges the roles alone. After `config env` alone with another line of `.env` changed (`BIGBROTR_MTU`, `COMPOSE_PROFILES`), `status` says `applied` and nothing more, and the change waits for the `docker compose up -d` that `config env` prints as its last line: `status` sees no network and no profile of Compose. ClickHouse mounts the folders of `deploy/clickhouse/`, not a file with a hash in its name, so a restart of it after `config env` alone reads their new files (by reading `compose.yaml`, not measured).
+
+`status` prints the state on lines of its own: the roles on the first and the generated files under it, so that four roles fit 80 columns ([cli.md#status](cli.md#status)):
 
 ```
-bigbrotr 0.5.0 · config 5be0…91c2 (file changed: 7a1d…e04b, not applied)
-! bigbrotr.toml differs from the running configuration. Review: bigbrotr config check
+bigbrotr 0.5.0 · up 6 d 3 h · config 7a1d0e4b · 2027-05-18 07:40 UTC
+config    not applied: collect, census, maintain !
+          generated files stale !
+          fix: bigbrotr config env && docker compose up -d
 ```
+
+Tests: `config::role_files_follow_the_table` (each key that the parser accepts has a row of the table, and the table in the code equals it, a service marked "from vX.Y" from that release; a change of a key gives a new file to the services of its row and to no other, and a changed comment gives none), `config::role_starts_from_its_keys` (a file with every key at a value that is not its default: what each role starts from has the value of the file for each key of its rows and the default for every other one; the file of the census has no `memory`, and a file of collect with none is exit 2), `config::role_file_is_a_fixpoint` (the file of each service, read by its role and written again, has the same bytes, so the hash that a role computes is the hash in its file name; a role that is given the whole `bigbrotr.toml` computes the same hash), `deploy::up_recreates_only_changed_roles` (after a change of `[collect] since` and the one way, the container of collect is new and those of census and maintain are the same; after the change is taken back and the one way, collect mounts the first file again), `deploy::restart_keeps_the_applied_file` (with a typing error in the file, and with a changed `memory`, a restart of each role before and after `config env` keeps the old values; `docker compose up -d` alone changes neither a role nor the reader limits), `deploy::role_files_stay` (three runs of `config env` with no `up`, then a restart: every role starts, and no file of `deploy/roles/` changed), `deploy::missing_role_file` (with the file of collect deleted, `docker compose up -d` exits with an error and makes no folder of that name; `config env` writes the file again, and `up` then starts collect), `deploy::env_lines_through_config_env` (an edit of `BIGBROTR_BACKUP_URL` and `docker compose up -d` alone makes no container again; the one way makes maintain again and not collect), `deploy::env_value_as_written` (a `BIGBROTR_INSTANCE` that holds `$`, `"`, a space and `#` reaches maintain and the `cli` unchanged), `config::role_hash_inputs` (a changed `BIGBROTR_INSTANCE` changes the hash of maintain alone, a changed backup target that of `migrate` and maintain, an added `notify_url` that of maintain; two targets that differ only in a password inside the endpoint give one hash), `deploy::refused_target_writes_nothing` (with such a password, or a query key other than `endpoint` and `region`, `config check` and `config env` exit 2, print no part of the value and change no file).
 
 There is no hot reload. It is a reserved mechanism with a trigger: a load test shows that a collect restart on the whole network takes more than one minute, or coverage shows gaps from restarts.
 
-Release: v0.1
+Release: v0.1 (a change applies at a start); v0.3 (the one way, one file for each role, the hash of a role and `applied`)
 
 <a id="change-level"></a>
 ## Changing a level
 
-- Raising a level (`lean` → `full`, `meta` → `lean`): new and imported events are stored at the new level. Rows already stored keep their level: the dedupe map and the per-relay sets know their ids, so no live copy or audit brings the body again. From v0.5, `bigbrotr refetch --kind K [--since <date>]` makes them richer: it reads the ids of kind K below the target level from `events`, asks the relays that served each id (`REQ {"ids": […]}`, 500 per filter, through the `wanted` fetcher and its credit), writes the richer row with the stored `ins`, and ends the wait of `level_raise` ([cli.md](cli.md), [statistics.md#level-raise](statistics.md#level-raise)). An id that no relay serves any more keeps its level, and `refetch` prints how many. Before v0.5 an import of full JSONL events (v0.4) is the only path.
-- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`current` for kinds 30000–39999, `deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. `config check` prints each table and its estimated rebuild time.
+- Raising a level (`lean` → `full`, `meta` → `lean`): new and imported events are stored at the new level. Rows already stored keep their level: the dedupe map and the per-relay sets know their ids, so no live copy or audit brings the body again. From v0.5, `bigbrotr refetch --kinds <list> [--since <date>]` makes them richer: it reads the ids of kind K below the target level from `events`, asks the relays that served each id (`REQ {"ids": […]}`, 500 per filter, through the `wanted` fetcher and its credit), writes the richer row with the stored `ins`, and ends the wait of `level_raise` ([cli.md](cli.md), [statistics.md#level-raise](statistics.md#level-raise)). An id that no relay serves any more keeps its level, and `refetch` prints how many. Before v0.5 an import of full JSONL events (v0.4) is the only path.
+- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. Every raise, from `meta` or from `lean`, also marks `facet_month`, which counts the events of each kind per level ([statistics.md#level-raise](statistics.md#level-raise)). `config check` prints each table and its estimated rebuild time.
 - Lowering a level (`full` → `lean`): new copies are stored at the new level. Rows already written stay as they are. `config check` prints the space they hold and the `prune` command that frees it.
 - `skip` for a kind that was stored: rows stay; sessions from now on name the kind in their filter, so its absence stays "unknown", never "zero".
 - `skip` → a stored level: past sessions had the kind in their filter, so past absence stays unknown until the audit (v0.5) covers it again.
@@ -946,9 +1171,9 @@ Release: v0.3 (raise for new events), v0.4 (imports), v0.5 (`refetch`)
 <a id="prune-keep"></a>
 ## Freeing space: prune and keep
 
-The file never deletes. To declare is reversible; to destroy is explicit. A typing error in the file never deletes data. There is one automatic form, `keep`, and it is off by default.
+The file never deletes. To declare is reversible; to destroy is explicit. A typing error in the file never deletes data. Two keys act on stored rows, and both are off by default: `keep` removes the oldest months, and `marked` lowers the level of marked events ([Marked events](#marked)).
 
-Statistics count what was observed. `prune` and `keep` remove rows from the record and from the locators, not from the statistics tables. `prune` says so before it asks, and `bigbrotr maintain rebuild <table> --drop-removed` removes the pruned rows from a statistics table on request ([cli.md#rebuild](cli.md#rebuild)).
+Statistics count what was observed. `prune` and `keep` remove rows from the record and from the locators, not from the statistics tables. `prune` says so before it asks, and `bigbrotr rebuild <table> --drop-removed` removes the pruned rows from a statistics table on request ([cli.md#rebuild](cli.md#rebuild)).
 
 Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune`)
 
@@ -961,32 +1186,33 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 |---|---|---|---|
 | `--before YYYY-MM` | events, sightings and transitions of whole `created_at` months before that month, and the `samples` of the `asked_at` months before it | at once: whole partitions are dropped | v0.3 |
 | `--provenance --before YYYY-MM` | sightings of whole months before that month; events stay | at once: whole partitions are dropped | v0.5 |
-| `--kind N [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, tags and signature (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
+| `--kinds <list> [--to lean\|meta] [--before YYYY-MM]` | the stored rows of these kinds, or only their content (`--to lean`) or their content, signature and tags but `d` and `expiration` (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
+| `--marked --to lean\|meta` | of every event that is deleted, vanished or expired up to the last closed insert day: its content (`--to lean`), or its content, signature and tags but `d` and `expiration` (`--to meta`), for good; not of kinds 5 and 62 | when maintain compacts each partition it touched | v0.5 |
 | `--author <pubkey>` | every stored event of one author, with its sightings | when maintain compacts each partition it touched | v0.5 |
 | `--id <id>` | one event and its sightings | when maintain compacts each partition it touched | v0.5 |
 
-The rewriting forms delete rows with a lightweight delete, which frees no space by itself. Every prune writes a `prune_log` action; a partition with a `prune_log` action since its last compaction is compacted by maintain with `OPTIMIZE TABLE … PARTITION … FINAL`, under the same order and free-space rules as every compaction ([data.md#compaction](data.md#compaction)). So space returns after the prune, not when a partition happens to pass a part-count threshold.
+The rewriting forms delete rows with a lightweight delete, or with `--marked` write a row that wins over the old one ([data.md#marked-level](data.md#marked-level)); neither frees space by itself. Every prune writes a `prune_log` action; a partition with a `prune_log` action since its last compaction is compacted by maintain with `OPTIMIZE TABLE … PARTITION … FINAL`, under the same order and free-space rules as every compaction ([data.md#compaction](data.md#compaction)). So space returns after the prune, not when a partition happens to pass a part-count threshold.
 
-`--to lean|meta` writes the poorer copy first and then deletes the richer rows, partition by partition under the governor, so a crash between the two steps loses nothing ([data.md#prune](data.md#prune)). The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal; each rewrite returns space before the next starts. So a full disk is freed by `--before` at once, and by the other forms as soon as free space is above the collection guard. Under it, or with no room for its next partition, a rewrite exits 1 (not enough disk) and changes nothing; one that loses its room between two partitions exits 1 too, with its row `running`, and the next prune or start of maintain with room goes on ([data.md#prune](data.md#prune)). `prune` and `status --why disk` say which forms free space now, and list the partitions that can be dropped now, with their sizes.
+`--kinds <list> --to lean|meta` writes the poorer copy first and then deletes the richer rows, partition by partition under the governor, so a crash between the two steps loses nothing ([data.md#prune](data.md#prune)). The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal; each rewrite returns space before the next starts. `--marked` rewrites nothing itself, so it needs only the room of the rows it writes ([data.md#marked-level](data.md#marked-level)). So a full disk is freed by `--before` at once, and by the other forms as soon as free space is above the collection guard. Under it, or with no room for its next partition, a rewrite exits 1 (not enough disk) and changes nothing; one that loses its room between two partitions exits 1 too, with its row `running`, and the next prune or start of maintain with room goes on ([data.md#prune](data.md#prune)). `prune` and `status disk` say which forms free space now, and list the partitions that can be dropped now, with their sizes.
 
 `prune` stops (exit 2) when the file still collects what it would delete:
 
-- `--kind N` while the file stores kind N at a level richer than the target (change `[collect.kinds]` first);
+- `--kinds <list>` while the file stores kind N at a level richer than the target (change `[collect.kinds]` first);
 - `--before M` while `since` asks history for months before M (move `since` forward first);
 - `--provenance --before M` while `provenance = "all"` and `since` asks for months before M.
 
-The file has no author or id filter, so events removed with `--author` or `--id` can arrive again from relays; `prune` says so before it asks.
+The file has no author or id filter, so events removed with `--author` or `--id` can arrive again from relays; `prune` says so before it asks. `--marked` is refused by no value of the file: it says before it asks what `[collect] marked` does with the events that become marked later.
 
 Each prune of a period leaves a `removed` marker ([data.md#prune](data.md#prune)). The marker is an input of the presence rule and of `bb.coverage`: a question about that period and that data answers `unknown` with the reason `removed` ([data.md#presence](data.md#presence)), never `absent`, "covered" or "zero". Sessions and census checks are never pruned, so past coverage stays readable.
 
-Tests: `prune_keeps_statistics` (after `prune --kind`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows); `keep_removes_whole_months` (months removed by duration and by size, the size counting all ClickHouse data of the installation; [../EXIT.md#v0.4](../EXIT.md#v0.4) row 11).
+Tests: `prune_keeps_statistics` (after `prune --kinds`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows); `keep_removes_whole_months` (months removed by duration and by size, the size counting all ClickHouse data of the installation; [../EXIT.md#v0.4](../EXIT.md#v0.4) row 11).
 
 Release: v0.3 (`--before`), v0.5 (the other forms)
 
 <a id="keep"></a>
 ### keep
 
-`keep` is the one automatic form. Two shapes:
+`keep` is the one automatic form that removes rows. Two shapes:
 
 - **A duration** (`keep = "18 months"`): once a day maintain removes whole `created_at` months older than the duration.
 - **A size** (`keep = "390GB"`): once a day maintain removes the oldest whole `created_at` month while all ClickHouse data of the installation on disk (record, locators and statistics tables, as `system.parts` counts them) is above the size. So the size maps to the disk the user knows. The statistics tables are never removed and keep growing slowly (about 41 B per event, estimate, [data.md#prune](data.md#prune)), so over the years the same size holds a little fewer months of record. Bitcoin Core states pruning as a size the same way.
@@ -1007,14 +1233,14 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 <a id="errors"></a>
 ## Errors and warnings
 
-An error stops: `config check` exits 2 and a role does not start. A warning flags a valid but costly combination: it does not block, `status` repeats it while it applies, and `config check --strict` turns it into exit 3. A note gives a fact (encrypted content not stored); it never changes the exit code. A setup gap (no backup target, notify or heartbeat off) is printed on the one `setup` line, as in `status`, and is neither a note nor a warning.
+An error stops: `config check` and `config env` exit 2, so nothing of the file is applied, and the roles run on, and start again, on the files last applied ([How a change is applied](#reload)); a role that is given a file with an error by hand does not start. A warning flags a valid but costly combination: it does not block, `status` repeats it while it applies, and `config check --strict` turns it into exit 3. A note gives a fact (encrypted content not stored); it never changes the exit code. A setup gap (no backup target, notify or heartbeat off) is printed on the one `setup` line, as in `status`, and is neither a note nor a warning.
 
 | Errors (exit 2) | Warnings |
 |---|---|
 | unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
 | an empty `relays` list; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; short duration form; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size at which the free space falls below the history guard |
-| unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
+| unknown level; `marked = "skip"` (the file removes no single event: `prune --author`, `--id`); `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept, or `marked` below `"full"`, with kind 5 or 62 below `lean` |
 | every kind `skip` before v0.5 | `memory` above the available RAM; `memory` below the computed need (names the relays out of live) |
 | `memory` below `"6GB"`; a collect share that cannot hold the message pool, the dedupe map, working memory, the pool floor and the history floor of 20 sockets (names the largest `seeds:N` whose computed need fits in `memory`); a `connections` number that the collect share cannot hold | expected live traffic above `transfer_per_month` |
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing or `auth = "on"` without the identity key file (or `key_file`); a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
@@ -1024,6 +1250,7 @@ An error stops: `config check` exits 2 and a role does not start. A warning flag
 | an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
 | a bind source under `BIGBROTR_DATA`, or the folder of a `file://` backup target, that exists and is not owned by `BIGBROTR_UID`: the message names the folder and the fix `sudo chown -R <uid>:<gid> <folder>`; `config env` creates the missing ones, owned by the operator ([deploy.md#data-folder](deploy.md#data-folder)) | |
 | `COMPOSE_PROFILES` in `.env` holds `proxy` and `BIGBROTR_DOMAIN` is empty (v0.6): the message names the line to set in `.env` ([deploy.md#compose-override](deploy.md#compose-override)) | |
+| `BIGBROTR_BACKUP_URL` in `.env` that the rules of the target refuse (a user or a password, a query key other than `endpoint` and `region`): the message names the rule and never prints the value ([deploy.md#backup](deploy.md#backup)) | |
 | a network or a key of a later release | |
 
 The check runs in two phases. Phase one: syntax, keys, types, units. Phase two, only if phase one is clean: checks across keys. All errors of a phase come out together. Each message says where (file, line, column), which key and value, which rule, and one fix.
@@ -1046,7 +1273,7 @@ $ echo $?
 ```
 $ bigbrotr config check
 error: bigbrotr.toml:20:15: connections = 6000 needs 3.54 GB of socket reserve (6000 × 576 KiB), plus 0.07 GB of message pool, 0.38 GB of dedupe map (3.0 M events a day), 0.50 GB of working memory and the 0.20 GB pool floor: 4.69 GB; the collect share at memory = "11GB" is 2.48 GB. Write connections <= 2250, "auto", or memory >= "19GB"
-warning: provenance = "off": no per-relay NIP-77 sets; each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 G events, estimate); relay presence, overlap and arrival spread will show "not recorded"
+warning: provenance = "off": no per-relay NIP-77 sets; each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 billion events, estimate); relay presence, overlap and arrival spread will show "not recorded"
 1 error, 1 warning. Nothing was started.
 $ bigbrotr config check --json | jq '.errors[0]'
 { "key": "resources.connections", "value": 6000, "rule": "collect-share",
@@ -1062,12 +1289,12 @@ error: bigbrotr.toml:44:10: memory = "6GB" gives collect 1.08 GB; with relays = 
 1 error. Nothing was started.
 ```
 
-At start, a role with an invalid file logs the same messages as JSON lines on stderr and exits 2:
+A role reads a file that `config env` checked. One that is given another file by hand runs the checks of its keys at start: with an invalid file it logs the same messages as JSON lines on stderr and exits 2, and with no file at its path it logs `no configuration file at /etc/bigbrotr/bigbrotr.toml` and `not started; run: bigbrotr config env && docker compose up -d`, and exits 2:
 
 ```
-collect-1 | {"level":"ERROR","msg":"configuration invalid","errors":1,"file":"/etc/bigbrotr/bigbrotr.toml"}
-collect-1 | {"level":"ERROR","msg":"connections = 6000 needs 3.54 GB of socket reserve …; write connections <= 2250, \"auto\", or memory >= \"19GB\""}
-collect-1 | {"level":"INFO","msg":"not started; run: bigbrotr config check"}
+collect-1 | {"level":"error","msg":"configuration invalid","errors":1,"file":"/etc/bigbrotr/bigbrotr.toml"}
+collect-1 | {"level":"error","msg":"connections = 6000 needs 3.54 GB of socket reserve …; write connections <= 2250, \"auto\", or memory >= \"19GB\""}
+collect-1 | {"level":"info","msg":"not started; run: bigbrotr config check"}
 collect-1 exited with code 2
 ```
 

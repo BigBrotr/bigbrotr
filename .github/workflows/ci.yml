@@ -2,7 +2,8 @@
 # of the playbook, "Two branches". Linux amd64 is the only platform until v0.6 adds arm64, so this adds
 # a clean runner, a cold build, the release artefact, the image and the advisories.
 # - Push to dev: every job, no job or path selection. Never on a pull request: a merge needs
-#   the commit status "gate/full", which tools/merge-train writes after the gate of its train.
+#   the commit status "gate/full", which tools/merge-train writes after the gate of its train. The tests of the
+#   crates that a pull request touches run in pr-tests.yml: a green one merges nothing, a red one is a fix.
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
 #   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests, checks and release-build, so every test and
@@ -111,7 +112,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
         with:
-          shared-key: workspace               # each share builds the same dependencies; release-build restores them
+          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
+          shared-key: workspace-${{ hashFiles('Cargo.toml') }}   # each share builds the same dependencies; release-build restores them
           cache-on-failure: false
           save-if: ${{ github.ref == 'refs/heads/dev' }}  # a cache of another branch serves no other run and takes room from dev's
       # The test runner of the gate (tools/gate): a prebuilt binary, not a build from source. The version of the
@@ -152,7 +154,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: checks                  # clippy builds other artefacts than cargo test
+          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
+          shared-key: checks-${{ hashFiles('Cargo.toml') }}   # clippy builds other artefacts than cargo test
           cache-on-failure: false
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       # The fast gate runs the design check when design/ differs from origin/dev, and always with no origin/dev
@@ -191,7 +194,7 @@ jobs:
       # end of the job. The exit status goes to a file: the step "The release image and its binary" reads it.
       - name: Start the build of the release image in the background, with no cache
         run: |
-          nohup sh -c 'docker build --progress=plain --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE" . > "$RUNNER_TEMP/image.log" 2>&1; echo $? > "$RUNNER_TEMP/image.rc"' > /dev/null 2>&1 &
+          nohup sh -c 'docker build --progress=plain --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} -t "$IMAGE" . > "$RUNNER_TEMP/image.log" 2>&1; echo $? > "$RUNNER_TEMP/image.rc"' > /dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/image.pid"
       # The crates before the last one compile on every core, so the steps below would only slow them. The line
       # "Compiling bigbrotr v" is the start of the last crate. If cargo no longer prints it, this step ends with the
@@ -202,7 +205,8 @@ jobs:
           tail -n 3 "$RUNNER_TEMP/image.log"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: workspace
+          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
+          shared-key: workspace-${{ hashFiles('Cargo.toml') }}
           save-if: false
       - name: Beside the image build, the test binary of the release tests and the engines of the loopback check
         run: |
@@ -214,7 +218,7 @@ jobs:
         run: |
           tail -n +1 -f --pid="$(cat "$RUNNER_TEMP/image.pid")" "$RUNNER_TEMP/image.log"
           [ "$(cat "$RUNNER_TEMP/image.rc")" = 0 ] || { echo "the build of the release image failed"; exit 1; }
-          docker build --target binary --output type=local,dest=release .
+          docker build --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} --target binary --output type=local,dest=release .
           release/bigbrotr --version
       - uses: actions/upload-artifact@v7
         if: ${{ !startsWith(github.ref, 'refs/heads/train/') }}  # the artefact of a train is never read: the push run of dev builds it again

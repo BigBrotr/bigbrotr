@@ -97,8 +97,7 @@ def gb(v):
 
 
 # ---- the states: one form (web.md#states); /rank adds the HTTP line, the author page the rank_state
-APPLY = ["bigbrotr config check", "docker compose restart maintain census"]     # [rank] (config.md#reload)
-APPLY_MEMORY = ["bigbrotr config check", "bigbrotr config env", "docker compose up -d"]     # memory: new limits
+APPLY = ["bigbrotr config check", "bigbrotr config env && docker compose up -d"]     # the one way (config.md#reload)
 NO_SEEDS = ("note", "No ranking: set <code>[rank] seeds</code>, for example your own key",
             "A personalized rank is a point of view: the program never chooses whose. With no seed keys there is no "
             "ranking job and no rank on any surface. The first run comes after the next closed day.",
@@ -108,7 +107,7 @@ OVER_STATE = ("err", "The follow graph is over the memory bound",
               f"The job counts keys and edges before it loads the graph, and does not run over the bound, 1/16 of "
               f"<code>memory</code>: the counts are below. Fewer seeds do not help: the graph is the same for any seeds. With "
               f"{MEM}={NB}{q(OVER_MEMORY, 'GB')} the bound is {gb(OVER_MEMORY / 16)}, if the machine has that memory.",
-              [f'[resources] memory = "{OVER_MEMORY}GB"'] + APPLY_MEMORY)
+              [f'[resources] memory = "{OVER_MEMORY}GB"'] + APPLY)
 # The words of web.md#author in place of a rank, by rank_state: the author page shows one line and links /rank,
 # which keeps the full notice.
 ABSENT = {"no seeds": "no ranking: set <code>[rank] seeds</code>, for example your own key",
@@ -186,8 +185,8 @@ def key_figs(s, position, label="The rank of one key"):
 
 
 def nip85_off():
-    return W.cap(f"NIP-85 publication off: no assertion is signed. {W.a('/config', 'Configuration')}: "
-                 "<code>[rank.publish]</code>.")
+    return W.cap(f"NIP-85 publication off: no assertion is signed. {W.a('/about', 'About')} "
+                 "says what this installation publishes.")
 
 
 def npub_label(label):
@@ -228,9 +227,15 @@ def title(sub=None):
                                                           f"{d(len(SEEDS))} seeds"])
 
 
+RANK_SHARE = (f"Personalized PageRank over the stored follow lists, from the point of view of {len(SEEDS)} seeds: {RUN['nodes']:,} keys. "
+              f"Run {RUN['run']}, data to {S.COMPLETE_TO}.")
+
+
 def rank_page():
     body = title() + run_block(nip85_off()) + keys_block() + from_form(primary=False)
     return W.Page("rank.html", "/rank", "Ranking", body, place="Rank", json="/v1/rank", cli="bigbrotr rank",
+                  operator=False, public=True,
+                  description=RANK_SHARE,
                   state="the newest converged run, the keys by position; NIP-85 publication off")
 
 
@@ -240,7 +245,7 @@ def key_page():
                   key_figs(8.9e-5, 1_414)
                   + W.facts([("followers", n(812), "the keys whose stored list follows it, in the graph of the run", True)])
                   + run_line()
-                  + W.say(f"The measured counts of this key (followers, muted by, reports, posts) are on its "
+                  + W.say(f"The measured counts of this key (followers, muted by, reports, notes) are on its "
                           f"{W.a(f'/authors/{npub}', 'author page')}, first. The whole run is on "
                           f"{W.a('/rank', 'the ranking')}."),
                   source=W.src(["bb.rank", "bb.rank_runs"], json=f"/v1/rank?pubkey={npub}",
@@ -249,7 +254,8 @@ def key_page():
     # one key with the run line, as on the author page: the whole run is on /rank, one link away
     body = title() + one
     return W.Page("rank-key.html", f"/rank?pubkey={npub}", "Ranking: one key", body, place="Rank", json=f"/v1/rank?pubkey={npub}",
-                  cli=f"bigbrotr rank {npub}", state="one key and the line of its run (the field “Find one key”)")
+                  cli=f"bigbrotr rank {npub}", operator=False, public=True,
+                  description=RANK_SHARE, state="one key and the line of its run (the field “Find one key”)")
 
 
 FROM_LIMIT = 10
@@ -283,7 +289,7 @@ def from_page():
     body = title(["from another key", f"run {d(RUN['run'])}"]) + from_form(S.NPUB) + blk
     return W.Page("rank-from.html", f"{path}&limit={FROM_LIMIT}", "Ranking: from another key", body, place="Rank",
                   json=f"/v1/rank?from={S.NPUB}&limit={FROM_LIMIT}",
-                  cli=f"bigbrotr rank --from {S.NPUB} --limit {FROM_LIMIT}",
+                  cli=f"bigbrotr rank --from {S.NPUB} --limit {FROM_LIMIT}", operator=False, public=True, description=RANK_SHARE,
                   state="the estimate from one key: walks over the graph of the run")
 
 
@@ -299,7 +305,7 @@ def from_not_in_graph_page():
     note = note[:i] + break_ways(note[i:], npub)       # the long key breaks at its middle, in the command only
     body = title(["from another key", f"run {d(RUN['run'])}"]) + note + from_form(npub)
     return W.Page("rank-from-not-in-graph.html", f"/rank?from={npub}", "Ranking: not in the graph", body, place="Rank",
-                  json=f"/v1/rank?from={npub}", status=404,
+                  json=f"/v1/rank?from={npub}", status=404, operator=False, public=True,
                   state="404: a key that is not a node of the graph of the run")
 
 
@@ -321,6 +327,8 @@ def nip85_page():
                      sql=f"SELECT run, as_of, floor, service_key\nFROM bb.rank_runs\nWHERE run = {RUN['run']};"))
     body = title() + run_block() + pub + keys_block() + from_form(primary=False)
     return W.Page("rank-nip85.html", "/rank", "Ranking", body, place="Rank", json="/v1/rank", cli="bigbrotr rank",
+                  operator=False, public=True,
+                  description=RANK_SHARE,
                   state="NIP-85 publication on: the service key, served and pushed, the stored assertions")
 
 

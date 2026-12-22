@@ -90,10 +90,44 @@ async fn schema_md_is_fresh() {
     );
 }
 
+// Property: the views whose section of SCHEMA.md says `Slow:` are those that the question page of the SQL reference
+// marks slow, and each of them is a scan view. Source of truth: the table of docs/spec/api.md#sql-questions.
+#[test]
+fn slow_views_are_those_of_the_question_page() {
+    let api = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/api.md");
+    let api = std::fs::read_to_string(api).unwrap();
+    let page = api.split("<a id=\"sql-questions\"></a>").nth(1).unwrap();
+    let page = page.split("<a id=").next().unwrap();
+    let mut marked: Vec<String> = Vec::new();
+    for line in page.lines() {
+        let cells: Vec<&str> = line.split(" | ").collect();
+        if let [_, views, speed, _] = cells.as_slice()
+            && speed.starts_with("slow: ")
+        {
+            let names = views.split('`').filter(|w| w.starts_with("bb."));
+            marked.extend(names.map(str::to_owned));
+        }
+    }
+    marked.sort();
+    marked.dedup();
+    let text = committed();
+    let slow: Vec<String> = text
+        .split("\n## ")
+        .skip(1)
+        .filter(|section| section.contains("Slow: "))
+        .map(|section| {
+            assert!(section.contains("\n\nScan view.\n\n"), "{section}");
+            section.lines().next().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(slow, marked);
+    assert_eq!(slow, ["bb.event", "bb.session", "bb.sighting"]);
+}
+
 // Property (restricted): the user reader, with only its grants, reads the same views as the admin user, and `bb.` and
 // `bigbrotr.` in a comment read as the migration wrote them, not as the names of the test database. A user that may
 // read the ledger and no view gets the refusal of the engine, never a short reference. Source of truth: the admin
-// read of the same database, the text of migrations/clickhouse/0006_reader.sql, and the grants written here.
+// read of the same database, the text of migrations/clickhouse/0001_record.sql, and the grants written here.
 #[tokio::test]
 async fn reader_reads_what_admin_reads() {
     let db = TempDb::new().await;
@@ -232,7 +266,7 @@ async fn hostile_comments_stay_in_their_cell() {
     };
     assert_eq!(
         section("hostile"),
-        "## bb.hostile\n\nScan view: slow: always with a kind and a time range.\n\n\
+        "## bb.hostile\n\nScan view.\n\n\
          \\- starts a list \\| ends a cell\n\n\
          | Column | Type | Comment |\n|---|---|---|\n\
          | a\\|b | String | x \\| y<br># not a heading<br>\\`\\`\\`<br>&lt;!-- rest |\n\
@@ -240,7 +274,7 @@ async fn hostile_comments_stay_in_their_cell() {
     );
     assert_eq!(
         section("bare"),
-        "## bb.bare\n\nScan view: slow: always with a kind and a time range.\n\nNo comment.\n\n\
+        "## bb.bare\n\nScan view.\n\nNo comment.\n\n\
          | Column | Type | Comment |\n|---|---|---|\n| a | UInt8 | No comment. |\n"
     );
     assert!(section("lookup_bare").starts_with(
@@ -320,25 +354,36 @@ async fn a_running_migration_is_read_whole() {
 }
 
 // Property (race): on a database that a migration left half done, the reference is refused as behind this binary,
-// never written from the half schema. Source of truth: the ClickHouse ledger without the row of its last file, the
-// state that a file stopped before its row leaves (docs/spec/data.md#migrations).
+// never written from the half schema. Source of truth: the ClickHouse ledger without the row of its last file and
+// with the mark of that file, the state that a file stopped before its row leaves (docs/spec/data.md#migrations).
 #[tokio::test]
 async fn half_done_migration_is_refused() {
     let db = TempDb::new().await;
     let files = list(Engine::ClickHouse);
-    let [.., before, last] = files else {
-        panic!("two ClickHouse files at least")
+    let [earlier @ .., last] = files else {
+        panic!("no ClickHouse file")
     };
+    // The schema before the last file: 0 with the one schema file.
+    let before = earlier.last().map_or(0, |m| m.version);
     db.clickhouse()
         .query("DELETE FROM schema_migrations WHERE version = ?")
         .bind(last.version)
         .execute()
         .await
         .unwrap();
+    db.clickhouse()
+        .query_raw(&format!(
+            "ALTER TABLE schema_migrations MODIFY COMMENT 'applying {} {}'",
+            last.full_name(),
+            last.sha256()
+        ))
+        .execute()
+        .await
+        .unwrap();
     let e = docs(&db.store_as(&db.reader().await).await)
         .await
         .unwrap_err();
-    let at = format!("the clickhouse schema is at {:04}", before.version);
+    let at = format!("the clickhouse schema is at {before:04}");
     assert!(
         matches!(&e, Error::Behind { details } if details.len() == 1 && details[0].starts_with(&at)),
         "{e}"

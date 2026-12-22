@@ -28,9 +28,9 @@ use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
 use super::bulk::{self, Ids};
 use super::{Facts, Hooks};
 use crate::disk::DiskFreeMin;
-use crate::migrations::secret::read_secret;
+use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
-use crate::pg::rows::backup_proof;
+use crate::pg::rows::{backup_proof, job};
 use crate::{Error, Store, ch_error, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
@@ -208,11 +208,6 @@ pub(crate) fn credentials_in(path: &Path) -> Result<String, Error> {
         .map(str::to_owned)
         .map_err(|_| refused("not UTF-8 text".to_owned()))
 }
-
-/// `O_NONBLOCK` of Linux on x86_64 and aarch64, as `migrations::secret` takes it: std names no open flag, and the
-/// workspace takes no `libc` for one constant. The open of a FIFO returns at once instead of waiting for a writer; a
-/// regular file reads the same with it.
-const O_NONBLOCK: i32 = 0o4000;
 
 /// The bytes of the checked configuration file `path`, which the check of the app has read once already
 /// (`read_regular`); a missing file is a refusal too.
@@ -556,22 +551,10 @@ impl Lock {
         let mut lock = Lock::bare(store, wait).await?;
         let pg = lock.pg();
         // A running row whose lock nobody held belongs to a dead process.
-        pg.execute(
-            "UPDATE job SET state = 'failed', ended = now() WHERE name = 'backup' AND state = 'running'",
-            &[],
-        )
-        .await
-        .map_err(pg_error("end the backup job rows of a dead process"))?;
-        let args = serde_json::json!({ "by": by, "id": id, "tag": tag }).to_string();
-        let row = pg
-            .query_one(
-                "INSERT INTO job (name, args, state, started) VALUES ('backup', $1::text::jsonb, 'running', now()) \
-                 RETURNING id",
-                &[&args],
-            )
-            .await
-            .map_err(pg_error("write the backup job row"))?;
-        lock.job = Some(row.get(0));
+        let now = SystemTime::now();
+        job::fail_running(pg, job::BACKUP, now).await?;
+        let args = serde_json::json!({ "by": by, "id": id, "tag": tag });
+        lock.job = Some(job::start(pg, job::BACKUP, &args, now).await?);
         Ok(lock)
     }
 
@@ -590,41 +573,27 @@ impl Lock {
 
     /// The `job` row of the run gets its end; the lock ends with the session.
     pub(crate) async fn end(self, ok: bool) -> Result<(), Error> {
-        let Some(job) = self.job else {
+        let Some(id) = self.job else {
             return Ok(());
         };
-        let state = if ok { "done" } else { "failed" };
-        self.pg()
-            .execute(
-                "UPDATE job SET state = $1, ended = now() WHERE id = $2",
-                &[&state, &job],
-            )
-            .await
-            .map_err(pg_error("end the backup job row"))?;
+        job::end(self.pg(), &[id], ok, SystemTime::now()).await?;
         Ok(())
     }
 }
 
 /// The holder of the job lock, from its running `job` row (docs/spec/cli.md#backup).
 async fn busy(pg: &tokio_postgres::Client, wait: Duration) -> Error {
-    let holder = pg
-        .query_opt(
-            "SELECT coalesce(args->>'by', 'a process'), coalesce(args->>'id', ''), \
-                    to_char(started AT TIME ZONE 'UTC', 'HH24:MI'), \
-                    floor(extract(epoch FROM now() - started) / 60)::bigint \
-             FROM job WHERE name = 'backup' AND state = 'running' ORDER BY started DESC LIMIT 1",
-            &[],
-        )
+    let who = match job::holder(pg, job::BACKUP, SystemTime::now())
         .await
         .ok()
-        .flatten();
-    let who = match holder {
-        Some(r) => format!(
+        .flatten()
+    {
+        Some(h) => format!(
             "{} holds the job lock backup (backup {}, started {} UTC, {} min ago)",
-            r.get::<_, String>(0),
-            r.get::<_, String>(1),
-            r.get::<_, String>(2),
-            r.get::<_, i64>(3)
+            h.by.as_deref().unwrap_or("a process"),
+            h.id.as_deref().unwrap_or_default(),
+            h.started.as_deref().unwrap_or("?"),
+            h.minutes.unwrap_or(0)
         ),
         None => "another process holds the job lock backup".to_owned(),
     };
@@ -663,6 +632,23 @@ pub(crate) async fn manifests(target: &Target) -> Result<(Vec<Manifest>, Vec<Str
     }
     complete.sort_by(|a, b| a.id.cmp(&b.id));
     Ok((complete, incomplete))
+}
+
+/// The backup of `all` (`manifests`) that `id` names: the one with this id, else the newest one with this tag
+/// (docs/spec/cli.md#backup). With none, exit 4; `list` is the command that prints the backups at `target`.
+pub(crate) fn named<'a>(
+    all: &'a [Manifest],
+    id: &str,
+    target: &Target,
+    list: &str,
+) -> Result<&'a Manifest, Error> {
+    all.iter()
+        .find(|m| m.id == id)
+        .or_else(|| all.iter().rev().find(|m| m.tag.as_deref() == Some(id)))
+        .ok_or_else(|| Error::BackupNotFound {
+            detail: format!("no complete backup {id} at {}", target.shown()),
+            fix: format!("bigbrotr {list} names the complete backups"),
+        })
 }
 
 /// A `BACKUP` of a killed run goes on in ClickHouse after its process and its job lock ended (measured on 26.8.59.11);
@@ -762,11 +748,11 @@ async fn backup(
     }
     let newest = existing.last();
 
-    let (postgres, files, pg_schema, cut) = copy_postgres(lock.pg(), target, id).await?;
+    let (postgres, files, (pg_schema, pg_files), cut) =
+        copy_postgres(lock.pg(), target, id).await?;
     let Copied {
         tables,
         entries,
-        rebased,
         written,
     } = copy_clickhouse(store, target, &reader, id, newest, hooks).await?;
 
@@ -785,6 +771,11 @@ async fn backup(
         .fetch_one()
         .await
         .map_err(ch_error("read the ClickHouse ledger"))?;
+    let ch_files: Vec<String> = ch
+        .query("SELECT CAST(sha256 AS String) FROM schema_migrations ORDER BY version")
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the ClickHouse ledger"))?;
     let named: BTreeSet<&str> = entries.iter().map(|e| e.piece.as_str()).collect();
     let pieces_shared = entries
         .iter()
@@ -801,6 +792,10 @@ async fn backup(
             clickhouse: ch_schema,
             postgres: pg_schema,
         },
+        schema_files: manifest::SchemaFiles {
+            clickhouse: ch_files,
+            postgres: pg_files,
+        },
         epoch: cut,
         tables: entries.clone(),
         postgres: files,
@@ -812,10 +807,8 @@ async fn backup(
         .put(&format!("backups/{id}/BACKUP.json"), json)
         .await?;
 
-    // The new base is named by a complete manifest now, so the mark of a failed proof can go.
-    for (table, partition) in &rebased {
-        backup_proof::clear_chain_bad(lock.pg(), table, partition).await?;
-    }
+    // After the manifest: a run that stops before it leaves the marks, and the next one starts the new bases again.
+    backup_proof::end_marks(lock.pg()).await?;
     let expiry_after = expire(target, cutoff).await?;
     Ok(RunDoc {
         format: RunFormat::V1,
@@ -835,12 +828,21 @@ async fn backup(
 }
 
 /// Every table of the PostgreSQL database, `COPY ... TO STDOUT` in text format, in one `REPEATABLE READ READ ONLY`
-/// transaction, so all come from one instant; with the ledger version and the last acknowledged epoch of that instant.
+/// transaction, so all come from one instant; with the ledger version, the fingerprints of the ledger by version, and
+/// the last acknowledged epoch of that instant.
 async fn copy_postgres(
     pg: &tokio_postgres::Client,
     target: &Target,
     id: &str,
-) -> Result<(PostgresDone, Vec<PostgresFile>, u32, manifest::Cut), Error> {
+) -> Result<
+    (
+        PostgresDone,
+        Vec<PostgresFile>,
+        (u32, Vec<String>),
+        manifest::Cut,
+    ),
+    Error,
+> {
     pg.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .map_err(pg_error("begin the PostgreSQL copy"))?;
@@ -862,6 +864,16 @@ async fn copy_postgres(
         .await
         .map_err(pg_error("read the PostgreSQL ledger"))?
         .get(0);
+    let schema_files: Vec<String> = pg
+        .query(
+            "SELECT sha256::text FROM schema_migrations ORDER BY version",
+            &[],
+        )
+        .await
+        .map_err(pg_error("read the PostgreSQL ledger"))?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
     let cut = pg
         .query_opt(
             "SELECT epoch, ins FROM batch ORDER BY epoch DESC LIMIT 1",
@@ -911,7 +923,12 @@ async fn copy_postgres(
         last_acked: cut.as_ref().map(|r| r.get(0)),
         ins: cut.as_ref().map(|r| r.get(1)),
     };
-    Ok((done, files, u32::try_from(schema).unwrap_or(0), cut))
+    Ok((
+        done,
+        files,
+        (u32::try_from(schema).unwrap_or(0), schema_files),
+        cut,
+    ))
 }
 
 /// One active partition of a record table now.
@@ -930,8 +947,6 @@ struct Copied {
     tables: Vec<TableDone>,
     /// The manifest entries.
     entries: Vec<TableEntry>,
-    /// The partitions whose bad chain got a new base.
-    rebased: Vec<(String, String)>,
     /// The bytes that the `BACKUP`s of this run wrote.
     written: u64,
 }
@@ -1012,7 +1027,6 @@ async fn copy_clickhouse(
 
     let mut tables = Vec::new();
     let mut entries = Vec::new();
-    let mut rebased = Vec::new();
     let mut written = 0;
     for table in order {
         let parts = by_table.remove(&table).unwrap_or_default();
@@ -1067,9 +1081,6 @@ async fn copy_clickhouse(
                 Choice::Base => {
                     let sizes = backup_piece(store, target, &reader.ids, &p, &piece, None).await?;
                     done.bases.push(p.partition_id.clone());
-                    if chain_bad {
-                        rebased.push(key);
-                    }
                     (piece, Vec::new(), sizes)
                 }
             };
@@ -1128,7 +1139,6 @@ async fn copy_clickhouse(
         matches!((lowest.get(&key), tops.get(&key)), (Some(low), Some(top)) if low <= top)
     };
     entries.retain(|e| stays(&e.table, &e.partition));
-    rebased.retain(|(table, partition)| stays(table, partition));
     for done in &mut tables {
         done.bases.retain(|p| stays(&done.table, p));
         done.increments.retain(|p| stays(&done.table, p));
@@ -1138,7 +1148,6 @@ async fn copy_clickhouse(
     Ok(Copied {
         tables,
         entries,
-        rebased,
         written,
     })
 }

@@ -4,15 +4,15 @@ The registry: every relay BigBrotr knows, with its state and its health.
 {b}Usage:{/} bigbrotr relay [OPTIONS] <COMMAND>
 
 {b}Commands:{/}
-  list                List relays: state, health, class, rtt, seen 30 d
-  show <URL>          One relay: every field of bigbrotr.relay/1
+  list                List relays: state, health, class, open time, seen 30 d
+  show <RELAY>        One relay: every field of bigbrotr.relay/1
   add <URL>...        Add URLs as candidates; - reads them from stdin
   alias <URL> --of U  Make an address an alias of a relay; --none undoes it
-  block <URL>         Stop collecting and checking it; its past rows stay
-  unblock <URL>       Make a blocked relay dormant and check it at once
+  block <RELAY>       Stop collecting and checking it; its past rows stay
+  unblock <RELAY>     Make a blocked relay dormant and check it at once
   normalize <URL>...  Print the canonical form; writes nothing
-  probe <URL>         Find the relay class: nip77, paged, live
-  check <URL>         Run every census check on one relay now
+  check <RELAY>       Test one relay now: its class, then every census check
+  sync <RELAY>        Queue one history window of one relay
 
 {b}Options of list:{/}
       --scope <S>     collected, known [default: collected]
@@ -20,7 +20,7 @@ The registry: every relay BigBrotr knows, with its state and its health.
       --health <H>    up, flaky, down, unknown
       --network <N>   clearnet, tor, i2p, loki
       --nip <N>       Only relays that support this NIP
-      --sort <S>      events_30d, url, open_ms_p50, last_check
+      --sort <S>      events_30d, url, open_p50_ms, last_check_ms
       --limit <N>     Rows per page, at most 500 [default: 100]
       --cursor <C>    The next page: the cursor printed under the last one
 

@@ -26,7 +26,7 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt", "signal", "sync", "time"] }
 tokio-postgres.workspace = true
 tracing.workspace = true
 url.workspace = true
@@ -38,6 +38,7 @@ bigbrotr-replay.workspace = true
 bigbrotr-store = { path = ".", features = ["testkit"] }
 nostr.workspace = true  # the reference of scrub's test only, never a normal dependency
 proptest.workspace = true
+regex.workspace = true  # schema::no_trail reads its patterns from the specification
 
 [features]
 # TempDb for the tests of other crates, as a dev-dependency (docs/spec/code.md#integration).

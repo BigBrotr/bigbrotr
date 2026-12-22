@@ -1,10 +1,12 @@
-"""The map (`/map`): relays by country and by network, from the `geo` check (web.md#map). The page is a table and an
-SVG chart; the CDN group stands outside the countries.
+"""Relays by country and network (`/map`): the second tab of Relays (web.md#map). Relays by the country of the address
+they answered on and by network, from the `geo` check. The page is ranked bars and two tables: it draws no map of the
+world, which would give the most ink to the largest land. The CDN group stands outside the countries.
 
 Files: map.html (a geo database is given), map-no-geo.html (none: location not measured).
 """
 import sample as S
 import web as W
+from routes import relays as RS
 from web import C, SEP, a, d, n
 
 OTHER, NO_GEO, CDN = S.OTHER_COUNTRIES, S.NO_GEO, S.CDN
@@ -15,7 +17,7 @@ CHARTS = {
                                "below": f"relays of the 10 countries with most relays; {OTHER[1]} relays in {OTHER[0]} other countries "
                                         f"are in the numbers; {NO_GEO[0]} relays have no place: not in the geo database; {S.CDN[0]} relays behind a CDN are apart",
                                "caption": "Collected relays by the country of the address each answered on, from the geo database "
-                                          "of this installation. The addresses are distinct: two relays on one server count once."}},
+                                          "that the operator gave. The addresses are distinct: two relays on one server count once."}},
 }
 API = {  # the country and the CDN group come from the geo check: no bb view has them, so the chart has no SQL twin
     "map-countries": ("/v1/relays/counts?by=country&scope=collected", None),
@@ -23,7 +25,9 @@ API = {  # the country and the CDN group come from the geo check: no bb view has
 
 
 def head(sub, by="country"):
-    return W.title("Map", json=f"/v1/relays/counts?by={by}&scope=collected", sub=sub)
+    """The page is the second tab of Relays: the title of the place, its tabs, then what this tab shows."""
+    return (W.title("Relays", json=f"/v1/relays/counts?by={by}&scope=collected") + RS.relays_tabs("map")
+            + W.inline(sub, "sub"))
 
 
 def scope_filter():
@@ -47,37 +51,38 @@ def network_block(span=6):
 
 
 def cdn_block(span=6):
-    return W.block("cdn", "Behind a CDN",
-                   W.figs([("In this group", f'{n(CDN[0])} <span class="unit">relays</span>', f"on {n(CDN[1])} addresses")], "Behind a CDN")
+    return W.block("cdn", "Outside the countries",
+                   W.figs([("Behind a CDN", f'{n(CDN[0])} <span class="unit">relays</span>', f"on {n(CDN[1])} addresses{SEP}no country")], "Behind a CDN")
                    + W.say("An address in the shipped CDN ranges is the edge of the CDN, not the relay: its country would be "
-                           "the country of the edge. These relays are one group outside the map, never in a country."),
+                           "the country of the edge. These relays are one group outside the countries."),
                    span=span,
                    source=W.src([], json="/v1/relays/counts?by=country&scope=collected", words="the registry, <code>relay_latest</code> and <code>ip_info</code>: no view", pg=True))
 
 
 def normal():
-    body = (head(["collected relays by the place of their address, seen from this installation"])
+    body = (head([f"{n(S.COLLECTED)} collected relays on {n(S.ADDRESSES)} addresses and {n(S.ADDRESSES_CDN)} CDN addresses",
+                  "every place is the place of the address the relay answered on, seen from this installation"])
             + scope_filter()
-            + W.say("Every place is the place of the address the relay answered on, seen from this installation, from the geo "
-                    "database it was given. A relay that moves, or answers from another address elsewhere, has another place.")
             + W.grid(
                 W.block("countries", "By country", W.chart("map-countries"),
-                        aside=f"{n(S.NETWORKS[0][1] - S.CDN[0])} clearnet relays on the map or with no place{SEP}{n(S.CDN[0])} behind a CDN, apart", span=12),
+                        aside=f"{n(S.NETWORKS[0][1] - S.CDN[0])} clearnet relays in a country or with no place{SEP}{n(S.CDN[0])} behind a CDN, apart", span=12),
                 network_block(), cdn_block()))
-    return W.Page("map.html", "/map", "Map", body, place="Map", json="/v1/relays/counts?by=country&scope=collected",
-                  state="a token holder, a geo database given")
+    return W.Page("map.html", "/map", "Relays by country and network", body, place="Relays", json="/v1/relays/counts?by=country&scope=collected",
+                  operator=False, public=True,
+                  description=f"{S.COLLECTED:,} collected relays by the country of their address and by network. As of {S.AS_OF:%Y-%m-%d}.",
+                  state="an anonymous reader: the second tab of Relays, a geo database given")
 
 
 def no_geo():
-    body = (head(["collected relays by network; no place: no geo database"], by="network")
+    body = (head([f"{n(S.COLLECTED)} collected relays by network", "no place: no geo database"], by="network")
             + scope_filter()
             + W.notice("note", "Location not measured: no geo database in <code>[census]</code>",
                        "The census looks up each address in a geo database that the user gives "
                        "(<code>geo_database</code>); this installation has none, so no relay has a country. The network split "
                        "and the CDN group do not need it.",
-                       ways=['[census] geo_database = "/path/to/country.mmdb"', "bigbrotr config check", "docker compose restart census"])
+                       ways=['[census] geo_database = "/path/to/country.mmdb"', "bigbrotr config check", "bigbrotr config env && docker compose up -d"])
             + W.grid(network_block(), cdn_block()))
-    return W.Page("map-no-geo.html", "/map", "Map", body, place="Map", json="/v1/relays/counts?by=network&scope=collected",
+    return W.Page("map-no-geo.html", "/map", "Relays by country and network", body, place="Relays", json="/v1/relays/counts?by=network&scope=collected",
                   state="no geo database: location not measured")
 
 

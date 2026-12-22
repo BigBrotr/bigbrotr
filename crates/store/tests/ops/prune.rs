@@ -286,7 +286,11 @@ async fn refuses_while_since_asks() {
         reason.contains("since = \"all\" asks history for months before 2025-01"),
         "{reason}"
     );
-    assert!(fix.starts_with("since = \"2025-01-01\""), "{fix}");
+    // The example of docs/spec/cli.md#prune, word for word.
+    assert_eq!(
+        fix,
+        "since = \"2025-01-01\"   (then: bigbrotr config check, docker compose restart collect)"
+    );
 
     let cmd = OpsCmd::Prune(Args {
         before: Some(month(M)),
@@ -996,7 +1000,7 @@ async fn end_counts_each_sighting_once() {
         for user in ["collect", "census"] {
             let store = db.store_as(user).await;
             let e = prune::finish_running(&store).await.unwrap_err();
-            assert_may_not_drop(&e, user);
+            assert_may_not_drop(&e, &db.user(user));
         }
         assert_eq!(sightings_before_m(&db).await, (3, 1));
         assert_eq!(log(&db).await[0].3, "running");
@@ -1118,7 +1122,7 @@ async fn restricted_users_cannot_drop() {
         let e = within("a restricted prune exits", prune_m(&store))
             .await
             .unwrap_err();
-        assert_may_not_drop(&e, user);
+        assert_may_not_drop(&e, &db.user(user));
     }
     assert_eq!(partitions(&db).await, all);
     assert!(log(&db).await.is_empty());
@@ -1135,7 +1139,7 @@ async fn restricted_users_cannot_drop() {
         let e = within("a restricted finish exits", prune::finish_running(&store))
             .await
             .unwrap_err();
-        assert_may_not_drop(&e, user);
+        assert_may_not_drop(&e, &db.user(user));
     }
     assert_eq!(fence_token(&db).await, token);
     db.postgres().query_one(PAUSE_FREE, &[]).await.unwrap();
@@ -1270,12 +1274,19 @@ fn assert_may_not_drop(e: &Error, user: &str) {
     );
 }
 
-/// The give-up of the wait for the writer of collect: exit 1, and it names collect.
-fn assert_collect_not_stopped(e: &Error) {
-    assert!(matches!(e, Error::CollectLocked), "{e}");
+/// The give-up after 0 s of the wait for the writer of collect: exit 1, and the text of `e` names `still`, what of
+/// collect still ran.
+fn assert_collect_not_stopped(e: &Error, still: &str) {
+    assert!(matches!(e, Error::CollectNotStopped { .. }), "{e}");
     assert_eq!(e.exit_code(), 1);
-    assert!(e.to_string().contains("collect"), "{e}");
+    assert_eq!(
+        e.to_string(),
+        format!("collect did not stop in 0 s: {still}; the prune removed nothing more")
+    );
 }
+
+/// What `assert_collect_not_stopped` names beside a session on the collect lock.
+const LOCK_HELD: &str = "it still holds its lock";
 
 /// Returns once the prune holds `prune_pause` and has written a new token of the collect fence over `token`: from
 /// then on it reads the collect lock.
@@ -1401,13 +1412,13 @@ async fn pauses_collect() {
 }
 
 // Property (race): with the collect lock free, a `sightings` INSERT of 2024-11 with the chain id that still runs after
-// its client died (the last insert of a killed collect) holds the prune before its row: the prune reads the processes
-// at least twice while the insert runs and writes no row and drops nothing; the engine ends the insert before the
-// prune's first drop of `sightings` starts, and the rows that the insert wrote go with their month. Source of truth:
+// its client died (the last insert of a killed collect) holds the prune before its row. With a bound of 0 s the prune
+// exits 1 with an error that names the insert and the free lock. Without that bound the prune reads the processes at
+// least twice while the insert runs and writes no row and drops nothing; the engine ends the insert before the prune's
+// first drop of `sightings` starts, and the rows that the insert wrote go with their month. Source of truth:
 // docs/spec/data.md#writer-stopped, the insert sent here as `collect` with the id built from the token read by SQL,
-// and `system.processes` and `system.query_log` (the engine's own times) read as the admin user. The insert is the
-// one of `doctor::waits_for_a_running_chain_insert`: 5 rows land at once, then empty blocks keep it running until
-// the test stops it.
+// and `system.processes` and `system.query_log` (the engine's own times) read as the admin user. The insert: 5 rows
+// land at once, then empty blocks keep it running for 1,800 s, as long as `within` waits, so only the test ends it.
 #[tokio::test]
 async fn waits_for_a_killed_insert() {
     use super::doctor::{chain_id, kill, processes_reads, running, token, until_running};
@@ -1422,7 +1433,7 @@ async fn waits_for_a_killed_insert() {
         async move {
             ch.query(
                 "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT ? + number, SHA256(toString(number)), 99, 'req', 0, now64(3), 20797, 1 FROM numbers(12000) \
+                 SELECT ? + number, SHA256(toString(number)), 99, 'req', 0, now64(3), 20797, 1 FROM numbers(180000) \
                  WHERE number < 10 OR sleepEachRow(0.01) != 0",
             )
             .bind(nov)
@@ -1444,6 +1455,21 @@ async fn waits_for_a_killed_insert() {
     insert.abort();
     assert!(insert.await.unwrap_err().is_cancelled());
     assert_eq!(running(&db, &id).await, 1);
+
+    // At its bound the prune gives up and names the insert: no session holds the lock.
+    let e = prune::before_with(
+        db.store(),
+        month(M),
+        History::LiveOnly,
+        Hooks::bounded(Duration::ZERO),
+    )
+    .await
+    .unwrap_err();
+    assert_collect_not_stopped(
+        &e,
+        "its lock is free and 1 of its inserts still run in ClickHouse",
+    );
+    assert!(!prune::pause_held(db.store()).await.unwrap());
 
     let admin = "bigbrotr";
     let before = processes_reads(&db, admin).await;
@@ -1562,8 +1588,9 @@ async fn fences_a_writer_without_its_session() {
 // 0 and counts both invariants (no `prune in progress`). A prune killed while it waits frees `prune_pause` with its
 // session, long before the bound of 300 s. With a `running` row at step 2 and the same holder, `finish_running` with a
 // bound of 0 s returns the same error and leaves the row and the partitions as they were; with the lock free it ends
-// the row `done`. Source of truth: docs/spec/collect.md#prune-pause (step 3: "the prune gave up before the row of step
-// 0"; "A `finish_running` that gives up leaves its row as it found it"), `system.parts`, `prune_log` and `pg_locks`.
+// the row `done`. The error names the lock, never "another collect". Source of truth: docs/spec/collect.md#prune-pause
+// (step 3: "the prune gave up before the row of step 0"; "A `finish_running` that gives up leaves its row as it found
+// it"), `system.parts`, `prune_log` and `pg_locks`.
 #[tokio::test]
 async fn give_up_writes_no_row() {
     let (db, _, _) = setup().await;
@@ -1579,7 +1606,7 @@ async fn give_up_writes_no_row() {
     )
     .await
     .unwrap_err();
-    assert_collect_not_stopped(&e);
+    assert_collect_not_stopped(&e, LOCK_HELD);
     assert!(!prune::pause_held(db.store()).await.unwrap());
     assert!(log(&db).await.is_empty());
     assert_eq!(partitions(&db).await, all);
@@ -1621,7 +1648,7 @@ async fn give_up_writes_no_row() {
     let e = prune::finish_running_with(db.store(), Hooks::bounded(Duration::ZERO))
         .await
         .unwrap_err();
-    assert_collect_not_stopped(&e);
+    assert_collect_not_stopped(&e, LOCK_HELD);
     assert!(!prune::pause_held(db.store()).await.unwrap());
     assert_eq!(log(&db).await, logged);
     assert_eq!(partitions(&db).await, parts);
@@ -2494,7 +2521,7 @@ async fn only_forms_that_remove_events_pause() {
     )
     .await
     .unwrap_err();
-    assert_collect_not_stopped(&e);
+    assert_collect_not_stopped(&e, LOCK_HELD);
     assert!(!prune::pause_held(db.store()).await.unwrap());
     assert!(log(&db).await.is_empty());
     assert_eq!(record_rows(&db).await, before);
@@ -2572,7 +2599,11 @@ async fn refusals_exit_2() {
         panic!("not a refusal")
     };
     assert!(reason.contains("still stores kind 4 as full"), "{reason}");
-    assert!(fix.starts_with("\"4\" = \"lean\""), "{fix}");
+    // The steps of docs/spec/config.md#reload for `[collect.kinds]`.
+    assert_eq!(
+        fix,
+        "\"4\" = \"lean\"   (then: bigbrotr config check, docker compose restart collect)"
+    );
     let e = command(db.store(), &["--kind", "4", "--confirm=4"])
         .await
         .unwrap_err();
@@ -2587,7 +2618,7 @@ async fn refusals_exit_2() {
         let e = prune::apply(&collect, action, Some(&name), false)
             .await
             .unwrap_err();
-        assert_may_not_drop(&e, "collect");
+        assert_may_not_drop(&e, &db.user("collect"));
     }
 
     assert_eq!(record_rows(&db).await, before);

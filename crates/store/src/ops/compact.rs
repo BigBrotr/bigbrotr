@@ -12,9 +12,13 @@ use super::Hooks;
 use crate::disk::{self, DiskFreeMin};
 use crate::governor::{self, Bulk};
 use crate::pg::lock::{JobLock, Key};
+use crate::pg::rows::job;
 use crate::pg::rows::part_snapshot::{self, Part};
-use crate::pg::rows::repeats::Table;
-use crate::{Error, Store, ch_error, pg_error};
+use crate::pg::rows::repeats::{self, Repeats, Table};
+use crate::{Error, Store, ch_error};
+
+/// The job whose row holds the last rewrite; the job lock of compaction has its name.
+const JOB: &str = "compact";
 
 /// More active parts than this is harm (start value).
 const PARTS_MAX: u64 = 30;
@@ -49,15 +53,6 @@ pub struct Partition {
     pub parts: u64,
     pub rows: u64,
     pub bytes: u64,
-}
-
-/// One `repeats` row as read before the rewrite: the reset takes off only what it read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Repeats {
-    pub table: Table,
-    pub part: i32,
-    pub rows: i64,
-    pub pruned_at: Option<SystemTime>,
 }
 
 /// A partition that meets a harm rule, with its counters as read.
@@ -200,6 +195,8 @@ pub enum Step {
     Rewritten,
     /// A read of the wait found replaced parts on disk; the go-ahead is not read yet.
     Waiting,
+    /// A read of the wait found no replaced part on disk: the wait is over; the next pass did not read the parts yet.
+    Gone,
 }
 
 /// A rewrite as the checkpoint of the job row `compact` keeps it: the table, the partition, and the end of its
@@ -257,7 +254,7 @@ pub async fn run_with(
     // the space of a rewrite shows in the free space of the next pass. A partition gets one `OPTIMIZE` per run.
     loop {
         let waited = match last.take() {
-            Some(rewrite) => wait_replaced(store, rewrite, wait, &mut hooks).await?,
+            Some(rewrite) => wait_replaced(store, rewrite, wait, min, &mut hooks).await?,
             None => Wait::Gone,
         };
         let plan = read_plan(store, min).await?;
@@ -280,7 +277,7 @@ pub async fn run_with(
             }
         }
         let Some(target) = targets.next() else { break };
-        let bulk = governor::go_ahead(store).await;
+        let bulk = governor::go_ahead(store, min).await;
         if bulk != Bulk::MayStart {
             report.stopped = Some(bulk);
             report.waiting = std::iter::once(target).chain(targets).collect();
@@ -308,7 +305,14 @@ pub async fn run_with(
         if hooks.halted(|s| *s == Step::Rewritten).await {
             return Ok(report);
         }
-        reset(store, &target).await?;
+        repeats::reset(
+            store.postgres(),
+            target.partition.table,
+            target.partition.part,
+            target.repeats,
+            target.pruned_at,
+        )
+        .await?;
         report.done.push(target);
     }
     report.snapshot = snapshot(store).await?;
@@ -345,22 +349,7 @@ async fn read_plan(store: &Store, min: DiskFreeMin) -> Result<Plan, Error> {
             })
         })
         .collect();
-    let at = "read the harm counters";
-    let repeats = store
-        .postgres()
-        .query("SELECT tbl, part, rows, pruned_at FROM repeats", &[])
-        .await
-        .map_err(pg_error(at))?
-        .iter()
-        .map(|r| {
-            Ok(Repeats {
-                table: r.try_get(0).map_err(pg_error(at))?,
-                part: r.try_get(1).map_err(pg_error(at))?,
-                rows: r.try_get(2).map_err(pg_error(at))?,
-                pruned_at: r.try_get(3).map_err(pg_error(at))?,
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
+    let repeats = repeats::list(store.postgres()).await?;
     Ok(plan(&partitions, &repeats, volume.free, guard))
 }
 
@@ -439,20 +428,8 @@ async fn save(store: &Store, rewrite: Rewrite) -> Result<(), Error> {
         "table": rewrite.table.as_str(),
         "part": rewrite.part,
         "end_s": rewrite.end_s,
-    })
-    .to_string();
-    store
-        .postgres()
-        .execute(
-            "WITH up AS (UPDATE job SET state = 'done', started = now(), ended = now(), checkpoint = $1::text::jsonb \
-               WHERE id = (SELECT max(id) FROM job WHERE name = 'compact') RETURNING id) \
-             INSERT INTO job (name, state, started, ended, checkpoint) \
-             SELECT 'compact', 'done', now(), now(), $1::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
-            &[&checkpoint],
-        )
-        .await
-        .map_err(pg_error("write the checkpoint of compaction"))?;
-    Ok(())
+    });
+    job::set_position(store.postgres(), JOB, &checkpoint, SystemTime::now()).await
 }
 
 /// The rewrite in the checkpoint of the newest job row `compact` while its end is less than `wait` old on the clock of
@@ -460,15 +437,7 @@ async fn save(store: &Store, rewrite: Rewrite) -> Result<(), Error> {
 /// that wrote it waited, or a run after it), and for a checkpoint that this binary cannot read or that names no record
 /// table of compaction.
 async fn checkpoint(store: &Store, wait: Duration) -> Result<Option<Rewrite>, Error> {
-    let row = store
-        .postgres()
-        .query_opt(
-            "SELECT checkpoint::text FROM job WHERE name = 'compact' ORDER BY id DESC LIMIT 1",
-            &[],
-        )
-        .await
-        .map_err(pg_error("read the checkpoint of compaction"))?;
-    let Some(text) = row.and_then(|r| r.get::<_, Option<String>>(0)) else {
+    let Some(found) = job::position(store.postgres(), JOB).await? else {
         return Ok(None);
     };
     let read = |v: serde_json::Value| {
@@ -478,23 +447,26 @@ async fn checkpoint(store: &Store, wait: Duration) -> Result<Option<Rewrite>, Er
             end_s: u32::try_from(v.get("end_s")?.as_u64()?).ok()?,
         })
     };
-    let Some(rewrite) = serde_json::from_str(&text).ok().and_then(read) else {
+    let Some(rewrite) = read(found) else {
         return Ok(None);
     };
     let now = u64::from(clock(store).await?);
     Ok((now < u64::from(rewrite.end_s) + wait.as_secs()).then_some(rewrite))
 }
 
-/// Waits until the parts that `rewrite` replaced are gone (docs/spec/data.md#replaced-parts): the inactive parts of
-/// its table and partition whose `remove_time` is at or before its end. Parts that a merge of the engine replaced
-/// later do not count: on a partition that gets rows they come all the time. A part that is being written is inactive
-/// too, with no `remove_time` (0): it is no replaced part. One read every `wait` / 90, until `wait` after the end of
-/// the rewrite on the clock of ClickHouse: parts still there then are `Left`, at the first read with a `wait` of 0.
-/// After each read that finds parts, the go-ahead of the governor: a pause or a stop ends the wait.
+/// Waits until the parts that `rewrite` replaced are gone (docs/spec/data.md#replaced-parts): the inactive parts of its
+/// table and partition whose `remove_time` is at or before its end. The read names `_state`: without that column
+/// `system.parts` leaves out a part whose files the engine removes now (`Deleting`), which is still on disk. Parts that
+/// a merge of the engine replaced later do not count: on a partition that gets rows they come all the time. A part that
+/// is being written is inactive too, with no `remove_time` (0): it is no replaced part. One read every `wait` / 90,
+/// until `wait` after the end of the rewrite on the clock of ClickHouse: parts still there then are `Left`, at the
+/// first read with a `wait` of 0. After each read that finds parts, the go-ahead of the governor: a pause or a stop
+/// ends the wait.
 async fn wait_replaced(
     store: &Store,
     rewrite: Rewrite,
     wait: Duration,
+    min: DiskFreeMin,
     hooks: &mut Hooks<'_, Step>,
 ) -> Result<Wait, Error> {
     loop {
@@ -502,7 +474,7 @@ async fn wait_replaced(
             .clickhouse()
             .query(
                 "SELECT count(), sum(bytes_on_disk), toUInt8(now() >= toDateTime(?) + ?) FROM system.parts \
-                 WHERE database = currentDatabase() AND table = ? AND partition_id = ? AND NOT active \
+                 WHERE database = currentDatabase() AND table = ? AND partition_id = ? AND _state != 'Active' \
                    AND remove_time > toDateTime(0) AND remove_time <= toDateTime(?)",
             )
             .bind(rewrite.end_s)
@@ -514,6 +486,7 @@ async fn wait_replaced(
             .await
             .map_err(ch_error("read the parts that the last rewrite replaced"))?;
         if parts == 0 {
+            hooks.reached(|s| *s == Step::Gone).await;
             return Ok(Wait::Gone);
         }
         if past != 0 {
@@ -524,34 +497,12 @@ async fn wait_replaced(
             }));
         }
         hooks.reached(|s| *s == Step::Waiting).await;
-        let bulk = governor::go_ahead(store).await;
+        let bulk = governor::go_ahead(store, min).await;
         if bulk != Bulk::MayStart {
             return Ok(Wait::Stopped(bulk));
         }
         tokio::time::sleep(wait / REPLACED_READS).await;
     }
-}
-
-/// The counters of a rewritten partition lose what was read before the rewrite, in one statement. The writer adds
-/// rows in its epoch transaction and a prune marks a partition at any time; what came during the rewrite stays,
-/// because its rows can be in parts that the rewrite did not take.
-async fn reset(store: &Store, t: &Target) -> Result<(), Error> {
-    store
-        .postgres()
-        .execute(
-            "UPDATE repeats SET rows = greatest(rows - $3, 0), \
-               pruned_at = CASE WHEN pruned_at IS NOT DISTINCT FROM $4 THEN NULL ELSE pruned_at END \
-             WHERE tbl = $1 AND part = $2",
-            &[
-                &t.partition.table.as_str(),
-                &t.partition.part,
-                &t.repeats,
-                &t.pruned_at,
-            ],
-        )
-        .await
-        .map_err(pg_error("reset the counters of a compacted partition"))?;
-    Ok(())
 }
 
 #[derive(clickhouse::Row, serde::Deserialize)]

@@ -3,6 +3,9 @@
    <svg class="sign ..."><use href="#s-NAME"/></svg>. The sign takes the colour of the text (fill: currentColor),
    so it prints and it takes the system colour in forced colours. Tokens only in this file. */
 
+/* The sheet of symbols takes no space in the page. */
+.sign-sheet { position: absolute; }
+
 /* --sign is 12 px: 1 unit of the drawing is 1 px. The disc sits on the baseline and is 10 px high. */
 .sign {
   display: inline-block; width: var(--sign); height: var(--sign); flex: none;

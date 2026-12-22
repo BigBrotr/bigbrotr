@@ -1,19 +1,12 @@
 //! Calendar days in UTC: the dates of `since` (docs/spec/config.md#time-window) and of `--window`
 //! (docs/spec/cli.md#grammar). Days since 1970-01-01 by the civil-calendar algorithm of H. Hinnant
-//! (http://howardhinnant.github.io/date_algorithms.html), so no date crate is needed for this one use. Also the one
-//! conversion of a system time to Unix milliseconds and seconds.
+//! (http://howardhinnant.github.io/date_algorithms.html), so no date crate is needed for this one use. Also the
+//! conversions of a system time to Unix milliseconds and seconds.
 
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// `t` in Unix milliseconds; a time before 1970 is negative, so a row written by a clock set back reads as old, never
-/// as now.
-pub(crate) fn unix_ms(t: SystemTime) -> i64 {
-    match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
-        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
-    }
-}
+pub(crate) use bigbrotr_core::unix_ms;
 
 /// `t` in Unix seconds; a time before 1970 is 0.
 pub(crate) fn unix_s(t: SystemTime) -> u64 {
@@ -187,16 +180,14 @@ mod tests {
         assert_eq!(Date::parse_month("2025-13"), None);
     }
 
-    // Property: a time converts to Unix milliseconds and seconds both ways of the epoch: a time before 1970 is negative
-    // in milliseconds and 0 in seconds. Source of truth: the epoch arithmetic, computed by hand.
+    // Property: a time converts to whole Unix seconds, and a time before 1970 to 0. Source of truth: the epoch
+    // arithmetic, computed by hand.
     #[test]
     fn unix_times() {
         use std::time::Duration;
         let after = UNIX_EPOCH + Duration::from_millis(1_800_000_000_123);
-        assert_eq!(unix_ms(after), 1_800_000_000_123);
         assert_eq!(unix_s(after), 1_800_000_000);
         let before = UNIX_EPOCH - Duration::from_millis(1_500);
-        assert_eq!(unix_ms(before), -1_500);
         assert_eq!(unix_s(before), 0);
     }
 }

@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "config": {
-      "description": "The path of `bigbrotr.toml.restored`; `null` when the backup holds no `bigbrotr.toml`.",
+      "description": "The path of `bigbrotr.toml.restored`; `null` when the target holds no `bigbrotr.toml` of the backup.",
       "type": [
         "string",
         "null"

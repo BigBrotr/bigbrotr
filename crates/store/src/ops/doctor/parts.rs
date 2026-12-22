@@ -4,7 +4,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Store, ch_error, pg_error};
+use crate::pg::rows::part_snapshot;
+use crate::{Error, Store, ch_error};
 
 /// The check of `part_snapshot` against the active parts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -36,15 +37,6 @@ pub async fn broken_parts(store: &Store) -> Result<u64, Error> {
         .map_err(ch_error("read the detached parts"))
 }
 
-/// One row of `part_snapshot`.
-struct Snapped {
-    tbl: String,
-    partition: String,
-    min_block: i64,
-    max_block: i64,
-    at_ms: i64,
-}
-
 #[derive(clickhouse::Row, Deserialize)]
 struct Active {
     table: String,
@@ -64,31 +56,12 @@ struct Dropped {
 /// `None` with no snapshot. Each range of the snapshot must lie inside one active part of the same table and
 /// partition: a merge only joins ranges and a mutation keeps the range, so a part never leaves its range uncovered.
 pub(super) async fn snapshot(store: &Store) -> Result<Option<Parts>, Error> {
-    let rows = store
-        .postgres()
-        .query(
-            "SELECT tbl, partition, min_block, max_block, (extract(epoch FROM at) * 1000)::bigint, \
-               to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
-             FROM part_snapshot ORDER BY at",
-            &[],
-        )
-        .await
-        .map_err(pg_error("read the part snapshot"))?;
-    let Some(last) = rows.last() else {
+    let snapped = part_snapshot::list(store.postgres()).await?;
+    let Some(last) = snapped.last() else {
         return Ok(None);
     };
-    let snapshot_at: String = last.get(5);
-    let snapped: Vec<Snapped> = rows
-        .iter()
-        .map(|r| Snapped {
-            tbl: r.get(0),
-            partition: r.get(1),
-            min_block: r.get(2),
-            max_block: r.get(3),
-            at_ms: r.get(4),
-        })
-        .collect();
-    let mut tables: Vec<&str> = snapped.iter().map(|s| s.tbl.as_str()).collect();
+    let snapshot_at = last.at_utc.clone();
+    let mut tables: Vec<&str> = snapped.iter().map(|s| s.part.tbl.as_str()).collect();
     tables.sort_unstable();
     tables.dedup();
     let ch = store.clickhouse();
@@ -116,15 +89,15 @@ pub(super) async fn snapshot(store: &Store) -> Result<Option<Parts>, Error> {
         .iter()
         .filter(|s| {
             let covered = active.iter().any(|a| {
-                a.table == s.tbl
-                    && a.partition_id == s.partition
-                    && a.min_block_number <= s.min_block
-                    && a.max_block_number >= s.max_block
+                a.table == s.part.tbl
+                    && a.partition_id == s.part.partition
+                    && a.min_block_number <= s.part.min_block
+                    && a.max_block_number >= s.part.max_block
             });
-            let pruned = s.partition.parse::<u32>().is_ok_and(|month| {
+            let pruned = s.part.partition.parse::<u32>().is_ok_and(|month| {
                 dropped
                     .iter()
-                    .any(|d| d.tbl == s.tbl && d.month == month && d.updated_ms >= s.at_ms)
+                    .any(|d| d.tbl == s.part.tbl && d.month == month && d.updated_ms >= s.at_ms)
             });
             !covered && !pruned
         })

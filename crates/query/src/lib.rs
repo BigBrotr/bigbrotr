@@ -6,13 +6,15 @@ pub mod cursor;
 mod error;
 pub mod filter;
 pub mod plan;
+mod slice;
 mod walk;
 
 use std::time::Duration;
 
-use bigbrotr_core::doc::{EventBody, EventDoc, Stored};
+use bigbrotr_core::doc::{EventBody, EventDoc, ProblemField, Stored};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_store::Store;
+use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::Target;
@@ -20,8 +22,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::Mutex;
 
 pub use cursor::Cursor;
-pub use error::{Estimate, ReadError};
-pub use filter::{FieldError, Filter, Order};
+pub use error::{Estimate, ReadError, TooBroad};
+pub use filter::{Filter, Order};
 pub use plan::Plan;
 
 use filter::invalid;
@@ -108,12 +110,9 @@ impl Query {
         let limit = usize::from(f.limit);
         let mut items: Vec<walk::Body> = Vec::new();
         if limit > 0 {
-            let mut reads = walk::Reads::new(self, plan, budget);
-            reads
-                .walk(f, page, limit + 1, |batch| {
-                    items.extend(batch);
-                    items.len() <= limit
-                })
+            // one row more than the page shows whether a next page is there
+            items = walk::Reads::new(self, plan, budget)
+                .page(f, page, limit + 1)
                 .await?;
         }
         let next = match items.get(limit.wrapping_sub(1)) {
@@ -137,16 +136,8 @@ impl Query {
     pub async fn count(&self, f: &Filter, budget: Budget) -> Result<Count, ReadError> {
         let (plan, _) = self.admit(f, None, budget)?;
         let as_of_ms = self.as_of().await?;
-        let mut count = 0u64;
-        let mut reads = walk::Reads::new(self, plan, budget);
-        reads
-            .walk::<walk::Id>(f, None, walk::COUNT_BATCH, |batch| {
-                count += u64::try_from(batch.len()).unwrap_or(u64::MAX);
-                true
-            })
-            .await?;
         Ok(Count {
-            count,
+            count: walk::Reads::new(self, plan, budget).count(f).await?,
             plan,
             as_of_ms,
         })
@@ -156,13 +147,13 @@ impl Query {
     /// complete and `503 index-incomplete` naming the marked insert days of `id_index` while one is open
     /// (docs/spec/api.md#res-event).
     pub async fn event(&self, input: &Input) -> Result<EventDoc, ReadError> {
-        match lookup::event(&self.store, input, None).await {
+        match lookup::event(&self.store, input, None, Wall.now_ms()).await {
             Ok(found) => Ok(found.doc),
             Err(LookupError::IndexIncomplete) => {
                 let days = self.marked(Locator::IdIndex).await?;
                 if days.is_empty() {
                     // The rebuild ended since the read of the lookup: once more, on a complete index.
-                    return lookup::event(&self.store, input, None)
+                    return lookup::event(&self.store, input, None, Wall.now_ms())
                         .await
                         .map(|found| found.doc)
                         .map_err(from_lookup);
@@ -214,9 +205,9 @@ fn from_lookup(e: LookupError) -> ReadError {
     match e {
         LookupError::NotFound => ReadError::NotFound { what: "event" },
         LookupError::NoRelay => ReadError::NotFound { what: "relay" },
-        LookupError::NotAnEvent => invalid(vec![FieldError::new(
+        LookupError::NotAnEvent => invalid(vec![ProblemField::new(
             "id",
-            "an author reference names no event",
+            "an author reference names no event".to_owned(),
         )]),
         LookupError::Cursor => ReadError::CursorFilterMismatch,
         LookupError::IndexIncomplete => ReadError::IndexIncomplete {

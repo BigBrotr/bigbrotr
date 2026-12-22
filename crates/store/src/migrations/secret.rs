@@ -15,7 +15,7 @@ const MOST_BYTES: u64 = 4096;
 /// `O_NONBLOCK` of Linux on x86_64 and aarch64, the platforms of docs/spec/deploy.md (`asm-generic/fcntl.h`). std names
 /// no open flag, and the workspace takes no `libc` for one constant. On a FIFO put in place of the checked file after
 /// the check, the open returns at once instead of waiting for a writer; a regular file reads the same with it.
-const O_NONBLOCK: i32 = 0o4000;
+pub(crate) const O_NONBLOCK: i32 = 0o4000;
 
 /// A secret file as read. Its bytes have no `Display`, and `Debug` never shows them.
 pub struct Secret {
@@ -26,6 +26,20 @@ pub struct Secret {
 impl Secret {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The one line of UTF-8 text that a password file holds, without the newline that ends it. `Err` names the rule
+    /// that the text breaks.
+    pub fn line(&self) -> Result<&str, &'static str> {
+        let text = std::str::from_utf8(&self.bytes).map_err(|_| "not UTF-8 text")?;
+        let line = text.strip_suffix('\n').unwrap_or(text);
+        if line.is_empty() {
+            return Err("empty");
+        }
+        if line.contains('\n') {
+            return Err("more than one line");
+        }
+        Ok(line)
     }
 
     /// The facts of the file that was read (its mode, its time of change), for a command that prints them.
@@ -273,6 +287,31 @@ mod tests {
         ] {
             let why = refused(&path).to_string();
             assert!(why.starts_with(want), "{}: {why}", path.display());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Property: the line of a password file is its one line of UTF-8 text, then at most one newline; spaces belong to
+    // it. An empty file, a second line and bytes that are no text are refused (hostile). Source of truth: the key file
+    // format of docs/spec/security.md#secrets, read by hand.
+    #[test]
+    fn line_is_one_line() {
+        let dir = folder("line");
+        for (i, (bytes, want)) in [
+            (&b"s3cret\n"[..], Ok("s3cret")),
+            (b"s3cret", Ok("s3cret")),
+            (b" a b ", Ok(" a b ")),
+            (b"", Err("empty")),
+            (b"\n", Err("empty")),
+            (b"a\n\n", Err("more than one line")),
+            (b"a\nb\n", Err("more than one line")),
+            (b"\xff\xfe\n", Err("not UTF-8 text")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let secret = read_secret(&file(&dir, &i.to_string(), bytes, 0o600)).unwrap();
+            assert_eq!(secret.line(), want, "{bytes:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

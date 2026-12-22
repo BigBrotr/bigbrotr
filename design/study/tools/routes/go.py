@@ -3,7 +3,7 @@
 
 Files: go-choice.html (64 hex that are an event id and a pubkey), go-not-found.html (64 hex that are neither),
 go-relay-unknown.html (a relay URL that is not in the registry), go-secret.html (a secret key), go-forms.html
-(any other input, before search arrives in v0.9).
+(any other input, before search arrives in v0.9), go-nip05.html (a NIP-05 name: never resolved).
 """
 import hashlib
 
@@ -24,7 +24,7 @@ def meta(status, typ=None):
     return [f"HTTP {d(status)}"] + ([f"type <code>{typ}</code>"] if typ else ["a page, not a redirect"])
 
 
-def head(value, sub=None, words="Open any event, author or relay"):
+def head(value, sub=None, words="Open an event, an author, a relay or a kind"):
     """The title and the box again, with the input in it: the person fixes it and tries again. A 64-hex input does
     not fit the box on a phone: it stands in full under it, in two lines of 32."""
     whole = (f'<p class="hint">You gave:<br><span class="d">{W.ident(value)}</span></p>'
@@ -67,8 +67,8 @@ def not_found_body():
         (signs.use("lens-ring", "lens") + '<span class="sr">looked, nothing there</span>', [f"Not an event id in the id index, which is complete to {W.at('2026-12-09 10:42:15Z')}."]),
         (signs.use("lens-ring", "lens") + '<span class="sr">looked, nothing there</span>', ["Not the public key of an author with a stored event."])])
     why = W.marks([
-        ("·", [f"No collected relay had it. This installation collects {n(S.COLLECTED)} relays and knows {n(S.KNOWN)} more that "
-                 "it does not collect."]),
+        ("·", [f"No collected relay served it. This installation collects from {n(S.COLLECTED)} relays: an event that none of "
+                 "them served is not here."]),
         ("·", [f"Its kind is not collected here, for example {d('20000-29999')} (level <code>skip</code>)."]),
         ("·", ["It is a secret key or a hash of something else: then it never was an event or an author."])])
     return (head(MISS, meta(404, "not-found"), words="Not found here")
@@ -117,7 +117,8 @@ def secret_body():
                        "back. If you pasted it into other places too, move to a new key.", sr="Refused")
             + W.block("instead", "What the box takes instead", W.marks([
                 ("·", ["<code>npub1…</code> or <code>nprofile1…</code>: the public form of a key, for its author page."]),
-                ("·", [f"An event id: {d(64)} hex characters, <code>note1…</code> or <code>nevent1…</code>."])]))
+                ("·", [f"An event id: {d(64)} hex characters, <code>note1…</code> or <code>nevent1…</code>."]),
+                ("·", ["A relay, a kind or a hashtag: <code>relay.example.org</code>, <code>kind 1</code>, <code>#nostr</code>."])]))
             + ER.problem({"type": "/docs/problems#invalid-filter", "title": "This looks like a secret key", "status": 400,
                           "detail": "nsec1 is refused; the value was not stored and is not shown",
                           "errors": [{"field": "q", "reason": "secret-key"}], "fix": []}, "01JEZ7C8S6T2V4X6Y8Z0A2C4DE")
@@ -125,10 +126,13 @@ def secret_body():
 
 
 FORMS = [("64 hex characters", "an event id or a public key", "the event, the author, or a choice of both"),
-         ("<code>note1…</code>, <code>nevent1…</code>", "an event", "the event page"),
-         ("<code>naddr1…</code>, <code>kind:pubkey:d</code>", "an address", "the current version of the address"),
-         ("<code>npub1…</code>, <code>nprofile1…</code>", "a public key", "the author page"),
-         ("<code>wss://…</code>, <code>ws://…</code>, a host name", "a relay", "the relay page; <code>wss://</code> for a bare host")]
+         ("<code>note1…</code>, <code>nevent1…</code>", "an event", "the event page; the relay hints are not used"),
+         ("<code>naddr1…</code>, <code>kind:pubkey:d</code>", "a coordinate", "the current version of the coordinate"),
+         ("<code>npub1…</code>, <code>nprofile1…</code>", "a public key", "the author page; the relay hints are not used"),
+         ("<code>wss://…</code>, <code>ws://…</code>, a host name", "a relay", "the relay page; <code>wss://</code> for a bare host"),
+         ("<code>kind 1</code>, <code>kind:1</code>, a whole number from 0 to 65535", "a kind", "the kind page"),
+         ("<code>#nostr</code>", "a hashtag", "the event list with the tag filter"),
+         ("<code>name@example.org</code>", "a NIP-05 name", "nothing: a NIP-05 name is not resolved. Paste the npub")]
 
 
 def forms_body():
@@ -139,6 +143,20 @@ def forms_body():
                      "later version.")
             + W.block("forms", "The forms it takes", tbl,
                       aside=f"<code>nsec1…</code> is refused, never stored")
+            + log_line())
+
+
+def nip05_body():
+    """A NIP-05 name: never resolved. A lookup would be a request to a host that a stranger chose."""
+    rows = [[f, w, t] for f, w, t in FORMS]
+    tbl = W.table([C("Form", "words"), C("What it is", "words"), C("Opens", "words", br=True)], rows, size="mid")
+    return (head("mara@example.org", meta(200))
+            + W.notice("note", "A NIP-05 name is not resolved: BigBrotr never asks another host",
+                       "To find the key of this name, a program asks the host of the name. This installation asks no "
+                       "host that a visitor names. Paste the npub of the key.",
+                       "From v0.9 the box searches the stored profiles for this text: the profiles that state this "
+                       "name, as written, not checked.")
+            + W.block("forms", "The forms it takes", tbl, aside=f"<code>nsec1…</code> is refused, never stored")
             + log_line())
 
 
@@ -154,4 +172,6 @@ def pages():
                state="a secret key: refused, not stored", own_box=True),
         W.Page("go-forms.html", "/go", "Forms of the box", forms_body(),
                state="any other input, before search (v0.9)", own_box=True),
+        W.Page("go-nip05.html", "/go", "A NIP-05 name is not resolved", nip05_body(),
+               state="a NIP-05 name: never resolved, no request leaves the host", own_box=True),
     ]

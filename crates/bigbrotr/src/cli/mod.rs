@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_jobs::JobsCmd;
 use bigbrotr_store::StoreCmd;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
@@ -16,16 +17,18 @@ use crate::render;
 
 pub(crate) mod args;
 mod fail;
+pub(crate) mod read;
 
 pub(crate) use args::{
-    EventArgs, KeyCmd, MaintainCmd, RelayAddArgs, RelayListArgs, RelayShowArgs, Shell, Time,
-    UpgradeArgs,
+    EventArgs, KeyCmd, MaintainCmd, RelayAddArgs, RelayAliasArgs, RelayListArgs, RelayShowArgs,
+    Shell, Time, UpgradeArgs,
 };
 pub(crate) use fail::{Class, Failure, confirmed, relay_url};
+use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
 
 /// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
 #[derive(Parser, Debug)]
-#[command(name = "bigbrotr", version)]
+#[command(name = "bigbrotr", version = bigbrotr_net::VERSION)]
 pub(crate) struct Cli {
     #[command(flatten)]
     pub(crate) global: Global,
@@ -80,6 +83,8 @@ pub(crate) enum Command {
     Store(StoreCmd),
     #[command(flatten)]
     Census(CensusCmd),
+    #[command(flatten)]
+    Jobs(JobsCmd),
     /// Run the role that reads the relays and writes the record, until SIGTERM (docs/spec/collect.md#role)
     Collect,
     /// Run the role of compaction, backups, verify, alerts and repairs; rebuild one derived table
@@ -109,11 +114,20 @@ pub(crate) enum Command {
         #[arg(value_enum)]
         role: Role,
     },
-    /// list | show | add | block | unblock | normalize | probe | sync
+    /// list | show | add | alias | block | unblock | normalize | probe | sync
     #[command(subcommand)]
     Relay(RelayCmd),
     /// One event with its provenance (hex, note, nevent, naddr, kind:pubkey:d)
     Event(EventArgs),
+    /// An author's summary (hex, npub, nprofile)
+    Author(AuthorArgs),
+    /// What was collected per relay and month, and what is unknown
+    Coverage(CoverageArgs),
+    /// Run a NIP-01 filter through the query core
+    Query(QueryArgs),
+    /// events | replication | active-authors | delay | deletions | overlap | relay
+    #[command(subcommand)]
+    Stats(StatsCmd),
     /// json | metrics
     #[command(subcommand)]
     Schema(SchemaCmd),
@@ -177,6 +191,8 @@ pub(crate) enum RelayCmd {
     Show(RelayShowArgs),
     /// Add URLs as candidates and run their first validation now
     Add(RelayAddArgs),
+    /// Make an address an alias of a relay, or a relay of its own again
+    Alias(RelayAliasArgs),
     /// Stop collecting and checking a relay; its past rows stay
     Block {
         /// The relay URL

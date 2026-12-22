@@ -23,9 +23,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
-use super::{Hooks, LOCATORS, Marks, gigabytes, queue, thousands};
+use super::{Hooks, LOCATORS, Marks, gigabytes, thousands};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
+use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats;
 use crate::writer::Rewrite;
@@ -394,7 +395,7 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// `prune --before month`: refuses while `since` asks history for a month before `month` or the confirmation is not
 /// the month, finishes an action that stopped in the middle, plans the drop from `system.parts`, and with
 /// `dry_run` changes nothing; else it pauses collect and runs the steps, and returns what it removed.
-/// `Err(CollectLocked)` when the writer of collect has not stopped in 300 s: no row is written and nothing removed.
+/// `Err(CollectNotStopped)` when the writer of collect has not stopped in 300 s: no row is written and nothing removed.
 pub async fn before(
     store: &Store,
     month: Month,
@@ -907,8 +908,8 @@ impl Lock {
 
 /// Runs the next steps of every action that stopped in the middle (`prune_log` `running`): maintain calls it at start,
 /// before its first job (docs/spec/data.md#prune-restart). Returns the ids it finished; `Err(PruneRunning)` while
-/// the action still runs in another process; `Err(CollectLocked)` when the writer of collect has not stopped in 300 s,
-/// with each row as it was.
+/// the action still runs in another process; `Err(CollectNotStopped)` when the writer of collect has not stopped in
+/// 300 s, with each row as it was.
 pub async fn finish_running(store: &Store) -> Result<Vec<u64>, Error> {
     finish_running_with(store, Hooks::default()).await
 }
@@ -1036,7 +1037,8 @@ async fn free(pause: Option<Pause>) {
 /// runs (docs/spec/data.md#writer-stopped). The lock first: an insert that a start sends after the free lock was
 /// read belongs to a writer that took the lock after the new fence token and reads `prune_pause` before it writes.
 /// A writer that has stopped at the call passes also with a `bound` of 0. Each read has the bound `STOP_WAIT`
-/// whatever `bound` is, so a hung read never hangs the prune. At `bound`: `Err(CollectLocked)`, exit 1.
+/// whatever `bound` is, so a hung read never hangs the prune. At `bound`: `Err(CollectNotStopped)`, exit 1, which names
+/// what still ran.
 async fn writer_stopped(store: &Store, bound: Duration) -> Result<(), Error> {
     let called = tokio::time::Instant::now();
     loop {
@@ -1049,21 +1051,30 @@ async fn writer_stopped(store: &Store, bound: Duration) -> Result<(), Error> {
             };
             Ok::<_, Error>((locked, inserts))
         };
-        let (locked, inserts) = tokio::time::timeout(STOP_WAIT, read)
-            .await
-            .map_err(|_| Error::CollectLocked)??;
+        let (locked, inserts) = tokio::time::timeout(STOP_WAIT, read).await.map_err(|_| {
+            Error::CollectNotStopped {
+                detail: format!(
+                    "the engines did not say in {} s whether collect has stopped",
+                    STOP_WAIT.as_secs()
+                ),
+            }
+        })??;
         if !locked && inserts == 0 {
             return Ok(());
         }
         let waited = called.elapsed();
         if waited >= bound {
-            tracing::warn!(
-                collect_lock = locked,
-                chain_inserts = inserts,
-                waited_s = waited.as_secs(),
-                "the writer of collect did not stop; the prune removed nothing more"
-            );
-            return Err(Error::CollectLocked);
+            let waited = waited.as_secs();
+            return Err(Error::CollectNotStopped {
+                detail: if locked {
+                    format!("collect did not stop in {waited} s: it still holds its lock")
+                } else {
+                    format!(
+                        "collect did not stop in {waited} s: its lock is free and {inserts} of its inserts still run \
+                         in ClickHouse"
+                    )
+                },
+            });
         }
         tokio::time::sleep(STOP_POLL.min(bound - waited)).await;
     }
@@ -1503,13 +1514,13 @@ async fn queue_rebuilds(
     if locators.is_empty() {
         return Ok(Vec::new());
     }
-    let args = serde_json::json!({ "prune": id, "months": months }).to_string();
+    let args = serde_json::json!({ "prune": id, "months": months });
     let names: Vec<String> = locators
         .iter()
         .map(|l| format!("rebuild:{}", l.as_str()))
         .collect();
     lock.prove().await?;
-    queue(store.postgres(), &names, &args).await?;
+    job::queue(store.postgres(), &names, &args).await?;
     Ok(names)
 }
 

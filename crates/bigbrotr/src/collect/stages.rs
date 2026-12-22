@@ -4,8 +4,8 @@
 //!
 //! One `Tally` per process; its clones share it. Each part of collect tells it what only that part sees:
 //!
-//! - the admission stage: each copy it sends to the chain, with how the dedupe map decided it (`Tally::copy`), and
-//!   the copies that wait in it (`Tally::queue`);
+//! - the admission stage: each live copy it takes (`Tally::live`), each copy it sends to the chain, with how the dedupe
+//!   map decided it (`Tally::copy`), and the copies that wait in it (`Tally::queue`);
 //! - the governor flow: each acknowledged epoch, with its W and its slowest locator step (`Tally::ack`);
 //! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
 //!   the plan (docs/spec/collect.md#history-asks), with the hosts whose pause holds one (`Tally::history`); the
@@ -21,10 +21,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bigbrotr_core::doc::{CollectRelays, Ingest};
 use bigbrotr_core::relay_state::REFUSES_MS;
-use bigbrotr_core::{Method, RelayId, Window};
+use bigbrotr_core::{RelayId, Window};
 
 use super::rows::Seen;
-use super::scheduler::plan::partition;
+use super::scheduler::plan::{HISTORY_MONTHS, partition};
 use crate::config::{Since, Unit};
 use crate::date::Date;
 use crate::render::form::{float, ratio, whole};
@@ -39,9 +39,6 @@ const MINUTE_MS: i64 = 60_000;
 const PAUSES_MS: i64 = 600_000;
 /// A host refused in the last 24 h counts in `hosts.refusing_24h`.
 const DAY_MS: i64 = 86_400_000;
-/// Besides the current and the previous month, the writer keeps this many months of history windows hot
-/// (`store::writer::Hot`).
-const HISTORY_HOT: usize = 2;
 
 /// How the admission stage decided a copy that it sent to the chain (docs/spec/collect.md#dedupe-map).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +156,7 @@ struct Inner {
 /// start of the process.
 #[derive(Default)]
 struct Run {
-    /// Live copies sent to the chain that no acknowledged W covers yet, by receive time.
+    /// Live copies that no acknowledged W covers yet, by receive time.
     live_waiting: BTreeMap<i64, u64>,
     queue: Queue,
     history: BTreeSet<RelayId>,
@@ -332,10 +329,26 @@ impl Tally {
         self.clone()
     }
 
-    /// A copy received at `recv_ms` by `method` that the stage sends to the chain at `now_ms`, decided by `how`. A live
-    /// copy waits for the first acknowledged W at or after its receive time; the stage tells the copy before it sends
-    /// the W that covers it, so no acknowledgement comes first.
-    pub(super) fn copy(&self, now_ms: i64, recv_ms: i64, method: Method, how: Decided) {
+    /// A live copy received at `recv_ms`, told as the stage takes it: it waits for the first acknowledged W at or after
+    /// its receive time, also while the stage holds it for a fallback read. The stage sends no such W before the copy, so
+    /// no acknowledgement comes first.
+    pub(super) fn live(&self, recv_ms: i64) {
+        *self.inner().run.live_waiting.entry(recv_ms).or_default() += 1;
+    }
+
+    /// The lag of the stage `record` at `at_ms`, in seconds (docs/spec/flow.md#metrics): the age of the oldest live copy
+    /// that no acknowledged W covers yet; 0 with none. The `live_p95_s` of the summary is of the copies acknowledged in
+    /// the last minute, so it is 0 while an epoch is held for longer.
+    pub(super) fn live_lag_s(&self, at_ms: i64) -> f64 {
+        self.inner()
+            .run
+            .live_waiting
+            .first_key_value()
+            .map_or(0.0, |(recv_ms, _)| float(lag(*recv_ms, at_ms)) / 1000.0)
+    }
+
+    /// A copy received at `recv_ms` that the stage sends to the chain at `now_ms`, decided by `how`.
+    pub(super) fn copy(&self, now_ms: i64, recv_ms: i64, how: Decided) {
         let mut t = self.inner();
         t.copies_total += 1;
         t.copies.add(now_ms, 1);
@@ -351,9 +364,6 @@ impl Tally {
             }
         }
         t.admit.add(now_ms, lag(recv_ms, now_ms), 1);
-        if method == Method::Live {
-            *t.run.live_waiting.entry(recv_ms).or_default() += 1;
-        }
     }
 
     /// The copies that wait in the stage now.
@@ -625,8 +635,8 @@ fn month(t: u64) -> String {
     day.get(..7).unwrap_or(&day).to_owned()
 }
 
-/// The months whose rows go out in every epoch at `at_ms`, as the writer keeps them (`store::writer::Hot`): the
-/// current and the previous month, and the newest `HISTORY_HOT` other months of the open windows.
+/// How many months are hot at `at_ms` (docs/spec/collect.md#scheduler, rule 2): the current and the previous month,
+/// and the newest `HISTORY_MONTHS` other months of the open windows.
 fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
     let now = u64::try_from(at_ms.div_euclid(1000)).unwrap_or(0);
     let first = Date::from_days(at_ms.div_euclid(DAY_MS))
@@ -639,7 +649,7 @@ fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
         .map(|w| partition(w.t_from))
         .filter(|m| *m != current && *m != previous)
         .collect();
-    2 + count(others.len().min(HISTORY_HOT))
+    2 + count(others.len().min(HISTORY_MONTHS))
 }
 
 /// The memory of collect (docs/spec/flow.md#status): `memory.current` and `memory.max` of the cgroup of the process
@@ -719,8 +729,9 @@ mod tests {
             (base + 4_100, base + 5_000),
         ];
         for r in &recv {
-            t.copy(r + 5, *r, Method::Live, Decided::Map);
-            t.copy(r + 5, r - 50_000, Method::Req, Decided::New);
+            t.live(*r);
+            t.copy(r + 5, *r, Decided::Map);
+            t.copy(r + 5, r - 50_000, Decided::New);
         }
         for (at, w) in acks {
             t.ack(at, w, 40);
@@ -756,13 +767,15 @@ mod tests {
         let base = 1_700_000_100_000;
         for i in 0..100 {
             let r = base + 50_000 + i * 10;
-            t.copy(r + 5, r, Method::Live, Decided::Map);
+            t.live(r);
+            t.copy(r + 5, r, Decided::Map);
         }
         t.ack(base + 52_000, base + 51_500, 40);
         // The tail of the clean stop, and the state of the stage and of the runner at that stop.
         for i in 0..20 {
             let r = base + 59_000 + i;
-            t.copy(r + 5, r, Method::Live, Decided::Map);
+            t.live(r);
+            t.copy(r + 5, r, Decided::Map);
         }
         t.queue(Queue {
             fallback: 3,
@@ -785,7 +798,8 @@ mod tests {
         let next = t.next_run();
         let recv: Vec<i64> = (0..100).map(|i| base + 189_000 + i * 10).collect();
         for r in &recv {
-            next.copy(r + 5, *r, Method::Live, Decided::Map);
+            next.live(*r);
+            next.copy(r + 5, *r, Decided::Map);
         }
         next.ack(base + 191_000, base + 190_000, 40);
         let lags: Vec<i64> = recv.iter().map(|r| base + 191_000 - r).collect();
@@ -835,7 +849,7 @@ mod tests {
             (Decided::Unchecked, 1),
         ] {
             for _ in 0..n {
-                t.copy(now, now - 3, Method::Live, how);
+                t.copy(now, now - 3, how);
             }
         }
         let c = t.collect(now + 1_000, &Reading::default());
@@ -925,7 +939,7 @@ mod tests {
         let real = k * 10_000 + k % 7;
         let wall = since + real + ahead;
         for _ in 0..10 {
-            t.copy(wall, wall - lag_ms, Method::Req, Decided::New);
+            t.copy(wall, wall - lag_ms, Decided::New);
         }
         t.fetched(wall, 10);
         let real = u64::try_from(real).unwrap();
@@ -967,7 +981,7 @@ mod tests {
             for k in stepped..stepped + 72 {
                 if k == stepped + 1 && step != -100_000 {
                     let before = since + k * 10_000 - 5_000;
-                    t.copy(before, before - 5, Method::Req, Decided::New);
+                    t.copy(before, before - 5, Decided::New);
                     t.fetched(before, 1);
                 }
                 let c = tick(&t, since, k, step, 3);
@@ -1011,8 +1025,10 @@ mod tests {
         assert_eq!((s.refusing, s.paused, s.probe), (1, 2, 1));
     }
 
-    // Property: the months of the open windows and the hot months of the writer. Source of truth: the calendar by hand
-    // (1,698,796,800 s is 2023-11-01, 1,701,388,800 s is 2023-12-01); a window before 2020 is in partition 0.
+    // Property: the months of the open windows and the hot months of the writer: the current and the previous month,
+    // open or not, and at most 4 months of history, each once however many windows it has. Source of truth: the
+    // calendar by hand (1,698,796,800 s is 2023-11-01, 1,701,388,800 s is 2023-12-01), docs/spec/collect.md#scheduler
+    // (rule 2); a window before 2020 is in partition 0.
     #[test]
     fn months_of_the_windows() {
         let nov = 1_698_796_800;
@@ -1036,6 +1052,27 @@ mod tests {
         );
         // November is the previous month: partition 0 is the one hot month of history.
         assert_eq!(c.stages.writer.hot_months, 3);
+
+        // 2023-10 back to 2023-06, two windows in each.
+        let history = [
+            1_696_118_400,
+            1_693_526_400,
+            1_690_848_000,
+            1_688_169_600,
+            1_685_577_600,
+        ];
+        for (open, hot) in [(0, 2), (1, 3), (2, 4), (4, 6), (5, 6)] {
+            let days = history[..open].iter().flat_map(|&t| [t, t + 86_400]);
+            t.windows(
+                days.map(|t_from| Window {
+                    t_from,
+                    t_to: t_from + 86_400,
+                })
+                .collect(),
+            );
+            let c = t.collect(at, &Reading::default());
+            assert_eq!(c.stages.writer.hot_months, hot, "{open} months open");
+        }
     }
 
     // Property: the cgroup folder is the path of the `0::` line (cgroup v2) under `/sys/fs/cgroup`, the root with no such

@@ -1,4 +1,4 @@
-//! Everything that talks to a relay: the dial guard and the NIP-11 GET through it, the per-address table, one actor per relay with its live session, the verify pool that checks its copies, the message codec, the REQ walk, the NIP-77 client, the class probe, the validation of a candidate, NIP-42 AUTH, and the delivery of one signed event.
+//! Everything that talks to a relay: the dial guard and the NIP-11 GET through it, the SOCKS5 proxy of Tor relays, the per-address table, one actor per relay with its live session, the verify pool that checks its copies, the message codec, the REQ walk, the NIP-77 client, the class probe, the validation of a candidate, NIP-42 AUTH, and the delivery of one signed event.
 
 pub mod actor;
 pub mod addr;
@@ -14,6 +14,7 @@ pub mod neg;
 pub mod probe;
 pub mod publish;
 pub mod refused;
+pub mod socks;
 pub mod validate;
 pub mod verify;
 pub mod walk;
@@ -31,12 +32,16 @@ macro_rules! site {
     };
 }
 
+/// The version of this build: of a release the plain version, of any other build `<version>+<7 digits of its commit>`
+/// (`build.rs`).
+pub const VERSION: &str = env!("BIGBROTR_VERSION");
+
 /// The `User-Agent` of every upgrade and every HTTP request of the installation (docs/spec/collect.md#user-agent):
-/// the software, its version and the operators page. It names no person: an operator contact comes only from
-/// `[identity] contact` (`user_agent`).
+/// the software, its version (`VERSION`) and the operators page. It names no person: an operator contact comes only
+/// from `[identity] contact` (`user_agent`).
 pub const USER_AGENT: &str = concat!(
     "bigbrotr/",
-    env!("CARGO_PKG_VERSION"),
+    env!("BIGBROTR_VERSION"),
     " (+",
     site!(),
     "/operators)"

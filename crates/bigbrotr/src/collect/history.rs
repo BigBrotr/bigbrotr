@@ -6,6 +6,15 @@
 //! relay with no class, and runs `plan::next`. A window that the plan opens is loaded into the dedupe map with one
 //! scan, which gives the local set of each NIP-77 session in it; each `Assign::History` becomes `Handle::history`.
 //!
+//! A window opens only when its ids fit the memory that the map has left (docs/spec/collect.md#dedupe-map, "The memory
+//! left"); an id that history brings into it later is not in that count, and closes no window. The plan knows no density
+//! before a range is read, so it opens the whole free range, `Runner::measure` counts it and the part that
+//! `plan::fit_around` gives opens; the plan runs again after each window that opens, as its sessions depend on the cut.
+//!
+//! The spot checks of the walks (docs/spec/collect.md#spot-checks) are answered by `Checker`, on a task of its own: a
+//! walk that waits for its ids holds what is left of a page reservation, and a step of the plan can load a window for
+//! minutes (docs/spec/flow.md#idle-pools).
+//!
 //! The admission stage gives the runner the reports of its sessions (`admit::Toward`). A NEG session that
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
 //! asks it; its `unserved::Tally`, which the hub holds, gives its final row. The runner gives the hub the third failure
@@ -21,6 +30,12 @@
 //! task of its own (docs/spec/collect.md#spot-checks, "What a failed check does"). Its relay gets no session
 //! meanwhile, so the delete takes no row of a later session, and the stage gives the relay no `neg` sighting for a
 //! body of one of those rows (`admit::Hub::void`).
+//!
+//! With `relays = "discovered"` the plan gets each path relay whose history the reference of its endpoint walks
+//! (`plan::walked_by_reference`, docs/spec/collect.md#one-walk) as one that walks none; the read of the registry at the
+//! start of the step says which, so a new `endpoint` row or a reference that left `active` counts in that step, and an
+//! open session goes on to its end. A list walks every relay: the census tests no endpoint of it again, so a row there
+//! is of an earlier run.
 //!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
@@ -57,24 +72,26 @@ use bigbrotr_net::addr::Table;
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::{self, WindowId};
+use bigbrotr_store::disk::{self, PartitionSize};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::pg::{self, Probe};
 use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream, WantedKeys};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
-use super::admit::{Body, Hub, SharedMap, Toward};
+use super::admit::{Body, Hub, SharedMap, SpotCheck, Toward};
 use super::flow::{Actors, read_actors};
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::registry;
-use super::spot::{self, Stretch};
+use super::spot;
 use super::stages;
+use crate::config;
 use crate::date::{now_ms, unix_ms, unix_s};
 
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
@@ -86,6 +103,13 @@ const FETCH_SLOTS: usize = 16;
 const KNOWN_READ_S: u64 = 86_400;
 /// The reads of one `relay_set`, at most: a window longer than this many days is read in this many equal spans.
 const KNOWN_READS: u64 = 32;
+/// What an id of a loaded window takes in RAM: its entry in the map and its place in the list of the window; and what
+/// each sighting of a local set takes (docs/spec/collect.md#dedupe-map).
+const ENTRY: u64 = 64;
+const LISTED: u64 = 48;
+const LOCAL: u64 = 4;
+/// The fewest bytes of an id on disk: a SHA-256, which no codec makes shorter.
+const ID_ON_DISK: u64 = 32;
 /// The rows of one page of the sweep, and its open rows at which it reads no further page: one request of 500 ids for
 /// each connection of the fetch (docs/spec/collect.md#sweep).
 const SWEEP_PAGE: usize = FETCH_SLOTS * fetch::IDS_PER_REQUEST;
@@ -120,7 +144,8 @@ pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 /// and how often it reads and plans, on which clock.
 #[derive(Clone)]
 pub(super) struct Setup {
-    pub(super) listed: BTreeSet<String>,
+    /// `None`: `"discovered"`, every relay of the registry.
+    pub(super) listed: Option<BTreeSet<String>>,
     pub(super) networks: Vec<Network>,
     /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
     pub(super) since: Option<u64>,
@@ -132,6 +157,30 @@ pub(super) struct Setup {
     /// `READ_EVERY` in the role.
     pub(super) every: Duration,
     pub(super) clock: Clock,
+    pub(super) room: Room,
+}
+
+/// What the dedupe map may hold, in bytes: two rows of the collector share (docs/spec/flow.md#permits, "How the
+/// collector share is split").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Room {
+    /// The entries of the ids of the last 48 h of arrival.
+    pub(super) arrival: u64,
+    /// What is left for the open windows.
+    pub(super) windows: u64,
+}
+
+impl Room {
+    pub(super) fn of(share: &config::Collect) -> Room {
+        Room {
+            arrival: share.map_bytes,
+            windows: share
+                .rest
+                .saturating_sub(share.live_bytes)
+                .saturating_sub(share.history_cap)
+                .saturating_sub(share.cold_total),
+        }
+    }
 }
 
 /// The parts of the role that the runner drives.
@@ -187,6 +236,30 @@ struct Win {
     map: WindowId,
     relays: BTreeSet<RelayId>,
     idle_since: u64,
+    /// Its sessions that the runner ended and whose final row may not have gone yet (`Hub::ending`): the stage reads the
+    /// ids of their bodies in the map then, so the window is not idle.
+    ending: Vec<SessionId>,
+    /// What it takes, as `measure` said before its load.
+    load: u64,
+    /// What `beside` says of it.
+    beside: u64,
+    /// The entries that its load added to the map: the others were there.
+    added: u64,
+}
+
+/// What a needed second with no window needs, as `measure` said.
+struct Wait {
+    /// That second alone.
+    second: u64,
+    /// The whole free range around it, as far as it was counted: more than the memory left.
+    range: u64,
+}
+
+impl Wait {
+    /// No window opens there with `memory` left: the second alone does not fit, or the range does not and is not cut.
+    fn holds(&self, memory: u64, floor: u64) -> bool {
+        self.second > memory || (self.range > memory && memory < floor)
+    }
 }
 
 /// A history session of the runner, from its start to its final row.
@@ -208,9 +281,6 @@ struct Run {
     own_close: bool,
     /// The registry or the stop of collect ended it.
     stopped: bool,
-    /// The top of the highest stretch of a walk whose known ids were not read for its spot check: the walk proves
-    /// nothing from there down.
-    unproved: Option<u64>,
     /// The delete of the void rows of a NEG session that failed a check: `ended` holds its end until the delete is
     /// done.
     delete: Option<JoinHandle<()>>,
@@ -220,6 +290,10 @@ pub(super) struct Runner {
     parts: Parts,
     setup: Setup,
     windows: Vec<Win>,
+    /// The needed seconds where no window opened, so that no step reads and logs them again.
+    waits: BTreeMap<u64, Wait>,
+    /// The plan clock when a range was last cut (`plan::floor`).
+    cut: u64,
     runs: BTreeMap<SessionId, Run>,
     fetch: Fetch,
     /// The open body request of each relay.
@@ -248,6 +322,8 @@ pub(super) struct Runner {
     /// The written windows of the runner's own history ends that the last store read did not hold.
     written: HashMap<RelayId, Vec<Window>>,
     served: BTreeMap<RelayId, u64>,
+    /// The relays that walk no history at the last read of the registry (`plan::walked_by_reference`).
+    walked: HashSet<RelayId>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
     sweep: Sweep,
@@ -264,6 +340,8 @@ impl Runner {
             parts,
             setup,
             windows: Vec::new(),
+            waits: BTreeMap::new(),
+            cut: 0,
             runs: BTreeMap::new(),
             fetch: Fetch::default(),
             asked: HashMap::new(),
@@ -281,6 +359,7 @@ impl Runner {
             recovered: HashMap::new(),
             written: HashMap::new(),
             served: BTreeMap::new(),
+            walked: HashSet::new(),
             ready: Vec::new(),
             sweep: Sweep::default(),
             now: SystemTime::UNIX_EPOCH,
@@ -288,10 +367,26 @@ impl Runner {
         }
     }
 
-    /// Runs until `stop` fires: then each session that waits on its wanted ids or on the delete of its void rows ends
-    /// `interrupted` at that instant, and the stage writes the end of every other session as its actor reports it
-    /// (`Hub::close`). The role stops the actors after.
-    pub(super) async fn run(mut self, mut stop: oneshot::Receiver<()>) {
+    /// Runs, with the `Checker` of `checks` beside it, until `stop` fires: then each session that waits on its wanted
+    /// ids or on the delete of its void rows ends `interrupted` at that instant, and the stage writes the end of every
+    /// other session as its actor reports it (`Hub::close`), also one that its actor reported before and the runner
+    /// did not read. The role stops the actors after.
+    pub(super) async fn run(
+        mut self,
+        mut stop: oneshot::Receiver<()>,
+        checks: mpsc::UnboundedReceiver<SpotCheck>,
+    ) {
+        let checker = Checker {
+            store: Arc::clone(&self.parts.store),
+            hub: self.parts.hub.clone(),
+            map: Arc::clone(&self.parts.map),
+            actors: Arc::clone(&self.parts.actors),
+            provenance: self.setup.provenance,
+            spread: RandomState::new(),
+        };
+        // A set aborts its task when it is dropped: the checker never outlives the runner.
+        let mut checking = JoinSet::new();
+        checking.spawn(checker.run(checks));
         let mut tick = tokio::time::interval(self.setup.every);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -303,6 +398,7 @@ impl Runner {
                 Some(session) = self.deleted_rx.recv() => self.deleted(session).await,
             }
         }
+        checking.shutdown().await;
         let at = now_ms();
         let held: Vec<SessionId> = self
             .runs
@@ -314,6 +410,14 @@ impl Runner {
             self.interrupt(session, at).await;
         }
         self.parts.hub.close();
+        // The ends that the stage gave before that and no loop read: the stage writes them as those that come now.
+        while let Ok(t) = self.parts.toward.try_recv() {
+            if let Toward::End(e) = t
+                && self.parts.stage.send(Report::SessionEnd(e)).await.is_err()
+            {
+                tracing::warn!("the stage has ended: no final row");
+            }
+        }
     }
 
     /// One read of the registry, the probes and the coverage, then one step of the plan.
@@ -350,12 +454,17 @@ impl Runner {
     }
 
     /// Stops the actor of each relay that the registry no longer holds `active`, and starts one for each listed
-    /// `active` relay of the networks of the file that has none (docs/spec/collect.md#relays).
+    /// `active` relay of the networks of the file that has none (docs/spec/collect.md#relays). Finds the relays that
+    /// walk no history (`walked`).
     async fn registry(&mut self, at: i64) -> Result<(), bigbrotr_store::Error> {
-        let rows = self.parts.store.relays().await?;
+        let rows = self.parts.store.relay_endpoints().await?;
+        self.walked = match self.setup.listed {
+            Some(_) => HashSet::new(),
+            None => plan::walked_by_reference(&rows),
+        };
         let mut states = Vec::with_capacity(rows.len());
         let mut start = Vec::new();
-        for r in &rows {
+        for pg::RelayEndpoint { relay: r, .. } in &rows {
             let state = match r.state {
                 pg::State::Active => bigbrotr_core::doc::RelayState::Active,
                 pg::State::Dormant => bigbrotr_core::doc::RelayState::Dormant,
@@ -363,7 +472,9 @@ impl Runner {
                 pg::State::Blocked => bigbrotr_core::doc::RelayState::Blocked,
             };
             let url = canonical(&r.url).ok().filter(|u| {
-                self.setup.listed.contains(u.as_str()) && self.setup.networks.contains(&u.network())
+                let listed = self.setup.listed.as_ref();
+                listed.is_none_or(|l| l.contains(u.as_str()))
+                    && self.setup.networks.contains(&u.network())
             });
             // A relay out of the list or of the networks is not collected, whatever its state.
             let state = if url.is_some() {
@@ -615,10 +726,10 @@ impl Runner {
             .filter_map(|&r| Some((r, refused.get(&r)?.iter().map(|x| x.top).min()?)))
             .collect();
         let mut relays = Vec::new();
-        // The relays that this step may give a session: none in its host pause, in the wait of the ladder or probed,
-        // and no NIP-77 relay while the governor holds new NIP-77 sessions (docs/spec/flow.md#neg).
+        // The relays that this step may give a session: none in its host pause, in the wait of the ladder or probed.
+        // While the governor holds new NIP-77 sessions, the plan gives a NIP-77 relay only a walk that adds no `wanted`
+        // row (`Inputs::nip77`; docs/spec/flow.md#neg).
         let mut asked = HashSet::new();
-        let neg = *self.parts.neg.borrow();
         let mut paused_hosts = HashMap::new();
         for relay in actors {
             let Some(p) = probes.get(&relay) else {
@@ -638,8 +749,7 @@ impl Runner {
             if let Some(u) = &paused {
                 paused_hosts.insert(relay, u.host().to_owned());
             } else if !(self.probing.contains(&relay)
-                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0))
-                || (class == Class::Nip77 && neg == Neg::Hold))
+                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
             {
                 asked.insert(relay);
             }
@@ -671,7 +781,14 @@ impl Runner {
                 probed_at: p.probe.probed_at.map(unix_ms),
                 refused: refused.remove(&relay).unwrap_or_default(),
                 recovered: recovered.remove(&relay).unwrap_or_default(),
+                walks_history: !self.walked.contains(&relay),
             });
+        }
+        for w in &mut self.windows {
+            w.ending.retain(|s| self.parts.hub.ending(*s));
+            if !w.ending.is_empty() {
+                w.idle_since = clock;
+            }
         }
         let mut inputs = Inputs {
             clock,
@@ -688,7 +805,9 @@ impl Runner {
                 .collect(),
             credit: self.parts.credit.get(),
             slots: read_actors(&self.parts.actors).len(),
-            memory: u64::MAX,
+            nip77: *self.parts.neg.borrow() == Neg::MayStart,
+            memory: self.memory_left(),
+            floor: plan::floor(self.setup.room.windows, self.cut, clock),
             density: Vec::new(),
         };
         // One function says what is left, for the plan and for `relays.history_done` (docs/spec/collect.md#history-asks).
@@ -706,53 +825,293 @@ impl Runner {
             .tally
             .history(inputs.relays.iter().map(|r| r.id).collect(), left, &holding);
         inputs.relays.retain(|r| asked.contains(&r.id));
-        let steps = plan::next(&inputs);
-        for (i, s) in steps.iter().enumerate() {
-            match *s {
-                Assign::Close(w) => self.close(w),
-                Assign::Open(w) => {
-                    let relays: Vec<RelayId> = steps[i..]
-                        .iter()
-                        .filter_map(|a| match a {
-                            Assign::History { relay, window, .. } if w.contains(window.t_from) => {
-                                Some(*relay)
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    let read = dedupe::Window::read(
-                        &self.parts.store,
-                        w.t_from,
-                        w.t_to,
-                        &relays,
-                        self.setup.provenance,
-                    )
-                    .await?;
-                    let map = super::admit::write_map(&self.parts.map).load_window(read);
-                    self.windows.push(Win {
-                        window: w,
-                        map,
-                        relays: BTreeSet::new(),
-                        idle_since: clock,
-                    });
-                    self.publish_hot();
-                }
-                Assign::History {
-                    relay,
-                    window,
-                    class,
-                } => self.start(relay, window, class).await?,
+        for step in self.windows_of(&mut inputs).await? {
+            if let Assign::History {
+                relay,
+                window,
+                class,
+            } = step
+            {
+                self.start(relay, window, class).await?;
             }
         }
         Ok(())
     }
 
-    fn close(&mut self, w: Window) {
-        if let Some(at) = self.windows.iter().position(|o| o.window == w) {
-            let o = self.windows.remove(at);
-            super::admit::write_map(&self.parts.map).close_window(o.map);
-            self.publish_hot();
+    /// The steps of the plan on `inputs`, with its windows closed and opened: only the sessions are left to start.
+    async fn windows_of(
+        &mut self,
+        inputs: &mut Inputs,
+    ) -> Result<Vec<Assign>, bigbrotr_store::Error> {
+        let mut on_disk = None;
+        // A second that no relay needs any more leaves the list, so it holds one second for each relay at most.
+        let needed: BTreeSet<u64> = inputs
+            .relays
+            .iter()
+            .filter_map(|r| plan::left(r, inputs))
+            .map(|gap| gap.t_to - 1)
+            .collect();
+        self.waits.retain(|t, _| needed.contains(t));
+        loop {
+            self.waits
+                .retain(|_, w| w.holds(inputs.memory, inputs.floor));
+            // A second that waits fits no window of the plan: only the line above ends its wait.
+            inputs.density = self.waits.keys().map(|&t| (second(t), u64::MAX)).collect();
+            let steps = plan::next(inputs);
+            if self.close(&steps) {
+                inputs.memory = self.memory_left();
+                continue;
+            }
+            let Some(room) = steps.iter().find_map(|s| match s {
+                Assign::Open(w) => Some(*w),
+                _ => None,
+            }) else {
+                return Ok(steps);
+            };
+            // Each session of the range, with the newest second that it needs. The plan opens the range for the first.
+            let sessions: Vec<(RelayId, u64)> = steps
+                .iter()
+                .filter_map(|s| match s {
+                    Assign::History { relay, window, .. } if room.contains(window.t_from) => {
+                        Some((*relay, window.t_to - 1))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let Some(&(relay, newest)) = sessions.first() else {
+                return Ok(steps);
+            };
+            let relays: Vec<RelayId> = sessions.iter().map(|(r, _)| *r).collect();
+            let on_disk = match &on_disk {
+                Some(sizes) => sizes,
+                None => on_disk.insert(disk::partitions(&self.parts.store).await?),
+            };
+            let left = inputs.memory;
+            let density = self.measure(room, newest, left, on_disk, &relays).await?;
+            let loads = |w: Window| (plan::load(&density, w), beside(&density, w));
+            let held = self.beside();
+            let needs = |w: Window| {
+                let (load, beside) = loads(w);
+                load.saturating_add(beside.saturating_sub(held))
+            };
+            if let Some(w) = plan::fit_around(room, newest, left, inputs.floor, needs) {
+                self.open(w, loads(w), &relays, inputs.clock).await?;
+                if w != plan::free(newest, inputs) {
+                    self.cut = inputs.clock;
+                }
+                inputs.open.push(plan::Open {
+                    window: w,
+                    relays: Vec::new(),
+                    idle_since: inputs.clock,
+                });
+                inputs.memory = self.memory_left();
+                inputs.floor = plan::floor(self.setup.room.windows, self.cut, inputs.clock);
+                continue;
+            }
+            let wait = Wait {
+                second: needs(second(newest)),
+                range: needs(room),
+            };
+            let windows = self.setup.room.windows;
+            let (load, beside) = loads(second(newest));
+            let alone = load.saturating_add(beside);
+            if alone > windows {
+                tracing::warn!(
+                    relay = relay.0,
+                    second = newest,
+                    bytes = alone,
+                    windows,
+                    "one second has more ids than the dedupe map has memory for: no history window opens there"
+                );
+            } else {
+                let bytes = if wait.second > left {
+                    wait.second
+                } else {
+                    inputs.floor
+                };
+                tracing::info!(
+                    relay = relay.0,
+                    second = newest,
+                    bytes,
+                    left,
+                    "history waits for memory of the dedupe map"
+                );
+            }
+            self.waits.insert(newest, wait);
         }
+    }
+
+    /// The bytes that the open windows and the reads beside them leave of `Room::windows`, less what the other entries
+    /// of the map take above `Room::arrival`: more arrivals than the share expects, and what history brought into an
+    /// open window since its load.
+    fn memory_left(&self) -> u64 {
+        let load = self.windows.iter().map(|w| w.load).sum::<u64>();
+        let added = self.windows.iter().map(|w| w.added).sum::<u64>();
+        let entries = count(super::admit::read_map(&self.parts.map).len());
+        let others = entries.saturating_sub(added).saturating_mul(ENTRY);
+        self.setup
+            .room
+            .windows
+            .saturating_sub(load)
+            .saturating_sub(self.beside())
+            .saturating_sub(others.saturating_sub(self.setup.room.arrival))
+    }
+
+    /// The most that the reads of sessions in the open windows hold at once.
+    fn beside(&self) -> u64 {
+        self.windows.iter().map(|w| w.beside).max().unwrap_or(0)
+    }
+
+    /// The density of `room`, exact out from `newest` until it passes `left`: no larger half fits then. Each read is in
+    /// RAM until it is counted, so they grow from one second only while one loads at most an eighth of `left`. A month
+    /// whose partition cannot hold ids for more than `left` is not read: that bound is its load, all in one second, as
+    /// nothing says where its ids are.
+    async fn measure(
+        &self,
+        room: Window,
+        newest: u64,
+        left: u64,
+        on_disk: &[PartitionSize],
+        relays: &[RelayId],
+    ) -> Result<Vec<(Window, u64)>, bigbrotr_store::Error> {
+        let table = if self.setup.provenance {
+            "sightings"
+        } else {
+            "events"
+        };
+        let month = plan::partition(room.t_from).to_string();
+        let bytes: u64 = on_disk
+            .iter()
+            .filter(|p| p.table == table && p.partition == month)
+            .map(|p| p.bytes)
+            .sum();
+        // The other columns of a sighting take more on disk than its place in a local set takes in RAM.
+        let most = (bytes / ID_ON_DISK).saturating_mul(ENTRY + LISTED);
+        let bound = vec![(second(newest), most)];
+        if most.saturating_add(beside(&bound, room)) <= left {
+            return Ok(bound);
+        }
+        let mut density = Vec::new();
+        let mut load = 0_u64;
+        let mut read = Window {
+            t_from: newest,
+            t_to: newest,
+        };
+        let mut length = 1;
+        let halves: Vec<Window> = plan::halves(room, newest).collect();
+        for half in halves.into_iter().rev() {
+            let longest = read_length(half);
+            while read != half {
+                let part = if read.t_from > half.t_from {
+                    Window {
+                        t_from: half.t_from.max(read.t_from.saturating_sub(length)),
+                        t_to: read.t_from,
+                    }
+                } else {
+                    Window {
+                        t_from: read.t_to,
+                        t_to: half.t_to.min(read.t_to.saturating_add(length)),
+                    }
+                };
+                let bytes = self.load_of(part, relays).await?;
+                density.push((part, bytes));
+                load = load.saturating_add(bytes);
+                if load > left {
+                    return Ok(density);
+                }
+                read.t_from = read.t_from.min(part.t_from);
+                read.t_to = read.t_to.max(part.t_to);
+                length = if bytes > left / 8 {
+                    (length / 2).max(1)
+                } else {
+                    length.saturating_mul(2).min(longest)
+                };
+            }
+        }
+        Ok(density)
+    }
+
+    /// What `part` loads with the local sets of `relays`: the read of its window, in a map of its own that is dropped.
+    async fn load_of(
+        &self,
+        part: Window,
+        relays: &[RelayId],
+    ) -> Result<u64, bigbrotr_store::Error> {
+        let (from, to, provenance) = (part.t_from, part.t_to, self.setup.provenance);
+        let read = dedupe::Window::read(&self.parts.store, from, to, relays, provenance).await?;
+        let mut map = dedupe::Map::new();
+        let id = map.load_window(read);
+        // With provenance `off` every session compares the list of the window: there is no local set.
+        let local: usize = if provenance {
+            let sets = relays.iter().filter_map(|&r| map.local_set(id, r));
+            sets.map(|set| set.len()).sum()
+        } else {
+            0
+        };
+        Ok(count(map.len()) * (ENTRY + LISTED) + count(local) * LOCAL)
+    }
+
+    /// Loads `w` into the map, with the local sets of `relays`. `measure` said what it takes: its load and `beside`.
+    async fn open(
+        &mut self,
+        w: Window,
+        (load, beside): (u64, u64),
+        relays: &[RelayId],
+        clock: u64,
+    ) -> Result<(), bigbrotr_store::Error> {
+        let provenance = self.setup.provenance;
+        let read =
+            dedupe::Window::read(&self.parts.store, w.t_from, w.t_to, relays, provenance).await?;
+        let (map, added) = {
+            let mut map = super::admit::write_map(&self.parts.map);
+            let before = map.len();
+            let id = map.load_window(read);
+            (id, count(map.len() - before))
+        };
+        self.windows.push(Win {
+            window: w,
+            map,
+            relays: BTreeSet::new(),
+            idle_since: clock,
+            ending: Vec::new(),
+            load,
+            beside,
+            added,
+        });
+        let left = self.memory_left();
+        let (t_from, t_to) = (w.t_from, w.t_to);
+        tracing::info!(t_from, t_to, bytes = load, left, "history window opens");
+        self.publish_hot();
+        Ok(())
+    }
+
+    /// Closes the open windows that `steps` close; returns whether one closed. Their ids leave the map now, not at the
+    /// next expiry of the stage: a window that opens in the same step needs their memory. No body whose rows the stage
+    /// still has to send is among them (`Win::ending`).
+    fn close(&mut self, steps: &[Assign]) -> bool {
+        let mut closed = Vec::new();
+        self.windows.retain(|w| {
+            let closes = steps.contains(&Assign::Close(w.window));
+            if closes {
+                closed.push((w.window, w.map));
+            }
+            !closes
+        });
+        if closed.is_empty() {
+            return false;
+        }
+        {
+            let mut map = super::admit::write_map(&self.parts.map);
+            for (_, id) in &closed {
+                map.close_window(*id);
+            }
+            map.expire(now_ms());
+        }
+        for (w, _) in &closed {
+            tracing::info!(t_from = w.t_from, t_to = w.t_to, "history window closes");
+        }
+        self.publish_hot();
+        true
     }
 
     /// The months of the open windows to the chain, when they changed, and the windows to the tally. Each window lies
@@ -839,7 +1198,6 @@ impl Runner {
                 waits_ms: 0,
                 own_close: false,
                 stopped: false,
-                unproved: None,
                 delete: None,
             },
         );
@@ -851,27 +1209,6 @@ impl Runner {
             Toward::Needed { session, wanted } => {
                 if let Some(run) = self.runs.get_mut(&session) {
                     run.wanted.extend(wanted);
-                }
-            }
-            Toward::Checkpoint { session, stretch } => {
-                let ids = match self.check_ids(session, &stretch).await {
-                    Ok(ids) => ids,
-                    Err(e) => {
-                        // Nothing tested proves nothing: the walk covers no part of this stretch or below it. The
-                        // walk goes on, as no answer fails the check but a served id.
-                        let top = stretch.window.t_to;
-                        if let Some(run) = self.runs.get_mut(&session) {
-                            run.unproved = Some(run.unproved.map_or(top, |t| t.max(top)));
-                        }
-                        let why = "known ids not read; the walk covers nothing from here down";
-                        tracing::warn!(error = %e, session = session.0, top, "{why}");
-                        Vec::new()
-                    }
-                };
-                if let Some(run) = self.runs.get(&session)
-                    && let Some(h) = read_actors(&self.parts.actors).get(&run.relay)
-                {
-                    h.check(session, ids);
                 }
             }
             Toward::Fetched {
@@ -898,32 +1235,6 @@ impl Runner {
                 }
             }
         }
-    }
-
-    /// The ids of the spot check of `stretch` of the walk `session` (docs/spec/collect.md#spot-checks): a sample of its
-    /// missing known ids, from a read of the known ids of the stretch at the check (`relay_set`), so a walk holds none
-    /// of them between two checks. None with provenance `off`, which keeps no relay's ids.
-    async fn check_ids(
-        &self,
-        session: SessionId,
-        stretch: &Stretch,
-    ) -> Result<Vec<EventId>, bigbrotr_store::Error> {
-        let Some(run) = self.runs.get(&session) else {
-            return Ok(Vec::new());
-        };
-        if !self.setup.provenance {
-            return Ok(Vec::new());
-        }
-        let (store, map) = (&self.parts.store, &self.parts.map);
-        let known = relay_set(store, map, stretch.window, run.relay, true).await?;
-        let map = super::admit::read_map(map);
-        let seed = self.spread.hash_one((session.0, stretch.window.t_from));
-        Ok(spot::missing_known(
-            &known,
-            stretch,
-            |id| Some(map.known_id(id)?.kind()),
-            seed,
-        ))
     }
 
     /// The actor ended a session. A NEG session that reconciled `ok` with wanted ids waits on them, and one that
@@ -1114,15 +1425,7 @@ impl Runner {
                 at_ms,
             })
             .collect();
-        if let Some(top) = run.unproved
-            && e.window.t_from < top
-        {
-            // A stretch from `top` down was not checked: the walk covers only what lies above it.
-            e.window.t_from = top.min(e.window.t_to);
-            if e.status == Status::Ok {
-                e.status = Status::Interrupted;
-            }
-        }
+        self.parts.hub.cut_unproved(&mut e);
         let covered = !e.window.is_empty();
         if matches!(
             e.status,
@@ -1200,8 +1503,11 @@ impl Runner {
         }
         let clock = unix_s(now);
         for w in &mut self.windows {
-            if w.window.contains(run.window.t_from) && w.relays.remove(&run.relay) {
-                w.idle_since = clock;
+            if w.window.contains(run.window.t_from) {
+                w.ending.push(session);
+                if w.relays.remove(&run.relay) {
+                    w.idle_since = clock;
+                }
             }
         }
     }
@@ -1445,14 +1751,68 @@ impl Runner {
     }
 }
 
+/// Answers the spot checks of the walks (docs/spec/collect.md#spot-checks), one at a time in the order they come, on a
+/// task beside the runner: a walk holds what is left of a page reservation until it has its answer, so the answer waits
+/// for no plan step and no end of a session (docs/spec/flow.md#idle-pools).
+struct Checker {
+    store: Arc<Store>,
+    hub: Hub,
+    map: SharedMap,
+    actors: Actors,
+    provenance: bool,
+    spread: RandomState,
+}
+
+impl Checker {
+    /// Runs until the runner ends it.
+    async fn run(self, mut checks: mpsc::UnboundedReceiver<SpotCheck>) {
+        while let Some(check) = checks.recv().await {
+            let ids = match self.ids(&check).await {
+                Ok(ids) => ids,
+                Err(e) => {
+                    // Nothing tested proves nothing: the walk covers no part of this stretch or below it. The walk
+                    // goes on, as no answer fails the check but a served id.
+                    let top = check.stretch.window.t_to;
+                    self.hub.unproved(check.session, top);
+                    let why = "known ids not read; the walk covers nothing from here down";
+                    tracing::warn!(error = %e, session = check.session.0, top, "{why}");
+                    Vec::new()
+                }
+            };
+            // No actor: its relay left the registry, and its stop ends the walk.
+            if let Some(h) = read_actors(&self.actors).get(&check.relay) {
+                h.check(check.session, ids);
+            }
+        }
+    }
+
+    /// The ids of a spot check: a sample of the missing known ids of its stretch, from a read of the known ids of the
+    /// stretch at the check (`relay_set`), so a walk holds none of them between two checks. None with provenance
+    /// `off`, which keeps no relay's ids.
+    async fn ids(&self, check: &SpotCheck) -> Result<Vec<EventId>, bigbrotr_store::Error> {
+        if !self.provenance {
+            return Ok(Vec::new());
+        }
+        let window = check.stretch.window;
+        let known = relay_set(&self.store, &self.map, window, check.relay, true).await?;
+        let map = super::admit::read_map(&self.map);
+        let seed = self.spread.hash_one((check.session.0, window.t_from));
+        Ok(spot::missing_known(
+            &known,
+            &check.stretch,
+            |id| Some(map.known_id(id)?.kind()),
+            seed,
+        ))
+    }
+}
+
 /// The spans that `relay_set` reads `window` in, in order: each `KNOWN_READ_S` long, or 1/`KNOWN_READS` of a longer
 /// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. Every month is read by days, so a
 /// read holds the ids of one day; the window before 2020 (`plan::month`), 18,262 days that hold 1,026,522 ids in the
 /// corpus, fewer than its worst day, is read in 32 spans: a read for each day kept the runner on empty reads for
 /// most of a minute.
 fn read_spans(window: Window) -> impl Iterator<Item = Window> {
-    let length = window.t_to.saturating_sub(window.t_from);
-    let span = KNOWN_READ_S.max(length.div_ceil(KNOWN_READS));
+    let span = read_length(window);
     let mut from = window.t_from;
     std::iter::from_fn(move || {
         (from < window.t_to).then(|| {
@@ -1467,11 +1827,35 @@ fn read_spans(window: Window) -> impl Iterator<Item = Window> {
     })
 }
 
+/// The length of each of `read_spans`, but the last.
+fn read_length(window: Window) -> u64 {
+    let length = window.t_to.saturating_sub(window.t_from);
+    KNOWN_READ_S.max(length.div_ceil(KNOWN_READS))
+}
+
+/// The most that sessions in the open window `w` read beside it at once: two reads of `relay_set`, one for the start of
+/// a session and one for a spot check, each with the list of the densest span of `density`.
+fn beside(density: &[(Window, u64)], w: Window) -> u64 {
+    let length = read_length(w);
+    let starts = density
+        .iter()
+        .flat_map(|(d, _)| [d.t_from, d.t_to.saturating_sub(length)]);
+    let densest = starts
+        .map(|t| {
+            let t_from = t.clamp(w.t_from, w.t_to);
+            let t_to = w.t_to.min(t_from.saturating_add(length));
+            plan::load(density, Window { t_from, t_to })
+        })
+        .max()
+        .unwrap_or(0);
+    (densest / (ENTRY + LISTED) * LISTED).saturating_mul(2)
+}
+
 /// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: its local set,
 /// from one read of each span of `read_spans`, which closes at once. A read holds every id of its span, of any relay,
-/// until it returns (48 B each, docs/spec/collect.md#dedupe-map), one read at a time, as the runner is one task; the
-/// set holds 40 B per id of the relay. The ids enter the map, where the plan's window that covers them keeps them
-/// anyway. With provenance `off`: every id of the window.
+/// until it returns (48 B each, docs/spec/collect.md#dedupe-map), one read at a time: at most two run at once, one of
+/// the runner and one of its `Checker`. The set holds 40 B per id of the relay. The ids enter the map, where the
+/// plan's window that covers them keeps them anyway. With provenance `off`: every id of the window.
 async fn relay_set(
     store: &Store,
     map: &SharedMap,
@@ -1575,6 +1959,18 @@ fn held_back<T: Copy>(
         stored.extend(ends.iter().copied());
     }
     pending.retain(|_, ends| !ends.is_empty());
+}
+
+/// The window of one second.
+fn second(t: u64) -> Window {
+    Window {
+        t_from: t,
+        t_to: t.saturating_add(1),
+    }
+}
+
+fn count(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 fn e_is_neg(class: Class) -> bool {

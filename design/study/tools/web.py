@@ -36,8 +36,17 @@ def code(s):
 
 
 # ---------------------------------------------------------------- values
+# An instant says UTC and never Z (a visitor does not know Z). The words " UTC" stand after the mono value, in the
+# text face; a column of instants says UTC once, in its head (table()).
+UTC_MARK = '<span class="unit utc">&nbsp;UTC</span>'
+TIME_Z = re.compile(r"(?:\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z")
+
+
 def d(v):
-    """A stored or measured value in the mono face; it never breaks."""
+    """A stored or measured value in the mono face; it never breaks. An instant written with Z (as the API has it)
+    is printed in the form of the pages: 10:41:04 UTC."""
+    if isinstance(v, str) and TIME_Z.fullmatch(v):
+        return at(v)
     return f'<span class="d">{v}</span>'
 
 
@@ -54,9 +63,10 @@ def q(v, unit):
 
 
 def big(v):
-    """A large number: 24.2 M, 1.28 G; the exact value in the title (web.md#conventions)."""
+    """A rounded count for people: 24.2 M, then 1.28 billion, on every page (G stands only with bytes). The exact
+    value is in the title."""
     if v >= 1e9:
-        s, u = f"{v / 1e9:.2f}", "G"
+        s, u = f"{v / 1e9:.2f}", "billion"
     elif v >= 1e6:
         s, u = f"{v / 1e6:.1f}", "M"
     else:
@@ -80,14 +90,18 @@ def day(s):
 
 
 def at(s):
-    """An absolute time, UTC: 2026-11-28 14:03:11Z, as web.md#conventions writes it."""
+    """An instant: 2026-11-28 14:03:11 UTC, or 14:03 UTC for a time of the day of the page. It is written with
+    the seconds or the milliseconds that were measured, and it says UTC, never Z. A date alone is a day."""
+    s = s.removesuffix("Z")
     date, _, time = s.partition(" ")
-    return f'<span class="d"><span class="nowrap">{date}</span> {time}</span>' if time else day(date)
+    if time:
+        return f'<span class="d"><span class="nowrap">{date}</span> {time}</span>{UTC_MARK}'
+    return f'<span class="d nowrap">{date}</span>{UTC_MARK}' if ":" in date else day(date)
 
 
 def asof(dt=None):
-    """The one form of "as of"."""
-    return at(f"{dt or S.AS_OF:%Y-%m-%d %H:%M:%S}Z")       # web.md#conventions: 2026-11-28 14:03:11Z
+    """The one form of "as of": to the minute, in UTC."""
+    return at(f"{dt or S.AS_OF:%Y-%m-%d %H:%M}")
 
 
 def ident(v):
@@ -216,6 +230,175 @@ def figs(items, label="In short", source=None):
     return out + (f'\n<div class="figs-src">{source}</div>' if source else "")
 
 
+def change(share, period=None, before=None):
+    """The change line: the sign in ink, the percent, "on", the period before and its value, so the percent can be
+    checked. No colour: more is not good or bad here. share: now over before, less 1 (0.04 is +4.0 %). With no
+    period (a column whose head names it): the sign and the percent."""
+    up = share >= 0
+    sign = signs.use("arrow-up" if up else "arrow-down", "ink") + f'<span class="sr">{"up" if up else "down"} </span>'
+    tail = f' on {period} <span class="nowrap">({before})</span>' if period else ""
+    return f'<span class="chg">{sign}{pct(abs(share))}{tail}</span>'
+
+
+def change_none(period, before, why="low coverage"):
+    """The line of a change that is not printed: one of the two months is flagged low coverage, so the difference is
+    mostly the collector. The value of the period before stands with the flag, and no percent."""
+    return f'{period}: {before}, {a("/coverage", why)}'
+
+
+def tiles(items, label="The headline numbers"):
+    """Tiles: a figure with its change line and a small series (the home, a statistics page, a kind page).
+    items: dicts with label, num, lines (up to two lines under the number: the change, then one more), spark (the
+    name of a spark chart), flag (words beside the number, as "low coverage")."""
+    cells = []
+    for t in items:
+        num = t["num"].replace('</span> <span class="unit">', '</span><span class="unit">&nbsp;')
+        flag = f'<span class="flag-w">{t["flag"]}</span>' if t.get("flag") else ""
+        sp = f'<span class="tile-s">{chart(t["spark"])}</span>' if t.get("spark") else ""
+        lines = "".join(f'<p class="fig-sub">{x}</p>' for x in t.get("lines", []))
+        cells.append(f'<div><p class="fig-label">{t["label"]}</p><p class="fig-num">{num}{flag}{sp}</p>{lines}</div>')
+    k = f" n{len(items)}" if len(items) != 4 else ""            # six tiles: two rows of three; fewer than four: one row
+    return f'<div class="figs tiles{k}" role="group" aria-label="{esc(label)}">' + "".join(cells) + "</div>"
+
+
+def ranked(head, rows, rest=None, size=""):
+    """A ranked list: the position and the name, the value, the share with a bar, the change or the position before.
+    head: (name, value, change) column heads. rows: (name, value, share, change); rest: the same for the last row,
+    "others", which has no position. The bar of the largest share fills its cell."""
+    top = max(r[2] for r in rows)
+    def bar(share):
+        return (f'<svg class="ch ch-rankbar" width="100%" height="8" aria-hidden="true">'
+                f'<rect x="0" y="0" width="{share / top * 100:.2f}%" height="8" class="bar"/></svg>')
+    body = [[f'<span class="pos d">{i}</span> {nm}', v, pct(sh), bar(sh), ch or ""] for i, (nm, v, sh, ch) in enumerate(rows, 1)]
+    if rest:
+        nm, v, sh, ch = rest
+        body.append([f'<span class="pos"></span> {nm}', v, pct(sh), bar(sh), ch or ""])
+    cols = [C(head[0]), C(head[1], "num", r=True, k=""), C("Share", "num"), C("", cls="barc hide-n", k=""), C(head[2])]
+    return table(cols, body, form="list", size=size, extra_cls="ranked")
+
+
+def entries(items):
+    """The entry points of the home: a row of links, each "Place: what it is for"."""
+    links = "".join(f'<a href="{esc(href(path))}"><b>{place}</b>{(": " + words) if words else ""} {signs.use("arrow-right")}</a>'
+                    for place, words, path in items)
+    return f'<nav class="entries" aria-label="Where to go">{links}</nav>'
+
+
+def crumb(items):
+    """Where the page is, in one line over its title: "Statistics › Spread and dependence". items: (words, path)."""
+    return ('<nav class="back" aria-label="Where this page is">'
+            + " › ".join(f'<a href="{esc(href(path))}">{words}</a>' for words, path in items) + "</nav>")
+
+
+def factsheet(groups):
+    """The fact sheet of a thing: groups of facts, each a name and its lines. Built from dl.facts: the name of the
+    group is the key, its lines are the value. groups: (name, [line, ...]); a line is words with its values."""
+    out = ['<dl class="facts sheet">']
+    for name, rows in groups:
+        out.append(f'<dt>{name}</dt><dd class="w"><ul>' + "".join(f"<li>{r}</li>" for r in rows) + "</ul></dd>")
+    return "".join(out) + "</dl>"
+
+
+def session(sid):
+    """A session is written "session 81388120": the number as stored, no sign and no separators."""
+    return d(str(sid).replace("#", "").replace(",", ""))
+
+
+def provisional(*questions):
+    """The mark of a part whose document is an accepted question of the statistics plan and is not in api.md yet:
+    an HTML comment in front of the part, <!-- fields provisional: q-108 -->. A reader of the page does not see it;
+    the builder of the page does."""
+    return f"<!-- fields provisional: {', '.join(questions)} -->"
+
+
+def presets(items, label="Ready filters"):
+    """Preset links: a row of links above the filters, each a filter that a reader would not build alone. On a phone
+    it is one row that scrolls. items: (words, path)."""
+    links = "".join(f'<a href="{esc(href(path))}">{words}</a>' for words, path in items)
+    return f'<nav class="presets" aria-label="{esc(label)}" data-scroll-row>{links}</nav>'
+
+
+def fold(summary, body, cls="", open_=False):
+    """A disclosure under a block: one line that opens (details.fold of base.css). body: HTML."""
+    return (f'<details class="fold{(" " + cls) if cls else ""}"{" open" if open_ else ""}><summary>{summary}</summary>'
+            f'<div class="fold-b">{body}</div></details>')
+
+
+def how(paras, title="How it is counted", more=None):
+    """"How it is counted": the definition, the time axis, what is left out, why two installations differ. One click
+    away, closed: it is read once by the reader who needs it. paras: sentences, or (term, words) pairs, which make
+    a list of definitions ("What the columns count"). more: a last line with a link to the method."""
+    if paras and isinstance(paras[0], tuple):
+        body = "<dl>" + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in paras) + "</dl>"
+    else:
+        body = "".join(f"<p>{x}</p>" for x in paras)
+    return fold(title, body + (f'<p class="more">{more}</p>' if more else ""), cls="how")
+
+
+def use_numbers(cite_text, link=None, link_note=None, json=None, csv=None, sql=None, sql_doc=None, cli=None, bid="use"):
+    """"Use these numbers": the cite line (one click selects it), the permalink with the cut or the sentence of a
+    table that keeps only its last state, the files, the SQL, the command. The block of a statistics page that a
+    researcher scrolls to."""
+    groups = cite_text.split(" · ")
+    groups = [g + " ·" if i < len(groups) - 1 else g for i, g in enumerate(groups)]
+    line = " ".join(f'<span class="nowrap">{esc(g)}</span>' if len(g) <= 34 else unbroken(esc(g)) for g in groups)
+    rows = [("Cite", f'<p class="cite-s"><code>{line}</code></p><span class="note">One click selects the whole line.</span>')]
+    if link:
+        rows.append(("Link", f'<a href="{esc(link)}"><code>{wbr(link)}</code></a>'
+                             + (f'<span class="note">{link_note}</span>' if link_note else "")))
+    elif link_note:
+        rows.append(("Link", f'<span class="say">{link_note}</span>'))
+    files = ([f'<a href="{esc(json)}">JSON</a>'] if json else []) + ([f'<a href="{esc(csv)}">CSV</a>'] if csv else [])
+    if files:
+        rows.append(("Files", SEP.join(files)))
+    if sql_doc:
+        rows.append(("SQL", f'<a href="{doc(sql_doc)}">the recipe in the documentation</a>'))
+    elif sql:
+        rows.append(("SQL", f'<details><summary>the query</summary><pre class="code"><code>{esc(sql)}</code></pre></details>'))
+    if cli:
+        rows.append(("Terminal", f'<code class="cmd">{unbroken(esc(cli))}</code>'))
+    body = '<dl class="facts use">' + "".join(f'<dt>{k}</dt><dd class="w">{v}</dd>' for k, v in rows) + "</dl>"
+    return block(bid, "Use these numbers", body)
+
+
+def presence_meter(served, announced, absent, unknown, label=None):
+    """The presence meter of an event: four parts in the forms of the lens. Served solid, announced half, absent
+    outline, unknown hatch. It shows at once how much is unknown; the counts stand in the line over it."""
+    total = served + announced + absent + unknown
+    label = label or (f"Of {total:,} collected relays: served {served:,}, announced {announced:,}, absent {absent:,}, "
+                      f"unknown {unknown:,}")
+    return meter([(served, "ok", f"served by {served:,}"), (announced, "open", f"announced by {announced:,}"),
+                  (absent, "none", f"absent at the last check on {absent:,}"), (unknown, "unknown", f"unknown on {unknown:,}")],
+                 label, cls="presence")
+
+
+def tick(name, value, words, checked=False):
+    """A box to tick in a table row, with its label (the relay it names): a field of a GET form, so it needs no
+    script. The label is the target: 24 px at least."""
+    return (f'<label class="tick"><input type="checkbox" name="{esc(name)}" value="{esc(value)}"{" checked" if checked else ""}>'
+            f'<span class="sr">{words}</span></label>')
+
+
+def compare(heads, groups, label="Compared"):
+    """The compare table: one column per thing, one row per fact, the rows in named groups; the first column stays
+    while the table scrolls. heads: the cells of the head row after the first. groups: (name, [(fact, [cell, ...])])."""
+    out = [f'<div class="scroll-x" tabindex="0"><table class="tbl dense cmp" aria-label="{esc(label)}"><thead><tr><th>Fact</th>'
+           + "".join(f"<th>{h}</th>" for h in heads) + "</tr></thead>"]
+    for name, rows in groups:
+        out.append(f'<tbody><tr class="grp"><th scope="rowgroup" colspan="{len(heads) + 1}">{name}</th></tr>')
+        for fact, cells in rows:
+            out.append(f'<tr><th scope="row">{fact}</th>' + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
+        out.append("</tbody>")
+    return "".join(out) + "</table></div>"
+
+
+def answer(lines, source=None, label="The answer in short"):
+    """The lines of answer under a title: what the page says first, in sentences (the event page has three; the relay
+    page one; the author page three)."""
+    return (f'<section class="answer" aria-label="{esc(label)}">' + "".join(f"<p>{x}</p>" for x in lines)
+            + (source or "") + "</section>")
+
+
 def facts(rows, cls=""):
     """A list of facts: (key, value[, note]). A value of words is marked with words=True by a 4th item."""
     out = [f'<dl class="facts{(" " + cls) if cls else ""}">']
@@ -311,23 +494,38 @@ def filters(rows, label="Filters"):
     return "".join(out)
 
 
-def pager(left, next_path=None, prev_path=None, next_text="Next page"):
-    """Pages by cursor, never by number."""
+def pager(left, next_path=None, prev_path=None, next_text="Next page", first_path=None, sizes=None):
+    """Pages by cursor, never by number. first_path: on every page after the first, "First page": a reader who opens a
+    shared link to a later page has a way back to the start. sizes: the page sizes as links, (rows, path, current)."""
     r = ""
+    if sizes:
+        r += ('<span class="sizes">' + SEP.join(
+            f'<a href="{esc(path)}"{" aria-current=\"true\"" if cur else ""}>{d(rows)}</a>' for rows, path, cur in sizes) + " rows</span>")
+    if first_path:
+        r += f'<a class="btn" href="{esc(first_path)}">First page</a>'
     if next_path:
-        r = f'<a class="btn" href="{esc(next_path)}">{next_text} {signs.use("arrow-right")}</a>'
-    return f'<div class="pager"><span>{left}</span>{r}</div>'
+        r += f'<a class="btn" href="{esc(next_path)}">{next_text} {signs.use("arrow-right")}</a>'
+    return f'<div class="pager"><span>{left}</span>' + (f'<span class="pager-r">{r}</span>' if r else "") + "</div>"
 
 
-def tabs(items):
-    """Sub-views of one thing, each a URL: (text, path, current, count)."""
-    out = ['<nav class="tabs" aria-label="Views">']
+def tabs(items, label="Views"):
+    """Sub-views of one thing, each a URL: (text, path, current, count). label: the name of the landmark; a page with
+    two rows of tabs names each (the tabs of Relays, the views of the list)."""
+    out = [f'<nav class="tabs" aria-label="{esc(label)}">']
     for text, path, current, count in items:
         cur = ' aria-current="page"' if current else ""
         cnt = f'<span class="d">{count}</span>' if count is not None else ""
         out.append(f'<a href="{esc(href(path))}"{cur}>{text}{cnt}</a>')
     out.append("</nav>")
     return "".join(out)
+
+
+def meter(parts, label, cls=""):
+    """The one meter (base.css): parts (value, class, title). The share of a part is in its classes (fmt.share_cls):
+    the page holds no style attribute. A part of 0 is not drawn."""
+    total = sum(v for v, _, _ in parts)
+    bar = "".join(f'<i class="{(c + " " + fmt.share_cls(v, total)).strip()}" title="{esc(t)}"></i>' for v, c, t in parts if v)
+    return f'<div class="meter{(" " + cls) if cls else ""}" role="img" aria-label="{esc(label)}">{bar}</div>'
 
 
 def chart(name):
@@ -416,13 +614,18 @@ def form(action, fields, submit, method="get", extra=""):
             + f'<div class="f go"><button class="btn primary">{submit}</button>{extra}</div></form>')
 
 
-def ubox(value="", disabled=None, big=True):
-    """The universal box: any identifier goes to its page (GET /go?q=)."""
+BOX_WORDS = "Event id, npub, relay, kind or #hashtag"      # the placeholder of the box, in the bar and on the home
+
+
+def ubox(value="", disabled=None, big=True, label=None):
+    """The universal box: any identifier goes to its page (GET /go?q=). label: its words, shown over the field
+    (the home); a page that has the box under its own title keeps the label for a screen reader."""
     dis = " disabled" if disabled else ""
     v = f' value="{esc(value)}"' if value else ""
     note = f'<p class="hint">{disabled}</p>' if disabled else ""
-    return (f'<form class="ubox" action="/go" role="search" aria-label="Open from this page"><label class="sr" for="go-q">An identifier to open</label>'
-            f'<input class="field" id="go-q" name="q" type="search"{v}{dis} placeholder="Paste an event id, note1, nevent1, naddr1, npub1, nprofile1 or a relay URL" spellcheck="false" autocomplete="off">'
+    lab = (f'<label class="ubox-l" for="go-q">{label}</label>' if label else '<label class="sr" for="go-q">An identifier to open</label>')
+    return ((lab if label else "") + '<form class="ubox" action="/go" role="search" aria-label="Open from this page">' + ("" if label else lab)
+            + f'<input class="field" id="go-q" name="q" type="search"{v}{dis} placeholder="{BOX_WORDS}" spellcheck="false" autocomplete="off">'
             f'<button class="btn primary"{dis}>Go</button></form>{note}')
 
 
@@ -457,6 +660,22 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
     form="plain":   a small table of two or three columns that fits every width.
     rows: lists of cell HTML; a row may be a dict {"cells": [...], "id": "...", "sel": True, "cls": "..."}.
     """
+    # a column of instants says UTC once, in its head: its cells are the values alone (2026-11-28 14:03:11.412)
+    def cells_of_col(i):
+        return [(r.get("cells") if isinstance(r, dict) else r) for r in rows]
+    instant = re.compile(r'<span class="d[^>]*>(?:(?!</td>).)*?</span>' + re.escape(UTC_MARK), re.S)
+    utc = set()
+    for i, c in enumerate(cols):
+        held = [r[i] for r in cells_of_col(i) if r and i < len(r) and UTC_MARK in str(r[i])]
+        if held and all(instant.fullmatch(str(v).strip()) for v in held):
+            utc.add(i)
+    if utc:
+        cols = [C(**{**c.__dict__, "head": c.head if "UTC" in c.head else f'{c.head} <span class="unit">(UTC)</span>'})
+                if i in utc else c for i, c in enumerate(cols)]
+
+        def bare(r):
+            return [str(v).replace(UTC_MARK, "") if i in utc else v for i, v in enumerate(r)]
+        rows = [({**r, "cells": bare(r["cells"])} if r.get("cells") else r) if isinstance(r, dict) else bare(r) for r in rows]
     head = []
     for c in cols:
         num = " class=\"num\"" if c.kind == "num" else ""
@@ -500,7 +719,7 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
                 cl.append(c.cls)
             label = ""
             if form == "list" and i > 0 and (not c.r or c.k) and c.k != "":   # k="": no label; a right cell has one only by k
-                label = f' data-k="{esc(c.k if c.k is not None else re.sub("<[^>]+>", "", c.head).lower())}"'
+                label = f' data-k="{esc((c.k + (" (UTC)" if i in utc and "UTC" not in c.k else "")) if c.k is not None else re.sub("<[^>]+>", "", c.head).lower().replace("(utc)", "(UTC)"))}"'
             content = f'<span class="say">{v}</span>' if c.kind == "words" and v else v
             ca = f' class="{" ".join(cl)}"' if cl else ""
             cells.append(f"<td{ca}{label}>{content}</td>")
@@ -579,10 +798,13 @@ def key_cell(npub, name=False):
 
 
 # ---------------------------------------------------------------- the page
-PLACES = [("Relays", "/relays"), ("Events", "/events"), ("Coverage", "/coverage"), ("Statistics", "/stats"),
-          ("Map", "/map")]
+# Every reader: Relays, Events, Statistics, Coverage, About, and from v0.10 Rank. A token holder also: Status, Config.
+# About is the fixed place that says whose view a page is, so it is one click away from every page. "Relays by
+# country and network" (/map) is the second tab of Relays, not a place: the page is a ranked chart and two tables.
+PLACES = [("Relays", "/relays"), ("Events", "/events"), ("Statistics", "/stats"), ("Coverage", "/coverage"),
+          ("About", "/about")]
 OPERATOR_PLACES = [("Status", "/status"), ("Config", "/config")]
-# /rank arrives at v0.10 (web.md:75) and is not a public page (web.md:51): from then on it is a place after Statistics
+# /rank arrives at v0.10: from then on a place of every reader, after About
 RANK_PLACE, RANK_FROM = ("Rank", "/rank"), (0, 10)
 # a monitor-only installation (web.md#states): the places of collected data are shown, not linked, on every page
 MONITOR = "not collected: this installation runs only the census"
@@ -616,6 +838,10 @@ class Page:
     snapshot: str = None            # the demo snapshot (web.md#demo): its date; static files, no operator, no search
     store_down: bool = False        # ClickHouse does not answer: the documents of the page answer 503, so no link to them
     version: str = None             # a page of a later stage shows the version that brings it (analytics 0.8.0, search 0.9.0, rank 0.10.0)
+    identity: str = S.IDENTITY_NAME   # [identity] name: the context line of an anonymous reader names the installation ("" when not set)
+    footer_lines: list = dc_field(default_factory=list)   # more lines of the footer: a permalink of the page
+    description: str = None         # the share text of a public page (web.md#share): the numbers and the date, no content of strangers
+    share_title: str = None         # the whole title of a public page, when it is not "<title> · <installation>"
 
 
 def bar(p):
@@ -623,9 +849,8 @@ def bar(p):
     open only /login, so the bar holds the brand alone."""
     anon_private = not p.operator and not p.public and not p.snapshot
     places = [] if anon_private else list(PLACES) + (OPERATOR_PLACES if p.operator else [])
-    if (places and p.version and tuple(int(x) for x in p.version.split(".")[:2]) >= RANK_FROM
-            and (p.operator or not p.public)):
-        places.insert(places.index(("Statistics", "/stats")) + 1, RANK_PLACE)
+    if places and p.version and tuple(int(x) for x in p.version.split(".")[:2]) >= RANK_FROM:
+        places.insert(places.index(("About", "/about")) + 1, RANK_PLACE)
     links = []
     for label, path in places:
         cur = ' aria-current="page"' if p.place == label else ""
@@ -635,8 +860,8 @@ def bar(p):
             links.append(f'<a href="{esc(href(path))}"{cur}>{label}</a>')
     find = ""
     if not p.home and not p.own_box and not p.snapshot and not anon_private:
-        find = ('<form class="find" action="/go" role="search" aria-label="Open from the bar"><label class="sr" for="q">Event id, npub, naddr or relay URL</label>'
-                '<input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off">'
+        find = ('<form class="find" action="/go" role="search" aria-label="Open from the bar"><label class="sr" for="q">An event id, an npub, a relay, a kind or a hashtag to open</label>'
+                f'<input class="field" id="q" name="q" type="search" placeholder="{BOX_WORDS}" spellcheck="false" autocomplete="off">'
                 '<button>Go</button></form>')
     return ('<header class="bar"><div class="in">\n'
             f'  <a class="brand" href="{href("/")}"><svg></svg>BigBrotr</a>\n'
@@ -645,32 +870,38 @@ def bar(p):
 
 
 def context(p):
-    """The context line under the bar: version, configuration hash, data as of; the verdict for a token holder."""
+    """The context line under the bar. It says whose page this is, once, above the first number.
+
+    An anonymous reader in public mode: the name of the installation ([identity] name of /v1/meta), "a BigBrotr
+    installation", "data as of", and the link About. With no name set: "A BigBrotr installation". The version is
+    in the footer; the configuration hash is not shown (it is in the cite line and in /v1/meta).
+    A token holder: the version, the configuration hash, "data as of", the verdict, "log out"; a role that runs
+    another hash is named. An anonymous reader in private mode can open only /login: the line says "private mode"
+    and nothing of the installation."""
     when = p.as_of_words or f"data as of {p.as_of or asof()}"
-    cfg = S.CONFIG_OF.get(p.file) or (S.CONFIG_PUBLIC if p.public else S.CONFIG)    # access is a key of the file: a public instance has its own hash
-    # a role that runs another hash than the file says so (config.md: "file changed, not applied")
-    behind = S.CONFIG_BEHIND.get(p.file)
-    lag = f"{SEP}{behind[0]} runs {d(behind[1])}" if behind else ""
-    left = f'<span class="v">BigBrotr {d(p.version or S.VERSION)}{SEP}config {d(cfg)}{lag}{SEP}{when}</span>'
-    right = ""
     if p.operator:
+        cfg = S.CONFIG_OF.get(p.file) or (S.CONFIG_PUBLIC if p.public else S.CONFIG)    # access is a key of the file: a public installation has its own hash
+        # a role that runs another hash than serve is named (web.md#context)
+        behind = S.CONFIG_BEHIND.get(p.file)
+        lag = f"{SEP}{behind[0]} runs {d(behind[1])}" if behind else ""
+        left = f'<span class="v">BigBrotr {d(p.version or S.VERSION)}{SEP}config {d(cfg)}{lag}{SEP}{when}</span>'
         word = {"ok": "ok", "warn": "warn", "fail": "fail"}[p.verdict]
         reason = f" {d(p.verdict_reason)}" if p.verdict_reason else ""
         right = (f'<span class="who"><a class="verdict" href="{href("/status")}">status {lens("verdict", p.verdict, word)}{reason}</a>'
                  f'· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span>')
-    elif p.snapshot:
-        right = f'<span class="who"><b>snapshot of {day(p.snapshot)}, not live</b></span>'
-    elif p.public:
-        right = '<span class="who">public mode</span>'
+    elif p.public or p.snapshot:
+        name = f"<b>{esc(p.identity)}</b>{SEP}a BigBrotr installation" if p.identity else "A BigBrotr installation"
+        left = f'<span class="v">{name}{SEP}{when}{SEP}{a("/about", "About")}</span>'
+        right = f'<span class="who"><b>Snapshot of {day(p.snapshot)}, not live</b></span>' if p.snapshot else ""
     else:                               # a page served without a token in private mode
-        right = '<span class="who">private mode</span>'
+        left, right = '<span class="v">A BigBrotr installation</span>', '<span class="who">private mode</span>'
     return f'<section class="ctx" aria-label="This installation and its data"><div class="wrap">{left}{right}</div></section>'
 
 
 def wbr(url):
     """An address that may break only after ? and &: a value in it stays whole."""
     path, q_, rest = esc(url).partition("?")
-    # a path breaks after a slash, never at a hyphen inside a name (/v1/stats/active-authors)
+    # a path breaks after a slash, never at a hyphen inside a name (/v1/stats/authors-per-kind)
     path = "/".join(f'<span class="nowrap">{s}</span>' if "-" in s else s for s in path.split("/"))
     e = (path + q_ + rest).replace("?", "?<wbr>").replace("&amp;", "&amp;<wbr>")
     # a key=value pair never breaks inside its value (a month 2026-11 stays whole)
@@ -678,14 +909,27 @@ def wbr(url):
 
 
 def footer(p):
+    """The footer. First line: the version, "read-only", the access mode, the API reference, and for an anonymous
+    reader "operator login" (a bug report needs the version, so a visitor has it here). Then the JSON twin of the
+    page and its command, one line each. About is a place of the bar and a link of the context line."""
+    # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
+    anon_private = not p.operator and not p.public and not p.snapshot
     if p.snapshot:
-        lines = [f"<p><b>BigBrotr {d(p.version or S.VERSION)}</b>{SEP}snapshot of {day(p.snapshot)}, not live{SEP}static files made by "
-                 "<code>bigbrotr serve snapshot</code></p>"]
+        first = [f"<b>BigBrotr {d(p.version or S.VERSION)}</b>", f"snapshot of {day(p.snapshot)}, not live",
+                 "static files made by <code>bigbrotr serve snapshot</code>", f'<a href="{doc("api")}">API reference</a>']
     else:
         # the listen address is an operator fact: an anonymous page does not show it
-        served = f"{SEP}served by <code>serve</code> on {d(S.LISTEN)}" if p.operator else ""
-        lines = [f"<p><b>BigBrotr {d(p.version or S.VERSION)}</b>{SEP}read-only{served}"
-                 f"{SEP}{'public' if p.public else 'private'} mode</p>"]
+        first = [f"<b>BigBrotr {d(p.version or S.VERSION)}</b>", "read-only"]
+        if p.operator:
+            first.append(f"served by <code>serve</code> on {d(S.LISTEN)}")
+        first.append(f"{'public' if p.public else 'private'} mode")
+        if not anon_private:
+            first.append(a("/docs", "API reference"))
+        if not p.operator:
+            first.append(a("/login", "operator login"))
+    if p.footer_extra:
+        first.append(p.footer_extra)
+    lines = ["<p>" + SEP.join(first) + "</p>"]
     twin = []
     if isinstance(p.json, list):            # a page made from several documents names each one
         twin.append("made from " + ", ".join(f'<code>{wbr(j)}</code>' if p.store_down else
@@ -695,25 +939,16 @@ def footer(p):
         twin.append(f'this page as JSON: <a href="{esc(p.json)}"><code>{wbr(p.json)}</code></a>')
     if p.cli:
         twin.append(f"in a terminal: <code>{unbroken(esc(p.cli))}</code>")
+    twin += p.footer_lines
     # one line each, the whole width: an address and a command are mono values, not running text
     lines += [f'<p class="twin" data-check-skip="measure">{x}</p>' for x in twin]
-    # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
-    anon_private = not p.operator and not p.public and not p.snapshot
-    # a snapshot holds only the aggregate pages (web.md#demo): its footer points to the project site, not to /about
-    ends = ([] if anon_private else
-            [f'<a href="{doc("api")}">API reference</a>'] if p.snapshot else
-            [a("/about", "About this installation"), a("/docs", "API reference")])
-    if not p.operator and not p.snapshot:
-        ends.append(a("/login", "operator login"))
-    if p.footer_extra:
-        ends.append(p.footer_extra)
-    lines.append("<p>" + SEP.join(ends) + "</p>")
     lines.append('<p class="specimen">Specimen: every number on this page is a mockup.</p>')
     return '<footer class="foot-web"><div class="wrap">\n  ' + "\n  ".join(lines) + "\n</div></footer>"
 
 
-THEME_SCRIPT = ('<script>/* specimen only: lets a frame force a theme; the product has no script */'
-                'var t=new URLSearchParams(location.search).get("theme");if(t)document.documentElement.dataset.theme=t</script>')
+# specimen only: lets a frame of web.html force a theme (system/theme.js); the product has no such script. It is a
+# file, never text in the page: the content security policy of the product allows script-src 'self' only.
+THEME_SCRIPT = '<script src="../system/theme.js"></script>'
 
 
 def snapshot_body(p):
@@ -732,17 +967,53 @@ def nip_whole(body):
     parts = re.split(r"(<pre[\s\S]*?</pre>|<[^>]+>)", body)
     body = "".join(s if s.startswith("<") else re.sub(r"\bNIP-(\d{2,3})\b", r'<span class="nowrap">NIP-\1</span>', s)
                    for s in parts)
-    # a short command or setting in a sentence stays on one line ("docker compose restart collect", since = "all")
+    # a short command or setting in a sentence stays on one line ("bigbrotr config check", since = "all")
     return re.sub(r"<code>([^<]{1,32})</code>",
                   lambda m: f'<code class="nowrap">{m.group(1)}</code>' if " " in m.group(1) else m.group(0), body)
+
+
+def share(p, title):
+    """What a public page gives to a program that draws a link: the title, one sentence with the numbers and the
+    date, one card. No content of strangers (no text of an event, no profile name, no NIP-05 name): ids, kinds,
+    counts and dates only. A page served with a token, and every page in private mode, has none of it."""
+    if not p.public or p.operator or p.snapshot or p.status != 200:
+        return ""
+    desc = p.description or f"{p.title}, as {p.identity or 'a BigBrotr installation'} sees it. Data as of {S.AS_OF:%Y-%m-%d}."
+    url = S.ORIGIN + p.route
+    # one URL per thing: the canonical link has no parameter that only changes the view
+    canonical = S.ORIGIN + re.sub(r"[?&](?:view|limit|cursor|sort|tables|refresh)=[^&]*", "", p.route)
+    tags = [f'<link rel="canonical" href="{esc(canonical)}">',
+            f'<meta name="description" content="{esc(desc)}">',
+            f'<meta property="og:title" content="{esc(title)}">', f'<meta property="og:description" content="{esc(desc)}">',
+            '<meta property="og:type" content="website">', f'<meta property="og:url" content="{esc(url)}">',
+            f'<meta property="og:site_name" content="{esc(p.identity or "BigBrotr")}">',
+            f'<meta property="og:image" content="{S.ORIGIN}/static/social-card.png">']
+    return "\n".join(tags) + "\n"
+
+
+# What a crawler may keep (web.md#crawlers). In private mode nothing. In public mode the aggregate pages can be indexed;
+# the pages of events, event lists, authors, the search and the resolver carry noindex: a crawler would walk hundreds
+# of millions of pages against the anonymous budget, and a search engine keeps a page after its event was deleted.
+NOINDEX_ROUTES = ("/events", "/authors", "/search", "/go", "/rank", "/status", "/config", "/login")
+
+
+def robots(p):
+    if not p.public or p.operator:
+        return '<meta name="robots" content="noindex, nofollow">\n'
+    if p.route.startswith(NOINDEX_ROUTES) or p.status != 200:
+        return '<meta name="robots" content="noindex">\n'
+    return ""
 
 
 def render(p):
     head_script = THEME_SCRIPT
     status_js = '\n<script src="../system/status.js" defer></script>' if p.script else ""
+    # the thing first, then the installation: a tab and a shared link name both
+    named = p.public and not p.operator and p.identity
+    title = p.share_title or f"{p.title} · {p.identity if named else 'BigBrotr'}"
     return ("<!doctype html>\n<html lang=\"en\">\n<head>\n" + head_script + "\n"
             '<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-            f"<title>{esc(p.title)} · BigBrotr</title>\n" + '<link rel="stylesheet" href="../system/bigbrotr.css">'
+            f"<title>{esc(title)}</title>\n" + robots(p) + share(p, title) + '<link rel="stylesheet" href="../system/bigbrotr.css">'
             + status_js + "\n</head>\n<body>\n"
             '<a class="skip" href="#main">Skip to content</a>\n'
             + bar(p) + "\n" + context(p) + "\n"
@@ -754,3 +1025,17 @@ def keyboard_scroll(html):
     """A box that can scroll sideways (pre.code, pre.term, .scroll-x) takes the focus (tabindex 0), so that the
     arrow keys scroll it; its focus ring is the ring of every control."""
     return re.sub(r'<(pre|div) class="((?:code|term|scroll-x)\b[^"]*)"(?![^>]*tabindex)', r'<\1 class="\2" tabindex="0"', html)
+
+
+# ---------------------------------------------------------------- helpers of one group of pages
+# Each group adds its helpers between its two lines; a helper that two groups need moves up, to the parts above.
+# group event: the event page and the event list
+# end of group event
+# group author: the author page
+# end of group author
+# group stats: the statistics index, the question pages, the headline numbers
+# end of group stats
+# group operator: status, configuration, about, login
+# end of group operator
+# group new: compare, kinds, the map tab, the error pages
+# end of group new

@@ -17,7 +17,7 @@ After the freeze, a change to the key of `sightings` at the size below rewrites 
 | What | Settled from | Frozen at | Gate: fast at the settle; long at v1.0 | Size at the last row of the train |
 |---|---|---|---|---|
 | The set of engines: ClickHouse 26.8 holds the record and answers reads; PostgreSQL 18 coordinates | v0.1 | v1.0 tag | settle: engine probe (done) | 4.8 to 14.4 TB in ClickHouse at 10 G events (estimate); megabytes in PostgreSQL |
-| `events`: columns, types, key `(kind, pubkey, created_at, id)`, `level` values `meta = 10`, `lean = 20`, `full = 30`, version rule `65536 × level + (65535 − ins)` | tag `0.10.0` | v1.0 tag | settle: key and version rule measured on the test corpus; load test row 0 (no copy lost, none extra); the independent live oracle of v0.1 | 10 G rows, 2.8 to 11.5 TB; a rewrite takes about 8.5 h plus 14.3 h of merge (estimate from 328,600 rows/s measured) |
+| `events`: columns, types, key `(kind, pubkey, created_at, id)`, `level` values `meta = 10`, `lean = 20`, `full = 30`, version rule `65536 × level + (65535 − ins)`; of a lowered row (`lowered = 1`) `16777216 + 65536 × (255 − level) + (65535 − ins)` | tag `0.10.0` | v1.0 tag | settle: key and version rule measured on the test corpus; load test row 0 (no copy lost, none extra); the independent live oracle of v0.1 | 10 G rows, 2.8 to 11.5 TB; a rewrite takes about 8.5 h plus 14.3 h of merge (estimate from 328,600 rows/s measured) |
 | `sightings`: columns, types, key `(created_at, id, relay, method, src)`; `relay` is the address that produced the row; one time per sighting (`first_seen`, ms); `method` values; `src` (`0` local, `N` an import run) | tag `0.10.0` | v1.0 tag | settle: as above, plus the oracle's history part: every `ok` session over 20 real relays of 5 software families holds every id that an independent paged `REQ` returns | 97 to 231 G rows, 0.7 to 1.6 TB; a rewrite takes about 8.1 h plus the merge (estimate from 3.32 M rows/s measured) |
 | `ins`: the first insert day (UTC) of a row, in `events` and `sightings`; time units: `created_at` UInt64 seconds, `first_seen` DateTime64(3) | tag `0.10.0` | v1.0 tag | settle: replay tests r1 to r3 (measured) | every statistic, export delta and rebuild selects by it |
 | The meaning and statuses of `sessions` (with `inconsistent`, `remote_ids`); the presence rule (unknown is not zero) with the `restricted` set (kinds 4, 1059, 78, 30078) | tag `0.10.0` | v1.0 tag | settle: the oracle's history part; NIP-77 against real relays | every coverage and absence answer |
@@ -35,7 +35,7 @@ flowchart LR
   subgraph PG[PostgreSQL: coordination]
     relay[relay / host / endpoint / candidate] --- cursor[cursor]
     batch[batch: one row per acknowledged epoch] --- derived[derived: checkpoint per table]
-    wanted[wanted] --- job[job] --- gov[governor / relay_status] --- inv[invariant_day / repeats]
+    wanted[wanted / wanted_count] --- job[job] --- gov[governor / relay_status] --- inv[invariant_day / repeats]
   end
   subgraph REC[ClickHouse record, fsync]
     events[(events)] --> sightings[(sightings)]

@@ -186,9 +186,10 @@ struct Month {
 
 /// `bigbrotr maintain rebuild <table>`: a locator built again from `events` by `ops::rebuild::run`, which takes the job
 /// lock `rebuild:<table>` and waits for the governor before each month; a line per month as it ends, then the last
-/// line. `--drop-removed` changes only a statistics table (v0.4): a locator is built from the record as it is, so the
-/// flag changes nothing for it.
-pub(crate) fn rebuild(table: &str, out: &Out) -> u8 {
+/// line. With collect stopped the wait is a governor tick of its own under `disk_free_min` of the file of `-c`, so
+/// without that value the command is refused. `--drop-removed` changes only a statistics table (v0.4): a locator is
+/// built from the record as it is, so the flag changes nothing for it.
+pub(crate) fn rebuild(table: &str, global: &Global, out: &Out) -> u8 {
     // The name first, so a record table or an unknown name reaches no engine and changes nothing.
     let tbl = match rebuild::locator(table) {
         Ok(tbl) => tbl,
@@ -201,6 +202,20 @@ pub(crate) fn rebuild(table: &str, out: &Out) -> u8 {
             .print(out);
         }
     };
+    let Some(file) = crate::file_of_store(global, config::seeds::Seeds::load()) else {
+        return Failure::config(
+            "maintain rebuild does not start".into(),
+            "maintain rebuild needs disk_free_min of [resources], and the configuration file was not read or did not \
+             pass its check"
+                .into(),
+            vec![
+                "run it with the file of this install: -c <file> or BIGBROTR_CONFIG; bigbrotr config check -c <file> \
+                 names its errors"
+                    .into(),
+            ],
+        )
+        .print(out);
+    };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -209,7 +224,7 @@ pub(crate) fn rebuild(table: &str, out: &Out) -> u8 {
     out.step(|_| format!("{table}{DOT}from events, one created_at month at a time\n"));
     let ran = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
-        rebuild::run(&store, tbl, &mut |m: &MonthDone| {
+        rebuild::run(&store, tbl, file.disk_free_min, &mut |m: &MonthDone| {
             out.step(|style| month_line(&m.month, m.ms, style));
         })
         .await

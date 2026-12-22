@@ -186,11 +186,11 @@ def off_page():
             + index_line("disabled")
             + W.notice("note", "Search off",
                        "This installation keeps no text index (<code>[search] enabled = false</code>), so no search runs "
-                       "here. The box at the top opens any event, author or relay by its identifier, in the forms below.",
+                       "here. The box at the top opens an event, an author, a relay or a kind by its identifier, in the forms below.",
                        f"A substring search over content runs in SQL: {recipe_link()}, always with a kind and a time "
                        "range.",
-                       ways=["[search] enabled = true", "bigbrotr config check", "bigbrotr config env",
-                             "docker compose up -d", "docker compose restart maintain"],
+                       ways=["[search] enabled = true", "bigbrotr config check",
+                             "bigbrotr config env && docker compose up -d"],
                        last="Then the <code>maintain</code> role builds the text index in the background; until it "
                             "is ready this page says “text index building” with its progress.")
             + W.block("forms", "The forms the box takes", tbl, aside="<code>nsec1…</code> is refused, never stored",
@@ -227,10 +227,10 @@ def over_budget_page():
 def empty_query_page():
     # the field note is the error; its answer follows it, before the grammar (the form of login-refused: no JSON block)
     body = (head("", invalid="Type at least one word. An empty query is refused.",
-                 answer=http_line(422, "invalid-filter", "<code>errors[]</code> names <code>search</code>"))
+                 answer=http_line(422, "search-unavailable", "<code>errors[]</code> names <code>search</code>"))
             + index_line("ready"))
     return W.Page("search-empty-query.html", "/search?q=", "Search: empty query", body, json=api(""), status=422,
-                  state="422 invalid-filter: a query that gives no token, refused, with the field marked")
+                  state="422 search-unavailable: a query that gives no token, refused, with the field marked")
 
 
 def no_results_page():

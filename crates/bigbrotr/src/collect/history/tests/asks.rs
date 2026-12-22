@@ -246,6 +246,101 @@ async fn refused_size_window_goes_to_req() {
     assert_eq!(sighted, hex_ids(&events));
 }
 
+// scheduler::refused_size_window_asked_in_the_hold (#2164). Property: while the governor holds new NIP-77 sessions
+// (`neg` is `hold`), a NIP-77 relay still gets the paged `REQ` of its `refused_size` window, which covers it, and no
+// NEG session. A NIP-77 replay relay holds 10 events near the top of a window that it refused for its size before this
+// start (its `neg` row, written by the test); `since` is 2023-11-01, so November below that window needs NIP-77 and
+// waits. Two `wanted` rows of a relay with no actor, which no sweep takes away, keep the governor of bound 1 in `hold`
+// for the whole test. `sessions` holds the `refused_size` row and the `req` row `ok` from 2023-12-01 to its top, and
+// after 10 more plan steps nothing else. Failing input: a runner that takes the held NIP-77 relays out of the plan
+// never asks the window. Restricted: the relay refuses every set with an event. Race: the governor ticks beside the
+// plan. Oracles: `sessions FINAL`, read with SQL of this file; the `neg` changes that the tap saw; the window by hand;
+// docs/spec/flow.md#neg ("The bound holds only the work that adds `wanted` rows"), docs/spec/collect.md#history-asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refused_size_window_asked_in_the_hold() {
+    let db = TempDb::new().await;
+    let top = START_S - 3_600;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(10, top - 60),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77 {
+            max_sync: 0,
+            ..Nip77::default()
+        })],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let gone = db
+        .store()
+        .relay_id(&canonical("ws://gone.replay.test").unwrap(), "operator")
+        .await
+        .unwrap();
+    db.store()
+        .want(
+            gone,
+            SystemTime::now(),
+            &[EventId([7; 32]), EventId([8; 32])],
+        )
+        .await
+        .unwrap();
+    let start_ms = i64::try_from(START_S * 1000).unwrap();
+    let mut epoch = testkit::epoch(1);
+    epoch.push_session(SessionRow {
+        id: SessionId(1),
+        relay,
+        access: bigbrotr_core::Access::Anon,
+        method: SessionMethod::Neg,
+        filter: "{}".into(),
+        t_from: top,
+        t_to: top,
+        started_ms: start_ms - 1_000,
+        ended_ms: start_ms,
+        found: 0,
+        missing: 0,
+        remote_ids: 0,
+        bytes: 0,
+        messages: 0,
+        pages: 0,
+        rejected: Vec::new(),
+        unserved: Vec::new(),
+        tls: false,
+        status: Status::RefusedSize,
+    });
+    let mut writer = db.writer().await;
+    testkit::seal(&mut epoch, start_ms, start_ms);
+    writer.commit(&epoch).await.unwrap();
+    drop(writer);
+
+    let wiring = Wiring {
+        plan_net: true,
+        wanted_max: Some(1),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    role.until("the paged walk of the refused window", || async {
+        rows(&db, relay).await.iter().any(|(m, ..)| m == "req")
+    })
+    .await;
+    steps_on(&mut role, 10).await;
+    let neg = role.tapped.lock().unwrap().neg.clone();
+    role.stop().await;
+    assert!(neg.is_empty(), "the governor left hold: {neg:?}");
+    let want = |m: &str, s: &str, f: u64, t: u64| (m.to_owned(), s.to_owned(), f, t);
+    assert_eq!(
+        rows(&db, relay).await,
+        vec![
+            want("neg", "refused_size", top, top),
+            want("req", "ok", DEC_1, top),
+        ]
+    );
+}
+
 /// The closed live sessions of `relay`, as their `ended` in Unix ms, oldest first.
 async fn live_ends(db: &TempDb, relay: RelayId) -> Vec<i64> {
     db.clickhouse()
@@ -564,12 +659,16 @@ async fn recovery_window_keeps_cursor() {
     .await;
     assert_eq!(with_status(&db, shut, "refused_auth").await, 1);
     assert_eq!(cursor(&db, shut).await, None);
-    let day = 86_400 / STEP_S + 1;
     for round in 0..2 {
-        let now = role.steps();
-        // Round 0 starts its gap two steps past the refused span of relay 1, so its window lies above it.
-        let to = now.max(20) + if round == 0 { 2 } else { day };
-        steps_on(&mut role, to - now).await;
+        // Round 0 starts its gap past the refused span of relay 1, so its window lies above it. Round 1 starts a day
+        // later, when a daily walk would be due. The clock skips there: each step reads the engines, and a day of steps
+        // takes minutes on a busy host.
+        role.skip(if round == 0 {
+            20_u64.saturating_sub(role.steps())
+        } else {
+            86_400 / STEP_S + 1
+        });
+        steps_on(&mut role, 3).await;
         for (i, (relay, _)) in relays.iter().enumerate() {
             live_gap(&mut role, &db, &net, (i, *relay), |end| {
                 gap_events(50, end, 1, &format!("round {round} relay {i}"))
@@ -680,14 +779,14 @@ async fn recovery_window_hostile() {
 
 /// A runner with no task of its own on the relays of `net`, each with its actor, and `since`: the test runs its steps.
 /// The reports of the actors wait unread in the returned channel.
-async fn runner_alone(
+pub(super) async fn runner_alone(
     db: &TempDb,
     net: &bigbrotr_replay::Handle,
     since: Option<u64>,
 ) -> (Runner, mpsc::Receiver<Report>, Vec<RelayId>) {
     let relays = super::relays(db, net).await;
     let map = admit::SharedMap::default();
-    let (hub, toward) = Hub::new();
+    let (hub, toward, _) = Hub::new();
     let ids: Arc<dyn Ids> = Arc::new(StoreIds {
         block: tokio::sync::Mutex::new(db.writer().await.session_ids()),
     });
@@ -749,13 +848,14 @@ async fn runner_alone(
             .1,
         },
         Setup {
-            listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
+            listed: Some(relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
             networks: vec![Network::Clearnet],
             since,
             provenance: true,
             kinds: None,
             every: Duration::from_millis(200),
             clock: Arc::new(std::time::SystemTime::now),
+            room: ROOM,
         },
     );
     (
@@ -1004,11 +1104,11 @@ async fn fetch_at_credit_0_is_budget() {
 /// 2024-01-01 00:00 UTC: after the plan's clock.
 const JAN_1: u64 = 1_704_067_200;
 
-/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, so the plan asks nothing of it there.
-async fn covered_from(db: &TempDb, relay: RelayId, t_from: u64) {
+/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, in the epoch `n`, so the plan asks nothing of it there.
+pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u64) {
     let start_ms = i64::try_from(START_S * 1000).unwrap();
     let jan_ms = i64::try_from(JAN_1 * 1000).unwrap();
-    let mut epoch = testkit::epoch(1);
+    let mut epoch = testkit::epoch(n);
     epoch.push_session(SessionRow {
         id: SessionId(1 << 40),
         relay,
@@ -1107,7 +1207,7 @@ async fn forging_relay(
     let (mut runner, reports, relays) = runner_alone(db, &net, Some(OCT_1)).await;
     let relay = relays[0];
     write_class(db, relay, Class::Nip77).await;
-    covered_from(db, relay, t_from).await;
+    covered_from(db, 1, relay, t_from).await;
     runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
     // The pool of `runner_alone` starts at credit 0, where the plan starts no session and the sweep reads no page.
     runner.parts.credit.set(64 << 20);

@@ -62,8 +62,8 @@ const ACCESS: [&str; 8] = [
     "REVOKE",
     "CREATE SETTINGS PROFILE",
     "ALTER SETTINGS PROFILE",
-    "CREATE RESOURCE",
-    "CREATE WORKLOAD",
+    "CREATE OR REPLACE RESOURCE",
+    "CREATE OR REPLACE WORKLOAD",
 ];
 
 /// The code of ClickHouse 26.8 for an access entity whose file cannot be read (`INCORRECT_ACCESS_ENTITY_DEFINITION`):
@@ -87,7 +87,7 @@ pub async fn set_users(
         let file = dir.join(format!("ch_{user}"));
         let password = read_secret(&file)
             .map_err(|refused| refused.to_string())
-            .and_then(|secret| password(secret.bytes()).map_err(str::to_owned))
+            .and_then(|secret| secret.line().map(str::to_owned).map_err(str::to_owned))
             .map_err(|reason| UserError::Secret { file, reason })?;
         passwords.push((user, password));
     }
@@ -136,7 +136,9 @@ pub async fn set_users(
 /// Runs again, in file order, each statement of the applied ClickHouse files that makes what a SQL user needs
 /// (`ACCESS`), as `migrate` ran it, but those that set a password, which the user step sets from the secret files. So a
 /// user, a grant, a profile or a workload that a power loss took away comes back, with nothing to type. Each statement
-/// is safe to run again (`CREATE ... IF NOT EXISTS`, `GRANT`, `REVOKE`, `ALTER` to the same values).
+/// gives its object the definition of the file again (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE`, `GRANT`,
+/// `REVOKE`, `ALTER` to the same values; docs/spec/data.md#global-objects), so a server that held another one, of an
+/// earlier content of the file, holds this one after a start.
 async fn access(store: &Store) -> Result<(), Error> {
     let applied: Vec<u32> = clickhouse_ledger(store)
         .await?
@@ -173,36 +175,4 @@ fn code(statement: &str) -> String {
         .filter(|l| !l.trim_start().starts_with("--"))
         .collect();
     lines.join(" ").trim().to_owned()
-}
-
-/// The password of a secret file: its one line of UTF-8 text, without the newline that ends it.
-fn password(bytes: &[u8]) -> Result<String, &'static str> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text")?;
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    if line.is_empty() {
-        return Err("empty");
-    }
-    if line.contains('\n') {
-        return Err("more than one line");
-    }
-    Ok(line.to_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::password;
-
-    // Property: a secret file is one line of UTF-8 text, then at most one newline. Source of truth: the key file format
-    // of docs/spec/security.md#secrets, read by hand.
-    #[test]
-    fn password_is_one_line() {
-        assert_eq!(password(b"s3cret\n"), Ok("s3cret".to_owned()));
-        assert_eq!(password(b"s3cret"), Ok("s3cret".to_owned()));
-        assert_eq!(password(b" a b "), Ok(" a b ".to_owned()));
-        assert_eq!(password(b""), Err("empty"));
-        assert_eq!(password(b"\n"), Err("empty"));
-        assert_eq!(password(b"a\n\n"), Err("more than one line"));
-        assert_eq!(password(b"a\nb\n"), Err("more than one line"));
-        assert_eq!(password(b"\xff\xfe\n"), Err("not UTF-8 text"));
-    }
 }

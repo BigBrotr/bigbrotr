@@ -232,15 +232,16 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     let mut by_bandwidth = false;
     let role = collect.as_ref().map(|c| {
         let age_ms = now_ms.saturating_sub(c.at_ms).max(0);
-        let answer =
-            inputs(c, &governor, &limits, work_left(&c.relays, &governor_doc)).bottleneck();
+        let state = if age_ms > STALE_MS {
+            RoleState::Stale
+        } else {
+            RoleState::Running
+        };
+        let left = work_left(&c.relays, &governor_doc);
+        let answer = inputs(c, state, &governor, &limits, left).bottleneck();
         by_bandwidth = answer.by_bandwidth;
         CollectStatus {
-            state: if age_ms > STALE_MS {
-                RoleState::Stale
-            } else {
-                RoleState::Running
-            },
+            state,
             since_ms: c.since_ms,
             heartbeat_age_s: unsigned(age_ms / 1000),
             relays: c.relays,
@@ -351,8 +352,15 @@ fn work_left(relays: &CollectRelays, governor: &GovernorDoc) -> bool {
     relays.history_done < relays.history || governor.wanted > 0
 }
 
-/// The values of the bottleneck rule.
-fn inputs(c: &Collect, g: &GovernorRow, limits: &Limits, work_left: bool) -> Inputs {
+/// The values of the bottleneck rule, with `state` of collect: the credit of the row is collect's only while its part
+/// is fresh.
+fn inputs(
+    c: &Collect,
+    state: RoleState,
+    g: &GovernorRow,
+    limits: &Limits,
+    work_left: bool,
+) -> Inputs {
     Inputs {
         work_left,
         history_bytes_60s: c.stages.sockets.history_bytes_60s,
@@ -369,7 +377,7 @@ fn inputs(c: &Collect, g: &GovernorRow, limits: &Limits, work_left: bool) -> Inp
         live_bytes: c.stages.permits.live_bytes,
         live_pool: limits.live_pool,
         history_bytes: c.stages.permits.history_bytes,
-        credit: g.credit,
+        credit: (state != RoleState::Stale).then_some(g.credit),
         hosts_holding: c.stages.hosts.holding,
     }
 }
@@ -381,6 +389,7 @@ impl View {
         let role = self.doc.roles.collect.as_ref()?;
         Some(inputs(
             c,
+            role.state,
             &self.governor,
             &self.limits,
             work_left(&role.relays, &role.governor),
@@ -531,19 +540,9 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
     };
     let result = match &args.relay {
         Some(StatusCmd::Relay { url }) => {
-            let canonical = match bigbrotr_core::url::canonical(url) {
-                Ok(u) => u,
-                Err(e) => {
-                    return Failure::new(
-                        Class::Usage,
-                        "invalid-url",
-                        "the relay URL breaks the URL rules".into(),
-                        400,
-                        e.to_string(),
-                        vec!["bigbrotr status relay wss://relay.example.org".into()],
-                    )
-                    .print(out);
-                }
+            let url = match crate::cli::relay_url(url) {
+                Ok(url) => url,
+                Err(failure) => return failure.print(out),
             };
             // The quota of one relay is a part of the cold total of the file (docs/spec/flow.md#cold-quota).
             let derived = match crate::derived(
@@ -559,7 +558,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 Err(code) => return code,
             };
             runtime
-                .block_on(relay(&pg, &canonical, derived.collect.cold_per_relay))
+                .block_on(relay(&pg, &url, derived.collect.cold_per_relay))
                 .map(|doc| out.document(&doc, |style| text::relay(&doc, style)))
         }
         None => {
