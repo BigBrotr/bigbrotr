@@ -1,0 +1,4 @@
+-- The rows of write_relay_span after the URL rules (docs/spec/statistics.md#write-relay-span).
+INSERT INTO write_relay_span_next
+SELECT unhex(author), url, t_from, t_to, unhex(list), known
+FROM input('author String, url String, t_from UInt64, t_to UInt64, list String, known UInt8')
