@@ -204,7 +204,13 @@ mod live {
             .iter()
             .filter(|s| matches!(s, Seen::Copy { .. }))
             .count();
+        // A limit for a hang, on the clock of the system: the held clock ends no wait.
+        let hang = std::time::Instant::now() + Duration::from_secs(180);
         while read < sent {
+            assert!(
+                std::time::Instant::now() < hang,
+                "{read} of {sent} events read after the release"
+            );
             turn().await;
             while let Ok(r) = run.reports.try_recv() {
                 seen.push(self::seen(r));

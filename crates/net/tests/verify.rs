@@ -165,7 +165,10 @@ mod verify {
             });
             checked.await
         };
-        let ((), (verdict, passed)) = tokio::join!(flood, other);
+        let both = async { tokio::join!(flood, other) };
+        let ((), (verdict, passed)) = tokio::time::timeout(Duration::from_secs(180), both)
+            .await
+            .expect("the pool lost a check");
         assert_eq!(verdict, Check::Full);
         assert!(
             passed <= 1,
