@@ -16,9 +16,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bigbrotr_core::doc::thousands;
 use serde_json::json;
 
-use super::report::{Measure, thousands};
+use super::report::Measure;
 use super::{
     Args, CORPUS_R, LIVE_BUDGET, LIVE_EVENTS_PER_S, RELAYS_PER_ADDRESS, Relays, Run, Source, Stack,
     address, export, float, limits, now_ms, on_stack, pass, report_doc, round, row0, stack, step,

@@ -13,7 +13,7 @@ The census arrives in two steps. v0.3 ships the minimal loop that every installa
 |---|---|
 | URL rules v1 and the dial guard. Relay identity (URL rules v1) is settled with the logical model at the tag `0.10.0`; frozen at v1.0 | v0.1 |
 | The minimal census loop: the registry, the seed list, `relay add` / `block` / `unblock`, validation steps 1 to 3, the `open` + `read` check on a fresh connection every 30 min, collect's connection rows in `checks`, the canary, health and the life cycle with one evidence and one executor, the dormant re-check, the `refused` class, the `User-Agent` and the operators page; the canonical mapping (the identity map until aliases exist) | v0.3 |
-| The alias states that `import export` brings from another installation, as aliases of the canonical mapping ([data.md#import](data.md#import)); `relay alias`, the user's alias decision | v0.4 |
+| The alias states that `import` brings from another installation, as aliases of the canonical mapping ([data.md#import](data.md#import)); `relay alias`, the user's alias decision | v0.4 |
 | The full census: discovery from the record and from other monitors, validation step 4 (the alias test) and the re-test per endpoint, the checks `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, the write probe, NIP-66 publication, Tor, the probe key and the use of the identity key, the keys `contact` and `nip05` of the `[identity]` table, the monitor-only installation | v0.5 |
 | I2P and Lokinet | later row (trigger: a relay population on these networks, see [networks](#networks)) |
 
@@ -56,7 +56,7 @@ Rules:
 
 - **Insert day, never `created_at`.** Discovery selects source events by insert day (`ins`), so an old event imported today is read today. The position is a job row in PostgreSQL (`job`: name `discover:<source>`, last insert day, last pass time). The per-insert-day job that builds the statistics also runs the "links in events" pass ([statistics.md](statistics.md)).
 - **Cap per source event:** at most 100 URLs from one event (start value). An event with 10,000 `r` tags gives its first 100. The cap is counted (`bb_census_discover_capped_total`).
-- **Cap per host per day:** at most 50 new candidates per host name per UTC day (start value). URLs over the cap are dropped and counted (`bb_census_discover_host_capped_total`; no host label, the hosts show in `census discover --dry-run`). A real path that is dropped comes back at its next mention. Why: one spammer who publishes random paths on a real host must not fill the queue.
+- **Cap per host per day:** at most 50 new candidates per host name per UTC day (start value). URLs over the cap are dropped and counted (`bb_census_discover_host_capped_total`; no host label, the hosts show in `relay discover --dry-run`). A real path that is dropped comes back at its next mention. Why: one spammer who publishes random paths on a real host must not fill the queue.
 - **Known URLs are skipped.** A URL already in the registry or in the candidate table only updates `last_mentioned_at` of that row.
 - **Own small subscription.** When kinds 10002 and 30166 are both stored at `meta` or `skip`, or are not collected (always the case in a monitor-only installation, [scope](#scope)), the census opens one live subscription for kinds 10002 and 30166 on at most 20 `active` relays (the ones with the most answered rounds), reads the URLs and drops the events. It is a few tens of KB/s (estimate). `config check` reports when this subscription is on and why.
 - **External directories** are off by default. Each one is a TOML entry `{ name, url, path }` in `[census] directories`; `path` is a JSON path to the URL list. One HTTP GET per day, through the dial guard. Why off: a third-party service can change its format or disappear, and the Nostr sources already cover the same relays.
@@ -67,7 +67,7 @@ Rules:
 Example: a pass that writes nothing.
 
 ```
-$ bigbrotr census discover --dry-run --since 24h
+$ bigbrotr relay discover --dry-run --since 24h
 discovery pass over rows inserted 2026-12-08 14:00 → 2026-12-09 14:00 UTC
   source              events read   urls found   distinct
   nip65 (10002)            41,207      388,912      9,114
@@ -86,7 +86,7 @@ discovery pass over rows inserted 2026-12-08 14:00 → 2026-12-09 14:00 UTC
 dry run: nothing written.
 ```
 
-At v0.3 and v0.4 the registry grows only from the seed list, `relay add`, a `[collect] relays` list and (from v0.4) `import export`. So at v0.3 and v0.4 the answer `"discovered"` means the seed list plus the relays the user adds; discovery from events arrives at v0.5. An installation of these releases reads every `active` relay of that registry.
+At v0.3 and v0.4 the registry grows only from the seed list, `relay add`, a `[collect] relays` list and (from v0.4) `import`. So at v0.3 and v0.4 the answer `"discovered"` means the seed list plus the relays the user adds; discovery from events arrives at v0.5. An installation of these releases reads every `active` relay of that registry.
 
 Release: v0.3 (seed, operator), v0.5 (event, nip66, directories, own subscription).
 
