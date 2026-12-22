@@ -6,4 +6,4 @@ $ bigbrotr relay check relay.damus.io
   tls     {ok}●{/} ok       31 ms
   open    {ok}●{/} ok       88 ms
   read    {ok}●{/} ok      121 ms
-  asn     {dim}◌{/} skip         –  no_database
+  asn     {dim}◌{/} skip         —  no_database

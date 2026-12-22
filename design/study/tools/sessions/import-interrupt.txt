@@ -8,7 +8,7 @@
   lost      nothing: the stop waited for the last epoch to be acknowledged
   not yet   the rest of events, then sightings and the check
 
-  go on     bigbrotr import export /srv/exports/bigbrotr-2027-05
+  go on     bigbrotr import ./exports/bigbrotr-2027-05
             it goes on from the last acknowledged epoch; no row is written twice
 $ echo $?
 130

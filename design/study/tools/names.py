@@ -66,8 +66,9 @@ LISTS = {
                                             "part": ["interrupted", "saturated", "refused", "budget"],
                                             "down": ["refused_auth", "refused_size", "refused_age", "violation",
                                                      "inconsistent"]}),
-    # a stale role: no sign of life for 3 ticks; the verdict is fail
-    "role_state": ("role `state`", {"ok": ["running", "idle"], "off": ["stopped"], "down": ["stale"]}),
+    # a stale role: no sign of life for 3 ticks; a paused collect: the collection guard closed the live
+    # subscriptions; the verdict is fail for both
+    "role_state": ("role `state`", {"ok": ["running", "idle"], "off": ["stopped"], "down": ["stale", "paused"]}),
     "verdict": ("`verdict`", {"ok": ["ok"], "part": ["warn"], "down": ["fail"]}),
 }
 
@@ -188,14 +189,14 @@ NUMBERS = [
      "integer; the name is a plural noun: `events`, `sightings`"),
     ("Size", "`3.4 TB`, `17.6 GB`: powers of ten (GB is 10^9 bytes); `GiB` (2^30) only where the file uses it",
      "integer bytes; the name ends `_bytes`"),
-    ("Rate", "`510 sightings/s`, `+10.4 GB/day`, `41 requests/min`", "decimal; the name ends `_per_second`"),
+    ("Rate", "`510 sightings/s`, `+10.4 GB/day`, `41 requests/min`", "decimal; the name ends `_per_s`"),
     ("Share", "`31.0 %`, `100.0 %`: a space before `%`, one decimal; a share above 0 and under 0.1 % with two "
               "significant digits (`0.00026 %`, `0.030 %`), so it never reads as zero; 0 is `0 %`. A gauge read "
               "against whole limits stays whole: disk free `39 %`, a progress `42 %`.",
-     "0 to 1; the name ends `_ratio`, or is `share`"),
+     "0 to 1; the name ends `_share`"),
     ("Score", "`3.10e-6`, `1.90e-2`: e-notation with three significant figures", "`Float64`; the name is `score`"),
-    ("Duration", "`47 s`, `1 min 36 s`, `2 h 54 min`, `1.8 s`: as it is said, no zero padding. An rtt is always "
-                 "in ms: `1,940 ms`.",
+    ("Duration", "`47 s`, `1 min 36 s`, `2 h 54 min`, `1.8 s`: as it is said, no zero padding. A time to open or to "
+                 "read is always in ms: `1,940 ms`.",
      "seconds (`_s`) or whole milliseconds (`_ms`)"),
     ("Delay", "after `created_at`, for `live` sightings only: `< 2 s` under 2 s (`created_at` has whole seconds), "
               "then `+3.9 s`, `+1 min 36 s`",

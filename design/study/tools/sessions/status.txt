@@ -1,18 +1,18 @@
 $ bigbrotr status
-verdict   warn {dim}·{/} ClockOffset: the host clock is 140 ms off
-          fix: timedatectl status
-setup     heartbeat off
-{b}bigbrotr 0.6.0{/} {dim}·{/} config 3c1f9a02 applied {dim}·{/} up 5 h 48 min
-collect   {ok}●{/} running   2,104 relays live {dim}·{/} 0 beyond the live budget
-                      12 paused (rate limit) {dim}·{/} 4 refuse this installation
-          ingest      34.7 events/s new {dim}·{/} 510 copies/s
-          lag         live p95 2.1 s {dim}·{/} chain 0.31 s of the 2 s epoch (16 %)
-          governor    credit 62 % {dim}·{/} parts max 87 {dim}·{/} wanted 12,408
-census    {ok}●{/} running   last check 2 min ago {dim}·{/} 2,104 active
-                      up 1,503 {dim}·{/} flaky 212 {dim}·{/} down 389 {dim}·{/} refuse 4
-serve     {ok}●{/} running   127.0.0.1:7070 {dim}·{/} private mode
-maintain  {ok}●{/} idle      next: backup in 2 h 10 min
-disk      0.3 TB used {dim}·{/} 2.2 TB free on ./data
-          history guard at 52 GB free: about 6 years at +10.4 GB/day
-alerts    ClockOffset since 08:51 {dim}·{/} fix: timedatectl status
+verdict   ok
+setup     heartbeat off {dim}·{/} how: https://bigbrotr.com/docs/0.5/setup
+{b}bigbrotr 0.5.0{/} {dim}·{/} up 6 d 3 h {dim}·{/} config 5e1d07c2 applied {dim}·{/} 2027-05-18 07:40 UTC
+collect   {ok}●{/} running   1,642 of 1,812 relays live {dim}·{/} 155 in backoff
+                      9 paused (rate limit) {dim}·{/} 3 refuse this installation
+                      34.7 events/s new {dim}·{/} live 1.9 s behind (p95)
+census    {ok}●{/} running   last check 12 min ago
+                      up 1,641 {dim}·{/} flaky 41 {dim}·{/} down 127 {dim}·{/} refuse 3
+maintain  {ok}●{/} idle      next: backup in 2 h 10 min {dim}·{/} verify in 2 h 40 min
+seen      about 1.71 billion events {dim}·{/} 16.2 billion sightings
+          on 1,688 relays {dim}·{/} today 1.2 M events new {dim}·{/} yesterday 3.0 M
+history   1,211 of 1,812 relays done {dim}·{/} about 9 days left
+disk      412 GB used {dim}·{/} 3.19 TB free {dim}·{/} about 6 years left
+backup    s3 {dim}·{/} last ok 3 h ago {dim}·{/} verified 41 of 112 partitions
+alerts    none {dim}·{/} ended in the last 24 h: none
 notify    on {dim}·{/} heartbeat off
+more      bigbrotr status collect|history|relays|census|disk|backup

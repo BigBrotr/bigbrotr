@@ -1,15 +1,28 @@
 $ bigbrotr status
-verdict   fail {dim}·{/} RoleDown: serve stopped at 10:21 UTC
-          fix: docker compose logs serve --tail 50
-{b}bigbrotr 0.6.0{/} {dim}·{/} config 3c1f9a02 applied {dim}·{/} up 7 h 2 min
-collect   {ok}●{/} running   2,104 relays live {dim}·{/} 510 copies/s
-census    {ok}●{/} running   last check 1 min ago {dim}·{/} 2,104 active
-serve     {err}○{/} stale     no sign of life since 10:21 UTC (3 ticks)
-maintain  {ok}●{/} idle      import 1: ██████{dim}▁▁▁▁▁▁▁▁▁▁{/} 42 % {dim}·{/} 1 h 14 min so far
-alerts    RoleDown since 10:21 {dim}·{/} critical
-            fix: docker compose logs serve --tail 50
-          ClockOffset since 08:51 {dim}·{/} warn
-            fix: timedatectl status
-notify    on {dim}·{/} last alert sent 10:21 {ok}✓{/} {dim}·{/} heartbeat off
+verdict   fail {dim}·{/} CollectionPaused: 41 GB free, live stops below 41 GB
+          fix: bigbrotr status disk
+{b}bigbrotr 0.5.0{/} {dim}·{/} up 58 d 2 h {dim}·{/} config 5e1d07c2 applied {dim}·{/} 2027-07-09 09:40 UTC
+collect   {err}○{/} paused    since 09:12 UTC {dim}·{/} live subscriptions closed
+                      the live gap is fetched again when collection resumes
+census    {ok}●{/} running   last check 4 min ago
+                      up 1,640 {dim}·{/} flaky 44 {dim}·{/} down 125 {dim}·{/} refuse 3
+maintain  {ok}●{/} idle      next: backup in 12 min {dim}·{/} verify in 42 min
+seen      about 857 M events {dim}·{/} 8.30 billion sightings
+          on 1,702 relays {dim}·{/} yesterday 1.1 M events new
+          today 0.4 M events new
+history   stopped at the history guard {warn}!{/}
+disk      412 GB used {dim}·{/} 41 GB free of 466 GB {err}✗{/}
+          history stops below 52 GB {dim}·{/} live below 41 GB {dim}·{/} inserts below 31 GB
+backup    s3 {dim}·{/} last ok 31 h ago {warn}!{/}
+alerts    CollectionPaused {dim}·{/} critical {dim}·{/} since 09:12 UTC
+            fix: bigbrotr status disk
+          DiskLow {dim}·{/} warn {dim}·{/} since 2027-07-06 11:20 UTC
+            fix: bigbrotr status disk
+          HistoryCreditZero {dim}·{/} warn {dim}·{/} since 2027-07-08 07:58 UTC
+            fix: bigbrotr status history
+          BackupLate {dim}·{/} warn {dim}·{/} since 2027-07-09 04:10 UTC
+            fix: bigbrotr backup run
+notify    on {dim}·{/} last alert sent 09:12 UTC {dim}·{/} heartbeat stopped at 09:12 UTC
+Nothing was deleted. No acknowledged epoch was lost.
 $ echo $?
 0
