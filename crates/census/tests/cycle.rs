@@ -105,9 +105,9 @@ impl Chain {
 }
 
 /// A loop of rounds on `clock` of the database of `db`, as the user `census` with its lock, into a census chain. Only
-/// the loop waits on `clock`, so the deadline of `clock` is the end of its open round, set once the checks of that
-/// round have ended, then the time of its judgement: the test knows that a round closed, and that the loop started,
-/// from it.
+/// the loop waits on `clock`, so the deadline of `clock` is the next check of its open round, then the end of that round
+/// once its checks have ended, then the time of its judgement: the test knows that a round closed, and that the loop
+/// started, from it.
 struct Loop {
     first: u32,
     metrics: CensusMetrics,
@@ -173,7 +173,7 @@ impl Loop {
 
 /// A census run of `cycle::start` and `cycle::run` on the database of `db` as the user `census`, with the rounds on
 /// `clock` and the census chain on the wall clock (10 s epochs). Only the loop waits on `clock`, so the deadline of
-/// `clock` is the end of the open round, set once the checks of that round have ended; in a pause for a migration it
+/// `clock` is the next check of the open round, then its end once its checks have ended; in a pause for a migration it
 /// is the next read of the announcement. The governor ticks of the run are the ones that the test sends (`Run::tick`).
 /// The runs of this file have a list in `[collect] relays`: they validate none, so no validation pass shares the
 /// connection of the store with the reads of their rounds.
@@ -398,14 +398,23 @@ async fn registry_counts(db: &TempDb) -> Vec<(String, String, u64)> {
     counts
 }
 
-/// Waits until the loop on `clock` waits for the end `end` of its open round; a round that never opens fails the test
-/// at `DEADLINE`.
+/// Takes `clock` on to each check of the open round, until the loop waits for the end `end` of the round: its checks
+/// have ended. A round that never opens fails the test at `DEADLINE`.
 async fn open_until(clock: &Manual, end: i64) {
     let mut asked = clock.deadline();
-    tokio::time::timeout(DEADLINE, asked.wait_for(|d| *d == Some(end)))
+    let opened = async {
+        loop {
+            let ahead = |d: &Option<i64>| d.is_some_and(|d| clock.now() < d && d <= end);
+            let at = asked.wait_for(ahead).await.unwrap().unwrap();
+            if at == end {
+                return;
+            }
+            clock.set(at);
+        }
+    };
+    tokio::time::timeout(DEADLINE, opened)
         .await
-        .unwrap_or_else(|_| panic!("no round that ends at {end} opened in {DEADLINE:?}"))
-        .unwrap();
+        .unwrap_or_else(|_| panic!("no round that ends at {end} opened in {DEADLINE:?}"));
 }
 
 /// Moves `clock` past `at_ms`, where a round closes, to its judgement, and waits until the loop has sent it and opened
@@ -1535,6 +1544,9 @@ async fn a_run_enters_its_list() {
     let clock = Manual::new(T0);
     let run = Run::listed(&db, &clock, CensusMetrics::default(), names(&all), listed).await;
     open_until(&clock, T0 + SLICE_MS).await;
+    let upgrades = || -> Vec<usize> { (0..4).map(|i| relays.counters(i).upgrades.len()).collect() };
+    // The checks of the first round have ended.
+    assert_eq!(upgrades(), [1, 1, 0, 0]);
     let row = |i: usize, state: &str, health: &str, source: &str| {
         (
             urls[i].as_str().to_owned(),
@@ -1586,8 +1598,8 @@ async fn a_run_enters_its_list() {
             ok(ids[1], "read")
         ]
     );
-    let upgrades: Vec<usize> = (0..4).map(|i| relays.counters(i).upgrades.len()).collect();
-    assert_eq!(upgrades, [1, 1, 0, 0]);
+    // The next round can check the two again, at their points.
+    assert_eq!(upgrades()[2..], [0, 0]);
 }
 
 // Property: a run whose list cannot be entered ends with `Err(Store)` before its first round: PostgreSQL refuses the
