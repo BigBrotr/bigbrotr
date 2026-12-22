@@ -209,8 +209,9 @@ async fn until_ignored_is_not_paged() {
 /// old and the gift wrap 1 s above `until`, its newest: step 3 fails (`above` 1) and the relay is `live`. Hostile: (c)
 /// a relay that ignores `until` and `limit` (the tap answers step 3 in its place) sends the gift wrap 1 s above
 /// `until`, then the note two hours old: no pass, as an event above `until` shows a relay that ignores it. A step 3
-/// with an event sends no step 4, though a known id is given. Source of truth: the replay corpus with the step 3 rule
-/// applied by hand, the tap's answer, and the step 3 request on the wire.
+/// with an event sends no step 4, though a known id is given. The answers are a measurement: the gift wrap, of a kind
+/// that relays store, goes to collect as no `Report::Skipped`, as no copy does (#2150). Source of truth: the replay
+/// corpus with the step 3 rule applied by hand, the tap's answer, and the step 3 request on the wire.
 #[tokio::test(start_paused = true)]
 async fn skipped_kind_counts_at_step_three() {
     let now = now_s();
@@ -310,6 +311,13 @@ async fn skipped_kind_counts_at_step_three() {
             asked,
             [format!(r#"["REQ","{sub}",{{"until":{until},"limit":1}}]"#)],
             "{name}"
+        );
+        let rest = run.stop(Stop::Clean).await;
+        assert!(
+            !rest
+                .iter()
+                .any(|r| matches!(r, Report::Skipped(_) | Report::Copy { .. })),
+            "{name}: {rest:?}"
         );
     }
 }

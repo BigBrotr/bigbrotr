@@ -30,7 +30,7 @@ open PR never holds back a start.
 8. `plan` for a dry lane; then a due `sweep` or `soak`.
 
 In the phase `build` ([Phases](#phases)): the same order, with no `study`,
-`close`, `record` or `sweep` line and no line for a parked issue.
+`close` or `record` line and no line for a parked issue.
 
 ## A turn
 
@@ -74,8 +74,9 @@ An instruction the owner gives in chat is written in the same turn: a
 
 - `tools/next` parks the "Hardening", "Close", `Run:` and `Study:` issues and
   the label `harden` (the `parked` line): for one, no start, close pass,
-  record review, study or sweep. Every other issue up to the stage
+  record review or study. Every other issue up to the stage
   `through` starts by its dependencies, lanes and locks.
+- The `sweep` line stays: `simplify` and `tests`, in turn.
 - Before you claim a `correctness` issue of the `start` line, read it
   (`gh issue view N`). It shows in normal use, or it is a flaky test or a
   red gate: it stays `correctness` and goes first. It needs a power loss, a

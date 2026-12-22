@@ -6,10 +6,10 @@ use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
-use bigbrotr_core::{EventId, Window};
+use bigbrotr_core::{EventId, Kind, Window};
 use negentropy::{Bound, Id, Item, Negentropy, NegentropyStorageBase, NegentropyStorageVector};
 
-use crate::msg::{ClientMsg, Malformed, RelayMsg};
+use crate::msg::{ClientMsg, Filter, Malformed, RelayMsg};
 
 /// The largest message inside a NIP-77 session, in bytes (docs/spec/flow.md#path, step 2).
 pub const MESSAGE_MAX: usize = 2 << 20;
@@ -151,12 +151,17 @@ impl Client {
         &self.sub
     }
 
-    /// `NEG-OPEN` with the window as `since` and `until` (both included by NIP-01).
-    pub fn open(&self) -> ClientMsg {
+    /// `NEG-OPEN` with the window as `since` and `until` (both included by NIP-01), and `kinds` when the session lists
+    /// them: the local set then holds ids of those kinds only (`actor::LocalSet`).
+    pub fn open(&self, kinds: Option<Arc<[Kind]>>) -> ClientMsg {
         ClientMsg::NegOpen {
             sub: self.sub.clone(),
-            since: self.window.t_from,
-            until: self.window.t_to - 1,
+            filter: Filter {
+                kinds,
+                since: Some(self.window.t_from),
+                until: Some(self.window.t_to - 1),
+                limit: None,
+            },
             payload: self.first.clone(),
         }
     }
