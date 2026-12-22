@@ -21,7 +21,7 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 
 use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
-use super::governor::with_go_ahead;
+use super::held::with_go_ahead;
 use super::record;
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check

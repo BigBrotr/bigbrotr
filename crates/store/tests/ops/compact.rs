@@ -23,11 +23,8 @@ use bigbrotr_store::{Error, Store};
 use proptest::prelude::*;
 
 use super::another_store;
-use super::doctor::within;
-use super::governor::{Held, at_guard, with_go_ahead};
-
-/// `disk_free_min` of 1 byte: the history guard is 1 byte, so every partition of a test has room.
-pub(crate) const ROOM: DiskFreeMin = DiskFreeMin::Bytes(1);
+use super::held::{Held, at_guard, with_go_ahead};
+use super::{ROOM, within};
 
 /// The partition value of a month, YYYYMM.
 fn part(m: &str) -> i32 {

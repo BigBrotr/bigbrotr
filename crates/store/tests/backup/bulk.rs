@@ -18,11 +18,11 @@ use bigbrotr_store::ops::{bulk, rebuild, repair, scrub};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
+use super::ROOM;
 use super::backup::{DEC, clean, files, id_of, insert, plan, start, target};
-use super::compact::ROOM;
-use super::doctor::within;
-use super::governor::with_go_ahead;
+use super::held::with_go_ahead;
 use super::record;
+use super::within;
 
 /// The bytes per second that each `BACKUP` and `RESTORE` of `Slow` reads (`max_backup_bandwidth`).
 const BANDWIDTH: u64 = 20_000;

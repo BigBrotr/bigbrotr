@@ -17,7 +17,7 @@
 #                                    line of the reporter issue (ci.yml, job report); no verdict reads it.
 #   tools/gate budget [log]          the test time of a gate log (default .git/gate-tests.log): the test seconds, the
 #                                    tests over the budget of one test, the 10 slowest tests.
-#   tools/gate self-test             the slot locks, the signal traps, the removal of stale checkouts, the split, the
+#   tools/gate self-test             the slot locks, the signal traps, the self-tests at once, the removal of stale checkouts, the split, the
 #                                    test runner and its file, the test count, the flaky tests, the failed tests and
 #                                    the test time of a log, the hard limit of one test, the priority.
 #
@@ -259,10 +259,11 @@ prune() {
 # minutes. The check of a pull request (.github/workflows/pr-tests.yml) cuts by test all the same: it runs only the
 # crates of its diff, which these shares cannot choose, in at most 2 jobs.
 WEIGHTS='
---test ops 1268
 --test collect 966
 --bin bigbrotr 914
 --test schema 765
+--test backup 658
+--test ops 610
 --test loadtest 281
 --test chain_1 269
 --test cycle 256
@@ -646,17 +647,31 @@ share() {
   return "$red"
 }
 
-# The checks of full after the tests: those that need no engine.
+# The checks of full after the tests: those that need no engine. The tools change with no owner step at stakes normal:
+# their self-tests are part of the gate. The self-tests run SELF_TESTS at a time: most of their time is waits, so on a
+# hosted runner they take 23 s, the time of the longest one, against 79 s one after another (2026-12-22).
+SELF_TESTS=6
 rest() {
   python3 tools/profile --check --offline
-  # The tools change with no owner step at stakes normal: their self-tests are part of the gate.
-  for t in profile next status merge-train promote publish-issues tick signs longrun; do
-    if [ -f "tools/$t" ]; then python3 "tools/$t" --self-test > /dev/null; fi
-  done
-  sh tools/gate self-test > /dev/null
-  python3 .claude/hooks/protect-tests.py --self-test > /dev/null
-  PYTHONDONTWRITEBYTECODE=1 python3 tests/acceptance/oracle/oracle.py self-test > /dev/null  # the oracle's id and signature vectors
-  sh gates/wait-healthy self-test > /dev/null  # a harness waits through the pause of a gate (#1307)
+  {
+    for t in profile next status merge-train promote publish-issues tick signs longrun; do
+      if [ -f "tools/$t" ]; then echo "python3 tools/$t --self-test"; fi
+    done
+    echo "sh tools/gate self-test"
+    echo "python3 .claude/hooks/protect-tests.py --self-test"
+    echo "python3 tests/acceptance/oracle/oracle.py self-test"  # the oracle's id and signature vectors
+    echo "sh gates/wait-healthy self-test"  # a harness waits through the pause of a gate (#1307)
+  } | at_once
+}
+
+# Runs each line of stdin as a command, SELF_TESTS at a time. All of them run, also after a red one. The output of a
+# green command is dropped; a red one is named, with all it printed, and the result is red.
+at_once() {
+  PYTHONDONTWRITEBYTECODE=1 xargs -P "$SELF_TESTS" -I '{}' sh -c '
+    out=$(mktemp); red=0
+    $1 > "$out" 2>&1 < /dev/null || red=$?
+    [ "$red" = 0 ] || { echo "tools/gate: red ($red): $1"; cat "$out"; } >&2
+    rm -f "$out"; [ "$red" = 0 ]' sh '{}'
 }
 
 usage() { sed -n '2,20p' "$0"; exit 2; }
@@ -729,6 +744,12 @@ self_test() {
   sed -n '/^covered() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. covered does not run units covered"
   sed -n '/^fast() {/,/^}/p' "$self" | grep -q '^  cargo clippy --workspace --all-targets --locked -- -D warnings$' \
     || fail "7. fast does not run the clippy that covered runs again on the test targets"
+  # The self-tests at once: a red one is named with its output, the others run all the same, a green one is silent.
+  printf '#!/bin/sh\necho "out of $1"; : > "%s/ran-$1"; exit "$2"\n' "$ws" > "$ws/one"
+  if said=$(printf '%s\n' "sh $ws/one a 0" "sh $ws/one b 3" "sh $ws/one c 0" | at_once 2>&1); then fail "17. a red self-test passed"; fi
+  [ "$said" = "tools/gate: red (3): sh $ws/one b 3
+out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-tests at once said: $said"
+  said=$(echo "sh $ws/one a 0" | at_once 2>&1) && [ -z "$said" ] || fail "17. a green self-test said: $said"
   grep -q '^      checks) fast; units config; covered; rest ;;' "$self" || fail "7. checks does not run the nextest file check and covered"
   # A target that opts out of cargo test: full skips it, a selector would run it, so the units refuse it.
   for opt in 'doctest = false' 'test = false'; do
@@ -870,7 +891,7 @@ self_test() {
     done
   done
   rm -f "$f"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the log on stdout only on hosted CI with the exit status kept"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept"
 }
 
 mode=${1:-}

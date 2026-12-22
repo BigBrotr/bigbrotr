@@ -76,8 +76,9 @@ critical issue), "since" (its last review comment or commit, else its creation: 
 2. Run the gate once on the train. The gate of a commit is a run of hosted CI: the commit is pushed as a branch
    train/<time>-<pid>-<n> (MERGE_TRAIN=1: tools/hooks/pre-push passes it with no fast gate), ci.yml starts on it by
    workflow_dispatch, and the conclusion of the run is the verdict: success is green, failure is red. Such a run has
-   the test shares, checks and release-build: every test and check of tools/gate full, and the release tests; no
-   cargo audit, no fuzz, no image and no reporter issue (.github/workflows/ci.yml). The branch is deleted after the
+   the test shares and checks: every test and check of tools/gate full. It has release-build only when the train
+   changes a file that the image build or the release tests are made of (ci.yml, job changed); the push run of dev
+   after the merge always has it. No cargo audit, no fuzz and no reporter issue (.github/workflows/ci.yml). The branch is deleted after the
    run. A job that runs into its timeout-minutes is cancelled for GitHub, and so is its run; the job gate still
    runs and fails. So a cancelled run with a job that failed or timed out is red too, and its text names the
    cancelled jobs with the end of the log of each: a test that hangs is a red gate, not an outage.
@@ -99,7 +100,7 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    only in the self-test; a real run ignores GATE with a line), with GATE_TRAIN=1: this gate keeps its priority,
    every other gate runs at a lower one (tools/gate, "Priority").
    Hosted dev is red: the newest push run of ci.yml on dev with a verdict is red (as above: a run that a newer push
-   cancelled has none, a run with a job that ran into its timeout is red), a job that a train run has too
+   cancelled has none, a run with a job that ran into its timeout is red), a job that every train run has too
    (TRAIN_JOBS) failed or ran into its timeout in it, and the reporter issue "ci/<job> failed" of that job is open.
    A hosted train would be red for the reason dev is. Its gates still run on hosted CI (the owner, 2026-12-20: a
    gate on this host takes 40 to 60 minutes, a hosted run about 10), and that push run is the baseline of each
@@ -130,15 +131,15 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    one run per step. The round: origin/dev alone, and the train without each of its PRs in turn (a train of over
    RUNS PRs: without each of RUNS groups of PRs).
    - dev alone is read, not run, when dev has a push run of ci.yml of that exact commit (push_run): that run has
-     every job of a train run, on the same tree. Green there (each of its jobs that a train run has: a push run that
-     is red only by cargo audit is green here): dev alone is green. Red there: red, as a run of dev alone. Still
-     running: the tool reads it until it ends, and never cancels it. No verdict from it (a newer push cancelled
+     the jobs tests and checks on the same tree, or skips them because a green train run proved that tree (ci.yml,
+     job changed). Each of them green or skipped so (train_green): dev alone is green, at once, also while its other
+     jobs run and when it is red by one of them (cargo audit, release-build). Red there: red, as a run of dev alone.
+     Still running: the tool reads it until those jobs or the run end, and never cancels it. No verdict from it (a newer push cancelled
      it, no end in LIMIT seconds) or no such run: dev alone gets a run of its own, as before 2026-12-20. The gate
      line says "(dev alone, its push run)".
-   - The runner jobs. A run holds 6 runner jobs at a time and the plan runs 20 (GitHub Free). With dev alone read,
-     the round of a train of up to 3 PRs is at most 3 runs, 18 jobs: nothing waits. A larger train has a round of up
-     to RUNS runs, 36 jobs (42 with dev alone before 2026-12-20), and GitHub gives runners to the jobs in the order
-     of their runs. The tool does not make that round smaller: a round of 3 groups names the group of the bad PR,
+   - The runner jobs. A run holds 9 runner jobs at a time (8 shares and checks) and the plan runs 20 (GitHub Free).
+     With dev alone read, the round of a train of 2 PRs is 2 runs, 18 jobs: nothing waits. A larger train has a round
+     of up to RUNS runs, 54 jobs, and GitHub gives runners to the jobs in the order of their runs. The tool does not make that round smaller: a round of 3 groups names the group of the bad PR,
      not the PR, and the next round costs the time of one more run. By a model of the 20 runners with the job
      seconds of one hosted run (docs/spec/code.md#round-cost): a round of 6 runs takes 494 to 921 s, two rounds of
      3 runs 988 s. Not measured on a real round.
@@ -200,7 +201,7 @@ REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}  # t
 PAGE, MAX_PRS = 40, 100   # commits and their authors make GitHub count about 10,500 nodes per PR; the limit is 500,000
 DEFECT_HOURS = 24         # as tools/next: a red dev older than this stops the run
 RED_DEV = "gate/dev failed"  # the reporter issue of a dev that is red twice in a row
-TRAIN_JOBS = ("tests", "checks", "release-build")  # the jobs of a push run of dev that a train run has too (ci.yml)
+TRAIN_JOBS = ("tests", "checks")  # the jobs that every train run has, and a push run of dev too (ci.yml)
 FAILED = re.compile(r"test (.+) \.\.\. FAILED$")  # cargo test (the doc tests), in the log of a hosted job: a failed test
 RESULT = re.compile(r"test result: FAILED\. \d+ passed; (\d+) failed;")  # the failed tests of a test binary, counted
 RERUN = re.compile(r"error: (?:doc)?test failed, to rerun pass `(.+)`$")  # the selector of that test binary
@@ -211,13 +212,13 @@ COUNTS = r" in \d+s, (\d+) tests(?:, (\d+) test-s)?(?:, (\d+) flaky)?"  # the la
 CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; not /tmp, which is RAM on this host
 BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
 POLL, START, LIMIT = 20, 180, 1800  # seconds: between two reads of a run; for a run to appear; for a run to end (its
-                                    # jobs stop themselves after 14 minutes: .github/workflows/ci.yml)
+                                    # jobs stop themselves after 16 minutes: .github/workflows/ci.yml)
 STUCK = 300               # seconds that a run may have no job. A run starts its first job (changed) 8 to 10 s after its
                           # start, also when every runner is taken: that job waits as a job. On 2026-12-20 the run
                           # 50659327882 had no job for 21 min 42 s (17:52:04Z to 18:13:46Z) with runners free, and then ran
 RETRY = (60, 180, 600)    # seconds before each new run of a commit whose hosted run gave no verdict (the owner, 2026-12-19)
 RUNS = 6                  # the trains of one round of a red train, beside dev alone (the owner, 2026-12-19). A run holds
-                          # 6 runner jobs and the plan runs 20 jobs at once (GitHub Free): 3 runs fit, and GitHub queues the
+                          # 9 runner jobs and the plan runs 20 jobs at once (GitHub Free): 2 runs fit, and GitHub queues the
                           # jobs of the others in the order of their runs. Not fewer runs for a larger train: a round that
                           # does not name the PR needs one more round, the time of one more run (docstring, step 3)
 SELF = os.path.abspath(__file__)
@@ -380,14 +381,19 @@ def concluded(conclusion, jobs):
     return {"success": True, "failure": False, "timed_out": False}.get(conclusion)
 
 def train_green(jobs):
-    """Each job of a push run of dev that a train run has too (TRAIN_JOBS) is green. Such a run is green for a train,
-    also when it is red by a job that no train run has (cargo audit)."""
+    """Each job of a push run of dev that every train run has too (TRAIN_JOBS) ended green, or was skipped by the job
+    changed: ci.yml skips them there only when a green train run proved the tree (with no green job changed, a skipped
+    job says nothing). Such a run is green for a train, also while its other jobs
+    run and when it is red by one of them (cargo audit, release-build)."""
+    told = any(j["name"] == "changed" and j.get("conclusion") == "success" for j in jobs or [])
+    fine = ("success", "skipped") if told else ("success",)
     mine = [j for j in jobs or [] if j["name"].split()[0] in TRAIN_JOBS]  # "tests 2/4" is the job tests
-    return {j["name"].split()[0] for j in mine} == set(TRAIN_JOBS) and all(j.get("conclusion") == "success" for j in mine)
+    return {j["name"].split()[0] for j in mine} == set(TRAIN_JOBS) and all(j.get("conclusion") in fine for j in mine)
 
 def push_run(commit):
     """The newest push run of ci.yml on dev of exactly this commit (its number), or None. It ran the jobs of a train
-    run on the tree of dev alone, so its verdict is the verdict of dev alone, with no run for it (hosted)."""
+    run on the tree of dev alone, or a green train run proved that tree, so its verdict is the verdict of dev alone,
+    with no run for it (hosted)."""
     runs = gh_json("run", "list", "--workflow", "ci.yml", "--branch", "dev", "--event", "push", "--commit", commit, "--limit", "1",
                    "--json", "databaseId,headSha") or []
     return next((r["databaseId"] for r in runs if r.get("headSha") == commit), None)
@@ -395,7 +401,7 @@ def push_run(commit):
 def hosted_red(issues, trusted):
     """(the open reporter issue "ci/<job> failed" of a job of TRAIN_JOBS that is red (red_jobs) in the newest push run
     of ci.yml on dev with a verdict (concluded), that run); None when that run is green, when no such job is red in it (cargo
-    audit and fuzz are in no train run), when its issue is not open, or when gh does not answer. A push run cancels
+    audit, release-build and fuzz: a train is not red for them), when its issue is not open, or when gh does not answer. A push run cancels
     the one before it on dev, so a cancelled run with no red job is passed over; its jobs are read to know.
     issues: the open issues; no call to gh when none of them is such an issue."""
     found = {i["title"].strip(): i["number"] for i in issues if red_issue(i, trusted)}
@@ -655,8 +661,8 @@ def hosted(repo, asks, enough=None):
     - Stuck. A run with no job after STUCK seconds is cancelled and a new run of the same commit starts at once; it
       counts as one of the runs of RETRY.
     - push: the number of a push run of dev of that commit (push_run). It is read in place of a run of its own, also
-      while it still runs, and never cancelled: green when each of its jobs that a train run has is green
-      (train_green), red as any run. With no verdict from it (a newer push cancelled it), or no end in LIMIT
+      while it still runs, and never cancelled: green as soon as each of its jobs that every train run has is green
+      or skipped (train_green), red as any run. With no verdict from it (a newer push cancelled it), or no end in LIMIT
       seconds, the commit gets a run of its own.
     - enough(done): done is {the place of an ask: its result}, of the runs that ended. True: the runs that are left
       can change nothing; they are cancelled and give no verdict ("not needed")."""
@@ -698,10 +704,9 @@ def hosted(repo, asks, enough=None):
                 return time.time() - r["start"] > START and end(r, None, "no run of ci.yml on %s in %d s" % (r["branch"], START))
         state = gh_json("run", "view", str(r["run"]), "--json", "status,conclusion,url,jobs,headSha") or {}
         jobs, age = state.get("jobs"), time.time() - r["start"]
-        if state.get("status") == "completed":
-            conclusion = state.get("conclusion")
-            if r["push"] and conclusion == "failure" and train_green(jobs):  # red only by a job that no train run has
-                conclusion = "success"
+        proved = r["push"] and train_green(jobs)  # whatever its other jobs do
+        if state.get("status") == "completed" or proved:
+            conclusion = "success" if proved else state.get("conclusion")
             verdict, where = concluded(conclusion, jobs), "hosted run %s: " % (state.get("url") or r["run"])
             if state.get("headSha") != r["commit"]:  # the verdict of another tree says nothing of this one
                 why = where + "it ran the commit %s, not %s" % (str(state.get("headSha"))[:9], r["commit"][:9])
@@ -1728,7 +1733,9 @@ def self_test():
         assert "(failure() && github.ref == 'refs/heads/dev')" in when("report") and 'if [ "$GITHUB_REF" = refs/heads/dev ]; then\n' in job("report"), "a reporter issue of a failed job only for dev"
         assert on_train in when("report") and "join(needs.tests.outputs.*, '') != ''" in when("report") and "flaky: $test" in job("report"), "the issue of a flaky test, for dev and a train"
         assert all("flaky_%s: ${{ steps.flaky.outputs.flaky_%s }}" % (n, n) in job("tests") for n in re.search(r"part: \[(.*)\]", job("tests")).group(1).split(", ")), "each share gives its flaky tests to the job report"
-        assert re.search(r"^    needs: \[changed, tests, checks, release-build, long\]$", job("gate"), re.M) and on_train in job("gate"), "the one result of the run"
+        assert re.search(r"^    needs: \[changed, tests, checks, caches, release-build, long\]$", job("gate"), re.M) and on_train in job("gate"), "the one result of the run"
+        assert all("needs.changed.outputs.tests == 'true'" == when(j) for j in TRAIN_JOBS) and when("release-build") == "needs.changed.outputs.release == 'true'", "the jobs that a run may skip"
+        assert when("caches") == "github.event_name == 'push'" and "save-if: false" in job("tests") and "save-if: false" in job("checks"), "one job saves the caches"
         reported = re.search(r"^    needs: \[(.*)\]$", job("report"), re.M).group(1).split(", ")
         assert all(re.search(r"^  %s:$" % j, yml, re.M) and j in reported for j in TRAIN_JOBS), "each job of TRAIN_JOBS has its reporter issue"
         print("--- a cancelled run with a job that failed or ran into its timeout is red; a run that a newer push cancelled has no verdict")
@@ -1766,7 +1773,9 @@ def self_test():
         dev_runs("failure", failed=("long",))
         assert hosted_red([ci(33, "long"), ci(34, "tests")], {"o"}) is None, "red by cargo audit, which no train run has: hosted"
         dev_runs("failure", failed=("checks", "release-build"))
-        assert hosted_red([ci(34, "tests"), ci(37, "release-build")], {"o"}) == (37, 900), "the open issue of a job that failed in that run"
+        assert hosted_red([ci(34, "tests"), ci(37, "checks")], {"o"}) == (37, 900), "the open issue of a job that failed in that run"
+        dev_runs("failure", failed=("release-build",))
+        assert hosted_red([ci(34, "tests"), ci(37, "release-build")], {"o"}) is None, "red by release-build: no train is red for it"
         dev_runs("cancelled", "cancelled")
         assert hosted_red([ci(34, "tests")], {"o"}) is None, "no push run with a verdict: hosted"
         dev_runs("cancelled", "timeout", "success")
@@ -1892,7 +1901,8 @@ def self_test():
         cancels = lambda made: [c for c in made if c.startswith("run cancel")]
         def pushed_dev(end, failed=(), **more):  # the push run 900 of the head of dev
             os.environ["FAKE_DEV"] = json.dumps({"list": [dict({"databaseId": 900, "headSha": git("rev-parse", "origin/dev", cwd=work),
-                                                                "conclusion": "cancelled" if end == "timeout" else end}, **more)], "jobs": {900: shape(end, failed)}})
+                                                                "conclusion": "cancelled" if end == "timeout" else end}, **more)],
+                                                 "jobs": {900: [dict(j, conclusion=None) if "status" in more else j for j in shape(end, failed)]}})  # a status: the run still runs, and its jobs
         branches(("v1", "v1.txt"), ("v2", "BAD"))
         pushed_dev("success")
         code, text, made = far("v1", "v2")
@@ -1903,7 +1913,18 @@ def self_test():
         code, text, made = far("v3", "v4")
         assert code == 0 and "merged: v3;" in text and "dropped v4" in text and runs(made) == 3 and "(dev alone, its push run), run 900" in text, text
         assert train_green(shape("failure", ("long",))) and not train_green(shape("failure", ("checks",))) and not train_green(shape("cancelled", ()))
-        assert not train_green([{"name": "tests 1/4", "conclusion": "success"}, {"name": "checks", "conclusion": "success"}]), "no release-build job: not green"
+        assert train_green(shape("failure", ("release-build",))) and not train_green([{"name": "tests 1/4", "conclusion": "success"}]), "red by release-build: green for a train; no job checks: not green"
+        proved = lambda end: [dict(j, conclusion="skipped") if j["name"].split()[0] in TRAIN_JOBS else j for j in shape(end, ("release-build",))]
+        assert train_green(proved("success")) and train_green(proved("failure")), "a green train run proved the tree: the push run skips its tests and checks"
+        assert not train_green(proved("cancelled")), "cancelled before the job changed said so: the skipped jobs prove nothing"
+        branches(("v9", "v9.txt"), ("v10", "BAD"))
+        pushed_dev("success", status="in_progress")
+        dev = json.loads(os.environ["FAKE_DEV"])  # the push run of a proved tree: its image build still runs
+        dev["jobs"]["900"] = [dict(j, conclusion=None) if j["name"] in ("release-build", "gate") else j for j in proved("success")]
+        os.environ["FAKE_DEV"] = json.dumps(dev)
+        code, text, made = far("v9", "v10")
+        assert code == 0 and "merged: v9;" in text and "dropped v10" in text and runs(made) == 3 and not cancels(made), text
+        assert re.search(r"gate: green in \d+s \(dev alone, its push run\), run 900\n", text), "dev alone is green at once\n%s" % text
         branches(("v5", "v5.txt"), ("v6", "BAD"))
         pushed_dev("cancelled")  # a newer push cancelled it
         code, text, made = far("v5", "v6")
