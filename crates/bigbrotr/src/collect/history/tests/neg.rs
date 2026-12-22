@@ -1200,6 +1200,42 @@ async fn absent_ids_are_no_cut() {
     }
 }
 
+// neg::bad_bodies_inside_the_rule. Property: a relay with 5 bad signatures in the 500 bodies of a window is inside the 1%
+// rule and inside the rule of unserved ids, so its session ends `ok` with `missing` 5, though the fetch asks the 5
+// again after the first answer, which can be a cut, and gets the same bodies. Oracles: the request log of the relay and
+// `sessions FINAL`, read with SQL of this test; the bounds (more than 1% and at least 10) of
+// docs/spec/collect.md#verification and #nip77 ("Unserved ids").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bad_bodies_inside_the_rule() {
+    let db = TempDb::new().await;
+    let mut corpus = synthetic(500);
+    for e in &mut corpus[..5] {
+        e.sig[0] ^= 1;
+    }
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus,
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let n = relays[0].0;
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.until("the final row of the session with need ids", || async {
+        missing_of(&db, n).await.is_some()
+    })
+    .await;
+    role.stop().await;
+
+    assert_eq!(missing_of(&db, n).await, Some(("ok".to_owned(), 5)));
+    let asked: Vec<usize> = asked_by_id(&net, 0).iter().map(BTreeSet::len).collect();
+    assert_eq!(asked[..4], [500, 5, 5, 5]);
+}
+
 /// The status and `missing` of the first closed `neg` session of the relay that has unserved ids.
 async fn missing_of(db: &TempDb, relay: RelayId) -> Option<(String, u64)> {
     db.clickhouse()
