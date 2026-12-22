@@ -2811,7 +2811,7 @@ fn committed(file: &str) -> Value {
 // list --json` and `restore --json` print for one backup and its restore into new engines, and the `BACKUP.json` of
 // that backup, each validate against its committed schema with no key beyond it, and each command document starts
 // with "format" then "ok". Hostile: a key that the schema does not name, at the top or in an item, is an error that names
-// it. Source of truth: the committed files crates/store/schemas/{backup.run,backup.list,restore,backup}-1.json, read
+// it. Source of truth: the committed files crates/store/schemas/{backup.run,backups,restore,backup}-1.json, read
 // as JSON Schema by `schema_errors`, and docs/spec/cli.md#json-contract.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn json_matches_schema() {
@@ -2838,7 +2838,7 @@ async fn json_matches_schema() {
             super::json(&OpsReport::Backup(Report::Run(done))),
         ),
         (
-            "backup.list-1.json",
+            "backups-1.json",
             super::json(&OpsReport::Backup(Report::List(listed))),
         ),
         (
@@ -2881,15 +2881,15 @@ async fn json_matches_schema() {
     clean(&target).await;
 }
 
-/// The keys of the settled backup documents that tests/acceptance/v0.3-restore.sh reads, with the JSON type it reads
-/// each as: (file, key, type). A key of an item of an array has `[]` after the array (`tables[].rows`). Listed by hand
-/// from the jq lines of the script.
+/// The keys of the settled backup documents that tests/acceptance/v0.3-restore.sh reads, with the JSON type of each:
+/// (file, key, type). A key of an item of an array has `[]` after the array (`tables[].rows`). Listed by hand from the
+/// jq lines of the script; `epoch.insert_day` is `epoch.ins` in the script until #2388.
 const READ_KEYS: [(&str, &str, &str); 17] = [
     ("backup.run-1.json", "format", "string"),
     ("backup.run-1.json", "ok", "boolean"),
     ("backup.run-1.json", "id", "string"),
-    ("backup.list-1.json", "items", "array"),
-    ("backup.list-1.json", "items[].id", "string"),
+    ("backups-1.json", "items", "array"),
+    ("backups-1.json", "items[].id", "string"),
     ("restore-1.json", "format", "string"),
     ("restore-1.json", "orphans_removed", "integer"),
     ("backup-1.json", "format", "string"),
@@ -2901,7 +2901,7 @@ const READ_KEYS: [(&str, &str, &str); 17] = [
     ("backup-1.json", "postgres[].table", "string"),
     ("backup-1.json", "postgres[].rows", "integer"),
     ("backup-1.json", "epoch", "object"),
-    ("backup-1.json", "epoch.ins", "integer"),
+    ("backup-1.json", "epoch.insert_day", "string"),
 ];
 
 /// The `format` value that the script compares, per file.
@@ -2969,7 +2969,7 @@ fn unread(files: &BTreeMap<&str, Value>) -> Vec<String> {
 fn schemas_hold_the_read_keys() {
     let files: BTreeMap<&str, Value> = [
         "backup.run-1.json",
-        "backup.list-1.json",
+        "backups-1.json",
         "restore-1.json",
         "backup-1.json",
     ]
@@ -2979,7 +2979,7 @@ fn schemas_hold_the_read_keys() {
     assert_eq!(unread(&files), Vec::<String>::new());
 
     let mut planted = files.clone();
-    let list = planted.get_mut("backup.list-1.json").unwrap();
+    let list = planted.get_mut("backups-1.json").unwrap();
     list["$defs"]["Item"]["properties"]["id"]["type"] = Value::from("integer");
     let manifest = planted.get_mut("backup-1.json").unwrap();
     manifest["$defs"]["TableEntry"]["properties"]
@@ -2990,7 +2990,7 @@ fn schemas_hold_the_read_keys() {
     assert_eq!(
         unread(&planted),
         [
-            "backup.list-1.json: items[].id: [\"integer\"], not string",
+            "backups-1.json: items[].id: [\"integer\"], not string",
             "backup-1.json: tables[].rows: missing",
             "backup-1.json: format: no value bigbrotr.backup/1",
         ]

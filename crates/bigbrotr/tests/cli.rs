@@ -2179,3 +2179,143 @@ mod host {
         assert_eq!(checks, 0);
     }
 }
+
+mod doc {
+    use std::os::unix::fs::PermissionsExt;
+
+    use bigbrotr_store::ops::backup::target::Target;
+    use bigbrotr_store::testkit::TempDb;
+    use serde_json::{Value, json};
+
+    use super::{bigbrotr, common, urls};
+
+    /// The bucket and the one key of the test S3 server (compose.yaml, `s3-identities`).
+    const BUCKET: &str = "bigbrotr-test";
+    const CREDENTIALS: &str = "bigbrotr-test bigbrotr-test-secret\n";
+    const ENDPOINT: &str = "http://127.0.0.1:18333";
+
+    /// The example of `BACKUP.json` in docs/spec/deploy.md#backup.
+    fn manifest_of_the_spec() -> String {
+        let deploy = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/deploy.md");
+        let text = std::fs::read_to_string(deploy).unwrap();
+        let start = text.find("{ \"format\": \"bigbrotr.backup/1\"").unwrap();
+        let end = start + text[start..].find("\n```").unwrap();
+        text[start..end].to_owned()
+    }
+
+    /// The service s3 of compose.yaml, and the bucket of the tests in it.
+    fn s3() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml");
+        let compose = |args: &[&str]| {
+            std::process::Command::new("docker")
+                .args(["compose", "-f", file])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let up = compose(&["up", "-d", "--wait", "--no-recreate", "s3"]);
+        assert!(up.status.success(), "{up:?}");
+        // A bucket that exists already is an error of the shell; the first write says whether there is one.
+        let bucket = format!("echo 's3.bucket.create -name {BUCKET}' | weed shell");
+        compose(&["exec", "-T", "s3", "sh", "-c", &bucket]);
+    }
+
+    /// `out` is one line that starts with `format` then `ok`, and valid under the schema that `schema json` prints
+    /// for the name of `format`.
+    fn document(out: &std::process::Output, format: &str) -> Value {
+        let text = String::from_utf8(out.stdout.clone()).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert!(
+            text.starts_with(&format!("{{\"format\":\"{format}\",\"ok\":true,")),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 1, "{text}");
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let name = format
+            .strip_prefix("bigbrotr.")
+            .and_then(|f| f.strip_suffix("/1"))
+            .unwrap();
+        let schema: Value =
+            serde_json::from_slice(&bigbrotr(&["schema", "json", name], &[]).stdout).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &value, "$", &mut errors);
+        assert!(errors.is_empty(), "{name}: {errors:#?}");
+        value
+    }
+
+    /// Property: the documents of `backup list` and `key show` have the name of what they hold, and each is valid
+    /// under the schema of that name: a target with no backup is a page with no item, one with the backup of the
+    /// specification has its item, and `key show` has the key of its file, with its time in milliseconds. Source of
+    /// truth: docs/spec/api.md#documents ("A document has the name of what it holds"), the example of `BACKUP.json` in
+    /// docs/spec/deploy.md#backup, and the key file written here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lists_are_named_for_things() {
+        let db = TempDb::unmigrated().await;
+        s3();
+        let secrets = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(db.name());
+        std::fs::create_dir(&secrets).unwrap();
+        let secret = |name: &str, text: &str| {
+            let path = secrets.join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let credentials = secret("backup_credentials", CREDENTIALS);
+        let url = format!("s3://{BUCKET}/{}?endpoint={ENDPOINT}", db.name());
+        let (ch, pg) = urls(&db);
+        let list = || {
+            let out = bigbrotr(
+                &["backup", "list", "--json"],
+                &[
+                    ("BIGBROTR_CLICKHOUSE_URL", &ch),
+                    ("BIGBROTR_POSTGRES_URL", &pg),
+                    ("BIGBROTR_BACKUP_URL", &url),
+                    ("BIGBROTR_BACKUP_CREDENTIALS_FILE", &credentials),
+                ],
+            );
+            document(&out, "bigbrotr.backups/1")
+        };
+        let empty = list();
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(empty["next"], Value::Null);
+
+        let target = Target::parse(&url, || Ok(CREDENTIALS.to_owned())).unwrap();
+        let manifest = manifest_of_the_spec();
+        target
+            .put(
+                "backups/2027-02-02T0300Z/BACKUP.json",
+                manifest.into_bytes(),
+            )
+            .await
+            .unwrap();
+        let listed = list();
+        target.remove("backups").await.unwrap();
+        assert_eq!(
+            listed["items"],
+            json!([{
+                "id": "2027-02-02T0300Z", "tag": "daily", "bytes_written": 612_004_118, "pieces": 1,
+                "pieces_shared": 0, "verified_partitions": 0, "partitions": 1
+            }])
+        );
+
+        let file = secret(
+            "identity_key",
+            "0000000000000000000000000000000000000000000000000000000000000003\n",
+        );
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_810_631_460_250);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+        let shown = bigbrotr(
+            &["key", "show", "--json"],
+            &[("BIGBROTR_SECRETS_DIR", secrets.to_str().unwrap())],
+        );
+        let shown = document(&shown, "bigbrotr.keys/1");
+        assert_eq!(shown["keys"][0]["name"], "identity");
+        assert_eq!(shown["keys"][0]["written_ms"], 1_810_631_460_250u64);
+        std::fs::remove_dir_all(&secrets).unwrap();
+    }
+}

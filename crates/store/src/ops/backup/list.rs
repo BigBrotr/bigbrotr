@@ -16,7 +16,7 @@ use super::target::Target;
 use crate::ops::{Marks, gigabytes};
 use crate::{Error, Store, pg_error};
 
-/// `bigbrotr.backup.list/1`: a page of the list form (docs/spec/cli.md#json-contract), with every backup on one page.
+/// `bigbrotr.backups/1`: a page of the list form (docs/spec/cli.md#json-contract), with every backup on one page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListDoc {
     pub format: ListFormat,
@@ -30,7 +30,7 @@ pub struct ListDoc {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ListFormat {
-    #[serde(rename = "bigbrotr.backup.list/1")]
+    #[serde(rename = "bigbrotr.backups/1")]
     V1,
 }
 

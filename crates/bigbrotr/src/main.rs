@@ -85,7 +85,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
                 failed => failed,
             }
         }
-        Command::Schema(SchemaCmd::Json { command }) => schema_json(&command, out),
+        Command::Schema(SchemaCmd::Json { name }) => schema_json(&name, out),
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
             &metrics::reference_registry(),
         ))),
@@ -184,9 +184,14 @@ fn ended(result: Result<u8, Failure>, out: &Out) -> u8 {
     result.unwrap_or_else(|failure| failure.print(out))
 }
 
+/// The schema of one document; with no name, the name of every document, one per line.
 fn schema_json(words: &[String], out: &Out) -> u8 {
     let name = words.join(".");
     let documents = doc::documents();
+    if words.is_empty() {
+        let names: String = documents.iter().map(|d| format!("{}\n", d.name)).collect();
+        return out.raw(&names);
+    }
     match documents.iter().find(|d| d.name == name) {
         Some(d) => match serde_json::to_string_pretty(&(d.schema)()) {
             Ok(text) => out.raw(&format!("{text}\n")),
@@ -196,15 +201,12 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
             )
             .print(out),
         },
-        None => {
-            let known: Vec<String> = documents.iter().map(|d| d.name.replace('.', " ")).collect();
-            Failure::usage(
-                format!("no command \"{}\" prints a JSON document", words.join(" ")),
-                format!("the commands with a document: {}", known.join(", ")),
-                vec!["bigbrotr schema json <command>".into()],
-            )
-            .print(out)
-        }
+        None => Failure::usage(
+            format!("no document has the name \"{name}\""),
+            "bigbrotr schema json with no name prints the name of every document".into(),
+            vec!["bigbrotr schema json".into()],
+        )
+        .print(out),
     }
 }
 

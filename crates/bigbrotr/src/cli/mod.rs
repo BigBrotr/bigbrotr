@@ -269,11 +269,10 @@ pub(crate) enum ConfigCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum SchemaCmd {
-    /// Print the JSON Schema of the --json document of a command
+    /// Print the JSON Schema of a document, or the name of every document
     Json {
-        /// The command words, as in `bigbrotr schema json config check`
-        #[arg(required = true)]
-        command: Vec<String>,
+        /// The name of the document, as in `bigbrotr schema json config.check`; default: print every name, one per line
+        name: Vec<String>,
     },
     /// Print the metrics reference: name, type, unit and HELP text of every metric, as Markdown
     Metrics,

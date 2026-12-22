@@ -118,7 +118,7 @@ async fn list_reads_manifests() {
     let report = OpsReport::Backup(Report::List(doc));
     assert_eq!(report.exit_code(), 0);
     let json: serde_json::Value = serde_json::from_str(&super::json(&report)).unwrap();
-    assert_eq!(json["format"], "bigbrotr.backup.list/1");
+    assert_eq!(json["format"], "bigbrotr.backups/1");
     assert_eq!(json["next"], serde_json::Value::Null);
     let OpsReport::Backup(backup) = &report else {
         unreachable!()

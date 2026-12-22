@@ -254,7 +254,7 @@ impl Reads<'_> {
                 sig: true,
                 at: VerifiedAt::Admission,
             },
-            insert_day: date(body.ins),
+            insert_day: calendar::date(u64::from(body.ins)),
             provenance,
             sightings,
             presence,
@@ -395,10 +395,4 @@ fn stored(level: &str) -> Result<Stored, LookupError> {
             detail: format!("level {other}"),
         }),
     }
-}
-
-/// `YYYY-MM-DD` of an insert day.
-fn date(ins: u16) -> String {
-    let (y, m, d) = calendar::civil(u64::from(ins));
-    format!("{y:04}-{m:02}-{d:02}")
 }

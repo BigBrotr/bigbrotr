@@ -104,7 +104,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `reconcile` | rebuild cursors and identity sequences from the record | v0.2 |
 | `scrub [--sample N]` | compute ids and verify signatures of stored events again | v0.1 |
 | `rebuild <table> [--drop-removed]` | rebuild one derived table from the record now ([rebuild](#rebuild)) | v0.3 |
-| `schema json <command>` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | print the JSON Schema of a `--json` document; the metrics reference ([code.md#metrics](code.md#metrics)); the reference of the `bb.*` views; every key of the configuration; every alert rule; the OpenAPI document that `/openapi.json` serves ([api.md#openapi](api.md#openapi)) | v0.1; `schema config`, `schema alerts` v0.3; `schema openapi` v0.6 |
+| `schema json [<name>]` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | print the JSON Schema of a document, or the name of every document; the metrics reference ([code.md#metrics](code.md#metrics)); the reference of the `bb.*` views; every key of the configuration; every alert rule; the OpenAPI document that `/openapi.json` serves ([api.md#openapi](api.md#openapi)) | v0.1; `schema config`, `schema alerts` v0.3; `schema openapi` v0.6 |
 
 Global options: `-c, --config <FILE>` (env `BIGBROTR_CONFIG`, default `/etc/bigbrotr/bigbrotr.toml`), `--json`, `-q, --quiet`, `-v, --verbose` (repeatable; `-vv` adds the engine queries), `--color auto|always|never` (`NO_COLOR` is respected), `-h`, `--help`, `-V, --version`. No other option is global. Every command that prints a list takes `--limit`, `--cursor` and `--all`: `--all` prints every row as text and, with `--json`, one page document per line. The help of a command lists its own options first, then the global ones under the heading `Global options`, then one to three examples under `Examples`; the test `help::examples_parse` runs each example through the parser.
 
@@ -258,7 +258,7 @@ Release: v0.1
 - Inside a major version only additions: new keys, and new values of an enum documented as open. From v1.0, removing, renaming, changing a type or a meaning makes the next major version, and for two releases after it `--json-format <name>/1` still prints the form before. Before v1.0 the name stays `/1` and a plan pull request changes it with every consumer ([README.md#no-trail](README.md#no-trail)). Readers ignore unknown keys.
 - Types: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; `null` for "not measured".
 - A failed command with `--json` prints a `bigbrotr.problem/1` document on stdout, the same object as an API error ([api.md#errors](api.md#errors)), and the text for people on stderr; the exit code stays the one of the table.
-- `bigbrotr schema json <command>` prints the JSON Schema. The `schemars` crate generates it from the Rust type of the document. The gate generates every schema and checks each example document of this file and of [api.md](api.md) against it, and the release attaches the schemas ([code.md#ci](code.md#ci)).
+- `bigbrotr schema json <name>` prints the JSON Schema of a document (`schema json backups`, `schema json config.check`), and `bigbrotr schema json` the name of every document, one per line. The `schemars` crate generates it from the Rust type of the document. The gate generates every schema and checks each example document of this file and of [api.md](api.md) against it, and the release attaches the schemas ([code.md#ci](code.md#ci)).
 - **Settled and frozen documents have a committed schema.** The schema of each settled or frozen document is committed, one file per document in the lane that owns its type (for example `crates/store/schemas/doctor-1.json`), and changed only by additions. The gate fails when a generated schema removes a key of the committed one or changes its type or meaning; before v1.0 a plan pull request that updates every consumer may change it. These files and `SCHEMA.md` are the two exceptions to the rule that nothing generated is committed ([code.md#ci](code.md#ci)).
 
 | Change | Version |
@@ -1232,14 +1232,14 @@ $ ./bigbrotr doctor --json
   "invariants": { "sightings_without_event": 0, "events_without_sighting": 0, "sessions_beyond_data": 0,
                   "cursors_beyond_acknowledged": 0, "relays_missing_in_clickhouse": 0, "identity_sequences_behind_data": 0 },
   "invariants_checked_to": "2027-05-17", "detached_parts": 0,
-  "parts": { "snapshot_at": "2027-05-18T03:00:00Z", "uncovered": 0 },
+  "parts": { "snapshot_ms": 1810609200000, "uncovered": 0 },
   "bind_folders": { "owner_uid": 1000, "not_owned": [] },
   "derived": { "complete_to": "2027-05-18T07:40:06Z", "lag_s": 6 },
   "disk": { "free_bytes": 3190000000000, "free_ratio": 0.886, "refuse_bytes": 31000000000,
             "collection_stop_bytes": 41300000000, "history_stop_bytes": 51700000000 },
   "clock": { "offset_ms": 4 },
-  "backup": { "target": "s3", "last_ok_at": "2027-05-18T07:10:02Z",
-              "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_at": null } },
+  "backup": { "target": "s3", "last_ok_ms": 1810624200000,
+              "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null } },
   "keys": { "identity": { "npub": "npub1q8u0…k2xd", "used_by": [] } },
   "notify": { "on": true }, "heartbeat": { "on": true, "last_sent_at": "2027-05-18T07:38:01Z" },
   "setup": [],
@@ -1325,7 +1325,7 @@ events       rows 74,118,904 = manifest ✓ · sample 10,000: id ✓ signature �
 postgres     14 tables · rows = manifest ✓
 ✓ restorable · scratch table dropped · 9 min 12 s · cycle 42 of 112 partitions
 $ ./bigbrotr backup list --json
-{"format":"bigbrotr.backup.list/1","ok":true,"target":"file:///mnt/usb/bigbrotr-backups","next":null,
+{"format":"bigbrotr.backups/1","ok":true,"target":"file:///mnt/usb/bigbrotr-backups","next":null,
  "items":[{"id":"2027-05-16T0911Z","tag":null,"bytes_written":612004118,"pieces":31,"pieces_shared":4,
            "verified_partitions":42,"partitions":112}]}
 ```
@@ -1605,7 +1605,7 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | `health [<role>]` | nothing when ready; one line with the reason on stderr when not. At v0.1 `health collect` reads the two engines and the newest `batch` row directly; from v0.3 it is the same check as `/readyz` ([deploy.md#monitoring](deploy.md#monitoring)). With no role it judges the installation by the rule of the heartbeat: ready while the verdict is not `fail`; it reads PostgreSQL only, as `status` does. So one line of cron or CI is `bigbrotr health \|\| <tell me>` | 0 ready; 1 not ready or not reachable |
 | `reconcile` | one line per step: cursors rebuilt from sessions (how many moved back), relay rows copied between the engines (a relay row rebuilt in PostgreSQL keeps its id and the host id of its copy), relay, host and session sequences moved above the maximum in ClickHouse and PostgreSQL ([collect.md#start-stop-crash](collect.md#start-stop-crash)); never deletes a row. A copy whose URL or host has another id in PostgreSQL is not copied; the line names its id. collect runs its cursor part by itself at start after an unclean stop. `--json` prints `bigbrotr.reconcile/1` with `cursors` (`checked`, `moved_back`), `relays` (`to_clickhouse`, `to_postgres`, `conflicts`: those ids) and `sequences` (one `name`, `from`, `to` per sequence moved, as the next value) | 0; 1 engine unreachable; 3 a schema older than this binary: nothing runs, and the problem is the one `doctor` gives for it, fix `bigbrotr migrate` (with `--json` a `bigbrotr.problem/1`) |
 | `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then `checked N · bad id N · bad signature N` and the first 100 bad ids. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). `--sample 0` is a usage error: it would check nothing. | 0 all good; 3 at least one bad row, or a schema older than this binary as for `reconcile`; 2 `--sample 0`; 1 engine unreachable |
-| `schema json <command>` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | the JSON Schema of the `--json` document of a command; the name, type, unit, labels and help text of every metric, as Markdown; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`); every key of `bigbrotr.toml` with its type, unit, default, first release and the roles that restart for it; every alert rule with its severity, condition, what it says, its fix and its anchor; the OpenAPI document, the bytes that `/openapi.json` serves. The pages of the documentation site for keys, alerts and metrics are these outputs, so they cannot differ from the binary | 0; 2 for an unknown command |
+| `schema json [<name>]` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | the JSON Schema of a document, by its name (`schema json config.check`; the words of the name with spaces between them are the same), and with no name every document name, one per line; the name, type, unit, labels and help text of every metric, as Markdown; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`); every key of `bigbrotr.toml` with its type, unit, default, first release and the roles that restart for it; every alert rule with its severity, condition, what it says, its fix and its anchor; the OpenAPI document, the bytes that `/openapi.json` serves. The pages of the documentation site for keys, alerts and metrics are these outputs, so they cannot differ from the binary | 0; 2 for an unknown document name |
 
 Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`, `notify test`, `health` with no role, `schema config`, `schema alerts`), v0.6 (`open`, `schema openapi`)
 

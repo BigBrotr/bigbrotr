@@ -9,8 +9,8 @@ use crate::{Error, Store, ch_error, pg_error};
 /// The check of `part_snapshot` against the active parts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Parts {
-    /// The time of maintain's last daily snapshot, RFC 3339.
-    pub snapshot_at: String,
+    /// The time of maintain's last daily snapshot.
+    pub snapshot_ms: i64,
     /// Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune`
     /// dropped since the snapshot: a part lost in a move or a restore.
     pub uncovered: u64,
@@ -67,8 +67,7 @@ pub(super) async fn snapshot(store: &Store) -> Result<Option<Parts>, Error> {
     let rows = store
         .postgres()
         .query(
-            "SELECT tbl, partition, min_block, max_block, (extract(epoch FROM at) * 1000)::bigint, \
-               to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+            "SELECT tbl, partition, min_block, max_block, (extract(epoch FROM at) * 1000)::bigint \
              FROM part_snapshot ORDER BY at",
             &[],
         )
@@ -77,7 +76,7 @@ pub(super) async fn snapshot(store: &Store) -> Result<Option<Parts>, Error> {
     let Some(last) = rows.last() else {
         return Ok(None);
     };
-    let snapshot_at: String = last.get(5);
+    let snapshot_ms: i64 = last.get(4);
     let snapped: Vec<Snapped> = rows
         .iter()
         .map(|r| Snapped {
@@ -130,7 +129,7 @@ pub(super) async fn snapshot(store: &Store) -> Result<Option<Parts>, Error> {
         })
         .count();
     Ok(Some(Parts {
-        snapshot_at,
+        snapshot_ms,
         uncovered: u64::try_from(uncovered).unwrap_or(u64::MAX),
     }))
 }

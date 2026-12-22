@@ -243,7 +243,7 @@ pub(crate) fn install(
     result
 }
 
-/// `bigbrotr.key.show/1`: the keys of this installation, npubs and files only (docs/spec/cli.md#key).
+/// `bigbrotr.keys/1`: the keys of this installation, npubs and files only (docs/spec/cli.md#key).
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct ShowDoc {
     format: ShowFormat,
@@ -254,7 +254,7 @@ pub(crate) struct ShowDoc {
 
 #[derive(Debug, Serialize, JsonSchema)]
 enum ShowFormat {
-    #[serde(rename = "bigbrotr.key.show/1")]
+    #[serde(rename = "bigbrotr.keys/1")]
     V1,
 }
 
@@ -268,8 +268,8 @@ struct KeyLine {
     file: String,
     /// The permission bits, as `0600`.
     mode: String,
-    /// The last write of the file, RFC 3339 in UTC.
-    written_at: String,
+    /// The last write of the file.
+    written_ms: i64,
     /// The roles that use the key; `[]` before v0.5.
     used_by: Vec<String>,
     /// What the key does for the roles that use it.
@@ -339,7 +339,7 @@ fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
             npub: npub(&key),
             file: shown(path),
             mode: mode(secret.metadata().mode() & 0o777),
-            written_at: rfc3339(unix_ms(written)),
+            written_ms: unix_ms(written),
             used_by: Vec::new(),
             used_for: IDENTITY_USES.map(str::to_owned).to_vec(),
             used_from: Some(USED_FROM.into()),
@@ -517,10 +517,6 @@ fn npub(key: &SecretKey) -> String {
 
 fn mode(bits: u32) -> String {
     format!("{bits:04o}")
-}
-
-fn rfc3339(ms: i64) -> String {
-    format!("{}T{}Z", day(ms), clock(ms))
 }
 
 /// A path as the person typed it in the install folder: relative to the working folder when it lies inside it

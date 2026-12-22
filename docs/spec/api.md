@@ -335,14 +335,14 @@ Rules:
 | `bigbrotr.config.check/1` | `bigbrotr config check` | — | [config.md#config-check](config.md#config-check) |
 | `bigbrotr.status.census/1` | `bigbrotr status census` | — | [cli.md#census](cli.md#census) |
 | `bigbrotr.sql/1` | `bigbrotr sql` | — | [cli.md#sql](cli.md#sql) |
-| `bigbrotr.backups/1` | `bigbrotr backup list` (`bigbrotr.backup.list/1` until [#names](#names)) | — | [cli.md#backup](cli.md#backup) |
+| `bigbrotr.backups/1` | `bigbrotr backup list` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup.run/1` | `bigbrotr backup run` | `id` (the backup id, as `backup list` and `restore` name it) | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.export/1` | `bigbrotr export` (the manifest) | — | [Export files](#export) |
 | `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
 | `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import`, `events`, `sightings`, `relays`, `conflicts`, `manifest` | [cli.md#import](cli.md#import) |
 | `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
-| `bigbrotr.keys/1` | `bigbrotr key show` (`bigbrotr.key.show/1` until [#names](#names)) | — | [cli.md#key](cli.md#key) |
+| `bigbrotr.keys/1` | `bigbrotr key show` | — | [cli.md#key](cli.md#key) |
 | `bigbrotr.<noun>.<action>/1`, `bigbrotr.<action>/1` | the reports of `prune`, `migrate`, `backup verify`, `key new`, `key import` | — | [cli.md](cli.md) |
 
 Tests: `text_renders_from_document` renders the text of every read command from a saved document and compares it with the text the command prints on the same database (v0.3). From v0.6, `cli_equals_http` runs each CLI command of the table and the HTTP request on the same database and compares the two documents byte for byte, after the volatile keys (`as_of_ms`, `heartbeat_age_s`) are removed. For `status` it first checks that the keys which serve cannot read (`config_hash`, `config_applied` of the document and of each role, `generated_current`, `config_fix`; [Status](#res-status)) are `null` in the HTTP body, then removes them from both documents.
@@ -368,8 +368,6 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 | the columns `deleted`, `vanished` | `deletion_requested`, `vanish_requested` | `bb.event`, `bb.current_*`; the events files | `v03-store-schema-view-names`, #692; #691 |
 | `seen_only_here` | `seen_on_no_other` | `bb.seen_on_no_other` | #692 |
 | the filter keys `addresses` and `order` (`created`, `arrival`) | `coordinates` and `sort` (`created_at`, `arrived_ms`) | the filter of the query core; `bigbrotr query` | `v04-serve-filter-grammar` |
-| `bigbrotr.backup.list/1`, `bigbrotr.key.show/1` | `bigbrotr.backups/1`, `bigbrotr.keys/1` | the documents of `backup list` and `key show` | `v03-app-documents-named-for-things` |
-| `last_ok_at`, `last_failure_at`, `snapshot_at` (RFC 3339 text); `epoch.ins` (a day number) | `last_ok_ms`, `last_failure_ms`, `snapshot_ms`; `epoch.insert_day`, a date | `bigbrotr.doctor/1`; `bigbrotr.backup/1` (`BACKUP.json`) | `v03-app-documents-named-for-things` |
 | `bigbrotr.census.status/1`, `census status` | `bigbrotr.status.census/1`, `status census`: a part of the family `status` | [cli.md#census](cli.md#census) | `v03-app-status-parts` |
 | `relay_status.sole_source`, the alert `SoleSourceHigh`, the step `sole_closed` | `seen_on_no_other`, `SeenOnNoOtherHigh`, `no_other_closed` | [flow.md#sole-source](flow.md#sole-source), [flow.md#alerts](flow.md#alerts), `alerts` of `bigbrotr.relay/1` | `v03-app-alert-seen-on-no-other` |
 | `created`, `schema_version`, `cut.ins_max`, `cut.as_of_ms`, `filter.ins_after`, `collect[].from`, `blake3`; the files `events-*.jsonl.zst` and `sightings.jsonl.zst` | `created_ms`, `schema`, `cut.as_of`, no key, `cut.after`, `from_ms`, no key; the tree of a Parquet folder | `MANIFEST.json` and the JSONL form ([data.md#export](data.md#export)) | #691 (the format); #712 (the command) |

@@ -950,7 +950,7 @@ async fn copy_postgres(
         .map_err(pg_error("end the PostgreSQL copy"))?;
     let cut = manifest::Cut {
         last_acked: cut.as_ref().map(|r| r.get(0)),
-        ins: cut.as_ref().map(|r| r.get(1)),
+        insert_day: cut.as_ref().map(|r| r.get(1)),
     };
     Ok((
         done,
