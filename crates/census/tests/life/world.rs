@@ -159,8 +159,8 @@ impl World {
     }
 
     /// Registers `url` as `active` at `at_ms`, as a passed validation writes it (docs/spec/census.md#validation): health
-    /// `unknown` and a `validated` row of the state log. Its check points are the start of slice `slot` (0 to 5) of each
-    /// 30 min (docs/spec/census.md#pace, rule 1): the id is the first free one with that offset.
+    /// `unknown` and a `validated` row of the state log. Its check points are the start of slice `slot` (0 to 5) of
+    /// each 30 min (docs/spec/census.md#pace, rule 1): the id is the first free one with that offset.
     pub(crate) async fn relay(&self, url: &str, slot: i64, at_ms: i64) -> Relay {
         let host = canonical(url).unwrap().host().to_owned();
         if url.contains(".test") {

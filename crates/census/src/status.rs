@@ -425,8 +425,8 @@ mod tests {
     // with its status, the relays without the aliases and the aliases apart, the pairs as read, the addresses of each
     // state, the vantage of the newest round with an empty geohash as none; a relay whose run of refusals is 7 days
     // old counts in `refusing` in place of its health word, a younger run in `paused`; the canary relays of the newest
-    // round, none before the first. Source of truth: the fields of docs/spec/census.md#reading, docs/spec/census.md#refusals,
-    // and the sums worked out here by hand.
+    // round, none before the first. Source of truth: the fields of docs/spec/census.md#reading, #refusals, and the sums
+    // worked out here by hand.
     #[test]
     fn document_of_a_read() {
         let pool: Vec<RelayUrl> = ["wss://a.example", "wss://b.example"]

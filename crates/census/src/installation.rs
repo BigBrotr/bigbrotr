@@ -1,6 +1,6 @@
-//! The value of the installation (docs/spec/census.md#pace, rule 1): what makes the times and the choices of this census
-//! differ from those of every other installation with the same seed list, and stay the same over its restarts. It
-//! gives each relay its check points, the first canary pool its relays, and the canary probe its delay.
+//! The value of the installation (docs/spec/census.md#pace, rule 1): what makes the times and the choices of this
+//! census differ from those of every other installation with the same seed list, and stay the same over its restarts.
+//! It gives each relay its check points, the first canary pool its relays, and the canary probe its delay.
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::url::RelayUrl;

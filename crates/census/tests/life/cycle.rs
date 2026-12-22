@@ -645,12 +645,12 @@ async fn refused_never_judges() {
 
 // Property: after 7 days of HTTP 403 alone the pause of the host is 24 h, written into the rows of all its relays, so a
 // relay gets one connection a day from the census, and collect, which reads these rows, opens none (the drop of its
-// actors: `collect::retry::blocked_403_drops_actor`). The line reads "(HTTP 403; one connection a day)", and with
-// `cf-mitigated` "blocked by the CDN's bot protection". A relay of the same host keeps the live socket of collect, which
-// delivers, stays `up` and has no such line. The first 101 ends the pause and the run of refusals of the host: collect
-// is free to connect, and the next refusal pauses the host for 60 s, not for the wait that the run had reached. Source
-// of truth: docs/spec/census.md#exit-tests (`cycle::blocked_403_daily`), #refusals, docs/spec/collect.md#backoff (rule
-// 7, "no quiet time"); the pause read with SQL and the connections that the replay relays counted.
+// actors: docs/spec/collect.md#backoff, rule 7). The line reads "(HTTP 403; one connection a day)", and with
+// `cf-mitigated` "blocked by the CDN's bot protection". A relay of the same host keeps the live socket of collect,
+// which delivers, stays `up` and has no such line. The first 101 ends the pause and the run of refusals of the host:
+// collect is free to connect, and the next refusal pauses the host for 60 s, not for the wait that the run had reached.
+// Source of truth: docs/spec/census.md#exit-tests (`cycle::blocked_403_daily`), #refusals, docs/spec/collect.md#backoff
+// (rule 7, "no quiet time"); the pause read with SQL and the connections that the replay relays counted.
 #[tokio::test]
 async fn blocked_403_daily() {
     let mut w = World::new().await;
@@ -1379,10 +1379,11 @@ async fn two_paths(w: &World, slots: [i64; 2]) -> (Handle, Relay, Relay) {
     (net, a, b)
 }
 
-// Property: while the census runs, `relay alias A --of B` makes A an alias of B with the reason `operator`, and A counts
-// under B from the version that the next daily step writes; `--none` makes A `active` with the reason `operator`, and it
-// counts for itself from another version. A target on another host exits 2 and changes no row. Source of truth:
-// docs/spec/census.md#exit-tests (`cycle::operator_alias`), #life-cycle; the rows read with SQL and the relay map.
+// Property: while the census runs, `relay alias A --of B` makes A an alias of B with the reason `operator`, and A
+// counts under B from the version that the next daily step writes; `--none` makes A `active` with the reason
+// `operator`, and it counts for itself from another version. A target on another host exits 2 and changes no row.
+// Source of truth: docs/spec/census.md#exit-tests (`cycle::operator_alias`), #life-cycle; the rows read with SQL and
+// the relay map.
 #[tokio::test]
 async fn operator_alias() {
     let mut w = World::new().await;
@@ -1424,9 +1425,9 @@ async fn operator_alias() {
 }
 
 // Property: the scope of an alias over the scheme pair of a host, and the relay map over a chain of aliases, by the
-// decisions of docs/spec/census.md#exit-tests (`cycle::operator_alias_pair`), in their order: each exit code, no changed
-// row after exit 2, `alias_of` of every row after each decision (only the row that the decision names changes), and the
-// address that each path alias counts under after the next daily step. Source of truth: that row, #scheme-pair,
+// decisions of docs/spec/census.md#exit-tests (`cycle::operator_alias_pair`), in their order: each exit code, no
+// changed row after exit 2, `alias_of` of every row after each decision (only the row that the decision names changes),
+// and the address that each path alias counts under after the next daily step. Source of truth: that row, #scheme-pair,
 // docs/spec/data.md#canonical; `alias_of` read with SQL and the relay map as every read applies it.
 #[tokio::test]
 async fn operator_alias_pair() {

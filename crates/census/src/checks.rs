@@ -311,9 +311,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// (`down_ms`), by the age of the newest row of its state log; a `dormant` relay at its `recheck_at`, else once a
     /// day; a relay that waited in the last round, or that a failed probe left due (`Checks::retry`), at once.
     ///
-    /// Each check starts at its point of the round (docs/spec/census.md#pace, rule 1). A call that comes after `started`,
-    /// as the judgement of the round before takes the first minute, spreads the points in their order over the time that
-    /// is left: at their own times those of that minute would all start with the call.
+    /// Each check starts at its point of the round (docs/spec/census.md#pace, rule 1). A call that comes after
+    /// `started`, as the judgement of the round before takes the first minute, spreads the points in their order over
+    /// the time that is left: at their own times those of that minute would all start with the call.
     pub async fn round(
         &mut self,
         store: &Store,
@@ -830,8 +830,8 @@ fn collect_reads(status: Option<&RelayStatus>) -> bool {
 
 /// The step of the retry ladder of an `active` `down` relay that collect does not read, when the newest change of the
 /// relay is `age_ms` old (docs/spec/census.md#cadence; docs/spec/collect.md#backoff, `retry::failure`): the largest
-/// wait of the stage of the ladder at that age, 15 min in the first hour, 1 h to 24 h, then 6 h. A relay has at most one
-/// check in a round, so a wait of the first hour under one round is one check a round at most; the step of 15 min
+/// wait of the stage of the ladder at that age, 15 min in the first hour, 1 h to 24 h, then 6 h. A relay has at most
+/// one check in a round, so a wait of the first hour under one round is one check a round at most; the step of 15 min
 /// keeps the relay at its fixed offset (#pace, rule 1). The run of failures is at least as old as that change: the
 /// change into `down`, or a later change of the round outcome. So the step is never one of a later stage than the
 /// ladder's.

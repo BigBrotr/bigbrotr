@@ -602,9 +602,9 @@ mod status {
     }
 
     // Property: `refusing` and `paused` are the `active` relays by the words that `relay show` has for them, in each of
-    // its four words; the `limited` rounds of 24 h and their relays are those of `relay show` (a refused or failed check
-    // while a socket delivers; a 503 with no `Retry-After` while a socket to the host is open), without those of 25 h
-    // ago, of a relay with failed checks alone, of an alias and of a `dormant` relay; `dormant.refused` counts the
+    // its four words; the `limited` rounds of 24 h and their relays are those of `relay show` (a refused or failed
+    // check while a socket delivers; a 503 with no `Retry-After` while a socket to the host is open), without those of
+    // 25 h ago, of a relay with failed checks alone, of an alias and of a `dormant` relay; `dormant.refused` counts the
     // relays whose newest change of state has the reason `refused-30d`; the canary fields are those of the pool of the
     // census for the same rows. Source of truth: docs/spec/census.md#refusals, #health-evidence, #reading and #canary;
     // the SQL of this test, and the documents of `relay show`.
@@ -1160,10 +1160,10 @@ mod pace {
 
     /// `relays` replay relays that answer `EOSE`, each on a host and an address of its own, registered in `db` with no
     /// round yet, so all are due at once; the checks of the round `[started, finished)` with the table paced at `gap`,
-    /// from the wall time `base_ms`. The paused clock moves to the next turn only while each check in flight waits for one: every relay
-    /// that upgraded has sent its `EOSE`, and the checks that sleep or upgraded fill the places of the round
-    /// (`PARALLEL`, each place taken again when its check ends). So no open, read or close timeout of a check runs
-    /// while the clock moves, and each open is at a turn of the pace.
+    /// from the wall time `base_ms`. The paused clock moves to the next turn only while each check in flight waits for
+    /// one: every relay that upgraded has sent its `EOSE`, and the checks that sleep or upgraded fill the places of the
+    /// round (`PARALLEL`, each place taken again when its check ends). So no open, read or close timeout of a check
+    /// runs while the clock moves, and each open is at a turn of the pace.
     pub(super) async fn round(
         db: &TempDb,
         relays: usize,

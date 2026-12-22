@@ -414,9 +414,9 @@ impl<R: Resolve + Sync> Canary<R> {
         }
     }
 
-    /// The probe at `ended_ms`, the end of a round, from the time of `clock` on. It asks the next `first` relays of the pool
-    /// together, then one more until the answers settle it (`Asked`). A dial that connects over IPv6 says nothing of
-    /// IPv4, so then it settles each family: it asks a relay that answered over the other one again, over this one
+    /// The probe at `ended_ms`, the end of a round, from the time of `clock` on. It asks the next `first` relays of the
+    /// pool together, then one more until the answers settle it (`Asked`). A dial that connects over IPv6 says nothing
+    /// of IPv4, so then it settles each family: it asks a relay that answered over the other one again, over this one
     /// alone (not in a pool below `TWICE`), and once a relay did not answer over it also the next relays of the pool.
     /// A relay with no connection left in the hour, or that must not be dialled (`allowed`), is not asked, and the next
     /// one is. The connections are checks of the relays of the registry, with their counts (`Checks::ended`) and their
@@ -921,9 +921,9 @@ mod tests {
         assert_eq!(pool[8], few[50]);
     }
 
-    // Property: the relays of a pool take turns by the clock, so 3 a probe go through 9 in 3 probes and start again, and
-    // each probe has the others after its own; in one hour no relay of a pool of 3 or more has more than 4 turns; an
-    // empty pool has no turn. Source of truth: docs/spec/census.md#canary ("3 of them in turn", "at most 4 probes an
+    // Property: the relays of a pool take turns by the clock, so 3 a probe go through 9 in 3 probes and start again,
+    // and each probe has the others after its own; in one hour no relay of a pool of 3 or more has more than 4 turns;
+    // an empty pool has no turn. Source of truth: docs/spec/census.md#canary ("3 of them in turn", "at most 4 probes an
     // hour", "12 or 6 probes an hour").
     #[test]
     fn turns() {

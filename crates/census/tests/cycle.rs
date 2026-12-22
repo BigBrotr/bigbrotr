@@ -105,9 +105,9 @@ impl Chain {
 }
 
 /// A loop of rounds on `clock` of the database of `db`, as the user `census` with its lock, into a census chain. Only
-/// the loop waits on `clock`, so the deadline of `clock` is the next check of its open round, then the end of that round
-/// once its checks have ended, then the time of its judgement: the test knows that a round closed, and that the loop
-/// started, from it.
+/// the loop waits on `clock`, so the deadline of `clock` is the next check of its open round, then the end of that
+/// round once its checks have ended, then the time of its judgement: the test knows that a round closed, and that the
+/// loop started, from it.
 struct Loop {
     first: u32,
     metrics: CensusMetrics,

@@ -440,8 +440,8 @@ impl Judge {
     /// Writes `decision` on the session of the census lock and keeps the relays as it left them: `refused_since` of
     /// each relay whose run of refusals began or ended, the pauses of the 403 rule, then the changes, in one
     /// transaction (`CensusLock::judge`). A relay whose registry row changed since the read has no change written
-    /// (`Stale`): it is forgotten, and read again with its next row. `Err`: no change is written. What was written of the
-    /// refusals before it stays until the next round of the relay, which compares `refused_since` with the registry
+    /// (`Stale`): it is forgotten, and read again with its next row. `Err`: no change is written. What was written of
+    /// the refusals before it stays until the next round of the relay, which compares `refused_since` with the registry
     /// again.
     pub async fn write(&mut self, lock: &CensusLock, decision: Decision) -> Result<(), Error> {
         let Decision {
