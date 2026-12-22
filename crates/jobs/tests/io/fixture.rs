@@ -524,13 +524,14 @@ pub(crate) async fn record() -> TempDb {
             at(CUT, 7),
             at(TODAY, 7)
         ),
-        // an open check of each URL, one of them written twice, a check of the host, a live bucket, one after the cut
+        // an open check of each URL, one of them written twice, a check of the host, a live bucket, one after the cut written twice
         format!(
             "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, ms, family, ip, tcp_v4) VALUES \
              ('open', 1, 1, {a}, 3, 1, 1, 'ok', '', 40, 'v4', toIPv6('::ffff:192.0.2.1'), 'ok'), \
              ('open', 1, 1, {a}, 3, 1, 1, 'ok', '', 40, 'v4', toIPv6('::ffff:192.0.2.1'), 'ok'), \
              ('open', 2, 3, {a}, 3, 1, 1, 'fail', 'timeout', NULL, 'v6', toIPv6('2001:db8::1'), 'timeout'), \
              ('live', 1, 1, {b}, 0, 1, 128, 'ok', '', NULL, NULL, NULL, ''), \
+             ('open', 1, 1, {c}, 9, 1, 1, 'fail', 'dns', NULL, NULL, NULL, ''), \
              ('open', 1, 1, {c}, 9, 1, 1, 'fail', 'dns', NULL, NULL, NULL, '')",
             a = at(CUT, 1),
             b = at(CUT, 2),

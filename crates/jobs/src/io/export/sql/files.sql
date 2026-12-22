@@ -13,9 +13,11 @@ FROM (
 {{rows}}
     )
     WHERE {{only}} AND {{after}}
-    ORDER BY {{key}}
+    ORDER BY {{key}} {{once}}
     LIMIT {step:UInt64}
   )
 )
 GROUP BY intDiv(run - weight, {file_bytes:UInt64}) AS file
 ORDER BY file
+-- The block is small for the reason of `file.sql`: 65,409 contact lists, the default, take gigabytes.
+SETTINGS max_block_size = 256

@@ -1,5 +1,5 @@
--- The checks that started up to a cut (docs/spec/data.md#census-tables). `checks` keeps a row twice when its writer
--- sent it twice, so equal rows count once; the hash of the row ends the key, which is not unique without it.
+-- The checks that started up to a cut (docs/spec/data.md#census-tables). The hash of the row ends the key, which is not
+-- unique without it; `checks` keeps a row twice when its writer sent it twice, so the reads take one row per key.
 WITH
   (SELECT (groupArray(id), groupArray(url)) FROM (SELECT id, argMax(url, discovered_at) AS url FROM relays GROUP BY id))
     AS urls,
@@ -55,11 +55,10 @@ SELECT
   lower(hex(c.probe_event)) AS probe_event,
   nullIf(toString(c.probe_slot), '') AS probe_slot,
   c.probe_age_s AS probe_age_s
-FROM (SELECT DISTINCT * FROM checks
-      WHERE toUInt16(toDate(at, 'UTC')) BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
-        AND ({relay:UInt32} = 0
-             OR relay IN (SELECT id FROM relays
-                          WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32})
-             OR relay = 0 AND host IN (SELECT host FROM relays
-                                       WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id)
-                                             = {relay:UInt32}))) AS c
+FROM checks AS c
+WHERE toUInt16(toDate(c.at, 'UTC')) BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
+  AND ({relay:UInt32} = 0
+       OR c.relay IN (SELECT id FROM relays
+                      WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32})
+       OR c.relay = 0 AND c.host IN (SELECT host FROM relays
+                                     WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32}))

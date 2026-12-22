@@ -74,8 +74,9 @@ fn seen_line(event: &Stored, s: &Seen) -> String {
 // Property: two exports of one filter and one cut have the same files with the same bytes, in both forms, although
 // between them the parts of the tables merge, a replay writes the rows again, a relay changes its state and new rows
 // enter. A month fills more than one file and more than one step of the cut into files; each Parquet file with a row
-// is one row group. Source of truth: `sha256sum` over the first folder, read back in the second, and DuckDB for the
-// rows and the row groups; a sighting weighs 200 bytes, so its file ends with the row 671,089 (128 MiB / 200, up).
+// is one row group; the events of one relay come in spans of `created_at`. Source of truth: `sha256sum` over the
+// first folder, read back in the second, and DuckDB for the rows and the row groups; a sighting weighs 200 bytes, so
+// its file ends with the row 671,089 (128 MiB / 200, up).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn byte_identical() {
     let db = fixture::record().await;
@@ -107,6 +108,15 @@ async fn byte_identical() {
     for from in [0, 400_000, 800_000] {
         exec(&db, &sightings(from, 400_000)).await;
     }
+    // An address known first without its tags, then whole, and a request for the address with an empty `d`: it names
+    // neither version once the row is whole, also while the parts still hold both.
+    let whole = stored(9, NOV + 5, 30_023, &[&["d", "x"]], "known later", CUT);
+    let mut bare = whole.clone();
+    bare.level = "meta";
+    let address = format!("30023:{}:", hex::encode(whole.event.pubkey.0));
+    let request = stored(9, NOV + 6, 5, &[&["a", &address]], "", CUT);
+    put_events(&db, &[bare]).await;
+    put_events(&db, &[whole.clone(), request]).await;
     let jsonl = |out: &str| ExportCmd {
         format: Form::Jsonl,
         kinds: vec![1, 0, 1],
@@ -114,6 +124,11 @@ async fn byte_identical() {
     };
     let first = export(&db, command(&dir.join("a"))).await.unwrap().0;
     let first_lines = export(&db, jsonl("a-lines")).await.unwrap().0;
+    let on_relay = |out: &str| ExportCmd {
+        relay: Some("wss://a.example".to_owned()),
+        ..command(&dir.join(out))
+    };
+    let first_relay = export(&db, on_relay("a-relay")).await.unwrap().0;
 
     for table in ["events", "sightings"] {
         exec(&db, &format!("SYSTEM START MERGES {}.{table}", db.name())).await;
@@ -134,6 +149,10 @@ async fn byte_identical() {
     for (one, two) in [
         (first, export(&db, command(&dir.join("b"))).await.unwrap().0),
         (first_lines, export(&db, jsonl("b-lines")).await.unwrap().0),
+        (
+            first_relay,
+            export(&db, on_relay("b-relay")).await.unwrap().0,
+        ),
     ] {
         let (one, two) = (one.unwrap(), two.unwrap());
         let other: Vec<_> = one
@@ -145,7 +164,7 @@ async fn byte_identical() {
         assert!(other.is_empty(), "{other:?}");
         assert_eq!(one, two);
     }
-    for (a, b) in [("a", "b"), ("a-lines", "b-lines")] {
+    for (a, b) in [("a", "b"), ("a-lines", "b-lines"), ("a-relay", "b-relay")] {
         let (a, b) = (dir.join(a), dir.join(b));
         assert_eq!(files(&a), files(&b));
         let sums = |d: &Path| std::fs::read_to_string(d.join("SHA256SUMS")).unwrap();
@@ -174,7 +193,7 @@ async fn byte_identical() {
         (
             "events",
             "(kind, pubkey, created_at, id)",
-            340_000 + old.len(),
+            340_000 + old.len() + 2,
         ),
         ("sightings", "(created_at, id)", 1_200_000 + copies),
     ] {
@@ -198,6 +217,26 @@ async fn byte_identical() {
     let first =
         "SELECT num_rows FROM parquet_file_metadata('sightings/month=2026-11/part-0000.parquet')";
     assert_eq!(duckdb(&a, first), ["671089"]);
+    // the relay has 1.2 M ids in the month, so its events are read in three spans of `created_at`: each event once
+    let relay = dir.join("a-relay/events/**/*.parquet");
+    let relay = relay.display();
+    let same = format!(
+        "SELECT (SELECT count(*) FROM read_parquet('{relay}')) - count(*), \
+         count(*) FILTER (id NOT IN (SELECT id FROM read_parquet('{relay}'))), count(*) >= 340000 \
+         FROM read_parquet('events/**/*.parquet') \
+         WHERE id IN (SELECT id FROM read_parquet('sightings/**/*.parquet') WHERE relay = 'wss://a.example')"
+    );
+    assert_eq!(duckdb(&a, &same), ["0,0,true"]);
+    let month = files(&dir.join("a-relay"));
+    let month = month
+        .iter()
+        .filter(|f| f.starts_with("events/month=2026-11/"));
+    assert_eq!(month.count(), 3);
+    let marks = format!(
+        "SELECT level, deletion_requested FROM read_parquet('events/**/*.parquet') WHERE id = '{}'",
+        whole.id()
+    );
+    assert_eq!(duckdb(&a, &marks), ["full,false"]);
 }
 
 // Property: an export at noon, new rows on that day and on the next (one an old event that enters late), then

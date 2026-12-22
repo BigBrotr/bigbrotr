@@ -350,14 +350,17 @@ impl Work<'_> {
         let name = source.table.name;
         let mut total = TableFiles::default();
         for (folder, select) in self.selects(source, months) {
-            let files = source.files(self.job, &select, self.form).await?;
-            for (n, file) in files.iter().enumerate() {
-                self.file(source, &folder, n, &select, Some(file)).await?;
-                self.imports
-                    .extend(file.srcs.iter().filter(|src| **src != 0));
-                total.rows += file.rows;
-                total.files += 1;
+            let mut n = 0;
+            for span in source.spans(self.job, &select).await? {
+                for file in source.files(self.job, &span, self.form).await? {
+                    self.file(source, &folder, n, &span, Some(&file)).await?;
+                    self.imports
+                        .extend(file.srcs.iter().filter(|src| **src != 0));
+                    total.rows += file.rows;
+                    n += 1;
+                }
             }
+            total.files += n;
         }
         if total.files == 0 {
             let select = self.select.clone();
@@ -403,7 +406,7 @@ impl Work<'_> {
         &mut self,
         source: &Source,
         folder: &str,
-        n: usize,
+        n: u64,
         select: &Select,
         file: Option<&Rows>,
     ) -> Result<(), Stop> {

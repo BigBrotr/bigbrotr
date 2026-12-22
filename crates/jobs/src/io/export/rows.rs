@@ -24,6 +24,8 @@ pub(super) struct Source {
     /// `created_at` (0 for a table that has none).
     rows: &'static str,
     key: &'static [Key],
+    /// True when `rows` can give one row twice, with one key: the reads take the first of each key.
+    twice: bool,
 }
 
 /// The sources, in the order of `TABLES`.
@@ -35,16 +37,19 @@ pub(super) const SOURCES: [Source; 6] = {
             table: relays,
             rows: include_str!("sql/relays.sql"),
             key: &[Number("UInt32")],
+            twice: false,
         },
         Source {
             table: sessions,
             rows: include_str!("sql/sessions.sql"),
             key: &[Number("UInt32"), Number("Int8"), Number("UInt64")],
+            twice: false,
         },
         Source {
             table: samples,
             rows: include_str!("sql/samples.sql"),
             key: &[Number("UInt32"), Number("UInt64"), Bytes],
+            twice: false,
         },
         Source {
             table: checks,
@@ -56,11 +61,13 @@ pub(super) const SOURCES: [Source; 6] = {
                 Number("Int64"),
                 Number("UInt64"),
             ],
+            twice: true,
         },
         Source {
             table: events,
             rows: include_str!("sql/events.sql"),
             key: &[Number("UInt16"), Bytes, Number("UInt64"), Bytes],
+            twice: false,
         },
         Source {
             table: sightings,
@@ -72,6 +79,7 @@ pub(super) const SOURCES: [Source; 6] = {
                 Number("Int8"),
                 Number("UInt16"),
             ],
+            twice: false,
         },
     ]
 };
@@ -109,8 +117,36 @@ const STEP_ROWS: u64 = 1_000_000;
 /// No row weighs less, so a whole step is longer than a file: each step ends one file at least.
 const WEIGHT_MIN: u64 = 135;
 const _: () = assert!(STEP_ROWS * WEIGHT_MIN > FILE_BYTES + WEIGHT_MIN);
+/// The ids of a relay in one span of `created_at`. Its events are the ones in a set of `IN`, which never spills to
+/// disk and takes four times the memory above 524,288 ids.
+const SPAN_IDS: u64 = 500_000;
 
 impl Source {
+    /// `select` in parts that a statement can read in the memory of a job: the events of one relay in spans of
+    /// `created_at`, any other rows in one part.
+    pub(super) async fn spans(&self, job: Job<'_>, select: &Select) -> Result<Vec<Select>, Error> {
+        if select.relay == 0 || self.table.name != "events" {
+            return Ok(vec![select.clone()]);
+        }
+        let mut params = params(select, None);
+        params.push(("span_ids", SPAN_IDS.into()));
+        let spans: Vec<(u64, u64)> = run::rows(
+            job,
+            include_str!("sql/spans.sql"),
+            &params,
+            "export.events.spans",
+        )
+        .await?;
+        Ok(spans
+            .into_iter()
+            .map(|(from, to)| Select {
+                from,
+                to,
+                ..select.clone()
+            })
+            .collect())
+    }
+
     /// The files of the rows of `select`, in steps: the last file of a whole step may go on after it, so the next step
     /// starts where the file before that one ended.
     pub(super) async fn files(
@@ -120,7 +156,7 @@ impl Source {
         form: Form,
     ) -> Result<Vec<Rows>, Error> {
         let sql = self
-            .fill(include_str!("sql/files.sql"), select, form)
+            .fill(include_str!("sql/files.sql"), select, form, "1")
             .replace("{{first}}", &self.texts("min"))
             .replace("{{last}}", &self.texts("max"));
         let kind = format!("export.{}.files", self.table.name);
@@ -158,13 +194,10 @@ impl Source {
         file: Option<&Rows>,
     ) -> (String, Vec<(&'static str, Value)>) {
         let columns: Vec<&str> = self.table.columns(form).1.iter().map(|c| c.name).collect();
+        let range = file.map_or_else(|| "0".to_owned(), |f| self.range(&f.first, &f.last));
         let sql = self
-            .fill(include_str!("sql/file.sql"), select, form)
-            .replace("{{columns}}", &columns.join(", "))
-            .replace(
-                "{{range}}",
-                &file.map_or_else(|| "0".to_owned(), |f| self.range(&f.first, &f.last)),
-            );
+            .fill(include_str!("sql/file.sql"), select, form, &range)
+            .replace("{{columns}}", &columns.join(", "));
         (sql, params(select, file))
     }
 
@@ -175,29 +208,36 @@ impl Source {
         select: &Select,
         form: Form,
     ) -> Result<u64, Error> {
-        let sql = self.fill(
-            "SELECT count() FROM (\n{{rows}}\n) WHERE {{only}}",
-            select,
-            form,
-        );
-        let n: Vec<u64> = run::rows(
-            job,
-            &sql,
-            &params(select, None),
-            &format!("export.{}.count", self.table.name),
-        )
-        .await?;
-        Ok(n.first().copied().unwrap_or(0))
+        let sql = if self.twice {
+            "SELECT count() FROM (SELECT {{key}} FROM (\n{{rows}}\n) WHERE {{only}} ORDER BY {{key}} {{once}})"
+        } else {
+            "SELECT count() FROM (\n{{rows}}\n) WHERE {{only}}"
+        };
+        let sql = self.fill(sql, select, form, "1");
+        let kind = format!("export.{}.count", self.table.name);
+        let mut rows = 0;
+        for span in self.spans(job, select).await? {
+            let n: Vec<u64> = run::rows(job, &sql, &params(&span, None), &kind).await?;
+            rows += n.iter().sum::<u64>();
+        }
+        Ok(rows)
     }
 
-    /// The events of `select` below the level `full`, by level.
+    /// The events of `select` below the level `full`, by level; a level can come more than once.
     pub(super) async fn levels(
         &self,
         job: Job<'_>,
         select: &Select,
     ) -> Result<Vec<(String, u64)>, Error> {
-        let sql = self.fill(include_str!("sql/levels.sql"), select, Form::Parquet);
-        run::rows(job, &sql, &params(select, None), "export.events.levels").await
+        let sql = self.fill(include_str!("sql/levels.sql"), select, Form::Parquet, "1");
+        let mut levels = Vec::new();
+        for span in self.spans(job, select).await? {
+            let params = params(&span, None);
+            levels.extend(
+                run::rows::<(String, u64)>(job, &sql, &params, "export.events.levels").await?,
+            );
+        }
+        Ok(levels)
     }
 
     /// The most rows of `select` that a read meets, from the indexes: no row is read.
@@ -211,6 +251,7 @@ impl Source {
             "EXPLAIN ESTIMATE SELECT count() FROM (\n{{rows}}\n) WHERE {{only}}",
             select,
             form,
+            "1",
         );
         let reads: Vec<(String, String, u64, u64, u64)> = run::rows(
             job,
@@ -227,7 +268,8 @@ impl Source {
             .unwrap_or(0))
     }
 
-    fn fill(&self, sql: &str, select: &Select, form: Form) -> String {
+    /// `range`: the rows of one file, which `rows` can name too.
+    fn fill(&self, sql: &str, select: &Select, form: Form, range: &str) -> String {
         // JSONL holds signed events, and only a full row is one.
         let only = if form == Form::Jsonl && self.table.name == "events" {
             "level = 'full'"
@@ -239,9 +281,12 @@ impl Source {
         } else {
             include_str!("sql/events_entered_on_relay.sql")
         };
+        let once = if self.twice { "LIMIT 1 BY {{key}}" } else { "" };
         sql.replace("{{rows}}", self.rows)
             .replace("{{entered}}", entered)
+            .replace("{{once}}", once)
             .replace("{{key}}", &self.names())
+            .replace("{{range}}", range)
             .replace("{{only}}", only)
     }
 
@@ -306,18 +351,15 @@ fn literal(key: Key, text: &str) -> String {
     }
 }
 
-/// The values of the parameters of `rows`. The kinds and the authors of `file` bound the requests of deletion that a
-/// file of `events` reads: with one kind in the file, its authors are a range.
+/// The values of the parameters of `rows`. The authors of `file` bound the requests of deletion that a file of `events`
+/// reads: with one kind in the file, its authors are a range.
 fn params(select: &Select, file: Option<&Rows>) -> Vec<(&'static str, Value)> {
-    let mut kinds = ("0", "65535");
     let mut authors = ("00", "ff".repeat(32));
     if let Some((first, last)) = file.map(|f| (&f.first[..], &f.last[..]))
         && let ([kind, author, _, _], [last_kind, last_author, _, _]) = (first, last)
+        && kind == last_kind
     {
-        kinds = (kind, last_kind);
-        if kind == last_kind {
-            authors = (author, last_author.clone());
-        }
+        authors = (author, last_author.clone());
     }
     vec![
         ("kinds", select.kinds.clone().into()),
@@ -326,8 +368,6 @@ fn params(select: &Select, file: Option<&Rows>) -> Vec<(&'static str, Value)> {
         ("relay", select.relay.into()),
         ("first_ins", select.first_ins.into()),
         ("as_of", select.as_of.into()),
-        ("kind_from", kinds.0.into()),
-        ("kind_to", kinds.1.into()),
         ("author_from", authors.0.into()),
         ("author_to", authors.1.into()),
     ]
