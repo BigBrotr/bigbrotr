@@ -122,8 +122,14 @@ impl Collect {
             .count()
     }
 
-    /// Sends SIGTERM and waits for the exit, at most `CLEAN_STOP`.
-    pub(crate) async fn term(mut self) -> (ExitStatus, String) {
+    /// Sends SIGTERM and waits for the exit. `start::sigterm_closes_history_at_w` alone judges the bound of a clean stop,
+    /// `CLEAN_STOP`: a slow engine delays the last epoch, and a test of something else does not fail for it.
+    pub(crate) async fn term(self) -> (ExitStatus, String) {
+        self.term_within(DEADLINE).await
+    }
+
+    /// Sends SIGTERM and waits for the exit, at most `bound`.
+    pub(crate) async fn term_within(mut self, bound: Duration) -> (ExitStatus, String) {
         let sent = Command::new("kill")
             .args(["-TERM", &self.pid().to_string()])
             .status()
@@ -134,14 +140,14 @@ impl Collect {
             if let Some(status) = self.child.try_wait().unwrap() {
                 // The reader thread ends at the end of the pipe: every line is in once it has.
                 while !self.ended() {
-                    assert!(first.elapsed() < CLEAN_STOP, "stderr stays open");
+                    assert!(first.elapsed() < bound, "stderr stays open");
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 return (status, self.log());
             }
             assert!(
-                first.elapsed() < CLEAN_STOP,
-                "no exit {CLEAN_STOP:?} after SIGTERM; log:\n{}",
+                first.elapsed() < bound,
+                "no exit {bound:?} after SIGTERM; log:\n{}",
                 self.log()
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
