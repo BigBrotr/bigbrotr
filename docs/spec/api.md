@@ -1708,7 +1708,7 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | The current profile, follow list, relay list | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | ms | v0.4 |
 | Events in the record that requests mark; active authors or the overlap of two relays at an earlier cut | `bb.event`, `bb.sighting` (recipes 11 to 13) | slow: always with a kind and a `created_at` range | v0.4 |
 | Anything else over events and sightings | `bb.event`, `bb.sighting` | slow: always with a kind and a `created_at` range | v0.3 |
-| Anything else over sessions | `bb.session` | slow: always with a relay (`relay`, the registry id) | v0.3 |
+| Anything else over sessions | `bb.session` | slow: always with a relay (`relay_id`, its registry number) | v0.3 |
 
 Release: v0.4 (the page); the rows from the release in the table.
 

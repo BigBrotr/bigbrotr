@@ -132,7 +132,8 @@ pub enum BackupResult {
     NoRecordRows,
     /// `--no-backup`: a rollback is then impossible.
     Skipped,
-    /// `restore` made this installation from a backup and no migration ran since: that backup is the way back.
+    /// `restore` made this installation from a backup, and no migration ran and no epoch was written since: that backup
+    /// is the way back.
     Restored,
     Found,
     /// Only with `--plan`: a run without the flag exits 2.
@@ -311,8 +312,8 @@ pub(super) async fn backup_check(
 }
 
 /// The backup that `restore` made this installation from, when its mark (the `done` row of the job `restore`) is newer
-/// than each migration in both ledgers, whose rows are those of the backup. A mark from before the last migration is
-/// none. `None` while PostgreSQL has no schema, so no table `job`.
+/// than each migration in both ledgers and each epoch in `batch`, whose rows are those of the backup: what came in after
+/// the restore is in no backup yet. `None` while PostgreSQL has no schema, so no table `job`.
 async fn restored(store: &Store, todo: &[(Engine, &Migration)]) -> Result<Option<String>, Error> {
     if todo
         .iter()
@@ -324,9 +325,12 @@ async fn restored(store: &Store, todo: &[(Engine, &Migration)]) -> Result<Option
     let Some((ended, Some(id))) = job::last_done(pg, job::RESTORE).await? else {
         return Ok(None);
     };
-    let at = "read the time of the last migration";
+    let at = "read the times of the last migration and the last epoch";
     let postgres: Option<SystemTime> = pg
-        .query_one("SELECT max(applied) FROM schema_migrations", &[])
+        .query_one(
+            "SELECT greatest((SELECT max(applied) FROM schema_migrations), (SELECT max(w) FROM batch))",
+            &[],
+        )
         .await
         .and_then(|r| r.try_get(0))
         .map_err(pg_error(at))?;

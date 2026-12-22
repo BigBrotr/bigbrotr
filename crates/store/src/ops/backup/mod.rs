@@ -753,7 +753,6 @@ async fn backup(
     let Copied {
         tables,
         entries,
-        rebased,
         written,
     } = copy_clickhouse(store, target, &reader, id, newest, hooks).await?;
 
@@ -808,10 +807,8 @@ async fn backup(
         .put(&format!("backups/{id}/BACKUP.json"), json)
         .await?;
 
-    // The new base is named by a complete manifest now, so the mark of a failed proof can go.
-    for (table, partition) in &rebased {
-        backup_proof::clear_chain_bad(lock.pg(), table, partition).await?;
-    }
+    // After the manifest: a run that stops before it leaves the marks, and the next one starts the new bases again.
+    backup_proof::end_marks(lock.pg()).await?;
     let expiry_after = expire(target, cutoff).await?;
     Ok(RunDoc {
         format: RunFormat::V1,
@@ -950,8 +947,6 @@ struct Copied {
     tables: Vec<TableDone>,
     /// The manifest entries.
     entries: Vec<TableEntry>,
-    /// The partitions whose bad chain got a new base.
-    rebased: Vec<(String, String)>,
     /// The bytes that the `BACKUP`s of this run wrote.
     written: u64,
 }
@@ -1032,7 +1027,6 @@ async fn copy_clickhouse(
 
     let mut tables = Vec::new();
     let mut entries = Vec::new();
-    let mut rebased = Vec::new();
     let mut written = 0;
     for table in order {
         let parts = by_table.remove(&table).unwrap_or_default();
@@ -1087,9 +1081,6 @@ async fn copy_clickhouse(
                 Choice::Base => {
                     let sizes = backup_piece(store, target, &reader.ids, &p, &piece, None).await?;
                     done.bases.push(p.partition_id.clone());
-                    if chain_bad {
-                        rebased.push(key);
-                    }
                     (piece, Vec::new(), sizes)
                 }
             };
@@ -1148,7 +1139,6 @@ async fn copy_clickhouse(
         matches!((lowest.get(&key), tops.get(&key)), (Some(low), Some(top)) if low <= top)
     };
     entries.retain(|e| stays(&e.table, &e.partition));
-    rebased.retain(|(table, partition)| stays(table, partition));
     for done in &mut tables {
         done.bases.retain(|p| stays(&done.table, p));
         done.increments.retain(|p| stays(&done.table, p));
@@ -1158,7 +1148,6 @@ async fn copy_clickhouse(
     Ok(Copied {
         tables,
         entries,
-        rebased,
         written,
     })
 }
