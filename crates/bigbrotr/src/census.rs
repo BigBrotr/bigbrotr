@@ -37,7 +37,7 @@ pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
 /// line on stderr), when the lock is lost while it runs, or when an engine does not answer. The lock is taken before
 /// the metrics port is bound: a second census binds nothing and prints nothing else. The role paces its opens at the
 /// census gap of the file, which its start line logs, enters the seed list of this release, and with `relays =
-/// "discovered"` validates the candidates (docs/spec/census.md#scope).
+/// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope).
 fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
     // `config check` refuses a file with no seed list, and its lines are canonical: a file that passed has them all.
