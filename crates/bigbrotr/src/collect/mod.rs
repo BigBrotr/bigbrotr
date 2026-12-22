@@ -179,6 +179,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         kinds: history_kinds,
         every: history::READ_EVERY,
         clock: Arc::new(std::time::SystemTime::now),
+        room: history::Room::of(&derived.collect),
     };
     let tally = stages::Tally::new(
         crate::date::now_ms(),

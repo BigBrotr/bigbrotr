@@ -627,6 +627,14 @@ With many copies per event (23.08 per event by URL and 9.69 per canonical relay,
 
 **Window load.** One read of `sightings` for the window's `created_at` range (`SELECT DISTINCT created_at, id` plus the relay and `src` for local sets, in RowBinary). Measured on the development disk: 22.0 M rows in 0.18 s (123 M rows/s). A 10 M-event day at 9.69 sightings per event (per canonical relay) is 97 M rows: about 0.8 s (estimate from the measured rate; 1.9 s at 23.08 copies per URL). A window that does not fit in the memory left is split by the scheduler into smaller windows.
 
+**The memory left.** It is the last row of the collector share ([flow.md#permits](flow.md#permits)) less the load of each open window (48 B + 64 B an id, 4 B an id of a local set), less two reads of the densest day of an open window (48 B an id each: one for the start of a session that the load did not know, one for a spot check), and less 64 B for each other entry of the map above the 48 h part of the share. Before a window opens, the runner finds what the free range around the newest second that a relay needs would load:
+
+- The month's partition on disk cannot hold ids for more than the memory left (an id takes 32 B on disk at least): the whole range opens.
+- Else the runner reads and counts the range from that second outward, in reads that hold about a quarter of the memory left when the ids are spread evenly, never more than a day (1/32 of a longer range), and stops when the count passes the memory left. The largest half, quarter, ... of the range that fits opens. What it counted is read once more by the load.
+- One second alone does not fit: no window opens there. The relays that need that second wait, the others go on, and the log names the second, its bytes and the memory, once until the second fits or no relay needs it: `warn` when it passes the whole row of the share, else `info`.
+
+The ids of a closed window leave the map at once, unless another rule holds them.
+
 **Fallback read: the body store decides.** A copy whose id is not in the map, with the body in hand, goes to one batched read on the `events` key:
 
 ```sql

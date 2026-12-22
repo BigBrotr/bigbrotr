@@ -341,36 +341,28 @@ fn free_around(
     room
 }
 
-/// `room` halved, keeping the half that holds `second`, until its load fits `memory`; `None` when even one second
-/// does not fit. Taken again on the rest below each piece, it cuts `room` into pieces that each fit
+/// The largest of the `halves` of `room` around `second` whose load fits `memory`; `None` when even one second does not
+/// fit. Taken again on the rest below each piece, it cuts `room` into pieces that each fit
 /// (docs/spec/collect.md#dedupe-map: a window that does not fit is split).
 fn fit_around(room: Window, second: u64, density: &[(Window, u64)], memory: u64) -> Option<Window> {
-    let mut w = room;
-    while !w.is_empty() {
-        if load(density, w) <= memory {
-            return Some(w);
-        }
+    halves(room, second).find(|w| load(density, *w) <= memory)
+}
+
+/// `room`, then the half of the one before that holds `second`, down to `second` alone.
+pub(crate) fn halves(room: Window, second: u64) -> impl Iterator<Item = Window> {
+    std::iter::successors((!room.is_empty()).then_some(room), move |w| {
         let mid = w.t_from + (w.t_to - w.t_from) / 2;
-        if mid == w.t_from {
-            return None;
-        }
-        w = if second >= mid {
-            Window {
-                t_from: mid,
-                t_to: w.t_to,
-            }
+        let (t_from, t_to) = if second >= mid {
+            (mid, w.t_to)
         } else {
-            Window {
-                t_from: w.t_from,
-                t_to: mid,
-            }
+            (w.t_from, mid)
         };
-    }
-    None
+        (mid > w.t_from).then_some(Window { t_from, t_to })
+    })
 }
 
 /// The bytes that loading `w` takes: each range of `density` in proportion to its overlap with `w`, rounded up.
-fn load(density: &[(Window, u64)], w: Window) -> u64 {
+pub(crate) fn load(density: &[(Window, u64)], w: Window) -> u64 {
     let total: u128 = density
         .iter()
         .filter(|(d, _)| !d.is_empty())

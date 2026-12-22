@@ -178,7 +178,15 @@ struct Wiring {
     credit: u64,
     /// The kind policy of the actors and the runner.
     policy: KindPolicy,
+    /// What the dedupe map may hold.
+    room: Room,
 }
+
+/// Room for every window that a test does not bound.
+const ROOM: Room = Room {
+    arrival: 1 << 30,
+    windows: 1 << 30,
+};
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,6 +216,7 @@ impl Default for Wiring {
             wanted_limit: None,
             credit: CREDIT,
             policy: KindPolicy::all(Level::Full),
+            room: ROOM,
         }
     }
 }
@@ -260,9 +269,12 @@ struct Tapped {
     /// Each page of the sweep that the runner read (its event `sweep page`): the plan step, the rows read, the ids
     /// that it gave the fetch.
     pages: Vec<(u64, u64, u64)>,
+    /// Each other log line of the runner: its message and its number fields.
+    log: Vec<(String, BTreeMap<&'static str, u64>)>,
 }
 
-/// Gives `Tapped::pages` each `sweep page` event of the runner, with the plan step at that event.
+/// Gives `Tapped::pages` each `sweep page` event of the runner, with the plan step at that event, and `Tapped::log`
+/// every other.
 struct Pages {
     tapped: Arc<Mutex<Tapped>>,
     steps: Arc<AtomicU64>,
@@ -270,28 +282,27 @@ struct Pages {
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Pages {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        /// The message and the `rows` and `given` fields of an event.
+        /// The message and the number fields of an event.
         #[derive(Default)]
-        struct Fields(bool, u64, u64);
+        struct Fields(String, BTreeMap<&'static str, u64>);
         impl tracing::field::Visit for Fields {
             fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-                match field.name() {
-                    "rows" => self.1 = value,
-                    "given" => self.2 = value,
-                    _ => {}
-                }
+                self.1.insert(field.name(), value);
             }
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" && format!("{value:?}") == "sweep page" {
-                    self.0 = true;
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
                 }
             }
         }
         let mut f = Fields::default();
         event.record(&mut f);
-        if f.0 {
+        let mut tapped = self.tapped.lock().unwrap();
+        if f.0 == "sweep page" {
             let step = self.steps.load(Ordering::SeqCst);
-            self.tapped.lock().unwrap().pages.push((step, f.1, f.2));
+            tapped.pages.push((step, f.1["rows"], f.1["given"]));
+        } else {
+            tapped.log.push((f.0, f.1));
         }
     }
 }
@@ -776,6 +787,7 @@ impl Role {
                 kinds: bigbrotr_net::live::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,
                 clock: plan_clock,
+                room: wiring.room,
             },
         );
         drop(sink);
@@ -2404,5 +2416,6 @@ async fn broad_flag_after_restart() {
 
 mod asks;
 mod neg;
+mod room;
 mod spot;
 mod stages;

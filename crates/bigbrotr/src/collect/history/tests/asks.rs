@@ -756,6 +756,7 @@ async fn runner_alone(
             kinds: None,
             every: Duration::from_millis(200),
             clock: Arc::new(std::time::SystemTime::now),
+            room: ROOM,
         },
     );
     (
@@ -1004,11 +1005,11 @@ async fn fetch_at_credit_0_is_budget() {
 /// 2024-01-01 00:00 UTC: after the plan's clock.
 const JAN_1: u64 = 1_704_067_200;
 
-/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, so the plan asks nothing of it there.
-async fn covered_from(db: &TempDb, relay: RelayId, t_from: u64) {
+/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, in the epoch `n`, so the plan asks nothing of it there.
+pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u64) {
     let start_ms = i64::try_from(START_S * 1000).unwrap();
     let jan_ms = i64::try_from(JAN_1 * 1000).unwrap();
-    let mut epoch = testkit::epoch(1);
+    let mut epoch = testkit::epoch(n);
     epoch.push_session(SessionRow {
         id: SessionId(1 << 40),
         relay,
@@ -1107,7 +1108,7 @@ async fn forging_relay(
     let (mut runner, reports, relays) = runner_alone(db, &net, Some(OCT_1)).await;
     let relay = relays[0];
     write_class(db, relay, Class::Nip77).await;
-    covered_from(db, relay, t_from).await;
+    covered_from(db, 1, relay, t_from).await;
     runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
     // The pool of `runner_alone` starts at credit 0, where the plan starts no session and the sweep reads no page.
     runner.parts.credit.set(64 << 20);
