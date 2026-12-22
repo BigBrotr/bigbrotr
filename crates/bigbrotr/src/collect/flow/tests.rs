@@ -2912,6 +2912,7 @@ fn bandwidth_config(bandwidth: &str) -> config::Derived {
     checked.valid.unwrap().1
 }
 
+mod alerts;
 mod chain;
 mod dedupe;
 mod evidence;

@@ -21,14 +21,15 @@ pub(crate) struct Collect {
     pub(crate) stages: Stages,
 }
 
-/// The lags that collect measures, each a p95 of the last minute, in seconds.
+/// The lags that collect measures, each a p95 of the last minute but as said here, in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Lag {
     pub(crate) admit_s: f64,
     /// The slower of the locator steps of an epoch (`Ack.locators_ms`).
     pub(crate) derived_s: f64,
-    /// From receipt to acknowledged write.
+    /// From receipt to acknowledged write; the age of the oldest live copy with no acknowledged write when that is
+    /// larger (docs/spec/api.md#res-status).
     pub(crate) live_p95_s: f64,
 }
 

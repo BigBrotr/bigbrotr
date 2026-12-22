@@ -166,6 +166,15 @@ struct Run {
     wanted_since_ms: Option<i64>,
 }
 
+impl Run {
+    /// The age at `at_ms` of the oldest live copy that no acknowledged W covers yet, in seconds; 0 with none
+    /// (docs/spec/flow.md#metrics, the lag of the stage `record`).
+    fn oldest_wait_s(&self, at_ms: i64) -> f64 {
+        let oldest = self.live_waiting.first_key_value();
+        oldest.map_or(0.0, |(recv_ms, _)| float(lag(*recv_ms, at_ms)) / 1000.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     at_ms: i64,
@@ -336,15 +345,9 @@ impl Tally {
         *self.inner().run.live_waiting.entry(recv_ms).or_default() += 1;
     }
 
-    /// The lag of the stage `record` at `at_ms`, in seconds (docs/spec/flow.md#metrics): the age of the oldest live copy
-    /// that no acknowledged W covers yet; 0 with none. The `live_p95_s` of the summary is of the copies acknowledged in
-    /// the last minute, so it is 0 while an epoch is held for longer.
+    /// The lag of the stage `record` at `at_ms` (`Run::oldest_wait_s`).
     pub(super) fn live_lag_s(&self, at_ms: i64) -> f64 {
-        self.inner()
-            .run
-            .live_waiting
-            .first_key_value()
-            .map_or(0.0, |(recv_ms, _)| float(lag(*recv_ms, at_ms)) / 1000.0)
+        self.inner().run.oldest_wait_s(at_ms)
     }
 
     /// A copy received at `recv_ms` that the stage sends to the chain at `now_ms`, decided by `how`.
@@ -503,7 +506,8 @@ impl Tally {
             lag: Lag {
                 admit_s: t.admit.p95(at_ms),
                 derived_s: t.derived.p95(at_ms),
-                live_p95_s: t.live.p95(at_ms),
+                // The p95 is of the copies acknowledged in the last minute: 0 while W stands for longer.
+                live_p95_s: t.live.p95(at_ms).max(t.run.oldest_wait_s(at_ms)),
             },
             memory: Memory {
                 used_bytes: reading.memory.0,
@@ -750,6 +754,27 @@ mod tests {
         // A minute later no sample is left.
         let c = t.collect(at + 61_000, &Reading::default());
         assert_eq!((c.lag.live_p95_s, c.lag.admit_s), (0.0, 0.0));
+    }
+
+    // Property (#2313): the live lag of the summary is the larger of the p95 of the last minute and the age of the oldest
+    // live copy that no acknowledged W covers. While each epoch is acknowledged with one and the same W, it grows with
+    // the clock, past the minute of the p95; once W covers the copy, it is the p95; a copy that came since is younger
+    // than that and changes nothing. Source of truth: the receive times and the acknowledgements written here, by hand.
+    #[test]
+    fn live_lag_while_w_stands() {
+        let t = tally();
+        let base = 1_700_000_100_000;
+        let live = |now| t.collect(now, &Reading::default()).lag.live_p95_s;
+        t.live(base);
+        for s in (10..=300).step_by(10) {
+            t.ack(base + s * 1_000, base - 1, 40);
+            assert_eq!(live(base + s * 1_000), float(s.unsigned_abs()));
+        }
+        t.ack(base + 301_000, base, 40);
+        assert_eq!(live(base + 302_000), 301.0);
+        t.live(base + 303_000);
+        assert_eq!(live(base + 310_000), 301.0);
+        assert_eq!(live(base + 363_000), 60.0, "the p95 has left the minute");
     }
 
     // Property: a run of the role after a pause starts with none of what the parts of the run before told of their
