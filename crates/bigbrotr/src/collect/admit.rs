@@ -43,7 +43,7 @@ use super::metrics::AdmitMetrics;
 use super::rows::Board;
 use super::scheduler::fetch;
 use super::scheduler::unserved::{Tallies, Tally};
-use super::spot::{Claims, Named, Sampled, Stretch, Verdict};
+use super::spot::{Came, Claims, Named, Sampled, Stretch, Verdict};
 use super::stages::{self, Decided};
 
 /// How often the stage tries to move W.
@@ -196,7 +196,7 @@ struct HubState {
     /// The void `wanted` rows of each NIP-77 session that failed its checks, with its relay, in id order, until the
     /// runner takes its Tally (`Hub::void`).
     void: HashMap<SessionId, (RelayId, Arc<[EventId]>)>,
-    /// The top of the highest stretch of each walk whose known ids were not read for its spot check
+    /// The top of the highest stretch of each history session whose ids were not read for its spot check
     /// (`Hub::unproved`), until its end takes it.
     unproved: HashMap<SessionId, u64>,
     /// The ids of the last spot check of each session that waits for its result (`Hub::sampled`).
@@ -383,7 +383,7 @@ impl Hub {
         self.checks.send(check).err().map(|unsent| unsent.0)
     }
 
-    /// The ids of a check of `session`, before the actor gets them: the stage counts what comes of them.
+    /// The ids of a check of `session` by their claims, before the actor gets them: the stage counts what came of them.
     pub(super) fn sampled(&self, session: SessionId, sampled: Sampled) {
         let mut s = self.state();
         if s.sessions.contains(&session) {
@@ -391,19 +391,13 @@ impl Hub {
         }
     }
 
-    /// A copy of `id` came on `session`.
-    fn copy(&self, session: SessionId, id: &EventId) {
-        if let Some(sampled) = self.state().sampled.get_mut(&session) {
-            sampled.copy(id);
-        }
-    }
-
     fn take_sampled(&self, session: SessionId) -> Option<Sampled> {
         self.state().sampled.remove(&session)
     }
 
-    /// The known ids of a stretch of the walk `session` with the top `top` were not read for its spot check. Said
-    /// before the check is answered, so before the end of the walk, whoever writes it.
+    /// The ids of a stretch of `session` with the top `top` were not read for its spot check: a stretch of a walk, or the
+    /// window of a NIP-77 session. Said before the check is answered, so before the end of the session, whoever writes
+    /// it.
     pub(super) fn unproved(&self, session: SessionId, top: u64) {
         let mut s = self.state();
         if s.sessions.contains(&session) {
@@ -412,8 +406,8 @@ impl Hub {
         }
     }
 
-    /// Takes out of the end `e` of a walk what `unproved` said of it: the walk covers only what lies above that top,
-    /// and is not `ok`.
+    /// Takes out of the end `e` of a session what `unproved` said of it: the session covers only what lies above that
+    /// top, so a NIP-77 session nothing, and is not `ok`.
     pub(super) fn cut_unproved(&self, e: &mut SessionEnd) {
         if let Some(top) = self.state().unproved.remove(&e.session)
             && e.window.t_from < top
@@ -869,7 +863,6 @@ impl Stage {
                 stretch,
                 saturated,
             } => {
-                self.checked(session, None);
                 if let Some(check) = self.spot_check(session, stretch, saturated)
                     && let Some(hub) = &self.hub
                 {
@@ -916,6 +909,20 @@ impl Stage {
                         self.tested(session);
                     }
                 }
+                Ok(())
+            }
+            Report::Checked {
+                session,
+                served,
+                not_served,
+                not_checkable,
+            } => {
+                let came = Came {
+                    served,
+                    not_served,
+                    not_checkable,
+                };
+                self.checked(session, &came);
                 Ok(())
             }
             Report::Dial(d) => {
@@ -980,7 +987,10 @@ impl Stage {
                 if let Some(from) = e.gap_from_ms {
                     self.board.gap(e.relay, from);
                 }
-                self.checked(e.session, Some(&e));
+                // The ids of a check still held here: the actor got them, and no request of it went out.
+                if self.take_sampled(e.session).is_some() {
+                    self.tested(e.session);
+                }
                 if e.method == Method::Neg {
                     self.verdict(&e).await?;
                 }
@@ -1030,11 +1040,6 @@ impl Stage {
         let open = self.sessions.entry(session).or_insert_with(|| {
             Open::new(copy.relay(), hub.as_ref().is_some_and(|h| h.runs(session)))
         });
-        if let Some(hub) = hub
-            && open.runner
-        {
-            hub.copy(session, &copy.event().id);
-        }
         if !open.asked.matches(copy.event()) {
             // Dropped, but the relay gave a copy: the sole-source share counts a copy of any result.
             let (relay, id) = (copy.relay(), copy.event().id);
@@ -1156,17 +1161,21 @@ impl Stage {
         }
     }
 
-    /// The last spot check of `session` has its result: its session went on, or ended with `end`.
-    fn checked(&mut self, session: SessionId, end: Option<&SessionEnd>) {
-        let Some(sampled) = self.hub.as_ref().and_then(|h| h.take_sampled(session)) else {
+    fn take_sampled(&self, session: SessionId) -> Option<Sampled> {
+        self.hub.as_ref()?.take_sampled(session)
+    }
+
+    /// The last spot check of `session` is over: `came` of its ids.
+    fn checked(&mut self, session: SessionId, came: &Came) {
+        let Some(sampled) = self.take_sampled(session) else {
             return;
         };
         self.tested(session);
         let Some(open) = self.sessions.get(&session) else {
             return;
         };
-        let at_ms = end.map_or_else(|| self.clock.now_ms(), |e| e.ended_ms);
-        for (kind, result) in sampled.results(end.map(|e| (e.status, e.window))) {
+        for (kind, result) in sampled.results(came) {
+            let at_ms = self.clock.now_ms();
             self.board.spot(open.relay, at_ms, kind, result);
         }
     }
@@ -1649,6 +1658,7 @@ impl Stage {
             .chain(skipped.iter().copied())
             .collect();
         let void = self.voided(&ids);
+        let now = self.clock.now_ms();
         let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
         for (id, relay) in (self.announcers)(ids).await {
             holders.entry(id).or_default().push(relay);
@@ -1658,6 +1668,8 @@ impl Stage {
         for (b, known) in known {
             for relay in holders.remove(&b.id).unwrap_or_default() {
                 if relay != b.server && !void.contains(&(relay, b.id)) {
+                    // It has the body too: a `neg` copy for the sole-source share, as a need id whose body is known.
+                    self.shares.copy(relay, &b.id, Method::Neg, None, now);
                     if let Some(claims) = self.waiting(relay, &b.id) {
                         claims.hold(known);
                         continue;

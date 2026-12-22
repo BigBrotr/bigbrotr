@@ -920,14 +920,9 @@ impl Runner {
                 self.failed.remove(&relay);
                 continue;
             };
-            let recent = SystemTime::UNIX_EPOCH
-                + Duration::from_secs(ended.saturating_sub(samples::RECENT_OK_S));
-            let ends = match self
-                .parts
-                .store
-                .history_ends(relay, probed_at.min(recent))
-                .await
-            {
+            // Every failed end since the probe is judged by the `ok` ones of the `RECENT_OK_S` before it.
+            let since = probed_at - Duration::from_secs(samples::RECENT_OK_S);
+            let ends = match self.parts.store.history_ends(relay, since).await {
                 Ok(ends) => ends,
                 Err(e) => {
                     tracing::warn!(error = %e, relay = relay.0, "history ends not read; read again at the next step");
@@ -2159,13 +2154,10 @@ impl Checker {
             let SpotCheck {
                 session,
                 relay,
-                stretch,
                 of_neg,
+                ..
             } = check;
-            let sampled = |asked| {
-                self.hub
-                    .sampled(session, Sampled::new(stretch.window, asked))
-            };
+            let sampled = |asked| self.hub.sampled(session, Sampled(asked));
             match of_neg {
                 Some((mut samples, reply)) => {
                     samples.elsewhere.clone_from(&elsewhere);

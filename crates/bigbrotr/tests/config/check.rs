@@ -910,8 +910,10 @@ fn disk_free_min_forms() {
 }
 
 /// Property: `bandwidth` and `transfer_per_month` take their unit or "0" for no limit; the history pool follows
-/// `bandwidth` at 80 sockets per MB/s; expected live traffic above `transfer_per_month` is a warning. Source of truth:
-/// docs/spec/config.md#resources and #constants ("History pool"), the 2.2 TB a month of live at 3 M a day.
+/// `bandwidth` at 80 sockets per MB/s and never goes below the history floor, so the smallest `bandwidth` still gives
+/// history its sockets, one per relay when there are fewer relays; expected live traffic above `transfer_per_month` is a
+/// warning. Source of truth: docs/spec/config.md#resources, #shares and #constants ("History pool"), the 2.2 TB a month
+/// of live at 3 M a day.
 #[test]
 fn network_limits() {
     let (code, doc) = check(
@@ -933,6 +935,13 @@ fn network_limits() {
     assert_eq!(code, 0, "{doc}");
     assert_eq!(doc["collect"]["history_pool"], 500);
     assert!(doc["traffic"]["bandwidth_bytes_per_s"].is_null());
+    // 10 KB/s feeds 0.8 of a socket.
+    for (relays, pool) in [(500, 20), (3, 3)] {
+        let path = relays_file_with("small", relays, "16GB", "bandwidth = \"10KB/s\"\n");
+        let (code, doc) = check(&path, &[]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["collect"]["history_pool"], pool, "{relays} relays");
+    }
 
     let (code, doc) = check(
         &relays_file_with("transfer", 500, "16GB", "transfer_per_month = \"1TB\"\n"),

@@ -394,6 +394,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         | Report::Have { session, .. }
         | Report::Piece { session, .. }
         | Report::Checkpoint { session, .. }
+        | Report::Checked { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
     }
 }

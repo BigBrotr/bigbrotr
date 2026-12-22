@@ -761,55 +761,72 @@ async fn absent_elsewhere_served_is_inconsistent() {
 }
 
 // spot::auth_refusal_not_checkable. Property: a relay that answers each request by id with `CLOSED auth-required:`
-// proves nothing by it: its sessions end `ok` and no check of the NIP-77 session counts as passed or failed. N (NIP-77)
-// and P (paged) hold 20 events of 2023-11 and leave those with an even first byte out of their set and broad answers;
-// the record holds those as `live` sightings of both, and the others from X. Hostile: both relays hide events and
-// refuse the request that would show it. Oracles: the request log of each relay, `sessions FINAL`, read with SQL of
-// this test; docs/spec/collect.md#spot-checks ("An answer that is not one").
+// proves nothing by it: its sessions end `ok` and no claim of them counts as passed or failed. N and M (NIP-77) and P
+// (paged) hold 20 events of 2023-11 and leave those with an even first byte out of their set and broad answers; the
+// record holds those as `live` sightings of all three, the others from X, and 3 more events of the month from X only.
+// M's local set holds the others too, so its session has no need sample that shows the refusal. Hostile: the relays hide
+// events and refuse the request that would show it. Oracles: the request log of each relay, `sessions FINAL`, read
+// with SQL of this test; docs/spec/collect.md#spot-checks ("Not checkable").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auth_refusal_not_checkable() {
     let db = TempDb::new().await;
     let events = synthetic(20);
+    let nip77 = ReplayClass::Nip77(Nip77::default());
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: events.clone(),
         relays: 0,
         rate: Rate::off(),
-        hostile: vec![Hostile::AuthIds { hide: true }; 2],
-        classes: vec![ReplayClass::Nip77(Nip77::default()), ReplayClass::Paged],
+        hostile: vec![Hostile::AuthIds { hide: true }; 3],
+        classes: vec![nip77.clone(), ReplayClass::Paged, nip77],
         served_log: None,
     })
     .await
     .unwrap();
     let relays = relays(&db, &net).await;
-    let [n, p] = [relays[0].0, relays[1].0];
+    let [n, p, m] = [0, 1, 2].map(|i: usize| relays[i].0);
     let x = elsewhere(&db).await;
     let (left_out, shown): (Vec<&Event>, Vec<&Event>) = events.iter().partition(|e| hidden(e));
+    let absent = synthetic_at(3, NOV_1 + 20 * 86_400);
     let held: Vec<(&Event, RelayId)> = left_out
         .iter()
-        .flat_map(|e| [(*e, n), (*e, p)])
-        .chain(shown.iter().map(|e| (*e, x)))
+        .flat_map(|e| [(*e, n), (*e, p), (*e, m)])
+        .chain(shown.iter().flat_map(|e| [(*e, x), (*e, m)]))
+        .chain(absent.iter().map(|e| (e, x)))
         .collect();
     sightings_by_writer_as(&db, &held, Method::Live).await;
     let mut role = Role::start(&db, &relays, NOV_1).await;
-    role.until("both sessions of 2023-11 closed", || async {
+    role.until("the sessions of 2023-11 closed", || async {
         !asked_november(&db, n, "neg").await.is_empty()
+            && !asked_november(&db, m, "neg").await.is_empty()
             && !asked_november(&db, p, "req").await.is_empty()
     })
     .await;
-    for (i, relay, method) in [(0, n, "neg"), (1, p, "req")] {
+    for (i, relay, method) in [(0, n, "neg"), (1, p, "req"), (2, m, "neg")] {
         let (status, t_from, t_to, ..) = asked_november(&db, relay, method).await.remove(0);
         assert_eq!(
             (status.as_str(), t_from, t_to),
             ("ok", NOV_1, DEC_1),
             "{method}"
         );
+        let asked = asked_ids(&net, i);
         assert!(
-            asked_ids(&net, i).is_superset(&ids(&left_out)),
+            asked.is_superset(&ids(&left_out)) && absent.iter().all(|e| asked.contains(&e.id)),
             "{method}: the check asked them"
         );
+        let no_need = shown.iter().all(|e| !asked.contains(&e.id));
+        assert_eq!(no_need, relay != n, "only N has a need sample");
     }
-    for kind in [SpotKind::Need, SpotKind::Have] {
-        assert!(role.spots(kind, SpotResult::NotCheckable) >= 1, "{kind:?}");
+    for (kind, checks) in [
+        (SpotKind::Need, 1),
+        (SpotKind::Have, 2),
+        (SpotKind::Walk, 1),
+        (SpotKind::Elsewhere, 3),
+    ] {
+        assert_eq!(
+            role.spots(kind, SpotResult::NotCheckable),
+            checks,
+            "{kind:?}"
+        );
         assert_eq!(role.spots(kind, SpotResult::Passed), 0, "{kind:?}");
         assert_eq!(role.spots(kind, SpotResult::Failed), 0, "{kind:?}");
     }
@@ -975,6 +992,117 @@ async fn depth_limit_keeps_class() {
     steps_on(&mut role, 20).await;
     assert_eq!(deep(), asked, "nothing asked below the depth limit");
     role.stop().await;
+}
+
+// Property: a depth limit stays when another session fails, days after it: every failed session since the probe is
+// judged by the `ok` sessions of the 7 days before its own end. H (paged) was probed 6 d 22 h ago; the record holds an
+// `ok` `req` window that ended 3 h before that probe, a deeper `inconsistent` one of 5 min after it, and the depth
+// limit that this one gave. H hides events that it serves by id, so its windows fail now: 3 of them move it to `live`,
+// with the depth limit in place, and the deep one is not one of the 3. Hostile: H. Oracles: `sessions FINAL` with SQL of
+// this test; docs/spec/collect.md#spot-checks ("Depth limit": in the last 7 days, and it counts in no run).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn depth_limit_outlives_a_later_failure() {
+    let db = TempDb::new().await;
+    // One in every window that a step of the plan can ask.
+    let events: Vec<Event> = (0..200)
+        .map(|n| hidden_at(START_S - 600 + n * 600))
+        .chain([hidden_at(NOV_1 + 10 * 86_400)])
+        .collect();
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::HideFromSet { broad_req: true }],
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let h = relays[0].0;
+    let probed = SystemTime::now() - Duration::from_secs(7 * 86_400 - 7_200);
+    let probe = bigbrotr_store::pg::Probe {
+        class: Some(Class::Paged),
+        probed_at: Some(probed),
+        page: Some(500),
+        auth_required: Some(false),
+        broad_filters_refused: Some(false),
+    };
+    db.store().write_probe(h, probed, &probe).await.unwrap();
+    db.postgres()
+        .execute(
+            "UPDATE relay_status SET depth_limit = $2 WHERE relay = $1",
+            &[&i32::try_from(h.0).unwrap(), &i64::try_from(NOV_1).unwrap()],
+        )
+        .await
+        .unwrap();
+    let own: Vec<(&Event, RelayId)> = events.iter().map(|e| (e, h)).collect();
+    sightings_by_writer_as(&db, &own, Method::Live).await;
+    let probed_ms = i64::try_from(unix_s(probed) * 1_000).unwrap();
+    let ends = [
+        (
+            Status::Ok,
+            (NOV_1, NOV_1 + 3_600),
+            probed_ms - 3 * 3_600_000,
+        ),
+        (Status::Inconsistent, (OCT_1, NOV_1), probed_ms + 300_000),
+    ];
+    let mut epoch = testkit::epoch(2);
+    for (n, (status, (from, to), ended_ms)) in (0..).zip(ends) {
+        let proved = status == Status::Ok;
+        epoch.push_session(SessionRow {
+            // Far from the ids that the writer gives the runner's sessions.
+            id: SessionId(1 << 40 | n),
+            relay: h,
+            access: bigbrotr_core::Access::Anon,
+            method: SessionMethod::Req,
+            filter: format!(r#"{{"since":{from},"until":{}}}"#, to - 1),
+            t_from: if proved { from } else { 0 },
+            t_to: if proved { to } else { 0 },
+            started_ms: ended_ms - 1_000,
+            ended_ms,
+            found: 0,
+            missing: 0,
+            remote_ids: 0,
+            bytes: 0,
+            messages: 0,
+            pages: 1,
+            rejected: Vec::new(),
+            unserved: Vec::new(),
+            tls: false,
+            status,
+        });
+    }
+    let mut writer = db.writer().await;
+    let now = crate::date::now_ms();
+    testkit::seal(&mut epoch, now, now);
+    writer.commit(&epoch).await.unwrap();
+    drop(writer);
+
+    let mut role = Role::start(&db, &relays, AUG_1).await;
+    let board = role.board.clone();
+    role.until("H is live", || async {
+        board.judged_of(h).is_some_and(|a| a.class == Class::Live)
+    })
+    .await;
+    let after = After {
+        class: Class::Live,
+        depth_limit: Some(NOV_1),
+    };
+    assert_eq!(board.judged_of(h), Some(after));
+    role.stop().await;
+    let failed: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'req' AND status = 'inconsistent' \
+             AND toUnixTimestamp64Milli(ended) >= ?",
+        )
+        .bind(h.0)
+        .bind(now)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(failed >= 3, "{failed} failed since the deep one");
 }
 
 // spot::late_event_not_asked. Property: an event that reaches a relay after its walk asked for the window, and before

@@ -1582,29 +1582,41 @@ async fn later_copies_need_no_read() {
 }
 
 // Property: the sole-source share of a relay counts each copy that another relay gives of its new bodies through the
-// stage, also a copy that the filter of its session did not ask for and an id of a NIP-77 need list whose body is
-// known. Relay A makes 2 bodies new by live; B sends the first outside the kinds of its live session, and the NIP-77
-// session of C names the second in its need list: A is then alone on none of them. Each step changes A's share by one
-// body, so a path that does not count gives it 0.5 or 1.0 at the end. Hostile: the copies that the stage drops or
-// does not fetch. Source of truth: docs/spec/flow.md#sole-source ("no other relay gave a copy since", of any result),
-// the sample of every id with a floor of 1 and the copies that this test sends.
+// stage, also a copy that the filter of its session did not ask for, an id of a NIP-77 need list whose body is known,
+// and an id that another relay announced before the body came. Relay A makes 4 bodies new by live; B sends the first
+// outside the kinds of its live session, the NIP-77 session of C names the second in its need list after its body came
+// and the third before, and D, whose session is over, announced the fourth: A is then alone on none of them. Each step
+// changes A's share by one body, in the 24 h and in the 7 days, so a path that does not count gives another share.
+// Hostile: the copies that the stage drops or does not fetch. Source of truth: docs/spec/flow.md#sole-source ("no other
+// relay gave a copy", by any method), a sample of every id with a floor of 1 and the copies that this test sends.
 #[tokio::test]
 async fn sole_source_counts_dropped_and_needed_copies() {
     let (items, _chain) = mpsc::channel(64);
-    let shares = Shares::new(
-        super::super::flow::Sample { every: 1, floor: 1 },
-        super::super::flow::SAMPLE,
-    );
+    let every = super::super::flow::Sample { every: 1, floor: 1 };
+    let shares = Shares::new(every, every);
+    let (a, b, c, d) = (RelayId(1), RelayId(2), RelayId(3), RelayId(4));
+    let now = now_ms();
+    let events = synthetic_at(4, u64::try_from(now / 1_000).unwrap() - 3_600);
+    let [dropped, needed, waits, over] = &events[..] else {
+        unreachable!()
+    };
+    let rows = [(waits.id, c), (over.id, d)];
+    let (hub, _toward, _checks) = Hub::new();
+    hub.run(SessionId(3), c, true);
     let admission = Admission {
         shares: shares.clone(),
+        announcers: Arc::new(move |ids: Vec<EventId>| {
+            Box::pin(async move {
+                rows.into_iter()
+                    .filter(|(id, _)| ids.contains(id))
+                    .collect()
+            })
+        }),
+        hub: Some(hub),
         ..bare()
     };
     let mut s = Stage::new(items, admission);
-    let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
-    let events = synthetic(2);
-    let (dropped, needed) = (&events[0], &events[1]);
     let other_kind = dropped.kind.0 + 1;
-    let now = now_ms();
     for (n, relay, method, filter) in [
         (1, a, Method::Live, "{}".to_owned()),
         (2, b, Method::Live, format!(r#"{{"kinds":[{other_kind}]}}"#)),
@@ -1612,13 +1624,22 @@ async fn sole_source_counts_dropped_and_needed_copies() {
     ] {
         assert!(s.report(open(n, relay, method, &filter, now)).await.is_ok());
     }
-    for e in [dropped, needed] {
+    let need = |id| Report::Need {
+        session: SessionId(3),
+        ids: vec![id],
+    };
+    assert!(s.report(need(waits.id)).await.is_ok());
+    for e in &events {
         assert!(s.report(copy(e, a, 1, Method::Live, now)).await.is_ok());
     }
     assert!(s.next_read().is_some());
     assert!(s.answered(Vec::new()).await.is_ok());
-    let share = |s: &Shares| s.of(now_ms()).unwrap().get(&a).copied().unwrap_or(0.0);
-    assert_eq!(share(&shares), 1.0, "A alone on both bodies");
+    // The share of A in the 24 h and in the 7 days.
+    let of_a = || {
+        [shares.of(now_ms()), shares.week(now_ms())]
+            .map(|s| s.unwrap().get(&a).copied().unwrap_or(0.0))
+    };
+    assert_eq!(of_a(), [0.75; 2], "the need list of C before the body came");
 
     assert!(
         s.report(copy(dropped, b, 2, Method::Live, now))
@@ -1626,14 +1647,23 @@ async fn sole_source_counts_dropped_and_needed_copies() {
             .is_ok()
     );
     assert_eq!(verdicts(&s.metrics, OUT_OF_FILTER), 1);
-    assert_eq!(share(&shares), 0.5, "the copy out of B's filter");
+    assert_eq!(of_a(), [0.5; 2], "the copy out of B's filter");
 
-    let need = Report::Need {
-        session: SessionId(3),
-        ids: vec![needed.id],
-    };
-    assert!(s.report(need).await.is_ok());
-    assert_eq!(share(&shares), 0.0, "the need list of C");
+    assert!(s.report(need(needed.id)).await.is_ok());
+    assert_eq!(of_a(), [0.25; 2], "the need list of C after the body came");
+
+    // The sighting of C waits for the end of its session and its copy counts once; the one of D goes now.
+    for (e, share, sighted) in [(waits, 0.25, 0), (over, 0.0, 1)] {
+        let body = Body {
+            id: e.id,
+            server: a,
+            at_ms: now,
+        };
+        let items = s.bodies(vec![body]).await;
+        assert_eq!(of_a(), [share; 2], "the body that another relay announced");
+        let sightings = items.iter().filter(|i| matches!(i, Item::Announced { .. }));
+        assert_eq!(sightings.count(), sighted);
+    }
 }
 
 // Property: the permit of a copy holds the bytes that the actor took for it until its item leaves the chain: while the

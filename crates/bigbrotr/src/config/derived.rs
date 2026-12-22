@@ -316,9 +316,12 @@ fn len(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// The history sockets that `bandwidth` can feed: 80 per MB/s; no limit feeds one per relay.
+/// The history sockets that `bandwidth` can feed: 80 per MB/s, and never fewer than the history floor, so a small
+/// `bandwidth` makes history slow and never stops it; no limit feeds one per relay.
 pub(crate) fn history_wanted(bandwidth: Option<u64>) -> u64 {
-    bandwidth.map_or(u64::MAX, |b| mul_div(b, HISTORY_PER_MBS, MB))
+    bandwidth.map_or(u64::MAX, |b| {
+        mul_div(b, HISTORY_PER_MBS, MB).max(HISTORY_FLOOR)
+    })
 }
 
 /// The sockets that give every listed relay a live socket and the full history pool, at least the floor.

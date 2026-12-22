@@ -3,8 +3,8 @@
 //! need ids whose body is known, which are its `neg` sightings until its samples pass (with those of the bodies that
 //! come on other relays meanwhile), and a random sample of its have ids. `history::Checker` adds what the record says:
 //! the missing known ids of a walk's stretch (`missing_known`) and, for both, the ids held elsewhere, and gives the
-//! actor the ids. No id of a kind of the restricted set is in a sample (docs/spec/collect.md#restricted). The stage sees
-//! which of them come (`Sampled`), and with the end of the session that says how each check went.
+//! actor the ids. No id of a kind of the restricted set is in a sample (docs/spec/collect.md#restricted). The actor says
+//! what came of each id (`Report::Checked`), and with the claim of each id (`Sampled`) that says how each check went.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -263,71 +263,41 @@ pub(super) fn missing_known(
     samples::random(&missing, seed)
 }
 
-/// The ids that one check asks, by their claim, and those of them that came as a body that passed admission.
+/// The ids that one check asks, by their claim.
 #[derive(Debug)]
-pub(super) struct Sampled {
-    /// The bottom of what the check proves.
-    from: u64,
-    asked: Vec<(SpotKind, Vec<EventId>)>,
-    served: HashSet<EventId>,
+pub(super) struct Sampled(pub(super) Vec<(SpotKind, Vec<EventId>)>);
+
+/// What came of the ids of one check whose request went out, as the actor reports it (`Report::Checked`).
+#[derive(Debug)]
+pub(super) struct Came {
+    pub(super) served: Vec<EventId>,
+    pub(super) not_served: Vec<EventId>,
+    pub(super) not_checkable: Vec<EventId>,
 }
 
 impl Sampled {
-    /// `asked`: the samples of the check of `window`; an empty one is no check.
-    pub(super) fn new(window: Window, asked: Vec<(SpotKind, Vec<EventId>)>) -> Sampled {
-        Sampled {
-            from: window.t_from,
-            asked: asked
-                .into_iter()
-                .filter(|(_, ids)| !ids.is_empty())
-                .collect(),
-            served: HashSet::new(),
-        }
-    }
-
-    /// The session got a copy of `id`.
-    pub(super) fn copy(&mut self, id: &EventId) {
-        if self.asked.iter().any(|(_, ids)| ids.contains(id)) {
-            self.served.insert(*id);
-        }
-    }
-
-    /// How each claim did; `end`: the status and the written window of the session that ended after this check, `None`
-    /// for a walk that went on. The actor reports no answer to a request, only the end, so: a check whose request did
-    /// not go out (`refused`, `no_credit`) gives nothing, one with no end of its answer is not checkable, and one whose
-    /// `CLOSED auth-required:` left nothing served reads `passed`, unless need ids beside it show it.
-    pub(super) fn results(&self, end: Option<(Status, Window)>) -> Vec<(SpotKind, SpotResult)> {
-        let status = end.map(|(status, _)| status);
-        let neg = self
-            .asked
-            .iter()
-            .any(|(kind, _)| matches!(kind, SpotKind::Need | SpotKind::Have));
-        let answered = match end {
-            None | Some((Status::Ok | Status::Inconsistent | Status::Saturated, _)) => true,
-            Some((Status::Violation, _)) if neg => true,
-            // The walk went on below the stretch, and ended there.
-            Some((_, window)) => !window.is_empty() && window.t_from <= self.from,
-        };
-        let served = |ids: &[EventId]| ids.iter().filter(|id| self.served.contains(id)).count();
-        // A need id that no answer served ends the session `violation`, unless the relay refused the request.
-        let refused = status != Some(Status::Violation)
-            && self
-                .asked
-                .iter()
-                .any(|(kind, ids)| *kind == SpotKind::Need && served(ids) < ids.len());
-        self.asked
+    /// How each claim did (docs/spec/collect.md#spot-checks): a need sample fails with one id not served, every other
+    /// sample with one served; else one id that is not checkable leaves the claim untested. A claim with no id in `came`
+    /// is no check.
+    pub(super) fn results(&self, came: &Came) -> Vec<(SpotKind, SpotResult)> {
+        self.0
             .iter()
             .filter_map(|(kind, ids)| {
-                let result = match (kind, served(ids)) {
-                    (SpotKind::Need, n) if n == ids.len() => SpotResult::Passed,
-                    (SpotKind::Need, _) if status == Some(Status::Violation) => SpotResult::Failed,
-                    (SpotKind::Need, _) => SpotResult::NotCheckable,
-                    (_, n) if n > 0 => SpotResult::Failed,
-                    _ if answered && !refused => SpotResult::Passed,
-                    _ => SpotResult::NotCheckable,
+                let any = |of: &[EventId]| ids.iter().any(|id| of.contains(id));
+                let (against, with) = match kind {
+                    SpotKind::Need => (&came.not_served, &came.served),
+                    _ => (&came.served, &came.not_served),
                 };
-                let unsent = matches!(status, Some(Status::Refused | Status::Budget));
-                (result != SpotResult::NotCheckable || !unsent).then_some((*kind, result))
+                let result = if any(against) {
+                    SpotResult::Failed
+                } else if any(&came.not_checkable) {
+                    SpotResult::NotCheckable
+                } else if any(with) {
+                    SpotResult::Passed
+                } else {
+                    return None;
+                };
+                Some((*kind, result))
             })
             .collect()
     }
@@ -347,7 +317,7 @@ mod tests {
     use bigbrotr_store::coverage::Held;
     use bigbrotr_store::dedupe::{Hold, KnownId, Map};
 
-    use super::{Arc, Claims, Ended, Named, Sampled, Stretch, Verdict, missing_known};
+    use super::{Arc, Came, Claims, Ended, Named, Sampled, Stretch, Verdict, missing_known};
     use crate::metrics::{SpotKind, SpotResult};
 
     fn id(n: u32) -> EventId {
@@ -593,173 +563,73 @@ mod tests {
         assert!(at(walk(&[]), 0, &[], None).is_empty(), "no start time");
     }
 
-    // Property: what each claim of a check counts, for each way its session can go on. The need sample passes only when
-    // every id came, fails when the session ended `violation` with one that did not, and else says nothing. A have, walk
-    // or elsewhere sample fails when one of its ids came and passes when none did and the request got its answer; it says
-    // nothing when the answer has no end, or when the need ids of the same request show that the relay refused it. An
-    // empty sample is no check, and a request that never went out counts nothing. Hostile: a relay that serves one id of
-    // 20 and closes, one that refuses each request by id, one whose session is lost while it waits. Source of truth:
-    // docs/spec/collect.md#spot-checks (the table of the claims, "An answer that is not one", "How often it runs"); the
-    // cases written out here.
+    // Property: what each claim of a check counts, from what came of its ids. The need sample passes only when every id
+    // came and fails with one that was asked to the end and did not; a have, walk or elsewhere sample fails with one that
+    // came and passes when the relay answered for all without one; an id that is not checkable leaves its claim
+    // `not_checkable` unless another id fails it. A sample with no id, or whose request never went out, counts nothing.
+    // Hostile: a relay that serves one id of 3 and closes, one that refuses the request. Source of truth:
+    // docs/spec/collect.md#spot-checks (the table of the claims, "Not checkable", the table of what each check
+    // writes); the cases written out here.
     #[test]
     fn results_case_table() {
         use SpotKind::{Elsewhere, Have, Need, Walk};
         use SpotResult::{Failed, NotCheckable, Passed};
-        use Status::{Budget, Inconsistent, Interrupted, Ok, Refused, Saturated, Violation};
-        let w = |t_from, t_to| Window { t_from, t_to };
-        let (read, none, above) = (w(50, 200), w(100, 100), w(150, 200));
         // The ids 1 to 3 are the need sample, 11 to 13 the have one, 21 to 23 the walk's, 31 to 33 those held elsewhere.
-        let ids = |kind| match kind {
-            Need => 1..4,
-            Have => 11..14,
-            Walk => 21..24,
-            _ => 31..34,
-        };
-        type Case<'a> = (
-            &'a str,
-            &'a [SpotKind],
-            &'a [u32],
-            Option<(Status, Window)>,
-            &'a [(SpotKind, SpotResult)],
-        );
-        let neg: &[SpotKind] = &[Need, Have, Elsewhere];
-        let walk: &[SpotKind] = &[Walk, Elsewhere];
+        let of = |ns: &[u32]| ns.iter().map(|n| id(*n)).collect::<Vec<_>>();
+        let all = Sampled(vec![
+            (Need, of(&[1, 2, 3])),
+            (Have, of(&[11, 12, 13])),
+            (Walk, of(&[21, 22, 23])),
+            (Elsewhere, of(&[31, 32, 33])),
+            (SpotKind::Probe, Vec::new()),
+        ]);
+        type Case<'a> = (&'a str, [&'a [u32]; 3], &'a [(SpotKind, SpotResult)]);
         let cases: &[Case<'_>] = &[
             (
-                "neg ok",
-                neg,
-                &[1, 2, 3],
-                Some((Ok, read)),
+                "need served",
+                [&[1, 2, 3], &[11, 12, 13, 31, 32, 33], &[]],
                 &[(Need, Passed), (Have, Passed), (Elsewhere, Passed)],
             ),
             (
-                "neg need not served",
-                neg,
-                &[1, 2],
-                Some((Violation, none)),
-                &[(Need, Failed), (Have, Passed), (Elsewhere, Passed)],
+                "one need id not served, one not checkable",
+                [&[1], &[2], &[3]],
+                &[(Need, Failed)],
             ),
             (
-                "neg have served",
-                neg,
-                &[1, 2, 3, 12],
-                Some((Inconsistent, none)),
+                "a cut need sample",
+                [&[1], &[], &[2, 3]],
+                &[(Need, NotCheckable)],
+            ),
+            (
+                "one have id served",
+                [&[1, 2, 3, 12], &[11, 13, 31, 32, 33], &[]],
                 &[(Need, Passed), (Have, Failed), (Elsewhere, Passed)],
             ),
             (
-                "neg elsewhere served",
-                neg,
-                &[1, 2, 3, 31],
-                Some((Inconsistent, none)),
-                &[(Need, Passed), (Have, Passed), (Elsewhere, Failed)],
+                "one id served, then a close",
+                [&[22], &[], &[21, 23, 31, 32, 33]],
+                &[(Walk, Failed), (Elsewhere, NotCheckable)],
             ),
             (
-                "neg request refused",
-                neg,
-                &[],
-                Some((Ok, read)),
-                &[
-                    (Need, NotCheckable),
-                    (Have, NotCheckable),
-                    (Elsewhere, NotCheckable),
-                ],
-            ),
-            (
-                "neg lost before the answer",
-                neg,
-                &[1],
-                Some((Interrupted, none)),
-                &[
-                    (Need, NotCheckable),
-                    (Have, NotCheckable),
-                    (Elsewhere, NotCheckable),
-                ],
-            ),
-            ("neg not sent", neg, &[], Some((Budget, none)), &[]),
-            (
-                "neg paused before the request",
-                neg,
-                &[],
-                Some((Refused, none)),
-                &[],
-            ),
-            (
-                "neg with no need id known",
-                &[Have],
-                &[],
-                Some((Ok, read)),
-                &[(Have, Passed)],
-            ),
-            (
-                "walk went on",
-                walk,
-                &[],
-                None,
-                &[(Walk, Passed), (Elsewhere, Passed)],
-            ),
-            (
-                "walk served a missing id and went on",
-                walk,
-                &[21],
-                None,
-                &[(Walk, Failed), (Elsewhere, Passed)],
-            ),
-            (
-                "walk ok",
-                walk,
-                &[],
-                Some((Ok, read)),
-                &[(Walk, Passed), (Elsewhere, Passed)],
-            ),
-            (
-                "walk with a full second",
-                walk,
-                &[],
-                Some((Saturated, read)),
-                &[(Walk, Passed), (Elsewhere, Passed)],
-            ),
-            (
-                "walk inconsistent",
-                walk,
-                &[33],
-                Some((Inconsistent, none)),
+                "walk answered",
+                [&[33], &[21, 22, 23, 31, 32], &[]],
                 &[(Walk, Passed), (Elsewhere, Failed)],
             ),
             (
-                "walk lost below the checked stretch",
-                walk,
-                &[],
-                Some((Interrupted, read)),
-                &[(Walk, Passed), (Elsewhere, Passed)],
+                "request refused",
+                [&[], &[], &[11, 12, 13, 31, 32, 33]],
+                &[(Have, NotCheckable), (Elsewhere, NotCheckable)],
             ),
-            (
-                "walk lost before the answer",
-                walk,
-                &[],
-                Some((Interrupted, above)),
-                &[(Walk, NotCheckable), (Elsewhere, NotCheckable)],
-            ),
-            (
-                "walk lost after a served id",
-                walk,
-                &[22],
-                Some((Interrupted, above)),
-                &[(Walk, Failed), (Elsewhere, NotCheckable)],
-            ),
-            ("walk with no credit", walk, &[], Some((Budget, above)), &[]),
-            ("nothing asked", &[], &[], Some((Ok, read)), &[]),
+            ("not sent", [&[], &[], &[]], &[]),
         ];
-        for (name, kinds, served, end, want) in cases {
-            let asked = [Need, Have, Walk, Elsewhere].map(|k| {
-                let ids = if kinds.contains(&k) { ids(k) } else { 0..0 };
-                (k, ids.map(id).collect::<Vec<_>>())
-            });
-            let mut s = Sampled::new(w(100, 200), asked.to_vec());
-            // Twice, and an id that no sample asked: neither changes a count.
-            for n in served.iter().chain(*served).chain(&[90]) {
-                s.copy(&id(*n));
-            }
-            assert_eq!(s.results(*end), *want, "{name}");
+        for (name, lists, want) in cases {
+            let [served, not_served, not_checkable] = lists.map(of);
+            let came = Came {
+                served,
+                not_served,
+                not_checkable,
+            };
+            assert_eq!(all.results(&came), *want, "{name}");
         }
     }
 
