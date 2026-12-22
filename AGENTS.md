@@ -31,7 +31,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 - One cause, one issue: before `gh issue create`, search the open issues for its test or symbol; a match: comment there.
 - Never edit an issue after work starts. Never drop a leftover (`.claude/agents/implementer.md`, step 4).
 - Never relax a criterion or weaken a test. A check looks wrong: say so in the PR.
-- Never merge, tag or write a status by hand, push with `--no-verify`, or push to `main`.
+- Never merge, tag or write a status by hand, run `tools/merge-train` (the coordinator's), push with `--no-verify`, or push to `main`.
 - A file outside every lane changes only under its lock. A core file (`PROTECTED` in `tools/profile`) is the owner's: a defect in it is a `needs-owner` issue.
 - The spec is wrong for your issue: change the section it cites in the same PR, with `Spec change: <section>: <reason>`. A settled or frozen item (`docs/ARCHITECTURE.md`) or a `DECISIONS.md` row is wrong: build nothing on it; open a draft PR with the line `Spec conflict: <anchor>: <reason>`, label the issue `blocked`, end. The planner answers with an erratum or a row (`tools/next` prints `replan`); then the line goes and the work goes on.
 - A choice costly to reverse (format, key, engine, dependency) needs a `DECISIONS.md` row.

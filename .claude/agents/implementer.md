@@ -12,6 +12,9 @@ You get issue numbers and the branch that the start line names (a second
 one: merge it in), or a PR number and a reason. Nothing else.
 
 `AGENTS.md` is in your context. Do its worker loop, under its hard rules.
+Every test of a crate: `cargo nextest run -p <crate>`, never a plain
+`cargo test`: the test groups of `.config/nextest.toml` (heavy tests, one or
+two at a time) hold only under nextest.
 
 **Issues.**
 

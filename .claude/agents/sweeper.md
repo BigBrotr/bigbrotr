@@ -32,7 +32,9 @@ the same test list and equal outputs before and after.
 
 **code**: start from the `Simpler:` and `Comments:` lines (not "none") of
 the `Review:` comments on the PRs merged since the last pass:
-`gh pr list --state merged --search "merged:>=<its date>" --limit 200 --json comments`.
+`gh pr list --state merged --search "merged:>=<its date>" --limit 500 --json mergedAt,comments`.
+A list of 500 is cut with no message: read on with
+`merged:<its date>..<the oldest mergedAt of the list>` until a list is shorter.
 Then a table in the comment, one row per module: lines, "can it be
 smaller?", lines saved. One PR for the best row. In this order: code with no
 caller, unused items, flags, dependencies (planned code that an open issue
@@ -79,6 +81,7 @@ build sha, the numbers and the command that shows them. Only
 closed ones: a new issue that names the newest (a regression). The
 comment: `Soak: none` or `Soak: <n> defects: #a, #b`.
 
-Run `tools/gate fast` and every test of each crate you changed. Push once.
+Run `tools/gate fast` and every test of each crate you changed
+(`cargo nextest run -p <crate>`). Push once.
 End. Report in at most 8 lines: what changed (lines, tests, measured
 seconds), what you left, turns used.
