@@ -224,6 +224,8 @@ async fn act(
         fix: "bigbrotr backup list names the complete backups; bigbrotr backup run makes one"
             .to_owned(),
     })?;
+    // Before the lock and the scratch schema: the proof builds its tables from the files of this binary.
+    m.same_schema_files()?;
     let lock = Lock::take(store, v.lock_wait, "backup verify", &m.id, m.tag.as_deref()).await?;
     // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no mark.
     let result = match target.write_collection(store.clickhouse()).await {
@@ -713,7 +715,7 @@ async fn scratch_schema(
         pg.batch_execute(mig.parts().0).await.map_err(at())?;
     }
     // A scratch copy is no live table: no trigger of the migrations acts on it. The fence of `batch`
-    // (0011_batch_fence.sql) takes the schema lock of the live database, so beside a `migrate` it would refuse the
+    // (trigger batch_fence) takes the schema lock of the live database, so beside a `migrate` it would refuse the
     // copy, and before one it would hold that `migrate` off until the proof ends.
     let fired = pg
         .query(

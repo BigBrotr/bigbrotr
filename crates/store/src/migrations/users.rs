@@ -62,8 +62,8 @@ const ACCESS: [&str; 8] = [
     "REVOKE",
     "CREATE SETTINGS PROFILE",
     "ALTER SETTINGS PROFILE",
-    "CREATE RESOURCE",
-    "CREATE WORKLOAD",
+    "CREATE OR REPLACE RESOURCE",
+    "CREATE OR REPLACE WORKLOAD",
 ];
 
 /// The code of ClickHouse 26.8 for an access entity whose file cannot be read (`INCORRECT_ACCESS_ENTITY_DEFINITION`):
@@ -136,7 +136,9 @@ pub async fn set_users(
 /// Runs again, in file order, each statement of the applied ClickHouse files that makes what a SQL user needs
 /// (`ACCESS`), as `migrate` ran it, but those that set a password, which the user step sets from the secret files. So a
 /// user, a grant, a profile or a workload that a power loss took away comes back, with nothing to type. Each statement
-/// is safe to run again (`CREATE ... IF NOT EXISTS`, `GRANT`, `REVOKE`, `ALTER` to the same values).
+/// gives its object the definition of the file again (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE`, `GRANT`,
+/// `REVOKE`, `ALTER` to the same values; docs/spec/data.md#global-objects), so a server that held another one, of an
+/// earlier content of the file, holds this one after a start.
 async fn access(store: &Store) -> Result<(), Error> {
     let applied: Vec<u32> = clickhouse_ledger(store)
         .await?
