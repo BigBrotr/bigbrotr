@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use bigbrotr_jobs::io::Error;
-use bigbrotr_jobs::io::export::{ExportCmd, FILE_BYTES, Run, Said};
+use bigbrotr_jobs::io::export::{ExportCmd, Run, Said};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::Store;
@@ -73,8 +73,9 @@ fn seen_line(event: &Stored, s: &Seen) -> String {
 
 // Property: two exports of one filter and one cut have the same files with the same bytes, in both forms, although
 // between them the parts of the tables merge, a replay writes the rows again, a relay changes its state and new rows
-// enter; the events fill more than one row group, and with a smaller limit each table more than one file. Source of
-// truth: `sha256sum` over the first folder, read back in the second, and DuckDB for the rows and the row groups.
+// enter. A month fills more than one file and more than one step of the cut into files; each Parquet file with a row
+// is one row group. Source of truth: `sha256sum` over the first folder, read back in the second, and DuckDB for the
+// rows and the row groups; a sighting weighs 200 bytes, so its file ends with the row 671,089 (128 MiB / 200, up).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn byte_identical() {
     let db = fixture::record().await;
@@ -88,20 +89,13 @@ async fn byte_identical() {
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              SELECT number % 3, unhex(repeat(hex(sipHash64(intDiv(number, 40))), 4)) AS author, {NOV} + number % 80000, \
                     unhex(repeat(hex(sipHash64(number, 1)), 4)), unhex(repeat('ab', 64)), [['t', 'x']], \
-                    repeat('ab', sipHash64(number) % 90), 0, 'full', {CUT} \
+                    repeat('ab', sipHash64(number) % 90) AS body, length(body), 'full', {CUT} \
              FROM numbers({from}, {n}) WHERE {only}"
         )
     };
     for quarter in 0..4 {
-        exec(
-            &db,
-            &events(
-                0,
-                300_000,
-                &format!("intDiv(reinterpretAsUInt8(substring(author, 1, 1)), 64) = {quarter}"),
-            ),
-        )
-        .await;
+        let only = format!("intDiv(reinterpretAsUInt8(substring(author, 1, 1)), 64) = {quarter}");
+        exec(&db, &events(0, 300_000, &only)).await;
     }
     exec(&db, &events(300_000, 40_000, "1")).await;
     let sightings = |from: u64, n: u64| {
@@ -110,18 +104,16 @@ async fn byte_identical() {
              'live', 0, fromUnixTimestamp64Milli({NOON}), {CUT}, number % 3 FROM numbers({from}, {n})"
         )
     };
-    for from in [0, 150_000, 300_000] {
-        exec(&db, &sightings(from, 150_000)).await;
+    for from in [0, 400_000, 800_000] {
+        exec(&db, &sightings(from, 400_000)).await;
     }
-    let small = 40_000_000;
     let jsonl = |out: &str| ExportCmd {
         format: Form::Jsonl,
         kinds: vec![1, 0, 1],
         ..command(&dir.join(out))
     };
-    let first = run(&db, command(&dir.join("a")), FILE_BYTES).await;
-    let first_small = run(&db, command(&dir.join("a-small")), small).await;
-    let first_lines = run(&db, jsonl("a-lines"), FILE_BYTES).await;
+    let first = export(&db, command(&dir.join("a"))).await.unwrap().0;
+    let first_lines = export(&db, jsonl("a-lines")).await.unwrap().0;
 
     for table in ["events", "sightings"] {
         exec(&db, &format!("SYSTEM START MERGES {}.{table}", db.name())).await;
@@ -140,13 +132,10 @@ async fn byte_identical() {
     .await;
 
     for (one, two) in [
-        (first, run(&db, command(&dir.join("b")), FILE_BYTES).await),
-        (
-            first_small,
-            run(&db, command(&dir.join("b-small")), small).await,
-        ),
-        (first_lines, run(&db, jsonl("b-lines"), FILE_BYTES).await),
+        (first, export(&db, command(&dir.join("b"))).await.unwrap().0),
+        (first_lines, export(&db, jsonl("b-lines")).await.unwrap().0),
     ] {
+        let (one, two) = (one.unwrap(), two.unwrap());
         let other: Vec<_> = one
             .files
             .iter()
@@ -156,7 +145,7 @@ async fn byte_identical() {
         assert!(other.is_empty(), "{other:?}");
         assert_eq!(one, two);
     }
-    for (a, b) in [("a", "b"), ("a-small", "b-small"), ("a-lines", "b-lines")] {
+    for (a, b) in [("a", "b"), ("a-lines", "b-lines")] {
         let (a, b) = (dir.join(a), dir.join(b));
         assert_eq!(files(&a), files(&b));
         let sums = |d: &Path| std::fs::read_to_string(d.join("SHA256SUMS")).unwrap();
@@ -168,47 +157,47 @@ async fn byte_identical() {
     if !has_duckdb() {
         return;
     }
-    let (a, small) = (dir.join("a"), dir.join("a-small"));
-    for table in ["events", "sightings"] {
-        let rows = format!(
-            "SELECT count(*), count(DISTINCT id) FROM read_parquet('{table}/**/*.parquet')"
-        );
-        assert_eq!(duckdb(&a, &rows), duckdb(&small, &rows));
-        let months = files(&small)
-            .iter()
-            .filter(|f| f.starts_with(&format!("{table}/month=2026-11/")))
-            .count();
-        assert!(months > 2, "{table}: {months} files");
-    }
-    let groups = "SELECT count(DISTINCT row_group_id) FROM parquet_metadata('events/month=2026-11/part-0000.parquet')";
-    assert_eq!(duckdb(&a, groups), ["2"]);
-    // each file goes on in the order of the store key where the one before it ended
-    for (table, key) in [
-        ("events", "(kind, pubkey, created_at, id)"),
-        ("sightings", "(created_at, id)"),
+    let a = dir.join("a");
+    let fixture = fixture::events();
+    let old: Vec<&Stored> = fixture.iter().filter(|e| e.ins <= CUT).collect();
+    let copies: usize = fixture
+        .iter()
+        .enumerate()
+        .map(|(n, e)| {
+            fixture::sightings(n, e)
+                .iter()
+                .filter(|s| s.ins <= CUT)
+                .count()
+        })
+        .sum();
+    for (table, key, rows) in [
+        (
+            "events",
+            "(kind, pubkey, created_at, id)",
+            340_000 + old.len(),
+        ),
+        ("sightings", "(created_at, id)", 1_200_000 + copies),
     ] {
+        let read = format!("SELECT count(*) FROM read_parquet('{table}/**/*.parquet')");
+        assert_eq!(duckdb(&a, &read), [rows.to_string()], "{table}");
+        // each file goes on in the order of the store key where the one before it ended
         let broken = format!(
             "SELECT count(*) FROM (SELECT {key} AS k, lag({key}) OVER (ORDER BY filename, file_row_number) AS before \
              FROM read_parquet('{table}/month=2026-11/*.parquet', filename = true, file_row_number = true)) \
              WHERE before > k"
         );
-        assert_eq!(duckdb(&small, &broken), ["0"], "{table}");
+        assert_eq!(duckdb(&a, &broken), ["0"], "{table}");
+        let month = files(&a);
+        let month = month
+            .iter()
+            .filter(|f| f.starts_with(&format!("{table}/month=2026-11/")));
+        assert_eq!(month.count(), 2, "{table}");
     }
-}
-
-/// Exports with another limit for a file; gives the manifest.
-async fn run(db: &TempDb, cmd: ExportCmd, file_bytes: u64) -> Manifest {
-    let run = Run {
-        job: Job {
-            store: db.store(),
-            disk_free_min: DiskFreeMin::Bytes(1),
-        },
-        version: "0.4.0",
-        commit: "3f9c2ab",
-        now_ms: NOON,
-        file_bytes,
-    };
-    cmd.run(run, &mut |_| ()).await.unwrap().unwrap()
+    let groups = "SELECT file_name, num_row_groups FROM parquet_file_metadata('**/*.parquet') WHERE num_row_groups <> 1";
+    assert_eq!(duckdb(&a, groups), Vec::<String>::new());
+    let first =
+        "SELECT num_rows FROM parquet_file_metadata('sightings/month=2026-11/part-0000.parquet')";
+    assert_eq!(duckdb(&a, first), ["671089"]);
 }
 
 // Property: an export at noon, new rows on that day and on the next (one an old event that enters late), then
@@ -579,7 +568,6 @@ async fn child() {
         version: "0.4.0",
         commit: "3f9c2ab",
         now_ms: NOON,
-        file_bytes: FILE_BYTES,
     };
     let done = command(Path::new(&out))
         .run(run, &mut |said| {
@@ -1007,7 +995,6 @@ async fn a_day_closes_while_it_runs() {
         version: "0.4.0",
         commit: "3f9c2ab",
         now_ms: NOON,
-        file_bytes: FILE_BYTES,
     };
     let mut closed = false;
     let during = command(&dir.join("during"))
@@ -1110,7 +1097,6 @@ async fn waits_for_the_go_ahead() {
         version: "0.4.0",
         commit: "3f9c2ab",
         now_ms: NOON,
-        file_bytes: FILE_BYTES,
     };
     let mut said = Vec::new();
     let out = dir.join("out");

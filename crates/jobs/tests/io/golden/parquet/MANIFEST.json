@@ -3,7 +3,8 @@
   "created_ms": 1796904000000,
   "software": {
     "version": "0.4.0",
-    "commit": "3f9c2ab"
+    "commit": "3f9c2ab",
+    "clickhouse": "26.8.59.11"
   },
   "source": null,
   "coverage": null,

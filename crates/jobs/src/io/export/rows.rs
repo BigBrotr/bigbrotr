@@ -20,7 +20,8 @@ enum Key {
 pub(super) struct Source {
     pub table: &'static Table,
     /// The rows that a filter selects up to a cut: the columns of the folder, the store key as `k1`, `k2`, …, the
-    /// bytes of a row as `weight`, its import run as `src`, and its `created_at` (0 for a table that has none).
+    /// bytes of a row before compression as `weight` (`WEIGHT_MIN` or more), its import run as `src`, and its
+    /// `created_at` (0 for a table that has none).
     rows: &'static str,
     key: &'static [Key],
 }
@@ -100,41 +101,52 @@ pub(super) struct Rows {
     pub srcs: Vec<u16>,
 }
 
-/// A row group of a Parquet file holds about this many bytes before compression, and at most `GROUP_ROWS` rows.
-const GROUP_BYTES: u64 = 134_217_728;
-const GROUP_ROWS: u64 = 1_000_000;
-
-impl Rows {
-    /// The rows of each row group but the last.
-    fn group(&self) -> u64 {
-        self.rows
-            .div_ceil(self.bytes.div_ceil(GROUP_BYTES).max(1))
-            .clamp(1, GROUP_ROWS)
-    }
-}
+/// A file ends where the bytes of the rows before compression pass a multiple of this. It is one row group, which the
+/// engine holds in memory (docs/spec/data.md#export).
+const FILE_BYTES: u64 = 134_217_728;
+/// The rows of one step of the cut into files.
+const STEP_ROWS: u64 = 1_000_000;
+/// No row weighs less, so a whole step is longer than a file: each step ends one file at least.
+const WEIGHT_MIN: u64 = 135;
+const _: () = assert!(STEP_ROWS * WEIGHT_MIN > FILE_BYTES + WEIGHT_MIN);
 
 impl Source {
-    /// The files of the rows of `select`, each of at most `file_bytes` before compression but for a row above it.
+    /// The files of the rows of `select`, in steps: the last file of a whole step may go on after it, so the next step
+    /// starts where the file before that one ended.
     pub(super) async fn files(
         &self,
         job: Job<'_>,
         select: &Select,
         form: Form,
-        file_bytes: u64,
     ) -> Result<Vec<Rows>, Error> {
         let sql = self
             .fill(include_str!("sql/files.sql"), select, form)
             .replace("{{first}}", &self.texts("min"))
             .replace("{{last}}", &self.texts("max"));
-        let mut params = params(select, None);
-        params.push(("file_bytes", file_bytes.into()));
-        run::rows(
-            job,
-            &sql,
-            &params,
-            &format!("export.{}.files", self.table.name),
-        )
-        .await
+        let kind = format!("export.{}.files", self.table.name);
+        let (mut files, mut before) = (Vec::<Rows>::new(), 0_u64);
+        loop {
+            let after = files
+                .last()
+                .map_or_else(|| "1".to_owned(), |f| self.after(&f.last));
+            let mut params = params(select, None);
+            params.extend([
+                ("before", Value::from(before)),
+                ("step", STEP_ROWS.into()),
+                ("file_bytes", FILE_BYTES.into()),
+            ]);
+            let mut step: Vec<Rows> =
+                run::rows(job, &sql.replace("{{after}}", &after), &params, &kind).await?;
+            let end = step.iter().map(|f| f.rows).sum::<u64>() < STEP_ROWS;
+            if !end {
+                step.pop();
+            }
+            before += step.iter().map(|f| f.bytes).sum::<u64>();
+            files.extend(step);
+            if end {
+                return Ok(files);
+            }
+        }
     }
 
     /// The statement that gives the rows of `file` in the order of the key, `None`: no row, only the columns; and its
@@ -149,10 +161,6 @@ impl Source {
         let sql = self
             .fill(include_str!("sql/file.sql"), select, form)
             .replace("{{columns}}", &columns.join(", "))
-            .replace(
-                "{{group}}",
-                &file.map_or(GROUP_ROWS, Rows::group).to_string(),
-            )
             .replace(
                 "{{range}}",
                 &file.map_or_else(|| "0".to_owned(), |f| self.range(&f.first, &f.last)),
@@ -256,32 +264,37 @@ impl Source {
         format!("[{}]", texts.join(", "))
     }
 
-    /// The rows from the key `first` to the key `last`. The engine reads no index for a comparison of tuples, so the
-    /// first two columns are compared alone too.
+    /// The rows from the key `first` to the key `last`.
     fn range(&self, first: &[String], last: &[String]) -> String {
-        let literals = |texts: &[String]| -> Vec<String> {
-            self.key
-                .iter()
-                .zip(texts)
-                .map(|(key, text)| literal(*key, text))
-                .collect()
-        };
-        let (first, last) = (literals(first), literals(last));
-        let mut range = format!(
-            "({names},) >= ({},) AND ({names},) <= ({},)",
-            first.join(", "),
-            last.join(", "),
-            names = self.names(),
-        );
-        if let ([a1, rest_a @ ..], [b1, rest_b @ ..]) = (&first[..], &last[..]) {
-            range.push_str(&format!(" AND k1 >= {a1} AND k1 <= {b1}"));
-            if let (Some(a2), Some(b2)) = (rest_a.first(), rest_b.first()) {
-                range.push_str(&format!(
-                    " AND (k1 > {a1} OR k2 >= {a2}) AND (k1 < {b1} OR k2 <= {b2})"
-                ));
+        format!(
+            "{} AND {}",
+            self.beside(">=", ">", first),
+            self.beside("<=", "<", last)
+        )
+    }
+
+    /// The rows after the key `last`.
+    fn after(&self, last: &[String]) -> String {
+        self.beside(">", ">", last)
+    }
+
+    /// The rows whose key is on the side `op` of `at`; `strict` is `op` without the equality. The engine reads no
+    /// index for a comparison of tuples, so the first two columns are compared alone too.
+    fn beside(&self, op: &str, strict: &str, at: &[String]) -> String {
+        let at: Vec<String> = self
+            .key
+            .iter()
+            .zip(at)
+            .map(|(key, text)| literal(*key, text))
+            .collect();
+        let mut side = format!("({},) {op} ({},)", self.names(), at.join(", "));
+        if let [a, rest @ ..] = &at[..] {
+            side.push_str(&format!(" AND k1 {strict}= {a}"));
+            if let [b, ..] = rest {
+                side.push_str(&format!(" AND (k1 {strict} {a} OR k2 {strict}= {b})"));
             }
         }
-        range
+        side
     }
 }
 

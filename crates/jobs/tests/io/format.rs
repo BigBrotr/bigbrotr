@@ -87,6 +87,14 @@ fn golden_manifest_validates() {
                 "{old} for {new}"
             );
         }
+        // the bytes compare only between two exports of one engine version
+        let mut unnamed = manifest.clone();
+        unnamed["software"]
+            .as_object_mut()
+            .unwrap()
+            .remove("clickhouse")
+            .unwrap();
+        assert!(!schema::errors(&schema, &schema, &unnamed, "").is_empty());
     }
 }
 

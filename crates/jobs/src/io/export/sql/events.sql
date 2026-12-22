@@ -10,8 +10,8 @@ WITH
     GROUP BY pubkey)
 SELECT
   e.kind AS k1, e.pubkey AS k2, e.created_at AS k3, e.id AS k4,
-  -- the bytes of the row in the file before compression
-  320 + length(e.content) + arraySum(t -> 16 + arraySum(x -> 8 + length(x), t), e.tags) AS weight,
+  -- the bytes of the row in the file before compression, from its length, so the cut into files reads no content
+  320 + if(e.level = 'full', e.content_len, 0) + arraySum(t -> 16 + arraySum(x -> 8 + length(x), t), e.tags) AS weight,
   toUInt16(0) AS src,
   lower(hex(e.id)) AS id,
   lower(hex(e.pubkey)) AS pubkey,

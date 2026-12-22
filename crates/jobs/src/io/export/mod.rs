@@ -24,9 +24,6 @@ use super::folder::{
 use super::time;
 use crate::stats::run::{self, Job};
 
-/// `Run::file_bytes` of the command: the engine sorts a whole file in memory (`sql/file.sql`).
-pub const FILE_BYTES: u64 = 1_000_000_000;
-
 #[derive(clap::Args, Clone, Debug)]
 pub struct ExportCmd {
     /// The folder to write: a new one, or an empty one
@@ -63,8 +60,6 @@ pub struct Run<'s> {
     pub version: &'s str,
     pub commit: &'s str,
     pub now_ms: i64,
-    /// A file is cut at this many bytes before compression.
-    pub file_bytes: u64,
 }
 
 /// What the command says while it runs, each as the lines of a terminal.
@@ -157,7 +152,6 @@ impl ExportCmd {
             folder,
             select,
             form: self.format,
-            file_bytes: run.file_bytes,
             tables: BTreeMap::new(),
             imports: BTreeSet::new(),
         };
@@ -186,6 +180,8 @@ impl ExportCmd {
                 "export.schema",
             )
             .await?;
+            let clickhouse: Vec<String> =
+                run::rows(job, "SELECT version()", &[], "export.clickhouse").await?;
             let Work {
                 folder,
                 tables,
@@ -198,6 +194,7 @@ impl ExportCmd {
                 software: Software {
                     version: run.version.to_owned(),
                     commit: run.commit.to_owned(),
+                    clickhouse: clickhouse.into_iter().next().unwrap_or_default(),
                 },
                 source: None,
                 coverage: None,
@@ -342,7 +339,6 @@ struct Work<'s> {
     folder: Folder,
     select: Select,
     form: Form,
-    file_bytes: u64,
     tables: BTreeMap<String, TableFiles>,
     imports: BTreeSet<u16>,
 }
@@ -354,9 +350,7 @@ impl Work<'_> {
         let name = source.table.name;
         let mut total = TableFiles::default();
         for (folder, select) in self.selects(source, months) {
-            let files = source
-                .files(self.job, &select, self.form, self.file_bytes)
-                .await?;
+            let files = source.files(self.job, &select, self.form).await?;
             for (n, file) in files.iter().enumerate() {
                 self.file(source, &folder, n, &select, Some(file)).await?;
                 self.imports

@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use bigbrotr_core::Kind;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_jobs::io::Error;
-use bigbrotr_jobs::io::export::{ExportCmd, FILE_BYTES, Run};
+use bigbrotr_jobs::io::export::{ExportCmd, Run};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -600,7 +600,6 @@ pub(crate) async fn export(
         version: "0.4.0",
         commit: "3f9c2ab",
         now_ms: NOON,
-        file_bytes: FILE_BYTES,
     };
     let manifest = cmd
         .run(run, &mut |line| said.push_str(&line.to_string()))

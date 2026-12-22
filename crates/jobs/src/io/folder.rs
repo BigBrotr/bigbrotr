@@ -56,6 +56,8 @@ pub struct Manifest {
 pub struct Software {
     pub version: String,
     pub commit: String,
+    /// The engine that wrote the files: another version writes other bytes.
+    pub clickhouse: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

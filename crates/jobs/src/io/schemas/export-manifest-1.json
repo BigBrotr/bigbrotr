@@ -14,8 +14,12 @@
     "software": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["version", "commit"],
-      "properties": { "version": { "type": "string" }, "commit": { "type": "string" } }
+      "required": ["version", "commit", "clickhouse"],
+      "properties": {
+        "version": { "type": "string" },
+        "commit": { "type": "string" },
+        "clickhouse": { "description": "The engine that wrote the files: another version writes other bytes.", "type": "string" }
+      }
     },
     "source": {
       "description": "The installation that made the folder, and from where it observed.",
