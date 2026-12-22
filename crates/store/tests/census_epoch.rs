@@ -886,12 +886,12 @@ async fn state_log_inserts(db: &TempDb) -> u64 {
     .await
 }
 
-// Property: a census chain stopped in the middle of an epoch (the process ends while its `rounds` step is refused)
-// acknowledges nothing and leaves no row without its copy and no round or `relay_latest` row; the writer of the next
-// process reads the stored copies and does not write them again. The stop ends the request of the chain and not its
-// insert on the server: here the insert into `relay_state_log` runs until it is cancelled, by a view that sleeps, and
-// the census lock of the next process ends it before that process writes with the same census ids, as `bigbrotr census`
-// takes it (docs/spec/data.md#writer-stopped). Source of truth: the rows counted by SQL, with no merge, and
+// Property: a census chain stopped in the middle of an epoch (the process ends while its insert into `relay_state_log`
+// runs, before the `rounds` step) acknowledges nothing and leaves no row without its copy and no round or
+// `relay_latest` row; the writer of the next process reads the stored copies and does not write them again. The stop
+// ends the request of the chain and not its insert on the server: a view that sleeps keeps that insert running until it
+// is cancelled, and the census lock of the next process ends it before that process writes with the same census ids, as
+// `bigbrotr census` takes it (docs/spec/data.md#writer-stopped). Source of truth: the rows counted by SQL, with no merge, and
 // `system.processes` as the admin user.
 #[tokio::test]
 async fn stop_mid_epoch_leaves_no_orphan() {
@@ -901,7 +901,6 @@ async fn stop_mid_epoch_leaves_no_orphan() {
         clock: Arc::new(clock.clone()),
         ..Inputs::default()
     });
-    db.revoke_insert_from("census", "rounds").await;
     let ch = db.clickhouse();
     ch.query(
         "CREATE MATERIALIZED VIEW held ENGINE = Null AS SELECT relay FROM relay_state_log CROSS JOIN \
@@ -935,9 +934,8 @@ async fn stop_mid_epoch_leaves_no_orphan() {
         "the lock beside the insert"
     );
     ch.query("DROP TABLE held SYNC").execute().await.unwrap();
-    db.grant_insert_to("census", "rounds").await;
-    // The server lists the `SELECT 1` of the lock with a census id until a moment after its answer (#1518). The chain
-    // sends such an epoch again; this test sends it once.
+    // The server lists the `SELECT 1` of the lock with a census id until a moment after its answer. The chain sends
+    // such an epoch again; this test sends it once.
     let listed = format!(
         "SELECT count() FROM system.processes WHERE startsWith(query_id, 'census:{}:')",
         db.name()

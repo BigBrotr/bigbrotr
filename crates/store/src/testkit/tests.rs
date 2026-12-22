@@ -357,3 +357,57 @@ async fn own_postgres_goes_first() {
         .await;
     assert_eq!(left, [format!("postgres {name}")]);
 }
+
+// Property: an old database with no PostgreSQL side, as a harness of `gates/` makes it, stays while it is in use: while it
+// has a part of the last 24 h, and while a query runs in it; then it goes. Source of truth: the system tables of
+// ClickHouse. The name is old for every process, so the test holds the lock of the step from the start to the end, and
+// the time moves by the clock of the step.
+#[tokio::test]
+async fn database_in_use_stays() {
+    let db = TempDb::unmigrated().await;
+    let admin = Admin::of(&db).await;
+    let (now, later) = (super::unix_s(), admin.now_s);
+    let left = name_at(1_000_000_001);
+    let lock = format!("SELECT pg_advisory_lock({LOCK})");
+    admin.pg(&lock).await;
+    admin.ch(&format!("CREATE DATABASE {left}")).await;
+    admin
+        .ch(&format!(
+            "CREATE TABLE {left}.x (a UInt8) ENGINE = MergeTree ORDER BY a"
+        ))
+        .await;
+    admin.ch(&format!("INSERT INTO {left}.x VALUES (1)")).await;
+    let whole = admin.holds(&left).await;
+    let there = admin.read(&[&left]).await;
+
+    leftovers(&there, &admin.ch, &admin.pg, now).await.unwrap();
+    let new_part = admin.holds(&left).await;
+
+    let id = format!("{left}_query");
+    let query = tokio::spawn({
+        let ch = admin.ch.clone().with_database(&left);
+        let ch = ch.with_setting("query_id", &id);
+        async move {
+            ch.query("SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100")
+                .execute()
+                .await
+        }
+    });
+    let runs = format!("SELECT count() FROM system.processes WHERE query_id = '{id}'");
+    while admin.ch.query(&runs).fetch_one::<u64>().await.unwrap() == 0 {
+        assert!(!query.is_finished(), "the query ended before it ran");
+    }
+    leftovers(&there, &admin.ch, &admin.pg, later)
+        .await
+        .unwrap();
+    let query_runs = admin.holds(&left).await;
+    admin
+        .ch(&format!("KILL QUERY WHERE query_id = '{id}' SYNC"))
+        .await;
+    assert!(query.await.unwrap().is_err());
+    leftovers(&there, &admin.ch, &admin.pg, later)
+        .await
+        .unwrap();
+    assert_eq!(admin.holds(&left).await, [""; 0]);
+    assert_eq!((new_part, query_runs), (whole.clone(), whole));
+}

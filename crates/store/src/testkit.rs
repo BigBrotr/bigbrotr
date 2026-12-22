@@ -1,6 +1,6 @@
-//! `TempDb`: a database pair of its own for each test, migrated, with the real users and grants, on the shared engines
-//! of `compose.yaml` (docs/spec/code.md#integration, docs/spec/code.md#isolation). The other crates take it through the
-//! feature `testkit` of a dev-dependency.
+//! `TempDb`: a database pair of its own for each test, migrated, with users of its own that have the grants of the real
+//! ones, on the shared engines of `compose.yaml` (docs/spec/code.md#integration, docs/spec/code.md#isolation). The other
+//! crates take it through the feature `testkit` of a dev-dependency.
 #![allow(
     clippy::panic,
     clippy::expect_used,
@@ -772,7 +772,7 @@ const LOCK: i64 = 0x6262_7465_7374_6b74;
 
 /// Removes leftovers of killed tests, which had no `Drop`: of up to `AT_ONCE` pairs that are older than `LEFT_AFTER_S`
 /// at `now_s`, the pair, its companions, its users and the grants on them. A pair whose PostgreSQL database has a client
-/// is at work, whatever its age, and stays.
+/// is at work, whatever its age, and stays; so does one that ClickHouse shows in use (`in_use`).
 ///
 /// Every `TempDb` on the shared servers calls it at its end, on what its own removal read, so with nothing left it does
 /// nothing more. One process at a time removes, under a lock that ends with the connection of `pg`, also when the
@@ -785,7 +785,8 @@ async fn leftovers(
     now_s: u64,
 ) -> Result<(), String> {
     // A name sorts by its stamp, so `new` is after each that is old enough.
-    let new = format!("t_{:010}_", now_s.saturating_sub(LEFT_AFTER_S));
+    let since = now_s.saturating_sub(LEFT_AFTER_S);
+    let new = format!("t_{since:010}_");
     let databases = there.clickhouse.iter();
     let mut old: BTreeSet<&str> = databases
         .chain(there.postgres.iter().map(|(d, _)| d))
@@ -817,11 +818,32 @@ async fn leftovers(
             |d| pair_of_database(d) == Some(pair),
             |u| pair_of_user(u) == Some(pair),
         );
-        if let Err(e) = left.remove(ch, pg, Whose::Left).await {
+        let removed = match in_use(ch, pair, since).await {
+            Ok(true) => Ok(()),
+            Ok(false) => left.remove(ch, pg, Whose::Left).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = removed {
             eprintln!("TempDb: {pair}, left by a killed test: not removed: {e}");
         }
     }
     Ok(())
+}
+
+/// Whether a query runs in a ClickHouse database of `pair`, or one has a part made after `since`: a harness of `gates/`
+/// has a database of such a name in ClickHouse only, so no client in PostgreSQL shows that it is at work.
+async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool, String> {
+    ch.query(
+        "SELECT count() > 0 FROM (SELECT 1 FROM system.processes WHERE startsWith(current_database, ?) \
+         UNION ALL SELECT 1 FROM system.parts WHERE startsWith(database, ?) \
+         AND toUnixTimestamp(modification_time) > ?)",
+    )
+    .bind(pair)
+    .bind(pair)
+    .bind(since)
+    .fetch_one::<bool>()
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The pair of a database: the database itself, or the one that it is a companion of (`backup verify` and `backup run`

@@ -564,7 +564,8 @@ const NOT_ENOUGH_SPACE: &str =
 // collect reads, as the user step of an installation runs it at each start. Restricted: census and the
 // reader of the test (the grants of reader) get code 497. Sources of truth: an insert that the engine refuses with
 // code 243 (NOT_ENOUGH_SPACE) under `min_free_disk_bytes_to_perform_insert` above the free disk, which the count of
-// collect follows; the count of the admin user after it; system.grants as the admin user.
+// collect follows; the count of the admin user after it; system.grants as the admin user, of every user but those of
+// other tests.
 #[tokio::test]
 async fn collect_reads_error_counts() {
     let db = TempDb::new().await;
@@ -642,16 +643,18 @@ async fn collect_reads_error_counts() {
     }
     let granted: Vec<(String, String)> = ch
         .query(
-            "SELECT ifNull(user_name, ''), ifNull(column, '') FROM system.grants \
-             WHERE database = 'system' AND table = 'errors' AND startsWith(user_name, ?) ORDER BY user_name, column",
+            "SELECT ifNull(user_name, '') AS user, ifNull(column, '') FROM system.grants \
+             WHERE database = 'system' AND table = 'errors' AND (startsWith(user, ?) OR NOT startsWith(user, 't_')) \
+             ORDER BY user, column",
         )
         .bind(db.name())
         .fetch_all()
         .await
         .unwrap();
-    let want: Vec<(String, String)> = ["name", "remote", "value"]
-        .map(|c| (db.user("collect"), c.to_owned()))
-        .to_vec();
+    let want: Vec<(String, String)> = ["collect".to_owned(), db.user("collect")]
+        .iter()
+        .flat_map(|user| ["name", "remote", "value"].map(|c| (user.clone(), c.to_owned())))
+        .collect();
     assert_eq!(granted, want);
 }
 
