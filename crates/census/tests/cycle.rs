@@ -417,12 +417,12 @@ async fn rounds(db: &TempDb) -> Vec<(u32, u16, i64, i64, String, String)> {
 }
 
 // Property: over 1 simulated hour from a slice boundary, `rounds` has 12 rows with `monitor` 1, numbered from 1 on an
-// empty database, each `started` equal to the `finished` before, each 5 min long and stored `ok` (no canary yet); a
-// stop of 10 simulated minutes leaves a gap that no row overlaps, the open round at the stop is not stored, and the
-// next run numbers on from the last stored round, read by `Store::last_round` from `rounds` alone (no census `checks`
-// row and no `relay_state_log` row exists). Source of truth: docs/spec/census.md#canary ("Round": a slice of 5 min;
-// "Gaps": a time with no rounds row judges nothing); docs/spec/census.md#check-result (counted from 1, never reset);
-// docs/spec/data.md#census-tables (`monitor` 1, one census per database); the times written here by hand.
+// empty database, each `started` equal to the `finished` before, each 5 min long and stored `ok` (the canary relays
+// answer); a stop of 10 simulated minutes leaves a gap that no row overlaps, the open round at the stop is not stored,
+// and the next run numbers on from the last stored round, read by `Store::last_round` from `rounds` alone (no census
+// `checks` row and no `relay_state_log` row exists). Source of truth: docs/spec/census.md#canary ("Round": a slice of 5
+// min; "Gaps": a time with no rounds row judges nothing); docs/spec/census.md#check-result (counted from 1, never
+// reset); docs/spec/data.md#census-tables (`monitor` 1, one census per database); the times written here by hand.
 #[tokio::test]
 async fn rounds_tile_time() {
     let db = TempDb::new().await;
@@ -644,9 +644,9 @@ async fn a_late_wake_leaves_a_gap() {
 // Property: a stop ends the loop at once also while the chain has not acknowledged the round before: that round is the
 // last one sent, and the round that waits for it is not. A chain that ended is `ChainEnded` at the first closed round,
 // never a loop that runs on with no writer. Source of truth: docs/spec/census.md#canary ("Gaps": a round that is not
-// stored judges nothing); docs/spec/flow.md#path step 12 (a held chain holds the round). The runtime of the test has one
-// thread, so the loop, woken by the clock with the checks of its round ended, runs into the wait for the chain before
-// the test sends the stop.
+// stored judges nothing); docs/spec/flow.md#path step 12 (a held chain holds the round). The runtime of the test has
+// one thread, so the loop, woken by the clock with the checks of its round ended, runs into the wait for the chain
+// before the test sends the stop.
 #[tokio::test]
 async fn stop_and_chain_end() {
     let db = TempDb::new().await;
@@ -941,12 +941,12 @@ async fn a_round_that_cannot_read_is_a_gap() {
     );
 }
 
-// Property: a round whose evidence cannot be read at its end is not stored, and the `dormant` relay that it checked stays
-// due: a relay with `recheck_at` in the past (`relay unblock` writes now) is checked again in the next round, and that
-// check is stored with the first stored round of the run. A dropped round that kept its check as done would leave the
-// relay unchecked for the rest of the run. Source of truth: docs/spec/census.md#canary ("Gaps": a time with no rounds
-// row judges nothing), #life-cycle (`relay unblock`: "the dormant re-check runs at once"); a table lock of the test on
-// `host`, taken once the check has ended, the registry read that `pg_locks` shows waiting on it, and
+// Property: a round whose evidence cannot be read at its end is not stored, and the `dormant` relay that it checked
+// stays due: a relay with `recheck_at` in the past (`relay unblock` writes now) is checked again in the next round, and
+// that check is stored with the first stored round of the run. A dropped round that kept its check as done would leave
+// the relay unchecked for the rest of the run. Source of truth: docs/spec/census.md#canary ("Gaps": a time with no
+// rounds row judges nothing), #life-cycle (`relay unblock`: "the dormant re-check runs at once"); a table lock of the
+// test on `host`, taken once the check has ended, the registry read that `pg_locks` shows waiting on it, and
 // `pg_cancel_backend` of that read (the PostgreSQL manual, "Table-level Locks", "Server Signaling Functions"); the
 // requests and upgrades that the replay relay counted, and the rows read with SQL.
 #[tokio::test]
