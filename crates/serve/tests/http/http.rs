@@ -26,6 +26,14 @@ const INS: i32 = 20_785;
 const AUTHOR: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
 
+/// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may set
+/// for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql). While a disk sync stalls, the whole
+/// shared server waits, and `Budget::OPERATOR` gives a request 10 s.
+const ANSWER: Budget = Budget {
+    max_time: Duration::from_secs(3_600),
+    ..Budget::OPERATOR
+};
+
 /// Three events of one author, one second apart, with their locators.
 async fn events(db: &TempDb) {
     let rows: Vec<String> = (1..=3)
@@ -59,7 +67,7 @@ async fn events(db: &TempDb) {
 async fn list(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<Value>, Problem> {
     let page = app
         .query
-        .events(&asked.filter, asked.cursor.as_ref(), Budget::OPERATOR)
+        .events(&asked.filter, asked.cursor.as_ref(), ANSWER)
         .await?;
     Ok(Document(json!({
         "ids": page.items.iter().map(|e| &e.event.id).collect::<Vec<_>>(),
@@ -273,7 +281,7 @@ async fn problem_types() {
     async fn broad(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<u64>, Problem> {
         let budget = Budget {
             max_rows_to_read: 1,
-            ..Budget::OPERATOR
+            ..ANSWER
         };
         Ok(Document(
             app.query.count(&asked.filter, budget).await?.count,
@@ -290,7 +298,7 @@ async fn problem_types() {
     let addr = start(app(&db).await, api, Router::new()).await;
 
     let long = "é".repeat(300);
-    let next = get(addr, "/v1/probe/events?%23t=a,b&limit=1").await.json()["next"]
+    let next = get(addr, "/v1/probe/events?%23t=a,b&limit=1").await.ok()["next"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -605,23 +613,23 @@ async fn get_and_post_ask_the_same() {
     let id = |i: u8| format!("{i:064x}");
     let post = async |target: &str, body: &str| send(addr, "POST", target, &[], body).await;
 
-    let first = get(addr, "/v1/probe/events?%23t=a,b&limit=2").await.json();
+    let first = get(addr, "/v1/probe/events?%23t=a,b&limit=2").await.ok();
     assert_eq!(first["ids"], json!([id(3), id(2)]));
     let body = r##"{"#t":["a,b"],"limit":2}"##;
-    assert_eq!(post("/v1/probe/events", body).await.json(), first);
+    assert_eq!(post("/v1/probe/events", body).await.ok(), first);
 
     let next = first["next"].as_str().unwrap();
     let rest = get(addr, &format!("/v1/probe/events?%23t=a,b&cursor={next}")).await;
-    assert_eq!(rest.json()["ids"], json!([id(1)]));
+    assert_eq!(rest.ok()["ids"], json!([id(1)]));
     let rest = post(
         &format!("/v1/probe/events?cursor={next}"),
         r##"{"#t":["a,b"]}"##,
     )
     .await;
-    assert_eq!(rest.json()["ids"], json!([id(1)]));
+    assert_eq!(rest.ok()["ids"], json!([id(1)]));
 
     assert_eq!(
-        get(addr, "/v1/probe/events?%23t=a&%23t=b").await.json()["ids"],
+        get(addr, "/v1/probe/events?%23t=a&%23t=b").await.ok()["ids"],
         json!([])
     );
     for (target, body) in [

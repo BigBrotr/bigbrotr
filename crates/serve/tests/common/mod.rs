@@ -64,6 +64,12 @@ impl Answer {
         serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {:?}", self.text()))
     }
 
+    /// The document of an answer that has to be `200`.
+    pub(crate) fn ok(&self) -> serde_json::Value {
+        assert_eq!(self.status, 200, "{}", self.text());
+        self.json()
+    }
+
     /// Reads the bytes of one connection that the server closed.
     pub(crate) fn parse(bytes: &[u8]) -> Answer {
         let head = bytes
