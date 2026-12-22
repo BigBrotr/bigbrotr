@@ -331,7 +331,9 @@ KIND_NAME.update({4: "encrypted direct message", 16: "generic repost", 78: "appl
 STATS_INDEX = (21, 8)
 # the routes of the statistics pages that changed their name, and the new ones
 DRAWN.pop("/stats/active-authors", None)
-DRAWN.update({"/stats/authors": "stats-authors.html", "/stats/summary": "stats-summary.html"})
+DRAWN.pop("/stats/id-checks", None)
+DRAWN.update({"/stats/authors": "stats-authors.html", "/stats/summary": "stats-summary.html",
+              "/stats/spot-checks": "stats-spot-checks.html"})
 # end of group stats
 # group operator: status, configuration, about, login
 # end of group operator

@@ -89,10 +89,11 @@ def change_block(action, fields, links="", note="", span=4):
     return W.block("change", "Change the question", links + qform(action, fields, note), span=span)
 
 
-def chart_block(bid, head_, chart, denom=None, aside=None, span=8, pre="", post="", when=None):
+def chart_block(bid, head_, chart, denom=None, aside=None, span=8, pre="", post="", when=None, charts=None, api=None):
     """The chart of a question with "The numbers", one line of denominator under it, and its source line. The chart
-    entry has "src_line": False: the block carries the source, so that the denominator stands over it."""
-    entry, (json, sql) = CHARTS[chart], API[chart]
+    entry has "src_line": False: the block carries the source, so that the denominator stands over it. charts, api:
+    the CHARTS and API dicts of the module that draws the chart (default: this one)."""
+    entry, (json, sql) = (charts or CHARTS)[chart], (api or API)[chart]
     line = f'<p class="denom">{denom}</p>' if denom else ""
     return W.block(bid, head_, pre + W.chart(chart) + line + post, aside=aside, span=span,
                    source=W.src(entry["src"], json=json, sql=sql, when=when))
@@ -137,14 +138,14 @@ def use(question, filt, denom_, cmd, json, as_of=True, link=None, sql=None, sql_
 
 def qpage(file, route, question, theme, *, json, cli, facts=(), note="", answer_="", meaning_=None, main=(), details=(),
           how=(), use_="", related_=(), public=True, description=None, complete=S.COMPLETE_TO, complete_words=None,
-          how_more=None, csv=True, **kw):
+          how_more=None, csv=True, extra="", **kw):
     """One question page, the ten parts in their order. public: an anonymous reader in public mode (the default);
     a state whose notice holds commands for the operator is drawn for a token holder."""
     csv_ = (json + ("&" if "?" in json else "?") + "format=csv") if csv else None
     body = (ASKED + crumb(theme) + title(question, json, facts, csv_, complete, complete_words) + note + answer_
             + (meaning(meaning_) if meaning_ else "")
             + (W.grid(*main, cls="qmain") if main else "")
-            + (W.grid(*details) if details else "")
+            + (W.grid(*details) if details else "") + extra
             + (W.how(list(how), more=how_more or HOW_MORE) if how else "")
             + use_ + (related(related_) if related_ else ""))
     if public:
@@ -153,12 +154,6 @@ def qpage(file, route, question, theme, *, json, cli, facts=(), note="", answer_
 
 
 # ---------------------------------------------------------------- parts that every statistics page has
-def head(words, json, *facts, back=True):
-    """The title line: the question in words; under it the way back, "complete to" and the short facts."""
-    return W.title(words, json=json, sub=([a("/stats", "Statistics")] if back else [])
-                   + [f"complete to {W.day(S.COMPLETE_TO)}", *facts])
-
-
 def select(name, label, options, current):
     """A closed choice of the form: radio buttons (the system has no dropdown); the name is the parameter of the API,
     the values the words of the API."""
@@ -182,16 +177,6 @@ def qform(action, fields, note=""):
 def as_of_field(value="", hint=None, complete=S.COMPLETE_TO):
     return W.field("as_of", "Counted to insert day", value=value, placeholder="YYYY-MM-DD",
                    hint=hint or f"the numbers as they were then; empty: {d(complete)}")
-
-
-def cite(question, filt, denom, cmd, as_of=True, config=None, cut_to=None):
-    """The cite string of the document (api.md#cut), printed unchanged. The denominator slot follows the table of
-    api.md#cut. A question kept only in its last state refuses as_of (api.md#cut): its command has none."""
-    cut = S.CITE_CUT.replace("config 3c1f9a02e7d4", f"config {config}") if config else S.CITE_CUT
-    to = cut_to or S.COMPLETE_TO
-    cut = cut.replace(f"cut ins ≤ {S.COMPLETE_TO}", f"cut ins ≤ {to}")
-    return W.cite(f"bigbrotr {W.VERSION_MARK} · {question} {filt} · {cut} · {denom} · bigbrotr stats {cmd}"
-                  + (f" --as-of {to}" if as_of else ""))
 
 
 def covered_slot(month, cov=None):

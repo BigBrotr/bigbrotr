@@ -1001,7 +1001,7 @@ p.denom .d { color: var(--ink); }
 /* "Change the question": the period links, then the form in one column of fields */
 .block > .filters.periods { margin-top: 0; }
 .block .qform .form { margin-top: var(--s-3); grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); }
-.block .qform .form .f.wide { grid-column: 1 / -1; }
+.grid > .c-4 .qform .form .f.wide { grid-column: 1 / -1; }
 /* "Use these numbers": an address and a command are mono values of one scale step, so a part that never breaks
    (a nowrap span inside the code) keeps a size of the scale */
 dl.facts.use dd code { font-size: var(--text-sm); }

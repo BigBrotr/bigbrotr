@@ -32,9 +32,9 @@ CLEARNET = dict((x[0], x[1]) for x in S.NETWORKS)["clearnet"]
 MEASURED = CLEARNET - 17                    # the clearnet relays with 5 checks or more in the window
 REACH_DOCS = W.doc("statistics#relay-reach")
 # the `meaning` of the document (api.md#res-stats): the sentence of statistics.md#relay-reach
-REACH_MEANING = ("Two numbers per relay, each from this installation, never combined into one score: availability, the "
-                 "reachable time over the judged time, and latency, the median of the census <code>open</code> and "
-                 "<code>read</code> times of the window, compared only between relays of one network.")
+REACH_MEANING = ("Two numbers per relay, each from this installation, never combined into one score: the reachable "
+                 "share, the reachable time over the measured time, and latency, the median of the census "
+                 "<code>open</code> and <code>read</code> times of the days, compared only between relays of one network.")
 CENSUS_OFF, CENSUS_WAYS = RS.CENSUS_OFF, RS.CENSUS_WAYS
 
 
@@ -62,24 +62,21 @@ def reach_order(rows):
 
 
 def share(r):
-    """The availability share with its judged and unknown hours in the title (web.md#relay-list: "97.1 % of 696 h
-    judged, 24 h unknown"); under 5 checks "not measured"."""
+    """The reachable share; the hours that it rests on are the columns beside it. Under 5 checks "not measured"."""
     url, reach, unreach, unk, refused, checks = r[:6]
     if not measured(r):
-        return f'<span title="{checks} checks in 30 days, fewer than min_checks {MIN_CHECKS}">{W.unknown("not measured")}</span>'
-    tip = (f"{availability(r) * 100:.1f} % of {hnum(reach + unreach)} h judged, {hnum(unk)} h unknown"
-           + (f", {hnum(refused)} h refused" if refused else ""))
-    return f'<span title="{tip}">{W.pct(availability(r))}</span>'
+        return W.unknown("not measured")
+    return W.pct(availability(r))
 
 
 def latency(ms):
     return q(f"{ms / 1000:.1f}", "s") if ms >= 1000 else q(ms, "ms")
 
 
-# The words of the reach pages: "Availability" and "Open, median" / "Read, median", as in the Reach block of the relay
-# page; the window (30 days) is in the title of the page and of the block. Read as a list, a row has fixed lines: the
-# hours, the checks, the two medians, the latency values (a br cell takes its own line).
-REACH_COLS = [C("Relay", "key"), C("Availability", "num", r=True), C("Judged", "num", k="judged"),
+# The words of the reach pages: "Reachable, 30 d", "of N h measured", "Open, median" and "Read, median", as on the relay
+# page; the days (30) are in the title of the page and of the block. Read as a list, a row has fixed lines: the hours,
+# the checks, the two medians, the latency values (a br cell takes its own line).
+REACH_COLS = [C("Relay", "key"), C("Reachable, 30 d", "num", k="reachable, 30 d", r=True), C("Measured", "num", k="measured"),
               C("Unknown", "num", k="unknown"), C("Refused", "num", k="refused"), C("Checks", "num", k="checks", br=True),
               C("Open, median", "num", k="open, median"), C("Read, median", "num", k="read, median"),
               C("Latency values", "num", k="latency values", br=True)]
@@ -92,8 +89,8 @@ def reach_rows(rows):
     for r in rows:
         url, reach, unreach, unk, refused, checks, open_ms, read_ms, values = r
         cdn = (S.ROW.get(url) or {}).get("cdn")
-        # "edge" stands before the number, as in the RTT column of the relay list: the numbers stay aligned
-        edge = f'<span class="muted words" title="the time to the edge of {W.esc(cdn)}, not to the relay">edge</span> ' if cdn else ""
+        # "edge" stands before the number: the numbers stay aligned. The time is to the edge of the CDN, not to the relay.
+        edge = '<span class="muted words">edge</span> ' if cdn else ""
         opened = f'<span class="nowrap">{edge}{latency(open_ms)}</span>' if cdn else latency(open_ms)
         out.append([RS.relay_cell(url), share(r), hours(reach + unreach, dec[0]), hours(unk, dec[1]),
                     hours(refused, dec[2]), n(checks),
@@ -102,62 +99,79 @@ def reach_rows(rows):
 
 
 def reach_form(network="clearnet"):
-    """The read parameters; the network is the filter row under the form, so the form only carries it."""
-    return ST.qform("/stats/relay-reach", [
-        W.field("days", "Last closed", value="30"),
-        W.field("min_checks", "Fewest checks", value=str(MIN_CHECKS), hint="fewer: “not measured”"),
-        f'<input type="hidden" name="network" value="{network}">'],
-        note="No <code>as_of</code>: relay reach keeps only its last state, one row per relay and day. "
-             f'<a href="{REACH_DOCS}">How it is computed</a>.')
+    """The read parameters; the network is a row of links over the form, so the form only carries it."""
+    return [W.field("days", "Last closed", value="30"),
+            W.field("min_checks", "Fewest checks", value=str(MIN_CHECKS), hint="fewer: “not measured”"),
+            f'<input type="hidden" name="network" value="{network}">']
 
 
-def network_filter(current="clearnet"):
-    return W.filters([("network", [(nw, f"/stats/relay-reach?network={nw}", nw == current, k) for nw, k, _, _ in S.NETWORKS])])
+def network_links(current="clearnet"):
+    return W.filters([("network", [(nw, f"/stats/relay-reach?network={nw}", nw == current, k) for nw, k, _, _ in S.NETWORKS])],
+                     label="Networks").replace('<dl class="filters"', '<dl class="filters periods"')
 
 
 def reach_sql(network="clearnet"):
-    return ("SELECT x.relay_url, x.reachable_s, x.unreachable_s, x.unknown_s, x.refused_s, x.availability,\n"
-            "       x.checks, x.open_ms_p50, x.read_ms_p50, x.latency_values\n"
+    return ("SELECT x.relay_url, x.reachable_s, x.unreachable_s, x.unknown_s, x.refused_s, x.reachable_share,\n"
+            "       x.checks, x.open_p50_ms, x.read_p50_ms, x.latency_values\n"
             "FROM bb.relay_reach(days = 30) AS x\nJOIN bb.relay AS r ON r.url = x.relay_url\n"
-            f"WHERE r.network = '{network}'\nORDER BY x.availability DESC NULLS LAST, x.relay_url;")
+            f"WHERE r.network = '{network}'\nORDER BY x.reachable_share DESC NULLS LAST, x.relay_url;")
 
 
 REACH_PARAMS = "days 30 · min_checks 5 · network clearnet"     # params of the answer, every read parameter (api.md#cut)
+REACH_Q = "How reachable are the relays?"
+REACH_RELATED = [("How many relays answer, over time?", "/stats/relay-census"), ("Where do the relays answer from?", "/map"),
+                 ("How long do relays keep events?", "/stats/retention")]
 
 
-def reach_cite():
+def reach_use():
     """relay_reach keeps only its last state, so its cite repeats no as_of (api.md#cut); its denominator slot is the
     params of the answer."""
     first, last = S.REACH_DAYS
-    return ST.cite("relay-reach", f"{first}..{last}", REACH_PARAMS,
-                   "relay-reach --days 30 --min-checks 5 --network clearnet", as_of=False)
+    return ST.use("relay-reach", f"{first}..{last}", REACH_PARAMS, "relay-reach --days 30 --min-checks 5 --network clearnet",
+                  REACH_JSON, as_of=False, sql=reach_sql())
 
 
-def reach_head(*facts):
-    """The title, the facts of the window and the meaning of the document: the answer comes right under them."""
+def reach_facts(*facts):
     first, last = S.REACH_DAYS
-    return (ST.head("Relay reach, 30 days", REACH_JSON, f"days {W.day(first)} to {W.day(last)}", "from this installation",
-                    *facts)
-            + AN.meaning(REACH_MEANING))
+    return [f"30 days: {W.day(first)} to {W.day(last)}", d("clearnet"), *facts, "the last state"]
 
 
-def reach_cap(rows):
-    """The words under the table: how to read each column. A sentence about refused time or a CDN edge comes only
-    when a row of the table has one."""
+def reach_how(rows=()):
+    """How to read each column. A sentence about refused time or a CDN edge comes only when a row of the table has
+    one."""
     refusing = [r for r in rows if r[4] and S.ROW.get(r[0], {}).get("refuses_since")]
     # the bracket stays with the address it opens: a line never ends on "("
     refused = (" " + ", ".join(f'<span class="nowrap">{"(" if i == 0 else ""}{W.relay(r[0])}</span> since '
                                f"{W.day(S.ROW[r[0]]['refuses_since'])}" for i, r in enumerate(refusing)) + ")"
                if refusing else "")
-    edge = (" Edge: a relay behind a CDN answers from the edge of the CDN."
-            if any((S.ROW.get(r[0]) or {}).get("cdn") for r in rows) else "")
-    return W.cap(f"Availability: reachable time over judged time (reachable plus unreachable). Unknown: health "
-                 f"<code>unknown</code>, before the first health, a round with status <code>unknown</code>, or no census "
-                 f"round (on {W.day('2026-11-21')} the census did not run). Refused: the latest round said the relay "
-                 f"refused this installation{refused}; never unreachable. Unknown and refused time stay out of the share. "
-                 f"Under {d(MIN_CHECKS)} checks the share reads “not measured”, never 0, and the relay comes last. The "
-                 f"open and read medians take the latency values of the window and compare only inside one network: a "
-                 f"Tor circuit adds seconds that say nothing about the relay.{edge}")
+    edge = (["Edge: a relay behind a CDN answers from the edge of the CDN. Its time is to that edge, not to the relay."]
+            if any((S.ROW.get(r[0]) or {}).get("cdn") for r in rows) else [])
+    return [
+        "Reachable, 30 d: the reachable time over the measured time (reachable plus unreachable), from the census "
+        "rounds of the last 30 closed days. One relay, one share: it says what this installation could reach, not that "
+        "the relay was down for others.",
+        f"Unknown: health <code>unknown</code>, before the first health, a round with status <code>unknown</code>, or no "
+        f"census round (on {W.day('2026-11-21')} the census did not run). Refused: the latest round said that the relay "
+        f"refused this installation{refused}; it is never unreachable. Unknown and refused time stay out of the share.",
+        f"Under {d(MIN_CHECKS)} checks the share reads “not measured”, never 0, and the relay comes last.",
+        "Open, median and Read, median take the latency values of the days and compare only inside one network: a Tor "
+        "circuit adds seconds that say nothing about the relay. No number joins the share and a latency.",
+        *edge,
+        "Relay reach keeps only its last state, one row per relay and day. Another installation measures from another "
+        "place and sees other numbers.",
+    ]
+
+
+def reach_answer():
+    return ST.answer([dict(label="Clearnet relays measured, 30 d", num=n(MEASURED),
+                           lines=[f"of {n(CLEARNET)} collected clearnet relays",
+                                  f"{n(CLEARNET - MEASURED)} with fewer than {d(MIN_CHECKS)} checks: not measured"])],
+                     W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql()))
+
+
+def reach_change(network="clearnet"):
+    return ST.change_block("/stats/relay-reach", reach_form(network), network_links(network), span=12,
+                           note="No <code>as_of</code>: relay reach keeps only its last state.")
 
 
 def reach_page():
@@ -166,18 +180,18 @@ def reach_page():
     rows = [r for r in reach_order(S.REACH) if measured(r) and availability(r) >= 0.99]
     last = rows[-1]
     cursor = W.cursor([round(availability(last), 4), last[0]], "days=30&min_checks=5&network=clearnet")
-    body = (reach_head()
-            + reach_form() + network_filter()
-            + W.block("clearnet", f'Clearnet relays <span class="n">{n(CLEARNET)}</span>',
-                      W.table(REACH_COLS, reach_rows(rows), size="wide", dense=True)
-                      + W.pager(f"1–{len(rows)} of {n(CLEARNET)}{SEP}sorted by availability, then relay; not measured last",
-                                f"/stats/relay-reach?network=clearnet&cursor={cursor}")
-                      + reach_cap(rows),
-                      aside=f"{n(MEASURED)} measured{SEP}{n(CLEARNET - MEASURED)} with fewer than {d(MIN_CHECKS)} checks",
-                      source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql()))
-            + reach_cite())
-    return W.Page("stats-relay-reach.html", "/stats/relay-reach", "Relay reach", body, place="Statistics", json=REACH_JSON,
-                  cli=REACH_CLI, state="a token holder, v0.10: the clearnet table")
+    table = W.block("clearnet", f'Clearnet relays <span class="n">{n(CLEARNET)}</span>',
+                    W.table(REACH_COLS, reach_rows(rows), size="wide", dense=True)
+                    + W.pager(f"1–{len(rows)} of {n(CLEARNET)}{SEP}sorted by the reachable share, then relay; not measured last",
+                              f"/stats/relay-reach?network=clearnet&cursor={cursor}"),
+                    aside=f"{n(MEASURED)} measured{SEP}{n(CLEARNET - MEASURED)} with fewer than {d(MIN_CHECKS)} checks", span=12,
+                    source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql()))
+    return ST.qpage("stats-relay-reach.html", "/stats/relay-reach", REACH_Q, "relays", json=REACH_JSON, cli=REACH_CLI,
+                    facts=reach_facts(), answer_=reach_answer(), meaning_=REACH_MEANING, main=[table, reach_change()],
+                    how=reach_how(rows), how_more=f'<a href="{REACH_DOCS}">How the table is computed</a>. {ST.HOW_MORE}',
+                    use_=reach_use(), related_=REACH_RELATED,
+                    description=(f"The reachable share of {MEASURED:,} clearnet relays in 30 days, with their open and read "
+                                 f"medians, as {S.IDENTITY_NAME} measured them. Data to {S.REACH_DAYS[1]}."))
 
 
 LIST_N = 3
@@ -185,32 +199,29 @@ LIST_N = 3
 
 def reach_list_page():
     """A relay list in place of the registry: every network-wide word becomes "of the N relays this installation
-    collects" (web.md#states). The title says it once."""
+    collects" (web.md#states). The facts say it once."""
     rows = reach_order(REACH_ROW[u] for u in ("wss://nos.lol", "wss://relay.primal.net", "wss://relay.damus.io"))
-    body = (reach_head(f"of the {n(LIST_N)} relays this installation collects")
-            + reach_form()
-            + W.block("list", f'Clearnet relays <span class="n">{n(LIST_N)}</span>',
-                      W.table(REACH_COLS, reach_rows(rows), size="wide", dense=True)
-                      + W.say("This installation collects a list of relays (<code>[collect] relays</code>), not the "
-                              "network: no other relay is measured here.")
-                      + reach_cap(rows),
-                      source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql()))
-            + reach_cite())
-    return W.Page("stats-relay-reach-list.html", "/stats/relay-reach", "Relay reach", body, place="Statistics",
-                  json=REACH_JSON, cli=REACH_CLI, state="a relay list of 3 relays in place of the registry")
+    note = W.notice("note", f"This installation collects a list of {n(LIST_N)} relays",
+                    "It collects a list of relays (<code>[collect] relays</code>), not the network: no other relay is "
+                    "measured here.", ways=["bigbrotr relay list"])
+    table = W.block("list", f'Clearnet relays <span class="n">{n(LIST_N)}</span>',
+                    W.table(REACH_COLS, reach_rows(rows), size="wide", dense=True), span=12,
+                    source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql()))
+    return ST.qpage("stats-relay-reach-list.html", "/stats/relay-reach", REACH_Q, "relays", json=REACH_JSON, cli=REACH_CLI,
+                    facts=reach_facts(f"of the {n(LIST_N)} relays this installation collects"), note=note,
+                    meaning_=REACH_MEANING, main=[table, reach_change()], how=reach_how(rows), use_=reach_use(),
+                    related_=REACH_RELATED, public=False, state="a relay list of 3 relays in place of the registry")
 
 
 def reach_census_off_page():
-    body = (reach_head()
-            + W.notice("note", "Reach: not measured by this installation",
-                       f"{CENSUS_OFF} There is no health over time and no open or read time to take a median of. The "
-                       f"collection data stay on the {a('/relays', 'relay pages')}.",
-                       ways=CENSUS_WAYS)
-            + W.block("relays", "Relays",
-                      W.say(W.unknown("not measured by this installation") + ": the census is off, so the view has no row."),
-                      source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql())))
-    return W.Page("stats-relay-reach-census-off.html", "/stats/relay-reach", "Relay reach", body, place="Statistics",
-                  json=REACH_JSON, cli=REACH_CLI, state="the census is off")
+    note = W.notice("note", "Reach: not measured by this installation",
+                    f"{CENSUS_OFF} There is no health over time and no open or read time to take a median of. The "
+                    f"collection data stay on the {a('/relays', 'relay pages')}.",
+                    ways=CENSUS_WAYS)
+    return ST.qpage("stats-relay-reach-census-off.html", "/stats/relay-reach", REACH_Q, "relays", json=REACH_JSON,
+                    cli=REACH_CLI, facts=reach_facts(), complete_words="not measured by this installation", note=note,
+                    meaning_=REACH_MEANING, main=[reach_change()], how=reach_how(), related_=REACH_RELATED, public=False,
+                    state="the census is off")
 
 
 # ---------------------------------------------------------------- reach on the relay list
@@ -333,66 +344,81 @@ ZAP_COLS = [C("Receiver", "key"), C("Receipts", "num", r=True), C("Sum", "num", 
             C("Repeated", "num", k="repeated")]
 ZAPS_SQL = ("SELECT target, receipts, msat, msat_median, self_n, self_msat, recv_n, recv_msat,\n"
             "       implausible, invalid, repeated\nFROM bb.zap_month\n"
-            "WHERE month = 202611 AND target_type = 'p'\nORDER BY receipts DESC, target\nLIMIT 50;")
+            "WHERE month = '2026-11-01' AND target_type = 'p'\nORDER BY receipts DESC, target\nLIMIT 50;")
 
 
-def zaps_head():
-    """The title and its facts, what it counts, then the claim: the order of every statistics page."""
-    return (ST.head("Receipt amounts (unverified)", ZAPS_JSON, f"created {d(S.MONTH)}")
-            + AN.meaning(ZAP_MEANING)
-            + W.say("A receipt is a claim of its publisher: BigBrotr does not ask the receiver's LNURL server and does not "
-                    "check the signature of the zap request inside it.", ).replace('class="say"', 'class="say claim"', 1))
+ZAPS_Q = "Receipt amounts (unverified)"
+ZAPS_HOW = [
+    "A receipt counts once per invoice, in the month of its <code>created_at</code>, with a valid amount and a zap "
+    "request that matches it. The sum and the median count only the receipts that pass every check and fall in no "
+    "class below; only the sum has a median.",
+    "Self: the stated sender is the receiver. Receiver-signed: the receiver signed the claim of its own income. Both "
+    "are counts with their sum, shown apart, never in the sum and never with a median.",
+    f"Implausible: an invoice above {q('1,000,000', 'sats')}, in no sum. Invalid: no valid amount, or a zap request "
+    "that does not match the receipt. Repeated: an invoice counted before.",
+    "Amounts are in sats on the page; the document gives msat. A receipt is a claim of its publisher: BigBrotr does "
+    "not ask the receiver's LNURL server and does not check the signature of the zap request inside it.",
+    f"Needs kind {d(9735)} at <code>lean</code> or <code>full</code>: the amount and the zap request are in its tags.",
+    "Another installation collects from other relays and sees other receipts.",
+]
+ZAPS_RELATED = [("The ranking", "/rank"), ("How many events were seen?", "/stats/events"), ("Which kinds are in use?", "/kinds")]
+ZAPS_FACTS = [f"kind {d(9735)}", d(S.MONTH), '<code>"verified": false</code>']
+ZAPS_CLAIM = ('<p class="say claim">A receipt is a claim of its publisher: BigBrotr does not ask the receiver\'s LNURL server '
+              "and does not check the signature of the zap request inside it.</p>")
+
+
+def zaps_form():
+    # zap_month keeps the insert day in its key, so as_of is exact (api.md#cut); the target is a row of links over the form
+    return [W.field("month", "Created in", value=S.MONTH),
+            W.field("since", "Created from", placeholder="YYYY-MM"),
+            W.field("until", "Created to", placeholder="YYYY-MM"),
+            ST.as_of_field(),
+            '<input type="hidden" name="target_type" value="p">']
+
+
+def zaps_targets():
+    return W.filters([("target", [("receivers <code>p</code>", "/stats/zaps?month=2026-11&target_type=p", True, None),
+                                  ("zapped events <code>e</code>", "/stats/zaps?month=2026-11&target_type=e", False, None),
+                                  ("stated senders <code>P</code>", "/stats/zaps?month=2026-11&target_type=P", False, None)])],
+                     label="Targets").replace('<dl class="filters"', '<dl class="filters periods"')
 
 
 def zaps_page():
-    # zap_month keeps ins in its key, so as_of is exact (api.md#cut); the target is the filter row under the form
-    form = ST.qform("/stats/zaps", [
-        W.field("month", "Created in", value=S.MONTH),
-        W.field("since", "Created from", placeholder="YYYY-MM"),
-        W.field("until", "Created to", placeholder="YYYY-MM"),
-        ST.as_of_field(),
-        '<input type="hidden" name="target_type" value="p">'])
-    tt = W.filters([("target", [("receivers <code>p</code>", "/stats/zaps?month=2026-11&target_type=p", True, None),
-                                ("zapped events <code>e</code>", "/stats/zaps?month=2026-11&target_type=e", False, None),
-                                ("stated senders <code>P</code>", "/stats/zaps?month=2026-11&target_type=P", False, None)])])
     last = len(ZAPS) - 1
     cursor = W.cursor([ZAPS[last][1], zap_key(last)], "month=2026-11&target_type=p")
-    body = (zaps_head()
-            + W.lede(f"<b>{W.pct(TOP10)} of these receipts were signed by {n(10)} servers.</b> The sums say more about "
-                     "those servers than about the network.")
-            + form + tt
-            + W.block("receivers", f"Receivers, {d(S.MONTH)}",
-                      W.table(ZAP_COLS, zap_rows(), size="wide", dense=True)
-                      + W.pager(f"1–{len(ZAPS)} of {n(84_118)} receivers{SEP}sorted by receipts, then key",
-                                f"/stats/zaps?month=2026-11&target_type=p&cursor={cursor}")
-                      + W.cap(f"Sum and median count only the receipts that pass every check and fall in no class below; "
-                              f"only the sum has a median. Self and receiver-signed are counts with their sum, never a "
-                              f"median. Self: the stated sender is the receiver. Receiver-signed: "
-                              f"the receiver signed the claim of its own income. Implausible: an invoice above "
-                              f"{q('1,000,000', 'sats')}, in no sum. Invalid: no valid amount, or a zap request that does not "
-                              "match the receipt. Repeated: an invoice counted before. Amounts in sats; the document gives "
-                              "msat."),
-                      aside=f'<code>"verified": false</code>{SEP}by <code>created_at</code> month of the receipt',
-                      source=W.src(["bb.zap_month", "bb.zap_signer_month"], json=ZAPS_JSON, sql=ZAPS_SQL))
-            + ST.cite("zaps", "2026-11, target_type p", "params none", "zaps --month 2026-11 --target-type p"))
-    return W.Page("stats-zaps.html", "/stats/zaps", "Receipt amounts (unverified)", body, place="Statistics",
-                  json=ZAPS_JSON, cli=ZAPS_CLI, state="a token holder, v0.10: receivers of one month")
+    head = (ZAPS_CLAIM + W.lede(f"<b>{W.pct(TOP10)} of these receipts were signed by {n(10)} servers.</b> The sums say more "
+                                "about those servers than about the network."))
+    tiles = ST.answer([dict(label=f"Receivers with a receipt, {d(S.MONTH)}", num=n(84_118),
+                            lines=["keys that a receipt names as its receiver", "each with its sum and its median"])],
+                      W.src(["bb.zap_month", "bb.zap_signer_month"], json=ZAPS_JSON, sql=ZAPS_SQL))
+    table = W.block("receivers", f"Receivers, {d(S.MONTH)}",
+                    W.table(ZAP_COLS, zap_rows(), size="wide", dense=True)
+                    + W.pager(f"1–{len(ZAPS)} of {n(84_118)} receivers{SEP}sorted by receipts, then key",
+                              f"/stats/zaps?month=2026-11&target_type=p&cursor={cursor}"),
+                    aside="by <code>created_at</code> month of the receipt", span=12,
+                    source=W.src(["bb.zap_month", "bb.zap_signer_month"], json=ZAPS_JSON, sql=ZAPS_SQL))
+    form = ST.change_block("/stats/zaps", zaps_form(), zaps_targets(), span=12)
+    return ST.qpage("stats-zaps.html", "/stats/zaps", ZAPS_Q, "money", json=ZAPS_JSON, cli=ZAPS_CLI, facts=ZAPS_FACTS,
+                    note=head, answer_=tiles, meaning_=ZAP_MEANING, main=[table, form], how=ZAPS_HOW,
+                    use_=ST.use("zaps", "2026-11, target_type p", "params none", "zaps --month 2026-11 --target-type p", ZAPS_JSON,
+                                link=f"/stats/zaps?month=2026-11&target_type=p&as_of={S.COMPLETE_TO}", sql=ZAPS_SQL),
+                    related_=ZAPS_RELATED,
+                    description=(f"The amounts that zap receipts state, {S.MONTH}, per receiver. A receipt is a claim of its "
+                                 f"publisher, not a payment. Data to {S.COMPLETE_TO}."))
 
 
 def zaps_skip_page():
-    body = (zaps_head()
+    note = (ZAPS_CLAIM
             + W.notice("note", f"Kind {d(9735)} is not collected by this installation (level <code>skip</code>)",
                        "Zap receipts are not stored, so there is no amount to count. Receipt amounts need kind "
                        f"{d(9735)} at <code>lean</code> or <code>full</code>: the amount and the zap request are in its "
                        "tags.",
                        "A raised level applies to new events and imports. Edit the file, check it, restart collect.",
-                       ways=['[collect.kinds] "9735" = "lean"', "bigbrotr config check", AN.RESTART])
-            + W.block("receivers", f"Receivers, {d(S.MONTH)}",
-                      W.say(W.unknown("not collected") + f": kind {d(9735)} has level <code>skip</code>, so the view has "
-                                                         "no row."),
-                      source=W.src(["bb.zap_month"], json=ZAPS_JSON, sql=ZAPS_SQL)))
-    return W.Page("stats-zaps-skip.html", "/stats/zaps", "Receipt amounts (unverified)", body, place="Statistics",
-                  json=ZAPS_JSON, cli=ZAPS_CLI, state="kind 9735 not collected (level skip)")
+                       ways=['[collect.kinds] "9735" = "lean"', "bigbrotr config check", AN.RESTART]))
+    return ST.qpage("stats-zaps-skip.html", "/stats/zaps", ZAPS_Q, "money", json=ZAPS_JSON, cli=ZAPS_CLI, facts=ZAPS_FACTS,
+                    complete_words="not collected", note=note, meaning_=ZAP_MEANING,
+                    main=[ST.change_block("/stats/zaps", zaps_form(), zaps_targets(), span=12)], how=ZAPS_HOW,
+                    related_=ZAPS_RELATED, public=False, state="kind 9735 not collected (level skip)")
 
 
 # ---------------------------------------------------------------- the author's rank and follows
