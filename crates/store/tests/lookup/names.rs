@@ -79,7 +79,7 @@ async fn documents_with_vocabulary_names() {
     let day: String = db
         .clickhouse()
         .query_raw(&format!(
-            "SELECT toString(any(ins)) FROM events WHERE id = unhex('{}')",
+            "SELECT toString(any(toDate32(ins))) FROM events WHERE id = unhex('{}')",
             old.id
         ))
         .fetch_one()

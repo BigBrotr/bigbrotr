@@ -2245,8 +2245,9 @@ mod doc {
 
     /// Property: the documents of `backup list` and `key show` have the name of what they hold, and each is valid
     /// under the schema of that name: a target with no backup is a page with no item, one with the backup of the
-    /// specification has its item, and `key show` has the key of its file, with its time in milliseconds. Source of
-    /// truth: docs/spec/api.md#documents ("A document has the name of what it holds"), the example of `BACKUP.json` in
+    /// specification has its item, and `key show` has the key of its file, with its time in milliseconds. A backup id
+    /// that the target does not hold is `not-found` with `what` `backup`. Source of truth: docs/spec/api.md#documents
+    /// ("A document has the name of what it holds") and #errors, the example of `BACKUP.json` in
     /// docs/spec/deploy.md#backup, and the key file written here.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lists_are_named_for_things() {
@@ -2263,18 +2264,18 @@ mod doc {
         let credentials = secret("backup_credentials", CREDENTIALS);
         let url = format!("s3://{BUCKET}/{}?endpoint={ENDPOINT}", db.name());
         let (ch, pg) = urls(&db);
-        let list = || {
-            let out = bigbrotr(
-                &["backup", "list", "--json"],
+        let backup = |args: &[&str]| {
+            bigbrotr(
+                &[&["backup"], args, &["--json"]].concat(),
                 &[
                     ("BIGBROTR_CLICKHOUSE_URL", &ch),
                     ("BIGBROTR_POSTGRES_URL", &pg),
                     ("BIGBROTR_BACKUP_URL", &url),
                     ("BIGBROTR_BACKUP_CREDENTIALS_FILE", &credentials),
                 ],
-            );
-            document(&out, "bigbrotr.backups/1")
+            )
         };
+        let list = || document(&backup(&["list"]), "bigbrotr.backups/1");
         let empty = list();
         assert_eq!(empty["items"], json!([]));
         assert_eq!(empty["next"], Value::Null);
@@ -2289,7 +2290,18 @@ mod doc {
             .await
             .unwrap();
         let listed = list();
+        // An id that the target does not hold, in a target that holds one and in the target with none.
+        let unknown = backup(&["verify", "2027-02-03T0300Z"]);
         target.remove("backups").await.unwrap();
+        for out in [unknown, backup(&["verify", "2027-02-02T0300Z"])] {
+            assert_eq!(out.status.code(), Some(4), "{out:?}");
+            let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(problem["type"], "/docs/problems#not-found");
+            assert_eq!(
+                (&problem["status"], &problem["what"]),
+                (&json!(404), &json!("backup"))
+            );
+        }
         assert_eq!(
             listed["items"],
             json!([{

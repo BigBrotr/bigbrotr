@@ -182,6 +182,40 @@ async fn exit_codes() {
     assert_eq!(state, "blocked");
 }
 
+// Property: a `not-found` says what does not exist: an unknown id is `event` in each form of an event reference, an
+// unknown coordinate is `coordinate`, an unknown relay URL is `relay` in `relay show` and `status relay`; each exits 4,
+// and a reference that is no reference exits 2 with no `what`. Source of truth: the row `not-found` of
+// docs/spec/api.md#errors.
+#[tokio::test]
+async fn not_found_says_what() {
+    let db = record::database().await;
+    let file = config(&db, "what", &["wss://listed.example.net"], None);
+    let env = env(&db, &file).await;
+    let id = record::hex_of(9, 9);
+    let coordinate = format!("30023:{}:nothing", record::hex_of(9, 8));
+    let url = "wss://no.such.example.net";
+    let refused = |args: &[&str]| {
+        let out = bigbrotr(&[&["--json"], args].concat(), &env, "");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code().unwrap(), doc)
+    };
+    for (args, what) in [
+        (&["event", &id][..], "event"),
+        (&["event", &coordinate], "coordinate"),
+        (&["relay", "show", url], "relay"),
+        (&["status", "relay", url], "relay"),
+    ] {
+        let (code, doc) = refused(args);
+        assert_eq!(code, 4, "{args:?}: {doc}");
+        assert_eq!(doc["type"], "/docs/problems#not-found", "{args:?}");
+        assert_eq!(doc["status"], 404, "{args:?}");
+        assert_eq!(doc["what"], what, "{args:?}");
+    }
+    let (code, doc) = refused(&["event", "no-reference"]);
+    assert_eq!(code, 2, "{doc}");
+    assert_eq!(doc.get("what"), None, "{doc}");
+}
+
 // Property: `relay show` of a relay in each case of docs/spec/census.md#reading prints the exact text of its line: a
 // run of HTTP 429 with `Retry-After` shorter than 7 days whose pause is in force, a run of 8 days of HTTP 403 with
 // `cf-mitigated`, 2 limited rounds in 24 h (HTTP 503 without `Retry-After` while a socket to the host was open), and a
