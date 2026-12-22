@@ -761,9 +761,8 @@ async fn hold_partition(db: &TempDb, p: i32) {
 
 /// The active parts of the partition `p` of `events` that no mutation has passed over or has left to do: their
 /// `data_version` is above the version of each mutation. `IN PARTITION` does not keep a mutation off the other
-/// partitions: the engine clones each older part to the version of the mutation, one task per part, and starts no such
-/// task while the pool of the server is busy. Parts of two versions do not merge, so an `OPTIMIZE` of that partition
-/// then waits and answers 388 as well.
+/// partitions: the engine clones each older part to the version of the mutation, one task per part. On a busy server
+/// these tasks are still open when the run comes, and an `OPTIMIZE` of that partition then answers 388 as well.
 async fn untouched(db: &TempDb, p: i32) -> u64 {
     db.clickhouse()
         .query(
