@@ -1699,6 +1699,148 @@ async fn alone_tick_keeps_collect_part() {
     );
 }
 
+/// `disk_free_min_bytes` and `largest_partition` of `stages.store` of the row, by SQL.
+async fn thresholds_of_row(db: &TempDb) -> (serde_json::Value, Option<serde_json::Value>) {
+    let store = stages_by_sql(db).await.unwrap()["store"].clone();
+    (
+        store["disk_free_min_bytes"].clone(),
+        store.get("largest_partition").cloned(),
+    )
+}
+
+// Property: every governor tick writes the `disk_free_min` it uses into `stages.store`, and with `"auto"` the partition
+// that value follows: the largest one of a partitioned table of the policy `record`, not a larger one of a derived or
+// an unpartitioned table. A tick that cannot read the engine writes the last value again. Race: a prune between two
+// ticks of collect, with the refusal that maintain wrote from the same `"auto"`, leaves the value as it is and names no
+// partition; the next tick of collect names it again. Restricted: on an engine where maintain never wrote the refusal
+// a prune reads 0, and its tick, which holds no guard, keeps the value of the row; with no row before it, or a row whose
+// value is no size, it writes 0, never no key. A 0 of collect's own governor (a file with "0GB") is written as it is.
+// Source of truth: docs/spec/flow.md#status (the keys of `store`) and #disk (the 10 GB floor of `"auto"`), system.parts
+// read here, the setting that `apply_engine_setting` left in system.tables, the values given to each governor.
+#[tokio::test]
+async fn row_carries_disk_free_min() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    for (table, partition, policy, rows) in [
+        ("grow", "x % 2", "record", 2_000),
+        ("side", "x % 2", "derived", 4_000),
+        ("flat", "tuple()", "record", 4_000),
+    ] {
+        ch.query(&format!(
+            "CREATE TABLE {table} (x UInt64, s String) ENGINE = MergeTree PARTITION BY {partition} ORDER BY x \
+             SETTINGS storage_policy = '{policy}'"
+        ))
+        .execute()
+        .await
+        .unwrap();
+        ch.query(&format!(
+            "INSERT INTO {table} SELECT 1, randomString(1000) FROM numbers({rows})"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    }
+    stop_merges(&db).await;
+    let bytes: u64 = ch
+        .query(
+            "SELECT sum(bytes_on_disk) FROM system.parts \
+             WHERE active AND database = currentDatabase() AND table = 'grow' AND partition = '1'",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    let floor = serde_json::json!(10 * GB);
+    let largest = serde_json::json!({"table": "grow", "partition": "1", "bytes": bytes});
+    let governor = |disk_free_min| {
+        let limits = Limits {
+            max: MAX,
+            disk_free_min,
+            transfer_per_month: 0,
+        };
+        let pool = Pool::new(MB, MAX, MB);
+        governor_of(
+            &pool,
+            limits,
+            Received::default(),
+            metrics::StoreMetrics::default(),
+        )
+    };
+
+    let (mut collect, _w) = governor(DiskFreeMin::Auto);
+    collect.tick(db.store(), time(DEC_13_NOON)).await.unwrap();
+    let written = (floor.clone(), Some(largest));
+    assert_eq!(thresholds_of_row(&db).await, written);
+
+    // The refusal as a prune reads it: the setting of a record table.
+    let refusal = async || -> u64 {
+        ch.query(
+            "SELECT toUInt64OrZero(extract(engine_full, 'min_free_disk_bytes_to_perform_insert = ([0-9]+)')) \
+             FROM system.tables WHERE database = currentDatabase() AND name = 'events'",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+    };
+    assert_eq!(refusal().await, 0, "no maintain ran on this database");
+    disk::apply_engine_setting(db.store(), DiskFreeMin::Auto)
+        .await
+        .unwrap();
+    gov::go_ahead(db.store(), DiskFreeMin::Bytes(refusal().await)).await;
+    assert_eq!(thresholds_of_row(&db).await, (floor.clone(), None));
+    collect
+        .tick(db.store(), time(DEC_13_NOON + 10))
+        .await
+        .unwrap();
+    assert_eq!(thresholds_of_row(&db).await, written);
+
+    // A value that no engine of this test has: every guard of it is above the free space.
+    let high = 1_u64 << 60;
+    let (mut sized, _w) = governor(DiskFreeMin::Bytes(high));
+    sized.tick(db.store(), time(DEC_13_NOON)).await.unwrap();
+    assert_eq!(thresholds_of_row(&db).await, (high.into(), None));
+    gov::go_ahead(db.store(), FREE).await;
+    assert_eq!(thresholds_of_row(&db).await, (high.into(), None));
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.guard, Disk::None, "a prune with no refusal has no guard");
+    let (mut zero, _w) = governor(FREE);
+    zero.tick(db.store(), time(DEC_13_NOON)).await.unwrap();
+    assert_eq!(thresholds_of_row(&db).await, (0.into(), None));
+
+    db.postgres()
+        .execute("DELETE FROM governor", &[])
+        .await
+        .unwrap();
+    gov::go_ahead(db.store(), FREE).await;
+    assert_eq!(thresholds_of_row(&db).await, (0.into(), None), "no row");
+    for odd in [
+        r#"{"store": {"disk_free_min_bytes": "7"}}"#,
+        r#"{"store": {"disk_free_min_bytes": -7}}"#,
+        r#"{"store": {"disk_free_min_bytes": 7.5}}"#,
+        r#"{"store": {"disk_free_min_bytes": null}}"#,
+        r#"{"store": [7]}"#,
+        r#"{}"#,
+        r#"[7]"#,
+        "null",
+    ] {
+        db.postgres()
+            .execute("UPDATE governor SET stages = $1::text::jsonb", &[&odd])
+            .await
+            .unwrap();
+        gov::go_ahead(db.store(), FREE).await;
+        assert_eq!(thresholds_of_row(&db).await, (0.into(), None), "{odd}");
+    }
+
+    ch.query(&format!("DROP DATABASE {} SYNC", db.name()))
+        .execute()
+        .await
+        .unwrap();
+    collect
+        .tick(db.store(), time(DEC_13_NOON + 20))
+        .await
+        .unwrap();
+    assert_eq!(thresholds_of_row(&db).await, written, "an unread engine");
+}
+
 // Property (restricted): with no session on the collect lock, a tick whose row PostgreSQL refuses, and a tick that
 // cannot read ClickHouse, give no go-ahead (`pause`) and leave the row as it was: no reader takes the result of a tick
 // that is not in the row, or an unread engine, as a go-ahead.
@@ -1863,7 +2005,8 @@ async fn stop_merges(db: &TempDb) {
 // sender drops; a tick with a `null` value, the ticks after the sender drops and the tick of a new governor (a restart)
 // keep it, and the row is new at each; a first row from a `null` value has `stages` not NULL with `transfer` and
 // `store` and no `collect` key. `stages.store` holds the sum of `bytes_on_disk` of the active parts of the tables of
-// the storage policy `record` (an unpartitioned one too, never a derived one) and the size of the volume, by SQL;
+// the storage policy `record` (an unpartitioned one too, never a derived one), the size of the volume, by SQL, and the
+// `disk_free_min` of the governor;
 // `stages.transfer` keeps the month across the restart. Hostile rows: a `stages` that is a JSON string `"collect"` or
 // `null` is replaced whole, never NULL, and a restart on it starts a new month; a `collect` part of 1 MB with other
 // keys keeps the part and drops the rest. Source of truth: docs/spec/flow.md#status ("the bytes of the active record
@@ -1917,7 +2060,7 @@ async fn row_carries_collect_part() {
     assert!(s.get("collect").is_none(), "{s}");
     assert_eq!(
         s["store"],
-        serde_json::json!({"record_bytes": record, "volume_bytes": volume})
+        serde_json::json!({"record_bytes": record, "volume_bytes": volume, "disk_free_min_bytes": 0})
     );
     assert_eq!(month_of_row(&db).await.used, 7 * MB);
 

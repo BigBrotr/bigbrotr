@@ -85,16 +85,12 @@ fn thresholds_table() {
 }
 
 // Property: the `disk` object of the status document carries the three thresholds as byte values, and the used and
-// free space of the volume.
+// free bytes as given.
 // Source of truth: `disk.refuse_bytes`, `disk.collection_stop_bytes` and `disk.history_stop_bytes` of
 // docs/spec/flow.md#disk, the 180 GB column of its table.
 #[test]
 fn status_values() {
-    let v = Volume {
-        free: 400 * GB,
-        total: TB,
-    };
-    let d = disk::thresholds(180 * GB).status(v);
+    let d = disk::thresholds(180 * GB).status(600 * GB, 400 * GB);
     assert_eq!(
         (
             d.used_bytes,
