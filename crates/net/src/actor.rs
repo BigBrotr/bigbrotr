@@ -35,7 +35,7 @@ use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::sign::Signer;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
     Access, Class, Event, EventId, Kind as EventKind, KindPolicy, Level, Method, Received, RelayId,
@@ -89,9 +89,10 @@ pub struct Limits {
     /// The largest WebSocket message of a socket, and inside a NIP-77 session (docs/spec/flow.md#path, step 2).
     pub message_max: usize,
     pub neg_message_max: usize,
-    /// Seconds without a message inside a history request: the request ends `interrupted`
-    /// (docs/spec/collect.md#req-walk, rule 8).
+    /// Seconds without an answer inside a request: a history request ends `interrupted`
+    /// (docs/spec/collect.md#req-walk, rule 8). `silent_tor_s` is the limit of a Tor relay.
     pub silent_s: u32,
+    pub silent_tor_s: u32,
     /// The 1% rule (docs/spec/collect.md#verification), in thousandths of the copies received: an integer, so that
     /// 10 bad of 1,000 is exactly at the limit and not above it.
     pub invalid_permille: u32,
@@ -109,6 +110,7 @@ impl Limits {
                 .saturating_add(MESSAGE_SLACK),
             neg_message_max: 2 << 20,
             silent_s: 30,
+            silent_tor_s: 90,
             invalid_permille: 10,
         }
     }
@@ -249,8 +251,8 @@ pub enum Report {
     /// is read, before it waits for its permit. `ms`: from the `REQ` to the answer on the monotonic clock, as the
     /// phases of a dial, so never negative and not moved by a step of the system clock; `None` when reading stopped
     /// in between (a hold of collect or another brake of ours), as the time of the answer is then not known
-    /// (docs/spec/census.md#check-result). The 30 s of `Silence` count only the time in which the socket was read. A
-    /// socket that ends before any answer and before the silence limit gives none.
+    /// (docs/spec/census.md#check-result). The limit of `Silence` (`Ctx::silent`) counts only the time in which the
+    /// socket was read. A socket that ends before any answer and before the silence limit gives none.
     Answered {
         relay: RelayId,
         asked_ms: i64,
@@ -308,9 +310,9 @@ pub struct Dial {
 /// A dial that opened its socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Opened {
-    /// The address that the socket reached.
-    pub peer: SocketAddr,
-    pub family: Family,
+    /// The address that the socket reached and its family; `None` behind a proxy (`dial::Socket::peer`).
+    pub peer: Option<SocketAddr>,
+    pub family: Option<Family>,
     pub phases: Phases,
 }
 
@@ -336,7 +338,7 @@ pub enum FirstAnswer {
     Closed(String),
     /// An `AUTH` challenge, of any subscription.
     Auth,
-    /// No answer in 30 s of reading.
+    /// No answer in `Ctx::silent` of reading.
     Silence,
 }
 
@@ -1178,6 +1180,15 @@ impl<R> Ctx<R> {
                 }
             }
         });
+    }
+
+    /// The silence limit of a request to the relay (docs/spec/collect.md#limits).
+    fn silent(&self) -> Duration {
+        let limits = &self.shared.limits;
+        Duration::from_secs(u64::from(match self.url.network() {
+            Network::Tor => limits.silent_tor_s,
+            _ => limits.silent_s,
+        }))
     }
 
     /// A permit of `kind` for a message of `len` bytes, when the pool has room. `None`: the message is larger than

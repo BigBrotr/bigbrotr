@@ -253,7 +253,7 @@ What each level still allows:
 | Check the signature again later | yes | yes (on the id) | no | — |
 | Prove that the id matches the fields | yes | no | no | — |
 | Provenance and NIP-77 sets (need id and `created_at`) | yes | yes | yes | no |
-| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | only `#d` | no |
+| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | only `#d` of addressable kinds | no |
 | Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | yes | no |
 | Deletion and vanish marks (kinds 5 and 62) | yes | yes | no: the `e`, `a` and `relay` tags are gone | no |
 | Text search (v0.9) | yes | no | no | no |

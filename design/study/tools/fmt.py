@@ -29,6 +29,16 @@ def quantity(value, unit, cls=""):
     return f'<span class="q{extra}">{html.escape(str(value))}<span class="unit">{NBSP}{html.escape(unit)}</span></span>'
 
 
+def share_cls(v, total):
+    """The share of one part of a meter as classes, one per digit of the share in thousandths (base.css: .mh-N,
+    .mt-N and .mu-N set the growth of the part). A page holds no style attribute, and a class cannot hold a number,
+    so each digit has its class: 873 of 1,000 is "mh-8 mt-7 mu-3"; the whole is "mh-10"; a digit 0 has no class."""
+    k = max(0, min(1000, round(1000 * v / total))) if total else 0
+    if k == 1000:
+        return "mh-10"
+    return " ".join(f"{name}-{digit}" for name, digit in (("mh", k // 100), ("mt", k // 10 % 10), ("mu", k % 10)) if digit)
+
+
 def stamp(ts):
     """A stored instant, to the second, in UTC, and it says so. The one form of "as of"."""
     return ts.strftime("%Y-%m-%d %H:%M:%S UTC")
