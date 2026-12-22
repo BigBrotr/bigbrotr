@@ -52,7 +52,8 @@ only after you formed your findings.
    behaviour in normal use; a documented error that does not work; data
    lost or corrupted in normal use or at a plain restart; a broken security
    rule; a test that does not test what it names; a conflict with the
-   specification; code against the project rules of `AGENTS.md`; an
+   specification; code against the project rules of `AGENTS.md`; a schema
+   change not edited into `0001_record.sql` (`data.md#fold`); an
    ordinary edge case of the feature with no test (an empty or a largest
    input, a boundary, an unknown id, a duplicate, a relay that answers
    late or closes). A case of the move-out list that the PR does not cover

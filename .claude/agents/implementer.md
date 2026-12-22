@@ -48,7 +48,10 @@ one: merge it in), or a PR number and a reason. Nothing else.
 5. Build phase (`AGENTS.md`): build the feature
    for normal use, with its main tests and its ordinary edge cases (an
    empty or a largest input, a boundary, an unknown id, a duplicate, a
-   relay that answers late or closes). A box of your issue #N that is on
+   relay that answers late or closes). A schema change edits
+   `migrations/<engine>/0001_record.sql` in place, also when your issue
+   names a new migration file: no second file, no `ALTER TABLE`, `DROP` or
+   `RENAME` (`docs/spec/data.md#fold`). A box of your issue #N that is on
    the move-out list is not built now: move it to H, the parked issue
    "Hardening v1.0: <lane>" of the first lane of #N
    (`gh issue list --search "\"Hardening v1.0: <lane>\" in:title" --state open`;
