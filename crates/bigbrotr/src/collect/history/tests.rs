@@ -246,6 +246,8 @@ struct Tapped {
     /// The history sessions (`req`, `neg`) that the actors opened, each with the plan step at which the tap passed it
     /// (`Role::steps`).
     opened: Vec<(RelayId, u64)>,
+    /// The end of each walk (`req`) that the tap gives the stage: its relay and the window that it covers.
+    walked: Vec<(RelayId, Window)>,
     /// The final rows of the history sessions as the runner sent them, each with the plan step at that send: the step
     /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
@@ -575,6 +577,9 @@ impl Role {
                                 }
                             }
                         }
+                        Report::SessionEnd(e) if e.method == Method::Req => {
+                            tapped.lock().unwrap().walked.push((e.relay, e.window));
+                        }
                         Report::Need { session, ids } => {
                             let mut t = tapped.lock().unwrap();
                             t.need
@@ -821,6 +826,12 @@ impl Role {
 
     fn steps(&self) -> u64 {
         self.steps.load(Ordering::SeqCst)
+    }
+
+    /// Moves the plan's clock on by `n` steps at once: the plan runs none of them, and its next step reads the clock
+    /// after them.
+    fn skip(&self, n: u64) {
+        self.steps.fetch_add(n, Ordering::SeqCst);
     }
 
     /// The plan's clock, in Unix seconds, from the read of step `n` (1 is the first read) until the next read.

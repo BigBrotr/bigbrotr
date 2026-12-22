@@ -297,11 +297,11 @@ async fn no_tls(ip: Ipv4Addr) -> (u16, tokio::task::JoinHandle<()>) {
 // evidence::collect_rows_are_checks. Property: each connection that a replay relay accepted from collect has one `open`
 // row `ok`, each new live connection one `read` row at the `at` of its `open` row, and each dial that the relay never
 // saw an `open` row `fail`; every row has `method` 128 (`collect-v1`), `round` 0 and the registry host of its relay.
-// Source of truth: the upgrades that each replay relay counted (`Counters::upgrades`), the live subscriptions it held;
-// docs/spec/collect.md#backoff ("collect's evidence for the census"). Race: relay 0 stops while its live session runs
-// and starts again, so its actor dials while nothing listens and then reconnects: a second live connection, whose
-// `read` row is its own. Restricted: a relay row with no host (`Board::add` with host 0) gives no row, and no refused
-// row stops the chain. The live part, on a clock of the actors that the test moves: each relay with a host has its
+// Source of truth: the upgrades that each replay relay counted (`Counters::upgrades`); docs/spec/collect.md#backoff
+// ("collect's evidence for the census"). Race: relay 0 stops while its live session runs and starts again, so its
+// actor dials while nothing listens and then reconnects: a second live connection, whose `read` row is its own.
+// Restricted: a relay row with no host (`Board::add` with host 0) gives no row, and no refused row stops the chain.
+// The live part, on a clock of the actors that the test moves: each relay with a host has its
 // `live` rows, one per 5-min bucket, each inside its bucket and the time of the run, and the `EVENT` messages of its
 // sockets are their `events`: none on the live sockets, whose `REQ` asks only new events, and each event of the corpus
 // at least once on the history socket of relay 1, whose walk asks them all. Source of truth: the corpus that the relay
