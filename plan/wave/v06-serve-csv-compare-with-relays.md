@@ -2,7 +2,7 @@ Title: Over HTTP a statistic comes as a CSV file that names its source and its c
 Type: Feature
 Milestone: v0.6
 Lane: serve
-Depends on: #787, #788
+Depends on: #787, #788, v04-serve-with-relays-csv-compare
 
 **Goal.** A file that a researcher saves from a public installation keeps where it came from in its name and says when it is not whole, and the three reads of the CLI are the same over HTTP.
 
