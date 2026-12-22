@@ -1054,7 +1054,7 @@ canary    pool of 9, asked now:
           wss://nos.lol · wss://relay.damus.io · wss://relay.primal.net
 ```
 
-A census that does not run prints `○ stopped`, the age of its last check and `fix: docker compose up -d census`. `unknown` counts the relays whose health this installation cannot tell, those that refuse it among them ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
+A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d census`. `unknown` counts the relays whose health this installation cannot tell, those that refuse it among them ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
 
 v0.5 adds, between `blocked` and `vantage`, one row per network, and after `canary` three lines:
 

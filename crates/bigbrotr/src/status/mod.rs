@@ -47,8 +47,6 @@ pub(crate) struct Rows {
     pub(crate) postgres_schema: Option<i32>,
     /// The `role_status` row of each role but collect that ever ran.
     pub(crate) roles: Vec<RoleStatus>,
-    /// The writer of collect ended normally and none came after it.
-    pub(crate) collect_clean: bool,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -76,7 +74,6 @@ pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
         marked_days: s.marked_days.len(),
         postgres_schema,
         roles: s.roles,
-        collect_clean: s.collect_clean,
     })
 }
 
@@ -240,10 +237,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     };
     let role = collect.as_ref().map(|c| {
         let age_ms = now_ms.saturating_sub(c.at_ms).max(0);
-        // While a prune pauses collect the mark is set too, and its ticks go on.
-        let state = if age_ms > STALE_MS && rows.collect_clean {
-            RoleState::Stopped
-        } else if age_ms > STALE_MS {
+        let state = if age_ms > STALE_MS {
             RoleState::Stale
         } else {
             RoleState::Running
@@ -434,7 +428,7 @@ fn inputs(
         live_bytes: c.stages.permits.live_bytes,
         live_pool: limits.live_pool,
         history_bytes: c.stages.permits.history_bytes,
-        credit: (!matches!(state, RoleState::Stale | RoleState::Stopped)).then_some(g.credit),
+        credit: (state != RoleState::Stale).then_some(g.credit),
         hosts_holding: c.stages.hosts.holding,
     }
 }

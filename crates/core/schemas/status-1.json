@@ -943,7 +943,7 @@
       ]
     },
     "RoleState": {
-      "description": "`stale`: the heartbeat is older than 3 ticks. `stopped`: a clean stop. `paused`: collect at the collection guard,\nwith every live subscription closed (docs/spec/flow.md#disk).",
+      "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription\nclosed (docs/spec/flow.md#disk).",
       "type": "string",
       "enum": [
         "running",

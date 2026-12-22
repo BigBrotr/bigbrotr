@@ -22,7 +22,6 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::pg::rows::batch::{self, Batch};
-use crate::pg::rows::collect_stop;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::registry;
@@ -50,9 +49,6 @@ pub struct Snapshot {
     pub marked_days: Vec<Mark>,
     /// The `role_status` row of each role but collect that ever ran, in role order.
     pub roles: Vec<RoleStatus>,
-    /// The clean-stop mark of collect: its writer ended normally and none came after it
-    /// (docs/spec/statistics.md#clean-stop).
-    pub collect_clean: bool,
 }
 
 /// The answer for one relay URL. "Not found" and "cannot answer" are different exits (docs/spec/cli.md#exit-codes).
@@ -73,9 +69,8 @@ impl Coordination {
         Ok(Coordination { pg: Slot::new(pg) })
     }
 
-    /// The governor row, the newest `n` epochs of collect, the marked days, the role rows and the clean-stop mark, from
-    /// one snapshot: a tick that commits while the read runs is in all of them or in none
-    /// (docs/spec/data.md#postgresql, `role_status`).
+    /// The governor row, the newest `n` epochs of collect, the marked days and the role rows, from one snapshot: a
+    /// tick that commits while the read runs is in all four or in none (docs/spec/data.md#postgresql, `role_status`).
     pub async fn snapshot(&mut self, n: u32) -> Result<Snapshot, Error> {
         self.run(Again::Always, |mut c| async move {
             let snapshot = snapshot(&mut c, n).await;
@@ -331,7 +326,6 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
         epochs: batch::newest(&tx, COLLECT, n).await?,
         marked_days: marked_day::list(&tx).await?,
         roles: role_status::list(&tx).await?,
-        collect_clean: collect_stop::read(&tx).await?,
     };
     end(tx).await?;
     Ok(snapshot)

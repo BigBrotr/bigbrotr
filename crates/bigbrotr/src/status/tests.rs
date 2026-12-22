@@ -101,7 +101,6 @@ pub(crate) fn rows(g: Governor) -> Rows {
         marked_days: 0,
         postgres_schema: Some(5),
         roles: Vec::new(),
-        collect_clean: false,
     }
 }
 
@@ -448,44 +447,6 @@ fn uptime_and_rate_words() {
     }
 }
 
-// Property: a collect that ended normally is `stopped`, not `stale`: the verdict stays `ok`, its state has the command
-// that starts it, and its credit of 0 is no bottleneck; within three ticks of its last one it still counts as running.
-// The same row with no clean end is `stale` and the verdict fails. Source of truth: docs/spec/flow.md#alerts
-// (`RoleDown`: "does not say `stopped`") and docs/spec/cli.md#status (the states of a role).
-#[test]
-fn stopped_is_not_stale() {
-    let d = derived();
-    let judged = |age_ms: i64, clean: bool| {
-        let mut r = rows(governor(NOW - age_ms, Some(part(NOW - age_ms))));
-        r.collect_clean = clean;
-        build(&r, &d, NOW).unwrap()
-    };
-    for (age_ms, clean, state, verdict) in [
-        (30_000, true, RoleState::Running, VerdictState::Ok),
-        (30_001, true, RoleState::Stopped, VerdictState::Ok),
-        (86_400_000, true, RoleState::Stopped, VerdictState::Ok),
-        (30_001, false, RoleState::Stale, VerdictState::Fail),
-    ] {
-        let v = judged(age_ms, clean);
-        assert_eq!(
-            (
-                v.doc.roles.collect.as_ref().unwrap().state,
-                v.doc.verdict.state
-            ),
-            (state, verdict),
-            "{age_ms} ms, clean {clean}"
-        );
-    }
-    let v = judged(86_400_000, true);
-    let line = first_line(&v, "collect").unwrap();
-    assert!(line.starts_with("collect   ○ stopped"), "{line}");
-    let text = text::status(&v.doc, &TTY);
-    assert!(
-        text.contains("\n          fix: docker compose up -d collect\n"),
-        "{text}"
-    );
-}
-
 /// The relay of the hostile case: a URL with a path, an error text with an escape sequence and a bidirectional
 /// override, and a reject reason key with a control character.
 pub(crate) async fn hostile_relay(db: &TempDb) -> RelayUrl {
@@ -517,6 +478,145 @@ fn saved<T: Serialize + serde::de::DeserializeOwned>(
     let got = text(&read);
     assert_eq!(got, text(doc));
     got
+}
+
+/// 1 GB.
+const GB: u64 = 1_000_000_000;
+
+/// The text of `status history` at the end of `day` (days since 1970) under a cap of 2 TB, in a pipe: the bytes of the
+/// month, then of this day by live and by history, and the live of the day before, in GB.
+fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) -> String {
+    let mut d = derived();
+    d.transfer_per_month = Some(2_000 * GB);
+    let now = (day + 1) * 86_400_000 - 1;
+    let mut g = governor(now, Some(part(now)));
+    g.stages["transfer"] = json!({ "day": day, "used": used * GB, "live_today": live_today * GB,
+        "history_today": history_today * GB, "live_last_day": live_last_day * GB });
+    text::history(&build(&rows(g), &d, now).unwrap().history_part(), &PIPE)
+}
+
+// Property: the sentence on the traffic says when history really goes on: at 00:00 UTC only when the next day has a
+// quota; with the cap reached, or with live alone above its part of a day, on the 1st of the next month; with live above
+// what a new month gives, no day. Below the quota there is no such sentence. Source of truth: the formula of
+// docs/spec/flow.md#transfer, by hand for a cap of 2,000 GB and 22 days left: (2,000 - 936) / 22 - 4 = 44 GB today and
+// (2,000 - 1,000) / 21 - 4 = 43 tomorrow; (2,000 - 1,890) / 22 - 10 < 0; a day of June has 2,000 / 30 = 66 GB.
+#[test]
+fn history_says_when_traffic_goes_on() {
+    let may_10 = DAY_10 / 86_400_000 - 1;
+    let june = "until 2027-06-01 00:00 UTC.";
+    let cap = "the traffic of this month is at its cap: history waits";
+    let live = "live alone uses what the cap leaves of this month: history waits";
+    for (day, bytes, want) in [
+        (
+            may_10,
+            [1_000, 4, 60, 4],
+            "history has used the traffic of today: it goes on at 00:00 UTC.".to_owned(),
+        ),
+        (may_10, [2_100, 0, 0, 0], format!("{cap} {june}")),
+        (may_10, [2_000, 0, 0, 0], format!("{cap} {june}")),
+        // The last day of the month.
+        (may_10 + 21, [2_100, 0, 0, 0], format!("{cap} {june}")),
+        // Live of this day took the rest of the cap after history had used its quota of (2,000 - 1,950) / 22 GB.
+        (may_10, [2_013, 60, 3, 0], format!("{cap} {june}")),
+        (
+            may_10,
+            [1_900, 10, 0, 10],
+            format!("{live}, at this pace {june}"),
+        ),
+        (
+            may_10,
+            [1_900, 90, 0, 100],
+            "live alone uses more than the cap gives: history waits until live takes less."
+                .to_owned(),
+        ),
+        // As much live as each day of June gives, 66 GB and a rest.
+        (
+            may_10,
+            [2_100, 67, 0, 67],
+            "live alone uses more than the cap gives: history waits until live takes less."
+                .to_owned(),
+        ),
+    ] {
+        let out = capped(day, bytes);
+        assert!(out.contains(&format!("\n->\t{want}\n")), "{bytes:?}: {out}");
+        let quota = out.lines().find(|l| l.starts_with("transfer\t")).unwrap();
+        assert!(quota.ends_with("\twarning:"), "{quota}");
+        assert!(!quota.contains("waits at 0 MB"), "{quota}");
+    }
+    let out = capped(may_10, [1_000, 4, 40, 4]);
+    assert!(!out.contains("traffic"), "{out}");
+    assert!(out.ends_with("->\tnothing holds the credit.\n"), "{out}");
+}
+
+// Property: `status disk` never gives an old reading as the state of now: it says how old the reading is, and with a
+// collect that does not run it says so, gives the command that starts it, and promises nothing within 60 s. With collect
+// running, or with a fresh reading of a job, the reading has no age. Source of truth: docs/spec/flow.md#disk (the
+// guards are of a collect that runs) and #status ("older than 3 ticks (30 s) is stale"); the rows written here.
+#[test]
+fn disk_part_says_what_is_old() {
+    let d = derived();
+    let days_5 = 5 * 86_400_000;
+    let text = |row_age: i64, collect_age: Option<i64>| {
+        let mut g = governor(NOW - row_age, collect_age.map(|age| part(NOW - age)));
+        (g.disk_free, g.guard) = (12_000_000_000, Guard::Collection);
+        let doc = build(&rows(g), &d, NOW)
+            .unwrap()
+            .disk_part(DiskFreeMin::Auto);
+        text::disk(&doc, &PIPE)
+    };
+    let resumes = "collection resumes within 60 s; nothing to restart";
+    let fix = "\nfix\tdocker compose up -d collect\n";
+
+    let old = text(days_5, Some(days_5));
+    assert!(old.contains("\ncollect\tstale\tlast tick 5 d ago"), "{old}");
+    assert!(old.contains("\tread 5 d ago"), "{old}");
+    assert!(old.contains(fix) && !old.contains("within 60 s"), "{old}");
+    // The tick of a job reads the disk now; collect is down all the same.
+    let job = text(1_000, Some(days_5));
+    assert!(!job.contains("\tread "), "{job}");
+    assert!(job.contains(fix) && !job.contains("within 60 s"), "{job}");
+    let never = text(1_000, None);
+    assert!(never.contains("\ncollect\tno state\t"), "{never}");
+    assert!(
+        never.contains(fix) && !never.contains("within 60 s"),
+        "{never}"
+    );
+
+    let runs = text(30_000, Some(30_000));
+    assert!(runs.contains(resumes) && !runs.contains(fix), "{runs}");
+    assert!(
+        !runs.contains("\tread ") && !runs.contains("\ncollect\t"),
+        "{runs}"
+    );
+}
+
+// Property: a share that collect does not measure is null in the document and `—` in the table, and holds no stage: with
+// no work left the bottleneck is `none`; the same share measured at 0.9 is `admission`. Source of truth:
+// docs/spec/api.md#conventions ("a value that was not measured is `null`, never `0`").
+#[test]
+fn verify_busy_not_measured() {
+    let d = derived();
+    let view = |share: Value| {
+        let mut p = part(NOW);
+        p["relays"]["history_done"] = p["relays"]["history"].clone();
+        p["stages"]["admission"]["verify_busy_share"] = share;
+        let mut g = governor(NOW, Some(p));
+        g.wanted = 0;
+        build(&rows(g), &d, NOW).unwrap()
+    };
+    let v = view(Value::Null);
+    let doc = serde_json::to_value(v.collect_part()).unwrap();
+    assert_eq!(
+        doc["stages"]["admission"].get("verify_busy_share"),
+        Some(&Value::Null)
+    );
+    let out = text::collect(&v.collect_part(), &PIPE);
+    assert!(out.contains("verify busy —"), "{out}");
+    assert_eq!(v.doc.roles.collect.unwrap().bottleneck, "none");
+    assert_eq!(
+        view(json!(0.9)).doc.roles.collect.unwrap().bottleneck,
+        "admission"
+    );
 }
 
 // Property: the text of the first screen and of each part rendered from its saved document (written as JSON and read

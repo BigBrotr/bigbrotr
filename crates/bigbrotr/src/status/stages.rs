@@ -124,8 +124,9 @@ pub(crate) struct Admission {
     pub(crate) received_per_s: f64,
     /// The share of copies that were new events.
     pub(crate) new_share: f64,
-    /// The time the verify threads worked since the tick before, over that time of every thread.
-    pub(crate) verify_busy_share: f64,
+    /// The time the verify threads worked since the tick before, over that time of every thread; null when it was not
+    /// measured.
+    pub(crate) verify_busy_share: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -183,7 +184,7 @@ impl Collect {
             ),
             (
                 "stages.admission.verify_busy_share",
-                self.stages.admission.verify_busy_share,
+                self.stages.admission.verify_busy_share.unwrap_or(0.0),
             ),
         ];
         let rates = [
@@ -301,7 +302,8 @@ pub(crate) struct Inputs {
     pub(crate) cold_bytes: u64,
     pub(crate) cold_quota: u64,
     pub(crate) fallback: u64,
-    pub(crate) verify_busy: f64,
+    /// `None` when it was not measured: then the verify pool is not at its limit.
+    pub(crate) verify_busy: Option<f64>,
     pub(crate) wanted: u64,
     pub(crate) live_bytes: u64,
     pub(crate) live_pool: u64,
@@ -353,7 +355,10 @@ impl Inputs {
             (Stage::Chain, self.chain_hot()),
             (Stage::Writer, self.cold_full()),
             (Stage::Dedupe, ninety(self.fallback, DEDUPE_FALLBACK)),
-            (Stage::Admission, self.verify_busy >= 0.9),
+            (
+                Stage::Admission,
+                self.verify_busy.is_some_and(|busy| busy >= 0.9),
+            ),
             (Stage::Wanted, self.wanted > WANTED_HOT),
             (
                 Stage::Permits,
@@ -407,7 +412,7 @@ mod tests {
             cold_bytes: 41 * MB,
             cold_quota: 512 * MB,
             fallback: 1_204,
-            verify_busy: 0.2,
+            verify_busy: Some(0.2),
             wanted: 12_408,
             live_bytes: 4 * MB,
             live_pool: 152 * MB,
@@ -526,10 +531,19 @@ mod tests {
             (
                 "verify pool 90% busy",
                 Inputs {
-                    verify_busy: 0.9,
+                    verify_busy: Some(0.9),
                     ..calm()
                 },
                 Stage::Admission,
+                false,
+            ),
+            (
+                "verify pool not measured",
+                Inputs {
+                    verify_busy: None,
+                    ..calm()
+                },
+                Stage::Sockets,
                 false,
             ),
             (
@@ -660,7 +674,7 @@ mod tests {
                 prop_oneof![Just(None), (0..3u64).prop_map(Some)],
                 share(),
             ),
-            (big(), big(), 0..100_000u64, 0.0..1.0f64, big()),
+            (big(), big(), 0..100_000u64, share(), big()),
             (
                 big(),
                 big(),

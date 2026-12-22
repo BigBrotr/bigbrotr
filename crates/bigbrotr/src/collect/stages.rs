@@ -552,7 +552,7 @@ impl Tally {
                     received_per_s: float(copies) / per_s,
                     new_share: ratio(new, copies),
                     // The verify pool that measures its busy time comes with #1874.
-                    verify_busy_share: 0.0,
+                    verify_busy_share: None,
                 },
                 dedupe: Dedupe {
                     fallback: u32::try_from(t.run.queue.fallback).unwrap_or(u32::MAX),
@@ -751,6 +751,18 @@ mod tests {
         // A minute later no sample is left.
         let c = t.collect(at + 61_000, &Reading::default());
         assert_eq!((c.lag.live_p95_s, c.lag.admit_s), (0.0, 0.0));
+    }
+
+    // Property: collect writes no share for the work of the verify threads, which nobody measures yet, and never 0.
+    // Source of truth: docs/spec/api.md#conventions ("a value that was not measured is `null`, never `0`").
+    #[test]
+    fn verify_busy_is_not_measured() {
+        let c = tally().collect(1_700_000_100_000, &Reading::default());
+        let row = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            row["stages"]["admission"].get("verify_busy_share"),
+            Some(&serde_json::Value::Null)
+        );
     }
 
     // Property: a run of the role after a pause starts with none of what the parts of the run before told of their

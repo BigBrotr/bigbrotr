@@ -15,7 +15,7 @@ use super::super::screen::{WIDTH, width};
 use super::*;
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
-use crate::status::parts::{CollectDoc, DiskDoc, HistoryDoc, StageLimits};
+use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
 use crate::status::tests::{NOW, derived, governor, part, rows};
 use crate::status::{RelayDoc, build};
 
@@ -411,8 +411,21 @@ fn first_screen_fits() {
     let mut months = full_disk();
     let m = months.months.as_mut().unwrap();
     m.count = LARGEST;
+    // The oldest reading there is, with a collect that does not run.
+    months.governor_tick_ms = 0;
+    let c = months.collect.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Stale, LARGEST);
     let mut held = slow_history();
     held.wanted = LARGEST;
+    held.held_by = vec![Input::Transfer];
+    // Live alone uses the rest of the month: the longest sentence.
+    held.transfer = Some(DayTransfer {
+        today_bytes: LARGEST,
+        quota_bytes: 0,
+        month_bytes: LARGEST,
+        cap_bytes: 999_000_000_000_000,
+        next_quota_ms: Some(NOW),
+    });
     let all = |style: &Style| {
         let mut all = screens(style);
         all.extend([
@@ -555,9 +568,8 @@ fn lines_of<'a>(text: &'a str, label: &str) -> Vec<&'a str> {
     text.lines().filter(|l| l.starts_with(label)).collect()
 }
 
-// Property: a role that does not work says so with its mark, the age of its last tick and the command that starts it; a
-// clean stop prints no numbers as if they were of now, a stale role says that its numbers are its last; a collect with
-// no tick has `no state`, never 0 relays. Source of truth: docs/spec/cli.md#first-screen (rules 3 and 4) and the line
+// Property: a role that does not work says so with its mark, the age of its last tick and the command that starts it, and
+// that its numbers are its last; a collect with no tick has `no state`, never 0 relays. Source of truth: docs/spec/cli.md#first-screen (rules 3 and 4) and the line
 // `collect` of docs/spec/cli.md#status.
 #[test]
 fn a_role_that_does_not_run_has_its_fix() {
@@ -575,16 +587,6 @@ fn a_role_that_does_not_run_has_its_fix() {
         "{never}"
     );
     assert_eq!(lines_of(&never, "history"), Vec::<&str>::new());
-    let stopped = with(&|c| {
-        let c = c.as_mut().unwrap();
-        (c.state, c.heartbeat_age_s) = (RoleState::Stopped, 86_400);
-    });
-    assert!(
-        stopped.contains(&format!(
-            "\ncollect   ○ stopped   a clean stop, last tick 24 h ago{fix}census "
-        )),
-        "{stopped}"
-    );
     let stale = with(&|c| {
         let c = c.as_mut().unwrap();
         (c.state, c.heartbeat_age_s) = (RoleState::Stale, 31);
@@ -596,9 +598,9 @@ fn a_role_that_does_not_run_has_its_fix() {
         "{stale}"
     );
     assert!(stale.contains(fix), "{stale}");
-    // The oldest start is of a role that runs: a stopped one is up no more.
+    // The oldest start is of a role that runs: a stale one is up no more.
     let mut doc = first_screen();
-    doc.roles.collect.as_mut().unwrap().state = RoleState::Stopped;
+    doc.roles.collect.as_mut().unwrap().state = RoleState::Stale;
     doc.roles.census = None;
     doc.roles.maintain = None;
     assert!(!status(&doc, &TTY).contains("· up "));
@@ -653,11 +655,13 @@ fn a_record_of_one_relay() {
 // docs/spec/config.md#reload.
 #[test]
 fn each_hold_has_its_fix() {
-    use crate::status::parts::{DayTransfer, Input};
     let mut doc = slow_history();
     doc.transfer = Some(DayTransfer {
         today_bytes: 80_000_000_000,
         quota_bytes: 80_000_000_000,
+        month_bytes: 900_000_000_000,
+        cap_bytes: 2_000_000_000_000,
+        next_quota_ms: Some(NOW + 86_400_000),
     });
     for (input, fix) in [
         (Input::Parts, "bigbrotr config check"),

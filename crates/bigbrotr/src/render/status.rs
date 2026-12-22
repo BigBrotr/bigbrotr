@@ -18,7 +18,7 @@ use bigbrotr_core::doc::{
 };
 
 use super::form::{
-    age_between, config_size, count, counted, disk_size, float, gb, gb1, hour_minute, minute,
+    age, age_between, config_size, count, counted, disk_size, float, gb, gb1, hour_minute, minute,
     or_dash, rounded, thousands, word,
 };
 use super::inert::inert_line;
@@ -158,7 +158,7 @@ fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
     ]
     .into_iter()
     .flatten()
-    .filter(|(state, _)| !matches!(state, RoleState::Stopped | RoleState::Stale))
+    .filter(|(state, _)| runs(*state))
     .map(|(_, since)| since)
     .min();
     let mut facts = Vec::new();
@@ -184,18 +184,31 @@ pub(super) fn state_mark(state: RoleState) -> Mark {
     }
 }
 
+/// The ticks of the role go on.
+pub(super) fn runs(state: RoleState) -> bool {
+    !matches!(state, RoleState::Stopped | RoleState::Stale)
+}
+
+/// The line of a collect that never gave a tick, and the command that starts it.
+pub(super) fn no_state(s: &mut Screen<'_>) {
+    s.state(
+        "collect",
+        Mark::Dotted,
+        "no state",
+        &[vec!["collect has not given a first tick yet".to_owned()]],
+    );
+    s.fix(LABEL, &start("collect"));
+}
+
+/// `last tick 31 s ago`.
+pub(super) fn last_tick(age_s: u64) -> String {
+    format!("last tick {} ago", age(age_s.saturating_mul(1000)))
+}
+
 fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
     match &r.collect {
-        None => {
-            s.state(
-                "collect",
-                Mark::Dotted,
-                "no state",
-                &[vec!["collect has not given a first tick yet".to_owned()]],
-            );
-            s.fix(LABEL, &start("collect"));
-        }
+        None => no_state(s),
         Some(c) => role(
             s,
             "collect",
@@ -224,8 +237,8 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     }
 }
 
-/// The line of a role: its state, then its numbers. A role that stopped has none, and a stale one says that they are
-/// its last; under both the command that starts it.
+/// The line of a role: its state, then its numbers. One that does not run says that they are its last, and has the
+/// command that starts it under them.
 fn role(
     s: &mut Screen<'_>,
     label: &str,
@@ -233,19 +246,13 @@ fn role(
     tick_age_s: u64,
     numbers: &[Vec<String>],
 ) {
-    let last = format!(
-        "last tick {} ago",
-        super::form::age(tick_age_s.saturating_mul(1000))
-    );
-    let groups = match state {
-        RoleState::Stopped => vec![vec![format!("a clean stop, {last}")]],
-        RoleState::Stale => std::iter::once(vec![format!("{last}, its last numbers:")])
-            .chain(numbers.iter().cloned())
-            .collect(),
-        RoleState::Running | RoleState::Idle | RoleState::Paused => numbers.to_vec(),
-    };
+    let mut groups = numbers.to_vec();
+    if !runs(state) {
+        let last = format!("{}, its last numbers:", last_tick(tick_age_s));
+        groups.insert(0, vec![last]);
+    }
     s.state(label, state_mark(state), &word(&state), &groups);
-    if matches!(state, RoleState::Stopped | RoleState::Stale) {
+    if !runs(state) {
         s.fix(LABEL, &start(label));
     }
 }

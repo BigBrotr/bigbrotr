@@ -1,11 +1,12 @@
 //! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): the free space, what stops at which free
 //! space, what a prune can drop now, and the ways forward.
 
-use super::super::form::{DOT, count, disk_size, percent_whole, ratio};
+use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
 use super::super::inert::{inert, inert_line};
 use super::super::screen::Screen;
-use super::{LABEL, NOTHING_LOST, days_words, docs};
+use super::{LABEL, NOTHING_LOST, days_words, docs, last_tick, no_state, runs, start, state_mark};
 use crate::cli::Style;
+use crate::status::STALE_MS;
 use crate::status::parts::{DiskDoc, Months};
 
 /// The columns of the table of thresholds, after an indent of two spaces.
@@ -23,14 +24,25 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     } else {
         String::new()
     };
-    s.row(
-        "disk",
-        &[vec![format!(
-            "{} free of {}{mark}",
-            disk_size(doc.free_bytes),
-            disk_size(doc.volume_bytes)
-        )]],
-    );
+    let mut free = vec![vec![format!(
+        "{} free of {}{mark}",
+        disk_size(doc.free_bytes),
+        disk_size(doc.volume_bytes)
+    )]];
+    if old(doc) {
+        let age = age_between(doc.governor_tick_ms, doc.as_of_ms);
+        free.push(vec![format!("read {age} ago")]);
+    }
+    s.row("disk", &free);
+    match &doc.collect {
+        None => no_state(&mut s),
+        Some(c) if !runs(c.state) => {
+            let tick = vec![last_tick(c.heartbeat_age_s)];
+            s.state("collect", state_mark(c.state), &word(&c.state), &[tick]);
+            s.fix(LABEL, &start("collect"));
+        }
+        Some(_) => {}
+    }
     let of_volume = |bytes: u64| {
         format!(
             "{} ({})",
@@ -57,6 +69,11 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
         s.line(NOTHING_LOST);
     }
     s.end()
+}
+
+/// The reading is of a governor that ticks no more, so it is not the state of now.
+fn old(doc: &DiskDoc) -> bool {
+    doc.as_of_ms.saturating_sub(doc.governor_tick_ms) > STALE_MS
 }
 
 fn label(style: &Style, name: &str) -> String {
@@ -142,8 +159,10 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
     ];
     if style.tty {
         s.line(&format!(
-            "  {:<WHEN$}{:<WHAT$}now",
-            "when free space is", "what stops"
+            "  {:<WHEN$}{:<WHAT$}{}",
+            "when free space is",
+            "what stops",
+            if old(doc) { "then" } else { "now" }
         ));
     }
     for (at, what, now) in rows {
@@ -201,10 +220,13 @@ fn months(s: &mut Screen<'_>, style: &Style, months: Option<&Months>) {
 
 /// What a person can do, the most likely first: each a whole command or act, and what it does under it.
 fn ways(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
-    let resumes = match doc.guard.as_str() {
-        "collection" => "collection resumes within 60 s; nothing to restart",
-        "none" => "more room before each threshold",
-        _ => "history resumes within 60 s; nothing to restart",
+    let resumes = match (doc.guard.as_str(), &doc.collect) {
+        ("none", _) => "more room before each threshold",
+        ("collection", Some(c)) if runs(c.state) => {
+            "collection resumes within 60 s; nothing to restart"
+        }
+        (_, Some(c)) if runs(c.state) => "history resumes within 60 s; nothing to restart",
+        _ => "nothing resumes until collect runs again",
     };
     let mut ways = vec![(
         "free space on this file system, or grow it".to_owned(),

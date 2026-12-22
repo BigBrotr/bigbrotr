@@ -1,7 +1,7 @@
 //! `bigbrotr status collect` (docs/spec/flow.md#status): each stage of the flow and the bottleneck, then what the
 //! engine feels of it.
 
-use bigbrotr_core::doc::{MemoryUse, RoleState};
+use bigbrotr_core::doc::MemoryUse;
 
 use super::super::form::{
     DASH, age, age_between, bytes, config_size, count, float, or_dash, percent, percent_whole,
@@ -10,7 +10,7 @@ use super::super::form::{
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
-use super::{LABEL, memory_high, memory_use, start, state_mark};
+use super::{LABEL, last_tick, memory_high, memory_use, no_state, runs, start, state_mark};
 use crate::cli::Style;
 use crate::status::parts::CollectDoc;
 use crate::status::stages::{
@@ -57,19 +57,10 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
 /// The state of collect, the time since its start and its last tick.
 fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
     let Some(c) = &doc.collect else {
-        s.state(
-            "collect",
-            Mark::Dotted,
-            "no state",
-            &[vec!["collect has not given a first tick yet".to_owned()]],
-        );
-        s.fix(LABEL, &start("collect"));
+        no_state(s);
         return;
     };
-    let tick = format!(
-        "last tick {} ago",
-        age(c.heartbeat_age_s.saturating_mul(1000))
-    );
+    let tick = last_tick(c.heartbeat_age_s);
     let facts = if down(doc) {
         vec![tick, "the numbers below are of that tick".to_owned()]
     } else {
@@ -85,9 +76,7 @@ fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
 }
 
 fn down(doc: &CollectDoc) -> bool {
-    doc.collect
-        .as_ref()
-        .is_some_and(|c| matches!(c.state, RoleState::Stale | RoleState::Stopped))
+    doc.collect.as_ref().is_some_and(|c| !runs(c.state))
 }
 
 fn one(text: &str) -> Vec<String> {
@@ -317,7 +306,7 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                     format!("new {}", percent(st.admission.new_share)),
                     format!(
                         "verify busy {}",
-                        percent_whole(st.admission.verify_busy_share)
+                        or_dash(st.admission.verify_busy_share, percent_whole)
                     ),
                 ],
             ],

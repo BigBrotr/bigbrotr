@@ -69,7 +69,10 @@ impl MonthCount {
     /// The count at the time `at`: on a new UTC day the day counts start from 0, on a new month the month count too.
     /// A time before `day` (a clock set back) keeps the day.
     pub fn at(self, at: SystemTime) -> MonthCount {
-        let day = day_of(at);
+        self.on(day_of(at))
+    }
+
+    fn on(self, day: u64) -> MonthCount {
         if day <= self.day {
             return self;
         }
@@ -113,6 +116,27 @@ impl MonthCount {
             self.live_last_day,
             calendar::days_in_month(y, m) - d + 1,
         )
+    }
+
+    /// The next UTC day, in days since 1970-01-01, that starts with a history quota under `cap` when live goes on as on
+    /// the larger of its last two days: the next day, else the first day of the next month. `None`: live alone takes
+    /// what a day of that month gives.
+    pub fn next_quota(&self, cap: u64) -> Option<u64> {
+        let live = self.live_today.max(self.live_last_day);
+        let end = MonthCount {
+            used: self.used.saturating_add(live - self.live_today),
+            live_today: live,
+            ..*self
+        };
+        let month = MonthCount {
+            day: Month::of_day(self.day).next().start_s() / DAY_SECONDS,
+            live_last_day: live,
+            ..MonthCount::default()
+        };
+        [end.on(self.day + 1), month]
+            .into_iter()
+            .find(|count| count.quota(cap) > 0)
+            .map(|count| count.day)
     }
 
     /// History has used the quota of the day. A cap of 0 is no limit.

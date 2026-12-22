@@ -1,15 +1,13 @@
 //! `bigbrotr status history` (docs/spec/cli.md#status, docs/spec/flow.md#governor): how far history is, each input of
 //! the history credit against its threshold, and what holds the credit.
 
-use bigbrotr_core::doc::RoleState;
-
-use super::super::form::{age_between, bytes, count, disk_size, percent_whole, ratio};
+use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
 use super::super::inert::inert;
 use super::super::mark::Mark;
 use super::super::screen::Screen;
-use super::{LABEL, history_done, start};
+use super::{LABEL, history_done, runs, start};
 use crate::cli::Style;
-use crate::status::parts::{HistoryDoc, Input};
+use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
     CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP, WANTED_HOT,
 };
@@ -143,18 +141,38 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             Input::Transfer,
             "transfer",
             Some(format!("{} today", disk_size(t.today_bytes))),
-            format!("history waits at {}", disk_size(t.quota_bytes)),
+            match t.quota_bytes {
+                0 => "the cap leaves history none".to_owned(),
+                quota => format!("history waits at {}", disk_size(quota)),
+            },
         )
     }));
     all
 }
 
+/// What took the traffic of history, and when history goes on.
+fn traffic(t: &DayTransfer, now_ms: i64) -> String {
+    const DAY_MS: i64 = 86_400_000;
+    let Some(at) = t.next_quota_ms else {
+        return "live alone uses more than the cap gives: history waits until live takes less."
+            .to_owned();
+    };
+    if t.quota_bytes > 0 && at.div_euclid(DAY_MS) == now_ms.div_euclid(DAY_MS) + 1 {
+        return "history has used the traffic of today: it goes on at 00:00 UTC.".to_owned();
+    }
+    let at = minute(at);
+    if t.month_bytes >= t.cap_bytes {
+        format!("the traffic of this month is at its cap: history waits until {at} UTC.")
+    } else {
+        format!(
+            "live alone uses what the cap leaves of this month: history waits, at this pace until {at} UTC."
+        )
+    }
+}
+
 /// The sentences of what holds the credit, each with when it ends and the command to go on with.
 fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
-    let stopped = doc
-        .collect
-        .as_ref()
-        .is_none_or(|c| matches!(c.state, RoleState::Stopped | RoleState::Stale));
+    let stopped = doc.collect.as_ref().is_none_or(|c| !runs(c.state));
     let arrow = format!("{} ", Mark::To.show(style));
     let mut say = |text: &str, more: &[String], fix: &[String]| {
         s.text(&arrow, text);
@@ -226,9 +244,9 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
             &to("bigbrotr config check"),
         );
     }
-    if held(Input::Transfer) {
+    if let Some(t) = doc.transfer.filter(|_| held(Input::Transfer)) {
         say(
-            "history has used the traffic of today: it goes on at 00:00 UTC.",
+            &traffic(&t, doc.as_of_ms),
             &["A higher transfer_per_month in bigbrotr.toml gives more:".to_owned()],
             &to("bigbrotr config env && docker compose up -d"),
         );

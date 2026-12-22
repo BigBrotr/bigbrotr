@@ -9,7 +9,7 @@ mod rules_file;
 
 use std::collections::BTreeMap;
 
-use bigbrotr_core::doc::{Health, RoleState};
+use bigbrotr_core::doc::Health;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
@@ -547,13 +547,6 @@ pub(crate) fn inputs(
         .collect
         .as_ref()
         .filter(|c| now_ms.saturating_sub(c.at_ms) <= STALE_MS);
-    // The state that `status` prints: a role that its operator stopped is not down.
-    let stopped = view
-        .doc
-        .roles
-        .collect
-        .as_ref()
-        .is_some_and(|c| c.state == RoleState::Stopped);
     let g = &view.governor;
     let fresh = now_ms.saturating_sub(g.at_ms) <= STALE_MS;
     let guards = fresh.then(|| g.guards());
@@ -563,7 +556,7 @@ pub(crate) fn inputs(
         .map(|c| RoleRow {
             role: "collect",
             age_ms: now_ms.saturating_sub(c.at_ms),
-            stopped,
+            stopped: false,
             since_ms: c.since_ms,
             restarts: 0,
         })

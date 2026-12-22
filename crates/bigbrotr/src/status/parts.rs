@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::View;
 use super::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, WANTED_HOT, above};
 use crate::config::DiskFreeMin;
+use crate::date::Date;
 use crate::render::form::{config_size, float, whole};
 
 macro_rules! format_word {
@@ -124,11 +125,19 @@ pub(crate) struct PartitionName {
     pub(crate) partition: String,
 }
 
-/// The history bytes of this UTC day against the quota of the day.
+/// The history bytes of this UTC day against the quota of the day, and the bytes of the month, live included, that the
+/// quota follows from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub(crate) struct DayTransfer {
     pub(crate) today_bytes: u64,
+    /// 0 when the cap is reached, or when live alone takes the part of a day.
     pub(crate) quota_bytes: u64,
+    pub(crate) month_bytes: u64,
+    pub(crate) cap_bytes: u64,
+    /// The next start of a UTC day with a quota, at the live bytes of the last two days; null when live alone takes what
+    /// the cap gives.
+    pub(crate) next_quota_ms: Option<i64>,
 }
 
 /// `bigbrotr.status.disk/1`: the free space, what stops at which free space, and what can go.
@@ -140,7 +149,10 @@ pub(crate) struct DiskDoc {
     /// The version of the binary, which the page of the documentation follows.
     pub(crate) bigbrotr: String,
     pub(crate) as_of_ms: i64,
+    /// The time of every value below: the tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
+    /// `roles.collect` of `bigbrotr.status/1`: only a collect that runs goes on above a guard. Null before its first tick.
+    pub(crate) collect: Option<CollectStatus>,
     /// The ClickHouse tables, record and derived.
     pub(crate) used_bytes: u64,
     pub(crate) free_bytes: u64,
@@ -260,6 +272,12 @@ impl View {
             .map(|(count, cap)| DayTransfer {
                 today_bytes: count.history_today,
                 quota_bytes: count.quota(cap),
+                month_bytes: count.used,
+                cap_bytes: cap,
+                next_quota_ms: count
+                    .next_quota(cap)
+                    .and_then(|day| i64::try_from(day).ok())
+                    .map(|day| Date::from_days(day).start_ms()),
             });
         let past = [
             (Input::Parts, above(g.parts, PARTS_HOT)),
@@ -317,6 +335,7 @@ impl View {
             bigbrotr: self.doc.bigbrotr.clone(),
             as_of_ms: self.doc.as_of_ms,
             governor_tick_ms: g.at_ms,
+            collect: self.doc.roles.collect.clone(),
             used_bytes: disk.used_bytes,
             free_bytes: disk.free_bytes,
             volume_bytes: disk.volume_bytes,

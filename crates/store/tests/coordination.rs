@@ -10,7 +10,6 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
 use bigbrotr_store::pg::rows::batch::Batch;
-use bigbrotr_store::pg::rows::collect_stop;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Refusal, Socket, Tick};
@@ -158,7 +157,6 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
             epochs: batches(db).await,
             marked_days: marked_day::list(pg).await.unwrap(),
             roles: role_status::list(pg).await.unwrap(),
-            collect_clean: collect_stop::read(pg).await.unwrap(),
         }
     );
     let listed = c.relay_statuses().await.unwrap();
@@ -179,15 +177,15 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
 }
 
 // Property: `Coordination::connect` takes a PostgreSQL URL alone and gives each read equal to the read through the
-// store's connection: the snapshot (governor row, newest epochs of collect, marked days, role rows, clean-stop mark),
-// every relay status row with its URL and the row of one URL, and W; W stays the highest `w` by SQL. The ClickHouse
-// database is dropped first, so no read can need it, and the session is read-only, so no read writes. A read cancelled
-// in flight leaves no transaction open: each read is dropped while a statement of it waits on a table lock, the
-// snapshot once at each of its five statements; then no backend of the database is idle in a transaction
-// (`pg_stat_activity`), and the next snapshot sees a governor row written after the cancel. A read while the governor
-// row is written again and again gives one whole row each time, never older than the last read. A URL that is not one
-// is a usage error; a database that does not exist an engine error. Source of truth: the rows written here, read by SQL
-// and by the row functions on the store's connection.
+// store's connection: the snapshot (governor row, newest epochs of collect, marked days, role rows), every relay status
+// row with its URL and the row of one URL, and W; W stays the highest `w` by SQL. The ClickHouse database is dropped
+// first, so no read can need it, and the session is read-only, so no read writes. A read cancelled in flight leaves no
+// transaction open: each read is dropped while a statement of it waits on a table lock, the snapshot once at each of
+// its four statements; then no backend of the database is idle in a transaction (`pg_stat_activity`), and the next
+// snapshot sees a governor row written after the cancel. A read while the governor row is written again and again
+// gives one whole row each time, never older than the last read. A URL that is not one is a usage error; a database
+// that does not exist an engine error. Source of truth: the rows written here, read by SQL and by the row functions on
+// the store's connection.
 #[tokio::test]
 async fn reads_equal_store() {
     let db = TempDb::new().await;
@@ -254,21 +252,11 @@ async fn reads_equal_store() {
     // Cancelled reads, each at a statement held by a lock, then a governor row that only a new snapshot can see.
     let lock = connect(&db.postgres_url()).await;
     let watch = connect(&db.postgres_url()).await;
-    for (v, table) in (101..).zip([
-        "governor",
-        "batch",
-        "marked_day",
-        "role_status",
-        "collect_stop",
-    ]) {
+    for (v, table) in (101..).zip(["governor", "batch", "marked_day", "role_status"]) {
         cancel_blocked(c.snapshot(10), table, &lock, &watch).await;
         no_open_transaction(&c, &watch).await;
         row::upsert(pg, &gov(v)).await.unwrap();
         assert_eq!(c.snapshot(10).await.unwrap().governor, Some(gov(v)));
-    }
-    for clean in [true, false] {
-        collect_stop::write(pg, clean).await.unwrap();
-        assert_eq!(c.snapshot(10).await.unwrap().collect_clean, clean);
     }
     cancel_blocked(c.relay(&status2), "relay_status", &lock, &watch).await;
     no_open_transaction(&c, &watch).await;
@@ -535,7 +523,6 @@ async fn snapshot_is_one_state() {
                     .unwrap(),
                 marked_days: marked_day::list(&plain).await.unwrap(),
                 roles: role_status::list(&plain).await.unwrap(),
-                collect_clean: collect_stop::read(&plain).await.unwrap(),
             }
         };
         let commit = async {

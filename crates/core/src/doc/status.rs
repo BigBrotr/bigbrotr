@@ -146,8 +146,8 @@ pub struct Roles {
     pub maintain: Option<MaintainStatus>,
 }
 
-/// `stale`: the heartbeat is older than 3 ticks. `stopped`: a clean stop. `paused`: collect at the collection guard,
-/// with every live subscription closed (docs/spec/flow.md#disk).
+/// `stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription
+/// closed (docs/spec/flow.md#disk).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RoleState {

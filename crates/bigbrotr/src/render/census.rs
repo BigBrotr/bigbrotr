@@ -167,7 +167,7 @@ fn head(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
     let (mark, word) = if doc.ok {
         (Mark::Full, "running")
     } else {
-        (Mark::Ring, "stopped")
+        (Mark::Ring, "not running")
     };
     s.state(
         "census",
@@ -267,7 +267,7 @@ pub(super) mod tests {
         }
     }
 
-    // Property: a census that does not run says `stopped`, when it checked last and the command that starts it, and `—`
+    // Property: a census that does not run says so, when it checked last and the command that starts it, and `—`
     // for a value that is not measured; one with no round and no check says so; a pipe gets one tab-separated row per
     // line, `-q` the first line alone; a relay URL with a control character prints it as an escape, never as the byte.
     // Source of truth: docs/spec/cli.md#output ("Not measured", pipes, `-q`), docs/spec/census.md#reading and
@@ -281,7 +281,7 @@ pub(super) mod tests {
         let text = status(&doc, &tty());
         assert!(
             text.starts_with(
-                "census    ○ stopped   last check 1 min ago\n                      round 1748 · "
+                "census    ○ not running last check 1 min ago\n                      round 1748 · "
             ),
             "{text}"
         );

@@ -427,41 +427,30 @@ async fn problems_when_rows_cannot_answer() {
     );
 }
 
-// Property: the state of collect in the first screen, from rows alone: with a clean stop of the holder of its lock a
-// part older than 30 s is `stopped`, the verdict stays `ok` and the command that starts it is under its line; with no
-// clean stop the same rows are `stale` and the verdict fails with that command. Source of truth:
-// docs/spec/flow.md#alerts (`RoleDown`: "does not say `stopped`"), docs/spec/cli.md#status and the mark that the end of
-// the writer leaves.
+// Property: a collect whose ticks are older than 30 s is `stale`, the verdict fails with `RoleDown`, and the command that
+// starts it stands under the verdict and under its line; the mark of a clean stop changes nothing, because it stays
+// while each start after that stop fails (a wrong file, another schema). Source of truth: docs/spec/flow.md#status ("older
+// than 3 ticks (30 s) is stale") and docs/spec/code.md#errors ("the alert fires", for a fatal error at start).
 #[tokio::test]
-async fn a_clean_stop_is_no_failure() {
+async fn a_collect_that_does_not_come_back() {
     let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now) - 600_000).await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
-    let read = || -> (Value, String) {
-        let doc = stdout(&bigbrotr(&["status", "--json"], &env));
-        (
-            serde_json::from_str(&doc).unwrap(),
-            stdout(&bigbrotr(&["status"], &env)),
-        )
-    };
-    let fix = "\nfix\tdocker compose up -d collect\n";
-    let (doc, text) = read();
-    assert_eq!(doc["roles"]["collect"]["state"], "stale");
-    assert_eq!(doc["verdict"]["reason"], "RoleDown");
-    assert!(text.starts_with("verdict\tfail\tRoleDown"), "{text}");
-    // Under the verdict and under the role.
-    assert_eq!(text.matches(fix).count(), 2, "{text}");
-
-    collect_stop::write(db.postgres(), true).await.unwrap();
-    let (doc, text) = read();
-    assert_valid(&doc);
-    assert_eq!(doc["roles"]["collect"]["state"], "stopped");
-    assert_eq!(doc["verdict"]["state"], "ok");
-    assert!(text.starts_with("verdict\tok"), "{text}");
-    assert!(text.contains("\ncollect\tstopped\t"), "{text}");
-    assert_eq!(text.matches(fix).count(), 1, "{text}");
+    for clean in [false, true] {
+        collect_stop::write(db.postgres(), clean).await.unwrap();
+        let doc: Value =
+            serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
+        assert_valid(&doc);
+        assert_eq!(doc["roles"]["collect"]["state"], "stale", "clean {clean}");
+        assert_eq!(doc["verdict"]["state"], "fail", "clean {clean}");
+        assert_eq!(doc["verdict"]["reason"], "RoleDown", "clean {clean}");
+        let text = stdout(&bigbrotr(&["status"], &env));
+        assert!(text.starts_with("verdict\tfail\tRoleDown"), "{text}");
+        let fix = "\nfix\tdocker compose up -d collect\n";
+        assert_eq!(text.matches(fix).count(), 2, "{text}");
+    }
 }
 
 // Property: `--watch --json` prints one document per reading, one on a line, until its end; a reading that fails after
