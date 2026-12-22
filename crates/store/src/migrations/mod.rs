@@ -471,7 +471,8 @@ fn check_fingerprints(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<
     Ok(())
 }
 
-async fn apply(store: &Store, todo: &[(Engine, &Migration)]) -> Result<(), Error> {
+/// Runs the files of `todo`, and asks nothing of an engine that has none there.
+pub(crate) async fn apply(store: &Store, todo: &[(Engine, &Migration)]) -> Result<(), Error> {
     let mut target = Target {
         database: String::new(),
         reads_threads: 0,

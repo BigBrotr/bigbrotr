@@ -36,7 +36,7 @@ fn stale(generated: &str, file: &str) -> Option<String> {
         .find(|(_, (g, f))| g != f)
         .unwrap_or((0, ("", "")));
     Some(format!(
-        "migrations/clickhouse/SCHEMA.md differs from the comments of the views at line {}:\n  generated: {g}\n  \
+        "migrations/clickhouse/SCHEMA.md differs from the comments of the views and bb.help at line {}:\n  generated: {g}\n  \
          committed: {f}\nWrite it again: bigbrotr schema docs > migrations/clickhouse/SCHEMA.md, on a migrated database",
         n + 1
     ))
@@ -61,8 +61,8 @@ fn uncommented(views: &[View]) -> Vec<String> {
     out
 }
 
-// Property: the committed SCHEMA.md is the text that the comments of the migrated views give, as the user reader
-// reads them, and every view and column has a comment. A changed view comment without the file written again fails.
+// Property: the committed SCHEMA.md is the text that the comments of the migrated views and the rows of `bb.help` give,
+// as the user reader reads them, and every view and column has a comment. A changed view comment without the file written again fails.
 // Source of truth: the committed file, and the comment written here into the engine.
 #[tokio::test]
 async fn schema_md_is_fresh() {
@@ -117,6 +117,10 @@ fn slow_views_are_those_of_the_question_page() {
         .filter(|section| section.contains("Slow: "))
         .map(|section| {
             assert!(section.contains("\n\nScan view.\n\n"), "{section}");
+            assert!(
+                section.contains("\n\nCost: slow: always with "),
+                "{section}"
+            );
             section.lines().next().unwrap().to_owned()
         })
         .collect();
@@ -141,6 +145,12 @@ async fn reader_reads_what_admin_reads() {
         "{}",
         event.comment
     );
+    let help = event.help.as_ref().unwrap();
+    assert_eq!(
+        (help.view.as_str(), help.family.as_str()),
+        ("bb.event", "scan")
+    );
+    assert!(help.example.contains(" FROM bb.event WHERE "), "{help:?}");
     let latest = read
         .iter()
         .find(|v| v.name == "relay_check_latest")
@@ -211,8 +221,8 @@ async fn declared_columns_equal_system_columns() {
 
 // Property (hostile): a view whose comments hold Markdown and table syntax, quotes, back slashes and line ends keeps
 // them inside its own section: the other sections, the table and its rows stay whole and the text reads back. A view
-// with no comment and a lookup view that declares no column are shown so, and named as missing. Source of truth: the
-// sections written here by hand from the CommonMark escapes.
+// with no comment and a lookup view that declares no column are shown so, and named as missing; a view that `bb.help`
+// does not list says so. Source of truth: the sections written here by hand from the CommonMark escapes.
 #[tokio::test]
 async fn hostile_comments_stay_in_their_cell() {
     let db = TempDb::new().await;
@@ -266,7 +276,7 @@ async fn hostile_comments_stay_in_their_cell() {
     };
     assert_eq!(
         section("hostile"),
-        "## bb.hostile\n\nScan view.\n\n\
+        "## bb.hostile\n\nNot in bb.help.\n\n\
          \\- starts a list \\| ends a cell\n\n\
          | Column | Type | Comment |\n|---|---|---|\n\
          | a\\|b | String | x \\| y<br># not a heading<br>\\`\\`\\`<br>&lt;!-- rest |\n\
@@ -274,18 +284,25 @@ async fn hostile_comments_stay_in_their_cell() {
     );
     assert_eq!(
         section("bare"),
-        "## bb.bare\n\nScan view.\n\nNo comment.\n\n\
+        "## bb.bare\n\nNot in bb.help.\n\nNo comment.\n\n\
          | Column | Type | Comment |\n|---|---|---|\n| a | UInt8 | No comment. |\n"
     );
-    assert!(section("lookup_bare").starts_with(
-        "## bb.lookup_bare\n\nLookup view. Parameters: p UInt8.\n\nNo comment.\n\nNo column list"
-    ));
-    // 16 views of the migrations and the 3 of this test, each one heading; no line of the text starts a block that
+    assert!(
+        section("lookup_bare")
+            .starts_with("## bb.lookup_bare\n\nNot in bb.help.\n\nNo comment.\n\nNo column list")
+    );
+    // 17 views of the migrations and the 3 of this test, each one heading; no line of the text starts a block that
     // the generator did not write.
-    assert_eq!(text.lines().filter(|l| l.starts_with("## ")).count(), 19);
+    assert_eq!(text.lines().filter(|l| l.starts_with("## ")).count(), 20);
+    let mut example = false;
     for line in text.lines() {
+        if line.starts_with("```") {
+            example = line == "```sql";
+            continue;
+        }
         assert!(
-            line.is_empty()
+            example
+                || line.is_empty()
                 || line.starts_with("# The bb.* views")
                 || line.starts_with("## bb.")
                 || line.starts_with("| ")

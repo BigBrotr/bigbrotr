@@ -20,7 +20,7 @@ async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
         "sighting",
         "relay",
         "session",
-        "sample",
+        "spot_check",
         "relay_check_latest",
         "derived_state",
     ] {
@@ -38,7 +38,7 @@ async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
 // view returns the rows of one write, while the record tables hold three copies; and every relay column applies the
 // relay map, so an alias address names its canonical relay, except bb.session and bb.relay.url, which name the
 // address. Source of truth: the fixture (8 ids, the sightings grouped by hand by event, canonical relay, method,
-// access and source, 11 addresses, 17 sessions, 1 sample, the latest check per relay and type, 1 derived row), and
+// access and import run, 11 addresses, 17 sessions, 1 spot check, the latest check per relay and type, 1 derived row), and
 // the record tables read with GROUP BY the key, an exact form other than the FINAL of the views.
 #[tokio::test]
 async fn views_exact_after_replay() {
@@ -68,7 +68,7 @@ async fn views_exact_after_replay() {
             ("sighting", 10),
             ("relay", 11),
             ("session", 17),
-            ("sample", 1),
+            ("spot_check", 1),
             ("relay_check_latest", 4),
             ("derived_state", 1),
         ]
@@ -79,7 +79,7 @@ async fn views_exact_after_replay() {
     let grouped = "SELECT formatRowNoNewline('TSV', lower(hex(id)), lower(hex(pubkey)), kind, created_at, \
                      argMax(tags, ver), if(argMax(level, ver) = 'full', argMax(content, ver), NULL), \
                      if(argMax(level, ver) = 'meta', NULL, lower(hex(argMax(sig, ver)))), argMax(level, ver), \
-                     argMax(content_len, ver), argMax(ins, ver)) AS r \
+                     argMax(content_len, ver), toDate(argMax(ins, ver))) AS r \
                    FROM bigbrotr.events GROUP BY kind, pubkey, created_at, id ORDER BY r";
     assert_eq!(
         fixture::rows(&db, event).await,
@@ -89,7 +89,7 @@ async fn views_exact_after_replay() {
         .clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             &db,
-            "SELECT id, toString(level), content IS NULL, sig IS NULL, ins FROM bb.event ORDER BY id",
+            "SELECT id, toString(level), content IS NULL, sig IS NULL, toUInt16(insert_day) FROM bb.event ORDER BY id",
         ))
         .fetch_all()
         .await
@@ -112,28 +112,29 @@ async fn views_exact_after_replay() {
     assert_eq!(levels, want);
 
     // bb.sighting: the sightings grouped by hand; address 3 is relay b
-    let sightings: Vec<(String, String, String, String, u16, i64, u16)> = db
+    type Copy = (String, String, String, String, Option<u16>, i64, u16);
+    let sightings: Vec<Copy> = db
         .clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             &db,
-            "SELECT id, relay_url, method, access, src, toUnixTimestamp64Milli(first_seen), ins FROM bb.sighting \
-             ORDER BY id, relay_url, method, access, src",
+            "SELECT id, relay, method, access, import_id, toUnixTimestamp64Milli(first_seen), toUInt16(insert_day) \
+             FROM bb.sighting ORDER BY id, relay, method, access, import_id",
         ))
         .fetch_all()
         .await
         .unwrap();
     let (a, b) = ("wss://a.example", "wss://b.example");
-    let mut want: Vec<(String, String, String, String, u16, i64, u16)> = [
-        (E1, a, "import", "anon", 1, F1 + 9_000, INS),
-        (E1, a, "live", "anon", 0, F1, INS),
-        (E1, b, "req", "anon", 0, F1 + 2_000, INS),
-        (E1, b, "req", "auth", 0, F1 + 3_000, INS),
-        (E2, b, "neg", "anon", 0, F1 + 20_000, INS),
-        (E3, a, "req", "auth", 0, F1 + 30_000, INS),
-        (E5, a, "live", "anon", 0, 1_791_000_050_000, INS_OLD),
-        (E5, b, "live", "anon", 0, S0 + 10 * HOUR, INS_NEW),
-        (E6, a, "live", "anon", 0, F1, INS),
-        (E7, b, "req", "anon", 0, F1 + 7_000, INS),
+    let mut want: Vec<Copy> = [
+        (E1, a, "import", "anon", Some(1), F1 + 9_000, INS),
+        (E1, a, "live", "anon", None, F1, INS),
+        (E1, b, "req", "anon", None, F1 + 2_000, INS),
+        (E1, b, "req", "auth", None, F1 + 3_000, INS),
+        (E2, b, "neg", "anon", None, F1 + 20_000, INS),
+        (E3, a, "req", "auth", None, F1 + 30_000, INS),
+        (E5, a, "live", "anon", None, 1_791_000_050_000, INS_OLD),
+        (E5, b, "live", "anon", None, S0 + 10 * HOUR, INS_NEW),
+        (E6, a, "live", "anon", None, F1, INS),
+        (E7, b, "req", "anon", None, F1 + 7_000, INS),
     ]
     .into_iter()
     .map(|(i, r, m, x, s, f, n)| {
@@ -156,18 +157,18 @@ async fn views_exact_after_replay() {
         u32,
         String,
         String,
-        String,
-        String,
-        String,
-        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
         Option<String>,
     );
     let relays: Vec<Relay> = db
         .clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             &db,
-            "SELECT relay_id, url, canonical_url, toString(state), state_reason, toString(health), \
-             toString(round_outcome), alias_of_url FROM bb.relay WHERE relay_id <= 3 ORDER BY relay_id",
+            "SELECT relay_id, url, relay, toString(state), state_reason, toString(health), \
+             toString(round_outcome), alias_of FROM bb.relay WHERE relay_id <= 3 ORDER BY relay_id",
         ))
         .fetch_all()
         .await
@@ -180,51 +181,55 @@ async fn views_exact_after_replay() {
                 1,
                 s(a),
                 s(a),
-                s("dormant"),
-                s("down-7d"),
-                s("down"),
-                s("refused"),
+                Some(s("dormant")),
+                Some(s("down-7d")),
+                Some(s("down")),
+                Some(s("refused")),
                 None
             ),
-            (2, s(b), s(b), s(""), s(""), s(""), s(""), None),
+            (2, s(b), s(b), None, None, None, None, None),
             (
                 3,
                 s("ws://b.example"),
                 s(b),
-                s("alias"),
-                s("alias-test"),
-                s("up"),
-                s(""),
+                Some(s("alias")),
+                Some(s("alias-test")),
+                Some(s("up")),
+                None,
                 Some(s(b))
             ),
         ]
     );
-    let session: Vec<String> =
-        fixture::rows(&db, "SELECT relay_url FROM bb.session WHERE id = 12").await;
+    let session: Vec<String> = fixture::rows(&db, "SELECT url FROM bb.session WHERE id = 12").await;
     assert_eq!(session, ["ws://b.example"]);
-    let sample: Vec<String> = fixture::rows(
+    let spot_check: Vec<String> = fixture::rows(
         &db,
-        "SELECT concat(id, ' ', relay_url, ' ', toString(claim), ' ', toString(outcome)) FROM bb.sample",
+        "SELECT concat(id, ' ', relay, ' ', toString(claim), ' ', toString(outcome)) FROM bb.spot_check",
     )
     .await;
-    assert_eq!(sample, [format!("{E1} {b} known served")]);
+    assert_eq!(spot_check, [format!("{E1} {b} known served")]);
     let checks: Vec<String> = fixture::rows(
         &db,
-        "SELECT concat(relay_url, ' ', toString(type), ' ', toString(status), ' ', reason, ' ', \
-         ifNull(toString(ms), 'NULL'), ' ', toString(health)) AS r FROM bb.relay_check_latest ORDER BY r",
+        "SELECT concat(relay, ' ', toString(type), ' ', toString(status), ' ', ifNull(reason, 'NULL'), ' ', \
+         ifNull(toString(ms), 'NULL'), ' ', ifNull(toString(health), 'NULL')) AS r FROM bb.relay_check_latest ORDER BY r",
     )
     .await;
     assert_eq!(
         checks,
         [
-            format!("{a} dns ok  5 up"),
-            format!("{a} open ok  40 up"),
+            format!("{a} dns ok NULL 5 up"),
+            format!("{a} open ok NULL 40 up"),
             format!("{b} dns fail dns NULL down"),
             format!("{b} open fail timeout NULL down"), // the newer row of relay 2, not the alias row with 30 ms
         ]
     );
     assert_eq!(
-        fixture::rows(&db, "SELECT concat(tbl, ' ', toString(done_ins), ' ', toString(state)) FROM bb.derived_state").await,
+        fixture::rows(
+            &db,
+            "SELECT concat(table_name, ' ', toString(toUInt16(assumeNotNull(as_of))), ' ', toString(state)) \
+             FROM bb.derived_state"
+        )
+        .await,
         [format!("relay_latest {INS} ok")]
     );
 }
@@ -233,7 +238,7 @@ async fn views_exact_after_replay() {
 // over a prefix that collides (E8 has the first 8 bytes of E1, E7 its first 4 and the same kind, created_at and
 // author prefix); the order is newest first; a hostile parameter reads nothing and runs no SQL of its own; the delay
 // of a created_at that no Int64 of milliseconds holds is NULL. Source of truth: the fixture and the column rules of
-// docs/spec/data.md#views (delay_ms for local live sightings only).
+// docs/spec/data.md#views (delay_ms for a live sighting of this installation only).
 #[tokio::test]
 async fn lookups_hit_their_key() {
     let db = TempDb::new().await;
@@ -259,7 +264,7 @@ async fn lookups_hit_their_key() {
     let sightings = fixture::rows(
         &db,
         &format!(
-            "SELECT concat(relay_url, ' ', method, ' ', access, ' ', toString(src), ' ', \
+            "SELECT concat(relay, ' ', method, ' ', access, ' ', ifNull(toString(import_id), 'NULL'), ' ', \
              toString(toUnixTimestamp64Milli(first_seen)), ' ', ifNull(toString(delay_ms), 'NULL')) AS r \
              FROM bb.sightings_of(id = '{E1}') ORDER BY r"
         ),
@@ -270,11 +275,11 @@ async fn lookups_hit_their_key() {
         [
             format!("wss://a.example import anon 1 {} NULL", F1 + 9_000),
             format!(
-                "wss://a.example live anon 0 {F1} {}",
+                "wss://a.example live anon NULL {F1} {}",
                 F1 - i64::try_from(C1).unwrap() * 1_000
             ),
-            format!("wss://b.example req anon 0 {} NULL", F1 + 2_000),
-            format!("wss://b.example req auth 0 {} NULL", F1 + 3_000),
+            format!("wss://b.example req anon NULL {} NULL", F1 + 2_000),
+            format!("wss://b.example req auth NULL {} NULL", F1 + 3_000),
         ]
     );
     assert_eq!(
@@ -757,7 +762,7 @@ async fn coverage_unions_closed_windows() {
                 .query(&fixture::views(
                     db,
                     &format!(
-                        "SELECT t_from, t_to, sessions FROM bb.coverage(relay_url = '{relay}', method = '{method}', \
+                        "SELECT t_from, t_to, sessions FROM bb.coverage(relay = '{relay}', method = '{method}', \
                          access = '{access}')"
                     ),
                 ))
@@ -899,10 +904,9 @@ type Words = BTreeMap<(&'static str, String), String>;
 fn words(name: &'static str, rows: Vec<Answer>) -> Words {
     rows.into_iter()
         .map(|(relay, word, reason, _, proof)| {
-            let text = if word == "unknown" {
-                format!("{reason} {proof}")
-            } else {
-                word
+            let text = match reason {
+                Some(reason) => format!("{reason} {proof}"),
+                None => word,
             };
             ((name, relay), text)
         })
@@ -1083,13 +1087,10 @@ const ARGS: [(&str, &str); 8] = [
     ("events_of", "(author = '00', kinds = [])"),
     ("feed", "(kind = 1)"),
     ("tagged", "(name = 't', value = 'x')"),
-    (
-        "coverage",
-        "(relay_url = 'x', method = 'req', access = 'anon')",
-    ),
+    ("coverage", "(relay = 'x', method = 'req', access = 'anon')"),
     (
         "presence",
-        "(relay_url = '', id = '00', at = '2026-12-01 00:00:00.000')",
+        "(relay = '', id = '00', at = '2026-12-01 00:00:00.000')",
     ),
     ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
 ];
@@ -1117,7 +1118,7 @@ async fn relay_health_day_canonical() {
          (4, 'wss://b.example', 'clearnet', 2)",
     )
     .await;
-    let days = "INSERT INTO relay_health_day (relay, day, rounds, answered, open_ms_p50, state, health, doc) VALUES \
+    let days = "INSERT INTO relay_health_day (relay, day, rounds, answered, open_p50_ms, state, health, doc) VALUES \
         (2, '2026-12-01', 24, 20, 100, 'active', 'up', unhex(repeat('0a', 32))), \
         (1, '2026-12-02', 3, 3, 70, 'active', 'up', NULL), \
         (2, '2026-12-02', 24, 21, 90, 'alias', 'up', NULL), \
@@ -1131,7 +1132,7 @@ async fn relay_health_day_canonical() {
         fixture::rows(
             &db,
             "SELECT concat(relay, ' ', toString(day), ' ', toString(rounds), ' ', toString(answered), ' ', \
-                      ifNull(toString(open_ms_p50), 'NULL'), ' ', ifNull(toString(state), 'NULL'), ' ', \
+                      ifNull(toString(open_p50_ms), 'NULL'), ' ', ifNull(toString(state), 'NULL'), ' ', \
                       ifNull(toString(health), 'NULL'), ' ', ifNull(substring(doc, 1, 4), 'NULL')) \
              FROM bb.relay_health_day ORDER BY relay, day",
         )
@@ -1262,15 +1263,16 @@ async fn views_declare_their_columns() {
             "event_by_id",
             "events_of",
             "feed",
+            "help",
             "presence",
             "presence_of",
             "relay",
             "relay_check_latest",
             "relay_health_day",
-            "sample",
             "session",
             "sighting",
             "sightings_of",
+            "spot_check",
             "tagged",
         ]
     );

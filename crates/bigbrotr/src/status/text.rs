@@ -783,11 +783,15 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
         ),
     );
     line(
-        "sole",
-        format!(
-            "{} of today's new bodies came only from this relay",
-            doc.sole_source_ratio
-                .map_or_else(none, |r| pct(f64::from(r)))
+        "no other",
+        doc.seen_on_no_other.map_or_else(
+            || "not measured: the sample holds fewer than 1,000 ids".to_owned(),
+            |r| {
+                format!(
+                    "{} of the bodies that live made new in the last 24 h came from no other relay",
+                    pct(f64::from(r))
+                )
+            },
         ),
     );
     line("row", format!("written {}", time(doc.at_ms)));
