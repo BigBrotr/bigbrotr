@@ -497,10 +497,6 @@ impl Handle {
     }
 
     /// The second listener of a `Hostile::TwoPorts` relay.
-    pub fn second_url(&self, relay: usize) -> Option<String> {
-        self.second_addr(relay).map(|a| format!("ws://{a}"))
-    }
-
     pub fn second_addr(&self, relay: usize) -> Option<SocketAddr> {
         lock(&self.shared.relays[relay]).second
     }
