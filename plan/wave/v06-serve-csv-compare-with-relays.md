@@ -1,18 +1,17 @@
-Title: A statistic comes as CSV and against another period, and an event list comes with its relays
+Title: Over HTTP a statistic comes as a CSV file that names its source and its cut, with compare= and with=relays
 Type: Feature
 Labels: critical
 Milestone: v0.6
-Lane: core, serve, app
-Depends on: #787, #700, #685
+Lane: serve
+Depends on: #787, v04-serve-with-relays-csv-compare, v04-app-identity-source
 
-**Goal.** A researcher takes the rows of a statistic as a file that says where it came from, reads a change with both values and its coverage, and gets "event and relay" for a moderate set in one read per page.
+**Goal.** A file that a researcher saves from a public installation keeps where it came from in its name, and the three reads of the CLI are the same over HTTP.
 
-**Context.** `docs/spec/api.md#res-stats` ("As a file, and against another period"), `#res-events` (`with=relays`), `#res-relays` (`format=csv`). Today only the relay list has `format=csv`, no document has a change, and an event list has no relay, so a feed that shows "seen on" makes one request per event.
+**Context.** `docs/spec/api.md#res-stats` ("As a file, and against another period": the header, the file name and the grammar of `<source>`), `#res-events` (`with=relays`, the key `with` of the body), `#res-relays` (`format=csv`). The core and the CLI: #v04-serve-with-relays-csv-compare. The name of the installation: `config::source()` (#v04-app-identity-source).
 
-**Design.** `format=csv` on every statistics route and the relay list, and `--format csv` on their commands: one row per item, the header from the field names, nested objects flattened with `_`, cells made safe for spreadsheets (`docs/spec/security.md#output`); the file name `bigbrotr-<name>-<question>-<filter>-as-of-<as_of>.csv` in `content-disposition`. `compare=previous|year` on a question with periods: the core reads the second period of the same table and adds `compared`, `change` and `coverage_changed` to each item; `null` change when a period is not closed or the other value is 0; `400 invalid-filter` on a question with no period. `with=relays` on the event list and `query --with relays`: one read on the `sightings` key for the events of the page, inside the estimate; the maximum `limit` is 100 with it; each item gains `relays` (`relay`, `method`, `first_seen_ms`). This issue measures that read at 1 and 128 clients and writes it into `docs/spec/api.md#read-paths`. Ordinary cases: a month with `low_coverage`; the running month (no change); an event with no sighting; provenance `off` (`relays` `null` with its word). Out of scope: CSV of an event list.
+**Design.** `format=csv` on every statistics route and on the relay list: `text/csv; charset=utf-8`, the rows that the CLI writes, and `content-disposition: attachment; filename="bigbrotr-<source>-<question>-<filter>-as-of-<as_of>.csv"`. `<source>` is `[identity] name` in lower case with each run of characters outside `a-z0-9` written as one `-`, at most 32 characters, or the 8 characters after `npub1` when no name is set: no name can break the header. `compare=` and `with=relays` are parameters of their routes, and `"with": ["relays"]` a key of the body of `POST /v1/events/query`. A CSV answer follows the cache rules and the rule of the withheld kinds of its JSON twin: it is the same items. Ordinary cases: a name with a quote, a slash and a line break; no name and no key (`bigbrotr-unnamed-…`); a question at a cut (`as_of` in the name) and one that keeps only its last state (the `as_of` of the answer). Out of scope: CSV of an event list.
 
 **Acceptance**
-- [ ] `stats::csv_equals_json`: for each v0.4 question the CSV has one row per item of the JSON page with the same values, and its file name holds the source name and `as_of`; a cell that starts with `=` comes out with a leading `'`
-- [ ] `stats::compare_has_both_values` (real engines): `compare=previous` on `events` per month gives `compared` equal to the item of the month before and `change` equal to the test's own division; a month with `low_coverage` sets `coverage_changed`; the running month has `change` `null`
-- [ ] `events::with_relays_equals_sightings`: each item's `relays` equal `bb.sightings_of` of its id; `limit=101` with `with=relays` is `invalid-filter`; `query --with relays` prints the column `relays`
-- [ ] `compare` on `overlap` and `with=fields` are `400 invalid-filter` with their field in `errors[]`
+- [ ] `http::csv_equals_cli`: for each v0.4 question and the relay list, the body of `format=csv` equals the output of `--format csv` for the same filter
+- [ ] `http::csv_file_name_is_safe`: with `[identity] name` set to `Obs "1"/x` and a line break, the header is one line whose file name is `bigbrotr-obs-1-x-…-as-of-<as_of>.csv`; with no name it holds the 8 characters of the `npub`
+- [ ] `http::with_and_compare`: `with=relays` on `GET /v1/events`, the key `with` in the body of the POST, and `compare=previous` on `/v1/stats/events` equal the documents of the CLI; `limit=101` with `with=relays` is `400 invalid-filter`

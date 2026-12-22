@@ -13,5 +13,5 @@ Depends on: #789
 
 **Acceptance**
 - [ ] `openapi::diff_table`: for pairs of small documents (a key added, a parameter added, a route added, a value added to an open list, a key retyped), the function gives the expected lines and no other
-- [ ] `docs/guide/build` with two binaries that differ by one added key writes a page "API changes" that names that key, its document and its description, and nothing else
-- [ ] With one binary only, the page says that no earlier tag exists, and the build exits 0
+- [ ] `docs::api_changes_page`: `docs/guide/build` with two binaries that differ by one added key writes a page "API changes" that names that key, its document and its description, and nothing else
+- [ ] `docs::api_changes_first_tag`: with one binary only, the page says that no earlier tag exists, and the build exits 0
