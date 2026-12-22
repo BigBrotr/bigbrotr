@@ -747,6 +747,10 @@ impl chain::Clock for Turns {
     }
 
     fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        // The start of the round is now: a timer would fire only once the clock moves, at the end of its ms.
+        if at_ms <= self.ms() {
+            return Box::pin(std::future::ready(()));
+        }
         let after = Duration::from_millis(u64::try_from(at_ms - self.base_ms).unwrap_or(0));
         Box::pin(tokio::time::sleep_until(self.start + after))
     }

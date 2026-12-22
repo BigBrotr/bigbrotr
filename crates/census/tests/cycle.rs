@@ -1080,17 +1080,16 @@ async fn a_round_that_cannot_read_is_a_gap() {
         .unwrap();
     let clock = Manual::new(T0);
     let mut run = Run::begin(&db, &clock, CensusMetrics::default(), Fixed::default()).await;
-    // Two registry reads wait on the lock, one after the other on the connection of the run: that of the first round and
-    // that of the counts at the start of the run, either one first. Each is cancelled, until the round, whose read
-    // failed, waits for its end. `pg_locks` is read live in the transaction of the lock, where `pg_stat_activity` would
-    // keep its first snapshot.
+    // Two registry reads wait on the lock, at once or one after the other: that of the first round and that of the
+    // counts at the start of the run. Each is cancelled, until the round, whose read failed, waits for its end.
+    // `pg_locks` is read live in the transaction of the lock, where `pg_stat_activity` would keep its first snapshot.
     let waiting = "SELECT pid FROM pg_locks WHERE relation = 'relay_status'::regclass AND NOT granted \
         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     let first = Instant::now();
     let asked = clock.deadline();
     let mut cancelled = 0;
     while *asked.borrow() != Some(T0 + SLICE_MS) {
-        if let Some(row) = pg.query_opt(waiting, &[]).await.unwrap() {
+        for row in pg.query(waiting, &[]).await.unwrap() {
             let pid: i32 = row.get(0);
             pg.execute("SELECT pg_cancel_backend($1)", &[&pid])
                 .await
