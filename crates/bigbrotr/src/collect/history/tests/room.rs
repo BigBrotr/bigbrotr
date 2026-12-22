@@ -662,7 +662,7 @@ async fn four_months_share_little_memory() {
             .all(|(r, (from, top))| written.get(&r.0).is_some_and(|ws| holds(ws, *from, *top)))
     })
     .await;
-    let log = windows(&role);
+    let log = windows(&role.tapped);
     assert!(
         !log.contains(&(false, HISTORY[0], NOV_1)),
         "the slow relay ended: {log:?}"
