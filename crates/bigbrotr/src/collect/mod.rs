@@ -1453,6 +1453,15 @@ mod tests {
 
     /// The `config_log` row of the file `text`, with the relays of its list.
     fn logged_of(name: &str, text: &str) -> ConfigStart {
+        let (config, _) = checked_of(name, text);
+        let Relays::Listed(list) = &config.relays else {
+            panic!("no list");
+        };
+        logged(&config, list)
+    }
+
+    /// The file `text`, checked as valid on the day of the seeds.
+    fn checked_of(name: &str, text: &str) -> (Config, config::Derived) {
         let seeds = config::seeds::parse(
             "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.damus.io  # 0.178 1\n",
         )
@@ -1468,11 +1477,86 @@ mod tests {
             Some(Ok(seeds)),
         );
         std::fs::remove_file(&path).unwrap();
-        let (config, _) = checked.valid.unwrap();
-        let Relays::Listed(list) = &config.relays else {
-            panic!("no list");
+        checked.valid.unwrap()
+    }
+
+    // Property: each run of the role, the first or one after a pause, starts its tally with none of the state that the
+    // run before told of itself: a window that the runner of the run before left open is gone from the stage summary
+    // once the run has paused, as no part of this run (no relay, `since = "none"`) opens one. Restricted: a prune holds
+    // `prune_pause` from the start, so the run pauses at its first tick. Failing input (#2164, the review of #658): a
+    // `once` that took `self.tally.clone()` showed the window of the run before as `history.open_from`. Source of
+    // truth: docs/spec/cli.md#status (`history.open_from`: the oldest open window of the run), the doc of
+    // `stages::Run`; the window by hand.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn run_after_a_pause_starts_a_new_tally() {
+        let db = TempDb::new().await;
+        db.postgres()
+            .execute(
+                "SELECT pg_advisory_lock(hashtext('prune_pause')::bigint)",
+                &[],
+            )
+            .await
+            .unwrap();
+        let (config, derived) = checked_of(
+            "next-run",
+            "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"none\"\n",
+        );
+        let (_, handles) = crate::metrics::registry();
+        let tally = stages::Tally::new(crate::date::now_ms(), "none", derived.split.collect);
+        // What the runner of a run before the pause told: one open window, of November 2026.
+        tally.windows(vec![bigbrotr_core::Window {
+            t_from: 1_793_491_200,
+            t_to: 1_796_083_200,
+        }]);
+        let before = tally.collect(crate::date::now_ms(), &stages::Reading::default());
+        assert_eq!(before.history.open_from.as_deref(), Some("2026-11"));
+        let ch = std::env::var("BB_TEST_CLICKHOUSE")
+            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
+        let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
+        let pg = db.postgres_url();
+        let inputs = Inputs {
+            ch: &ch,
+            pg: &pg,
+            urls: Vec::new(),
+            admitting: (
+                Limits::start(512 * 1024),
+                Arc::new(policy(&config.kinds).unwrap()),
+            ),
+            pools: (
+                flow::pools(&derived, &handles.core),
+                flow::limits(&derived, config.disk_free_min),
+                None,
+                derived.collect.cold_total,
+            ),
+            setup: history::Setup {
+                listed: BTreeSet::new(),
+                networks: config.networks.clone(),
+                since: None,
+                provenance: true,
+                every: history::READ_EVERY,
+                clock: Arc::new(SystemTime::now),
+            },
+            tally: tally.clone(),
+            logged: logged_of(
+                "next-run-logged",
+                "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"none\"\n",
+            ),
+            handles: &handles,
+            resolver: Arc::new(Resolver::new().unwrap()),
         };
-        logged(&config, list)
+        let mut signals = Signals::new().unwrap();
+        match Box::pin(inputs.once(&mut signals)).await {
+            Ok(Outcome::Paused) => {}
+            Ok(_) => panic!("another outcome"),
+            Err(Ended::Store(e)) => panic!("{e}"),
+            Err(_) => panic!("another end"),
+        }
+        let after = tally.collect(crate::date::now_ms(), &stages::Reading::default());
+        assert_eq!(
+            (after.history.open_from, after.history.open_to),
+            (None, None)
+        );
+        assert_eq!(after.since_ms, before.since_ms, "the start of the process");
     }
 
     // Property: the `config_log` row of a start names the provenance of the file and the level of each kind rule, and
