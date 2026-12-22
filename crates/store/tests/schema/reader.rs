@@ -260,13 +260,14 @@ async fn remove_user(db: &TempDb, user: &str, profile: Option<&str>) {
     }
 }
 
-// Property: after the file `reader` ran, the user logs in with the password of the engine URL and with no other, also
-// when it was there before with other passwords; and the run leaves the profile list of the user as it was, so a
-// profile that a later file adds to the list stays and its limits hold. Source of truth: the logins that the engine
-// accepts or refuses, and system.settings_profile_elements. The user before the run is the one that made every reader
+// Property: after the user statements of the schema file ran, the user logs in with the password of the engine URL and
+// with no other, also when it was there before with other passwords; and it has the profile list of the file, whole,
+// also when it had another: a profile of an earlier list goes, with its limit (docs/spec/data.md#global-objects).
+// Source of truth: the logins that the engine accepts or refuses, and system.settings_profile_elements. The user before the run is the one that made every reader
 // login of a full gate fail with AUTHENTICATION_FAILED (the train log of #1332): a reader that a hand made on the
 // shared engine with another password, which `CREATE USER IF NOT EXISTS` leaves as it is. Here it has two passwords,
-// as `ADD IDENTIFIED` gives, and a second profile with one limit that bb_reader does not set.
+// as `ADD IDENTIFIED` gives, and a second profile that the file does not name, with one limit that bb_reader does not
+// set.
 #[tokio::test]
 async fn stale_reader_takes_the_url_password() {
     let db = TempDb::new().await;
@@ -315,8 +316,8 @@ async fn stale_reader_takes_the_url_password() {
     assert_eq!(made, Ok(()));
     assert!(refused(&after[0]), "{:?}", after[0]);
     assert!(refused(&after[1]), "{:?}", after[1]);
-    assert_eq!(after[2], Ok((4, 77)));
-    assert_eq!(profiles.unwrap(), ["bb_reader".to_owned(), later]);
+    assert_eq!(after[2], Ok((4, 0)));
+    assert_eq!(profiles.unwrap(), ["bb_reader", "bb_reader_modes"]);
 }
 
 // Property: a session of the user logs in and has its limits at every moment while the file `reader` runs again and

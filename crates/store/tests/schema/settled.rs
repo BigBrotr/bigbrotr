@@ -916,7 +916,7 @@ async fn physical_hash_moves_on_physical_items_only() {
     let text = || physical_text(db.clickhouse(), db.name());
 
     let head = "CREATE TABLE IF NOT EXISTS samples (";
-    let samples = statements(list(Engine::ClickHouse)[1].sql)
+    let samples = statements(list(Engine::ClickHouse)[0].sql)
         .into_iter()
         .find_map(|s| s.find(head).map(|at| &s[at..]))
         .unwrap();

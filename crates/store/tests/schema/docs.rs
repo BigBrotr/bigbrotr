@@ -326,9 +326,11 @@ async fn a_running_migration_is_read_whole() {
 async fn half_done_migration_is_refused() {
     let db = TempDb::new().await;
     let files = list(Engine::ClickHouse);
-    let [.., before, last] = files else {
-        panic!("two ClickHouse files at least")
+    let [earlier @ .., last] = files else {
+        panic!("no ClickHouse file")
     };
+    // The schema before the last file: 0 with the one schema file.
+    let before = earlier.last().map_or(0, |m| m.version);
     db.clickhouse()
         .query("DELETE FROM schema_migrations WHERE version = ?")
         .bind(last.version)
@@ -338,7 +340,7 @@ async fn half_done_migration_is_refused() {
     let e = docs(&db.store_as(&db.reader().await).await)
         .await
         .unwrap_err();
-    let at = format!("the clickhouse schema is at {:04}", before.version);
+    let at = format!("the clickhouse schema is at {before:04}");
     assert!(
         matches!(&e, Error::Behind { details } if details.len() == 1 && details[0].starts_with(&at)),
         "{e}"
