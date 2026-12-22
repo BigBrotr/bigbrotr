@@ -37,6 +37,7 @@ fn open(id: u64, relay: RelayId, method: Method, filter: &str, at: i64) -> Repor
         method,
         filter: filter.into(),
         started_ms: at,
+        retries: None,
     })
 }
 
@@ -1892,6 +1893,7 @@ impl Actors {
             bandwidth: None,
             samples: false,
             evidence: false,
+            auth: None,
         };
         let (sink, mut reports) = mpsc::channel(64);
         let (noted, saw) = mpsc::unbounded_channel();

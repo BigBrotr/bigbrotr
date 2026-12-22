@@ -238,6 +238,7 @@ impl<'a> Harness<'a> {
                 bandwidth: None,
                 samples: false,
                 evidence: false,
+                auth: None,
             },
             pool,
             self.sink.clone(),
@@ -525,6 +526,7 @@ async fn unserved_id_covers_window() {
             method: Method::Req,
             filter: "{}".into(),
             started_ms: now_ms(),
+            retries: None,
         }))
         .await
         .unwrap();

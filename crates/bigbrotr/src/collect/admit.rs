@@ -553,8 +553,10 @@ pub(super) async fn stage(
     // Every actor has ended, and with it every session: each row it read is above, so W is the end of the last
     // session, and every session closes at W or before (docs/spec/collect.md#live, "Clean stop of collect"). The
     // bodies of the sweep that came last delete their rows before it.
+    // The `live` row of each bucket in progress: every actor reported its own at its end.
     let last = s.last_end_ms;
-    if s.sweep_rows().await.is_ok() {
+    let rest = s.evidence.as_mut().map(Evidence::rest);
+    if s.sweep_rows().await.is_ok() && s.checks(rest).await.is_ok() {
         let _ = s.advance(last).await;
     }
 }
@@ -816,8 +818,12 @@ impl Stage {
                     .and_then(|(e, host)| e.answered(relay, host, ms, &answer));
                 self.check(row).await
             }
-            // The `live` rows are #v03-collect-live-rows.
-            Report::Delivered(_) => Ok(()),
+            Report::Delivered(d) => {
+                if let Some((e, host)) = self.host(d.relay) {
+                    e.delivered(&d, host);
+                }
+                Ok(())
+            }
             // The actor paused the host in its table already; the rows share that pause.
             Report::Refused { relay, .. } => {
                 if let Some(rows) = &self.refused {
@@ -1381,7 +1387,17 @@ impl Stage {
             self.expired_ms = now;
         }
         self.sweep_rows().await?;
+        let due = self.evidence.as_mut().map(Evidence::due);
+        self.checks(due).await?;
         self.advance(now - GRACE_MS).await
+    }
+
+    /// Sends each of `rows`, `checks` rows of collect's own sockets, into the open epoch.
+    async fn checks(&self, rows: Option<Vec<CheckRow>>) -> Result<(), Closed> {
+        for row in rows.into_iter().flatten() {
+            self.send(Item::Check(Box::new(row))).await?;
+        }
+        Ok(())
     }
 
     /// Moves W forward to `w_ms`, but never to a live copy that waits for its fallback answer, then sends the final

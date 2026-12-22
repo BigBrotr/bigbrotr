@@ -6,6 +6,7 @@ pub mod metrics;
 pub mod nip19;
 pub mod permit;
 pub mod policy;
+pub mod rank;
 pub mod refusal;
 pub mod relay_state;
 pub mod retry;

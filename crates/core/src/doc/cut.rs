@@ -39,6 +39,8 @@ pub enum Question {
     DeletionCompliance,
     NoHolderLeft,
     SelectiveAbsence,
+    RelayReach,
+    Zaps,
 }
 
 impl Question {
@@ -57,6 +59,8 @@ impl Question {
             Question::DeletionCompliance => "deletion-compliance",
             Question::NoHolderLeft => "no-holder-left",
             Question::SelectiveAbsence => "selective-absence",
+            Question::RelayReach => "relay-reach",
+            Question::Zaps => "zaps",
         }
     }
 
@@ -71,13 +75,15 @@ impl Question {
             | Question::Overlap
             | Question::DeletionCompliance
             | Question::NoHolderLeft
-            | Question::SelectiveAbsence => false,
+            | Question::SelectiveAbsence
+            | Question::RelayReach => false,
             Question::Events
             | Question::Delay
             | Question::Deletions
             | Question::Relay
             | Question::ArrivalSpread
-            | Question::IdChecks => true,
+            | Question::IdChecks
+            | Question::Zaps => true,
         }
     }
 }
