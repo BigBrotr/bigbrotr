@@ -7,6 +7,7 @@ mod addresses;
 mod fixture;
 mod presence;
 mod relays;
+mod versions;
 mod world;
 
 use bigbrotr_core::doc::{MissingWord, Provenance, SeenWord, Sighting, Stored, WriteRelayCounts};

@@ -27,14 +27,14 @@ const COLD_AGE_MS: i64 = 300_000;
 /// The cold parts of one epoch.
 const COLD_PARTS: usize = 4;
 /// The hot months of history windows, besides the current and the previous month.
-const HISTORY_HOT: usize = 2;
+const HISTORY_HOT: usize = 4;
 
 /// The months whose rows go out in every epoch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hot {
     /// Every month: a producer with no history windows, as collect before its scheduler gives months.
     Every,
-    /// The current and the previous month of the chain's clock, and the newest 2 of these months of history windows
+    /// The current and the previous month of the chain's clock, and the newest 4 of these months of history windows
     /// (`partition` numbers), which the scheduler gives (docs/spec/collect.md#scheduler).
     History(BTreeSet<u32>),
 }
@@ -544,20 +544,33 @@ mod tests {
         }
     }
 
-    // Property: at a clock in December 2026 the hot months are 2026-12, 2026-11 and the newest two history months
-    // that are neither; `Every` holds every month. Source of truth: docs/spec/flow.md#epoch, "Hot and cold months".
+    // Property: at a clock in December 2026 the hot months are 2026-12, 2026-11 and the newest four history months
+    // that are neither, or all of them when fewer are given; `Every` holds every month. Source of truth: docs/spec/flow.md#epoch, "Hot and cold months".
     #[test]
     fn hot_months_case_table() {
         // 2026-12-10 00:00:00 UTC.
         let now = 1_796_860_800_000;
-        let history = Hot::History(BTreeSet::from([202_001, 202_305, 202_611, 202_401]));
-        let hot: Vec<u32> = [
-            0, 1, 202_001, 202_305, 202_401, 202_610, 202_611, 202_612, 202_701,
-        ]
-        .into_iter()
-        .filter(|&m| history.holds(m, now))
-        .collect();
-        assert_eq!(hot, [202_305, 202_401, 202_611, 202_612]);
+        let hot = |given: &[u32]| -> Vec<u32> {
+            let history = Hot::History(given.iter().copied().collect());
+            [
+                0, 1, 202_001, 202_305, 202_401, 202_502, 202_509, 202_607, 202_610, 202_611,
+                202_612, 202_701,
+            ]
+            .into_iter()
+            .filter(|&m| history.holds(m, now))
+            .collect()
+        };
+        // Six that are neither, with the previous and the current month, which take no place of the four.
+        assert_eq!(
+            hot(&[
+                202_001, 202_612, 202_305, 202_611, 202_401, 202_607, 202_502, 202_509
+            ]),
+            [202_401, 202_502, 202_509, 202_607, 202_611, 202_612]
+        );
+        assert_eq!(
+            hot(&[0, 202_001, 202_305, 202_401]),
+            [0, 202_001, 202_305, 202_401, 202_611, 202_612]
+        );
         assert!(Hot::History(BTreeSet::new()).holds(202_611, now));
         assert!(!Hot::History(BTreeSet::new()).holds(202_610, now));
         assert!([0, 1, 202_001].iter().all(|&m| Hot::Every.holds(m, now)));
