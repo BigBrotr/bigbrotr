@@ -2073,9 +2073,10 @@ mod host {
     // Property: `relay probe` against a replay relay counts its new connection in the `conns_hour` of the relay, not
     // of another relay of its host with a lower id; with the host's 60 connections of the hour already counted, or
     // the host paused, it exits 1 with the wait named and opens no socket; with PostgreSQL unreachable it opens none
-    // either: no dial without its count. It writes no `checks` row. Source of truth: the upgrades that the replay
-    // server counted, `relay_status` read by SQL, the limits of docs/spec/collect.md#limits (12 a relay and 60 a host
-    // per UTC clock hour; the pause wins), and docs/spec/cli.md#exit-codes (1: a retry later can pass).
+    // either: no dial without its count. It writes no `checks` row. Its upgrade carries the `User-Agent` of net. Source
+    // of truth: the upgrades that the replay server read, `relay_status` read by SQL, the limits of
+    // docs/spec/collect.md#limits (12 a relay and 60 a host per UTC clock hour; the pause wins), and
+    // docs/spec/cli.md#exit-codes (1: a retry later can pass).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cli_in_budget() {
         let db = TempDb::new().await;
@@ -2112,6 +2113,9 @@ mod host {
         assert_eq!(code, Some(0), "{doc}");
         assert_eq!(doc["class"], "paged");
         assert_eq!(upgrades(), 1);
+        let sent = net.counters(0).http;
+        let agents: Vec<_> = sent.iter().map(|r| r.header("user-agent")).collect();
+        assert_eq!(agents, [Some(bigbrotr_net::USER_AGENT)]);
         assert_eq!(conns().await, 1);
 
         // Restricted: no PostgreSQL, no count, no dial.

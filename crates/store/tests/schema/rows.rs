@@ -51,6 +51,26 @@ fn id(b: u8) -> [u8; 32] {
     [b; 32]
 }
 
+/// The `wanted` rows of `relay` by SQL, in id order.
+async fn wanted_of(pg: &tokio_postgres::Client, relay: i32) -> Vec<Wanted> {
+    pg.query(
+        "SELECT id, at, attempts FROM wanted WHERE relay = $1 ORDER BY id",
+        &[&relay],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| Wanted {
+        key: Key {
+            id: r.get::<_, Vec<u8>>(0).try_into().unwrap(),
+            relay,
+        },
+        at: r.get(1),
+        attempts: r.get(2),
+    })
+    .collect()
+}
+
 // Property: wanted rows come back as written; a second announcement keeps the first row; the third failed attempt
 // removes an id and returns it, the first two only count; delete_in removes exactly the named pairs.
 // Source of truth: the rule "after 3 attempts the id leaves" of docs/spec/data.md#postgresql, and the rows written
@@ -87,7 +107,7 @@ async fn wanted_round_trip() {
         attempts,
     };
     assert_eq!(
-        wanted::list_relay(pg, a).await.unwrap(),
+        wanted_of(pg, a).await,
         [
             row(1, a, DAY_START, 0),
             row(2, a, DAY_START, 0),
@@ -105,18 +125,18 @@ async fn wanted_round_trip() {
     // One key twice in one call is one attempt.
     assert_eq!(wanted::attempt(pg, &[a1, a1]).await.unwrap(), []);
     assert_eq!(wanted::attempt(pg, &[a1]).await.unwrap(), []);
-    assert_eq!(wanted::list_relay(pg, a).await.unwrap()[0].attempts, 2);
+    assert_eq!(wanted_of(pg, a).await[0].attempts, 2);
     let b1 = Key {
         id: id(1),
         relay: b,
     };
     assert_eq!(wanted::attempt(pg, &[a1, b1]).await.unwrap(), [a1]);
     assert_eq!(
-        wanted::list_relay(pg, a).await.unwrap(),
+        wanted_of(pg, a).await,
         [row(2, a, DAY_START, 0), row(3, a, DAY_START, 0)]
     );
     assert_eq!(
-        wanted::list_relay(pg, b).await.unwrap(),
+        wanted_of(pg, b).await,
         [row(1, b, DAY_START + 5, 1), row(4, b, DAY_START + 5, 0)]
     );
 
@@ -136,24 +156,50 @@ async fn wanted_round_trip() {
         },
     ];
     assert_eq!(wanted::delete_in(pg, &gone).await.unwrap(), 2);
-    assert_eq!(
-        wanted::list_relay(pg, a).await.unwrap(),
-        [row(3, a, DAY_START, 0)]
-    );
-    assert_eq!(
-        wanted::list_relay(pg, b).await.unwrap(),
-        [row(1, b, DAY_START + 5, 1)]
-    );
+    assert_eq!(wanted_of(pg, a).await, [row(3, a, DAY_START, 0)]);
+    assert_eq!(wanted_of(pg, b).await, [row(1, b, DAY_START + 5, 1)]);
     assert_eq!(wanted::count(pg).await.unwrap(), 2);
+}
 
-    // An id that is not 32 bytes is refused on read, never cut.
-    pg.execute(
-        "INSERT INTO wanted (id, relay, at) VALUES ('\\x01', $1, now())",
-        &[&a],
-    )
-    .await
-    .unwrap();
-    assert!(wanted::list_relay(pg, a).await.is_err());
+// Property: a new count of the `wanted` rows (`recount`) that meets a `fold` of another connection still open waits for
+// it and is then refused whole (40001): the counts stay as the fold left them, the connection of the refused count
+// goes on, and the next count passes. Without the one snapshot it would delete the rows that the fold folded and keep
+// the sum, and count the rows of the relay twice. Source of truth: the three rows written here.
+#[tokio::test]
+async fn wanted_recount_beside_a_fold() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let (_, r) = host(&db, "counts.example", 1).await;
+    for n in 1..=3 {
+        wanted::insert(pg, r[0], t(DAY_START), &[id(n)])
+            .await
+            .unwrap();
+    }
+    let (other, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    other.batch_execute("BEGIN").await.unwrap();
+    wanted::fold(&other).await.unwrap();
+    let release = async {
+        let waits = "SELECT count(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        while other.query_one(waits, &[]).await.unwrap().get::<_, i64>(0) == 0 {
+            tokio::task::yield_now().await;
+        }
+        other.batch_execute("COMMIT").await.unwrap();
+    };
+    let (refused, ()) = tokio::join!(wanted::recount(pg), release);
+    let Err(bigbrotr_store::Error::Postgres { source, .. }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        source.code(),
+        Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE)
+    );
+    assert_eq!(wanted::count(pg).await.unwrap(), 3);
+    wanted::recount(pg).await.unwrap();
+    assert_eq!(wanted::count(pg).await.unwrap(), 3);
 }
 
 pub(crate) fn gov(at: u64) -> Governor {
