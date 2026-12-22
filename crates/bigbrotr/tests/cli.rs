@@ -24,8 +24,14 @@ const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 /// comes from the environment of the test process.
 fn command(args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
-    cmd.args(args)
-        .env_remove("BIGBROTR_CLICKHOUSE_URL")
+    cmd.args(args);
+    only(&mut cmd, env);
+    cmd
+}
+
+/// Gives `cmd` the variables `env` only, of the variables that the binary reads.
+fn only(cmd: &mut Command, env: &[(&str, &str)]) {
+    cmd.env_remove("BIGBROTR_CLICKHOUSE_URL")
         .env_remove("BIGBROTR_POSTGRES_URL")
         .env_remove("BIGBROTR_CONFIG")
         .env_remove("BIGBROTR_SECRETS_DIR")
@@ -33,7 +39,6 @@ fn command(args: &[&str], env: &[(&str, &str)]) -> Command {
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd
 }
 
 fn bigbrotr(args: &[&str], env: &[(&str, &str)]) -> Output {
@@ -1440,11 +1445,18 @@ async fn pruned(db: &TempDb) -> ((u64, u64), Vec<(String, u8)>) {
 
 /// A file of `-c` that differs from a minimal valid one only in `since`.
 fn since_file(name: &str, since: &str) -> String {
+    collect_file(name, &format!("since = \"{since}\"\n"), "")
+}
+
+/// A file of `-c` that differs from a minimal valid one only in the lines `collect` of `[collect]` and the rules
+/// `kinds` of `[collect.kinds]`.
+fn collect_file(name: &str, collect: &str, kinds: &str) -> String {
     let path = format!("{}/{name}.toml", env!("CARGO_TARGET_TMPDIR"));
     std::fs::write(
         &path,
         format!(
-            "[collect]\nrelays = [\"wss://relay.example.com\"]\nsince = \"{since}\"\n[resources]\nmemory = \"6GB\"\n"
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n{collect}[collect.kinds]\n{kinds}[resources]\n\
+             memory = \"6GB\"\n"
         ),
     )
     .unwrap();
@@ -1514,6 +1526,213 @@ async fn prune_reads_since_of_the_file() {
     assert_eq!(doc["format"], "bigbrotr.prune/1");
     assert_eq!(doc["months"], serde_json::json!([202_412]));
     assert_eq!(pruned(&db).await, ((0, 1), vec![("done".to_owned(), 3)]));
+}
+
+/// One event of kind 4 at `full` and its sighting at the first second of 2024-12, beside the rows of `two_months`.
+async fn kind_4(db: &TempDb) {
+    let id = format!("{:064x}", 4);
+    for sql in [
+        "INSERT INTO events (created_at, id, kind, level) SELECT ?, unhex(?), 4, 'full'",
+        "INSERT INTO sightings (created_at, id, relay, method, kind) SELECT ?, unhex(?), 1, 'live', 4",
+    ] {
+        db.clickhouse()
+            .query(sql)
+            .bind(DEC_2024)
+            .bind(&id)
+            .execute()
+            .await
+            .unwrap();
+    }
+}
+
+/// The levels of the rows of kind 4, the sightings before 2025-01 and from it, and the forms of the `prune_log` rows.
+async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
+    let ch = db.clickhouse();
+    let levels = ch
+        .query("SELECT toString(level) FROM events WHERE kind = 4 ORDER BY level")
+        .fetch_all()
+        .await
+        .unwrap();
+    let sightings = ch
+        .query("SELECT countIf(created_at < ?), countIf(created_at >= ?) FROM sightings")
+        .bind(JAN_2025)
+        .bind(JAN_2025)
+        .fetch_one()
+        .await
+        .unwrap();
+    let log = ch
+        .query("SELECT toString(what) FROM prune_log FINAL ORDER BY id")
+        .fetch_all()
+        .await
+        .unwrap();
+    (levels, sightings, log)
+}
+
+/// `bigbrotr prune` with `args` on the pseudo-terminal of util-linux `script`, which writes `input` to it: the plan,
+/// the question and the answer come back as one text, with the exit code of the binary (`-e`).
+fn on_a_terminal(args: &[&str], env: &[(&str, &str)], input: &str) -> (Option<i32>, String) {
+    // `script` runs the line with `sh -c`: each argument in single quotes, none of which holds one.
+    let line = std::iter::once(env!("CARGO_BIN_EXE_bigbrotr"))
+        .chain(args.iter().copied())
+        .inspect(|a| assert!(!a.contains('\''), "{a}"))
+        .map(|a| format!("'{a}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut script = Command::new("script");
+    script.args(["-qec", &line, "/dev/null"]);
+    only(&mut script, env);
+    let mut child = script
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    // The end of the pipe is the end of the input of the terminal.
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// Property: `prune` passes the facts of the file of `-c` to the forms of v0.5. `--kind N` reads the level of kind N
+/// by the precedence of `[collect.kinds]`: a number rule `"4" = "lean"` lets `--kind 4 --to lean --dry-run` print
+/// its plan with `check    bigbrotr.toml stores kind 4 as lean`; `"4" = "full"` exits 2 with the fix `"4" =
+/// "lean"`; with no rule kind 4 takes the `encrypted` group (`lean` by default) and kind 1 the `default` (`full`).
+/// `--provenance --before 2025-01` with `since = "all"` is refused while `provenance = "all"` and drops the sightings
+/// of 2024-12 with `provenance = "off"`, the events staying. On a terminal the question of `--kind 4` is
+/// `Type the kind to confirm: `: an input that ends there and the answer `5` change nothing and exit 2, the answer `4`
+/// rewrites kind 4 at `lean`. Each refusal and dry run changes nothing. Source of truth: docs/spec/config.md#prune (the
+/// three refusals), #kinds and #encrypted (the precedence, `encrypted = "lean"` by default), docs/spec/cli.md#prune
+/// (the plan of `--kind 4 --to lean` and its question), the planted rows.
+#[tokio::test]
+async fn prune_reads_the_file() {
+    let db = TempDb::new().await;
+    two_months(&db).await;
+    kind_4(&db).await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let untouched = (vec!["full".to_owned()], (2, 1), Vec::new());
+    let lean = collect_file(
+        "prune-kind-lean",
+        "since = \"none\"\n",
+        "\"4\" = \"lean\"\n",
+    );
+    let full = collect_file(
+        "prune-kind-full",
+        "since = \"none\"\n",
+        "\"4\" = \"full\"\n",
+    );
+    let no_rule = collect_file("prune-kind-none", "since = \"none\"\n", "");
+    let check = "check    bigbrotr.toml stores kind 4 as lean";
+    for (file, kind, code, text) in [
+        (&lean, "4", 0, check),
+        (&no_rule, "4", 0, check),
+        (&full, "4", 2, "\"4\" = \"lean\""),
+        (&no_rule, "1", 2, "\"1\" = \"lean\""),
+    ] {
+        let args = [
+            "-c",
+            file,
+            "prune",
+            "--kind",
+            kind,
+            "--to",
+            "lean",
+            "--dry-run",
+        ];
+        let out = bigbrotr(&args, &env);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(code), "{file} {kind}: {said}");
+        assert!(said.contains(text), "{file} {kind}: {said}");
+        assert_eq!(forms(&db).await, untouched, "{file} {kind}");
+    }
+
+    let provenance = |name: &str, value: &str| {
+        collect_file(
+            name,
+            &format!("since = \"all\"\nprovenance = \"{value}\"\n"),
+            "",
+        )
+    };
+    let all = provenance("prune-provenance-all", "all");
+    let out = bigbrotr(
+        &[
+            "-c",
+            &all,
+            "prune",
+            "--provenance",
+            "--before",
+            "2025-01",
+            "--dry-run",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(problem_type(&out), "/docs/problems#prune-refused");
+    assert_eq!(forms(&db).await, untouched);
+    let off = provenance("prune-provenance-off", "off");
+    let out = bigbrotr(
+        &[
+            "-c",
+            &off,
+            "prune",
+            "--provenance",
+            "--before",
+            "2025-01",
+            "--confirm=2025-01",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (doc["what"].as_str(), doc["months"].clone()),
+        (Some("provenance"), serde_json::json!([202_412]))
+    );
+    let dropped = (
+        vec!["full".to_owned()],
+        (0, 1),
+        vec!["provenance".to_owned()],
+    );
+    assert_eq!(forms(&db).await, dropped);
+
+    let kind = ["-c", lean.as_str(), "prune", "--kind", "4", "--to", "lean"];
+    let (code, text) = on_a_terminal(&kind, &env, "");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains(check), "{text}");
+    assert!(text.contains("Type the kind to confirm: "), "{text}");
+    assert!(text.contains("prune needs the kind to go on"), "{text}");
+    assert_eq!(forms(&db).await, dropped);
+    let (code, text) = on_a_terminal(&kind, &env, "5\n");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("--confirm=5 is not the kind 4"), "{text}");
+    assert_eq!(forms(&db).await, dropped);
+    let (code, text) = on_a_terminal(&kind, &env, "4\n");
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        forms(&db).await,
+        (
+            vec!["lean".to_owned()],
+            (0, 1),
+            vec!["provenance".to_owned(), "level".to_owned()]
+        )
+    );
 }
 
 /// The `state` of the status row of maintain; `None` with no row.
