@@ -313,7 +313,7 @@ SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GR
 | rejected | Map(String, UInt32) | Copies not stored, by reason. |
 | unserved | Array(String) | neg: the first 100 unserved ids, lower-case hex. |
 | tls | Enum8('none' = 0, 'verified' = 1) | ws, or wss with a valid chain. |
-| status | Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4, 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8, 'budget' = 9, 'inconsistent' = 10) | How the session ended (docs/spec/data.md#sessions). |
+| status | Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4, 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8, 'no_credit' = 9, 'inconsistent' = 10) | How the session ended (docs/spec/data.md#sessions). |
 | missing_known | UInt64 | req: known ids of the walked stretches that the walk did not return. |
 
 ## bb.sighting

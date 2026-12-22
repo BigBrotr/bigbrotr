@@ -108,7 +108,7 @@ fn record(seed: u64) -> Rec {
         "refused_age",
         "refused",
         "violation",
-        "budget",
+        "no_credit",
         "inconsistent",
     ];
     let mut id = 1_000;

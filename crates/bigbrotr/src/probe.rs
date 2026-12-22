@@ -450,7 +450,7 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
                 (url.to_string(), CONNECTIONS_PER_RELAY)
             };
             ProblemDoc::new(
-                "budget-spent",
+                "probe-limit",
                 format!("{who} had its {n} new connections of this hour"),
                 429,
                 format!(

@@ -14,7 +14,7 @@
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
 //! asks it; its `unserved::Tally`, which the hub holds, gives its final row. The runner gives the hub the third failure
 //! of each id, the stage each wanted id and each sighting. A session that a request that did not go out ends writes
-//! `t_from = t_to`, `refused`, `budget` or `interrupted` by `Fetched.refused` and `Fetched.budget`. The runner writes
+//! `t_from = t_to`, `refused`, `no_credit` or `interrupted` by `Fetched.refused` and `Fetched.budget`. The runner writes
 //! the final row through the stage, with the cursor move of its written window and the bodies that came: the stage
 //! sends after the row the `neg` sighting of each other relay that announced a body, then the delete of the body's
 //! `wanted` rows and the cursor move, so they commit in the epoch transaction that holds the row or a later one, never
@@ -989,7 +989,7 @@ impl Runner {
             e.status = match end {
                 fetch::End::Done => e.status,
                 fetch::End::Interrupted => Status::Interrupted,
-                fetch::End::Budget => Status::Budget,
+                fetch::End::Budget => Status::NoCredit,
                 fetch::End::Refused => Status::Refused,
                 fetch::End::Violation => Status::Violation,
             };
@@ -1203,7 +1203,7 @@ impl Runner {
     }
 
     /// The end of a body request: its counts go to `Fetch` and to the `wanted` rows. A request that credit 0 stopped
-    /// ends its session `budget`, and its relay failed nothing (docs/spec/collect.md#scheduler, "Budget";
+    /// ends its session `no_credit`, and its relay failed nothing (docs/spec/collect.md#scheduler, "Budget";
     /// docs/spec/collect.md#history-wait).
     async fn fetched(
         &mut self,

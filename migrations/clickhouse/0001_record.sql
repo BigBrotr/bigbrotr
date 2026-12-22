@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   tls     Enum8('none' = 0, 'verified' = 1) CODEC(LZ4), -- ws, or wss with a valid chain
   status  Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
-                'budget' = 9, 'inconsistent' = 10) CODEC(LZ4),
+                'no_credit' = 9, 'inconsistent' = 10) CODEC(LZ4),
   missing_known UInt64 DEFAULT 0 CODEC(LZ4)         -- req: known ids of the walked stretches that the walk did not return (v0.3)
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (relay, method, id)
@@ -885,7 +885,7 @@ CREATE OR REPLACE VIEW bb.session (
   tls           Enum8('none' = 0, 'verified' = 1) COMMENT 'ws, or wss with a valid chain.',
   status        Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                       'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
-                      'budget' = 9, 'inconsistent' = 10) COMMENT 'How the session ended (docs/spec/data.md#sessions).',
+                      'no_credit' = 9, 'inconsistent' = 10) COMMENT 'How the session ended (docs/spec/data.md#sessions).',
   missing_known UInt64                          COMMENT 'req: known ids of the walked stretches that the walk did not return.'
 ) AS
 SELECT s.id AS id, r.url AS url, s.relay AS relay_id, s.access AS access, s.method AS method, s.filter AS filter,

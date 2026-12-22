@@ -353,7 +353,7 @@ impl Fetch {
     }
 
     /// The session sends no new request and ends with `end` once its open requests are back. Its queued ids go to a
-    /// session that can still ask, or wait idle for its end. The role stops a session `budget` (`End::Budget`) and
+    /// session that can still ask, or wait idle for its end. The role stops a session `no_credit` (`End::Budget`) and
     /// `violation` (`End::Violation`).
     pub(crate) fn stop(&mut self, session: SessionId, end: End) {
         let Some(s) = self.sessions.get_mut(&session) else {

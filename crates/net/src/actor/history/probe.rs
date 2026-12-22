@@ -255,8 +255,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 ids: u64::try_from(need.len()).unwrap_or(u64::MAX),
                 largest,
             }),
-            // `refused`: the relay refused, or the host pause began; `budget`: no credit, so it did not go out.
-            Reconciled::End(Status::Refused | Status::Budget) => return Err(NoResult),
+            // `refused`: the relay refused, or the host pause began; `no_credit`: no credit, so it did not go out.
+            Reconciled::End(Status::Refused | Status::NoCredit) => return Err(NoResult),
             _ if self.stopping() => return Err(NoResult),
             Reconciled::Blocked(_) | Reconciled::End(_) => None,
         };
