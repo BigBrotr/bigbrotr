@@ -221,6 +221,7 @@ mod tests {
                 dns_ms: Some(4),
                 ..Phases::default()
             },
+            peer: None,
         });
         let r = e.dial(&dial(Kind::Live, failed), 5);
         assert_eq!(
@@ -241,6 +242,7 @@ mod tests {
                 via: Some("1.1 proxy".into()),
             },
             phases: Phases::default(),
+            peer: None,
         });
         let r = e.dial(&dial(Kind::Other, refused), 5);
         assert_eq!(

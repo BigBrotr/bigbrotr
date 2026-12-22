@@ -1,0 +1,235 @@
+//! `bigbrotr.stats.arrival_spread/1`: for one event, the time between its first and its last local live arrival on
+//! distinct relays, per month, kind and band of k (`arrival_spread`, docs/spec/statistics.md#arrival-spread).
+
+use std::borrow::Cow;
+use std::num::NonZeroU64;
+use std::ops::Deref;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Serialize};
+
+use super::{AnalyticsError, Items, MonthRow, NoParams, NotRecorded, PageItem};
+use crate::doc::{Answer, Page};
+
+format_word!(ArrivalSpreadFormat, "bigbrotr.stats.arrival_spread/1");
+
+sentence!(
+    ArrivalSpreadMeaning,
+    "\"Arrival spread across relays\": for one event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one."
+);
+
+/// A page of the arrival spread per month, kind and band of k: the buckets of the nearest-rank p50 and p95 and the
+/// largest bucket. Two bands are never pooled: the spread grows with k.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArrivalSpreadDoc {
+    pub format: ArrivalSpreadFormat,
+    pub items: Items<ArrivalSpreadItem>,
+    pub meaning: ArrivalSpreadMeaning,
+    /// The question has no read parameter: `{}`.
+    pub params: NoParams,
+    #[serde(flatten)]
+    pub answer: Answer,
+    #[serde(flatten)]
+    pub page: Page,
+}
+
+/// One item: the spread of a month, kind and band, or a month that is not recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ArrivalSpreadItem {
+    Counted(ArrivalSpread),
+    NotRecorded(NotRecorded<ArrivalSpread>),
+}
+
+/// The spread of the events of one month, kind and band of k, as given; `ArrivalSpread::try_from` checks it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArrivalSpreadFields {
+    /// `YYYY-MM` of `created_at`.
+    pub month: String,
+    pub kind: u16,
+    pub k_band: KBand,
+    /// The events of the band; a band with no event has no item.
+    pub events: NonZeroU64,
+    /// The bucket of the nearest-rank median spread.
+    pub p50_ms: SpreadBucket,
+    pub p95_ms: SpreadBucket,
+    /// The bucket of the largest spread.
+    pub max_ms: SpreadBucket,
+}
+
+/// The spread of one month, kind and band whose buckets are in order: p50 ≤ p95 ≤ max.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "ArrivalSpreadFields", into = "ArrivalSpreadFields")]
+pub struct ArrivalSpread(ArrivalSpreadFields);
+
+impl Deref for ArrivalSpread {
+    type Target = ArrivalSpreadFields;
+
+    fn deref(&self) -> &ArrivalSpreadFields {
+        &self.0
+    }
+}
+
+impl From<ArrivalSpread> for ArrivalSpreadFields {
+    fn from(a: ArrivalSpread) -> ArrivalSpreadFields {
+        a.0
+    }
+}
+
+impl TryFrom<ArrivalSpreadFields> for ArrivalSpread {
+    type Error = AnalyticsError;
+
+    fn try_from(f: ArrivalSpreadFields) -> Result<ArrivalSpread, AnalyticsError> {
+        if f.p50_ms.from > f.p95_ms.from || f.p95_ms.from > f.max_ms.from {
+            return Err(AnalyticsError {
+                row: format!("{} kind {} k_band {}", f.month, f.kind, u8::from(f.k_band)),
+                rule: "the buckets are in order: p50_ms, p95_ms, max_ms",
+            });
+        }
+        Ok(ArrivalSpread(f))
+    }
+}
+
+impl PageItem for ArrivalSpreadItem {
+    type Key = (u16, u8);
+
+    fn key(&self) -> (&str, Option<(u16, u8)>) {
+        match self {
+            ArrivalSpreadItem::Counted(r) => (&r.month, Some((r.kind, u8::from(r.k_band)))),
+            ArrivalSpreadItem::NotRecorded(m) => (&m.month, None),
+        }
+    }
+}
+
+impl MonthRow for ArrivalSpread {
+    const NAME: &'static str = "ArrivalSpread";
+    const COLUMNS: &'static [&'static str] =
+        &["kind", "k_band", "events", "p50_ms", "p95_ms", "max_ms"];
+}
+
+/// The band of k, the relays with a live arrival of the event within the horizon, by its lower bound: 2, 3 (3-4),
+/// 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more); the column `kb` of `arrival_spread`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum KBand {
+    Two,
+    Three,
+    Five,
+    Ten,
+    Twenty,
+    Fifty,
+}
+
+impl KBand {
+    /// The six bands, in order.
+    pub const ALL: [KBand; 6] = [
+        KBand::Two,
+        KBand::Three,
+        KBand::Five,
+        KBand::Ten,
+        KBand::Twenty,
+        KBand::Fifty,
+    ];
+}
+
+impl From<KBand> for u8 {
+    fn from(band: KBand) -> u8 {
+        match band {
+            KBand::Two => 2,
+            KBand::Three => 3,
+            KBand::Five => 5,
+            KBand::Ten => 10,
+            KBand::Twenty => 20,
+            KBand::Fifty => 50,
+        }
+    }
+}
+
+impl TryFrom<u8> for KBand {
+    type Error = AnalyticsError;
+
+    fn try_from(kb: u8) -> Result<KBand, AnalyticsError> {
+        KBand::ALL
+            .into_iter()
+            .find(|band| u8::from(*band) == kb)
+            .ok_or_else(|| AnalyticsError {
+                row: format!("k_band {kb}"),
+                rule: "a band of k is 2, 3, 5, 10, 20 or 50",
+            })
+    }
+}
+
+impl JsonSchema for KBand {
+    fn schema_name() -> Cow<'static, str> {
+        "KBand".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let bands: Vec<u8> = KBand::ALL.into_iter().map(u8::from).collect();
+        json_schema!({
+            "description": "The band of k by its lower bound: 2, 3 (3-4), 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more).",
+            "type": "integer",
+            "enum": bands,
+        })
+    }
+}
+
+/// The bounds of a bucket of the spread in milliseconds, `from ≤ spread < to`, as given; `SpreadBucket::try_from`
+/// checks that they are those of a bucket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SpreadBounds {
+    pub from: u64,
+    pub to: u64,
+}
+
+/// A bucket of the spread, the column `b` of `arrival_spread`: `b` 0 is `[0, 1)` (under 1 ms), `b` i is
+/// `[2^(i-1), 2^i)`. The largest is `b` 52, `[2^51, 2^52)`: every integer of a document is below 2^53
+/// (docs/spec/api.md#conventions), and the `to` of `b` 53 is 2^53. A spread within the horizon of 7 days is in
+/// `b` 30 or below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "SpreadBounds", into = "SpreadBounds")]
+pub struct SpreadBucket(SpreadBounds);
+
+const MAX_B: i8 = 52;
+
+impl SpreadBucket {
+    /// The bucket of the column `b`; `None` for a `b` below 0 or above 52.
+    pub fn from_b(b: i8) -> Option<SpreadBucket> {
+        match b {
+            0 => Some(SpreadBucket(SpreadBounds { from: 0, to: 1 })),
+            1..=MAX_B => {
+                let to = 1u64 << b;
+                Some(SpreadBucket(SpreadBounds { from: to / 2, to }))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Deref for SpreadBucket {
+    type Target = SpreadBounds;
+
+    fn deref(&self) -> &SpreadBounds {
+        &self.0
+    }
+}
+
+impl From<SpreadBucket> for SpreadBounds {
+    fn from(b: SpreadBucket) -> SpreadBounds {
+        b.0
+    }
+}
+
+impl TryFrom<SpreadBounds> for SpreadBucket {
+    type Error = AnalyticsError;
+
+    fn try_from(bounds: SpreadBounds) -> Result<SpreadBucket, AnalyticsError> {
+        (0..=MAX_B)
+            .filter_map(SpreadBucket::from_b)
+            .find(|bucket| bucket.0 == bounds)
+            .ok_or_else(|| AnalyticsError {
+                row: format!("[{}, {})", bounds.from, bounds.to),
+                rule: "a bucket of the spread is [0, 1) or [2^(b-1), 2^b)",
+            })
+    }
+}

@@ -167,6 +167,7 @@ async fn cold_total_holds_history() {
         hot: Hot::History(std::collections::BTreeSet::new()),
         cold_quota: QUOTA,
         clock: Arc::new(clock.clone()),
+        stage: Arc::new(store_chain::Wall),
         checks: true,
         table: None,
     };
@@ -354,6 +355,7 @@ async fn cold_relay_quota_ends_only_its_live() {
         hot: Hot::History(std::collections::BTreeSet::new()),
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(clock.clone()),
+        stage: Arc::new(store_chain::Wall),
         checks: false,
         table: None,
     };

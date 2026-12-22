@@ -23,8 +23,9 @@ BIN = guide.find("bigbrotr", None, "BIGBROTR_BIN")
 MDBOOK = str(guide.find("mdbook", None, "MDBOOK"))
 
 # A binary that runs the real one, except: --version prints the version of fake.json, a help text gets the line
-# "help" of fake.json, schema metrics gets one more row, and the words of "refuse" fail as clap fails. It reads
-# fake.json beside itself: the build gives the binary no variable of its caller.
+# "help" of fake.json, schema metrics gets one more row, the words of "refuse" fail as clap fails, and a non-empty
+# "documents" is the list of documents that schema json names. It reads fake.json beside itself: the build gives the
+# binary no variable of its caller.
 FAKE = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +36,9 @@ if a == ["--version"]:
 for words in cfg["refuse"]:
     if a[:len(words)] == words:
         print("error: unrecognized subcommand", file=sys.stderr); sys.exit(2)
+if a == ["--json", "schema", "json", "_"] and cfg["documents"]:
+    print(json.dumps({"format": "bigbrotr.problem/1", "detail": "the commands with a document: " + cfg["documents"]}))
+    sys.exit(2)
 r = subprocess.run([cfg["real"], *a], capture_output=True, text=True)
 out = r.stdout
 if a and a[-1] == "--help":
@@ -184,7 +188,8 @@ class Build(unittest.TestCase):
 
     def fake(self, **cfg):
         folder = Path(tempfile.mkdtemp(dir=self.tmp))
-        base = {"version": guide.workspace_version(ROOT), "refuse": [], "help": "", "metric": "", "real": str(BIN)}
+        base = {"version": guide.workspace_version(ROOT), "refuse": [], "help": "", "metric": "", "documents": "",
+                "real": str(BIN)}
         (folder / "fake.json").write_text(json.dumps(dict(base, **cfg)))
         (folder / "bigbrotr").write_text(FAKE)
         (folder / "bigbrotr").chmod(0o755)
@@ -224,6 +229,26 @@ class Build(unittest.TestCase):
         status = json.loads((self.site / "docs/dev/reference/schemas/status.json").read_text())
         real = json.loads(subprocess.run([str(BIN), "schema", "json", "status"], capture_output=True, text=True).stdout)
         self.assertEqual(status, real)
+
+    def test_a_schema_name_with_an_underscore_has_its_file_and_section(self):
+        # The source of truth: the schema name bigbrotr.stats.active_authors/1 of docs/spec/api.md#documents, and the
+        # schema that the binary prints for its words.
+        real = json.loads(subprocess.run([str(BIN), "schema", "json", "stats", "active_authors"], capture_output=True,
+                                         text=True, check=True).stdout)
+        file = self.site / "docs/dev/reference/schemas/stats.active_authors.json"
+        self.assertEqual(json.loads(file.read_text()), real)
+        self.assertIn("bigbrotr stats active_authors", (self.site / "docs/dev/reference/schemas.html").read_text())
+
+    def test_a_document_name_that_is_no_schema_name_writes_no_file(self):
+        # The source of truth: each schema name of docs/spec/api.md#documents is lower-case words of letters, digits
+        # and "_", and the build makes a file of the site from it: a path, a flag or a word with "-" never passes.
+        for bad in ("../../x", "a/b", "x.y", "-h", "Status", "stats active-authors"):
+            with self.subTest(bad):
+                out = Path(tempfile.mkdtemp(dir=self.tmp))
+                with self.assertRaises(SystemExit) as e:
+                    guide.reference_schemas(self.fake(documents="status, " + bad), out / "ref")
+                self.assertIn("%r that is not the words of a schema name" % bad, str(e.exception))
+                self.assertEqual([p for p in out.rglob("*") if p.is_file()], [])
 
     def test_the_pages_hold_no_script_and_no_link_to_a_missing_file(self):
         for page in html_files(self.site):

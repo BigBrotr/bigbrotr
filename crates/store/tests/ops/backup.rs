@@ -14,8 +14,10 @@ use bigbrotr_store::Error;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::backup::{BackupCmd, ConfigFile, Expired, Report, Run, run};
-use bigbrotr_store::ops::{Checked, Facts};
+use bigbrotr_store::ops::backup::{
+    BackupCmd, ConfigFile, Expired, Point, Report, Run, run, run_with,
+};
+use bigbrotr_store::ops::{Checked, Facts, Hooks};
 use bigbrotr_store::testkit::TempDb;
 use bytes::Bytes;
 use http_body_util::Full;
@@ -651,6 +653,78 @@ async fn backup_after_killed_piece() {
     clean(&target).await;
 }
 
+// Property (test `backup::failed_run_keeps_the_newest`, #2162; docs/spec/deploy.md#backup, retention step 1): the
+// newest complete backup stays at the target until a newer one is complete. One backup 36 days old with no tag; the
+// next run expires first, then a piece of it is refused (its collection gets a wrong secret after the copy of
+// `sightings`, so the `BACKUP` of `events` gets 403): the run fails, exit 1, and the old backup is at the target as it
+// was, each file byte for byte, and each of its pieces restores to its rows. The run after it passes: its increment of
+// the changed month chains on the old piece, and its expiry then removes the old backup, the folder of the failed run
+// and its piece, and keeps each piece that the new manifest names, which restores to its rows. Source of truth: the
+// rows inserted here, the listing of the target, and ClickHouse's RESTORE of each piece with its chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_run_keeps_the_newest() {
+    let db = TempDb::new().await;
+    let shared = target(&db).await;
+    let own = OwnCollection::new(&db);
+    let refused = own.target(&db, SECRET).await;
+    insert(&db, DEC, 5, 0).await;
+    let t0 = start();
+    let old = run(db.store(), &shared, plan(t0)).await.unwrap();
+    let m_old = manifest(&shared, &old.id).await;
+    let before = files(&shared).await;
+
+    insert(&db, DEC, 3, 100).await;
+    let day = 86_400;
+    let e = run_with(
+        db.store(),
+        &refused,
+        plan(t0 + 36 * day),
+        Hooks::awaiting(
+            Point::Counted("events"),
+            own.set("secret_access_key = 'wrong'"),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(e.to_string().contains("ACCESS_DENIED"), "{e}");
+    let failed = id_of(&db, t0 + 36 * day).await;
+    let after: BTreeMap<String, Vec<u8>> = files(&shared).await.into_iter().collect();
+    assert!(
+        after.keys().any(|p| p.contains(&format!("/{failed}"))),
+        "the failed run wrote: {:?}",
+        after.keys()
+    );
+    for (path, bytes) in &before {
+        assert!(after.get(path) == Some(bytes), "{path}: gone or changed");
+    }
+    restores_to_its_rows(&db, &m_old, "old").await;
+
+    let next = run(db.store(), &shared, plan(t0 + 36 * day + 60))
+        .await
+        .unwrap();
+    assert_eq!(next.expiry_before.backups, 0, "{next:?}");
+    assert_eq!(next.expiry_before.incomplete, 1, "{next:?}");
+    assert_eq!(next.expiry_after.backups, 1, "{next:?}");
+    let m = manifest(&shared, &next.id).await;
+    let base = &entry(&m_old, "events", "202412").piece;
+    assert_eq!(
+        &entry(&m, "events", "202412").chain,
+        std::slice::from_ref(base)
+    );
+    let left: Vec<String> = files(&shared)
+        .await
+        .into_iter()
+        .map(|(p, _)| p)
+        .filter(|p| {
+            p.starts_with(&format!("backups/{}/", old.id)) || p.contains(&format!("/{failed}"))
+        })
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    restores_to_its_rows(&db, &m, "new").await;
+    clean(&shared).await;
+}
+
 // Property (test `backup_lock_single_writer`): while another process holds the job lock `backup`, `backup run` waits,
 // then exits 1, names the holder from its running job row and writes nothing; when the lock ends within the wait, the
 // waiting run takes it and completes, and the job row of the dead holder ends as failed. Source of truth: the lock and
@@ -1278,7 +1352,12 @@ async fn pruned_partition_leaves_the_manifest() {
     let third = run(db.store(), &target, plan(t0 + 36 * 86_400))
         .await
         .unwrap();
-    assert_eq!(third.expiry_before.backups, 2, "{third:?}");
+    // The first goes before the run; the second, the newest complete one, only once the third is complete (#2162).
+    assert_eq!(
+        (third.expiry_before.backups, third.expiry_after.backups),
+        (1, 1),
+        "{third:?}"
+    );
     let m3 = manifest(&target, &third.id).await;
     assert!(pruned_entries(&m3).is_empty(), "{m3:?}");
     assert_eq!(pruned_pieces(&target).await, Vec::<String>::new());
