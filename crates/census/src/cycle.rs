@@ -8,17 +8,17 @@
 //! ends: the round is sent as one epoch, its checks before its `rounds` row, so a round row never comes without its
 //! checks and a stopped round stores none. The rows go to the census chain of the store (`chain::census`), which
 //! writes them in its 10 s epochs; when the chain is held, the send waits and the loop with it
-//! (docs/spec/flow.md#path, step 12). Until the canary exists, each round is stored `ok`; the life cycle and the
-//! canary of later issues fill the round.
+//! (docs/spec/flow.md#path, step 12). Its `subjects` are the relays whose `open` check it ran (`Held::epoch`). Until
+//! the canary exists, each round is stored `ok`; the life cycle and the canary of later issues fill the round.
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
 //! waits for. With `relays = "discovered"` it validates the due candidates beside the rounds (`validate::pass`), then
 //! runs step 1 of the alias test on the due endpoints (`catch_all`): at its start and after each stored epoch, so one
 //! pass of each a round, each one after the passes before have ended. The two passes run one after the other, so with
-//! a round the census holds at most 2 connections to one host (docs/spec/census.md#pace, rule 2). With a list its
-//! rounds check only the listed relays, the candidates wait, and no endpoint is tested: a random path is no listed
-//! relay (docs/spec/census.md#scope).
+//! a round the census holds at most 2 connections to one host (docs/spec/census.md#pace, rule 2). With a list the run
+//! first enters its URLs into the registry (`enter`); its rounds check only the listed relays, the candidates wait, and
+//! no endpoint is tested: a random path is no listed relay (docs/spec/census.md#scope).
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): a run holds the schema lock in shared mode
 //! on a connection named `bigbrotr census`, and reads the announcement of a `migrate` on it at each governor tick. A
@@ -26,10 +26,12 @@
 //! and the census writes nothing until the announcement is gone; then it takes the lock again as at its start and
 //! goes on with its rounds.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 
 use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
@@ -37,7 +39,7 @@ use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain::{self, Clock};
 use bigbrotr_store::governor;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
-use bigbrotr_store::writer::{CensusEpoch, CheckRow, Round, RoundRow};
+use bigbrotr_store::writer::{CensusEpoch, CheckKind, CheckRow, Round, RoundRow};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -104,7 +106,7 @@ pub async fn rounds<R: Resolve + Sync>(
             () = &mut stop => return Ok(()),
             epoch = closed => epoch,
         };
-        let (mut epoch, seen) = match closed {
+        let ((mut epoch, subjects), seen) = match closed {
             Ok(closed) => closed,
             Err(e) => {
                 tracing::warn!(round = number, error = %e, "a round whose checks are not read is not stored");
@@ -119,7 +121,7 @@ pub async fn rounds<R: Resolve + Sync>(
                 finished_ms: finished,
                 canary_ok: true,
                 unknown: false,
-                subjects: 0,
+                subjects,
                 families: None,
                 vantage: String::new(),
                 vantage_asn: None,
@@ -153,9 +155,15 @@ impl Held {
     }
 
     /// The census epoch of `rows`, the checks of `round`: the copies of each relay that they cite and of its host,
-    /// read on the session of the lock (`CensusLock::copies`), then the rows. A row that the epoch refuses would be a
+    /// read on the session of the lock (`CensusLock::copies`), then the rows; and the `subjects` of the round
+    /// (docs/spec/data.md#census-tables): the relays of its `open` rows that the epoch took, each once, but for a
+    /// `skip`, a check that did not run (docs/spec/census.md#check-result). A row that the epoch refuses would be a
     /// fault of the census: it is not stored, and the log names its relay.
-    pub async fn epoch(&self, round: &Round, rows: Vec<CheckRow>) -> Result<CensusEpoch, Error> {
+    pub async fn epoch(
+        &self,
+        round: &Round,
+        rows: Vec<CheckRow>,
+    ) -> Result<(CensusEpoch, u32), Error> {
         let relays: Vec<RelayId> = rows.iter().map(|r| RelayId(r.relay)).collect();
         let copies = self.lock.copies(&relays).await.map_err(Error::Store)?;
         let mut epoch = CensusEpoch::new();
@@ -168,13 +176,21 @@ impl Held {
                 tracing::warn!(relay = id, error = %e, "a copy is refused: the checks of its relay are not stored");
             }
         }
+        let mut subjects = HashSet::new();
         for row in rows {
             let id = row.relay;
-            if let Err(e) = epoch.push_check(round, row) {
-                tracing::warn!(relay = id, error = %e, "a check of the census is refused: it is not stored");
+            let ran = row.kind == CheckKind::Open && row.status != CheckStatus::Skip;
+            match epoch.push_check(round, row) {
+                Ok(_) if ran => {
+                    subjects.insert(id);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(relay = id, error = %e, "a check of the census is refused: it is not stored");
+                }
             }
         }
-        Ok(epoch)
+        Ok((epoch, u32::try_from(subjects.len()).unwrap_or(u32::MAX)))
     }
 
     /// Enters the seed list `urls` of `release` at `at_ms`, once per release (docs/spec/census.md#sources): each URL
@@ -243,7 +259,8 @@ async fn schema(store: &Store, clock: &dyn Clock) -> Result<SchemaLock, bigbrotr
 /// chain on the writer of `store`, and sets the census metrics: the registry counts from a read at the start and one
 /// after each stored epoch. A read runs beside the rounds, which never wait for it, and it has no timer: an epoch
 /// stored while a read still runs drops that read for a new one. `listed` is the list of `[collect] relays`, read at
-/// the start of the run (docs/spec/census.md#scope): the rounds check only its relays, and the candidates wait. With
+/// the start of the run (docs/spec/census.md#scope): the run enters its URLs into the registry before the first round
+/// (`enter`; `Err(Store)` when one is not entered), the rounds check only its relays, and the candidates wait. With
 /// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass, then a pass
 /// of step 1 of the alias test (`catch_all::Tester::pass`), on `net` run beside them, at the start and after each
 /// stored epoch once the passes before have ended. After the stop the chain commits the last closed round, then the run
@@ -279,6 +296,14 @@ pub async fn run<R: Resolve + Sync>(
     // Kept over a pause, as the checks are: the waits of the endpoints with no result.
     let tester = Tester::new(net);
     let mut held = held;
+    if let Some(urls) = listed {
+        tokio::select! {
+            entered = enter(store, urls) => entered?,
+            () = &mut stop => return Ok(()),
+            () = held.lock.lost() => return Err(Error::LockLost),
+            () = held.schema.lost() => return Err(Error::SchemaLost),
+        }
+    }
     loop {
         let paused = stretch(
             store,
@@ -320,6 +345,20 @@ pub async fn run<R: Resolve + Sync>(
             "the census goes on after the migration announcement"
         );
     }
+}
+
+/// Enters the URLs of the list of `[collect] relays` into the registry, as the start of collect does: the list is the
+/// user's permission (docs/spec/census.md#scope). A URL with no relay row becomes an `active` relay; a row that exists
+/// keeps its state. It waits for another writer of the same URL (`Store::relay_id`), and stops at the first URL that is
+/// not entered.
+async fn enter(store: &Store, urls: &[RelayUrl]) -> Result<(), Error> {
+    for url in urls {
+        store
+            .relay_id(url, "operator")
+            .await
+            .map_err(Error::Store)?;
+    }
+    Ok(())
 }
 
 /// The run of `held` from its start, or from the end of a pause, to a stop or a pause (`run`), on a census chain of its

@@ -35,7 +35,7 @@ flowchart LR
   subgraph PG[PostgreSQL: coordination]
     relay[relay / host / endpoint / candidate] --- cursor[cursor]
     batch[batch: one row per acknowledged epoch] --- derived[derived: checkpoint per table]
-    wanted[wanted] --- job[job] --- gov[governor / relay_status] --- inv[invariant_day / repeats]
+    wanted[wanted / wanted_count] --- job[job] --- gov[governor / relay_status] --- inv[invariant_day / repeats]
   end
   subgraph REC[ClickHouse record, fsync]
     events[(events)] --> sightings[(sightings)]

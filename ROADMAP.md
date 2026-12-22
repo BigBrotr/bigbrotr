@@ -27,7 +27,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 ## How the work is ordered
 
 - Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Two phases (`phase` of `tools/project.json`; `DECISIONS.md`, "Build first, harden after").
-- **Build**: every feature of every stage up to v0.10 starts when it is ready and its lanes and locks are free, the earlier stage first, then `critical`. A feature is done when it works in normal use and its main tests pass. The milestones v0.2 to v0.10 hold only build work; the owner closes one when it has no open issue: no close pass, no exit exam, no tag.
+- **Build**: every feature of every stage up to v0.10 starts when it is ready and its lanes and locks are free, the longest chain first, then the earlier stage. A feature is done when it works in normal use and its main tests pass. The milestones v0.2 to v0.10 hold only build work; the owner closes one when it has no open issue: no close pass, no exit exam, no tag.
 - **Harden** (the milestone v1.0), after the last feature: the reviews per lane, the long proofs, the extreme cases, the format freezes, every exit table, then the one close: the run reports, the owner tags. Every parked issue is there, not started in the build phase: one "Hardening v1.0: <lane>" per lane, "Close v1.0", the `Run:` and `Study:` issues, the label `harden`. Then the order of starts is `DECISIONS.md`, "Plan ahead".
 - The planner writes the issues of each decided stage; the coordinator publishes them.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
@@ -42,7 +42,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 | Serve or the engines on a second host | one host is measured too small for serve beside collect |
 | Opt-out by `robots.txt`; AUTH keys derived per relay | a relay operator asks |
 | NIP-66 as a project-signed profile article | the NIP-66 author agrees on the form |
-| DVM read gateway; LNURL lookups; multi-letter tags, client usage; author filter | a user asks |
+| DVM read gateway; LNURL lookups; author filter | a user asks |
 | PoW write probes | PoW-for-write relays become a measurable share of the census |
 | Loss estimate on paged relays from `missing_known` | the first months of v0.8 data |
 | Rank history; other edge kinds; a graph page; NIP-85 kinds 30383 to 30385, per-user keys, zap tags | a user asks |

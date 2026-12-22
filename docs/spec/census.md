@@ -14,7 +14,7 @@ The census arrives in two steps. v0.3 ships the minimal loop that every installa
 | URL rules v1 and the dial guard. Relay identity (URL rules v1) is settled with the logical model at the tag `0.10.0`; frozen at v1.0 | v0.1 |
 | The minimal census loop: the registry, the seed list, `relay add` / `block` / `unblock`, validation steps 1 to 3, the `open` + `read` check on a fresh connection every 30 min, collect's connection rows in `checks`, the canary, health and the life cycle with one evidence and one executor, the dormant re-check, the `refused` class, the `User-Agent` and the operators page; the canonical mapping (the identity map until aliases exist) | v0.3 |
 | The alias states that `import export` brings from another installation, as aliases of the canonical mapping ([data.md#import](data.md#import)); `relay alias`, the user's alias decision | v0.4 |
-| The full census: discovery from the record and from other monitors, validation step 4 (the alias test) and the re-test per endpoint, the checks `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, the write probe, NIP-66 publication, Tor, the probe key and the use of the identity key, the `[identity]` table, the monitor-only installation | v0.5 |
+| The full census: discovery from the record and from other monitors, validation step 4 (the alias test) and the re-test per endpoint, the checks `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, the write probe, NIP-66 publication, Tor, the probe key and the use of the identity key, the keys `contact` and `nip05` of the `[identity]` table, the monitor-only installation | v0.5 |
 | I2P and Lokinet | later row (trigger: a relay population on these networks, see [networks](#networks)) |
 
 ```mermaid
@@ -745,7 +745,7 @@ The stored row is the fact; the class is read from it. A round with a `refused` 
 
 **Dial guard refusals.** A check that the dial guard refuses is `fail` with reason `blocked-address`. For `open` it counts as a failed round in the [life cycle](#life-cycle): the relay cannot be reached under the rules, so it goes `down` and then `dormant` like any unreachable relay. It is never published ([nip66.md#internal-model](nip66.md#internal-model)).
 
-**Local faults.** These are census-side faults: status `unknown`, reason `monitor`. A SOCKS5 proxy that refuses the connection. An OS "network is unreachable" error (`ENETUNREACH`), which means the census host has no route for that family. Why: in the test corpus 70,203 rows of "network is unreachable" were recorded as relay failures (measured); they were almost certainly a missing IPv6 route on the monitor.
+**Local faults.** These are census-side faults: status `unknown`, reason `monitor`. A SOCKS5 proxy that refuses the connection or fails itself ([collect.md#tor](collect.md#tor), "What the proxy answers"). An OS "network is unreachable" error (`ENETUNREACH`), which means the census host has no route for that family. Why: in the test corpus 70,203 rows of "network is unreachable" were recorded as relay failures (measured); they were almost certainly a missing IPv6 route on the monitor.
 
 **Content-addressed documents.**
 
@@ -899,7 +899,7 @@ Overlay networks go through a SOCKS5 proxy in a container next to BigBrotr. The 
 Timeouts are the values of the crawler of the test corpus; parallelism values are start values. `dns`, `ssl`, `net` and `geo` have no meaning behind a proxy (no public address, usually no certificate): `skip` with reason `not-applicable`.
 
 - **Tor off by default.** `networks = ["clearnet", "tor"]` in `[collect]` turns it on; `config env` then gives the `tor` service `scale: 1` ([deploy.md#services](deploy.md#services), [config.md](config.md)); the file that `init` writes carries this line as a comment. `.onion` candidates are recorded anyway, so turning Tor on later validates them at once.
-- **Proxy down.** A proxy that does not accept the connection is a local fault (`unknown`, reason `monitor`); `bigbrotr doctor` names the missing Compose profile.
+- **Proxy down.** A proxy that does not accept the connection, or fails itself ([collect.md#tor](collect.md#tor), "What the proxy answers"), is a local fault (`unknown`, reason `monitor`); `bigbrotr doctor` names the missing Compose profile.
 - **I2P and Lokinet** are a later row. Trigger: a measurable population (the NIP-66 feed today has 5 Tor, 0 I2P and 0 Lokinet relays, measured 2026-12). The URL rules already validate their names, so their candidates are recorded from v0.3.
 
 Open: Lokinet is a network tunnel with its own DNS, not a SOCKS5 proxy; the container may need its own SOCKS server (not verified).
@@ -969,7 +969,7 @@ User-Agent: bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:relays@examp
 
 The text is built in `net` ([collect.md#user-agent](collect.md#user-agent)): the software name, the version, the operators page, and the contact when `[identity] contact` is set. Never a browser `User-Agent` and never a random one: an operator who wants to limit or block BigBrotr can do it by this token.
 
-**The `[identity]` table** (optional; keys in [config.md](config.md)): `name`, `contact` (a URI: `https:`, `mailto:` or `nostr:npub1…`), `nip05`.
+**The `[identity]` table** (optional; keys in [config.md#identity](config.md#identity)): `name` and `licence` from v0.4, which the documents and the export folders read; `contact` (a URI: `https:`, `mailto:` or `nostr:npub1…`) and `nip05` from v0.5, which the relays see.
 
 | What the operator sees | Without `[identity]` | With `[identity]` |
 |---|---|---|
@@ -998,7 +998,7 @@ Release: v0.3 (`User-Agent` without contact), v0.5 (the contact)
 11. **Contact.** The person who runs an installation: the contact in the `User-Agent`, when its user set one. The project cannot reach installations (no telemetry). It takes the report of a build that misbehaves in an issue of the repository, and it takes a relay out of the default seed list on request ([seed list](#seeds-exclude)).
 12. **What BigBrotr never does.** Pay, mine proof of work, publish without its user's setting, change its key per session, hide its `User-Agent`.
 
-Release: v0.3 (`User-Agent` without contact, the operators page), v0.5 (`[identity]`, the contact, the kind 0).
+Release: v0.3 (`User-Agent` without contact, the operators page), v0.4 (`[identity] name` and `licence`, [config.md#identity](config.md#identity)), v0.5 (`[identity] contact` and `nip05`, the kind 0).
 
 <a id="storage"></a>
 ## Where the census writes

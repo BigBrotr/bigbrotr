@@ -30,7 +30,7 @@ use super::{
 use crate::addr::{Kind, RequestSlot};
 use crate::auth::Nip42;
 use crate::dial::{DialError, Resolve, Socket};
-use crate::live::{Bucket, PAUSE_LIMIT, Pauses};
+use crate::live::{Bucket, PAUSE_LIMIT, Pauses, Stored};
 use crate::msg::{ClientMsg, Filter};
 
 /// A WebSocket ping goes out this long after the socket opened, and again after each ping.
@@ -38,7 +38,7 @@ const PING_EVERY: Duration = Duration::from_secs(60);
 /// Pings in a row that got no pong before the next ping time: the socket closes.
 const MISSED_PONGS: u32 = 2;
 /// With no `EOSE` this long after the live `REQ`, the live session starts at the next event.
-const EOSE_WAIT: Duration = Duration::from_secs(30);
+pub(super) const EOSE_WAIT: Duration = Duration::from_secs(30);
 /// The recovery `REQ` starts this long before the end of the live coverage: the usual clock error of relays and
 /// authors (start value).
 const RECOVERY_MARGIN_S: u64 = 120;
@@ -185,6 +185,8 @@ struct Live {
     unanswered: u32,
     /// The clock time of the last `REQ` (`EOSE_WAIT`).
     asked_at: Duration,
+    /// The events of its answer before `EOSE_WAIT`.
+    stored: Stored,
     /// With `Shared::evidence`: the last `REQ` while it has no first answer (`Report::Answered`).
     awaits: Option<Awaits>,
     filter: Filter,
@@ -218,6 +220,14 @@ struct Live {
 }
 
 impl Live {
+    /// An event of `sub` at the clock time `now` comes before the first answer: no `EOSE` came, and `EOSE_WAIT` has
+    /// not passed.
+    fn waits_at(&self, now: Duration) -> bool {
+        self.session.is_none()
+            && self.unanswered > 0
+            && now.saturating_sub(self.asked_at) < EOSE_WAIT
+    }
+
     /// `sub` is the id of this subscription, or of the one it replaced while no answer to it came yet.
     fn owns(&self, sub: &str) -> bool {
         sub == self.sub || (self.unanswered > 0 && self.old_sub.as_deref() == Some(sub))
@@ -424,7 +434,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         retry::failure(self.failures, now.saturating_sub(first), spread())
     }
 
-    /// A successful request ends the run of failures, and the run of refusals of the host.
+    /// A successful request ends the run of failures; the table hears of it for the run of refusals of the host.
     fn success(&mut self) {
         self.failures = 0;
         self.first_failure = None;
@@ -477,6 +487,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             live: Live {
                 unanswered: 0,
                 asked_at: now,
+                stored: Stored::default(),
                 awaits: None,
                 filter: Filter::default(),
                 session: None,
@@ -712,7 +723,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
         };
         let now_ms = self.ctx.shared.clock.unix_ms();
-        if silence_at(c).is_some_and(|at| now >= at) {
+        if silence_at(c, self.ctx.silent()).is_some_and(|at| now >= at) {
             self.answered(c, FirstAnswer::Silence, now).await;
         }
         if let Some(done) = self.delivered.ended(now_ms) {
@@ -759,7 +770,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         });
         let times = [
             bucket_end,
-            silence_at(c),
+            silence_at(c, self.ctx.silent()),
             nip42::auth_due(c),
             c.resubscribe_at,
             self.quiet_until.filter(|_| !c.live.subscribed),
@@ -778,14 +789,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 }
 
-/// While the socket is read: the clock time at which the live `REQ` that waits for its first answer has had 30 s of
-/// reading with none, the silence limit. Reading that stopped is no silence of the relay: an answer can wait unread.
-fn silence_at(c: &Conn) -> Option<Duration> {
+/// While the socket is read: the clock time at which the live `REQ` that waits for its first answer has had `silent`
+/// (`Ctx::silent`) of reading with none. Reading that stopped is no silence of the relay: an answer can wait unread.
+fn silence_at(c: &Conn, silent: Duration) -> Option<Duration> {
     let a = c.live.awaits?;
     c.pauses
         .stopped_ms()
         .is_none()
-        .then(|| c.live.asked_at + a.unread + EOSE_WAIT)
+        .then(|| c.live.asked_at + a.unread + silent)
 }
 
 /// Reading stops at `now`, when it ran.

@@ -26,6 +26,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
@@ -34,7 +35,7 @@ use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::sign::Signer;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
     Access, Class, Event, EventId, Kind as EventKind, KindPolicy, Level, Method, Received, RelayId,
@@ -88,9 +89,10 @@ pub struct Limits {
     /// The largest WebSocket message of a socket, and inside a NIP-77 session (docs/spec/flow.md#path, step 2).
     pub message_max: usize,
     pub neg_message_max: usize,
-    /// Seconds without a message inside a history request: the request ends `interrupted`
-    /// (docs/spec/collect.md#req-walk, rule 8).
+    /// Seconds without an answer inside a request: a history request ends `interrupted`
+    /// (docs/spec/collect.md#req-walk, rule 8). `silent_tor_s` is the limit of a Tor relay.
     pub silent_s: u32,
+    pub silent_tor_s: u32,
     /// The 1% rule (docs/spec/collect.md#verification), in thousandths of the copies received: an integer, so that
     /// 10 bad of 1,000 is exactly at the limit and not above it.
     pub invalid_permille: u32,
@@ -108,6 +110,7 @@ impl Limits {
                 .saturating_add(MESSAGE_SLACK),
             neg_message_max: 2 << 20,
             silent_s: 30,
+            silent_tor_s: 90,
             invalid_permille: 10,
         }
     }
@@ -248,8 +251,8 @@ pub enum Report {
     /// is read, before it waits for its permit. `ms`: from the `REQ` to the answer on the monotonic clock, as the
     /// phases of a dial, so never negative and not moved by a step of the system clock; `None` when reading stopped
     /// in between (a hold of collect or another brake of ours), as the time of the answer is then not known
-    /// (docs/spec/census.md#check-result). The 30 s of `Silence` count only the time in which the socket was read. A
-    /// socket that ends before any answer and before the silence limit gives none.
+    /// (docs/spec/census.md#check-result). The limit of `Silence` (`Ctx::silent`) counts only the time in which the
+    /// socket was read. A socket that ends before any answer and before the silence limit gives none.
     Answered {
         relay: RelayId,
         asked_ms: i64,
@@ -307,9 +310,9 @@ pub struct Dial {
 /// A dial that opened its socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Opened {
-    /// The address that the socket reached.
-    pub peer: SocketAddr,
-    pub family: Family,
+    /// The address that the socket reached and its family; `None` behind a proxy (`dial::Socket::peer`).
+    pub peer: Option<SocketAddr>,
+    pub family: Option<Family>,
     pub phases: Phases,
 }
 
@@ -335,7 +338,7 @@ pub enum FirstAnswer {
     Closed(String),
     /// An `AUTH` challenge, of any subscription.
     Auth,
-    /// No answer in 30 s of reading.
+    /// No answer in `Ctx::silent` of reading.
     Silence,
 }
 
@@ -723,6 +726,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         broad: Arc::new(watch::channel(broad).0),
+        limit_zero_ignored: Arc::new(AtomicBool::new(false)),
         kinds,
         history_kinds,
         skips_stored,
@@ -771,6 +775,9 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
+    /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
+    /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
+    limit_zero_ignored: Arc<AtomicBool>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
@@ -792,6 +799,7 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
+            limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             kinds: Arc::clone(&self.kinds),
             history_kinds: Arc::clone(&self.history_kinds),
             skips_stored: self.skips_stored,
@@ -840,6 +848,9 @@ struct Running {
     skip: Option<Skipped>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
+    /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
+    /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
+    within: Option<Duration>,
     span: Span,
 }
 
@@ -953,6 +964,15 @@ impl Running {
     }
 }
 
+/// The `created_at` of an `EVENT` that passed admission, or whose kind is at `skip`.
+fn created_at(copy: Result<&Admitted, Reject>) -> Option<u64> {
+    match copy {
+        Ok(copy) => Some(copy.event().created_at),
+        Err(Reject::Skipped { created_at, .. }) => Some(created_at),
+        Err(_) => None,
+    }
+}
+
 impl<R> Ctx<R> {
     /// A session that runs and counts from `at` with `access`, with no row of its own yet, no window and no `start`
     /// note; its row notes the kinds of its method (`Running::kinds`).
@@ -998,6 +1018,7 @@ impl<R> Ctx<R> {
             skips_stored: self.skips_stored,
             skip: None,
             sent: None,
+            within: None,
             span,
         }
     }
@@ -1161,6 +1182,15 @@ impl<R> Ctx<R> {
         });
     }
 
+    /// The silence limit of a request to the relay (docs/spec/collect.md#limits).
+    fn silent(&self) -> Duration {
+        let limits = &self.shared.limits;
+        Duration::from_secs(u64::from(match self.url.network() {
+            Network::Tor => limits.silent_tor_s,
+            _ => limits.silent_s,
+        }))
+    }
+
     /// A permit of `kind` for a message of `len` bytes, when the pool has room. `None`: the message is larger than
     /// the whole pool, so it can never be held.
     async fn permit(&self, kind: PoolKind, len: usize) -> Option<Permit> {
@@ -1226,8 +1256,7 @@ impl<R: Resolve> Ctx<R> {
 /// The wait for the slot of one request (`Table::request`): `Err` with the pause of the host when it runs.
 type SlotWait = Pin<Box<dyn Future<Output = Result<RequestSlot, Pause>> + Send>>;
 
-/// Sends one request of the actor: a `REQ`, also one that replaces a subscription, a `COUNT`, a `NEG-OPEN`, a `REQ`
-/// by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
+/// Sends one request of the actor: a `REQ`, a `COUNT`, a `NEG-OPEN`, a `REQ` by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
 /// host gave for it, used up by the send (docs/spec/collect.md#req-walk, rule 6). The caller starts its silence clock
 /// after the send: the wait for the slot is not silence. `Err` as `write`.
 pub(super) async fn request(

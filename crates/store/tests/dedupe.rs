@@ -766,6 +766,125 @@ async fn window_sets_equal_the_record() {
     assert_eq!(off.local_set(window, relays[2]), Some(want));
 }
 
+// Property: the read of a window has no `Distinct` step, and still each id counts once: the map holds each id of the
+// range once, and the local set of a relay is the ids of its `src = 0` rows, each once, in `created_at` then id order.
+// The rows of an id here: two relays, each in two parts not merged, so that a row of the other relay stands between
+// two of one relay; two methods of one relay; an import, or an import alone; 5,000 ids share each second. A relay with
+// only imports has an empty set, and so has each relay in a range with no row. The reads run as the user `collect`.
+// Source of truth: `SELECT DISTINCT` on the same rows, written here, and `EXPLAIN PIPELINE` of the text that
+// `system.query_log` has for the read, which shows the step when that text gets a `DISTINCT`.
+#[tokio::test]
+async fn window_read_takes_each_id_once() {
+    const FROM: u64 = 1_796_688_000;
+    let db = TempDb::new().await;
+    let (from, to) = (FROM + 1, FROM + 5);
+    let relays = [RelayId(1), RelayId(2), RelayId(3)];
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES sightings")
+        .execute()
+        .await
+        .unwrap();
+    // Each insert is one part: the method, `src`, the relay of id `number`, and the ids.
+    let parts = [
+        ("live", 0, "arrayJoin([1, 2])", "numbers(30000)"),
+        ("live", 0, "arrayJoin([1, 2])", "numbers(30000)"),
+        ("neg", 0, "1 + number % 2", "numbers(30000)"),
+        ("req", 0, "2 - number % 2", "numbers(10000)"),
+        ("import", 5, "1 + number % 2", "numbers(29500, 1000)"),
+        ("import", 5, "3", "numbers(1000)"),
+    ];
+    for (method, src, relay, ids) in parts {
+        db.clickhouse()
+            .query(&format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT {FROM} + number % 6, SHA256(toString(number)), {relay}, '{method}', {src}, now64(3), 20796, 1 \
+                 FROM {ids}"
+            ))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let stored: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT count() FROM system.parts \
+             WHERE database = currentDatabase() AND table = 'sightings' AND active",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(stored, 6, "no part is merged");
+
+    let collect = db.store_as("collect").await;
+    let mut map = Map::new();
+    let w = map.load_window(
+        Window::read(&collect, from, to, &relays, true)
+            .await
+            .unwrap(),
+    );
+    let range = format!("created_at >= {from} AND created_at < {to}");
+    let ids = pairs(
+        &db,
+        &format!("SELECT DISTINCT created_at, hex(id) FROM sightings WHERE {range}"),
+    )
+    .await;
+    assert_eq!(map.len(), ids.len());
+    for (created_at, id) in &ids {
+        assert_eq!(map.known_id(id).unwrap().created_at(), *created_at);
+    }
+    for (r, empty) in relays.into_iter().zip([false, false, true]) {
+        let want = pairs(
+            &db,
+            &format!(
+                "SELECT DISTINCT created_at, hex(id) FROM sightings WHERE {range} AND relay = {} AND src = 0 \
+                 ORDER BY created_at, id",
+                r.0
+            ),
+        )
+        .await;
+        assert_eq!(want.is_empty(), empty, "{r:?}");
+        assert_eq!(map.local_set(w, r), Some(want), "{r:?}");
+    }
+
+    let reads: Vec<String> = db
+        .query_log(
+            &format!(
+                "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                 AND query_kind = 'Select' AND user = 'collect' AND has(tables, '{}.sightings')",
+                db.name()
+            ),
+            1,
+        )
+        .await;
+    assert_eq!(reads.len(), 1, "one read for the window");
+    for (text, distinct) in [
+        (reads[0].clone(), false),
+        (reads[0].replacen("SELECT", "SELECT DISTINCT", 1), true),
+    ] {
+        let steps: Vec<String> = db
+            .clickhouse()
+            .query(&format!("EXPLAIN PIPELINE {text}"))
+            .fetch_all()
+            .await
+            .unwrap();
+        assert!(steps.iter().any(|s| s.contains("MergeTree")), "{steps:?}");
+        assert_eq!(
+            steps.iter().any(|s| s.contains("Distinct")),
+            distinct,
+            "{text}: {steps:?}"
+        );
+    }
+
+    let mut none = Map::new();
+    let w = none.load_window(
+        Window::read(&collect, FROM + 6, FROM + 60, &relays, true)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(none.len(), 0);
+    assert_eq!(none.local_set(w, relays[0]), Some(Vec::new()));
+}
+
 // Property: a copy of an id in the map writes one `sightings` row and no `events` row, with no fallback read, and
 // the map gives the `KnownId` of the stored body. Source of truth: the body rows, the sightings and the query log of
 // ClickHouse.
