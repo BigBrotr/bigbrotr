@@ -4,11 +4,11 @@
 //! (docs/spec/census.md#registry-writes). The seeds of a release enter as candidates (`cycle::Held::seed`), and each
 //! pass of the run validates the due ones.
 //!
-//! Budget, before each dial: the counts and the pause of the host of the URL (`Coordination::url_host`), then the
-//! count of the dial (`Coordination::count_url`). A host with no relay has no budget row yet: nothing counts its
-//! connections (docs/spec/collect.md#limits). A host at its hourly ceiling, or a budget that cannot be read or
-//! counted, gets no dial and no write: the next pass tries again. A refused answer is no attempt: it pauses the host
-//! for both roles, and the next attempt comes after the pause.
+//! Budget, before each dial (`budget`, also of the random path of `catch_all`): the pause of the host of the URL, its
+//! counts (`Coordination::url_host`), then the count of the dial (`Coordination::count_url`). A host with no relay
+//! has no budget row yet: nothing counts its connections (docs/spec/collect.md#limits). A host at its hourly ceiling,
+//! or a budget that cannot be read or counted, gets no dial and no write: the next pass tries again. A refused answer
+//! is no attempt: it pauses the host for both roles, and the next attempt comes after the pause.
 //!
 //! Hostile relays: `net::validate` reads every answer within its timeouts; a relay text never enters a log or a row.
 
@@ -58,25 +58,10 @@ pub enum Outcome {
 /// A refused answer writes its pause into the rows of the host, for collect.
 pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64) -> Outcome {
     let at = system_time(at_ms);
-    let coordination = &net.coordination;
-    match coordination.url_host(url, at).await {
-        Err(e) => {
-            tracing::warn!(error = %e, "the budget of a candidate's host is not read: the attempt waits");
-            return Outcome::Late;
-        }
-        Ok(Some((_, host))) => {
-            if let Some(until) = host.refused_until.filter(|u| *u > at) {
-                return Outcome::Later(until);
-            }
-            if usize::try_from(host.conns_hour).unwrap_or(usize::MAX) >= CONNECTIONS_PER_HOST {
-                return Outcome::Late;
-            }
-            if let Err(e) = coordination.count_url(url, at).await {
-                tracing::warn!(error = %e, "a connection of a candidate is not counted: the attempt waits");
-                return Outcome::Late;
-            }
-        }
-        Ok(None) => {}
+    match budget(net, url, at).await {
+        Budget::Dial => {}
+        Budget::Paused(until) => return Outcome::Later(until),
+        Budget::Late => return Outcome::Late,
     }
     match steps::attempt(url, &net.guard, &net.resolver, &net.table).await {
         Step::Pass => Outcome::Passed,
@@ -86,18 +71,70 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
         Step::Fail(f) => Outcome::Failed(f),
         Step::Paused(pause) => Outcome::Later(system_time(pause.until_ms)),
         // `steps::attempt` paused the host in the table of the process; its rows in PostgreSQL get it too.
-        Step::Refused(..) => match net.table.paused(url) {
-            Some(pause) => {
-                let until = system_time(pause.until_ms);
-                let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
-                if let Err(e) = coordination.pause_url(url, at, until, wait).await {
-                    tracing::warn!(error = %e, "the pause of a candidate's host is not written");
-                }
-                Outcome::Later(until)
-            }
-            None => Outcome::Later(system_time(at_ms.saturating_add(AGAIN_MS))),
-        },
+        Step::Refused(..) => Outcome::Later(
+            write_pause(net, url, at)
+                .await
+                .unwrap_or_else(|| system_time(at_ms.saturating_add(AGAIN_MS))),
+        ),
     }
+}
+
+/// What the budget allows for one dial to a URL with no relay row of its own: a candidate, or the random path of
+/// step 1 of the alias test (`catch_all`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Budget {
+    /// The dial is counted, or its host has no relay yet: nothing counts its connections.
+    Dial,
+    /// The pause of the host runs to this time: no dial.
+    Paused(SystemTime),
+    /// No dial: the host is at its hourly ceiling, or its budget was not read or counted.
+    Late,
+}
+
+/// The budget of one dial to `url` at `at`: the pause of its host in the table of the process and in PostgreSQL, the
+/// counts of the host (`Coordination::url_host`), then the count of the dial (`Coordination::count_url`).
+pub(crate) async fn budget<R>(net: &Net<R>, url: &RelayUrl, at: SystemTime) -> Budget {
+    if let Some(pause) = net.table.paused(url) {
+        return Budget::Paused(system_time(pause.until_ms));
+    }
+    let coordination = &net.coordination;
+    let host = match coordination.url_host(url, at).await {
+        Err(e) => {
+            tracing::warn!(error = %e, "the budget of a host is not read: the dial waits");
+            return Budget::Late;
+        }
+        Ok(None) => return Budget::Dial,
+        Ok(Some((_, host))) => host,
+    };
+    if let Some(until) = host.refused_until.filter(|u| *u > at) {
+        return Budget::Paused(until);
+    }
+    if usize::try_from(host.conns_hour).unwrap_or(usize::MAX) >= CONNECTIONS_PER_HOST {
+        return Budget::Late;
+    }
+    match coordination.count_url(url, at).await {
+        Ok(_) => Budget::Dial,
+        Err(e) => {
+            tracing::warn!(error = %e, "a connection is not counted: the dial waits");
+            Budget::Late
+        }
+    }
+}
+
+/// Writes the pause that the table of the process holds for the host of `url` into the rows of that host in
+/// PostgreSQL at `at`, for collect (`Coordination::pause_url`), and returns its end; `None` when the table holds none.
+pub(crate) async fn write_pause<R>(
+    net: &Net<R>,
+    url: &RelayUrl,
+    at: SystemTime,
+) -> Option<SystemTime> {
+    let pause = net.table.paused(url)?;
+    let until = system_time(pause.until_ms);
+    let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
+    if let Err(e) = net.coordination.pause_url(url, at, until, wait).await {
+        tracing::warn!(error = %e, "the pause of a host is not written");
+    }
+    Some(until)
 }
 
 /// The write of `outcome` of an attempt at `at_ms` of a candidate that had `attempts` failed attempts before it;
