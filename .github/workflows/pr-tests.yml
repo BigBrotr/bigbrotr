@@ -22,7 +22,7 @@
 #   and several pull requests get a push in the same minutes: a third job would cost each of them about 130 s of a
 #   runner before its first test, and the trains wait in the same queue (DECISIONS.md, the row of this check).
 # - The result is the run "pr-tests" with its jobs: green when none of them is red. No job sums them: it would wait for
-#   a runner after the last test, up to 222 s on 2026-12-22. tools/merge-train reads the jobs, and the rule of dev
+#   a runner after the last test, up to 222 s. tools/merge-train reads the jobs, and the rule of dev
 #   asks only for the status gate/full. So a test job that hangs must fail, not end as cancelled: the timeout of its
 #   step fails it.
 # - No secret, and a token that only reads. Action tags and the version of nextest: as in ci.yml.

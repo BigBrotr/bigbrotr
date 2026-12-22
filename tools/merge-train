@@ -77,9 +77,9 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    train/<time>-<pid>-<n> (MERGE_TRAIN=1: tools/hooks/pre-push passes it with no fast gate), ci.yml starts on it by
    workflow_dispatch, and the conclusion of the run is the verdict: success is green, failure is red. Such a run has
    the test shares and checks: every test and check of tools/gate full. It has release-build only when the train
-   changes a file that the image build or the release tests are made of (ci.yml, job changed); the push run of dev
-   after the merge always has it. No cargo audit, no fuzz and no reporter issue (.github/workflows/ci.yml). The branch is deleted after the
-   run. The verdict comes from the jobs, and no job of the run sums them: it would wait for a runner. A step that
+   changes a file of the list in ci.yml (job changed); after the merge the newest push run of dev that no later push
+   cancels has it. No cargo audit, no fuzz and no reporter issue (.github/workflows/ci.yml). The branch is deleted
+   after the run. The verdict comes from the jobs, and no job of the run sums them: it would wait for a runner. A step that
    runs into its timeout-minutes fails its job (ci.yml: each long step has one), so a test that hangs is a red gate,
    not an outage. A cancelled run with a job that failed is red too.
    Red at the first red job: a run with a job that failed is red whatever its other jobs do, so the tool cancels it
@@ -130,16 +130,17 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    - dev alone is read, not run, when dev has a push run of ci.yml of that exact commit (push_run): that run has
      the jobs tests and checks on the same tree, or skips them because a green train run proved that tree (ci.yml,
      job changed). Each of them green or skipped so (train_green): dev alone is green, at once, also while its other
-     jobs run and when it is red by one of them (cargo audit, release-build). Red there: red, as a run of dev alone.
-     Still running: the tool reads it until those jobs or the run end, and never cancels it. No verdict from it (a newer push cancelled
-     it, no end in LIMIT seconds) or no such run: dev alone gets a run of its own, as before 2026-12-20. The gate
-     line says "(dev alone, its push run)".
+     jobs run and when it is red by one of them (cargo audit, release-build). When the red train failed in
+     release-build, that job of dev counts too: with a broken image on dev, no PR is dropped for it. Red there: red,
+     as a run of dev alone. Still running: the tool reads it until those jobs or the run end, and never cancels it.
+     No verdict from it (a newer push cancelled it, no end in LIMIT seconds) or no such run: dev alone gets a run of
+     its own, which always has release-build (ci.yml, job changed). The gate line says "(dev alone, its push run)".
    - The runner jobs. A run holds 7 runner jobs at a time (6 shares and checks) and the plan runs 20 (GitHub Free).
      With dev alone read, the round of a train of 2 PRs is 2 runs, 14 jobs: nothing waits. A larger train has a round
-     of up to RUNS runs, 42 jobs, and GitHub gives runners to the jobs in the order of their runs. The tool does not make that round smaller: a round of 3 groups names the group of the bad PR,
-     not the PR, and the next round costs the time of one more run. By a model of the 20 runners with the job
-     seconds of one hosted run (docs/spec/code.md#round-cost): a round of 6 runs takes 494 to 921 s, two rounds of
-     3 runs 988 s. Not measured on a real round.
+     of up to RUNS runs, 42 jobs, and GitHub gives runners to the jobs in the order of their runs. The
+     tool does not make that round smaller: a round of 3 groups names the group of the bad PR, not the PR, and the
+     next round costs the time of one more run. By a model of 20 free runners (docs/spec/code.md#round-cost): a round
+     of 6 runs takes 676 to 746 s, two rounds of 3 runs 746 s. Not measured on a real round.
    - The train without the last group starts first, and so on to the train without the first: of two trains that
      pass, the one with the older PRs merges, so the first runs to get runners are the ones that decide.
    - The round ends when it is decided (settled): no verdict of the runs that are left can change the train that
@@ -186,7 +187,7 @@ Tested by --self-test, in a temporary directory: the steps, the trust filter, th
 failure paths, the baseline of a red dev and the gh calls against a fake gh, which also plays hosted CI (a run of a branch is the test gate on
 its commit), and step 5 by a run of this tool with --owner. Not tested until a project runs it: GitHub itself.
 """
-import argparse, datetime, fcntl, functools, glob, itertools, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, datetime, fcntl, functools, glob, itertools, json, os, re, shutil, subprocess, sys, tempfile, textwrap, threading, time
 
 FIELDS = ("number,title,body,isDraft,headRefOid,createdAt,statusCheckRollup,closingIssuesReferences,comments,commits,files,changedFiles,"
           "author,isCrossRepository,state")
@@ -209,7 +210,7 @@ COUNTS = r" in \d+s, (\d+) tests(?:, (\d+) test-s)?(?:, (\d+) flaky)?"  # the la
 CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; not /tmp, which is RAM on this host
 BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
 POLL, START, LIMIT = 20, 180, 1800  # seconds: between two reads of a run; for a run to appear; for a run to end (its
-                                    # jobs stop themselves after 19 minutes: .github/workflows/ci.yml)
+                                    # jobs stop themselves after 28 minutes: .github/workflows/ci.yml)
 STUCK = 300               # seconds that a run may have no job. A run starts its first job (changed) 8 to 10 s after its
                           # start, also when every runner is taken: that job waits as a job. On 2026-12-20 the run
                           # 50659327882 had no job for 21 min 42 s (17:52:04Z to 18:13:46Z) with runners free, and then ran
@@ -373,20 +374,20 @@ def concluded(conclusion, jobs):
         return False if red_jobs(jobs) else None
     return {"success": True, "failure": False, "timed_out": False}.get(conclusion)
 
-def train_green(jobs):
-    """Each job of a push run of dev that every train run has too (TRAIN_JOBS) ended green, or was skipped by the job
-    changed: ci.yml skips them there only when a green train run proved the tree (with no green job changed, a skipped
-    job says nothing). Such a run is green for a train, also while its other jobs
-    run and when it is red by one of them (cargo audit, release-build)."""
-    told = any(j["name"] == "changed" and j.get("conclusion") == "success" for j in jobs or [])
-    fine = ("success", "skipped") if told else ("success",)
-    mine = [j for j in jobs or [] if j["name"].split()[0] in TRAIN_JOBS]  # "tests 2/4" is the job tests
-    return {j["name"].split()[0] for j in mine} == set(TRAIN_JOBS) and all(j.get("conclusion") in fine for j in mine)
-
-def gated(jobs):
-    """Each job of TRAIN_JOBS ran in this run, and ended green."""
-    return all([j.get("conclusion") for j in jobs or [] if j["name"].split()[0] == job] and
-               all(j.get("conclusion") == "success" for j in jobs if j["name"].split()[0] == job) for job in TRAIN_JOBS)
+def train_green(jobs, needs=TRAIN_JOBS, skips=False):
+    """Each job of `needs` ran in this hosted run and ended green, every share of it: "tests 2/6" is one of the 6 of the
+    job tests. Whatever its other jobs do: they may still run, or be red (cargo audit). skips: a push run of dev, where
+    ci.yml skips TRAIN_JOBS when a green train run proved the tree; skipped so is green too. The green job changed
+    says so: with none, a skipped job says nothing."""
+    skips = skips and any(j["name"] == "changed" and j.get("conclusion") == "success" for j in jobs or [])
+    for name in needs:
+        mine = {j["name"]: j.get("conclusion") for j in jobs or [] if j["name"].split()[0] == name}
+        shares = [int(n.rpartition("/")[2]) for n in mine if re.search(r" \d+/\d+$", n)]
+        if skips and name in TRAIN_JOBS and set(mine.values()) == {"skipped"}:
+            continue
+        if set(mine.values()) != {"success"} or len(mine) != max(shares, default=1):
+            return False
+    return True
 
 def push_run(commit):
     """The newest push run of ci.yml on dev of exactly this commit (its number), or None. It ran the jobs of a train
@@ -638,7 +639,7 @@ class NoVerdict(Exception):
     """Hosted CI gave no verdict on a commit, also after the runs of RETRY: the train ends."""
 
 def hosted(repo, asks, enough=None):
-    """Gate commits on hosted CI, all at the same time. asks: [(commit, what, push)]. Each commit is pushed as a branch
+    """Gate commits on hosted CI, all at the same time. asks: [(commit, what, push, needs)]. Each commit is pushed as a branch
     train/*, ci.yml starts on it, and the conclusion of the run is the verdict (concluded), when the run is of that
     commit; a run with no verdict starts again after each wait of RETRY. Each run that ends writes its gate line.
     Returns [(verdict, text, seconds)]: verdict True for green, False for red, None for no verdict from the last run
@@ -649,14 +650,17 @@ def hosted(repo, asks, enough=None):
     - Stuck. A run with no job after STUCK seconds is cancelled and a new run of the same commit starts at once; it
       counts as one of the runs of RETRY.
     - push: the number of a push run of dev of that commit (push_run). It is read in place of a run of its own, also
-      while it still runs, and never cancelled: green as soon as each of its jobs that every train run has is green
-      or skipped (train_green), red as any run. With no verdict from it (a newer push cancelled it), or no end in LIMIT
+      while it still runs, and never cancelled: green as soon as each job of needs is green or skipped (train_green),
+      red as any run. With no verdict from it (a newer push cancelled it), or no end in LIMIT
       seconds, the commit gets a run of its own.
+    - needs: for dev alone, the jobs whose result counts: TRAIN_JOBS, and release-build when the red train failed in
+      it. A run that is red only by another job is green. None, a train: every job of its run counts, and TRAIN_JOBS
+      must be there (GitHub gives "success" also to a run that skipped them).
     - enough(done): done is {the place of an ask: its result}, of the runs that ended. True: the runs that are left
       can change nothing; they are cancelled and give no verdict ("not needed")."""
     stamp_ = "%s-%d" % (datetime.datetime.now(datetime.timezone.utc).strftime("%m%dT%H%M%S"), os.getpid())
-    rows = [{"commit": c, "what": w, "tries": 0, "due": 0, "branch": None, "run": p, "push": bool(p), "cut": False, "out": None, "start": time.time()}
-            for c, w, p in asks]
+    rows = [{"commit": c, "what": w, "tries": 0, "due": 0, "branch": None, "run": p, "push": bool(p), "needs": n, "cut": False, "out": None, "start": time.time()}
+            for c, w, p, n in asks]
     named = lambda r: r["what"] + (", its push run" if r["push"] else "")
     def end(r, verdict, text, tests=None, flaky=0, seconds=0, wait=None):  # a run ended: its line; with no verdict, the next run or the end
         again = verdict is None and r["tries"] < len(RETRY)
@@ -692,18 +696,19 @@ def hosted(repo, asks, enough=None):
                 return time.time() - r["start"] > START and end(r, None, "no run of ci.yml on %s in %d s" % (r["branch"], START))
         state = gh_json("run", "view", str(r["run"]), "--json", "status,conclusion,url,jobs,headSha") or {}
         jobs, age = state.get("jobs"), time.time() - r["start"]
-        proved = r["push"] and train_green(jobs)  # whatever its other jobs do
-        if state.get("status") == "completed" or proved:
+        over = state.get("status") == "completed" and (jobs or state.get("conclusion") != "success")  # green with no job in the list: read it again
+        proved = r["needs"] and (over or r["push"]) and train_green(jobs, r["needs"], skips=r["push"])
+        if over or proved:
             conclusion = "success" if proved else state.get("conclusion")
             verdict, where = concluded(conclusion, jobs), "hosted run %s: " % (state.get("url") or r["run"])
-            if verdict and not r["push"] and not gated(jobs):  # a skipped job makes no run red on GitHub
-                return end(r, False, where + "green with no green job " + " and ".join(TRAIN_JOBS))
             if state.get("headSha") != r["commit"]:  # the verdict of another tree says nothing of this one
                 why = where + "it ran the commit %s, not %s" % (str(state.get("headSha"))[:9], r["commit"][:9])
                 return own(r, why) if r["push"] else end(r, None, why)
             if verdict is None:
                 why = where + "its conclusion is %s" % state.get("conclusion")
                 return own(r, why) if r["push"] else end(r, None, why)
+            if verdict and not proved and not train_green(jobs, skips=r["push"]):  # GitHub: a skipped job makes no run red
+                return end(r, False, where + "success, but not each share and checks ran in it")
             same = within(jobs, log_lines(r["run"], "--log-failed"), hosted.dev) if hosted.dev and not verdict else None
             if same is not None:  # red only as dev is: green for the train
                 log(repo, "baseline: run %d is red as dev is (#%d): %s" % (r["run"], hosted.dev["issue"], ", ".join(sorted(same))))
@@ -721,7 +726,7 @@ def hosted(repo, asks, enough=None):
         if jobs == [] and age > STUCK:  # GitHub answered, and the run has no job
             run("gh", "run", "cancel", str(r["run"]), check=False)
             return end(r, None, "hosted run %s had no job after %d s" % (r["run"], STUCK), wait=0)
-        if not r["cut"] and not hosted.dev and red_jobs(jobs):  # red, whatever the jobs left do
+        if not r["cut"] and not hosted.dev and any(name.split()[0] in (r["needs"] or [name.split()[0]]) for name in red_jobs(jobs)):  # red, whatever the jobs left do
             run("gh", "run", "cancel", str(r["run"]), check=False)
             r["cut"] = True  # it ends as cancelled, with its failed job: red (concluded)
         if age > LIMIT:
@@ -752,30 +757,30 @@ hosted.n = 0
 hosted.dev = None  # the baseline of the verdicts while hosted dev is red (place)
 
 def gates(repo, asks, enough=None):
-    """[(green, the end of the log, seconds)] for the asks [(commit, what, reuse, push)], on hosted CI at the same
-    time; green is None for no verdict. reuse: a tree of a train that passed before is green with no run. push and
-    enough: as in hosted; enough gets the place of each ask in asks."""
+    """[(green, the end of the log, seconds)] for the asks [(commit, what, reuse, push, needs)], on hosted CI at the
+    same time; green is None for no verdict. reuse: a tree of a train that passed before is green with no run. push,
+    needs and enough: as in hosted; enough gets the place of each ask in asks."""
     path = green_trees(repo)
     seen = open(path).read().split() if os.path.exists(path) else []
     trees, out = [git("rev-parse", a[0] + "^{tree}", cwd=repo) for a in asks], {}
-    for n, (commit, what, reuse, _) in enumerate(asks):
+    for n, (commit, what, reuse, _, _) in enumerate(asks):
         if reuse and trees[n] in seen:
             log(repo, "gate: green, tree seen before (%s)" % what)
             out[n] = (True, "", 0)
     todo = [n for n in range(len(asks)) if n not in out]
     ran = enough and (lambda done: enough({**out, **{todo[n]: o for n, o in done.items()}}))
-    out.update(zip(todo, hosted(repo, [(asks[n][0], asks[n][1], asks[n][3]) for n in todo], ran) if todo else []))
+    out.update(zip(todo, hosted(repo, [(asks[n][0], asks[n][1], *asks[n][3:]) for n in todo], ran) if todo else []))
     with open(path, "a") as f:
         f.writelines(trees[n] + "\n" for n in todo if out[n][0])
     return [out[n] for n in range(len(asks))]
 
-def gate(repo, wt, what, reuse=True, far=False):
+def gate(repo, wt, what, reuse=True, far=False, needs=None):
     """(green, the end of the log, seconds) of the commit of a worktree. far: on hosted CI (gates), and NoVerdict when
-    it gives none; else on this host. A tree of a train that passed before is green with no run; dev alone always
+    it gives none (needs: as in hosted); else on this host. A tree of a train that passed before is green with no run; dev alone always
     runs, because it asks whether a flaky test or the place of the gate turns a green tree red."""
     commit = git("rev-parse", "HEAD", cwd=wt)
     if far:
-        ok, text, secs = gates(repo, [(commit, what, reuse, None)])[0]
+        ok, text, secs = gates(repo, [(commit, what, reuse, None, needs)])[0]
         if ok is None:
             raise NoVerdict(what)
         return ok, text, secs
@@ -915,6 +920,8 @@ def build(repo, cars, drop, base, far=False):
         def rounds(cars, why):  # the failure path of a hosted train: rounds of runs at the same time (step 3)
             whole, names = tuple(range(len(cars))), lambda s: " ".join(cars[i]["name"] for i in s)
             known = {whole: (False, why)}
+            # dev alone answers for the jobs that a train has: for release-build only when this train is red by it
+            needs = TRAIN_JOBS + ("release-build",) * ("release-build" in re.search(r"failed jobs: (.*)|$", why).group(0))
             def ask(sets, what, early=False):  # gate, at the same time, the trains that are not known yet; one that does not apply is not gated
                 new = []
                 for s in dict.fromkeys(sets):
@@ -924,7 +931,7 @@ def build(repo, cars, drop, base, far=False):
                     have = {**known, **{new[n][0]: r[:2] for n, r in done.items() if r[0] is not None}}
                     return settled(have, [s for n, (s, _) in enumerate(new) if n not in done])
                 # dev alone: the push run of that commit of dev says it, when there is one; no run then
-                res = gates(repo, [(c, what(s) if s else "dev alone", bool(s), None if s else push_run(c)) for s, c in new], enough if early else None)
+                res = gates(repo, [(c, what(s) if s else "dev alone", bool(s), None if s else push_run(c), None if s else needs) for s, c in new], enough if early else None)
                 known.update((s, r[:2]) for (s, _), r in zip(new, res) if r[0] is not None)  # no verdict proves nothing
             train = whole
             while True:
@@ -938,7 +945,7 @@ def build(repo, cars, drop, base, far=False):
                     raise NoVerdict("dev alone")
                 if not known[()][0]:  # once more: a flaky test must not stop the run
                     git("reset", "--quiet", "--hard", base, cwd=wt)
-                    ok, text, _ = gate(repo, wt, "dev alone again", reuse=False, far=True)
+                    ok, text, _ = gate(repo, wt, "dev alone again", reuse=False, far=True, needs=needs)
                     if not ok:
                         return both(text, cars, why)
                     log(repo, "flaky: dev alone was red, then green; the train runs once more")
@@ -1101,7 +1108,7 @@ if a[:2] == ["pr", "list"] and "open" in a and os.path.exists(tmp + "/prs"):  # 
 if a[:2] == ["workflow", "run"]:  # hosted CI: a run of the branch; its conclusion is the test gate ($GATE) on the commit
     # the file hosted: a line for each run to come: "down" (ci.yml does not start), a conclusion, "timeout" (the step
     # of tests 1/4 ran into its timeout), "skipped" (a green run whose shares did not run), "other" (a green run of another commit), "stuck" (the run gets no job),
-    # "slowred" (the job tests 1/4 failed and the other jobs still run: the run ends when it is cancelled, or at its
+    # "image" (only release-build failed), "nojobs" (green, its first read with an empty job list), "slowred" (the job tests 1/4 failed and the other jobs still run: the run ends when it is cancelled, or at its
     # third read), or empty (the gate says)
     states = open(tmp + "/hosted").read().split("\n") if os.path.exists(tmp + "/hosted") else [""]
     open(tmp + "/hosted", "w").write("\n".join(states[1:]))
@@ -1150,11 +1157,12 @@ elif a[:2] == ["run", "view"]:
                                                                                      ", 1 flaky" if n == 5 and os.environ.get("FAKE_FLAKY") else "")
                       for j, n in (("tests 1/4", 7), ("tests 2/4", 5), ("checks", 0))))
     else:  # a step that ran into its timeout fails its job, and so the run
-        end = {"timeout": "failure", "other": "success", "skipped": "success"}.get(r["end"], r["end"])
+        end = {"timeout": "failure", "image": "failure", "other": "success", "skipped": "success", "nojobs": "success"}.get(r["end"], r["end"])
+        ends = {"tests 1/4": {"skipped": "skipped", "image": "success"}.get(r["end"], end), **dict.fromkeys(("tests 2/4", "tests 3/4", "tests 4/4", "checks"), "success" if end == "failure" else end)}
+        ends.update({"release-build": "failure"} if r["end"] == "image" else {})
         print(json.dumps({"status": "completed", "conclusion": end, "url": "https://github.com/o/r/actions/runs/" + a[2],
                           "headSha": "0" * 40 if r["end"] == "other" else r["sha"],
-                          "jobs": [{"name": "tests 1/4", "databaseId": 11, "conclusion": "skipped" if r["end"] == "skipped" else end},
-                                   {"name": "checks", "databaseId": 12, "conclusion": "success" if end == "failure" else end}]}))
+                          "jobs": [] if r["end"] == "nojobs" and reads < 2 else [{"name": j, "databaseId": 11 + n, "conclusion": c} for n, (j, c) in enumerate(ends.items())]}))
 if a[:2] == ["issue", "list"]:
     print(os.environ.get("FAKE_ISSUES", "[]"))
 if a[:2] == ["api", "--paginate"] and "/files" in a[2]:  # the pages of the files API, joined; FAKE_FILES "fail": an error
@@ -1678,6 +1686,10 @@ def self_test():
         to_come("skipped", "", "", "")
         code, text, made = far("u0")
         assert code == 0 and "gate: red in" in text.split("\n(")[0] and "merged: u0" not in text, text
+        print("--- a finished run whose job list is still empty is read again: green, with no second run")
+        to_come("nojobs")
+        code, text, made = far("u0")
+        assert code == 0 and "merged: u0;" in text and "gate: red" not in text and runs(made) == 1, text
         print("--- a hang on dev itself: dev alone is red twice, nothing is dropped; a run of another commit than the train gives no verdict")
         branches(("u1", "u1.txt"), ("u2", "u2.txt"))
         to_come("timeout", "timeout", "timeout")  # the train, dev alone, dev alone again
@@ -1725,13 +1737,27 @@ def self_test():
         assert "github.ref == 'refs/heads/dev' || " + on_train in filed.split("\n")[0] and "continue-on-error: true" in filed and "flaky: $test" in filed, "each share files its flaky tests, for dev and a train"
         assert all("failed_%s: ${{ steps.failed.outputs.failed_%s }}" % (n, n) in job("tests") for n in re.search(r"part: \[(.*)\]", job("tests")).group(1).split(", ")), "each share gives its failed tests to the job report"
         assert not re.search(r"^  gate:", yml, re.M), "no job sums the others: it would wait for a runner"
-        assert all(re.search(r"^        timeout-minutes: \d+$", job(j), re.M) for j in TRAIN_JOBS), "a hang fails its step, and so its job"
+        limits = lambda name, deep: [int(n) for n in re.findall(r"^ {%d}timeout-minutes: (\d+)" % deep, job(name), re.M)]  # 4: the job, 8: its steps
+        for j in TRAIN_JOBS + ("release-build",):
+            assert limits(j, 8) and limits(j, 4)[0] > sum(limits(j, 8)), "%s: the limit of a step fails the job; the limit of the job would cancel it first" % j
+            for step in re.split(r"^      - ", job(j), flags=re.M)[1:]:
+                assert "timeout-minutes:" in step or not re.search("cargo |docker compose|until |tools/gate tests|tools/gate checks", re.sub("#.*", "", step)), "%s: a long step with no limit:\n%s" % (j, step)
+        lists = re.findall(r"-e '([^']+)'", job("changed"))  # the paths that keep release-build in a train
+        built = lambda path: any(re.search(p, path) for p in lists)
+        assert all(map(built, ("Dockerfile", ".dockerignore", "Cargo.lock", "crates/store/Cargo.toml", "crates/x/build.rs", ".cargo/config.toml", "config/ci-loopback.toml",
+                               "migrations/clickhouse/0001.sql", "crates/net/src/dial.rs", "crates/bigbrotr/tests/deploy/release.rs", ".github/workflows/ci.yml"))), lists
+        assert not any(map(built, ("docs/spec/code.md", "crates/store/src/lib.rs", "crates/net/tests/dial.rs", "tools/gate"))), lists
+        script = textwrap.dedent(job("changed").split("        run: |\n")[1])
+        for files, says in (("", "true"), ("Dockerfile", "true"), ("docs/a.md", "false"), ("docs/a.md\ncrates/net/src/dial.rs", "true")):
+            out = run("bash", "-c", 'gh() { printf "%s" "$FILES"; }\n' + script, check=False, env=dict(
+                os.environ, FILES=files, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/train/x", GITHUB_SHA="0", GH_REPO="o/r", GITHUB_OUTPUT="/dev/null")).stdout
+            assert "release=%s\n" % says in out and "tests=true\n" in out, "a train that changes %r (none: dev alone)\n%s" % (files, out)
         assert all("needs.changed.outputs.tests != 'false'" == when(j) for j in TRAIN_JOBS) and when("release-build") == "needs.changed.outputs.release != 'false'", "the jobs that a run may skip"
         assert when("caches") == "github.event_name == 'push'" and "save-if: false" in job("tests") and "save-if: false" in job("checks"), "one job saves the caches"
         reported = re.search(r"^    needs: \[(.*)\]$", job("report"), re.M).group(1).split(", ")
         assert all(re.search(r"^  %s:$" % j, yml, re.M) and j in reported for j in TRAIN_JOBS), "each job of TRAIN_JOBS has its reporter issue"
         print("--- a cancelled run with a job that failed is red; a run that a newer push cancelled has no verdict")
-        names = ("changed", "tests 1/4", "tests 2/4", "checks", "release-build", "long", "report")
+        names = ("changed", "tests 1/4", "tests 2/4", "tests 3/4", "tests 4/4", "checks", "release-build", "long", "report")
         def shape(end, failed):  # the jobs of a push run, as GitHub gives them. cancelled: by a newer push, so every job is
             # (the runs 50598920826 and 50491503377 of dev)
             ends = {"success": {}, "failure": dict.fromkeys(failed, "failure"), "cancelled": dict.fromkeys(names, "cancelled")}[end]
@@ -1898,10 +1924,27 @@ def self_test():
         code, text, made = far("v3", "v4")
         assert code == 0 and "merged: v3;" in text and "dropped v4" in text and runs(made) == 3 and "(dev alone, its push run), run 900" in text, text
         assert train_green(shape("failure", ("long",))) and not train_green(shape("failure", ("checks",))) and not train_green(shape("cancelled", ()))
-        assert train_green(shape("failure", ("release-build",))) and not train_green([{"name": "tests 1/4", "conclusion": "success"}]), "red by release-build: green for a train; no job checks: not green"
+        by_image, whole = shape("failure", ("release-build",)), shape("success", ())
+        assert train_green(by_image) and not train_green(by_image, TRAIN_JOBS + ("release-build",)), "red by release-build: red only for a train that is red by it"
+        assert train_green(whole) and not any(train_green([j for j in whole if j["name"] != gone]) for gone in ("tests 3/4", "tests 4/4", "checks")), "3 of 4 shares, or no checks: not green"
         proved = lambda end: [dict(j, conclusion="skipped") if j["name"].split()[0] in TRAIN_JOBS else j for j in shape(end, ("release-build",))]
-        assert train_green(proved("success")) and train_green(proved("failure")), "a green train run proved the tree: the push run skips its tests and checks"
-        assert not train_green(proved("cancelled")), "cancelled before the job changed said so: the skipped jobs prove nothing"
+        assert not train_green(proved("success")) and train_green(proved("success"), skips=True) and train_green(proved("failure"), skips=True), "a green train run proved the tree: the push run skips its tests and checks"
+        assert not train_green(proved("cancelled"), skips=True), "cancelled before the job changed said so: the skipped jobs prove nothing"
+        print("--- a train red by release-build: the push run of dev answers for release-build too; red there: no PR is dropped")
+        branches(("im1", "im1.txt"), ("im2", "im2.txt"))
+        for over in (True, False):
+            pushed_dev(*("failure", ("release-build",)) if over else ("success",), **{} if over else {"status": "in_progress"})
+            dev = json.loads(os.environ["FAKE_DEV"])
+            if not over:  # its tests are green, its image build still runs: not green yet; with no end in LIMIT seconds, a run of its own
+                dev["jobs"]["900"] = [dict(j, conclusion=None if j["name"] == "release-build" else "success") for j in shape("success", ())]
+            os.environ["FAKE_DEV"] = json.dumps(dev)
+            to_come(*["image"] * 6)
+            LIMIT = 1800 if over else -1
+            code, text, made = far("im1", "im2")
+            LIMIT = 1800
+            assert code == 0 and not re.search("merged|dropped", text) and " (dev alone again), run" in text, text
+            assert re.search(r"gate: red in \d+s \(dev alone, its push run\), run 900\n" if over else "dev alone: the push run 900 did not end in -1 s; a run of its own\n", text), text
+        to_come("")
         branches(("v9", "v9.txt"), ("v10", "BAD"))
         pushed_dev("success", status="in_progress")
         dev = json.loads(os.environ["FAKE_DEV"])  # the push run of a proved tree: its image build still runs

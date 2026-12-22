@@ -204,9 +204,7 @@ fast() {
 # starts it itself when it is not up, and nextest runs each test in a process of its own: two "docker compose up" of
 # a service that is not there both create its container, and all but one fail with "Conflict. The container name is
 # already in use" (measured with 8 at once, Docker Compose 5.8.1: 7 of 8 failed, in each of 3 rounds). With the
-# service up, 8 at once all end 0 (measured on 2026-12-20). So the backup tests need no test group: until 2026-12-20
-# the group s3-start ran them one at a time, 2147 s of the 2371 s of a full gate on a busy host, and in a hosted
-# share 345 to 484 s, where the whole ops test binary took 129 s under cargo test.
+# service up, 8 at once all end 0. So the backup tests need no test group.
 ENGINES="clickhouse postgres s3"
 start_engines() {
   up_log=$(mktemp)
@@ -260,11 +258,8 @@ prune() {
 # WEIGHTS: the test seconds of each unit on a hosted runner (4 cores), every test of the unit summed, under nextest at
 # 8 tests at a time, those of 5 s or more; tools/gate weights prints them from a log (cat the logs of the share jobs
 # into one). A unit not listed weighs 1. A share takes about its weight / 8 seconds, and at least the seconds of its
-# slowest test. Here: the run 51112959930 (2026-12-22). With the weights before it the shares took 106, 218, 274 and
-# 467 s: units grew (collect, the unit tests of bigbrotr) and deploy fell from 482 to 208 test seconds.
-# Take the weights from a hosted run: those of 2026-12-17 came from a busy local host and put chain at 659 s against
-# 74 s hosted, so share 4 took 484 s and share 1 145 s. Until 2026-12-20 a weight was the seconds of the test binary
-# under cargo test, and went stale as a binary grew (deploy: weight 13, 103 to 177 s).
+# slowest test. Here: the run 51112959930. Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
+# hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s.
 # Not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
 # 471, 521 and 612 s (runs 50662873293, 50664081215 and 50665471100: by position, by position, by a hash of the test
 # name) against 444 and 435 s by test binary (runs 50661960866 and 50667027669). Each share then builds every test
@@ -569,8 +564,6 @@ passed() {
 # these: one retry of a test that failed, and a test that passes it is flaky and named (docs/spec/code.md#flaky),
 # no test left out by a default filter, the profile, the tests at a time, the lines that name each test and each
 # flaky test.
-# The shares ran under cargo test until 2026-12-20: with no test groups, so the tests of one binary that change the
-# state of the whole server ran beside each other, and with no retry, so a flaky test was a red run with no name.
 # The time of one test (docs/spec/code.md#test-budget). BUDGET: the seconds that one test may take on a hosted runner;
 # a test over it is counted and named (units budget), never red for it. HARD: BUDGET x PERIODS seconds, the hard limit
 # on hosted CI: nextest names a test SLOW at each BUDGET seconds and stops it at HARD ("TMT", "1 timed out" in the
@@ -626,9 +619,8 @@ full() {
 # JSON. After fast every unit of it is fresh, so cargo compiles nothing and names each target: 0.3 s for the 92
 # test targets on the development host, 0.1 s on a hosted runner (2026-12-20). Each "compiler-artifact" message of a
 # target that cargo compiles as a test ("profile": {"test": true}) is one test target.
-# Until 2026-12-20 the list came from cargo test --no-run: fresh after the tests of full, but in checks, whose
-# cache holds clippy artefacts and no test build, a cold build of every test binary only for the list: 193 to 248 s
-# of a job of 256 to 437 s (hosted runs of 2026-12-19 and 2026-12-20); with the new list the job took 155 s.
+# Not from cargo test --no-run: in checks, whose cache holds clippy artefacts and no test build, that is a cold build
+# of every test binary only for the list, 193 to 248 s.
 covered() {
   built=$(mktemp)
   cargo clippy --workspace --tests --locked --message-format=json -- -D warnings > "$built"
@@ -662,7 +654,7 @@ share() {
 
 # The checks of full after the tests: those that need no engine. The tools change with no owner step at stakes normal:
 # their self-tests are part of the gate. The self-tests run SELF_TESTS at a time: most of their time is waits, so on a
-# hosted runner they take 23 s, the time of the longest one, against 79 s one after another (2026-12-22).
+# hosted runner they take 23 s, the time of the longest one, against 79 s one after another.
 SELF_TESTS=6
 rest() {
   python3 tools/profile --check --offline

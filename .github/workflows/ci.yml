@@ -8,12 +8,12 @@
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
 #   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests and checks, so every test and check of
-#   tools/gate full. It has the job release-build only when the train changes a file that the
-#   image build or the release tests are made of (job "changed"): the job takes longer than any share, and the push
-#   run of dev always has it. It has no job long (a new advisory is no fault of a PR), no fuzz, no artefact, no image
-#   push, no cache save and no reporter issue of a failed job (the issue of a flaky test: yes). Each branch is its
-#   own concurrency group and a workflow_dispatch run cancels nothing: a train run and the push run of dev do not
-#   cancel each other.
+#   tools/gate full. It has the job release-build only when the train changes a file of the
+#   list of the job "changed": the job takes longer than any share. A push run of dev has it, so the newest push run
+#   that no later push cancels shows an image that a train broke. It has no job long (a new advisory is no fault of a
+#   PR), no fuzz, no artefact, no image push, no cache save and no reporter issue of a failed job (the issue of a
+#   flaky test: yes). Each branch is its own concurrency group and a workflow_dispatch run cancels nothing: a train
+#   run and the push run of dev do not cancel each other.
 # - The full gate in parallel jobs (docs/spec/code.md#ci): "tests", a matrix of N shares of the test binaries
 #   (tools/gate tests --part I/N, each on its own runner and engines; N is the length of the list part, and lives
 #   only here), and "checks" (tools/gate checks: full without the tests; it builds no test binary).
@@ -27,11 +27,10 @@
 # - The time of the tests (docs/spec/code.md#test-budget): on a runner tools/gate stops a test at 240 s, and that
 #   test has failed; each share prints its test seconds and its 10 slowest tests before its last line.
 # - A push run cancels the push run before it on dev (concurrency group, cancel-in-progress). The merge train
-#   merges its PRs one by one, so a train of N gave N runs at once, and their jobs queued for runners: the run of
-#   376d4286 took 655 s for about 450 s of work, over the v0.1 criterion (under 600 s from the start of the run,
-#   tests/acceptance/v0.1-ci.sh), and the run capped trains at 3 PRs for it. The train gated its tip in full, so
-#   only the tip needs the hosted run; a cancelled run is no green run and does not count (--status success).
-#   Never queue instead of cancel: a run that waits for another fails the criterion (717 s and 824 s measured).
+#   merges its PRs one by one, so a train of N is N pushes at once, and their jobs would wait for each other's
+#   runners. The train gated its tip in full, so only the tip needs the hosted run; a cancelled run is no green run
+#   and does not count (--status success). Never queue instead of cancel: a run that waits for another fails the v0.1
+#   criterion (under 600 s from the start of the run, tests/acceptance/v0.1-ci.sh; 717 s and 824 s measured).
 # - Nightly: the same jobs only when the head of dev has no green push run (job "changed"), and always
 #   the fuzz targets, one job per target. By hand, on one branch that is not train/*: gh workflow run ci.yml
 #   --ref BRANCH (every job, and the fuzz targets)
@@ -77,8 +76,13 @@ jobs:
   # What the run has to do. An answer that GitHub does not give means the job runs: never less by doubt.
   # - run: false for a scheduled run whose commit has a green push run: it repeats nothing.
   # - tests: false for a push run whose tree is the tree of a green train run: the jobs tests and checks passed on it.
-  # - release: false for a train that changes no file of the image build or of the release tests. The compare of GitHub
-  #   names at most 300 files: a train with so many has the job.
+  # - release: false for a train that changes no file of the list below: what the image is built with, what the job
+  #   reads, and the sources of the dial guard, whose rule in a release build no other job checks. The other sources of
+  #   the crates are left out by choice, although the image is built from them: they change in almost every train, and
+  #   the shares compile and test them. What only the image can show there (an include_str! of a file that the
+  #   Dockerfile does not copy, code of a release build alone) turns the push run of dev red after the merge. A train
+  #   with no changed file is dev alone, which a red train asks for: it has the job. The compare of GitHub names at
+  #   most 300 files: a train with so many has the job.
   changed:
     runs-on: ubuntu-latest
     timeout-minutes: 1
@@ -108,9 +112,9 @@ jobs:
               done ;;
             *" refs/heads/train/"*)
               files=$(gh api "repos/$GH_REPO/compare/dev...$GITHUB_SHA" --jq '.files[] | .filename, .previous_filename // empty') || files=Dockerfile
-              [ "$(echo "$files" | wc -l)" -ge 300 ] || echo "$files" | grep -E \
-                -e '^(Dockerfile|Cargo\.lock|rust-toolchain\.toml|compose\.yaml|config/ci-loopback\.toml|\.github/workflows/ci\.yml)$' \
-                -e '^(\.cargo|crates/bigbrotr/tests/deploy)/' -e '(^|/)(Cargo\.toml|build\.rs)$' || release=false ;;
+              [ -z "$files" ] || [ "$(echo "$files" | wc -l)" -ge 300 ] || echo "$files" | grep -E \
+                -e '^(Dockerfile|\.dockerignore|Cargo\.lock|rust-toolchain\.toml|compose\.yaml|\.github/workflows/ci\.yml)$' \
+                -e '^(\.cargo|config|migrations|crates/net/src|crates/bigbrotr/tests/deploy)/' -e '(^|/)(Cargo\.toml|build\.rs)$' || release=false ;;
           esac
           printf '%s\n' "run=$run" "tests=$tests" "release=$release" | tee -a "$GITHUB_OUTPUT"
 
@@ -191,11 +195,7 @@ jobs:
             fi
           done
 
-  # timeout-minutes: 1.5 x the estimate of a slow runner with a cold clippy and the design check: about 400 s
-  # (PR #1550) and 92 to 127 s (runs 50470296330 and 50470293182, 2026-12-19, where that check ran because the
-  # checkout had no origin/dev: the step below). The job builds no test binary: until 2026-12-20 the check of the
-  # shares built every one of them cold, 191 to 248 s of 256 to 437 s (tools/gate, covered). Measured with no test
-  # build and no design check: 155 s (run 50682052100).
+  # It builds no test binary: 124 to 155 s; about 400 s on a slow runner with a cold clippy and the design check.
   checks:
     needs: changed
     if: needs.changed.outputs.tests != 'false'
@@ -258,15 +258,13 @@ jobs:
   # The build runs in the background from the first step. Its last part compiles one crate on one core (the binary,
   # codegen-units = 1 and LTO: 240 to 270 s of 325 to 421 s), with three cores idle: beside that part run the restore
   # of the cargo cache, the build of the test binary of the release tests and the start of the engines of the loopback
-  # check. After the image the release tests and the loopback check run at the same time. Until 2026-12-20 these
-  # steps ran one after another after the image: 100 to 124 s.
+  # check. After the image the release tests and the loopback check run at the same time.
   release-build:
     needs: changed
     if: needs.changed.outputs.release != 'false'
     runs-on: ubuntu-latest
-    # 1.5 x the slowest run seen: 542 s (the push run 50676609356, 2026-12-20, with the steps in a row; 459 s with
-    # the same image build of 421 s and the steps beside it, run 50680845534).
-    timeout-minutes: 14
+    # Above the sum of the limits of its steps, so that a step that hangs fails the job. The slowest run seen: 602 s.
+    timeout-minutes: 28
     env:
       IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}
     steps:
@@ -279,9 +277,9 @@ jobs:
           echo $! > "$RUNNER_TEMP/image.pid"
       # The crates before the last one compile on every core, so the steps below would only slow them. The line
       # "Compiling bigbrotr v" is the start of the last crate. If cargo no longer prints it, this step ends with the
-      # build, and the steps below run after the image, as they did before: slower, never wrong.
+      # build, and the steps below run after the image: slower, never wrong.
       - name: Wait for the part of the image build that leaves three cores idle (the last crate)
-        timeout-minutes: 10
+        timeout-minutes: 5
         run: |
           until grep -q ' Compiling bigbrotr v' "$RUNNER_TEMP/image.log" 2> /dev/null || [ -e "$RUNNER_TEMP/image.rc" ]; do sleep 2; done
           tail -n 3 "$RUNNER_TEMP/image.log"
@@ -291,6 +289,7 @@ jobs:
           shared-key: workspace-${{ hashFiles('Cargo.toml') }}
           save-if: false
       - name: Beside the image build, the test binary of the release tests and the engines of the loopback check
+        timeout-minutes: 8                    # 47 s with a warm cache; a new Cargo.toml has none: a cold build
         run: |
           docker compose up -d --wait clickhouse postgres > "$RUNNER_TEMP/engines.log" 2>&1 &
           engines=$!
@@ -317,6 +316,7 @@ jobs:
       # the test-dial rule, and on the host network a test-dial build also logged blocked-address (#1411). The full
       # gate builds no release binary, so this is the only place for the check.
       - name: The release tests; the release image refuses a relay that resolves to loopback, and a literal loopback URL
+        timeout-minutes: 4
         env:
           DB: bigbrotr
           RELEASE_IMAGE: ${{ env.IMAGE }}
