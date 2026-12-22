@@ -1019,7 +1019,7 @@ async fn outage_drill() {
 
 // Property: a relay that is `up` and whose check failed in an outage of this host is not checked again while the probes
 // fail, and is checked once more in the first round that a passed probe starts, before its next check point; from then
-// on it has its cadence. Source of truth: docs/spec/census.md#canary ("When"), #cadence (every 30 min); the times
+// on it has its cadence. Source of truth: docs/spec/census.md#canary ("Checks taken back"), #cadence (every 30 min); the times
 // worked out here, the rows read with SQL.
 #[tokio::test]
 async fn due_again_after_an_outage() {

@@ -169,7 +169,8 @@ async fn two_hours(relays: usize, dead: usize, ips: &[IpAddr], families: &str) {
     let net = Server::spawn(replay(relays, Vec::new())).await.unwrap();
     let mut routes = Vec::new();
     if ips.iter().any(IpAddr::is_ipv6) {
-        for i in 0..relays {
+        // A stopped relay answers over no family.
+        for i in dead..relays {
             routes.push(Route6::open(net.addr(i).port()).await);
         }
     }
@@ -225,11 +226,18 @@ async fn a_short_list_with_a_dead_relay() {
     Box::pin(two_hours(3, 1, &[V4], "v4")).await;
 }
 
-// Property: the same for three relays with an address of each family: each round has both families, though a dial that
-// finds IPv6 says nothing of IPv4. Source of truth: docs/spec/census.md#canary ("Per family"), #pace (rule 2).
+// Property: the same for relays with an address of each family. Three give each round both families, though a dial that
+// finds IPv6 says nothing of IPv4. Two of which one stopped give it IPv6 alone: the one that answers is not asked a
+// second time, over IPv4, as its hour has 12 probes. Source of truth: docs/spec/census.md#canary ("Per family"), #pace
+// (rule 2).
 #[tokio::test]
 async fn a_list_of_three_on_both_families() {
     Box::pin(two_hours(3, 0, &[V6, V4], "v4v6")).await;
+}
+
+#[tokio::test]
+async fn a_list_of_two_on_both_families_with_a_dead_relay() {
+    Box::pin(two_hours(2, 1, &[V6, V4], "v6")).await;
 }
 
 /// `families` of each stored round.
@@ -400,6 +408,47 @@ async fn a_relay_at_its_ceiling_is_left_out() {
     w.stop().await;
     let of: Vec<String> = rounds(&w).await.into_iter().map(|r| r.2).collect();
     assert_eq!(of, ["ok", "unknown", "ok"]);
+}
+
+// Property: a canary relay that takes the `REQ` and never answers is judged as any relay, though each probe that it
+// starts fails, as the next relay stopped: its `open` in such a probe is no result, so the round checks it at its check
+// point, and once more in the next round that a passed probe starts, where the failure counts. Source of truth:
+// docs/spec/census.md#canary ("Canary probe": no second check for a relay that has its result, "Checks taken back"),
+// #health-evidence (no valid answer to the `REQ`: `failed`); the connections that the relay counted and the rows read
+// with SQL.
+#[tokio::test]
+async fn a_silent_canary_relay_is_judged() {
+    let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    let mut w = World::new().await;
+    let mut relays = Vec::new();
+    // The probes at the ends of rounds 1, 4 and 7 start with relay 0, and its check point is in round 5.
+    for (i, slot) in [(0, 4), (1, 2), (2, 2)] {
+        let of = url(&net, i, &format!("list{i}.test"));
+        relays.push(w.relay(&of, slot, T0 - MIN).await);
+    }
+    let urls: Vec<RelayUrl> = relays.iter().map(|r| canonical(&r.url).unwrap()).collect();
+    let hosts = w.hosts.clone();
+    w.canary = Some(Canary::new(&urls, &[], Box::new(move || Ok(hosts.clone()))));
+    w.start().await;
+    for k in 1..=3 {
+        w.judge(T0 + k * SLICE_MS).await;
+    }
+    let silent = &relays[0];
+    assert_eq!(w.health(silent).await.1, "up");
+    net.set_hostile(0, Some(Hostile::NoEose)).unwrap();
+    net.kill(1).await;
+    let before = upgrades(&net, 1)[0];
+    w.judge_silent(T0 + 4 * SLICE_MS, silent).await;
+    // The probe, then the check of the round that it starts.
+    assert_eq!(upgrades(&net, 1)[0], before + 2);
+    // Round 5 does not judge the relay: the probe that started it failed.
+    w.judge_silent(T0 + 5 * SLICE_MS, silent).await;
+    assert_eq!(w.health(silent).await.1, "up");
+    w.judge(T0 + 6 * SLICE_MS).await;
+    assert_eq!(w.health(silent).await.1, "flaky");
+    w.stop().await;
+    let of: Vec<String> = rounds(&w).await.into_iter().map(|r| r.2).collect();
+    assert_eq!(of, ["ok", "ok", "ok", "unknown", "ok", "ok"]);
 }
 
 // Property: a list whose URLs are all on one host gives each round a verdict when one of them stopped and another one
