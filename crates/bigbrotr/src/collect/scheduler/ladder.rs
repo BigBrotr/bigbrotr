@@ -283,6 +283,7 @@ mod tests {
                 open: open.clone(),
                 credit: 1 << 30,
                 slots,
+                nip77: true,
                 memory: u64::MAX,
                 density: Vec::new(),
             };
@@ -482,6 +483,7 @@ mod tests {
             open: Vec::new(),
             credit: 1,
             slots: 1,
+            nip77: true,
             memory: u64::MAX,
             density: Vec::new(),
         };
