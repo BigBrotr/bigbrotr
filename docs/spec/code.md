@@ -267,7 +267,7 @@ pub mod permit {
     pub struct Credit;   // set by the governor every 10 s
 }
 /// "The relay refused us": HTTP 429 or 403 on the upgrade, 503 with Retry-After (without it: a failed round),
-/// CLOSED rate-limited:, a rate NOTICE.
+/// CLOSED rate-limited:, CLOSED blocked: to the live REQ or to the census read, a rate NOTICE.
 /// One class for collect and census; it sets a per-host pause and never changes health.
 pub mod refusal { pub enum Refusal { Http(u16), ClosedRateLimited, ClosedBlocked, Notice } pub struct Pause { pub until_ms: i64, pub wait_s: u32 } }  // wait_s: refused_wait
 /// Every id form a person pastes: hex, note1, nevent1, npub1, nprofile1, naddr1, kind:pubkey:d.

@@ -579,10 +579,10 @@ SETTINGS storage_policy = 'derived';
 CREATE TABLE bigbrotr.imports (
   id        UInt16 CODEC(LZ4),             -- the src value of its sightings; PostgreSQL sequence import_id, never reused
   job       UInt64 CODEC(LZ4),             -- the PostgreSQL job id (job name import:<id>)
-  source    String CODEC(LZ4),             -- e.g. 'jsonl:v0l-2026-03', 'export:<instance>'
+  source    String CODEC(LZ4),             -- e.g. 'jsonl:v0l-2026-03', 'export:<name>'
   format    Enum8('jsonl' = 1, 'export' = 2) CODEC(LZ4),
   relay     UInt32 CODEC(LZ4),             -- pseudo relay of the source; 0 if every row names a real address
-  alias_map String CODEC(LZ4),             -- name of the alias decisions the import brought (e.g. 'export:<instance>:canon-14'), '' if none
+  alias_map String CODEC(LZ4),             -- name of the alias decisions the import brought (e.g. 'export:<name>:canon-14'), '' if none
   started   DateTime64(3) CODEC(LZ4),
   ended     DateTime64(3) CODEC(LZ4),
   events    UInt64 CODEC(LZ4),
