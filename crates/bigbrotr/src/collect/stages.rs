@@ -4,8 +4,8 @@
 //!
 //! One `Tally` per process; its clones share it. Each part of collect tells it what only that part sees:
 //!
-//! - the admission stage: each copy it sends to the chain, with how the dedupe map decided it (`Tally::copy`), and
-//!   the copies that wait in it (`Tally::queue`);
+//! - the admission stage: each live copy it takes (`Tally::live`), each copy it sends to the chain, with how the dedupe
+//!   map decided it (`Tally::copy`), and the copies that wait in it (`Tally::queue`);
 //! - the governor flow: each acknowledged epoch, with its W and its slowest locator step (`Tally::ack`);
 //! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
 //!   the plan (docs/spec/collect.md#history-asks), with the hosts whose pause holds one (`Tally::history`); the
@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bigbrotr_core::doc::{CollectRelays, Ingest};
 use bigbrotr_core::relay_state::REFUSES_MS;
-use bigbrotr_core::{Method, RelayId, Window};
+use bigbrotr_core::{RelayId, Window};
 
 use super::rows::Seen;
 use super::scheduler::plan::partition;
@@ -159,7 +159,7 @@ struct Inner {
 /// start of the process.
 #[derive(Default)]
 struct Run {
-    /// Live copies sent to the chain that no acknowledged W covers yet, by receive time.
+    /// Live copies that no acknowledged W covers yet, by receive time.
     live_waiting: BTreeMap<i64, u64>,
     queue: Queue,
     history: BTreeSet<RelayId>,
@@ -332,10 +332,26 @@ impl Tally {
         self.clone()
     }
 
-    /// A copy received at `recv_ms` by `method` that the stage sends to the chain at `now_ms`, decided by `how`. A live
-    /// copy waits for the first acknowledged W at or after its receive time; the stage tells the copy before it sends
-    /// the W that covers it, so no acknowledgement comes first.
-    pub(super) fn copy(&self, now_ms: i64, recv_ms: i64, method: Method, how: Decided) {
+    /// A live copy received at `recv_ms`, told as the stage takes it: it waits for the first acknowledged W at or after
+    /// its receive time, also while the stage holds it for a fallback read. The stage sends no such W before the copy, so
+    /// no acknowledgement comes first.
+    pub(super) fn live(&self, recv_ms: i64) {
+        *self.inner().run.live_waiting.entry(recv_ms).or_default() += 1;
+    }
+
+    /// The lag of the stage `record` at `at_ms`, in seconds (docs/spec/flow.md#metrics): the age of the oldest live copy
+    /// that no acknowledged W covers yet; 0 with none. The `live_p95_s` of the summary is of the copies acknowledged in
+    /// the last minute, so it is 0 while an epoch is held for longer.
+    pub(super) fn live_lag_s(&self, at_ms: i64) -> f64 {
+        self.inner()
+            .run
+            .live_waiting
+            .first_key_value()
+            .map_or(0.0, |(recv_ms, _)| float(lag(*recv_ms, at_ms)) / 1000.0)
+    }
+
+    /// A copy received at `recv_ms` that the stage sends to the chain at `now_ms`, decided by `how`.
+    pub(super) fn copy(&self, now_ms: i64, recv_ms: i64, how: Decided) {
         let mut t = self.inner();
         t.copies_total += 1;
         t.copies.add(now_ms, 1);
@@ -351,9 +367,6 @@ impl Tally {
             }
         }
         t.admit.add(now_ms, lag(recv_ms, now_ms), 1);
-        if method == Method::Live {
-            *t.run.live_waiting.entry(recv_ms).or_default() += 1;
-        }
     }
 
     /// The copies that wait in the stage now.
@@ -719,8 +732,9 @@ mod tests {
             (base + 4_100, base + 5_000),
         ];
         for r in &recv {
-            t.copy(r + 5, *r, Method::Live, Decided::Map);
-            t.copy(r + 5, r - 50_000, Method::Req, Decided::New);
+            t.live(*r);
+            t.copy(r + 5, *r, Decided::Map);
+            t.copy(r + 5, r - 50_000, Decided::New);
         }
         for (at, w) in acks {
             t.ack(at, w, 40);
@@ -756,13 +770,15 @@ mod tests {
         let base = 1_700_000_100_000;
         for i in 0..100 {
             let r = base + 50_000 + i * 10;
-            t.copy(r + 5, r, Method::Live, Decided::Map);
+            t.live(r);
+            t.copy(r + 5, r, Decided::Map);
         }
         t.ack(base + 52_000, base + 51_500, 40);
         // The tail of the clean stop, and the state of the stage and of the runner at that stop.
         for i in 0..20 {
             let r = base + 59_000 + i;
-            t.copy(r + 5, r, Method::Live, Decided::Map);
+            t.live(r);
+            t.copy(r + 5, r, Decided::Map);
         }
         t.queue(Queue {
             fallback: 3,
@@ -785,7 +801,8 @@ mod tests {
         let next = t.next_run();
         let recv: Vec<i64> = (0..100).map(|i| base + 189_000 + i * 10).collect();
         for r in &recv {
-            next.copy(r + 5, *r, Method::Live, Decided::Map);
+            next.live(*r);
+            next.copy(r + 5, *r, Decided::Map);
         }
         next.ack(base + 191_000, base + 190_000, 40);
         let lags: Vec<i64> = recv.iter().map(|r| base + 191_000 - r).collect();
@@ -835,7 +852,7 @@ mod tests {
             (Decided::Unchecked, 1),
         ] {
             for _ in 0..n {
-                t.copy(now, now - 3, Method::Live, how);
+                t.copy(now, now - 3, how);
             }
         }
         let c = t.collect(now + 1_000, &Reading::default());
@@ -925,7 +942,7 @@ mod tests {
         let real = k * 10_000 + k % 7;
         let wall = since + real + ahead;
         for _ in 0..10 {
-            t.copy(wall, wall - lag_ms, Method::Req, Decided::New);
+            t.copy(wall, wall - lag_ms, Decided::New);
         }
         t.fetched(wall, 10);
         let real = u64::try_from(real).unwrap();
@@ -967,7 +984,7 @@ mod tests {
             for k in stepped..stepped + 72 {
                 if k == stepped + 1 && step != -100_000 {
                     let before = since + k * 10_000 - 5_000;
-                    t.copy(before, before - 5, Method::Req, Decided::New);
+                    t.copy(before, before - 5, Decided::New);
                     t.fetched(before, 1);
                 }
                 let c = tick(&t, since, k, step, 3);

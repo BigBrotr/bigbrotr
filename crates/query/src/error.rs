@@ -3,9 +3,8 @@
 
 use std::fmt;
 
-use bigbrotr_core::doc::{self, ProblemDoc};
+use bigbrotr_core::doc::{self, ProblemDoc, ProblemField};
 
-use crate::filter::FieldError;
 use crate::{Budget, Plan};
 
 /// What the plan would read, when the core estimated it.
@@ -20,7 +19,8 @@ pub enum ReadError {
     /// `invalid-filter`: 400 for a field of the wrong form, 422 for a field that this installation cannot answer.
     InvalidFilter {
         status: u16,
-        errors: Vec<FieldError>,
+        /// One entry per refused field.
+        errors: Vec<ProblemField>,
     },
     /// `400 cursor-filter-mismatch`: a cursor of another filter.
     CursorFilterMismatch,
@@ -50,14 +50,17 @@ impl ReadError {
     pub fn problem(&self) -> ProblemDoc {
         match self {
             ReadError::InvalidFilter { status, errors } => {
-                let fields: Vec<String> = errors.iter().map(FieldError::to_string).collect();
-                ProblemDoc::new(
-                    "invalid-filter",
-                    "The filter is not valid".to_owned(),
-                    *status,
-                    fields.join("; "),
-                    vec!["fix the fields shown".to_owned()],
-                )
+                let fields: Vec<String> = errors.iter().map(field_text).collect();
+                ProblemDoc {
+                    errors: errors.clone(),
+                    ..ProblemDoc::new(
+                        "invalid-filter",
+                        "The filter is not valid".to_owned(),
+                        *status,
+                        fields.join("; "),
+                        vec!["fix the fields shown".to_owned()],
+                    )
+                }
             }
             ReadError::CursorFilterMismatch => ProblemDoc::new(
                 "cursor-filter-mismatch",
@@ -177,6 +180,15 @@ impl std::error::Error for ReadError {
     }
 }
 
+/// A refused field in the `detail` of the problem.
+fn field_text(f: &ProblemField) -> String {
+    if f.field.is_empty() {
+        f.reason.clone()
+    } else {
+        format!("{}: {}", f.field, f.reason)
+    }
+}
+
 /// `YYYY-MM-DD` of a day number, days since 1970-01-01 (the civil calendar of H. Hinnant, "chrono-Compatible
 /// Low-Level Date Algorithms").
 fn date(days: i32) -> String {
@@ -194,7 +206,86 @@ fn date(days: i32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::date;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::{Cursor, Filter};
+
+    /// The JSON answer to `command` in docs/spec/api.md#errors.
+    fn example(command: &str) -> &'static str {
+        let section = include_str!("../../../docs/spec/api.md")
+            .split("<a id=\"errors\"></a>")
+            .nth(1)
+            .unwrap();
+        let answer = section.split(command).nth(1).unwrap();
+        answer.split("```").next().unwrap()
+    }
+
+    // Property: the problem of a refused filter is the document of the specification, each refused field in `errors`
+    // with its name cut at 256 characters, and a problem of another type has no `errors` key. Source of truth: the
+    // `invalid-filter` example and the echo rule of docs/spec/api.md#errors.
+    #[test]
+    fn invalid_filter_errors() {
+        let problem = |json: &str| Filter::parse(json.as_bytes()).unwrap_err().problem();
+        let documented: ProblemDoc = serde_json::from_str(example(
+            "$ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'",
+        ))
+        .unwrap();
+        assert_eq!(
+            problem(r#"{"kinds":[70000],"limit":501}"#),
+            ProblemDoc {
+                request_id: None,
+                ..documented
+            }
+        );
+
+        let long = problem(&format!(r#"{{"{}":1}}"#, "é".repeat(10_000)));
+        let (cut, reason) = (
+            "é".repeat(256),
+            "an unknown field; a tag is # and one letter",
+        );
+        assert_eq!(long.detail, format!("{cut}: {reason}"));
+        assert_eq!(
+            long.errors,
+            [ProblemField {
+                field: cut,
+                reason: reason.to_owned()
+            }]
+        );
+
+        // the whole filter refused: no name before the reason
+        let whole = problem("[]");
+        assert_eq!(whole.errors.len(), 1);
+        assert_eq!(whole.errors[0].field, "");
+        assert_eq!(whole.detail, whole.errors[0].reason);
+
+        let page = Cursor::after(
+            &Filter::default(),
+            crate::cursor::Key {
+                at: 1,
+                id: bigbrotr_core::EventId([1; 32]),
+            },
+        );
+        let other = Filter {
+            kinds: vec![1],
+            ..Filter::default()
+        };
+        let mismatch = page.key(&other).unwrap_err().problem();
+        let broad = ReadError::QueryTooBroad {
+            budget: Budget::OPERATOR,
+            estimate: None,
+            fix: vec!["add authors"],
+        }
+        .problem();
+        for (doc, name) in [
+            (mismatch, "cursor-filter-mismatch"),
+            (broad, "query-too-broad"),
+        ] {
+            assert_eq!(doc.kind, format!("/docs/problems#{name}"));
+            let json: Value = serde_json::to_value(&doc).unwrap();
+            assert!(json.get("errors").is_none(), "{json}");
+        }
+    }
 
     // Property: the day number of a date gives that date. Source of truth: `date -u -d @<days * 86400> +%F` of
     // GNU date, and the fixtures of docs/spec/api.md (20785 is 2026-11-28).
