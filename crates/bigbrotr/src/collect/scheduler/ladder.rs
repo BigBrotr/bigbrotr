@@ -286,6 +286,7 @@ mod tests {
                 slots,
                 nip77: true,
                 memory: u64::MAX,
+                floor: 0,
                 density: Vec::new(),
             };
             for step in plan::next(&input) {
@@ -486,6 +487,7 @@ mod tests {
             slots: 1,
             nip77: true,
             memory: u64::MAX,
+            floor: 0,
             density: Vec::new(),
         };
         assert!(

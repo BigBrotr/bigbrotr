@@ -14,7 +14,7 @@ Release: v0.6; search v0.9; analytics pages v0.8; graph pages v0.10.
 |---|---|
 | Where | Inside the binary, in the `serve` role. Same port, same version, same access rules as the API. No extra Compose service. |
 | HTML | Rendered by the server in Rust with compiled templates (`askama`). Templates auto-escape every value. |
-| Charts | SVG drawn by the server. Every chart has a table with the same numbers on the same page, "The numbers"; `?tables=open` draws every such table open. The geometry of a mark is in SVG attributes (`x="0.63%"`, `width="2.07%"`), never in a `style` attribute: the header of [security.md#output](security.md#output) allows no inline style. The forms and their rules: [#charts](#charts). |
+| Charts | SVG drawn by the server. Every chart has a table with the same numbers on the same page, "The numbers"; `?tables=open` draws every such table open. The geometry of a mark is in SVG attributes (`x="0.63%"`, `width="2.07%"`), never in a `style` attribute: the header of [security.md#output](security.md#output) allows no inline style. The meter, one row of parts, is HTML: the width of a part is a class for each digit of its share in thousandths (`mh-8 mt-7 mu-3`). The forms and their rules: [#charts](#charts). |
 | CSS | One file, built from `design/study/system/` tokens and embedded in the binary. |
 | JavaScript | One embedded file of about 30 lines: it refreshes the status page every 10 s. No other page loads a script, and every page is complete and correct without it ([#no-script](#no-script)). |
 | Copy | A value meant to be copied (the cite line, the signed event, a full id) is selected whole by one click, with CSS `user-select: all`; no script and no copy button. |
@@ -32,7 +32,7 @@ Why server HTML: the interface can never be a different version than the API, it
 
 | Without script a reader has no | The page gives |
 |---|---|
-| exact value under the finger on a chart (a `<title>` needs a pointer) | a direct label on the last, the largest and the smallest value of a series, and "The numbers" one tap away |
+| exact value under the finger on a chart (a `<title>` needs a pointer) | a direct label on the last and the largest value, on a line also on the smallest, and "The numbers" one tap away |
 | sort or filter inside the page | one link per sort and filter; the result is a URL |
 | copy button | one tap selects the whole value (`user-select: all`) |
 | local time | UTC, and on the page of one thing the age against "data as of" |
@@ -422,7 +422,6 @@ JSON: /v1/events/9d2d…f06b · /v1/events/9d2d…f06b/relays   SQL: bb.sighting
 - Content is plain escaped text. Links are visible as text and not followed. No remote images or avatars: the avatar is generated from the pubkey. Content over 4 KB is cut, with "show all" as a separate URL. NIP-05 is shown as written and never fetched.
 - The signed event block shows the event exactly as stored, as escaped JSON text, selected whole by one click ([#technology](#technology)). For `lean` and `meta` it says which fields were not kept.
 - A coordinate (`naddr1…` or `kind:pubkey:d`) shows the current version, with "current version of 30023:74b5…:my-post · 4 versions stored"; an older version opened by its id says "replaced by a newer version" with the link.
-- In `public` mode an anonymous reader of an event marked deleted, vanished or expired sees its metadata and the mark, without content, tags or signature.
 - The author line shows the npub, and the name and NIP-05 from `/v1/authors/{pubkey}`.
 - **A deletion request that marks the event.** When `marks.deletion_requested` is true the page says "The author asked to delete this event on 2026-12-04 10:12 UTC (kind 5 event 7a3e…9017). Since then: not returned when asked by 19 relays · still served by 3 · unknown 2." The request is `deletion_request {id, created_at}` of the document; the last sentence is the presence of the page, split at the time of the request. The page says "asked to delete", never "deleted": the event is on the page. A vanish request reads "The author asked to vanish on D" (`marks.vanish_requested`).
 - **An encrypted kind.** The content block reads "Encrypted kind. The ciphertext is not kept (level lean). Kept: id, pubkey, kind, created_at, tags, sig, content length 412 B. BigBrotr never decrypts." For a restricted kind one line stands under the presence line: "Relays serve this kind only to the keys it names, so its absence cannot be shown."
@@ -442,7 +441,7 @@ Release: v0.6.
 
 A form with the filter fields (ids, coordinates, authors, kinds, tags, since, until, relay) and the order (newest first, or by arrival), a table of events, a "next page" link with the cursor, and the count with its basis (`/v1/events/count` with the same filter). The URL carries the filter in the API's encoding. A filter over the budget shows the `422` text with the fields to add, as a list of links that add them. With "by arrival" each row shows its arrival time (`arrived_ms`), and the last page keeps a "check for new events" link with the cursor ([api.md#arrival](api.md#arrival)).
 
-- A deleted, vanished, expired or replaced event stays in the list, with its mark (`marks` of the item: "deletion requested", "vanish requested", "expired", "replaced") beside its level. In `public` mode an anonymous reader sees a deleted, vanished or expired item without content, tags and signature, as on the event page.
+- A deleted, vanished, expired or replaced event stays in the list, with its mark (`marks` of the item: "deletion requested", "vanish requested", "expired", "replaced") beside its level.
 - A column that would hold one value on every row is not drawn: Author with one author in the filter, Kind with one kind. The filter line prints `since` and `until` as dates ("created from 2026-11-01 00:00 UTC"), with the seconds in the title.
 - A kind of the filter at level `skip` gets the line "kind 20001 is not collected by this installation (level `skip`)", from `skipped_kinds`; when every kind of the filter is at `skip` the list is not drawn (`items` is `null` and `missing` says "not collected"), never an empty list ([api.md#res-events](api.md#res-events)).
 
@@ -472,7 +471,7 @@ Line 1 is `relay_list`. Line 2 is `found_on` and the field of q-142. Line 3 is `
 | Relays per event, 90 days | the author's events of 90 days by the number of relays seen holding them, as a distribution; two numbers: on one relay only, on no declared relay | the field of q-142 | v0.4 |
 | Deletion requests and what followed | the latest requests of the author: the request, its targets, and per target the relays that did not return it when asked after the request, those that still served it, and the unknown ones; each target links to its event page | `deletions` (q-143) | v0.8 |
 | Events by kind | kind, name, events, storage level of the kind, what is kept | `kinds` (`author_kind`) | v0.4 |
-| What is kept of this key | the words below | `kinds`; `levels` in the periods of `collect` and `[identity]` of `/v1/meta` | v0.4 |
+| What is kept of this key | the words below | `kinds`; `levels` in the periods of `collect`, `marked` and `[identity]` of `/v1/meta` | v0.4 |
 | Activity | events per month by `created_at` | `months` (`by_author`) | v0.4 |
 | Latest events | a page of the author's events | `/v1/events?authors=` (`by_author`) | v0.4 |
 | Profile | the "about" text, the date of the profile version and the number of stored versions | `profile` (`current`) | v0.4 |
@@ -489,12 +488,12 @@ This installation stores public events that relays serve. It collects by relay, 
 Kept in full: kinds 1, 30023, 10002, 3, 0, 5.   Kept without content: kind 7 (level lean).
 Encrypted kinds (4, 1059): the ciphertext is not kept. The id, the time, the tags and the
   signature are. BigBrotr never decrypts.
-A deletion request is stored and marks its targets. The marked events stay in the record of this
-installation; an anonymous reader sees them without content, tags and signature.
+A deletion request is stored and marks its targets. A marked event stays in the record of this
+installation, and every reader gets it as it is stored, with the mark.
 The operator of this installation: Example Observatory, ops@example.org
 ```
 
-  The kinds and levels come from `kinds`; the last line is `[identity]` and is not printed when none is set. The project handles no removal requests ([product.md#out-of-scope](product.md#out-of-scope)); the contact is the operator's.
+  The kinds and levels come from `kinds`; when `marked` of `/v1/meta` is `lean` or `meta`, the paragraph on deletion requests ends "Its content is not kept once the day on which it was marked has closed; an event marked before this rule was set can still be whole" ([config.md#marked](config.md#marked)); the last line is `[identity]` and is not printed when none is set. The project handles no removal requests ([product.md#out-of-scope](product.md#out-of-scope)); the contact is the operator's.
 
 - **Words.** "events seen", never "all events of this key": the installation sees a part. "expected", with its three conditions said once in the head of the block. "not returned when asked on D", never "deleted from the relay". "still served on D", never "ignored the deletion": a relay may never have received the request.
 - A kind stored `lean` says "counts are exact, content is not kept". A gift-wrap key (`gift_wrap_key`) says "every event of this key is a kind 1059 gift wrap: it is in no author statistic".
@@ -587,7 +586,7 @@ Each page says "complete to <insert day>". The form field `as_of` shows the numb
 | relay reach; relay health | a band of days with the lens forms | days | — |
 | receipt amounts (unverified) | columns on buckets that double, the median marked | log buckets | 1 |
 
-Rules of every chart: counts start at zero; nothing is smoothed and no line crosses a gap; a log scale says "log scale"; a time with no data is hatched and named; a colour never works alone (a shape, a lens or a direct label repeats it); time is UTC and the axis says so. No stacked area: an area joins its points with a slope that was not measured, and a gap cannot be drawn inside a stack. At most four lines in one chart; more go to small multiples. A hatched mark with a height is the value of a month with low coverage; a hatched band with no height is no value. A series has a direct label on its last, its largest and its smallest value.
+Rules of every chart: counts start at zero; nothing is smoothed and no line crosses a gap; a log scale says "log scale"; a time with no data is hatched and named; a colour never works alone (a shape, a lens or a direct label repeats it); time is UTC and the axis says so. No stacked area: an area joins its points with a slope that was not measured, and a gap cannot be drawn inside a stack. At most four lines in one chart; more go to small multiples. A hatched mark with a height is the value of a month with low coverage; a hatched band with no height is no value. A line has a direct label on its last, its largest and its smallest value, where the label meets no other one; columns have it on the last and the largest, because a label over the smallest column covers the columns at its sides. A month with low coverage is no point of a line: the step to it is mostly the collector.
 
 Release: v0.6; v0.8; v0.10.
 
@@ -603,7 +602,7 @@ Release: v0.6.
 
 The configuration in force and the values the binary derived from it at start (memory shares, connections, socket reserve, permit pool, disk guards, kinds stored, history start). The page does not change anything. Secrets come from secret files and are never shown. Each role's loaded hash is listed (`config_loaded` of its status row). The page does not say `not applied`: serve reads its own file and sees neither `bigbrotr.toml` nor the install folder, so `config_applied` is `null` on `/v1/status` ([api.md#res-status](api.md#res-status)); `bigbrotr status` and `bigbrotr config check` say it. At the bottom, how to change it: edit the file, then the one way of [config.md#reload](config.md#reload) (`bigbrotr config check`, then `bigbrotr config env && docker compose up -d`).
 
-One block answers the operator who opens the installation to others: "What an anonymous reader can open". It holds the access mode, the public pages and resources, the budget of one anonymous request and the quota per address ([api.md#budget](api.md#budget), [api.md#access](api.md#access)), whether the relay interface is on, and whether a contact is set. In `private` mode it says "Nothing. Every page needs a token."
+One block answers the operator who opens the installation to others: "What an anonymous reader can open". It holds the access mode, the public pages and resources, the budget of one anonymous request and the quota per address ([api.md#budget](api.md#budget), [api.md#access](api.md#access)), that events marked deleted, vanished or expired are served, with the level at which they are kept ([config.md#marked](config.md#marked)), whether the relay interface is on, and whether a contact is set. In `private` mode it says "Nothing. Every page needs a token."
 
 Release: v0.6.
 
@@ -614,7 +613,7 @@ The fixed place for what the other pages do not repeat: who runs the installatio
 
 1. **Who and from where.** The operator's identity (`[identity] name` and `contact`, when set: the same contact that the `User-Agent` sends to relays, [product.md](product.md)); "one BigBrotr installation" with its version; the network, the AS and the area it reads from (fields provisional: `vantage` of `/v1/meta`, under the rule of `[census.publish] vantage`; not printed when that key is empty); the access mode.
 2. **How to read a number here.** Words only: every number is what this installation saw on the relays it collects from; what "seen", "covered", "absent" and "unknown" mean; a count of a month can still grow; another installation sees other numbers. With links to [#coverage](#coverage) and to "How it is counted" of the statistics.
-3. **What it collects.** The scope of relays, the storage levels per kind, the provenance periods, the imports.
+3. **What it collects.** The scope of relays, the storage levels per kind and of marked events, the provenance periods, the imports.
 4. **For relay operators.** The `User-Agent`, what the installation asks of a relay and how often, how to limit or block it, the contact, the link to the operators page ([config.md#identity](config.md#identity)).
 5. **How to cite and reuse.** The cite line of a statistic, the API reference, the SQL views, the export; the licence of the software.
 6. **Surfaces and state.** The surfaces enabled, census and geo on or off, the text index state, statistics complete to, the request budget.
@@ -650,7 +649,7 @@ One rule: unknown is not zero. Each block knows why it has no number and says th
 |---|---|---|---|
 | Empty installation | no events yet | the first-start list of the status page; on the home, when the overview appears | a dashboard of zeros |
 | Provenance off for the period | provenance periods in `/v1/meta` (also in the export manifest) | "Which relays had it: not recorded in this install"; turning it on records sightings from then on | "0 relays" or "1 relay" |
-| Kind stored `lean` or `meta` | `level` on the row | the stored fields, "content not kept for kind 7", "this event cannot be served as a valid Nostr event" | an empty content as if it were real |
+| Kind stored `lean` or `meta` | `level` on the row | the stored fields, "content not kept for kind 7" or, for a marked event below the level of its kind, "content not kept: the author asked to delete this event" (its mark), "this event cannot be served as a valid Nostr event" | an empty content as if it were real |
 | An event or a key that is not here | `404 not-found`, the index complete | the not-found page, and for a reader who followed a link one line: "An event that none of the relays this installation collects from served is not here." | "deleted", "does not exist" |
 | Lookup table rebuilt for an insert day | `503 index-incomplete` | "Not found yet, index incomplete for insert day D (73%). The event may be stored." | "not found" |
 | Census stopped or behind | the census does not run, or the newest evidence of the relay is older than 3 × its longest interval ([api.md#conventions](api.md#conventions)) | "health unknown · last check at T" (T: `last_check_ms`), grey | `down` in red |
@@ -664,7 +663,7 @@ One rule: unknown is not zero. Each block knows why it has no number and says th
 | Statistics table being rebuilt | `rebuilding` in the document ([api.md#res-stats](api.md#res-stats)) | the last good numbers with "rebuilding since T; numbers as of D" | an error page, or numbers of a half-built table |
 | A part not kept per insert day | `missing` of the document names it `not kept per insert day`: an answer with an `as_of` before the current cut (`targets` and `marked` of deletions; `seen_on_no_other`, `overlap` and `reach` of the statistics of a relay, [api.md#cut](api.md#cut)) | the parts from per-period tables at that insert day; in place of the part, "not kept per insert day: only its last state is kept", with a link to the same page without `as_of` | a zero, an empty block, or the last state as the number of that day |
 | Stale role | heartbeat older than 3 ticks | the role as "no sign of life since T" | the last values as current |
-| Deleted, vanished or expired, `public` mode | marks | metadata and the mark | content, tags, signature |
+| Deleted, vanished or expired | marks | the stored fields and the mark, the same for every reader | the event with no mark |
 | Monitor only | `collection.roles` is `["census"]` | relay pages with checks and health; on the home one notice in place of the event tiles, "This installation checks relays and collects no events."; the relay list and the home on `scope=known`, with "checked by the census" in place of "collected" (`scope=collected` is empty, [#relay-list](#relay-list)); on every event, sighting and statistics block: "not collected: this installation runs only the census" | "0 events", "0 relays", an empty chart, "collected" for a relay that collect never read |
 | Kind not collected (`skip`) | `levels` in the periods of `collect` of `/v1/meta`; `skipped_kinds` on the event list | "kind 20001 is not collected by this installation (level `skip`)" on the event list, the counts and every statistic by kind | "0 events" for that kind |
 | An input kind stored at `meta` | `levels` in the periods of `collect` of `/v1/meta`; `missing` of the document | "not measured by this installation: kind 7 is stored at `meta`, which does not keep the tags it needs", with the `[collect.kinds]` line that raises it and `bigbrotr refetch` for the stored rows | a count of 0 |

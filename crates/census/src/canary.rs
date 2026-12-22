@@ -736,7 +736,6 @@ mod tests {
         CensusRelay {
             id: RelayId(id),
             host: id,
-            host_name: url.host().to_owned(),
             network: url.network(),
             url,
             state,

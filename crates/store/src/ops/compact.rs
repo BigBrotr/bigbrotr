@@ -12,9 +12,13 @@ use super::Hooks;
 use crate::disk::{self, DiskFreeMin};
 use crate::governor::{self, Bulk};
 use crate::pg::lock::{JobLock, Key};
+use crate::pg::rows::job;
 use crate::pg::rows::part_snapshot::{self, Part};
-use crate::pg::rows::repeats::Table;
-use crate::{Error, Store, ch_error, pg_error};
+use crate::pg::rows::repeats::{self, Repeats, Table};
+use crate::{Error, Store, ch_error};
+
+/// The job whose row holds the last rewrite; the job lock of compaction has its name.
+const JOB: &str = "compact";
 
 /// More active parts than this is harm (start value).
 const PARTS_MAX: u64 = 30;
@@ -49,15 +53,6 @@ pub struct Partition {
     pub parts: u64,
     pub rows: u64,
     pub bytes: u64,
-}
-
-/// One `repeats` row as read before the rewrite: the reset takes off only what it read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Repeats {
-    pub table: Table,
-    pub part: i32,
-    pub rows: i64,
-    pub pruned_at: Option<SystemTime>,
 }
 
 /// A partition that meets a harm rule, with its counters as read.
@@ -310,7 +305,14 @@ pub async fn run_with(
         if hooks.halted(|s| *s == Step::Rewritten).await {
             return Ok(report);
         }
-        reset(store, &target).await?;
+        repeats::reset(
+            store.postgres(),
+            target.partition.table,
+            target.partition.part,
+            target.repeats,
+            target.pruned_at,
+        )
+        .await?;
         report.done.push(target);
     }
     report.snapshot = snapshot(store).await?;
@@ -347,22 +349,7 @@ async fn read_plan(store: &Store, min: DiskFreeMin) -> Result<Plan, Error> {
             })
         })
         .collect();
-    let at = "read the harm counters";
-    let repeats = store
-        .postgres()
-        .query("SELECT tbl, part, rows, pruned_at FROM repeats", &[])
-        .await
-        .map_err(pg_error(at))?
-        .iter()
-        .map(|r| {
-            Ok(Repeats {
-                table: r.try_get(0).map_err(pg_error(at))?,
-                part: r.try_get(1).map_err(pg_error(at))?,
-                rows: r.try_get(2).map_err(pg_error(at))?,
-                pruned_at: r.try_get(3).map_err(pg_error(at))?,
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
+    let repeats = repeats::list(store.postgres()).await?;
     Ok(plan(&partitions, &repeats, volume.free, guard))
 }
 
@@ -441,20 +428,8 @@ async fn save(store: &Store, rewrite: Rewrite) -> Result<(), Error> {
         "table": rewrite.table.as_str(),
         "part": rewrite.part,
         "end_s": rewrite.end_s,
-    })
-    .to_string();
-    store
-        .postgres()
-        .execute(
-            "WITH up AS (UPDATE job SET state = 'done', started = now(), ended = now(), checkpoint = $1::text::jsonb \
-               WHERE id = (SELECT max(id) FROM job WHERE name = 'compact') RETURNING id) \
-             INSERT INTO job (name, state, started, ended, checkpoint) \
-             SELECT 'compact', 'done', now(), now(), $1::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
-            &[&checkpoint],
-        )
-        .await
-        .map_err(pg_error("write the checkpoint of compaction"))?;
-    Ok(())
+    });
+    job::set_position(store.postgres(), JOB, &checkpoint, SystemTime::now()).await
 }
 
 /// The rewrite in the checkpoint of the newest job row `compact` while its end is less than `wait` old on the clock of
@@ -462,15 +437,7 @@ async fn save(store: &Store, rewrite: Rewrite) -> Result<(), Error> {
 /// that wrote it waited, or a run after it), and for a checkpoint that this binary cannot read or that names no record
 /// table of compaction.
 async fn checkpoint(store: &Store, wait: Duration) -> Result<Option<Rewrite>, Error> {
-    let row = store
-        .postgres()
-        .query_opt(
-            "SELECT checkpoint::text FROM job WHERE name = 'compact' ORDER BY id DESC LIMIT 1",
-            &[],
-        )
-        .await
-        .map_err(pg_error("read the checkpoint of compaction"))?;
-    let Some(text) = row.and_then(|r| r.get::<_, Option<String>>(0)) else {
+    let Some(found) = job::position(store.postgres(), JOB).await? else {
         return Ok(None);
     };
     let read = |v: serde_json::Value| {
@@ -480,7 +447,7 @@ async fn checkpoint(store: &Store, wait: Duration) -> Result<Option<Rewrite>, Er
             end_s: u32::try_from(v.get("end_s")?.as_u64()?).ok()?,
         })
     };
-    let Some(rewrite) = serde_json::from_str(&text).ok().and_then(read) else {
+    let Some(rewrite) = read(found) else {
         return Ok(None);
     };
     let now = u64::from(clock(store).await?);
@@ -536,28 +503,6 @@ async fn wait_replaced(
         }
         tokio::time::sleep(wait / REPLACED_READS).await;
     }
-}
-
-/// The counters of a rewritten partition lose what was read before the rewrite, in one statement. The writer adds
-/// rows in its epoch transaction and a prune marks a partition at any time; what came during the rewrite stays,
-/// because its rows can be in parts that the rewrite did not take.
-async fn reset(store: &Store, t: &Target) -> Result<(), Error> {
-    store
-        .postgres()
-        .execute(
-            "UPDATE repeats SET rows = greatest(rows - $3, 0), \
-               pruned_at = CASE WHEN pruned_at IS NOT DISTINCT FROM $4 THEN NULL ELSE pruned_at END \
-             WHERE tbl = $1 AND part = $2",
-            &[
-                &t.partition.table.as_str(),
-                &t.partition.part,
-                &t.repeats,
-                &t.pruned_at,
-            ],
-        )
-        .await
-        .map_err(pg_error("reset the counters of a compacted partition"))?;
-    Ok(())
 }
 
 #[derive(clickhouse::Row, serde::Deserialize)]

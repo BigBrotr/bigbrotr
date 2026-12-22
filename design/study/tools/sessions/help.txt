@@ -1,54 +1,64 @@
 $ bigbrotr --help
-Discover, monitor and archive the Nostr network, with provenance.
+Discover, monitor and archive the Nostr network, with provenance,
+on your own machine.
 
 {b}Usage:{/} bigbrotr [OPTIONS] <COMMAND>
 
-{b}Roles{/} (long-running, one per Compose service):
-  collect      Connect to relays, admit events, write the record
-  census       Keep the relay registry: checks, health, discovery, NIP-66
-  maintain     Compaction, backups, verify, alerts, scrub, statistics
-  serve        HTTP API and web interface on 127.0.0.1:7070
-  migrate      Apply pending schema migrations, then exit
-{b}Set up:{/}
+{b}Start:{/}
   init         Ask four questions, then write the install folder
+  status       The verdict, then roles, record, history, disk, backup, alerts
+               collect | history | relays | relay | census | disk | backup
+  doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
+  health       Exit 0 when the installation, or one role, is ready
+{b}Configure:{/}
   config       check | env
-  upgrade      Move this installation to the next release
   key          show | new | import
   open         Print the login link of the web interface
-  completions  Print shell completions
-{b}Health:{/}
-  status       The verdict and what each role is doing now
-  doctor       Check engines, schema, invariants, disk, backup, keys
-  health       Exit 0 when a role is ready: the Compose healthcheck
+  notify       test
+  completions  Print shell completions (bash, zsh, fish)
 {b}Relays:{/}
-  relay        list | show | add | alias | block | unblock | normalize | ...
-  census       status | discover
+  relay        list | show | add | alias | block | unblock | check | sync
+               normalize
+  census       discover
 {b}Read{/} (read-only ClickHouse user):
   event        One event with its provenance (hex, note, nevent, naddr)
-  sql          Run SQL, or open the ClickHouse client, as the reader user
   author       An author's summary (hex, npub, nprofile)
-  coverage     What was collected per relay and month, and what is unknown
   query        Run a NIP-01 filter through the query core
-  stats        events | replication | active-authors | delay | ...
-  rank         The newest converged ranking run, or one key in it
+  coverage     What was collected per relay and month, and what is unknown
+  stats        events | replication | active-authors | delay | deletions
+               overlap | relay | arrival-spread | id-checks
+               deletion-compliance | no-holder-left | selective-absence
+               relay-reach | zaps
+  rank         The newest ranking run, one key in it, or --from a key
+  sql          Run SQL, or open the ClickHouse client, as the reader user
 {b}Data in and out:{/}
-  import       export | jsonl
   export       Write Parquet or JSONL into a folder, with a manifest
-{b}Maintenance:{/}
+  import       Import an export folder, or a JSONL file with --source
+{b}Care:{/}
   backup       run | list | verify
   restore      Restore a backup into empty engines
-  prune        Delete data explicitly: by month, import, kind, author, id
+  upgrade      Show the next release, or move this installation to it
+  migrate      Apply pending schema migrations; --dry-run prints the plan
+  prune        Delete data: by month, import, provenance, kind, mark, author or
+               id
   refetch      Fetch richer bodies of a kind after a level raise
+  rebuild      Rebuild one derived table from the record
   reconcile    Rebuild cursors and identities from the record
   scrub        Compute ids and verify signatures of stored events again
-  schema       json | docs
+{b}Reference:{/}
+  schema       json | config | alerts | metrics | docs | openapi
+{b}Roles{/} (Compose runs them, one per service):
+  collect      Read the relays and write the record
+  census       Keep the relay registry: checks, health, discovery, NIP-66
+  maintain     Compaction, backups, verify, alerts, statistics, repairs
+  serve        HTTP API and web interface on 127.0.0.1:7070
 
-{b}Options:{/}
-  -c, --config <FILE>  bigbrotr.toml [env: BIGBROTR_CONFIG]
-      --json           One JSON document on stdout
-  -q, --quiet          Only results and errors
-  -v, --verbose...     More detail; -vv adds the engine queries
-      --color <WHEN>   auto | always | never [default: auto]
+{b}Global options:{/}
+  -c, --config <FILE>  The configuration file [env: BIGBROTR_CONFIG]
+      --json           Print one JSON document on stdout
+  -q, --quiet          Print only the result; on stderr only errors
+  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+      --color <WHEN>   auto, always or never; NO_COLOR is respected
   -h, --help           Print help
   -V, --version        Print version
 

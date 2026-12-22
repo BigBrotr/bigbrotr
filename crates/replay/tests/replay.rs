@@ -622,24 +622,6 @@ fn has_no_net_edge() {
     );
 }
 
-/// Property: a file of events, one per line, gives the events back. Source of truth: the events written.
-#[test]
-fn from_jsonl_reads_each_line() {
-    let events = fixtures::synthetic(5);
-    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-from-jsonl.jsonl");
-    let mut text = Vec::new();
-    for e in &events {
-        text.extend_from_slice(&e.to_json());
-        text.extend_from_slice(b"\n\n");
-    }
-    std::fs::write(&path, &text).unwrap();
-    assert_eq!(fixtures::from_jsonl(&path).unwrap(), events);
-    text.extend_from_slice(b"{\"id\":1}\n");
-    std::fs::write(&path, &text).unwrap();
-    let err = fixtures::from_jsonl(&path).unwrap_err().to_string();
-    assert!(err.ends_with(":11: missing_field"), "{err}");
-}
-
 /// Property: a test of another crate makes, with `fixtures::signed` and a key of `fixtures::keys`, a signed event
 /// of the kind, time, tags and content it asks: a kind 30078 event, and events of strings that NIP-01 must escape
 /// (quotes, backslashes, every control byte, U+2028, a 64 KiB content of escapes, an empty tag). Each has the
@@ -1303,7 +1285,6 @@ fn two_ports() {
         handle.set_nip11(relay, Some(doc.clone()));
         let second = handle.second_addr(relay).unwrap();
         assert_ne!(second, handle.addr(relay));
-        assert_eq!(handle.second_url(relay).unwrap(), format!("ws://{second}"));
         let mut ids = Vec::new();
         let mut neg = Vec::new();
         for (port, addr) in [handle.addr(relay), second].into_iter().enumerate() {

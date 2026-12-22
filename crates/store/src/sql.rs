@@ -8,6 +8,7 @@ mod cell;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
+use std::future::Future;
 use std::io::{self, BufWriter, Read, Write};
 use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
@@ -136,14 +137,7 @@ fn reader_password(secrets: &Path) -> Result<String, Error> {
         ),
     };
     let secret = read_secret(&file).map_err(|r| refused(r.to_string()))?;
-    let text = std::str::from_utf8(secret.bytes()).map_err(|_| refused("not UTF-8 text".into()))?;
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    if line.is_empty() {
-        return Err(refused("empty".into()));
-    }
-    if line.contains('\n') {
-        return Err(refused("more than one line".into()));
-    }
+    let line = secret.line().map_err(|rule| refused(rule.to_owned()))?;
     Ok(line.to_owned())
 }
 
@@ -176,27 +170,63 @@ pub async fn run(
     let query = client.query_raw(statement);
     let body = match format {
         Format::Rows => Body::Rows(Box::new(Rows::open(query).await?)),
-        Format::Csv(path) => Body::Written(write_csv(Rows::open(query).await?, &path).await?),
-        Format::Parquet(path) => {
-            let mut cursor = query.fetch_bytes("Parquet").map_err(statement_error)?;
-            let mut part = Part::create(&path)?;
-            while let Some(chunk) = cursor.next().await.map_err(statement_error)? {
-                part.file()
-                    .write_all(&chunk)
-                    .map_err(|e| out_error(&path, &e))?;
-            }
-            // A statement with no result set (SET) gives no byte.
-            if !part.starts_with(PARQUET_MAGIC)? {
-                return Err(no_result_set());
-            }
-            Body::Written(Written {
-                path: path.display().to_string(),
-                rows: cursor.summary().and_then(|s| s.result_rows()).unwrap_or(0),
-                bytes: part.finish()?,
+        Format::Csv(path) => Body::Written(
+            until_interrupted(&path, async {
+                write_csv(Rows::open(query).await?, &path).await
             })
+            .await?,
+        ),
+        Format::Parquet(path) => {
+            Body::Written(until_interrupted(&path, write_parquet(query, &path)).await?)
         }
     };
     Ok(SqlAnswer { connection, body })
+}
+
+/// The file of `--out` that `write` gives, or `Error::Interrupted` at Ctrl-C (docs/spec/cli.md#exit-codes, 130): the
+/// write is dropped, so its new file goes, the file that was at `path` stays, and the closed connection ends the query
+/// (`cancel_http_readonly_queries_on_client_close`). A handler that does not start leaves the write to its end. The
+/// handler is ready before the statement goes out: Ctrl-C at any time of the run stops it.
+async fn until_interrupted(
+    path: &Path,
+    write: impl Future<Output = Result<Written, Error>>,
+) -> Result<Written, Error> {
+    let interrupt = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = interrupt => Err(Error::Interrupted {
+            done: format!(
+                "Ctrl-C stopped sql before its rows were written: nothing was written to {}, and a file that was there \
+                 is as it was",
+                path.display()
+            ),
+        }),
+        written = write => written,
+    }
+}
+
+/// ClickHouse's own Parquet of the statement, written to `path` as it comes.
+async fn write_parquet(query: clickhouse::query::Query, path: &Path) -> Result<Written, Error> {
+    let mut cursor = query.fetch_bytes("Parquet").map_err(statement_error)?;
+    let mut part = Part::create(path)?;
+    while let Some(chunk) = cursor.next().await.map_err(statement_error)? {
+        part.file()
+            .write_all(&chunk)
+            .map_err(|e| out_error(path, &e))?;
+    }
+    // A statement with no result set (SET) gives no byte.
+    if !part.starts_with(PARQUET_MAGIC)? {
+        return Err(no_result_set());
+    }
+    Ok(Written {
+        path: path.display().to_string(),
+        rows: cursor.summary().and_then(|s| s.result_rows()).unwrap_or(0),
+        bytes: part.finish()?,
+    })
 }
 
 /// Refuses a statement that chooses the form of its own answer (docs/spec/cli.md#sql), before it runs: ClickHouse
@@ -386,10 +416,12 @@ fn broken_answer(what: String) -> Error {
     }
 }
 
+/// A write of the file of `--out` that failed: a folder that is not there or not writable fails again without a change
+/// (`SqlRefused`, exit 2); any other cause, a full disk first, can pass later (`SqlOutFailed`, exit 1). Neither is a
+/// failed statement: the statement ran.
 fn out_error(path: &Path, e: &io::Error) -> Error {
     let reason = format!("{}: {e}", path.display());
     match e.kind() {
-        // A retry without a change fails again.
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory => {
             Error::SqlRefused {
                 reason,
@@ -397,8 +429,8 @@ fn out_error(path: &Path, e: &io::Error) -> Error {
                     .to_owned(),
             }
         }
-        _ => Error::SqlFailed {
-            detail: reason,
+        _ => Error::SqlOutFailed {
+            reason,
             fix: "free space where the file goes, then run it again".to_owned(),
         },
     }
@@ -840,7 +872,47 @@ fn object(columns: &[Column], cells: &[Cell], out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ITEMS_HEAD, ITEMS_TAIL, SqlDoc, SqlFormat, own_form};
+    use std::io::{self, ErrorKind};
+    use std::path::Path;
+
+    use super::{ITEMS_HEAD, ITEMS_TAIL, SqlDoc, SqlFormat, out_error, own_form};
+    use crate::Error;
+
+    // Property: a write of the file of `--out` that failed is never a failed statement (`SqlFailed`, the problem
+    // `sql-failed` of a statement): a folder that is not there or not writable refuses, exit 2; a full disk or any
+    // other I/O error fails with exit 1, names the file and the cause, and says that nothing was written. Source of
+    // truth: docs/spec/cli.md#exit-codes (1: "a retry later can succeed", "not enough disk"; 2: "a retry without a
+    // change fails again") and #sql ("the folder of --out does not exist" is `sql-refused`).
+    #[test]
+    fn out_errors_by_cause() {
+        let path = Path::new("out/x.csv");
+        for kind in [
+            ErrorKind::NotFound,
+            ErrorKind::PermissionDenied,
+            ErrorKind::IsADirectory,
+        ] {
+            let e = out_error(path, &io::Error::from(kind));
+            assert!(matches!(e, Error::SqlRefused { .. }), "{kind:?}: {e:?}");
+            assert_eq!(e.exit_code(), 2);
+        }
+        for kind in [
+            ErrorKind::StorageFull,
+            ErrorKind::QuotaExceeded,
+            ErrorKind::FileTooLarge,
+            ErrorKind::Other,
+        ] {
+            let e = out_error(path, &io::Error::from(kind));
+            assert!(matches!(e, Error::SqlOutFailed { .. }), "{kind:?}: {e:?}");
+            assert_eq!(e.exit_code(), 1);
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "out/x.csv: {}; nothing was written to it",
+                    io::Error::from(kind)
+                )
+            );
+        }
+    }
 
     // Property: the head and the tail that frame the streamed items are the document of no rows, as serde writes
     // `SqlDoc`, so the streamed document has the keys and the order of its schema. Source of truth: `SqlDoc`.

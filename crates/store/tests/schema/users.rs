@@ -4,7 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
 use bigbrotr_store::Store;
@@ -14,9 +14,12 @@ use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use tokio::sync::{mpsc, watch};
+
+use crate::statistics::{STATISTICS, WORKING};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`.
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
@@ -113,6 +116,56 @@ async fn census_cannot_insert_events() {
 #[tokio::test]
 async fn collect_never_writes_relay_state() {
     grants("collect", &["relay_state_log"], &["checks"]).await;
+}
+
+// Property: collect writes by_arrival and retention, and both rows read back; census and the reader are refused both,
+// and every statistics table, the working tables and imports too, and no row lands. Source of truth:
+// docs/spec/code.md#roles and docs/spec/security.md ("census INSERT only on its tables; reader SELECT only"), and the
+// count that the test makes itself as the user of the engine URL.
+#[tokio::test]
+async fn v04_grants() {
+    const EPOCH_ROW: &str = "INSERT INTO by_arrival VALUES (12, unhex('0102030405060708'), 1, 1700000000, unhex('0a0b0c0d'))";
+    const HORIZON_ROW: &str =
+        "INSERT INTO retention VALUES (7, now64(3), 9, 'anon', 1700000000, 1710000000, 3)";
+    let db = TempDb::new().await;
+    let rows = |table: &'static str| {
+        db.clickhouse()
+            .query(&format!("SELECT count() FROM {table}"))
+            .fetch_one::<u64>()
+    };
+    let refused = |e: Option<clickhouse::error::Error>, what: String| {
+        let e = e.map(|e| e.to_string());
+        assert!(
+            e.as_deref().is_some_and(|e| e.contains("ACCESS_DENIED")),
+            "{what}: {e:?}"
+        );
+    };
+    for user in ["census".to_owned(), db.reader().await] {
+        let ch = db.clickhouse_as(&user);
+        for row in [EPOCH_ROW, HORIZON_ROW] {
+            refused(
+                ch.query(row).execute().await.err(),
+                format!("{user}: {row}"),
+            );
+        }
+        // The engine checks the grant before it reads: the source needs no row.
+        for table in STATISTICS.into_iter().chain(WORKING).chain(["imports"]) {
+            let sql = format!("INSERT INTO {table} SELECT * FROM {table}");
+            refused(
+                ch.query(&sql).execute().await.err(),
+                format!("{user}: {sql}"),
+            );
+        }
+    }
+    assert_eq!(rows("by_arrival").await.unwrap(), 0);
+    assert_eq!(rows("retention").await.unwrap(), 0);
+
+    let collect = db.clickhouse_as("collect");
+    for row in [EPOCH_ROW, HORIZON_ROW] {
+        collect.query(row).execute().await.unwrap();
+    }
+    assert_eq!(rows("by_arrival").await.unwrap(), 1);
+    assert_eq!(rows("retention").await.unwrap(), 1);
 }
 
 /// `table: <role> <privilege>` of each grant on a table of the schema `public` to a role that does not own the
@@ -214,9 +267,12 @@ pub(crate) fn secret_file(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> Pa
     file
 }
 
-/// The error of `SELECT 1` as `user` with `password`, or `None` when it logs in.
+/// The error of `SELECT 1` as the user of that very name, which the user step sets, with `password`, or `None` when it
+/// logs in.
 async fn login(db: &TempDb, user: &str, password: &str) -> Option<String> {
-    db.clickhouse_as(user)
+    db.clickhouse()
+        .clone()
+        .with_user(user)
         .with_password(password)
         .query("SELECT 1")
         .execute()
@@ -355,7 +411,8 @@ async fn key_file_rules() {
     assert_eq!(logins, [None, None]);
 }
 
-/// A store of the test pair as `user`, with the password of the engine URL, as a role connects with its own URL.
+/// A store of the test pair as `TempDb::user(user)`, with the password of the engine URL, as a role connects with its
+/// own URL.
 async fn store_as(db: &TempDb, user: &str) -> Store {
     let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
     let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
@@ -364,37 +421,48 @@ async fn store_as(db: &TempDb, user: &str) -> Store {
     let password = db.clickhouse_password();
     let pg_base = pg.rsplit_once('/').unwrap().0;
     Store::connect(
-        &format!("{scheme}://{user}:{password}@{host}/{}", db.name()),
+        &format!(
+            "{scheme}://{}:{password}@{host}/{}",
+            db.user(user),
+            db.name()
+        ),
         &format!("{pg_base}/{}", db.name()),
     )
     .await
     .unwrap()
 }
 
-// Property: doctor as the user collect, which runs it in the collect container, reads the disk volume and exits 0
-// on a migrated database. Source of truth: system.disks as the admin user gives the size of the disk of the record
-// and derived policies, which does not change while the test runs; without the grants on the two system
-// tables the engine refuses the read with ACCESS_DENIED (issue #1180).
+// Property: doctor as the user collect, which runs it in the collect container, reads the disk volume and the active
+// parts of the record, with and without `--full`, and exits 0 on a migrated database with a record row and the part
+// snapshot of it; a snapshot row that no active part holds is found by the same reads. Source of truth: system.disks as
+// the admin user gives the size of the disk of the record and derived policies, which does not change while the test
+// runs, and system.parts as the admin user the range of the part; without the grants on the system tables the engine
+// refuses the reads with ACCESS_DENIED (issue #1180).
 #[tokio::test]
 async fn collect_runs_doctor() {
     let db = TempDb::new().await;
-    let collect = store_as(&db, "collect").await;
-
-    let report = OpsCmd::Doctor {
-        full: false,
-        facts: Default::default(),
-    }
-    .run(&collect)
-    .await
-    .unwrap();
-    assert_eq!(report.exit_code(), 0);
-    let OpsReport::Doctor(doc) = report else {
-        panic!("not a doctor document")
+    let ch = db.clickhouse();
+    ch.query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (1, repeat('a', 32), 'all', '{}')")
+        .execute()
+        .await
+        .unwrap();
+    let (partition, block): (String, i64) = ch
+        .query(
+            "SELECT partition_id, min_block_number FROM system.parts \
+             WHERE database = currentDatabase() AND table = 'config_log' AND active",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    let part = |block: i64| Part {
+        tbl: "config_log".to_owned(),
+        partition: partition.clone(),
+        min_block: block,
+        max_block: block,
+        rows: 1,
     };
-    assert!(doc.disk.free_bytes > 0);
-
-    let total: u64 = db
-        .clickhouse()
+    let collect = store_as(&db, "collect").await;
+    let total: u64 = ch
         .query(
             "SELECT argMin(total_space, free_space) FROM system.disks WHERE name IN \
              (SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name IN ('record', 'derived'))",
@@ -402,6 +470,29 @@ async fn collect_runs_doctor() {
         .fetch_one()
         .await
         .unwrap();
+    for (full, parts, uncovered) in [
+        (false, vec![part(block)], 0),
+        (true, vec![part(block)], 0),
+        (true, vec![part(block), part(block + 1)], 1),
+    ] {
+        part_snapshot::replace(db.postgres(), SystemTime::now(), &parts)
+            .await
+            .unwrap();
+        let report = OpsCmd::Doctor {
+            full,
+            facts: Default::default(),
+        }
+        .run(&collect)
+        .await
+        .unwrap();
+        assert_eq!(report.exit_code() == 0, uncovered == 0, "{report:?}");
+        let OpsReport::Doctor(doc) = report else {
+            panic!("not a doctor document")
+        };
+        assert!(doc.disk.free_bytes > 0);
+        assert_eq!(doc.parts.unwrap().uncovered, uncovered);
+        assert_eq!(doc.detached_parts, Some(0));
+    }
     assert_eq!(disk::volume(&collect).await.unwrap().total, total);
 }
 
@@ -503,8 +594,7 @@ async fn collect_runs_governor() {
 // Property: collect, which runs doctor in the collect container, reads the parts of its database that were set aside,
 // and census and reader, which no migration grants a system table, get the engine's ACCESS_DENIED. Source of truth:
 // a part of `checks` detached by the admin user, and system.detached_parts as the admin user; without the grant the
-// engine refuses the read as collect too (code 497, issue #1529). Every test database migrates the shared engine, so
-// the GRANT has run again many times before this test reads it.
+// engine refuses the read as collect too (code 497, issue #1529).
 #[tokio::test]
 async fn collect_reads_detached_parts() {
     const COUNT: &str =
@@ -553,11 +643,12 @@ const NOT_ENOUGH_SPACE: &str =
 
 // Property: collect reads the count of each error code in system.errors, and of that table only the columns name, value
 // and remote; no other user reads it (#1946, #1936). Hostile: `SELECT *`, `last_error_message` and `query_id` as
-// collect, which can hold the text or the id of a query of another user. Race: the GRANT of the file runs again on the
-// shared engine while collect reads, as the migrate of every other test database does. Restricted: census and the
+// collect, which can hold the text or the id of a query of another user. Race: the GRANT of the file runs again while
+// collect reads, as the user step of an installation runs it at each start. Restricted: census and the
 // reader of the test (the grants of reader) get code 497. Sources of truth: an insert that the engine refuses with
 // code 243 (NOT_ENOUGH_SPACE) under `min_free_disk_bytes_to_perform_insert` above the free disk, which the count of
-// collect follows; the count of the admin user after it; system.grants as the admin user.
+// collect follows; the count of the admin user after it; system.grants as the admin user, of every user but those of
+// other tests.
 #[tokio::test]
 async fn collect_reads_error_counts() {
     let db = TempDb::new().await;
@@ -589,10 +680,11 @@ async fn collect_reads_error_counts() {
         bigbrotr_store::migrations::statements(bigbrotr_store::migrations::CLICKHOUSE[0].sql)
             .into_iter()
             .find(|s| s.contains(" ON system.errors TO collect"))
-            .unwrap();
+            .unwrap()
+            .replace(" TO collect", &format!(" TO {}", db.user("collect")));
     let again = async {
         for _ in 0..20 {
-            ch.query_raw(grant).execute().await.unwrap();
+            ch.query_raw(&grant).execute().await.unwrap();
         }
     };
     let reads = async {
@@ -634,15 +726,18 @@ async fn collect_reads_error_counts() {
     }
     let granted: Vec<(String, String)> = ch
         .query(
-            "SELECT ifNull(user_name, ''), ifNull(column, '') FROM system.grants \
-             WHERE database = 'system' AND table = 'errors' ORDER BY user_name, column",
+            "SELECT ifNull(user_name, '') AS user, ifNull(column, '') FROM system.grants \
+             WHERE database = 'system' AND table = 'errors' AND (startsWith(user, ?) OR NOT startsWith(user, 't_')) \
+             ORDER BY user, column",
         )
+        .bind(db.name())
         .fetch_all()
         .await
         .unwrap();
-    let want: Vec<(String, String)> = ["name", "remote", "value"]
-        .map(|c| ("collect".to_owned(), c.to_owned()))
-        .to_vec();
+    let want: Vec<(String, String)> = ["collect".to_owned(), db.user("collect")]
+        .iter()
+        .flat_map(|user| ["name", "remote", "value"].map(|c| (user.clone(), c.to_owned())))
+        .collect();
     assert_eq!(granted, want);
 }
 

@@ -60,8 +60,10 @@ CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:ev
   ended      timestamptz,
   checkpoint jsonb
 );
+CREATE UNIQUE INDEX job_queued ON job (name) WHERE state = 'queued';  -- one queued row per name
 
 CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
+CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the src of its sightings; never reused
 
 CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
   id       bytea,
@@ -186,7 +188,7 @@ CREATE TABLE relay_state_log (           -- every change of state, health or rou
 CREATE TABLE derived (                   -- one row per derived table: the checkpoint
   tbl      text PRIMARY KEY,
   done_ins integer NOT NULL,             -- last insert day done
-  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number, part of the insert tokens
+  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; nothing reads it
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer NOT NULL DEFAULT 0,  -- oldest map version of the rows kept for removed months; 0: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
@@ -259,7 +261,14 @@ CREATE TABLE alert_state (               -- one row per alert rule, written by m
   value          text,                   -- the value that fired, as shown
   resolved_at    timestamptz,
   notified_at    timestamptz,            -- last delivery to notify_url (or last heartbeat request)
-  notify_error   text                    -- last delivery error; NULL after a success
+  notify_error   text,                   -- last delivery error; NULL after a success
+  reading        bigint                  -- the counter that the rule compared at this tick: for InsertRejected the column rejected of governor; else NULL
+);
+
+CREATE TABLE disk_day (                  -- v0.3: the size of the ClickHouse tables at the first tick of maintain on each UTC day (flow.md#disk)
+  day   integer PRIMARY KEY,             -- days since 1970-01-01, UTC
+  at    timestamptz NOT NULL,            -- the time of that tick
+  bytes bigint NOT NULL                  -- bytes on disk of the active parts of every table, record and derived
 );
 
 CREATE TABLE chain_token (               -- v0.2: one row, written once by migrate (id 1, ON CONFLICT DO NOTHING) and never changed: the end of every chain query id of collect (#writer-stopped)

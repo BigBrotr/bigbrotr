@@ -88,8 +88,9 @@ build sha, the numbers and the command that shows them. Only
 closed ones: a new issue that names the newest (a regression). The
 comment: `Soak: none` or `Soak: <n> defects: #a, #b`.
 
-Run `tools/gate fast` and the tests of what you changed (a whole crate only
-by `cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
-never a plain `cargo test -p`). Push once.
+Run `tools/gate fast` and the tests of what you changed: `cargo nextest run
+--workspace --locked --test-threads "$RUST_TEST_THREADS" --test <name>`, never a
+whole crate (the hosted check `pr-tests` does) and never a plain `cargo test`.
+Push once.
 End. Report in at most 8 lines: what changed (lines, tests, measured
 seconds), what you left, turns used.
