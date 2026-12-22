@@ -630,7 +630,7 @@ Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the compu
 | `allowed_origins` | array of origins | origins allowed by CORS, for a third-party page that reads `/v1`; empty: no CORS headers | v0.6 |
 | `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode) | v0.6 |
 | `surfaces` | array of `"web"`, `"api"`, `"relay"` | which read surfaces serve opens | v0.6 (`web`, `api`), v0.9 (`relay`) |
-| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). `config check` refuses a value that the URL rules refuse, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect: restart each | v0.9 |
+| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). `config check` refuses a value that the URL rules refuse, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
 
 Release: v0.6
 
@@ -940,7 +940,8 @@ changes against the running configuration
   collect.kinds.encrypted  full → lean                             line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234 are stored without content
       rows already stored stay full; the file never deletes. To free about 9.8 GB (estimate):
-        bigbrotr prune --kind 4 --kind 1059 --to lean
+        bigbrotr prune --kind 4 --to lean
+        bigbrotr prune --kind 1059 --to lean
   collect.kinds."7"  full → skip                                   bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero

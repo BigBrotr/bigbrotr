@@ -3,6 +3,7 @@ Type: Feature
 Labels: critical
 Milestone: v0.3
 Lane: app, core
+Locks: docs
 Depends on: #558, v03-app-status-first-screen
 
 **Goal.** When live collection stops for a full disk, the verdict is `fail`, the heartbeat stops and one `firing` post goes out at that moment.

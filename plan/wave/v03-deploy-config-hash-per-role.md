@@ -3,7 +3,7 @@ Type: Feature
 Labels: critical
 Milestone: v0.3
 Lane: deploy, app, collect, census, store, store-ops, store-schema
-Depends on: #559
+Depends on: #559, #564
 
 **Goal.** One command sequence applies any change of `bigbrotr.toml`: `bigbrotr config env && docker compose up -d`.
 

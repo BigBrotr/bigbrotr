@@ -564,7 +564,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | census | the state; the age of the last check (`no round has ended yet` before the first); the active relays by health, and those that refuse this installation (`refusing`) |
 | maintain | the state; the next jobs; from v0.4 the month that `keep` removes next, announced 24 h before ([config.md#keep](config.md#keep)) |
 | seen | the events and sightings that collect has written since the first start, and the relays that gave a sighting; then the new events of today and of yesterday (UTC days). The word is `seen`, because `collected` has one meaning, a relay that collect reads now. The writer counts them at each acknowledged epoch and keeps them in the one row of the PostgreSQL table `seen`, so the line holds with ClickHouse down. Before the first acknowledged epoch (`seen` is `null`) the line reads `seen      nothing yet`. An import is not in it. A count of a million or more is rounded with `about` (`58.2 M`, `1.71 billion`; never `G` for a count): a repeated body counts until a merge removes it |
-| history | the relays whose history is done, of the collected ones, and about how many days are left (`status history` names the host that sets the end, the bytes received and the rate); `stopped at the history guard` with `!` while the free space is below the history guard (`disk.free_bytes` below `disk.history_stop_bytes`, [flow.md#disk](flow.md#disk)) |
+| history | the relays whose history is done, of the collected ones, and about how many days are left, with no days while `days_left` is `null` (the first hour of collect, or no history left: `0 of 1,812 relays done`); `status history` names the host that sets the end, the bytes received and the rate; `stopped at the history guard` with `!` while the free space is below the history guard (`disk.free_bytes` below `disk.history_stop_bytes`, [flow.md#disk](flow.md#disk)) |
 | traffic | only with `transfer_per_month`: the bytes of this calendar month against the cap, and the day the cap is reached at the mean rate of this month so far ([flow.md#transfer](flow.md#transfer)) |
 | disk | the ClickHouse data, the free space of the data folder's file system, with the size of that file system from the alert `DiskLow` (`41 GB free of 466 GB`, `disk.volume_bytes`), and the time left before the history guard at the growth of the last 7 days; no folder name, which `status disk` gives; `!` from the alert `DiskLow`, `✗` at the collection guard |
 | backup | the target kind, the last good backup, the verify cycle ([deploy.md#backup-verify](deploy.md#backup-verify)); `!` when it is late |
@@ -587,7 +587,7 @@ census    ● running   no round has ended yet
 maintain  ● idle      next: compaction in 58 min
 seen      7,204 events · 31,880 sightings · on 398 relays
           since 2027-02-02 10:12 UTC
-history   starts when live is up · 0 of 1,812 relays done
+history   0 of 1,812 relays done
 disk      0.1 GB used · 3.6 TB free
 alerts    none
 try       bigbrotr relay list
@@ -1614,7 +1614,7 @@ $ bigbrotr status
 verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 bigbrotr 0.5.0 · up 58 d 2 h · config 5e1d07c2 applied · 2027-07-09 09:40 UTC
-collect   ○ paused    since 09:12 UTC · live subscriptions closed
+collect   ○ paused    live subscriptions closed
                       the live gap is fetched again when collection resumes
 census    ● running   last check 4 min ago
                       up 1,640 · flaky 44 · down 125 · refuse 3
