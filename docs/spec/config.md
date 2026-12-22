@@ -49,7 +49,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (test corpus; live NIP-66 feed) |
 | `[collect.kinds] encrypted` | `"lean"` | ciphertext has no use for analysis; the encrypted kinds are 9.8% of events and 43.5% of the raw content bytes; the sender, the recipient tag, the time and the size stay. A relay backup writes `"full"` | measured (buckets 00 and 01) |
 | ephemeral kinds (no rule) | `skip` | relays do not store them, so history can never cover them | — |
-| `[identity] name`, `contact`, `nip05` | unset | nobody is named without consent (P12); relays see the software and the operators page | — |
+| `[identity] name`, `contact`, `nip05`, `licence` | unset | nobody is named without consent (P12); relays see the software and the operators page; an export states no licence | — |
 | `[census] canary` | `[]`: a pool of 9 `active` relays on 9 hosts with the most answered census checks in the last 7 days, 3 per probe ([census.md#canary](census.md#canary)) | a fault of this machine's network reads `unknown`, not a relay fault | start value |
 | `[census] directories` | `[]` | an outbound connection only to a list the user names | — |
 | `[census] write_probe` | `false` | a write to Nostr needs a key and consent (P12) | — |
@@ -187,7 +187,7 @@ Release: v0.3 (`init` with the four questions; `--store nothing` at v0.5)
 | Table | Family | Read by | From |
 |---|---|---|---|
 | `[collect]`, `[collect.kinds]` | what to collect and store | collect; census reads `relays` and `networks` | v0.1 |
-| `[identity]` | who runs the installation, as relays see it | collect, census | v0.5 |
+| `[identity]` | who runs the installation, as relays and readers see it | collect, census; the read commands, `export` and serve read `name` and `licence` | v0.4 (`name`, `licence`), v0.5 (`contact`, `nip05`) |
 | `[census]`, `[census.publish]` | what to measure and publish | census | v0.3 (`canary`), v0.5 (the rest) |
 | `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
 | `[resources]` | how much of the machine | every role, `config env` | v0.1 |
@@ -236,7 +236,7 @@ A level says how much of an event of a kind is stored. Verification always happe
 |---|---|---|
 | `full` | `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, plus `content_len` | nothing |
 | `lean` | `id`, `pubkey`, `created_at`, `kind`, `tags`, `sig`, plus `content_len` | `content` (stored as `''`) |
-| `meta` | `id`, `pubkey`, `created_at`, `kind`, plus `content_len` | `tags` (stored as `[]`), `content`, `sig` (stored as zeros) |
+| `meta` | `id`, `pubkey`, `created_at`, `kind`, the tags `d` (addressable kinds) and `expiration`, plus `content_len` | the other `tags`, `content`, `sig` (stored as zeros) |
 | `skip` | nothing; the event is counted per kind in its session | everything |
 
 `content_len` is the byte length of the received content. It is not signed; it keeps byte statistics exact at every stored level. The levels are ordered: `full` > `lean` > `meta` > `skip`. In the schema they are `meta = 10`, `lean = 20`, `full = 30`, so the version rule of `events` always keeps the richest row and a future level can sit between two of them ([data.md#events](data.md#events)). The same three names are the answers of the `init` store question: one vocabulary.
@@ -251,8 +251,8 @@ What each level still allows:
 | Check the signature again later | yes | yes (on the id) | no | — |
 | Prove that the id matches the fields | yes | no | no | — |
 | Provenance and NIP-77 sets (need id and `created_at`) | yes | yes | yes | no |
-| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | no | no |
-| Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | replaceable yes; addressable no (no `d` tag) | no |
+| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | only `#d` of addressable kinds | no |
+| Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | yes | no |
 | Deletion and vanish marks (kinds 5 and 62) | yes | yes | no: the `e`, `a` and `relay` tags are gone | no |
 | Text search (v0.9) | yes | no | no | no |
 | Serve the event back (API, archive relay, JSONL) | yes, a valid signed event | API: partial object, `"level": "lean"`, `content` null; never on the archive relay or in JSONL | API: partial object, `"level": "meta"`, `content`, `tags` and `sig` null | no |
@@ -437,21 +437,24 @@ Release: v0.5
 <a id="identity"></a>
 ## [identity]
 
-Optional. Who runs this installation, as relays see it.
+Optional. Who runs this installation, as relays and readers see it.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation |
+| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation. It names the installation in every `cite` line and in the manifest of an export (`cut.source.name`, [api.md#cut](api.md#cut)) |
 | `contact` | a URI: `https:`, `mailto:` or `nostr:npub1…` | how a relay operator reaches them |
 | `nip05` | a NIP-05 identifier | shown in the identity key's kind 0 |
+| `licence` | an SPDX identifier (`CC0-1.0`, `CC-BY-4.0`) | the licence that the operator gives to the observations of this installation (its sightings, sessions and checks) in an export folder: the key `licence` of the manifest and a line of its `README.md` ([data.md#export](data.md#export)). Unset: the manifest says `null` and the README says "no licence stated". It says nothing about the events: they belong to their authors |
 
 Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<version> (+<operators page URL>)` ([Constants](#constants)). The operators page says what BigBrotr asks, how often, and how to rate-limit or block it. With `contact` set, the contact is added: `bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)`. The `User-Agent` is never a browser value and never random.
 
 The name of the installation in notifications (the `instance` field) is `[identity] name` when set; otherwise it is `BIGBROTR_INSTANCE` in `.env`, which `init` writes with the name of the install folder (from v0.3, [deploy.md#monitoring](deploy.md#monitoring)). Never the host name: inside a container it changes at each recreate.
 
+A document and an export folder name the installation by `[identity] name` only, and by `null` when it is not set: `BIGBROTR_INSTANCE` is the name of a folder on the operator's disk and does not leave the machine. The second name of the source is the public part of the identity key ([census.md#keys](census.md#keys)). `bigbrotr config env` is its one writer: at each run it reads `secrets/identity_key` and writes the public part as the line `BIGBROTR_IDENTITY_NPUB` inside the marked block of `.env` ([deploy.md#compose](deploy.md#compose)); with no key file the block has no such line. `init`, `bigbrotr key new identity` and `bigbrotr key import identity` run it, and a restore runs it after the kept key is copied in ([deploy.md#restore](deploy.md#restore), step 5), so the line never names a key that was thrown away. The read commands and serve name the installation from this line, without the key file, which only the roles that sign hold ([security.md#secrets](security.md#secrets)). `export` does not read the line: it takes `source.npub` from the key file that signs its manifest ([data.md#export](data.md#export)).
+
 When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor-identity](nip66.md#monitor-identity)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
 
-Release: v0.3 (the `User-Agent`), v0.5 (the table)
+Release: v0.3 (the `User-Agent`), v0.4 (`name`, `licence`, `BIGBROTR_IDENTITY_NPUB`), v0.5 (`contact`, `nip05`, the kind 0)
 
 <a id="census"></a>
 ## [census]
@@ -859,11 +862,11 @@ changes against the running configuration
       new and imported events of kind 30023 are stored full
       rows already stored stay lean. To make them full: bigbrotr refetch --kind 30023
         it asks the relays that served each id; an id that no relay serves any more stays lean
-      derived tables: none to rebuild (lean already has tags)
-  collect.kinds."30078"  meta → lean                               bigbrotr.toml:22
-      new and imported events of kind 30078 are stored with tags and signature
-      rows already stored stay meta until bigbrotr refetch --kind 30078 has run
-      then maintain rebuilds current: about 55 min at 1.4 G stored events (estimate: 389 s on the test corpus × 8.4, one pass; the sliced form is not measured)
+      then maintain rebuilds facet_month, which counts the events of each level (time not measured)
+  collect.kinds."5"  meta → lean                                   bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta until bigbrotr refetch --kind 5 has run
+      then maintain rebuilds deletion: about 3 min at 1.4 G stored events (estimate: 20 s on the test corpus × 8.4), and facet_month (time not measured)
   collect.kinds.encrypted  full → lean                             line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234 are stored without content
       rows already stored stay full; the file never deletes. To free about 9.8 GB (estimate):
@@ -904,7 +907,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `provenance` | from now on; rows already written stay | collect |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, also `config env` + `docker compose up -d` for the `collect` service | collect |
 | `max_event_size`, `auth` | from now on | collect |
-| `[identity]` | the `User-Agent` and the kind 0 | collect, census |
+| `[identity]` | the `User-Agent` and the kind 0; `name` and `licence` from the next answer and the next export | collect, census; serve from v0.6 (the read commands and `export` read the file at each run) |
 | `memory` | new limits for every service | `config env`, then `docker compose up -d` |
 | `connections` | new socket count | collect |
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
@@ -929,7 +932,7 @@ Release: v0.1
 ## Changing a level
 
 - Raising a level (`lean` → `full`, `meta` → `lean`): new and imported events are stored at the new level. Rows already stored keep their level: the dedupe map and the per-relay sets know their ids, so no live copy or audit brings the body again. From v0.5, `bigbrotr refetch --kind K [--since <date>]` makes them richer: it reads the ids of kind K below the target level from `events`, asks the relays that served each id (`REQ {"ids": […]}`, 500 per filter, through the `wanted` fetcher and its credit), writes the richer row with the stored `ins`, and ends the wait of `level_raise` ([cli.md](cli.md), [statistics.md#level-raise](statistics.md#level-raise)). An id that no relay serves any more keeps its level, and `refetch` prints how many. Before v0.5 an import of full JSONL events (v0.4) is the only path.
-- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`current` for kinds 30000–39999, `deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. Every raise, from `meta` or from `lean`, also marks `facet_month`, which counts the events of each kind per level ([statistics.md#level-raise](statistics.md#level-raise)). `config check` prints each table and its estimated rebuild time.
+- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. Every raise, from `meta` or from `lean`, also marks `facet_month`, which counts the events of each kind per level ([statistics.md#level-raise](statistics.md#level-raise)). `config check` prints each table and its estimated rebuild time.
 - Lowering a level (`full` → `lean`): new copies are stored at the new level. Rows already written stay as they are. `config check` prints the space they hold and the `prune` command that frees it.
 - `skip` for a kind that was stored: rows stay; sessions from now on name the kind in their filter, so its absence stays "unknown", never "zero".
 - `skip` → a stored level: past sessions had the kind in their filter, so past absence stays unknown until the audit (v0.5) covers it again.
@@ -956,7 +959,7 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 |---|---|---|---|
 | `--before YYYY-MM` | events, sightings and transitions of whole `created_at` months before that month, and the `samples` of the `asked_at` months before it | at once: whole partitions are dropped | v0.3 |
 | `--provenance --before YYYY-MM` | sightings of whole months before that month; events stay | at once: whole partitions are dropped | v0.5 |
-| `--kind N [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, tags and signature (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
+| `--kind N [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, signature and tags but `d` and `expiration` (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
 | `--author <pubkey>` | every stored event of one author, with its sightings | when maintain compacts each partition it touched | v0.5 |
 | `--id <id>` | one event and its sightings | when maintain compacts each partition it touched | v0.5 |
 

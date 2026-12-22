@@ -229,7 +229,14 @@ def run(*cmd, cwd=None, check=True, env=None):
     return p
 
 def git(*args, cwd):
-    return run("git", *args, cwd=cwd).stdout.strip()
+    for wait in (1, 2, 4, 0):  # another fetch of the clone holds the same ref at this moment: this one runs again
+        p = run("git", *args, cwd=cwd, check=False)
+        if not (wait and args[0] == "fetch" and p.returncode and "cannot lock ref" in p.stderr):
+            break
+        time.sleep(wait)
+    if p.returncode != 0:
+        sys.exit("tools/merge-train: git %s failed: %s" % (" ".join(args), (p.stderr or p.stdout).strip()))
+    return p.stdout.strip()
 
 def login(x):
     return ((x or {}).get("author") or {}).get("login", "")
@@ -1193,6 +1200,30 @@ def self_test():
         # that had passed its 1,538 tests).
         CACHE = os.path.join(tmp, "trains")
         os.makedirs(CACHE)
+        print("--- a fetch that meets another one on the same ref runs again; another error of a fetch ends the train")
+        far, near = os.path.join(tmp, "far"), os.path.join(tmp, "near")
+        one = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", far, "commit", "-q", "--allow-empty", "-m", "x"]
+        for c in (["git", "init", "-q", "-b", "dev", far], one, ["git", "clone", "-q", far, near], one):
+            run(*c)
+        held = os.path.join(near, ".git", "refs", "remotes", "origin", "dev.lock")
+        os.makedirs(os.path.dirname(held), exist_ok=True); open(held, "w").close()
+        assert "cannot lock ref" in run("git", "fetch", "-q", "origin", "dev", cwd=near, check=False).stderr, "the lock of the test holds the ref"
+        def ends(branch, why):  # the fetch ends the train, and says why
+            try:
+                git("fetch", "--quiet", "origin", branch, cwd=near)
+            except SystemExit as e:
+                return why in str(e)
+        waits, slept = [], time.sleep
+        try:
+            time.sleep = waits.append  # the lock stays (a git process that was killed)
+            assert ends("dev", "cannot lock ref") and waits == [1, 2, 4], waits
+            waits.clear(); time.sleep = lambda s: (waits.append(s), os.remove(held))  # the first wait frees the ref
+            git("fetch", "--quiet", "origin", "dev", cwd=near)
+            assert waits == [1] and git("rev-parse", "origin/dev", cwd=near) == git("rev-parse", "dev", cwd=far), waits
+            waits.clear(); time.sleep = waits.append
+            assert ends("absent", "git fetch --quiet origin absent failed") and not waits, waits
+        finally:
+            time.sleep = slept
         os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
                           GATE="sh %s" % os.path.join(tmp, "gate.sh"), FAKE=tmp, PATH=tmp + os.pathsep + os.environ["PATH"])
         with open(os.path.join(tmp, "gate.sh"), "w") as f:  # the test gate: red when the commit holds a file named BAD
