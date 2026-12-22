@@ -16,10 +16,13 @@ Output: one comment that you post (`gh issue comment <N> --body-file`), and
 at most one PR, one mechanism, with `Refs #<issue>`. Never a new
 issue but in soak: the rest are boxes in the comment.
 
-Build phase (`phase` of `tools/project.json` is `build`): only `soak` and
-`ci` run (the soak, flaky tests, the speed of CI). `code`, `drift`,
-`rules`, `tests` and `report` are work of the harden phase: asked for one,
-end and say so.
+Build phase (`phase` of `tools/project.json` is `build`): `soak`, `ci` and
+the sweeps `simplify` (the target `code`) and `tests` run. Two findings are
+no box of your comment: a case of the move-out list (`AGENTS.md`) is one box
+in a comment on "Hardening v1.0: <lane>", never in its body; a defect in
+normal use is a `correctness` issue with the `Lane:` line of its lane (one
+cause, one issue). `drift`, `rules`, `report` and "mutants" are work of the
+harden phase: asked for one, end and say so.
 
 Bounds. Run `gh pr list --state open --json files --jq '.[].files[].path'`
 and `tools/next --locks`. Never touch a file of an open PR; a path under a
@@ -34,7 +37,9 @@ the same test list and equal outputs before and after.
 Then a table in the comment, one row per module: lines, "can it be
 smaller?", lines saved. One PR for the best row. In this order: code with no
 caller, unused items, flags, dependencies (planned code that an open issue
-or a train row names waits for its caller: a box "wire <item>"); the same
+or a train row names waits for its caller: a box "wire <item>"); a trail of
+an earlier state (an alias, an old format reader, a flag for an old
+behaviour, a legacy word: `docs/spec/README.md#no-trail`); the same
 logic twice; an abstraction with one user; a file over 1,500 lines, split as
 a pure move; a name, signature or module layout that misleads; a comment that
 narrates or lies.
@@ -49,7 +54,7 @@ words go down or stay. A rule a script can check: a box "make this a check
 of tools/gate". A rule the code states: delete it. Never append a lesson.
 
 **tests** (the code changed since the previous tag, or the first commit). First a test that fails under load: fix it before the rest.
-Then: a test whose expected value copies the code's output (check it against
+Then: a test that does not test what it names; a test whose expected value copies the code's output (check it against
 an independent source, or delete it when another test holds the property);
 one property at several levels (keep the cheapest that fails for the same
 defect); many examples of one rule (one table or property); a test over its

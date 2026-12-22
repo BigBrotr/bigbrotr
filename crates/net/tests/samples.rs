@@ -83,6 +83,7 @@ async fn next_of(run: &mut Run, id: SessionId) -> Report {
         let r = run.next().await;
         let of = match &r {
             Report::Copy { copy, .. } => Some(copy.session()),
+            Report::Skipped(s) => Some(s.session),
             Report::Need { session, .. }
             | Report::Have { session, .. }
             | Report::Piece { session, .. }
