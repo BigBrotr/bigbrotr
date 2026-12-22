@@ -1081,7 +1081,7 @@ FROM bigbrotr.relay_latest l JOIN bigbrotr.certs c ON c.fingerprint = l.cert JOI
 WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_after;
 ```
 
-**HTTP** (`/v1/relays/{scheme}/{host}[/{path}]`, sub-resources behind `/-/`, [api.md](api.md)). Times are integer milliseconds with the `_ms` suffix. A check that was not measured is `null`, not absent.
+**HTTP** (`/v1/relays/{scheme}/{host}[/{path}]`, sub-resources behind `/-/`, [api.md](api.md)). Times are integer milliseconds with the `_ms` suffix. A check that was not measured is `null`, not absent. The example is an excerpt of `bigbrotr.relay/1`: the keys of the relay and of its checks, in the order of the document, each with its whole value; the other keys are in [api.md#res-relay](api.md#res-relay).
 
 ```json
 {
@@ -1104,7 +1104,8 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
     "net": null, "geo": null
   },
   "tested_nips": [11, 77],
-  "latency": { "window": "24h", "checks": 48, "open_ms_p50": 188, "read_ms_p50": 240 },
+  "latency": { "window": "24h", "checks": 48, "open_ms_p50": 188, "read_ms_p50": 240,
+               "vantage": { "families": ["v4", "v6"], "geohash": "u0", "asn": 24940 } },
   "open_success": { "window": "7d", "attempted": 336, "ok": 329, "limited": 2, "refused": 2, "unknown": 3 },
   "links": { "checks": "/v1/relays/wss/relay.example.com/-/checks",
              "docs": "/v1/relays/wss/relay.example.com/-/docs",

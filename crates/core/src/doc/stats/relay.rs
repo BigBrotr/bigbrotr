@@ -1,6 +1,6 @@
 //! `bigbrotr.stats.relay/1`: the statistics of one relay, one object (`relay_day`, `relay_kind_month`,
-//! `seen_only_here`, `overlap`). The arrival delay of copies and the removals come with the second set (v0.5) and the
-//! reach in v0.10: `null` until then; the reach has no shape before its source.
+//! `seen_only_here`, `overlap`, and from v0.5 `relay_lag` and `relay_removal_month`). The reach comes in v0.10: `null`
+//! until then, with no shape before its source.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
