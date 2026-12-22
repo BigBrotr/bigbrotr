@@ -10,10 +10,10 @@ import importlib
 
 import web
 
-MODULES = ["home", "go", "status", "relays", "relay", "event", "events", "author", "coverage", "stats", "places",
-           "operator", "errors",
+MODULES = ["home", "go", "status", "relays", "relay", "compare", "event", "events", "author", "kinds", "coverage", "stats",
+           "summary", "places", "operator", "errors",
            # the routes of later stages: search (v0.9), the analytics pages (v0.8), reach, zaps and rank (v0.10)
-           "search", "analytics", "graph", "rank"]
+           "search", "analytics", "author_v08", "graph", "rank"]
 DOCS = {"api-docs.html", "api-problems.html", "docs-article.html"}
 
 

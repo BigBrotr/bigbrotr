@@ -1126,9 +1126,10 @@ WHERE (e.kind, e.created_at, substring(e.pubkey, 1, 4), substring(e.id, 1, 4)) I
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The events with the single-letter tag {name} = {value}, through the tags locator. Events at level meta keep no tags.';
 
--- bb.coverage and bb.presence read the sessions of every address that the relay map counts as the relay. A removed
--- window is a month of a prune_log row of the form months, the one form of v0.3: its arg is the JSON array of the
--- months, as mon(created_at) values (docs/spec/data.md#prune). The forms of v0.4 and v0.5 add their windows here.
+-- bb.coverage and bb.presence read the sessions of every address that the relay map counts as the relay, and the
+-- removed windows from prune_log (docs/spec/data.md#presence): the arg of months, provenance and keep is the JSON array
+-- of the removed months, as mon(created_at) values. A row by kind, author or id removes some events of a window, not
+-- the window, so only bb.presence reads it; a level row removes no sighting and no event, so neither does.
 
 CREATE OR REPLACE VIEW bb.coverage (
   t_from   UInt64 COMMENT 'Start of a covered created_at window, included, Unix seconds.',
@@ -1141,7 +1142,7 @@ WITH
   addresses AS (SELECT id FROM bigbrotr.relays
                 WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN target),
   removed AS (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m FROM bigbrotr.prune_log FINAL
-              WHERE what = 'months'),
+              WHERE what IN ('months', 'provenance', 'keep')),
   -- the removed months as created_at windows, sorted: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1
   cuts AS (SELECT arraySort(groupUniqArray(multiIf(m = 0, (toUInt64(0), toUInt64(1577836800)),
                                                    m = 1, (toUInt64(2208988800), toUInt64(18446744073709551615)),
@@ -1192,27 +1193,33 @@ CREATE OR REPLACE VIEW bb.presence (
 WITH
   {at:DateTime64(3)} AS t,
   unhex({id:String}) AS eid,
-  -- the event: its body, else its locator row when the body was removed
-  e AS (SELECT kind, created_at FROM (
-          SELECT kind, created_at, 0 AS pref FROM bb.event_by_id(id = {id:String})
-          UNION ALL
-          SELECT kind, created_at, 1 AS pref FROM bigbrotr.id_index WHERE id8 = substring(eid, 1, 8))
-        ORDER BY pref, created_at LIMIT 1),
-  (SELECT count() FROM e) AS known,
-  (SELECT any(created_at) FROM e) AS ca,
-  (SELECT any(kind) FROM e) AS k,
-  -- the newest action that removed the month of created_at, if any
-  removal AS (SELECT id, what, at FROM bigbrotr.prune_log FINAL
-              WHERE what = 'months'
-                AND has(JSONExtract(arg, 'Array(UInt32)'),
-                        toUInt32(multiIf(ca < 1577836800, 0, ca >= 2208988800, 1,
-                                         toYYYYMM(toDateTime(least(ca, 4294967295), 'UTC')))))
-              ORDER BY at DESC LIMIT 1),
-  (SELECT count() FROM removal) AS removed,
-  (SELECT toUInt16(toDate(any(at), 'UTC')) FROM removal) AS removed_day,
-  ifNull((SELECT toJSONString(CAST(tuple(tuple(any(id), toString(any(what)), toUnixTimestamp64Milli(any(at)))),
-                                   'Tuple(prune Tuple(id UInt64, what String, at_ms Int64))')) FROM removal), '{}')
-    AS removal_proof,
+  -- the event: its body, else (gone = 1) its locator row when the body was removed, with the first 4 bytes of the author
+  (SELECT (count(), any(created_at), any(kind), any(pubkey), any(pref)) FROM (
+     SELECT kind, created_at, pubkey, pref FROM (
+       SELECT kind, created_at, pubkey, 0 AS pref FROM bb.event_by_id(id = {id:String})
+       UNION ALL
+       SELECT kind, created_at, lower(hex(pk4)) AS pubkey, 1 AS pref FROM bigbrotr.id_index
+       WHERE id8 = substring(eid, 1, 8))
+     ORDER BY pref, created_at LIMIT 1)) AS e,
+  e.1 AS known, e.2 AS ca, e.3 AS k, e.4 AS author, e.5 AS gone,
+  toYYYYMM(toDateTime(least(ca, 4294967295), 'UTC')) AS month,
+  -- the actions that removed the event or its sightings: how many, the last start day of one that still runs (0: none
+  -- runs), and the newest. An id row names the event, so it holds also when no table knows the id any more. A kind row
+  -- with no month and an author row end at their start: a body that is here and newer came after them.
+  (SELECT (count(), toUInt16(toDate(maxIf(at, state = 'running'), 'UTC')),
+           argMax((id, toString(what), toUnixTimestamp64Milli(at)), id))
+   FROM bigbrotr.prune_log FINAL
+   WHERE if(what = 'id', position(arg, concat('"', lower(hex(eid)), '"')) > 0,
+            known = 1 AND multiIf(
+              what IN ('months', 'provenance', 'keep'),
+                has(JSONExtract(arg, 'Array(UInt32)'), multiIf(ca < 1577836800, 0, ca >= 2208988800, 1, month)),
+              what = 'kind',
+                has(JSONExtract(arg, 'kinds', 'Array(UInt16)'), k)
+                  AND if(JSONHas(arg, 'before'), month < JSONExtractUInt(arg, 'before'),
+                         gone = 1 OR ca <= toUnixTimestamp(at)),
+              what = 'author', startsWith(arg, concat('"', author)) AND (gone = 1 OR ca <= toUnixTimestamp(at)),
+              0))) AS removal,
+  removal.1 AS removed,
   rs AS (SELECT DISTINCT c FROM (
            SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
            FROM bigbrotr.sessions WHERE {relay_url:String} = '' AND started <= t
@@ -1224,7 +1231,8 @@ WITH
            FROM bigbrotr.relays WHERE url = {relay_url:String} AND {relay_url:String} != '')),
   addr AS (SELECT id AS a, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS c
            FROM bigbrotr.relays WHERE c IN rs),
-  -- sightings up to the instant; after a removal only those written after its day count
+  -- sightings up to the instant. An action that is done has deleted all that it removes, so a sighting that is still
+  -- here was written after it; beside one that runs only those written after its day count.
   sight AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
                    countIf(method NOT IN ('neg', 'neg_auth')) AS served,
                    countIf(method IN ('neg', 'neg_auth')) AS announced,
@@ -1235,7 +1243,7 @@ WITH
             FROM (SELECT relay, method, src, min(first_seen) AS first_seen, min(ins) AS ins
                   FROM bigbrotr.sightings WHERE created_at = ca AND id = eid AND known = 1
                   GROUP BY relay, method, src)
-            WHERE first_seen <= t AND (removed = 0 OR ins > removed_day) AND c IN rs
+            WHERE first_seen <= t AND ins > removal.2 AND c IN rs
             GROUP BY c),
   -- the closed history sessions up to the instant, each with what it says about created_at
   sess AS (SELECT c, id, method, access, t_from, t_to, status, ended,
@@ -1286,7 +1294,8 @@ SELECT lower({id:String}) AS id, u.url AS relay_url,
                  toJSONString(CAST(tuple(g.first),
                                    'Tuple(sighting Tuple(method String, access String, src UInt16, first_seen_ms Int64))')),
                presence = 'absent', toJSONString(CAST(tuple(f.proving_session), session_json)),
-               reason = 'removed', removal_proof,
+               reason = 'removed',
+                 toJSONString(CAST(tuple(removal.3), 'Tuple(prune Tuple(id UInt64, what String, at_ms Int64))')),
                reason = 'not_provable', toJSONString(CAST(tuple(f.unprovable_session), session_json)),
                reason = 'refused', toJSONString(CAST(tuple(f.refused_session), session_json)),
                '{}') AS proof
@@ -1294,7 +1303,7 @@ FROM rs
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS u ON u.id = rs.c
 LEFT JOIN sight AS g ON g.c = rs.c
 LEFT JOIN facts AS f ON f.c = rs.c
-WHERE known = 1
+WHERE known = 1 OR removed > 0
 SETTINGS join_use_nulls = 0
 COMMENT 'Did the relay {relay_url} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay_url = '''' gives every relay that collect read up to {at}: bb.presence_of.';
 

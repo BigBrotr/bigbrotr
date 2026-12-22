@@ -1,11 +1,16 @@
 //! The base and lookup views of `bb` (docs/spec/data.md#views), read as the user `reader` with its real grants.
 
+use std::collections::BTreeMap;
+
+use bigbrotr_core::{EventId, Level, PubKey};
+use bigbrotr_store::ops::prune::{self, Action, History, Month, Poorer};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture::{
     self, C_MAX, C1, E1, E2, E3, E4, E5, E6, E7, E8, F1, HOUR, INS, INS_NEW, INS_OLD, NOV, P1, P2,
     S0,
 };
+use crate::presence::{Answer, presence, presence_of, removal};
 
 /// Every row of each scan view, as TSV lines in a fixed order.
 async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
@@ -662,8 +667,9 @@ async fn feed_exact_at_any_copy_count() {
 }
 
 // Property: bb.coverage is the union of the written windows of the closed sessions of one method and access on every
-// address of the canonical relay, less their saturated seconds and the months that a prune_log row removed; an open
-// session and another access add nothing; two windows that touch join. Source of truth: the sessions of the fixture
+// address of the canonical relay, less their saturated seconds and the months that a prune_log row removed, with their
+// events or their sightings only; an open session and another access add nothing; two windows that touch join; a prune
+// of some events of a window, by kind, author or id, leaves it covered. Source of truth: the sessions of the fixture
 // and the rules of docs/spec/data.md#sessions and #presence, worked out by hand.
 #[tokio::test]
 async fn coverage_unions_closed_windows() {
@@ -727,6 +733,273 @@ async fn coverage_unions_closed_windows() {
         coverage("wss://nowhere.example", "req", "anon").await,
         Vec::<(u64, u64, u64)>::new()
     );
+
+    let prune = |id: u32, what: &'static str, arg: String| {
+        let db = &db;
+        async move {
+            db.clickhouse()
+                .query_raw(&format!(
+                    "INSERT INTO prune_log VALUES ({id}, now64(3), '{what}', '{arg}', ['sightings'], 'done', 3, 1, \
+                     now64(3))"
+                ))
+                .execute()
+                .await
+                .unwrap();
+        }
+    };
+    prune(2, "kind", r#"{"kinds":[1],"before":202612}"#.to_owned()).await;
+    prune(3, "author", format!("\"{P1}\"")).await;
+    prune(4, "id", format!("[\"{E1}\"]")).await;
+    assert_eq!(
+        coverage("wss://c.example", "neg", "anon").await,
+        [(C1 + 1_000, C1 + 2_000, 1)]
+    );
+    prune(5, "provenance", "[202611]".to_owned()).await;
+    assert_eq!(
+        coverage("wss://c.example", "neg", "anon").await,
+        Vec::<(u64, u64, u64)>::new()
+    );
+}
+
+/// The relays of the prune test: S serves every event, and Q's closed session covers every `created_at` without one.
+const S: &str = "wss://s.example";
+const Q: &str = "wss://q.example";
+/// 2100-01-01, ms: an instant after every row of the prune test.
+const LATE: i64 = 4_102_444_800_000;
+/// The authors of the prune test. PC has the first 4 bytes of PA, which the locators hold.
+const PA: &str = "aaaaaaaa11111111111111111111111111111111111111111111111111111111";
+const PB: &str = "bbbbbbbb22222222222222222222222222222222222222222222222222222222";
+const PC: &str = "aaaaaaaa33333333333333333333333333333333333333333333333333333333";
+
+/// One event of the prune test: its name, whose bytes make the id, its author, kind and created_at.
+type Pruned = (&'static str, &'static str, u16, u64);
+
+fn id_of(name: &str) -> String {
+    hex::encode(format!("{name:_<32}"))
+}
+
+fn bytes(hex_text: &str) -> [u8; 32] {
+    hex::decode(hex_text).unwrap().try_into().unwrap()
+}
+
+fn start(month: &str) -> u64 {
+    Month::parse(month).unwrap().start_s()
+}
+
+/// The events as collect writes them at `seen` ms, served by S: the bodies, their `id_index` rows and the sightings.
+async fn arrive(db: &TempDb, events: &[Pruned], seen: i64) {
+    let ins = seen / 86_400_000;
+    let rows = |row: &dyn Fn(String, &Pruned) -> String| -> String {
+        let rows: Vec<String> = events.iter().map(|e| row(id_of(e.0), e)).collect();
+        rows.join(", ")
+    };
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+            rows(&|id, (_, author, kind, created_at)| format!(
+                "({kind}, unhex('{author}'), {created_at}, unhex('{id}'), unhex(repeat('00', 64)), [], 'x', 1, 'full', \
+                 {ins})"
+            ))
+        ),
+        format!(
+            "INSERT INTO id_index VALUES {}",
+            rows(&|id, (_, author, kind, created_at)| format!(
+                "(substring(unhex('{id}'), 1, 8), {created_at}, {kind}, substring(unhex('{author}'), 1, 4))"
+            ))
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+            rows(&|id, (_, _, kind, created_at)| format!(
+                "({created_at}, unhex('{id}'), 1, 'req', 0, fromUnixTimestamp64Milli({seen}), {ins}, {kind})"
+            ))
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+}
+
+/// The answers of the prune test: per event and relay the word, or for `unknown` its reason and proof.
+type Words = BTreeMap<(&'static str, String), String>;
+
+/// The answer of each row of `rows`, the presence rows of the event `name`.
+fn words(name: &'static str, rows: Vec<Answer>) -> Words {
+    rows.into_iter()
+        .map(|(relay, word, reason, _, proof)| {
+            let text = if word == "unknown" {
+                format!("{reason} {proof}")
+            } else {
+                word
+            };
+            ((name, relay), text)
+        })
+        .collect()
+}
+
+/// The answers of `bb.presence_of` for each event; none for an event with no row.
+async fn all_words(db: &TempDb, events: &[Pruned]) -> Words {
+    let mut out = Words::new();
+    for (name, ..) in events {
+        out.extend(words(name, presence_of(db, &id_of(name), LATE).await));
+    }
+    out
+}
+
+/// The start of the `prune_log` row `id`, ms.
+async fn started(db: &TempDb, id: u64) -> i64 {
+    db.clickhouse()
+        .query("SELECT toUnixTimestamp64Milli(any(at)) FROM prune_log FINAL WHERE id = ?")
+        .bind(id)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: after each v0.5 form of prune, run on one record, bb.presence and bb.presence_of answer `unknown` with the
+// reason `removed`, and the prune_log row as the proof, for each event whose sightings the form removed, on S, which
+// served it, and on Q, whose closed session covered it; every other event keeps its answers: the first second after
+// the month of --before, a created_at from 2040, an author with the same first 4 bytes, a `level` row. An event that
+// arrives after the prune, on the day of the prune, is `served` on S, and stays `removed` on Q only when the action can
+// have removed it: `--kind` with no month and `--author` end at their start. After maintain has built id_index again
+// only `--id`, whose row names the event, still answers for an event with no body. Source of truth: docs/spec/data.md
+// #presence (removed data), docs/spec/config.md#prune (what each form deletes) and the events written here.
+#[tokio::test]
+async fn presence_reads_prune_forms() {
+    let db = TempDb::new().await;
+    crate::canon_loader(&db).await;
+    let jan = start("2025-01");
+    let mut events: Vec<Pruned> = vec![
+        ("before_2020", PB, 1, 1_500_000_000),
+        ("october", PB, 1, start("2024-10") + 86_400),
+        ("kind_7_december", PB, 7, jan - 1),
+        ("kind_7_january", PB, 7, jan),
+        ("kind_7_from_2040", PB, 7, 4_000_000_000),
+        ("kind_9", PB, 9, jan + 10),
+        ("author", PA, 1, jan + 20),
+        ("author_future", PA, 1, 4_000_000_001),
+        ("author_prefix", PC, 1, jan + 30),
+        ("id", PB, 1, jan + 40),
+        ("id_again", PB, 1, jan + 50),
+        ("level", PB, 30, jan + 60),
+        ("kept", PB, 1, jan + 70),
+    ];
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+             (1, '{S}', 'clearnet', 1, fromUnixTimestamp64Milli({S0}), 'listed'), \
+             (2, '{Q}', 'clearnet', 2, fromUnixTimestamp64Milli({S0}), 'listed')"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    // the walk of S returned the events, the walk of Q none of them
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT number, number, 'anon', 'req', '{{\"since\":0}}', 0, {C_MAX}, fromUnixTimestamp64Milli({S0}), \
+             fromUnixTimestamp64Milli({}), 'ok' FROM numbers(1, 2)",
+            S0 + HOUR
+        ))
+        .execute()
+        .await
+        .unwrap();
+    arrive(&db, &events, F1).await;
+
+    let mut want = Words::new();
+    for (name, ..) in &events {
+        want.insert((*name, S.to_owned()), "served".to_owned());
+        want.insert((*name, Q.to_owned()), "absent".to_owned());
+    }
+    assert_eq!(all_words(&db, &events).await, want);
+
+    let kind = |kind, before: Option<&str>, to| Action::Kind {
+        kind,
+        to,
+        before: before.map(|m| Month::parse(m).unwrap()),
+        stores: if to.is_some() {
+            Level::Lean
+        } else {
+            Level::Skip
+        },
+    };
+    let november = Action::Provenance {
+        month: Month::parse("2024-11").unwrap(),
+        since: History::LiveOnly,
+        sightings: Some(true),
+    };
+    let forms: [(Action, &str, &[&str]); 7] = [
+        (november, "provenance", &["before_2020", "october"]),
+        (kind(7, Some("2025-01"), None), "kind", &["kind_7_december"]),
+        (kind(9, None, None), "kind", &["kind_9"]),
+        (
+            Action::Author(PubKey(bytes(PA))),
+            "author",
+            &["author", "author_future"],
+        ),
+        (Action::Id(EventId(bytes(&id_of("id")))), "id", &["id"]),
+        (
+            Action::Id(EventId(bytes(&id_of("id_again")))),
+            "id",
+            &["id_again"],
+        ),
+        (kind(30, None, Some(Poorer::Lean)), "level", &[]),
+    ];
+    for (n, (action, what, gone)) in (1..).zip(forms) {
+        let doc = prune::apply(db.store(), action, Some(&action.name()), false)
+            .await
+            .unwrap();
+        assert_eq!((doc.id, doc.what.as_str()), (Some(n), what));
+        let proof = format!("removed {}", removal(n, what, started(&db, n).await));
+        for name in gone {
+            for relay in [S, Q] {
+                want.insert((name, relay.to_owned()), proof.clone());
+            }
+        }
+    }
+    assert_eq!(all_words(&db, &events).await, want);
+
+    // S sends five of them again just after the last prune, the same day; with provenance the body was never gone. It
+    // also sends events that the record never had: of the second in which `--kind 9` and `--author` started, and of
+    // the next one.
+    let now = started(&db, 7).await + 1;
+    let back = ["october", "kind_7_december", "kind_9", "author", "id_again"];
+    let mut sent = events.clone();
+    sent.retain(|e| back.contains(&e.0));
+    let kind_at = u64::try_from(started(&db, 3).await).unwrap() / 1_000;
+    let author_at = u64::try_from(started(&db, 4).await).unwrap() / 1_000;
+    for (e, on_q) in [
+        (("kind_9_at", PB, 9, kind_at), "kind_9"),
+        (("kind_9_after", PB, 9, kind_at + 1), "kept"),
+        (("author_at", PA, 1, author_at), "author"),
+        (("author_after", PA, 1, author_at + 1), "kept"),
+    ] {
+        let word = want[&(on_q, Q.to_owned())].clone();
+        want.insert((e.0, Q.to_owned()), word);
+        events.push(e);
+        sent.push(e);
+    }
+    arrive(&db, &sent, now).await;
+    for (name, ..) in sent {
+        want.insert((name, S.to_owned()), "served".to_owned());
+    }
+    assert_eq!(all_words(&db, &events).await, want);
+    let mut one_relay = Words::new();
+    for (name, ..) in &events {
+        for relay in [S, Q] {
+            let rows = presence(&db, relay, &id_of(name), LATE).await;
+            one_relay.extend(words(name, rows));
+        }
+    }
+    assert_eq!(one_relay, want);
+
+    // what the rebuild that the prunes queued leaves in id_index: the rows of the stored bodies
+    for sql in [
+        "TRUNCATE TABLE id_index",
+        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
+    ] {
+        db.clickhouse().query_raw(sql).execute().await.unwrap();
+    }
+    want.retain(|(name, _), _| *name != "author_future");
+    assert_eq!(all_words(&db, &events).await, want);
 }
 
 /// The arguments that let a reader name the columns of each parametric view.
