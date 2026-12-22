@@ -989,12 +989,29 @@ def share(p, title):
         return ""
     desc = p.description or f"{p.title}, as {p.identity or 'a BigBrotr installation'} sees it. Data as of {S.AS_OF:%Y-%m-%d}."
     url = S.ORIGIN + p.route
-    tags = [f'<meta name="description" content="{esc(desc)}">',
+    # one URL per thing: the canonical link has no parameter that only changes the view
+    canonical = S.ORIGIN + re.sub(r"[?&](?:view|limit|cursor|sort|tables|refresh)=[^&]*", "", p.route)
+    tags = [f'<link rel="canonical" href="{esc(canonical)}">',
+            f'<meta name="description" content="{esc(desc)}">',
             f'<meta property="og:title" content="{esc(title)}">', f'<meta property="og:description" content="{esc(desc)}">',
             '<meta property="og:type" content="website">', f'<meta property="og:url" content="{esc(url)}">',
             f'<meta property="og:site_name" content="{esc(p.identity or "BigBrotr")}">',
             f'<meta property="og:image" content="{S.ORIGIN}/static/social-card.png">']
     return "\n".join(tags) + "\n"
+
+
+# What a crawler may keep (web.md#crawlers). In private mode nothing. In public mode the aggregate pages can be indexed;
+# the pages of events, event lists, authors, the search and the resolver carry noindex: a crawler would walk hundreds
+# of millions of pages against the anonymous budget, and a search engine keeps a page after its event was deleted.
+NOINDEX_ROUTES = ("/events", "/authors", "/search", "/go", "/rank", "/status", "/config", "/login")
+
+
+def robots(p):
+    if not p.public or p.operator:
+        return '<meta name="robots" content="noindex, nofollow">\n'
+    if p.route.startswith(NOINDEX_ROUTES) or p.status != 200:
+        return '<meta name="robots" content="noindex">\n'
+    return ""
 
 
 def render(p):
@@ -1005,7 +1022,7 @@ def render(p):
     title = p.share_title or f"{p.title} · {p.identity if named else 'BigBrotr'}"
     return ("<!doctype html>\n<html lang=\"en\">\n<head>\n" + head_script + "\n"
             '<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-            f"<title>{esc(title)}</title>\n" + share(p, title) + '<link rel="stylesheet" href="../system/bigbrotr.css">'
+            f"<title>{esc(title)}</title>\n" + robots(p) + share(p, title) + '<link rel="stylesheet" href="../system/bigbrotr.css">'
             + status_js + "\n</head>\n<body>\n"
             '<a class="skip" href="#main">Skip to content</a>\n'
             + bar(p) + "\n" + context(p) + "\n"
