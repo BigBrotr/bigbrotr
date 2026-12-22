@@ -1636,8 +1636,8 @@ stop     safe: the old table answers until the last step; the same command
 daily job continues at 2027-05-12
 $ ./bigbrotr rebuild id_index
 id_index · from events, one created_at month at a time
-stop     safe: the same command starts the table again; until it ends, a miss
-         answers "index incomplete"
+stop     safe: the same command starts the table again; until it ends, a read
+         can miss a stored event
   ✓ before 2020  0.4 s
   ✓ 2023-01      1.2 s
   …

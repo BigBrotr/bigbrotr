@@ -112,8 +112,8 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
     let ran = ran.and_then(|ended| {
         ended.ok_or_else(|| Error::Interrupted {
             done: format!(
-                "rebuild {table} stopped: {months} month{} in the table; until a rebuild ends, a miss in it answers \
-                 \"index incomplete\"",
+                "rebuild {table} stopped: {months} month{} in the table; until a rebuild of it ends, a read can miss a \
+                 stored event",
                 if months == 1 { " is" } else { "s are" }
             ),
             fix: format!("bigbrotr rebuild {table}: it starts the table again"),
@@ -162,7 +162,7 @@ pub(crate) fn stop(statistics: Option<&Statistics>) -> Stop {
             "the old table answers until the last step; the same command starts the table again"
         }
         None => {
-            "the same command starts the table again; until it ends, a miss answers \"index incomplete\""
+            "the same command starts the table again; until it ends, a read can miss a stored event"
         }
     })
 }

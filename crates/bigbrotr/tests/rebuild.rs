@@ -26,7 +26,7 @@ const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
 /// What `rebuild id_index` prints in a pipe before the first month (docs/spec/cli.md#rebuild and #output).
 const FIRST_LINES: &str = "id_index · from events, one created_at month at a time\n\
-     stop\tsafe\tthe same command starts the table again; until it ends, a miss answers \"index incomplete\"\n";
+     stop\tsafe\tthe same command starts the table again; until it ends, a read can miss a stored event\n";
 
 /// The file of `-c` for the runs on `db`, with `disk_free_min` as written (`None`: no key, so `"auto"`). It passes its
 /// check with the seed list of `command`, but for a malformed value.
@@ -410,17 +410,9 @@ async fn command_at_the_top_level() {
     assert_eq!(schema.status.code(), Some(0));
 }
 
-/// The exit code of `bigbrotr event <id>` on `db`, whose id is `byte` 32 times, and what it says.
-fn event(db: &TempDb, byte: u8) -> (Option<i32>, String) {
-    let id = format!("{byte:02x}").repeat(32);
-    let out = bigbrotr(db.name(), &config(db, None), &["event", &id, "--json"]);
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    (out.status.code(), said)
-}
-
 // Property: SIGINT after the first month of `rebuild id_index` ends it with exit 130 and the text of what it wrote. While
-// it runs and after the stop, the event of that month is found, and one of a later month answers "index incomplete"
-// (exit 1), never "not found" (4). The same command then rebuilds the whole table. The governor holds the second month:
+// it runs and after the stop, a read finds the event of that month, and the state of the table is `rebuilding`: the sign
+// that a miss proves nothing. The same command then rebuilds the whole table. The governor holds the second month:
 // the test plays its row with a view that gives the go-ahead to the first ask alone. Source of truth:
 // docs/spec/cli.md#output (`stop`), #exit-codes and #rebuild, the rows of the locator built here with SQL.
 #[tokio::test]
@@ -454,16 +446,14 @@ async fn interrupted_then_again() {
         first.starts_with(&format!("{}\tok\t", months[0])),
         "{lines}"
     );
-    // 2017 is the first month, 2024-11 the second.
-    let (rebuilt, later) = (0xd1, 0xa1);
-    let reads = |when: &str| {
-        let (code, said) = event(&db, rebuilt);
-        assert_eq!(code, Some(0), "{when}: {said}");
-        let (code, said) = event(&db, later);
-        assert_eq!(code, Some(1), "{when}: {said}");
-        assert!(said.contains("index-incomplete"), "{when}: {said}");
+    // The event of 2017, in the first partition.
+    let reads = async |when: &str| {
+        let id = "d1".repeat(32);
+        let out = bigbrotr(db.name(), &config(&db, None), &["event", &id, "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{when}: {}", stderr(&out));
+        assert_eq!(state(&db).await.2, ["id_index/rebuilding"], "{when}");
     };
-    reads("while it runs");
+    reads("while it runs").await;
     let pid = child.id().to_string();
     let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
     assert!(sent.success());
@@ -481,7 +471,7 @@ async fn interrupted_then_again() {
         "{said}"
     );
     assert!(said.contains("bigbrotr rebuild id_index"), "{said}");
-    reads("after the stop");
+    reads("after the stop").await;
 
     db.postgres()
         .batch_execute("DROP VIEW governor; ALTER TABLE governor_row RENAME TO governor")

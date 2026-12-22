@@ -649,7 +649,7 @@ fn stop_line_of_each_long_command() {
             Plan::Stop(crate::rebuild::stop(None)),
             "safe",
             "safe",
-            "the same command starts the table again; until it ends, a miss answers \"index incomplete\"",
+            "the same command starts the table again; until it ends, a read can miss a stored event",
         ),
     ] {
         let text = plan::begin(&plan, &TTY);
