@@ -37,7 +37,6 @@ pub struct CensusRelay {
     pub id: RelayId,
     pub url: RelayUrl,
     pub host: u32,
-    pub host_name: String,
     pub network: Network,
     pub state: RelayState,
     pub health: Health,
@@ -131,7 +130,7 @@ impl Store {
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
-                    "SELECT r.id, r.url, r.host, h.name, r.network, r.state, r.health, r.state_at, r.recheck_at, \
+                    "SELECT r.id, r.url, r.host, r.network, r.state, r.health, r.state_at, r.recheck_at, \
                        s.refused_since \
                      FROM relay r JOIN host h ON h.id = r.host LEFT JOIN relay_status s ON s.relay = r.id \
                      WHERE r.state IN ('active', 'dormant') ORDER BY r.id",
@@ -166,13 +165,12 @@ impl Store {
                 id,
                 url,
                 host: u32::try_from(get::<i32>(r, 2, at)?).unwrap_or(0),
-                host_name: get(r, 3, at)?,
-                network: get::<Word<NetworkWord>>(r, 4, at)?.0.0,
-                state: get::<Word<RelayState>>(r, 5, at)?.0,
-                health: get::<Word<Health>>(r, 6, at)?.0,
-                state_at: get(r, 7, at)?,
-                recheck_at: get(r, 8, at)?,
-                refused_since: get(r, 9, at)?,
+                network: get::<Word<NetworkWord>>(r, 3, at)?.0.0,
+                state: get::<Word<RelayState>>(r, 4, at)?.0,
+                health: get::<Word<Health>>(r, 5, at)?.0,
+                state_at: get(r, 6, at)?,
+                recheck_at: get(r, 7, at)?,
+                refused_since: get(r, 8, at)?,
             });
         }
         Ok(out)

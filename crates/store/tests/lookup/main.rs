@@ -7,6 +7,7 @@ mod addresses;
 mod fixture;
 mod presence;
 mod relays;
+mod versions;
 mod world;
 
 use bigbrotr_core::doc::{MissingWord, Provenance, SeenWord, Sighting, Stored, WriteRelayCounts};
@@ -17,7 +18,7 @@ use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::testkit::TempDb;
 
-use fixture::{DAY, Ev, HOUR, INS, Rec, S0, Sg, Ss, hex_of};
+use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of};
 
 /// `sql` with the names of the views of `db`, as migrate names them.
 fn views(db: &TempDb, sql: &str) -> String {
@@ -50,7 +51,7 @@ fn r_tag(url: &str, marker: Option<&str>) -> Vec<String> {
 }
 
 async fn write_relays(store: &bigbrotr_store::Store, e: &Ev) -> Option<WriteRelayCounts> {
-    lookup::event(store, &Input::Event(id(&e.id)), Some(S0 + 5 * DAY))
+    lookup::event(store, &Input::Event(id(&e.id)), Some(S0 + 5 * DAY), NOW_MS)
         .await
         .unwrap()
         .doc
@@ -164,7 +165,7 @@ async fn miss_is_index_incomplete() {
     let missing = Input::Event(id(&hex_of(9, 9)));
     let err = |r: Result<lookup::Found, LookupError>| r.err().map(|e| e.exit_code());
     assert_eq!(
-        err(lookup::event(&store, &missing, Some(S0)).await),
+        err(lookup::event(&store, &missing, Some(S0), NOW_MS).await),
         Some(4)
     );
     db.postgres()
@@ -175,7 +176,7 @@ async fn miss_is_index_incomplete() {
         .await
         .unwrap();
     assert!(matches!(
-        lookup::event(&store, &missing, Some(S0)).await,
+        lookup::event(&store, &missing, Some(S0), NOW_MS).await,
         Err(LookupError::NotFound)
     ));
     db.postgres()
@@ -185,11 +186,20 @@ async fn miss_is_index_incomplete() {
         )
         .await
         .unwrap();
-    let got = lookup::event(&store, &missing, Some(S0)).await;
+    let got = lookup::event(&store, &missing, Some(S0), NOW_MS).await;
     assert!(matches!(got, Err(LookupError::IndexIncomplete)), "{got:?}");
     assert_eq!(err(got), Some(1));
     assert!(matches!(
-        lookup::sightings(&store, &id(&hex_of(9, 9)), Some(S0), Word::Seen, 10, None).await,
+        lookup::sightings(
+            &store,
+            &id(&hex_of(9, 9)),
+            Some(S0),
+            NOW_MS,
+            Word::Seen,
+            10,
+            None
+        )
+        .await,
         Err(LookupError::IndexIncomplete)
     ));
     db.postgres()
@@ -197,7 +207,7 @@ async fn miss_is_index_incomplete() {
         .await
         .unwrap();
     assert!(matches!(
-        lookup::event(&store, &missing, Some(S0)).await,
+        lookup::event(&store, &missing, Some(S0), NOW_MS).await,
         Err(LookupError::NotFound)
     ));
 
@@ -218,7 +228,7 @@ async fn miss_is_index_incomplete() {
         ..Rec::default()
     };
     rec.write(&db).await;
-    let doc = lookup::event(&store, &Input::Event(id(&off.id)), Some(S0 + DAY))
+    let doc = lookup::event(&store, &Input::Event(id(&off.id)), Some(S0 + DAY), NOW_MS)
         .await
         .unwrap()
         .doc;
@@ -232,9 +242,17 @@ async fn miss_is_index_incomplete() {
         .map(|f| ((*f).to_owned(), MissingWord::NotRecorded))
         .collect();
     assert_eq!(doc.missing.0, words);
-    let page = lookup::sightings(&store, &id(&off.id), Some(S0 + DAY), Word::Absent, 10, None)
-        .await
-        .unwrap();
+    let page = lookup::sightings(
+        &store,
+        &id(&off.id),
+        Some(S0 + DAY),
+        NOW_MS,
+        Word::Absent,
+        10,
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(page.provenance, Provenance::Off);
     assert!(page.items.is_empty() && page.presence.is_none());
     assert_eq!(
@@ -244,16 +262,21 @@ async fn miss_is_index_incomplete() {
     // one relay: session 2001 covered the event, but no sighting was recorded, so it proves no absence
     let w1 = bigbrotr_core::url::canonical("wss://w1.example").unwrap();
     assert_eq!(
-        lookup::presence(&store, &id(&off.id), &w1, Some(S0 + DAY))
+        lookup::presence(&store, &id(&off.id), &w1, Some(S0 + DAY), NOW_MS)
             .await
             .unwrap(),
         lookup::OnRelay::NotRecorded
     );
 
-    let doc = lookup::event(&store, &Input::Event(id(&on.id)), Some(S0 + 5 * DAY))
-        .await
-        .unwrap()
-        .doc;
+    let doc = lookup::event(
+        &store,
+        &Input::Event(id(&on.id)),
+        Some(S0 + 5 * DAY),
+        NOW_MS,
+    )
+    .await
+    .unwrap()
+    .doc;
     assert_eq!(doc.provenance, Provenance::All);
     assert_eq!(doc.sightings.map(|s| s.rows), Some(1));
     assert_eq!(doc.presence.map(|p| p.counts.served), Some(1));
@@ -266,19 +289,29 @@ async fn miss_is_index_incomplete() {
         ..Rec::default()
     };
     copy.write(&db).await;
-    let doc = lookup::event(&store, &Input::Event(id(&on.id)), Some(S0 + 5 * DAY))
-        .await
-        .unwrap()
-        .doc;
+    let doc = lookup::event(
+        &store,
+        &Input::Event(id(&on.id)),
+        Some(S0 + 5 * DAY),
+        NOW_MS,
+    )
+    .await
+    .unwrap()
+    .doc;
     assert_eq!(doc.provenance, Provenance::All);
     assert_eq!(doc.sightings.map(|s| s.rows), Some(1));
 
     // the insert day of `pending` holds the off period too, but read as all after a later sighting of another day
     // would be wrong: it has none, so it is off
-    let doc = lookup::event(&store, &Input::Event(id(&pending.id)), Some(S0 + DAY))
-        .await
-        .unwrap()
-        .doc;
+    let doc = lookup::event(
+        &store,
+        &Input::Event(id(&pending.id)),
+        Some(S0 + DAY),
+        NOW_MS,
+    )
+    .await
+    .unwrap()
+    .doc;
     assert_eq!(doc.provenance, Provenance::Off);
 
     // with provenance all and no sighting yet: null counts, never 0
@@ -291,7 +324,7 @@ async fn miss_is_index_incomplete() {
     };
     rec.write(&db2).await;
     let store2 = db2.store_as(&db2.reader().await).await;
-    let doc = lookup::event(&store2, &Input::Event(id(&off.id)), Some(S0 + DAY))
+    let doc = lookup::event(&store2, &Input::Event(id(&off.id)), Some(S0 + DAY), NOW_MS)
         .await
         .unwrap()
         .doc;
@@ -301,6 +334,66 @@ async fn miss_is_index_incomplete() {
         doc.presence.map(|p| (p.counts.relays, p.counts.unknown)),
         Some((1, 1))
     );
+}
+
+// Property: with no instant, the presence of an event is read at W, the `w` of the newest `batch` row of collect;
+// before collect gave a W (a record of imports alone, or only a `batch` row of `w` 0) at the time of the caller, never
+// at 1970; a given instant wins over both. Source of truth: docs/spec/cli.md#event (`--at`: "the default is now"),
+// docs/spec/api.md#res-event (`at`, default `as_of`), and the instants that the test gives.
+#[tokio::test]
+async fn presence_defaults_to_now_before_collect() {
+    let db = fixture::database().await;
+    let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    let rec = Rec {
+        relays: vec![relay(1)],
+        events: vec![e.clone()],
+        sightings: vec![Sg::of(&e, 1, "live", S0)],
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let store = db.store_as(&db.reader().await).await;
+    let input = Input::Event(id(&e.id));
+    let at = async |at_ms: Option<i64>, now_ms: i64| {
+        let doc = lookup::event(&store, &input, at_ms, now_ms)
+            .await
+            .unwrap()
+            .doc;
+        let page = lookup::sightings(&store, &id(&e.id), at_ms, now_ms, Word::Seen, 10, None)
+            .await
+            .unwrap();
+        let on = lookup::presence(&store, &id(&e.id), &w1(), at_ms, now_ms)
+            .await
+            .unwrap();
+        (
+            doc.presence.unwrap().at_ms,
+            page.at_ms,
+            matches!(on, lookup::OnRelay::Item(_)),
+        )
+    };
+    let batch = async |epoch: i64, w_ms: i64| {
+        db.postgres()
+            .execute(
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                 VALUES ($1, 'collect', to_timestamp($2::bigint / 1000.0), $3, 1, 1)",
+                &[&epoch, &w_ms, &i32::from(INS + 1)],
+            )
+            .await
+            .unwrap();
+    };
+    assert_eq!(at(None, NOW_MS).await, (NOW_MS, NOW_MS, true));
+    batch(1, 0).await;
+    assert_eq!(at(None, NOW_MS + 1).await, (NOW_MS + 1, NOW_MS + 1, true));
+    batch(2, S0 + DAY).await;
+    assert_eq!(at(None, NOW_MS).await, (S0 + DAY, S0 + DAY, true));
+    assert_eq!(
+        at(Some(S0 + 2 * DAY), NOW_MS).await,
+        (S0 + 2 * DAY, S0 + 2 * DAY, true)
+    );
+}
+
+/// The canonical URL of relay 1.
+fn w1() -> bigbrotr_core::url::RelayUrl {
+    bigbrotr_core::url::canonical("wss://w1.example").unwrap()
 }
 
 // Property: with no id_index row, the id lookup misses, and event_scan(id, since) finds an event stored at or after
@@ -322,12 +415,12 @@ async fn event_scan() {
     rec.write(&db).await;
     let store = db.store_as(&db.reader().await).await;
     assert!(matches!(
-        lookup::event(&store, &Input::Event(id(&late.id)), None).await,
+        lookup::event(&store, &Input::Event(id(&late.id)), None, NOW_MS).await,
         Err(LookupError::NotFound)
     ));
     // since: 2026-11-01, the first second of the partition of `late`
     let since = 1_793_491_200;
-    let found = lookup::event_scan(&store, &id(&late.id), since, None)
+    let found = lookup::event_scan(&store, &id(&late.id), since, None, NOW_MS)
         .await
         .unwrap();
     assert_eq!(found.plan, Plan::Scan);
@@ -343,10 +436,10 @@ async fn event_scan() {
         (None, None, None)
     );
     assert!(matches!(
-        lookup::event_scan(&store, &id(&early.id), since, None).await,
+        lookup::event_scan(&store, &id(&early.id), since, None, NOW_MS).await,
         Err(LookupError::NotFound)
     ));
-    let found = lookup::event_scan(&store, &id(&early.id), 1_790_812_800, None)
+    let found = lookup::event_scan(&store, &id(&early.id), 1_790_812_800, None, NOW_MS)
         .await
         .unwrap();
     assert_eq!(found.doc.event.created_at, early.created_at);
@@ -401,7 +494,9 @@ async fn address_gives_the_current_version() {
             d: d.to_owned(),
         })
     };
-    let found = lookup::event(&store, &address(0, ""), None).await.unwrap();
+    let found = lookup::event(&store, &address(0, ""), None, NOW_MS)
+        .await
+        .unwrap();
     assert_eq!(found.plan, Plan::Address);
     let doc = found.doc;
     assert_eq!(doc.event.id, tie_low.id);
@@ -417,14 +512,14 @@ async fn address_gives_the_current_version() {
     assert_eq!(doc.versions.map(|v| v.get()), Some(4));
     assert!(!doc.marks.replaced);
     for e in [&old, &tie_high, &future] {
-        let doc = lookup::event(&store, &Input::Event(id(&e.id)), None)
+        let doc = lookup::event(&store, &Input::Event(id(&e.id)), None, NOW_MS)
             .await
             .unwrap()
             .doc;
         assert!(doc.marks.replaced, "{}", e.id);
         assert_eq!(doc.versions.map(|v| v.get()), Some(4));
     }
-    let lean = lookup::event(&store, &Input::Hex(id(&tie_high.id)), None)
+    let lean = lookup::event(&store, &Input::Hex(id(&tie_high.id)), None, NOW_MS)
         .await
         .unwrap()
         .doc;
@@ -432,7 +527,7 @@ async fn address_gives_the_current_version() {
         (lean.level, lean.event.content, lean.event.tags.is_some()),
         (Stored::Lean, None, true)
     );
-    let doc = lookup::event(&store, &address(30_023, "x"), None)
+    let doc = lookup::event(&store, &address(30_023, "x"), None, NOW_MS)
         .await
         .unwrap()
         .doc;
@@ -445,10 +540,10 @@ async fn address_gives_the_current_version() {
         (x.id.clone(), Some(1), false)
     );
     assert!(matches!(
-        lookup::event(&store, &address(30_023, "z"), None).await,
+        lookup::event(&store, &address(30_023, "z"), None, NOW_MS).await,
         Err(LookupError::NotFound)
     ));
-    let plain = lookup::event(&store, &Input::Event(id(&x.id)), None)
+    let plain = lookup::event(&store, &Input::Event(id(&x.id)), None, NOW_MS)
         .await
         .unwrap()
         .doc;
@@ -458,7 +553,7 @@ async fn address_gives_the_current_version() {
         format!("/v1/events/{}/sightings", x.id)
     );
     assert!(matches!(
-        lookup::event(&store, &Input::Author(key(&author)), None).await,
+        lookup::event(&store, &Input::Author(key(&author)), None, NOW_MS).await,
         Err(LookupError::NotAnEvent)
     ));
 }
@@ -495,7 +590,7 @@ async fn prefix_twins_are_told_apart() {
     rec.write(&db).await;
     let store = db.store_as(&db.reader().await).await;
     for (e, method) in [(&a, "live"), (&b, "req")] {
-        let doc = lookup::event(&store, &Input::Event(id(&e.id)), Some(S0 + DAY))
+        let doc = lookup::event(&store, &Input::Event(id(&e.id)), Some(S0 + DAY), NOW_MS)
             .await
             .unwrap()
             .doc;
@@ -510,7 +605,7 @@ async fn prefix_twins_are_told_apart() {
     }
     let third = Input::Event(id(&format!("{}{}", "77".repeat(8), "c3".repeat(24))));
     assert!(matches!(
-        lookup::event(&store, &third, None).await,
+        lookup::event(&store, &third, None, NOW_MS).await,
         Err(LookupError::NotFound)
     ));
 }
@@ -594,9 +689,17 @@ async fn served_page_items() {
     let id = id(&e.id);
     let (mut got, mut after) = (Vec::new(), None);
     loop {
-        let page = lookup::sightings(&store, &id, Some(at), Word::Seen, 1, after.as_deref())
-            .await
-            .unwrap();
+        let page = lookup::sightings(
+            &store,
+            &id,
+            Some(at),
+            NOW_MS,
+            Word::Seen,
+            1,
+            after.as_deref(),
+        )
+        .await
+        .unwrap();
         got.extend(page.items.iter().map(item));
         after = page.next;
         if after.is_none() {
@@ -605,19 +708,31 @@ async fn served_page_items() {
     }
     assert_eq!(got, want);
     // a limit of 0 gives the page of 1: a page of no item would give a next that a walk follows for ever
-    let first = lookup::sightings(&store, &id, Some(at), Word::Seen, 0, None)
+    let first = lookup::sightings(&store, &id, Some(at), NOW_MS, Word::Seen, 0, None)
         .await
         .unwrap();
     assert_eq!(first.items.iter().map(item).collect::<Vec<_>>(), want[..1]);
-    let rest = lookup::sightings(&store, &id, Some(at), Word::Seen, 10, first.next.as_deref())
-        .await
-        .unwrap();
+    let rest = lookup::sightings(
+        &store,
+        &id,
+        Some(at),
+        NOW_MS,
+        Word::Seen,
+        10,
+        first.next.as_deref(),
+    )
+    .await
+    .unwrap();
     assert_eq!(rest.items.iter().map(item).collect::<Vec<_>>(), want[1..]);
     assert_eq!(rest.next, None);
     let r1 = bigbrotr_core::url::canonical("wss://w1.example").unwrap();
-    let one = fixture::recorded(lookup::presence(&store, &id, &r1, Some(at)).await.unwrap());
+    let one = fixture::recorded(
+        lookup::presence(&store, &id, &r1, Some(at), NOW_MS)
+            .await
+            .unwrap(),
+    );
     assert_eq!(item(&one), want[0]);
-    let absent = lookup::sightings(&store, &id, Some(at), Word::Absent, 10, None)
+    let absent = lookup::sightings(&store, &id, Some(at), NOW_MS, Word::Absent, 10, None)
         .await
         .unwrap();
     assert_eq!(
@@ -659,6 +774,7 @@ async fn rebuild_between_the_reads() {
         &reader,
         &input,
         Some(S0 + DAY),
+        NOW_MS,
         Hooks::awaiting((), rebuild),
     )
     .await
@@ -666,7 +782,7 @@ async fn rebuild_between_the_reads() {
     assert_eq!(found.doc.event.id, e.id);
     // a mark that is gone before the marks are read, with no index row: NotFound
     let other = Input::Event(id(&hex_of(1, 2)));
-    let got = lookup::event(&reader, &other, Some(S0 + DAY)).await;
+    let got = lookup::event(&reader, &other, Some(S0 + DAY), NOW_MS).await;
     assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
 }
 
@@ -715,7 +831,7 @@ async fn cursor_is_bound_to_its_page() {
     let page = |e, at, word, after: Option<String>| {
         let store = &store;
         async move {
-            lookup::sightings(store, &e, at, word, 1, after.as_deref())
+            lookup::sightings(store, &e, at, NOW_MS, word, 1, after.as_deref())
                 .await
                 .map(|p| (p.items.len(), p.next))
         }

@@ -16,7 +16,8 @@ pub struct TableLabel {
     pub table: String,
 }
 
-/// The label of a step of the chain: the table it inserts into, or `postgres` for the epoch transaction.
+/// The label of a step of the chain: the table it inserts into, `journal` for the journal row, `unsure` for the read
+/// of the `Unsure` keys, or `postgres` for the epoch transaction.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct StepLabel {
     pub step: String,

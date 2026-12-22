@@ -9,6 +9,8 @@ use bigbrotr_store::testkit::TempDb;
 pub(crate) const S0: i64 = 1_796_083_200_000;
 pub(crate) const HOUR: i64 = 3_600_000;
 pub(crate) const DAY: i64 = 24 * HOUR;
+/// The time of the caller of a lookup, 30 days after `S0`: the default instant of a presence before collect gave a W.
+pub(crate) const NOW_MS: i64 = S0 + 30 * DAY;
 /// The insert day of the bodies: 2026-11-28.
 pub(crate) const INS: u16 = 20_785;
 
@@ -277,6 +279,7 @@ impl Rec {
                 rows.join(", ")
             ));
         }
+        let mut rows = Vec::new();
         for s in &self.sessions {
             // the row written at open, then the final row, which replaces it in the merge
             let unserved: Vec<String> =
@@ -297,21 +300,29 @@ impl Rec {
                     unserved.join(", ")
                 )
             };
-            let mut rows = vec![row(0, "open")];
+            rows.push(row(0, "open"));
             if s.status != "open" {
                 rows.push(row(s.ended, s.status));
             }
+        }
+        if !rows.is_empty() {
             out.push(format!(
                 "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, \
                  missing, unserved) VALUES {}",
                 rows.join(", ")
             ));
         }
-        for (relay, at) in &self.checks {
+        if !self.checks.is_empty() {
+            let rows: Vec<String> = self
+                .checks
+                .iter()
+                .map(|(relay, at)| {
+                    format!("('open', {relay}, {relay}, {}, 0, 1, 128, 'fail')", ms(*at))
+                })
+                .collect();
             out.push(format!(
-                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) VALUES \
-                 ('open', {relay}, {relay}, {}, 0, 1, 128, 'fail')",
-                ms(*at)
+                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) VALUES {}",
+                rows.join(", ")
             ));
         }
         for (id, at, months) in &self.prunes {

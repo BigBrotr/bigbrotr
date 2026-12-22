@@ -7,7 +7,7 @@ where it reads, how a number is counted, what a relay operator can do; it is a p
 line of every public page links it.
 
 Files: config.html (a private installation, the default), config-public.html (`[serve] access = "public"`),
-config-restart.html (a role runs an older hash), about.html (an anonymous reader, public mode), login.html,
+config-restart.html (a role runs another hash than serve), about.html (an anonymous reader, public mode), login.html,
 login-refused.html.
 """
 import sample as S
@@ -22,30 +22,27 @@ def facts(rows, cls=""):
 CFG_ROWS = W.src(["PostgreSQL: status rows"], json="/v1/config", pg=True)
 
 
-def origin(o):
-    return f"<code>{o}</code>" if o.startswith("bigbrotr.toml") else o
-
-
 ENCRYPTED = ["4", "13", "445", "1059", "1234", "7374-7376", "10013", "17375", "30024", "31234"]
 
-# key, value, origin: the default installation of config.md#config-check, at 0.6.0
+# key, value, origin: the default installation of config.md#config-check, at 0.6.0. The origin is one word: serve loads
+# its own file (config.md#reload), which holds the keys that are set, with no line of bigbrotr.toml
 IDENTITY = (S.IDENTITY_NAME, f"mailto:{S.CONTACT}")      # [identity] name, contact: identity of /v1/meta
 USER_AGENT = f"bigbrotr/{S.VERSION} (+https://bigbrotr.com/operators; {IDENTITY[1]})"     # config.md#identity
 KEYS = [
-    ("identity.name", f"<code>\"{IDENTITY[0]}\"</code>", "bigbrotr.toml:3"),
-    ("identity.contact", f"<code>\"{IDENTITY[1]}\"</code>", "bigbrotr.toml:4"),
-    ("collect.relays", f"<code>\"discovered\"</code> → {n(1482)} collected relays", "bigbrotr.toml:9"),
-    ("collect.networks", "<code>[\"clearnet\", \"tor\"]</code>", "bigbrotr.toml:12"),
+    ("identity.name", f"<code>\"{IDENTITY[0]}\"</code>", "set"),
+    ("identity.contact", f"<code>\"{IDENTITY[1]}\"</code>", "set"),
+    ("collect.relays", f"<code>\"discovered\"</code> → {n(1482)} collected relays", "default"),
+    ("collect.networks", "<code>[\"clearnet\", \"tor\"]</code>", "set"),
     ("collect.since", "<code>\"all\"</code>", "default"),
     ("collect.keep", "<code>\"off\"</code>", "default"),
     ("collect.provenance", "<code>\"all\"</code>", "default"),
     ("collect.default", "<code>\"full\"</code>", "default"),
     ("collect.kinds.encrypted", "<code>\"lean\"</code> → " + ", ".join(d(k) for k in ENCRYPTED), "default"),
-    ("collect.kinds.\"7\"", "<code>\"lean\"</code>", "bigbrotr.toml:21"),
+    ("collect.kinds.\"7\"", "<code>\"lean\"</code>", "set"),
     ("ephemeral kinds", f"<code>\"skip\"</code> → {d('20000-29999')}", "default"),
     ("collect.max_event_size", "<code>\"512KiB\"</code>", "default"),
     ("collect.auth", "<code>\"off\"</code>", "default"),
-    ("census.geo_database", "<code>\"/geo/country.mmdb\"</code>", "bigbrotr.toml:31"),
+    ("census.geo_database", "<code>\"/geo/country.mmdb\"</code>", "set"),
     ("census.asn_database", "none: no network check", "default"),
     ("census.publish.enabled", "<code>false</code>", "default"),
     ("rank.seeds", '<span class="words">none: no ranking</span>', "default"),
@@ -54,9 +51,9 @@ KEYS = [
     ("serve.surfaces", "<code>[\"web\", \"api\"]</code>", "default"),
     ("serve.allowed_origins", "none", "default"),
     ("serve.trusted_proxies", "none", "default"),
-    ("resources.memory", q(S.MEMORY_GB, "GB"), "bigbrotr.toml:43"),
-    ("resources.connections", f"{n(1882)} → {n(1482)} live + {n(400)} history", "computed: active relays, bandwidth"),
-    ("resources.disk_free_min", q(31, "GB"), f"computed: auto, {d('1.2')} × the largest partition ({q(26, 'GB')})"),
+    ("resources.memory", q(S.MEMORY_GB, "GB"), "set"),
+    ("resources.connections", f"{n(1882)} → {n(1482)} live + {n(400)} history", "computed"),
+    ("resources.disk_free_min", q(31, "GB"), "computed"),
     ("resources.bandwidth", q(5, "MB/s"), "default"),
     ("resources.transfer_per_month", "no limit", "default"),
 ]
@@ -64,22 +61,22 @@ KEYS = [
 
 def keys_block(stale=False, public=False):
     # in the restart state the file sets census.publish.enabled; census still runs the hash from before the edit
-    edited = {"census.publish.enabled": ("<code>true</code>", "bigbrotr.toml:34")} if stale else {}
+    edited = {"census.publish.enabled": ("<code>true</code>", "set")} if stale else {}
     if public:                      # one key opens the installation to anonymous readers: the file has its own hash
-        edited["serve.access"] = ("<code>\"public\"</code>", "bigbrotr.toml:38")
-        edited["census.asn_database"] = ("<code>\"/geo/asn.mmdb\"</code>", "bigbrotr.toml:32")     # /about names the AS
+        edited["serve.access"] = ("<code>\"public\"</code>", "set")
+        edited["census.asn_database"] = ("<code>\"/geo/asn.mmdb\"</code>", "set")     # /about names the AS
     keys = list(KEYS)
     if public:                      # /about says that the write probe is on
         i = next(j for j, k in enumerate(keys) if k[0] == "census.geo_database")
-        keys.insert(i, ("census.write_probe", "<code>true</code>", "bigbrotr.toml:30"))
+        keys.insert(i, ("census.write_probe", "<code>true</code>", "set"))
     if stale:                       # publish on needs its relays (config.md#census): the edit wrote both lines
         i = next(j for j, k in enumerate(keys) if k[0] == "census.publish.enabled") + 1
-        keys.insert(i, ("census.publish.relays", "<code>[\"wss://relay.damus.io\", \"wss://nos.lol\"]</code>", "bigbrotr.toml:35"))
+        keys.insert(i, ("census.publish.relays", "<code>[\"wss://relay.damus.io\", \"wss://nos.lol\"]</code>", "set"))
     rows = [[f"<code>{k}</code>" if " " not in k else f'<span class="words">{k}</span>', edited.get(k, (v, o))[0],
-             origin(edited.get(k, (v, o))[1])] for k, v, o in keys]      # a group of keys is words, a key is mono
+             edited.get(k, (v, o))[1]] for k, v, o in keys]      # a group of keys is words, a key is mono
     body = W.table([C("Key", "key"), C("Value", "words", br=True), C("Origin", "words")], rows, size="wide", dense=True)
     return W.block("keys", "The file in force", body,
-                   aside=f"<code>bigbrotr.toml</code>{SEP}hash {d(EDITED if stale else S.CONFIG_PUBLIC if public else S.CONFIG)}",
+                   aside=f"the file of <code>serve</code>{SEP}hash {d(EDITED if stale else S.CONFIG_PUBLIC if public else S.CONFIG)}",
                    source=CFG_ROWS)
 
 
@@ -120,33 +117,28 @@ EDITED = "9b62e0f4"            # the file after the edit of census.publish (conf
 
 
 def roles_block(stale=False, public=False):
-    def row(role, h, since, restart=False):
-        mark = (f'<span class="state part w">{W.signs.state_sign("part")}restart needed</span>' if restart
-                else W.lens("check_status", "ok", "current", True))
-        return [f"<code>{role}</code>", d(h), W.at(since), mark]
+    """The hash that each role loaded (web.md#config). serve sees neither bigbrotr.toml nor the install folder, so the
+    page never says "not applied": `bigbrotr status` and `bigbrotr config check` say it."""
     f = EDITED if stale else S.CONFIG_PUBLIC if public else S.CONFIG
-    rows = [row("collect", f, "2026-12-09 09:20:12Z" if stale else "2026-12-03 07:12:40Z"),
-            row("census", S.CONFIG_PUBLIC if public else S.CONFIG, "2026-12-03 07:12:40Z", stale),
-            row("serve", f, "2026-12-09 09:20:13Z" if stale else "2026-12-03 07:12:41Z"),
-            row("maintain", f, "2026-12-09 09:20:12Z" if stale else "2026-12-03 07:12:40Z")]
-    body = W.table([C("Role", "key"), C("Loaded hash", "val"), C("Since", "time"), C("Against the file", "state", r=True)],
-                   rows, size="mid")
+    rows = [[f"<code>{role}</code>", d(h), W.at(since)] for role, h, since in (
+        ("collect", f, "2026-12-09 09:20:12Z" if stale else "2026-12-03 07:12:40Z"),
+        ("census", S.CONFIG_PUBLIC if public else S.CONFIG, "2026-12-03 07:12:40Z"),
+        ("serve", f, "2026-12-09 09:20:13Z" if stale else "2026-12-03 07:12:41Z"),
+        ("maintain", f, "2026-12-09 09:20:12Z" if stale else "2026-12-03 07:12:40Z"))]
+    body = W.table([C("Role", "key"), C("Loaded hash", "val"), C("Since", "time")], rows, size="mid")
     if stale:
-        body += W.say(f"<code>census</code> runs the hash {d(S.CONFIG)}, from before the last edit of the file.")
-    return W.block("roles", "Hash loaded by each role", body,
-                   aside=f"the file: {d(f)}", source=CFG_ROWS)
+        body += W.say(f"<code>census</code> runs {d(S.CONFIG)}, another hash than <code>serve</code>.")
+    body += W.cap("Whether <code>bigbrotr.toml</code> is applied: <code>bigbrotr status</code> on the host says it.")
+    return W.block("roles", "Hash loaded by each role", body, source=CFG_ROWS)
 
 
 def change_block():
-    """The steps after a change of config.md#reload, the same on every surface."""
+    """The one way to apply a change (config.md#reload), the same on every surface."""
     steps = [("1", ["Edit <code>bigbrotr.toml</code> on the host."]),
              ("2", ["Check it: <code>bigbrotr config check</code>. It prints every effect, the rows already stored that "
-                    "change, and which roles to restart. A role never starts with a file that it refuses."]),
-             ("3", ["When it says that the generated files are stale: <code class='nowrap'>bigbrotr config env</code>, "
-                    "then <code class='nowrap'>docker compose up -d</code>, which recreates the services whose Compose "
-                    "definition changed."]),
-             ("4", ["Restart each role it names that <code>up -d</code> did not recreate, for example "
-                    "<code class='nowrap'>docker compose restart census</code>. A changed file alone needs the restart."])]
+                    "change, and the roles that restart."]),
+             ("3", ["Apply it: <code>bigbrotr config env &amp;&amp; docker compose up -d</code>. It writes one "
+                    "file for each role, and makes again exactly the roles whose keys changed."])]
     body = W.marks([(f'<span class="d">{k}</span>', v) for k, v in steps])
     return W.block("change", "How to change it", body,
                    aside="this page changes nothing (<a href=\"https://bigbrotr.com/docs/0.6/configuration\">configuration</a>)")
@@ -167,7 +159,8 @@ def anon_block(public=False):
          "never: <code>/v1/status</code>, <code>/v1/config</code>, <code>/metrics</code>, SQL, a token or another credential"),
         ("the record", "as it is stored: every kind at its level, and an event that its author asked to delete or to vanish, or "
                        "that expired, with its mark",
-         f"a kind at level <code>lean</code> has no content for any reader: the encrypted kinds, and kind {d(7)}"),
+         f"a kind at level <code>lean</code> has no content for any reader: the encrypted kinds, and kind {d(7)}; "
+         "<code>[collect] marked</code> is <code>full</code>: a mark takes nothing away"),
         ("one request", f"at most {q(20, 'M')} rows read{SEP}{q(5, 's')}{SEP}{q(1, 'GB')} of memory",
          f"{n(8)} anonymous queries at once; a wider question answers <code>422</code>, a full queue <code>503 busy</code>"),
         ("one address", f"{q(200, 'M')} rows read a minute{SEP}{n(4)} requests at once",
@@ -201,13 +194,6 @@ def config_body(stale=False, public=False):
     sub = ["read-only", "the configuration in force and what the binary derived from it",
            "the same as <code>bigbrotr config check</code>"]
     return (W.title("Configuration", json="/v1/config", sub=sub)
-            + (W.notice("warn", "A role runs an older configuration",
-                        f"<code>census</code> loaded the hash {d(S.CONFIG)}; the file is {d(EDITED)}. "
-                        "The edit set <code>census.publish.enabled</code> to <code>true</code>, which needs the secret "
-                        "<code>identity_key</code>, so the generated files are stale too. "
-                        "<a class=\"nowrap\" href=\"#roles\">See the roles</a>", ways=["bigbrotr config check", "bigbrotr config env",
-                                                                                    "docker compose up -d", "docker compose restart census"],
-                        sr="Warning") if stale else "")
             + roles_block(stale, public) + anon_block(public) + keys_block(stale, public)
             + W.grid(derived_block(), secrets_block()) + change_block())
 
@@ -399,12 +385,12 @@ def pages():
     anon = dict(operator=False, public=False)
     return [
         W.Page("config.html", "/config", "Configuration", config_body(), place="Config", json="/v1/config",
-               cli="bigbrotr config check", state="a private installation (the default): every role runs the file in force"),
+               cli="bigbrotr config check", state="a private installation (the default)"),
         W.Page("config-public.html", "/config", "Configuration", config_body(public=True), place="Config", json="/v1/config",
                cli="bigbrotr config check", public=True,
                state="a public installation: what an anonymous reader can open"),
         W.Page("config-restart.html", "/config", "Configuration", config_body(stale=True), place="Config",
-               json="/v1/config", cli="bigbrotr config check", state="a role runs an older hash: restart needed"),
+               json="/v1/config", cli="bigbrotr config check", state="a role runs another hash than serve: the hashes, and no judgement"),
         W.Page("about.html", "/about", "About this installation", about_body(), place="About", json="/v1/meta",
                operator=False, public=True,
                description=(f"{S.IDENTITY_NAME}: one BigBrotr installation, version {S.VERSION}. Who runs it, from where it "

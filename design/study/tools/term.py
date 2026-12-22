@@ -94,7 +94,7 @@ SYMBOLS = [
     ("…", "...", "Cut here: the value goes on. Never inside an id, only at its end. Alone on a line: lines left out.", "none; faint alone on a line"),
     ("·", "|", "Separates facts on one line.", "faint"),
     ("→", "->", "From, to: a range, a change, a merge.", "none"),
-    ("–", "-", "Not applicable: the value cannot exist.", "none"),
+    ("—", "-", "No value: not measured, or not applicable.", "none"),
     ("█", "#", "A filled cell of a progress bar.", "none; faint when the phase is done"),
     ("▁", ".", "An empty cell of a progress bar. Never the hatch: the hatch means did not look.", "faint"),
 ]

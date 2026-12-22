@@ -1,4 +1,4 @@
-$ bigbrotr import export /srv/exports/bigbrotr-2027-05
+$ bigbrotr import ./exports/bigbrotr-2027-05
 {b}export{/} {dim}·{/} bigbrotr.export/1 {dim}·{/} written by bigbrotr 0.4.0 {dim}·{/} manifest ok {dim}·{/} 111 GB
   Going on from the stop at 2027-06-03 10:28 UTC: the manifest has not changed.
 
