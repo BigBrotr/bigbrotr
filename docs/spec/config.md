@@ -672,6 +672,8 @@ Measured on ClickHouse 26.8 (text-index study, part 2): with both exclusions, no
 
 The state comes from the engine, never from the file: maintain reads it at each tick and writes it into its status row, and `/v1/meta` reads that row. `disabled` while the table setting names `content_text`; `building` while a `MATERIALIZE INDEX content_text` mutation is pending (`system.mutations`, with `parts_to_do` for the progress) or the user setting of `collect` still names it; else `ready`. A stop for memory reads `disabled` on every public surface; the reason is for the operator ([The memory guard](#search-guard)).
 
+Release: v0.9
+
 <a id="search-cost"></a>
 ### What the index costs
 
@@ -709,6 +711,8 @@ changes against the running configuration
       about 1 h (estimate: 434.4 M rows took 3.6 h on one core; here 120.4 M rows, one partition at a time)
 apply   restart maintain: docker compose restart maintain
 ```
+
+Release: v0.9
 
 <a id="search-guard"></a>
 ### The memory guard
