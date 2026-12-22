@@ -1,8 +1,7 @@
 [workspace]
 resolver = "3"
 # Dependencies point down only; crates/bigbrotr/tests/layers.rs holds the allowed edges (lane `app`).
-# serve joins at v0.6 (docs/spec/code.md#workspace).
-members = ["crates/core", "crates/net", "crates/store", "crates/query", "crates/census", "crates/jobs", "crates/replay", "crates/bigbrotr"]
+members = ["crates/core", "crates/net", "crates/store", "crates/query", "crates/census", "crates/serve", "crates/jobs", "crates/replay", "crates/bigbrotr"]
 exclude = ["crates/core/fuzz", "crates/net/fuzz"]
 
 [workspace.package]
@@ -18,8 +17,14 @@ publish = false
 bigbrotr-census = { path = "crates/census" }
 bigbrotr-core = { path = "crates/core" }
 bigbrotr-net = { path = "crates/net" }
+bigbrotr-query = { path = "crates/query" }
 bigbrotr-replay = { path = "crates/replay" }
 bigbrotr-store = { path = "crates/store" }
+# The pages of serve: templates checked at compile time, each value escaped (DECISIONS.md, "Template engine").
+askama = { version = "=0.16.1", default-features = false, features = ["derive", "std"] }
+# The HTTP router of serve on the hyper below (DECISIONS.md, "HTTP server"). matched-path: the route template of the
+# request log. Without query and json: a filter has one parser, `query::Filter`, and the parameters one strict decoder.
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "matched-path", "tokio"] }
 # The v0.1 and v0.2 set (docs/spec/code.md#dependencies). Fewest features: a feature that pulls a new crate in is
 # named here or in the member that needs it. tokio and tokio-tungstenite take their features in each member.
 blake3 = "=1.8.9"
@@ -76,6 +81,8 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 webpki-roots = "=1.0.12"
 # The endpoint of an s3:// backup target, as rusty-s3 takes it.
 url = "=2.5.9"
+# The OpenAPI document of the routes of serve, from the annotation of each handler.
+utoipa = "=6.0.0"
 # The PostgreSQL copies of a backup (DECISIONS.md, "Compression of the backup files"): vendored libzstd.
 zstd = "=0.14.5"
 
