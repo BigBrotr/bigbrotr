@@ -4,7 +4,9 @@
 # in its steps (check, fix); no agent waits for them.
 # - Not for a draft (ready_for_review starts its run) and not for a pull request from another repository: it would
 #   take the runners of the trains, and the merge train does not see it. A new push cancels the run before it.
-# - The job scope chooses the tests from the files that the pull request brings to dev; its comments say how.
+# - The job scope chooses the tests from the files that the pull request brings to dev; its comments say how. A
+#   changed path outside the crates that no test names means every test, unless it is a document (docs/, design/,
+#   plan/, any *.md): there a test that builds its path from parts can be missed, and the train still decides.
 # - Every test of the workspace (a path of EVERY): the 2 shares of the train, tools/gate tests --part I/2, as ci.yml
 #   runs its 4. Chosen tests: the lines of tools/gate itself, read from the file at run time (its engines, their
 #   test addresses, its test threads, its limit of one test, its function nextest, its line of the doc tests), with
@@ -94,11 +96,38 @@ jobs:
                           path = os.path.normpath(os.path.join(base, s))
                           if path != "." and not path.startswith("..") and not (path + "/").startswith(d) and os.path.exists(path):
                               reads.setdefault(path, set()).add(tests_of(d, name, source))
-          every = [f for f in files if any(f.startswith(e) if e.endswith("/") else f == e for e in EVERY)]
-          crates = sorted({name for d, name in members.items() if any(f.startswith(d) for f in files)})
-          whole = lambda term, c: term == "package(=%s)" % c or term.startswith(("binary_id(=%s)" % c, "binary_id(=%s::" % c))
-          readers = sorted({term for path, terms in reads.items() if any(f == path or f.startswith(path + "/") for f in files)
-                            for term in terms if not any(whole(term, c) for c in crates)})  # a touched crate runs whole
+          def choose(files, members, reads):
+              """(the changed paths that mean every test, the crates with a changed file, the filters of the tests that
+              name a changed file). A changed path outside the crates that no test names is no reason for a test only
+              when it is a document (docs/, design/, plan/, any *.md); any other such path (code, configuration, a
+              workflow, a script) means every test: a test that builds its path from parts is missed only for a document."""
+              inside = lambda f: any(f.startswith(d) for d in members)
+              named = lambda f: any(f == path or f.startswith(path + "/") for path in reads)
+              document = lambda f: f.startswith(("docs/", "design/", "plan/")) or f.endswith(".md")
+              every = [f for f in files if any(f.startswith(e) if e.endswith("/") else f == e for e in EVERY)
+                       or not inside(f) and not named(f) and not document(f)]
+              crates = sorted({name for d, name in members.items() if any(f.startswith(d) for f in files)})
+              whole = lambda term, c: term == "package(=%s)" % c or term.startswith(("binary_id(=%s)" % c, "binary_id(=%s::" % c))
+              readers = sorted({term for path, terms in reads.items() if any(f == path or f.startswith(path + "/") for f in files)
+                                for term in terms if not any(whole(term, c) for c in crates)})  # a touched crate runs whole
+              return every, crates, readers
+
+          # The self-check of choose(), on a made-up workspace: it fails the job before any real choice.
+          two = {"crates/a/": "a", "crates/b/": "b"}
+          read = {"docs/spec/x.md": {"binary_id(=b::doc)"}, "crates": {"binary_id(=b::scan) & test(/^m::/)"},
+                  "deploy": {"binary_id(=a::deploy)"}, "migrations/x.sql": {"binary_id(=a::sql)"}}
+          for case, want in (
+                  (["docs/guide/new.md", "plan/wave/i.md", "design/site.css", "AGENTS.md", ".claude/agents/x.md"], ([], [], [])),
+                  (["docs/spec/x.md"], ([], [], ["binary_id(=b::doc)"])),
+                  (["deploy/staging/install"], ([], [], ["binary_id(=a::deploy)"])),
+                  (["tools/next"], (["tools/next"], [], [])),
+                  ([".github/workflows/other.yml", "README.md"], ([".github/workflows/other.yml"], [], [])),
+                  (["crates/a/src/lib.rs"], ([], ["a"], ["binary_id(=b::scan) & test(/^m::/)"])),
+                  (["crates/b/tests/scan.rs"], ([], ["b"], [])),
+                  (["migrations/x.sql"], (["migrations/x.sql"], [], ["binary_id(=a::sql)"])),
+                  (["Cargo.lock", "crates/a/x.rs"], (["Cargo.lock"], ["a"], ["binary_id(=b::scan) & test(/^m::/)"]))):
+              assert choose(case, two, read) == want, "pr-tests: the scope is wrong for %s: %s" % (case, choose(case, two, read))
+          every, crates, readers = choose(files, members, reads)
           terms = ["all()"] if every else ["package(=%s)" % c for c in crates] + ["(%s)" % r if " & " in r else r for r in readers]
           parts = 2 if every or HEAVY & set(crates) or any(r == "package(=%s)" % h for r in readers for h in HEAVY) else 1
           print("run=" + ("true" if terms else "false"))
