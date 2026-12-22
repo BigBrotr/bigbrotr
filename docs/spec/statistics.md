@@ -346,7 +346,7 @@ Three tables need the whole set of relays of each event of a month, so one job b
 - It runs for month M on the first closed day after M ends.
 - <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, or `relay_removal_month` that the relays removed at least 1% of the month's pairs since then. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the oldest run first. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that.
 - `overlap` covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)). `seen_only_here` and `replication_month` cover every relay.
-- It reads M in slices of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
+- It reads M in slices `[{a}, {b}]` of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
 - One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)). Every slice reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
 - Each table keeps only its latest state per month (`as_of`), so a request with `as_of` gets `422 invalid-filter` ([api.md#cut](api.md#cut)).
 
@@ -1194,7 +1194,7 @@ SELECT p.1 AS r1, {M} AS month, p.2 AS r2, count() AS n, {d} AS as_of
 FROM (SELECT arrayJoin(arrayFlatten(arrayMap(a -> arrayMap(b -> (a, b), rs), rs))) AS p   -- each pair both ways, and (r, r)
       FROM (SELECT groupUniqArray(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay)) AS rs
             FROM bigbrotr.sightings       -- per event, its canonical relays of the stored set, all sources
-            WHERE created_at >= {s_from} AND created_at < {s_to} AND ins <= {d}
+            WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
               AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
               AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN (SELECT relay FROM top)
             GROUP BY created_at, id))
@@ -1268,7 +1268,7 @@ WITH one AS (
   SELECT created_at, id, any(c) AS relay
   FROM (SELECT created_at, id, kind, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
         FROM bigbrotr.sightings
-        WHERE created_at >= {s_from} AND created_at < {s_to} AND ins <= {d}
+        WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
           AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import'))
   GROUP BY created_at, id
   HAVING uniqExact(c) = 1 AND any(kind) NOT IN (4, 78, 1059, 30078)),  -- restricted kinds: served only to a party
@@ -1329,7 +1329,7 @@ FROM (
   SELECT any(s.kind) AS kind, uniqExact(if(g.grp = 0, s.c, g.grp)) AS k   -- outside the stored set: a group of one
   FROM (SELECT created_at, id, kind, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
         FROM bigbrotr.sightings
-        WHERE created_at >= {s_from} AND created_at < {s_to} AND ins <= {d}
+        WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
           AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')) AS s
   LEFT JOIN groups AS g ON g.relay = s.c
   GROUP BY s.created_at, s.id)
@@ -1558,12 +1558,13 @@ CREATE TABLE bigbrotr.no_holder_left (
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
+-- one slice of month M (monthly job)
 INSERT INTO bigbrotr.no_holder_left
 WITH
   holders AS (SELECT created_at, id, any(kind) AS kind,
                      dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS fs
               FROM bigbrotr.sightings
-              WHERE created_at >= {m_start} AND created_at < {m_end}
+              WHERE created_at >= {a} AND created_at <= {b}
                 AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
               GROUP BY created_at, id, r),
   audits AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, t_from, t_to, ended

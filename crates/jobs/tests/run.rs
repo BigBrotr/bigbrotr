@@ -154,9 +154,10 @@ async fn waiting_read(pg: &Client) {
 }
 
 // Property: with `bulk = pause` no block starts; the go-ahead starts the first one; a `pause` row written between two
-// blocks holds the second until the next go-ahead. A read (`rows`) waits as a block does. Source of truth: the
-// `governor` rows that the test writes, and `system.query_log` as the admin user: the order in which the server began
-// the blocks and the marker that the test sent while the runner was held, each block with a bulk id of its kind.
+// blocks holds the second until the next go-ahead. A read (`rows`) and work that a caller begins after `may_start` wait
+// as a block does. Source of truth: the `governor` rows that the test writes, and `system.query_log` as the admin user:
+// the order in which the server began the blocks and the marker that the test sent while the runner was held, each
+// block with a bulk id of its kind.
 #[tokio::test]
 async fn asks_go_ahead_before_each_block() {
     let db = TempDb::new().await;
@@ -183,13 +184,22 @@ async fn asks_go_ahead_before_each_block() {
     let read = run::rows::<u64>(job, "SELECT n FROM blocks ORDER BY n", &[], "read");
     let read = held_then_started(&db, &pg, Bulk::Stop, "SELECT 'held 4'", read).await;
     assert_eq!(read.unwrap(), [1, 2, 3]);
+    // Work of a caller that is no `statement` and no `rows`: the bytes of a file, as `export` streams them.
+    let file = async {
+        run::may_start(job).await;
+        let sql = "SELECT n FROM blocks ORDER BY n DESC";
+        let file = job.store.job_query(sql, "file").unwrap();
+        file.fetch_bytes("CSV").unwrap().collect().await.unwrap()
+    };
+    let file = held_then_started(&db, &pg, Bulk::Pause, "SELECT 'held 5'", file).await;
+    assert_eq!(file, "3\n2\n1\n");
 
     let logged: Vec<(String, String)> = db
         .query_log(
             "SELECT query, query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
              AND (query LIKE 'INSERT INTO blocks%' OR query LIKE 'SELECT \\'held%' OR query LIKE 'SELECT n FROM blocks%') \
              ORDER BY query_start_time_microseconds",
-            7,
+            9,
         )
         .await;
     let order: Vec<&str> = logged
@@ -204,6 +214,8 @@ async fn asks_go_ahead_before_each_block() {
         "INSERT INTO blocks SELECT ",
         "SELECT 'held 4",
         "SELECT n FROM blocks",
+        "SELECT 'held 5",
+        "SELECT n FROM blocks ORDER BY n DESC",
     ];
     assert_eq!(order.len(), begin.len(), "{order:?}");
     for (got, begin) in order.iter().zip(begin) {
@@ -212,6 +224,7 @@ async fn asks_go_ahead_before_each_block() {
     for (query, id) in &logged {
         let kind = match query {
             q if q.starts_with("INSERT") => "block",
+            q if q.contains("DESC") => "file",
             q if q.starts_with("SELECT n") => "read",
             _ => continue,
         };
@@ -225,7 +238,8 @@ async fn asks_go_ahead_before_each_block() {
 // Property (hostile input): a named parameter is a value, never text of the statement: a string with a quote, a `;`, a
 // backslash, a tab, a line break and a `?` comes back as it was, alone and in an `Array`; so do 2^64 − 1, a list of
 // numbers, an empty list and a `Bool`; a `?` of the SQL text stays a `?`. A value that is not of the type the SQL
-// names is refused with the engine's error, which names the statement. Source of truth: the values sent.
+// names, and a parameter of the SQL with no value, are refused with the engine's error, which names the statement.
+// Source of truth: the values sent.
 #[tokio::test]
 async fn params_are_values() {
     let db = TempDb::new().await;
@@ -263,6 +277,10 @@ async fn params_are_values() {
         .to_string();
         assert!(refused.contains("the job statement typed"), "{refused}");
         assert!(refused.contains("BAD_QUERY_PARAMETER"), "{refused}");
+        let missing = run::rows::<u8>(job, "SELECT {n:UInt8}", &[], "missing");
+        let missing = missing.await.unwrap_err().to_string();
+        assert!(missing.contains("the job statement missing"), "{missing}");
+        assert!(missing.contains("UNKNOWN_QUERY_PARAMETER"), "{missing}");
     })
     .await;
 }

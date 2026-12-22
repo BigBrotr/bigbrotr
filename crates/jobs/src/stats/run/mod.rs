@@ -65,7 +65,9 @@ pub async fn rows<T: RowOwned + RowRead>(
     query.fetch_all().await.map_err(failed(kind))
 }
 
-async fn may_start(job: Job<'_>) {
+/// The wait before a block that is not one statement of this module: a file of `export`, a block of `import`, a month of
+/// `keep`.
+pub async fn may_start(job: Job<'_>) {
     while governor::go_ahead(job.store).await != Bulk::MayStart {
         tokio::time::sleep(GO_AHEAD_POLL).await;
     }

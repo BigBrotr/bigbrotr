@@ -23,8 +23,8 @@ pub struct Next {
 }
 
 /// Makes `<table>_next` new for a step of `table`: with the columns, the engine and the settings that `table` has now,
-/// and no row of an earlier step. The name is one of the program, never an input: the engine takes no parameter in the
-/// place of a table of these statements.
+/// and no row of an earlier step. The name is one of the program, never an input: the engine takes no parameter as the
+/// source table of `CREATE TABLE … AS` or of `ALTER TABLE … FROM`.
 pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
     let drop = format!("DROP TABLE IF EXISTS {table}_next {NO_DROP_LIMIT}");
     run(store, &drop, table, "drop_next").await?;
