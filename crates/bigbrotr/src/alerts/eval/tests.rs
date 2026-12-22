@@ -206,6 +206,7 @@ async fn state_rows_follow_rules() {
         let target = Beside {
             backup: Some(Backup {
                 age_ms: Some(age_h * 3_600_000),
+                none_done: false,
                 chain_bad: None,
             }),
             ..Beside::default()
@@ -438,6 +439,7 @@ fn verdict_and_a_rule_that_goes() {
     i.record_parts_broken = Some(2);
     i.backup = Some(Backup {
         age_ms: Some(30 * 3_600_000),
+        none_done: false,
         chain_bad: None,
     });
     let mut prev = Previous::default();
@@ -647,7 +649,7 @@ fn a_restart_of_maintain_ends_no_restarts_alert() {
     let run = |prev: &Previous, now: i64, age: i64, since: i64| {
         let own = RoleStatus {
             role: Role::Maintain,
-            ..census(now, now, false)
+            ..census(now, NOW, false)
         };
         let i = Inputs {
             roles: role_rows(&[census(now - age, since, false), own], now),

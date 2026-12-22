@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use bigbrotr_core::permit::{Pool, PoolKind};
-use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId, verify};
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
@@ -379,8 +380,9 @@ async fn backup_rules_read_the_jobs() {
 /// Writes one event and its sighting through the writer, the one door to these tables: one acknowledged epoch.
 async fn sighting(db: &TempDb) {
     let raw = synthetic_at(1, 1_780_000_000)[0].to_json();
+    let url = canonical("wss://relay.example.org").unwrap();
     let received = Received {
-        relay: RelayId(1),
+        relay: db.store().relay_id(&url, "operator").await.unwrap(),
         session: SessionId(1),
         method: Method::Live,
         raw: raw.into(),
