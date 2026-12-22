@@ -1,0 +1,46 @@
+{
+  "format": "bigbrotr.stats.delay/1",
+  "items": [
+    {
+      "month": "2026-11",
+      "kind": 1,
+      "from_s": null,
+      "to_s": 0,
+      "late": "no",
+      "events": 18204
+    },
+    {
+      "month": "2026-11",
+      "kind": 1,
+      "from_s": 0,
+      "to_s": 1,
+      "late": "no",
+      "events": 2210417
+    },
+    {
+      "month": "2026-11",
+      "kind": 1,
+      "from_s": 1,
+      "to_s": 2,
+      "late": "no",
+      "events": 1904332
+    }
+  ],
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "cut": {
+    "ins_max": "2026-12-09",
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.5.0"
+  },
+  "cite": "bigbrotr 0.5.0 · delay 2026-11, kinds 1 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09",
+  "next": "eyJrIjpb…",
+  "plan": "stats.delay",
+  "as_of_ms": 1796812937104
+}

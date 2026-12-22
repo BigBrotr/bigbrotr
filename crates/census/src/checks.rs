@@ -2,8 +2,9 @@
 //! budget that the census shares with collect (docs/spec/collect.md#limits), the pause of a refused answer, and the
 //! check itself on a fresh connection. A round holds its rows until it ends; `cycle` stores them with the round.
 //!
-//! Budget, before each dial: the counts and the pause of the host from `Coordination::host`, read anew, so the
-//! connections of collect count; the count of the relay from the `relay_status` rows of the round start; then
+//! Budget, before each dial, in the turn of the host (`Net::turn`), so the facts are those of the dial, not those of a
+//! wait before it: the counts and the pause of the host from `Coordination::host`, read anew, so the connections of
+//! collect count; the count of the relay from the `relay_status` rows of the round start; then
 //! `Coordination::count_connection`, the instant of the check (`at`). A host or relay at its hourly ceiling waits: the
 //! check is late, the relay is due again in the next round, and no row is written. A paused host gets `skip`
 //! `monitor` rows. A refused answer pauses the host in the table of the process and in PostgreSQL, for both roles.
@@ -56,9 +57,9 @@ pub const DORMANT_MS: i64 = 86_400_000;
 /// Parallel checks on clearnet (start value, docs/spec/census.md#pace, rule 5).
 pub const PARALLEL: usize = 200;
 /// Between two connection starts of the census on one host (start value, docs/spec/census.md#pace, rule 2), whatever
-/// starts them: a check of a round or a validation attempt, in one pass or in two. Each takes the turn of its host
-/// (`Net::turn`), which counts the gap from the end of the open before: the start of a connection is inside its
-/// open, after the waits of the table.
+/// starts them: a check of a round, a validation attempt or a test of step 1 of the alias test, in one pass or in two.
+/// Each takes the turn of its host (`Net::turn`), which counts the gap from the end of the open before: the start of a
+/// connection is inside its open, after the waits of the table.
 pub const HOST_GAP: Duration = Duration::from_secs(1);
 /// The close frame at the end waits this long at most: a relay that reads nothing does not hold the check.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
@@ -69,9 +70,10 @@ const HOUR_MS: i64 = 3_600_000;
 /// (docs/spec/collect.md#limits, the refusal measure).
 const SUCCESS_MS: i64 = 86_400_000;
 
-/// What the checks of a round and the validation attempts dial with: the one guard, resolver and per-address table of
-/// the process, its clock (the waits between two starts on a host), the coordination rows of the shared budget, and
-/// the turns of the hosts (`Net::turn`), which all the passes of the run share.
+/// What the checks of a round, the validation attempts and step 1 of the alias test (`catch_all`) dial with: the one
+/// guard, resolver and per-address table of the process, its clock (the waits between two starts on a host), the
+/// coordination rows of the shared budget, and the turns of the hosts (`Net::turn`), which all the passes of the run
+/// share.
 pub struct Net<R> {
     pub(crate) guard: Guard,
     pub(crate) resolver: R,
@@ -82,15 +84,28 @@ pub struct Net<R> {
 }
 
 /// The turn of a host for one open of the census: no other open of the census to the host starts while it is held,
-/// nor `HOST_GAP` after it ends. Dropped, it keeps its end (on the clock of `Net`) as the last start of the host.
+/// nor `HOST_GAP` after its open ends. A turn with no open leaves no gap.
 pub(crate) struct Turn {
     last: tokio::sync::OwnedMutexGuard<Option<Duration>>,
     clock: Arc<dyn Clock>,
+    opened: bool,
 }
 
+impl Turn {
+    /// Runs `open`, the one open of the turn, and ends the turn with it.
+    pub(crate) async fn open<T>(mut self, open: impl Future<Output = T>) -> T {
+        self.opened = true;
+        open.await
+    }
+}
+
+/// The end of a turn that opened, also of one whose open is dropped before its end (a stop, a pause of the run), is the
+/// last start of the host.
 impl Drop for Turn {
     fn drop(&mut self) {
-        *self.last = Some(self.clock.now());
+        if self.opened {
+            *self.last = Some(self.clock.now());
+        }
     }
 }
 
@@ -122,7 +137,8 @@ impl<R> Net<R> {
 
     /// Waits for the turn of the host of `url` (docs/spec/census.md#pace, rule 2): until no open of the census to the
     /// host is held, and `HOST_GAP` has passed since the end of the last one; the opens that wait go in the order they
-    /// came. The caller holds the turn over its open, from before the waits of the table to its end, so the gap between
+    /// came. The caller then reads what its dial must obey (the budget, the pause, the sockets of the host), which can
+    /// change in the wait, and dials in `Turn::open`, from before the waits of the table to its end, so the gap between
     /// two real starts is at least `HOST_GAP` whatever those waits were. Host names are those of the URL rules.
     pub(crate) async fn turn(&self, url: &RelayUrl) -> Turn {
         let host = {
@@ -146,6 +162,7 @@ impl<R> Net<R> {
         Turn {
             last,
             clock: Arc::clone(&self.clock),
+            opened: false,
         }
     }
 }
@@ -381,7 +398,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         self.first_done.extend(seen.first);
     }
 
-    /// The checks of the due relays of one host, one after the other; each open takes the turn of the host.
+    /// The checks of the due relays of one host, one after the other, each in the turn of the host.
     async fn host(
         &self,
         relays: Vec<CensusRelay>,
@@ -401,8 +418,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         (relays, done)
     }
 
-    /// The check of one relay in the round that ends at `finished`: the budget, then the `open` and the `read`, then
-    /// the pause of a refused answer.
+    /// The check of one relay in the round that ends at `finished`, from the turn of its host on: the budget, then the
+    /// `open` and the `read`, then the pause of a refused answer.
     async fn relay(
         &self,
         r: &CensusRelay,
@@ -411,6 +428,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         clock: &dyn chain::Clock,
         finished: i64,
     ) -> Done {
+        // A round that has ended waits for no turn: another pass can hold it for a whole attempt.
+        if clock.now_ms() >= finished {
+            return Done::Late;
+        }
+        let turn = self.net.turn(&r.url).await;
         let at_ms = clock.now_ms();
         if at_ms >= finished {
             return Done::Late;
@@ -452,7 +474,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }
         let host_sockets = collect_sockets
             .saturating_add(u16::try_from(self.net.table.host_sockets(&r.url)).unwrap_or(u16::MAX));
-        let (open, read, requested) = self.open_read(&r.url, host_sockets).await;
+        let (open, read, requested) = self.net.open_read(turn, &r.url, host_sockets).await;
         if requested && let Err(e) = coordination.count_request(r.id, at).await {
             tracing::warn!(relay = r.id.0, error = %e, "a request is not counted");
         }
@@ -508,23 +530,29 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             .chain(self.answered.get(&relay).copied())
             .max()
     }
+}
 
-    /// The `open` on a fresh connection, in the turn of its host, and, when it opened, the `read` on its socket; and
-    /// whether the `REQ` of the read went out. The turn ends with the open: the read holds no other open back.
-    async fn open_read(&self, url: &RelayUrl, host_sockets: u16) -> (Open, Option<Read>, bool) {
-        let net = &self.net;
-        let turn = net.turn(url).await;
-        let dialed = dial::dial(
+impl<R: Resolve + Sync> Net<R> {
+    /// The `open` on a fresh connection to `url`, in the `turn` of its host, and, when it opened, the `read` on its
+    /// socket: the check of a relay, and the random path of step 1 of the alias test (`catch_all`); and whether the
+    /// `REQ` of the read went out. The turn ends with the open: the read holds no other open back. `host_sockets` goes
+    /// into the `open` row only.
+    pub(crate) async fn open_read(
+        &self,
+        turn: Turn,
+        url: &RelayUrl,
+        host_sockets: u16,
+    ) -> (Open, Option<Read>, bool) {
+        let net = self;
+        let dialed = turn.open(dial::dial(
             url,
             &net.guard,
             &net.resolver,
             &net.table,
             Kind::Other,
             monitor::MESSAGE_MAX,
-        )
-        .await;
-        drop(turn);
-        match dialed {
+        ));
+        match dialed.await {
             Err(failed) => {
                 let failed = *failed;
                 let open = Open {
@@ -672,7 +700,7 @@ pub(crate) fn system_time(ms: i64) -> SystemTime {
     }
 }
 
-fn unix_ms(t: SystemTime) -> i64 {
+pub(crate) fn unix_ms(t: SystemTime) -> i64 {
     match t.duration_since(UNIX_EPOCH) {
         Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
         Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),

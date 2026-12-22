@@ -1,6 +1,7 @@
 //! The validation of candidates by the census on replay relays and the engines of compose.yaml
 //! (docs/spec/census.md#validation, #sources, #registry-writes): one database per test, the census user and its lock,
 //! the relays on loopback reached by names of a fixed resolver, the time of the census on a clock that the test moves.
+//! Also the turn of a host that the validation, the round and step 1 of the alias test share (#pace, rule 2).
 //! The checks are SQL and replay counters read here, never values read from the census.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -13,9 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_census::checks::{Checks, Net};
+use bigbrotr_census::catch_all::Tester;
+use bigbrotr_census::checks::{Checked, Checks, Net};
 use bigbrotr_census::{cycle, validate};
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -171,6 +175,44 @@ async fn relay(db: &TempDb, url: &RelayUrl) -> Option<(String, String, i64)> {
         .await
         .unwrap()
         .map(|r| (r.get(0), r.get(1), r.get(2)))
+}
+
+/// Registers `url` as an `active` `unknown` relay of its host, so the first round checks it at once.
+async fn register(db: &TempDb, url: &str) -> RelayId {
+    let host = canonical(url).unwrap().host().to_owned();
+    let pg = db.postgres();
+    pg.execute(
+        "INSERT INTO host (name, network) VALUES ($1, 'clearnet') ON CONFLICT (name) DO NOTHING",
+        &[&host],
+    )
+    .await
+    .unwrap();
+    let id: i32 = pg
+        .query_one(
+            "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) \
+             VALUES ($1, 1, (SELECT id FROM host WHERE name = $2), 'clearnet', 'active', 'unknown', now(), now(), \
+               'seed') RETURNING id",
+            &[&url, &host],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    RelayId(u32::try_from(id).unwrap())
+}
+
+/// The hosts with an `endpoint` row that says catch-all: what step 1 of the alias test wrote.
+async fn catch_all_hosts(db: &TempDb) -> Vec<String> {
+    db.postgres()
+        .query(
+            "SELECT h.name FROM endpoint e JOIN host h ON h.id = e.host WHERE e.catch_all ORDER BY h.name",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
 }
 
 /// Waits until relay `i` of `net` has a `REQ`.
@@ -865,82 +907,59 @@ async fn seeds_paced() {
     }
 }
 
-/// Where the relay and the candidate of `two_passes` are on the host `one.test`, and what the budget leaves.
+/// What `two_passes` runs beside the round on the host `one.test`, and where the relays of the host are.
 #[derive(Clone, Copy)]
 enum Host {
     /// One listener: the relay at the path `/d`, the candidate at `/c`.
     OnePort,
-    /// Two listeners of the host, one port each.
+    /// Two listeners of the host, one port each: the relay on one, the candidate on the other.
     TwoPorts,
-    /// One listener, and the relay at its hourly ceiling of 12 connections: its check is late, with no connection.
+    /// One listener: the relays `/d` and `/e`, so step 1 of the alias test is due on their endpoint; no candidate.
+    Step1,
+    /// As `OnePort`, with the relay at its hourly ceiling of 12 connections: its check is late, with no connection. The
+    /// validation pass starts once the round has ended.
     RelayFull,
 }
 
-/// A round that checks the relay of `one.test` and a validation pass of its candidate, run at once on tokio's paused
-/// clock, which moves only while every connection waits for a turn of the table or of the host, or has its answer.
-/// Returns the instants of the upgrades that the listeners of the host counted, sorted, in Unix ms of that clock; the
-/// status of each `open` row of the round; and the candidates that passed.
+/// A round that checks the relays of `one.test` and a second pass on that host, a validation pass of its candidate or a
+/// pass of step 1, run at once on tokio's paused clock, which moves only while each pass waits for a turn of the table
+/// or of the host, or has an answer. Returns the instants of the upgrades that the listeners of the host counted,
+/// sorted, in Unix ms of that clock; the status of each `open` row of the round; and what the second pass wrote: the
+/// candidates that passed, or the catch-all endpoints.
 async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
     let db = TempDb::new().await;
-    let (net, relay_url, candidate) = match host {
-        Host::OnePort | Host::RelayFull => {
-            let paths = vec![(At::Exact("/d".into()), 0), (At::Exact("/c".into()), 1)];
-            let net = Server::spawn_with_paths(config(2, Vec::new()), vec![paths])
-                .await
-                .unwrap();
-            let port = net.addr(0).port();
-            (
-                net,
-                format!("ws://one.test:{port}/d"),
-                format!("ws://one.test:{port}/c"),
-            )
-        }
-        Host::TwoPorts => {
-            let net = Server::spawn(config(2, Vec::new())).await.unwrap();
-            let (d, c) = (net.addr(0).port(), net.addr(1).port());
-            (
-                net,
-                format!("ws://one.test:{d}"),
-                format!("ws://one.test:{c}"),
-            )
-        }
+    let shared = matches!(host, Host::OnePort | Host::Step1 | Host::RelayFull);
+    let ports = if shared {
+        vec![vec![(At::Exact("/d".into()), 0), (At::Default, 1)]]
+    } else {
+        Vec::new()
     };
+    let net = Server::spawn_with_paths(config(2, Vec::new()), ports)
+        .await
+        .unwrap();
+    let url = |i: usize, path: &str| format!("ws://one.test:{}{path}", net.addr(i).port());
     let mut hosts = Fixed::default();
     hosts
         .0
         .insert("one.test".into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
-    // The relay is `active` `unknown`, so the first round checks it at once; the candidate is due at once.
-    let relay: i32 = db
-        .postgres()
-        .query_one(
-            "WITH h AS (INSERT INTO host (name, network) VALUES ('one.test', 'clearnet') RETURNING id) \
-             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
-               discovered_source) \
-             SELECT $1, 1, h.id, 'clearnet', 'active', 'unknown', now(), now(), 'seed' FROM h RETURNING id",
-            &[&relay_url],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let relay = register(&db, &url(0, "/d")).await;
+    let candidate = canonical(&url(1, "/c")).unwrap();
+    let mut candidates = vec![candidate];
+    if matches!(host, Host::Step1) {
+        register(&db, &url(1, "/e")).await;
+        candidates.clear();
+    }
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     if matches!(host, Host::RelayFull) {
         for _ in 0..12 {
-            coordination
-                .count_connection(bigbrotr_core::RelayId(relay.unsigned_abs()), at(T0))
-                .await
-                .unwrap();
+            coordination.count_connection(relay, at(T0)).await.unwrap();
         }
     }
     let store = db.store_as("census").await;
     let lock = store.census_lock().await.unwrap();
-    let candidate = canonical(&candidate).unwrap();
-    lock.seed(
-        &validate::seeds(std::slice::from_ref(&candidate), T0),
-        "0.3.0",
-        at(T0),
-    )
-    .await
-    .unwrap();
+    lock.seed(&validate::seeds(&candidates, T0), "0.3.0", at(T0))
+        .await
+        .unwrap();
     let paused = Paused::start();
     let clock: Arc<dyn Clock> = paused.turns.clone();
     let dialer = Net::new(
@@ -952,7 +971,8 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
         Duration::from_millis(200),
     );
     let mut checks = Checks::new(&dialer, None);
-    let connections = if matches!(host, Host::RelayFull) {
+    let tester = Tester::new(&dialer);
+    let passes = if matches!(host, Host::RelayFull) {
         1
     } else {
         2
@@ -962,15 +982,27 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
             let c = net.counters(i);
             (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
         });
-        upgraded == eoses && sleeping + eoses >= connections
+        upgraded == eoses && sleeping + eoses >= passes
     });
-    let both = async {
-        tokio::join!(
-            checks.round(&store, paused.turns.as_ref(), T0, T0 + 5 * MIN),
-            validate::pass(&dialer, &store, &lock, paused.turns.as_ref())
-        )
+    let turns = paused.turns.as_ref();
+    let round = checks.round(&store, turns, T0, T0 + 5 * MIN);
+    let validated = async {
+        let tally = validate::pass(&dialer, &store, &lock, turns).await;
+        tally.unwrap().passed
     };
-    let (checked, tally) = tokio::select! {
+    let both = async {
+        match host {
+            Host::OnePort | Host::TwoPorts => tokio::join!(round, validated),
+            Host::RelayFull => (round.await, validated.await),
+            Host::Step1 => {
+                let (round, tested) = tokio::join!(round, tester.pass(&store, turns));
+                tested.unwrap();
+                let written = catch_all_hosts(&db).await.len();
+                (round, u64::try_from(written).unwrap())
+            }
+        }
+    };
+    let (checked, second) = tokio::select! {
         both = both => both,
         () = drive => unreachable!(),
     };
@@ -980,39 +1012,356 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
         .collect();
     starts.sort_unstable();
     paused.end().await;
-    let opens = checked
-        .unwrap()
+    let opens = opens(&checked.unwrap())
+        .iter()
+        .map(|(_, status, _, _)| *status)
+        .collect();
+    (starts, opens, second)
+}
+
+/// The `open` rows of a round, in relay id order: the relay, its status, its reason and its `host_sockets`.
+fn opens(checked: &Checked) -> Vec<(RelayId, CheckStatus, Option<CheckReason>, u16)> {
+    let mut opens: Vec<_> = checked
         .rows
         .iter()
         .filter(|r| r.kind == CheckKind::Open)
-        .map(|r| r.status)
+        .map(|r| (RelayId(r.relay), r.status, r.reason, r.host_sockets))
         .collect();
-    (starts, opens, tally.unwrap().passed)
+    opens.sort_unstable_by_key(|(relay, ..)| *relay);
+    opens
 }
 
 // Property: two census connections to one host from two passes that run at once, the check of a relay in a round and
-// the validation attempt of a candidate, start at least `HOST_GAP` (1 s) apart, whichever comes first: on one
-// listener at two paths, and on two listeners of the host at two ports (a host that spreads its relays over ports gets
-// no more starts). With a gap inside each pass only, the second would start one pace turn (200 ms) after the first.
-// Both reach their relay: the check is `ok`, the candidate passes. Source of truth: docs/spec/census.md#pace, rule 2
-// ("at least 1 s between two connection starts", host names compared after the URL rules, so with no port); the
-// instants of the upgrades that the listeners of the host counted, on tokio's paused clock.
+// the validation attempt of a candidate or the test of step 1 of the alias test, start at least `HOST_GAP` (1 s) apart,
+// whichever comes first: on one listener, and on two listeners of the host at two ports (a host that spreads its relays
+// over ports gets no more starts). With a gap inside each pass only, the second would start one pace turn (200 ms)
+// after the first. Each reaches its relay: the checks are `ok`, the candidate passes, the endpoint is catch-all. Source
+// of truth: docs/spec/census.md#pace, rule 2 ("at least 1 s between two connection starts", host names compared after
+// the URL rules, so with no port); the instants of the upgrades that the listeners of the host counted, on tokio's
+// paused clock.
 #[tokio::test]
 async fn one_host_gap_across_passes() {
-    for host in [Host::OnePort, Host::TwoPorts] {
-        let (starts, opens, passed) = two_passes(host).await;
-        assert_eq!(starts.len(), 2, "{starts:?}");
-        assert!(starts[1] - starts[0] >= 1_000, "{starts:?}");
-        assert_eq!((opens, passed), (vec![CheckStatus::Ok], 1));
+    for (host, checks) in [(Host::OnePort, 1), (Host::TwoPorts, 1), (Host::Step1, 2)] {
+        let (starts, opens, second) = two_passes(host).await;
+        assert_eq!(starts.len(), checks + 1, "{starts:?}");
+        assert!(
+            starts.windows(2).all(|w| w[1] - w[0] >= 1_000),
+            "{starts:?}"
+        );
+        assert_eq!((opens, second), (vec![CheckStatus::Ok; checks], 1));
     }
 }
 
-// Property: a check that makes no connection takes no turn of its host: with the relay at its hourly ceiling of 12, its
-// check in the round is late (no row) and the validation attempt of the candidate on the same host starts at once, at
-// the start of the paused clock, with no gap. Source of truth: docs/spec/census.md#pace, rule 2 (the gap is between two
+// Property: a check that makes no connection leaves no gap on its host: with the relay at its hourly ceiling of 12, its
+// check in the round is late (no row), and the validation attempt of the candidate on the same host, after it, starts at
+// once, at the start of the paused clock. Source of truth: docs/spec/census.md#pace, rule 2 (the gap is between two
 // connection starts; 12 new connections per relay per hour); the upgrades that the listener counted.
 #[tokio::test]
-async fn no_turn_without_a_connection() {
+async fn no_gap_without_a_connection() {
     let (starts, opens, passed) = two_passes(Host::RelayFull).await;
     assert_eq!((starts, opens, passed), (vec![T0], Vec::new(), 1));
+}
+
+// Property: a candidate on an overlay network, which no census dials before v0.5, leaves no gap on its host: a pass over
+// two candidates of one onion host ends with the clock where it was, and each comes again 1 h later with no attempt
+// counted. Source of truth: docs/spec/census.md#networks (clearnet only before v0.5), docs/spec/census.md#pace, rule 2
+// (the gap is between two connection starts); tokio's paused clock, and the rows read with SQL.
+#[tokio::test]
+async fn no_gap_on_an_overlay_host() {
+    let db = TempDb::new().await;
+    let host = format!("ws://{}.onion", "a".repeat(56));
+    let urls = ["/a", "/b"].map(|p| canonical(&format!("{host}{p}")).unwrap());
+    let store = db.store_as("census").await;
+    let lock = store.census_lock().await.unwrap();
+    lock.seed(&validate::seeds(&urls, T0), "0.3.0", at(T0))
+        .await
+        .unwrap();
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let paused = Paused::start();
+    let clock: Arc<dyn Clock> = paused.turns.clone();
+    let net = Net::new(
+        Guard::default(),
+        Fixed::default(),
+        Table::new(Arc::clone(&clock), &NetMetrics::default()),
+        clock,
+        coordination,
+        Duration::from_millis(200),
+    );
+    let tally = tokio::select! {
+        tally = validate::pass(&net, &store, &lock, paused.turns.as_ref()) => tally.unwrap(),
+        () = paused.drive(|_| true) => unreachable!(),
+    };
+    let ended = paused.turns.ms();
+    paused.end().await;
+    assert_eq!((tally.later, ended), (2, T0));
+    for url in &urls {
+        assert_eq!(
+            candidate(&db, url).await,
+            Some((0, Some(T0 + 60 * MIN), None, "waiting".into())),
+            "{url}"
+        );
+    }
+}
+
+/// A census with a validation attempt that holds the turn of the host `one.test`: its relay got the `REQ` and answers
+/// only at `Held::release`. `one.test` and `two.test` each have the registered relays `/a` and `/b` and the candidate
+/// `/c`, which answer at once; nothing holds the turn of `two.test`. Tokio's clock stands still, so no timeout ends the
+/// attempt, and each wait of the table or for a turn passes with no sleep.
+struct Held {
+    db: TempDb,
+    net: Handle,
+    census: Census,
+    /// The relays `/a` and `/b` of `one.test`.
+    relays: [RelayId; 2],
+    /// The candidate `/c` of `one.test`, then that of `two.test`.
+    candidates: [RelayUrl; 2],
+    paused: Paused,
+}
+
+/// The replay relays of `Held`: those of `one.test`, those of `two.test`, and that of the attempt that holds the turn.
+const ONE: usize = 0;
+const TWO: usize = 1;
+const HOLDER: usize = 2;
+
+impl Held {
+    async fn new() -> Held {
+        let db = TempDb::new().await;
+        let net = Server::spawn_with_paths(
+            config(2, vec![Hostile::NoEose]),
+            vec![
+                vec![(At::Exact("/held".into()), HOLDER), (At::Default, ONE)],
+                vec![(At::Default, TWO)],
+            ],
+        )
+        .await
+        .unwrap();
+        let mut hosts = Fixed::default();
+        for name in ["one.test", "two.test"] {
+            hosts
+                .0
+                .insert(name.into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        }
+        let url = |i: usize, path: &str| {
+            let host = if i == TWO { "two.test" } else { "one.test" };
+            format!("ws://{host}:{}{path}", net.addr(i).port())
+        };
+        // `one.test` first, so each pass comes to it first.
+        let relays = [
+            register(&db, &url(ONE, "/a")).await,
+            register(&db, &url(ONE, "/b")).await,
+        ];
+        for path in ["/a", "/b"] {
+            register(&db, &url(TWO, path)).await;
+        }
+        let candidates = [ONE, TWO].map(|i| canonical(&url(i, "/c")).unwrap());
+        let census = Census::new(&db, hosts).await;
+        Held {
+            db,
+            net,
+            census,
+            relays,
+            candidates,
+            paused: Paused::start(),
+        }
+    }
+
+    /// Runs the attempt that holds the turn and, once its `REQ` is out, `waiting` and `meanwhile` at once. Returns how
+    /// the attempt ended, and what `waiting` returned.
+    async fn run<T>(
+        &self,
+        waiting: impl Future<Output = T>,
+        meanwhile: impl Future<Output = ()>,
+    ) -> (validate::Outcome, T) {
+        let holder = canonical(&format!(
+            "ws://one.test:{}/held",
+            self.net.addr(HOLDER).port()
+        ))
+        .unwrap();
+        let held = || !self.net.counters(HOLDER).reqs.is_empty();
+        let all = async {
+            let (holder, (waited, ())) = tokio::join!(
+                Box::pin(validate::attempt(
+                    &self.census.net,
+                    &holder,
+                    self.census.clock.now()
+                )),
+                async {
+                    until(held).await;
+                    tokio::join!(waiting, meanwhile)
+                }
+            );
+            (holder, waited)
+        };
+        tokio::select! {
+            all = all => all,
+            // Moves no clock: `Census::new` waits on its own. It ends a test that hangs.
+            () = self.paused.drive(|_| false) => unreachable!(),
+        }
+    }
+
+    /// Waits until `two.test` has answered `n` connections. The passes come to `one.test` first, so a pass that read
+    /// the facts of `one.test` before its turn there has read them by then.
+    async fn answered(&self, n: u64) {
+        until(|| self.net.counters(TWO).eoses >= n).await;
+        assert_eq!(self.net.counters(ONE).upgrades, Vec::new());
+    }
+
+    /// The relay of the attempt that holds the turn answers: the attempt passes, and its turn ends.
+    fn release(&self) {
+        self.net.closed(HOLDER, "auth-required: members only");
+    }
+}
+
+/// Waits until `done`, with no timer.
+async fn until(done: impl Fn() -> bool) {
+    while !done() {
+        tokio::task::yield_now().await;
+    }
+}
+
+// Property: a check that waits for the turn of its host while a validation attempt has its socket open there stores in
+// `host_sockets` the sockets at the start of its own connection, 0 once the attempt has ended, not the 1 of the time at
+// which its wait began. Source of truth: docs/spec/census.md#check-result (`host_sockets`: "the sockets of this
+// installation open to relays of the same host when the connection started"); the replay relay, which counts no
+// upgrade of the checks before the attempt ends.
+#[tokio::test]
+async fn sockets_read_in_the_turn() {
+    let held = Held::new().await;
+    let census = &held.census;
+    let mut checks = Checks::new(&census.net, None);
+    let (holder, checked) = held
+        .run(
+            checks.round(&census.store, &census.clock, T0, T0 + 5 * MIN),
+            async {
+                held.answered(2).await;
+                held.release();
+            },
+        )
+        .await;
+    assert_eq!(holder, validate::Outcome::Passed);
+    assert_eq!(
+        opens(&checked.unwrap())[..2],
+        held.relays.map(|r| (r, CheckStatus::Ok, None, 0))
+    );
+    assert_eq!(held.net.counters(ONE).upgrades.len(), 2);
+    held.paused.end().await;
+}
+
+/// What collect does to `one.test` while each pass of the census waits for the turn of the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Meanwhile {
+    /// A refused answer: it writes a pause of 10 min.
+    Pauses,
+    /// The next hour begins, and its connections spend the 60 of the host in it.
+    Fills,
+}
+
+// Property: a pause that collect writes while a check, a validation attempt or a test of step 1 waits for the turn of
+// its host is obeyed: no connection to the host, the checks are `skip` `monitor`, the attempt comes after the pause and
+// the endpoint gets no row. So is the hourly budget: a host whose 60 connections were spent in that wait gets none, the
+// checks and the attempt are late, also when the hour of the budget began in the wait. The same passes connect to a host
+// that nothing holds. Source of truth: docs/spec/census.md#pace, rules 2 and 4 (60 new connections per host per hour
+// from all roles together; a refused answer always wins over the budget and pauses the host for both roles); the
+// upgrades that the replay relays counted and the rows read with SQL.
+#[tokio::test]
+async fn budget_read_in_the_turn() {
+    for meanwhile in [Meanwhile::Pauses, Meanwhile::Fills] {
+        let held = Held::new().await;
+        let census = &held.census;
+        let collect = Coordination::connect(&held.db.postgres_url())
+            .await
+            .unwrap();
+        let start = T0 + 58 * MIN;
+        let hour = T0 + 60 * MIN;
+        let pause_end = at(start + 10 * MIN);
+        census.clock.set(start);
+        let mut checks = Checks::new(&census.net, None);
+        let tester = Tester::new(&census.net);
+        let [one, two] = &held.candidates;
+        let (holder, (checked, tested, attempt, other)) = held
+            .run(
+                async {
+                    // Boxed: the four on one stack are more than a test thread has.
+                    tokio::join!(
+                        Box::pin(checks.round(&census.store, &census.clock, start, hour + 3 * MIN)),
+                        Box::pin(tester.pass(&census.store, &census.clock)),
+                        Box::pin(validate::attempt(&census.net, one, start)),
+                        Box::pin(validate::attempt(&census.net, two, start)),
+                    )
+                },
+                async {
+                    // Two checks, one test of step 1 and one attempt.
+                    held.answered(4).await;
+                    match meanwhile {
+                        Meanwhile::Pauses => {
+                            collect
+                                .pause_host(held.relays[0], at(start), pause_end, 600)
+                                .await
+                                .unwrap();
+                        }
+                        Meanwhile::Fills => {
+                            census.clock.set(hour);
+                            for _ in 0..60 {
+                                collect
+                                    .count_connection(held.relays[0], at(hour))
+                                    .await
+                                    .unwrap();
+                            }
+                        }
+                    }
+                    held.release();
+                },
+            )
+            .await;
+        tested.unwrap();
+        assert_eq!(
+            (holder, other),
+            (validate::Outcome::Passed, validate::Outcome::Passed),
+            "{meanwhile:?}"
+        );
+        let of_one: Vec<_> = opens(&checked.unwrap())
+            .into_iter()
+            .filter(|(relay, ..)| held.relays.contains(relay))
+            .collect();
+        let (checks, later) = match meanwhile {
+            Meanwhile::Pauses => (
+                held.relays
+                    .map(|r| (r, CheckStatus::Skip, Some(CheckReason::Monitor), 0))
+                    .to_vec(),
+                validate::Outcome::Later(pause_end),
+            ),
+            Meanwhile::Fills => (Vec::new(), validate::Outcome::Late),
+        };
+        assert_eq!((of_one, attempt), (checks, later), "{meanwhile:?}");
+        assert_eq!(held.net.counters(ONE).upgrades, Vec::new(), "{meanwhile:?}");
+        assert_eq!(
+            catch_all_hosts(&held.db).await,
+            ["two.test"],
+            "{meanwhile:?}"
+        );
+        held.paused.end().await;
+    }
+}
+
+// Property: the checks of a round that has ended do not wait for a turn that an attempt holds: the round returns with no
+// row while the attempt still waits for its answer. Source of truth: docs/spec/census.md#canary ("Round": the slices
+// tile the time, so a check after the end of its round is none of it); the replay relay, which answers the attempt only
+// after the round returned.
+#[tokio::test]
+async fn an_ended_round_waits_for_no_turn() {
+    let held = Held::new().await;
+    let census = &held.census;
+    let mut checks = Checks::new(&census.net, None);
+    let (holder, ()) = held
+        .run(
+            async {
+                let checked = checks.round(&census.store, &census.clock, T0 - 5 * MIN, T0);
+                assert_eq!(checked.await.unwrap().rows, Vec::new());
+                held.release();
+            },
+            async {},
+        )
+        .await;
+    assert_eq!(holder, validate::Outcome::Passed);
+    held.paused.end().await;
 }
