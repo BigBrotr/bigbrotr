@@ -113,6 +113,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
         with:
           shared-key: workspace               # each share builds the same dependencies; release-build restores them
+          key: ${{ hashFiles('Cargo.toml') }}   # the action's own key does not read [profile.*]: a change there left a stale cache
           cache-on-failure: false
           save-if: ${{ github.ref == 'refs/heads/dev' }}  # a cache of another branch serves no other run and takes room from dev's
       # The test runner of the gate (tools/gate): a prebuilt binary, not a build from source. The version of the
@@ -121,10 +122,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.154
-      # The engines of a job hold test data only, and each table waits for the disk at each write (fsync). Without write
-      # barriers an fsync still writes to the disk, but it does not wait until the disk has emptied its own cache.
-      - name: The test engines do not wait for a flush of the disk cache
-        run: sudo mount -o remount,barrier=0 / && findmnt -no FSTYPE,OPTIONS /
       - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
@@ -158,6 +155,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: checks                  # clippy builds other artefacts than cargo test
+          key: ${{ hashFiles('Cargo.toml') }}   # the action's own key does not read [profile.*]: a change there left a stale cache
           cache-on-failure: false
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       # The fast gate runs the design check when design/ differs from origin/dev, and always with no origin/dev
@@ -208,6 +206,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: workspace
+          key: ${{ hashFiles('Cargo.toml') }}   # the action's own key does not read [profile.*]: a change there left a stale cache
           save-if: false
       - name: Beside the image build, the test binary of the release tests and the engines of the loopback check
         run: |

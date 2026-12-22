@@ -2,7 +2,9 @@
 # The gate: the checks that a push and a merge require, run on this host.
 #
 #   tools/gate fast                  tier 1: the working tree as it is. Seconds, with a warm build cache.
-#                                    The pre-push hook (tools/hooks/pre-push) runs it.
+#                                    The pre-push hook (tools/hooks/pre-push) runs it, but on files that passed it.
+#   tools/gate state                 the state that fast reads, one line: it writes that line when it passes, and the
+#                                    hook compares it.
 #   tools/gate full [commit]         tier 2: every check, in a clean checkout of the commit (default: HEAD
 #                                    of this checkout), then the commit status "gate/full" on GitHub.
 #   tools/gate full --no-status [commit]   the same, with no status (tools/merge-train).
@@ -163,12 +165,24 @@ follow() {
   return "$rc"
 }
 
+# What the fast gate reads: the tree of the files as they are (untracked ones too, not the ignored) and origin/dev.
+state() {
+  index=$(mktemp)
+  cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
+  GIT_INDEX_FILE=$index git add -A && tree=$(GIT_INDEX_FILE=$index git write-tree) || tree=unknown-$$
+  rm -f "$index"
+  echo "$tree $(git rev-parse --verify --quiet refs/remotes/origin/dev || echo none)"
+}
+
 fast() {
   cargo fmt --all --check
   cargo clippy --workspace --all-targets --locked -- -D warnings
+  # One build directory for them and the workspace: where cargo's build-dir names a path for each workspace
+  # (a config of the host), each harness would build every dependency again.
+  build=$(cargo metadata --no-deps --locked --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["build_directory"])')
   for m in gates/*/Cargo.toml; do  # the study harnesses are crates of their own: a change of a shared crate must not break them (#1280)
     [ -f "$m" ] || continue
-    cargo clippy --locked --all-targets --manifest-path "$m" --target-dir "${CARGO_TARGET_DIR:-$PWD/target}" -- -D warnings
+    CARGO_BUILD_BUILD_DIR="$build" cargo clippy --locked --all-targets --manifest-path "$m" --target-dir "${CARGO_TARGET_DIR:-$PWD/target}" -- -D warnings
   done
   # No absolute home path in tracked files.
   if git grep -nIE '/(Users|home)/[A-Za-z]' -- . ':!tools/gate'; then echo "tools/gate: a host path is tracked" >&2; exit 1; fi
@@ -878,7 +892,11 @@ mode=${1:-}
 case "$mode" in
   fast)
     cd "$(git rev-parse --show-toplevel)"
-    fast ;;
+    before=$(state)            # taken first: a file that changes during the checks is not in it
+    fast
+    echo "$before" > "$(git rev-parse --git-dir)/gate-fast-passed" ;;
+  state)
+    cd "$(git rev-parse --show-toplevel)" && state ;;
   __full)                      # internal: the checks, inside the clean checkout. $1: full, checks, or tests I/N
     case "$LIMIT" in none*) ;; *) [ -n "${CI:-}" ] || eval "$LIMIT" ;; esac
     if [ -z "${CI:-}" ] && [ -z "${GATE_PINNED:-}" ] && command -v taskset > /dev/null; then

@@ -20,4 +20,9 @@ while read -r _ _ ref _; do
   esac
 done
 [ "$other" = yes ] || exit 0
-exec "$(git rev-parse --show-toplevel)/tools/gate" fast
+# The fast gate writes the state that it passed (tools/gate, passed): the same files on the same origin/dev need no second run.
+top=$(git rev-parse --show-toplevel)
+if [ "$(cat "$(git rev-parse --git-dir)/gate-fast-passed" 2>/dev/null)" = "$("$top/tools/gate" state)" ]; then
+  echo "pre-push: tools/gate fast passed on these files already"; exit 0
+fi
+exec "$top/tools/gate" fast

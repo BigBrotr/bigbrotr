@@ -170,15 +170,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2          # the dependencies that the push run of dev saved; this run saves none
         with:
           shared-key: workspace
+          key: ${{ hashFiles('Cargo.toml') }}   # the action's own key does not read [profile.*]: a change there left a stale cache
           cache-on-failure: false
           save-if: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.154
-      # The engines of a job hold test data only, and each table waits for the disk at each write (fsync). Without write
-      # barriers an fsync still writes to the disk, but it does not wait until the disk has emptied its own cache.
-      - name: The test engines do not wait for a flush of the disk cache
-        run: sudo mount -o remount,barrier=0 / && findmnt -no FSTYPE,OPTIONS /
       - name: Part ${{ matrix.part }}/${{ strategy.job-total }} of the chosen tests, as a share of the train runs them
         env:
           FILTER: ${{ needs.scope.outputs.filter }}
