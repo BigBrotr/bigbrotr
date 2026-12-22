@@ -1,20 +1,22 @@
-Title: A heavy migration waits in its job row: status shows it with its size, migrate --confirm consents, and maintain rewrites it one partition at a time under the governor
+Title: maintain rewrites a confirmed heavy migration one partition at a time under the governor, ends it with KILL MUTATION, and status shows what waits
 Type: Feature
 Labels: critical
 Milestone: v0.10
 Lane: store-schema, store, app
 Depends on: #625
 
-**Goal.** A heavy migration that waits for consent shows in `status`; after `--confirm` maintain rewrites it partition by partition.
+**Goal.** A heavy migration that waits for consent shows in `status`; after `--confirm` maintain rewrites it partition by partition, and no stop or failure leaves a mutation behind.
 
-**Context.** `docs/spec/cli.md#migrate` ("The row of a heavy migration"), `#status` (the line `migration`), `docs/spec/api.md#res-status` (`maintain.migration`), `docs/spec/data.md#migrations` ("Heavy migration"), `docs/spec/deploy.md#upgrade`, `docs/spec/flow.md#give-up-order`; `DECISIONS.md`, "A heavy migration waits in the `job` row". On `dev` `migrate --confirm` writes the row (`crates/store/src/migrations/cmd.rs`, `queue`), a rewrite with no row reads `waiting` (`rewrites`), and no code takes the row. The test `migrate::heavy_waits_for_confirm` holds today's rule: it becomes the first box and keeps its other cases. No product file is heavy before the tag `0.10.0` (`docs/spec/data.md#fold`), so each test brings a heavy test file, as that test does, and `migrations/` gains none.
+**Context.** `docs/spec/cli.md#migrate` ("The rewrite of a heavy migration": the wait, the new installation, the room, the mutation), `#status` (the line `migration`), `docs/spec/api.md#res-status` (`maintain.migration`), `docs/spec/data.md#migrations`, `#compaction` (its room and its wait for replaced parts), `docs/spec/deploy.md#upgrade` step 2; `DECISIONS.md`, "A heavy migration with no `job` row". On `dev` `migrate --confirm` queues the row and a rewrite with no row reads `waiting` (`crates/store/src/migrations/cmd.rs`); no code takes the row. No product file is heavy before the tag `0.10.0`, so each test brings a heavy test file, as `heavy_waits_for_confirm` does.
 
-**Design.** After the files of both engines, also with nothing pending, `migrate` writes the missing row of each heavy file in the ClickHouse ledger; `--confirm` sets `confirmed`, and after a `failed` row it writes a new, confirmed one. Store: the rows with their state, and the rewrite statements of one file on one partition. maintain takes a confirmed row as a heavy job: one partition after each go-ahead, the last one done in the checkpoint, then `done`, or `failed` with the error; it copies the row into its status row. `args` that name no file of this binary end `failed`. A `migrate` that announces itself stops the rewrite between two partitions, as every heavy job (#625).
+**Design.** Store: the heavy files of the ledger with their state and size; the rewrite of one file on one partition; its end, by the table and the command in `system.mutations`. `migrate` writes the `done` row as a step beside its user step, which `restore` does not run. maintain runs a `queued` row as a heavy job of #625 and fills `maintain.migration`; its cancel of an announcement calls the same end.
 
 **Acceptance**
-- [ ] `migrate::heavy_waits_in_job_row` (a heavy test file; also from an empty database): after `migrate` the row is `queued`, not confirmed, with the size that `--dry-run` prints, and `--dry-run --json` reads `waiting`; after `--confirm=<name>` it is confirmed and reads `queued`; with the row deleted, a `migrate` with nothing pending writes it again
-- [ ] `maintain::runs_confirmed_rewrite`: on a table of 3 partitions, `system.query_log` shows one rewrite per partition, each after a fresh `may_start`; the checkpoint names each, and the row ends `done`; a row that is not confirmed never runs; a refused statement ends it `failed`
-- [ ] `maintain::rewrite_waits_for_go_ahead`: with `bulk = pause` no rewrite runs and the row stays `queued`
-- [ ] `status::migration_line`: a waiting row prints the line with its size and its `--confirm` command, a running one the partitions done; with ClickHouse down the line stays; with no row there is none
+- [ ] `migrate::heavy_on_new_installation`: from an empty database the row is `done` and `status` has no line; a filled table with no row reads `waiting`, also after a `backup run` and a `restore`
+- [ ] `maintain::runs_confirmed_rewrite`: on a table of 3 partitions `system.query_log` shows one rewrite per partition, each after a fresh `may_start`, and the row ends `done`; of two confirmed files the lower number runs first
+- [ ] `maintain::failed_rewrite_leaves_no_mutation`: a refused statement ends the row `failed`, `system.mutations` has no row with `is_done = 0`, and a `DELETE` on the table works; with the cause gone `--confirm` ends `done`
+- [ ] `maintain::rewrite_waits`: with `bulk = pause`, or with no room (`missing_free_bytes` in the document and the line), no rewrite runs and the row stays `queued`
+- [ ] `maintain::announce_ends_rewrite`: a `migration_announce` row during a slowed rewrite leaves no mutation and frees the schema lock; the next maintain rewrites that partition again and ends `done`
+- [ ] `status::migration_line`: `waiting` with its size and command, `running` with the partitions done, `failed` with the command; with ClickHouse down the line stays
 
 Harden-phase box: on #2114 (build first, 2026-12-21).

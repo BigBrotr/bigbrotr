@@ -297,7 +297,7 @@ When a table is rebuilt:
 | a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
 | a raise of a kind from `lean` to `full` ([A level raise](#level-raise)) | `facet_month` |
 | a release that moves a kind to another family or NIP of the kind registry ([data.md#kind-registry](data.md#kind-registry)) | `author_volume_month`, for the months with events of that kind |
-| a restore | every table but `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)); the step `marked` has no table and goes on from the `done_ins` of the backup |
+| a restore | every table but `rank`, `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)); the step `marked` has no table and goes on from the `done_ins` of the backup |
 | `prune --import N` ([data.md#prune](data.md#prune)) | every table but `rank`, `rank_runs` and `headline_log` |
 | a broken part of the table set aside by the engine ([data.md#unclean-stop](data.md#unclean-stop)) | that table |
 | a step of a `sum` table that did not end ([#sum-once](#sum-once)) | `author_kind`, `current` |
