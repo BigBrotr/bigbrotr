@@ -282,11 +282,12 @@ mod tests {
         assert!(!under(t.len, t.slots.len()));
     }
 
-    /// Every id of the model is found with its entry, no other id is, and each entry has one slot.
+    /// Every id of the model is found with its entry, and each entry has one slot: with as many entries as the model has
+    /// ids, no slot is left for another id.
     fn same(t: &Table, model: &HashMap<u32, Entry>) {
         assert_eq!(t.len, model.len());
-        for k in 0..3_000 {
-            assert_eq!(t.get(&id(k)), model.get(&k));
+        for (k, entry) in model {
+            assert_eq!(t.get(&id(*k)), Some(entry));
         }
         assert_eq!(t.slots.iter().filter(|&&s| s != 0).count(), t.len);
     }
@@ -321,6 +322,9 @@ mod tests {
                 bounds(&t);
             }
             same(&t, &model);
+            for k in 0..3_000 {
+                assert_eq!(t.get(&id(k)), model.get(&k));
+            }
         }
     }
 

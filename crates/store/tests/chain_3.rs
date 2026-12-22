@@ -281,14 +281,15 @@ mod chain {
             for (k, (table, lines)) in now.iter().enumerate() {
                 let got = added(&before[k].1, lines);
                 let want = added(&before_twin[k].1, &now_twin[k].1);
+                let first = |lines: Vec<String>| lines.into_iter().next().unwrap_or_default();
                 t.ok(
                     got == want && !want.is_empty(),
                     format!(
-                        "{table}: {} rows, {} with no fault; not in it: {:?}; missing: {:?}",
+                        "{table}: {} rows, {} with no fault\n  one too much: {}\n  one missing: {}",
                         got.len(),
                         want.len(),
-                        added(&want, &got).first(),
-                        added(&got, &want).first()
+                        first(added(&want, &got)),
+                        first(added(&got, &want))
                     ),
                 );
             }
