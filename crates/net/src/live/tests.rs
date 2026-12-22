@@ -6,6 +6,8 @@
 //! - Past the cap of kept spans, the sum only grows: a session can end earlier, never cover more unread time.
 //! - A pass is the relay's (`Pass::bucket`) exactly when a stop that the token bucket held has unread time in its
 //!   window, against the spans written here.
+//! - An answer to `limit:0` is a page of the relay's store from its 200th event more than 120 s old, and not one event
+//!   or one second before (docs/spec/collect.md#live).
 //! - The kind note of a live session row is short: the skipped kinds as runs, at most `RUNS_MAX`, and every skipped
 //!   kind inside one, against runs written here by hand from the rules of the policy.
 
@@ -19,7 +21,7 @@ use proptest::test_runner::RngSeed;
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::{Kind, KindPolicy, Level};
 
-use super::{Kinds, PAUSE_LIMIT, PAUSE_WINDOW, Pass, Pauses, RUNS_MAX, SPANS};
+use super::{Kinds, PAUSE_LIMIT, PAUSE_WINDOW, Pass, Pauses, RUNS_MAX, SPANS, Stored};
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -102,6 +104,25 @@ proptest! {
     fn over_at_is_the_first_pass(gaps in proptest::collection::vec((0u64..20_000, 0u64..9_000), 1..12)) {
         first_pass(&gaps)?;
     }
+}
+
+/// The answer to `limit:0` is a page of the store at 200 events that are more than 120 s old when they come: no number
+/// of younger ones, of a clock ahead (up to the largest `created_at`) or with no time to trust counts.
+#[test]
+fn stored_page_by_old_events() {
+    let now = 1_700_000_000;
+    let mut answer = Stored::default();
+    for created_at in [Some(now), Some(now - 120), Some(u64::MAX), None] {
+        for _ in 0..1_000 {
+            answer.event(created_at, now);
+        }
+    }
+    for created_at in [now - 121, 0].into_iter().cycle().take(199) {
+        answer.event(Some(created_at), now);
+    }
+    assert!(!answer.is_page());
+    answer.event(Some(now - 121), now);
+    assert!(answer.is_page());
 }
 
 /// The smallest case that the random seed found (#1534): a stop of length 0 at 1 ms, then the stop at 2 ms that
