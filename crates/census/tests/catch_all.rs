@@ -738,9 +738,9 @@ impl Silent {
 
 // Property: a census run with `relays = "discovered"` keeps at most 2 connections to one host at a time, when a round
 // checks a relay of the host, two candidates of the host are due, and step 1 is due on its endpoint, each connection held
-// open by a host that never answers its `REQ`; and it does hold 2 at once, so a third would show. The first candidate
-// holds the turn of the host for its 10 s, in which every pass that runs comes to wait for it: a step 1 that ran beside
-// the validation would open there with the round, and the second candidate would be the third connection. Source of
+// open by a host that never answers its `REQ`; and it does hold 2 at once, so a third would show. A candidate holds the
+// turn of the host for its 10 s, in which every pass that runs comes to wait for it: a step 1 that ran beside the
+// validation would then open there next to the round, and the next candidate would be the third connection. Source of
 // truth: docs/spec/census.md#pace, rule 2 ("at most 2 connections to one host at the same time"); the connections
 // counted by the listener of the test.
 #[tokio::test]
