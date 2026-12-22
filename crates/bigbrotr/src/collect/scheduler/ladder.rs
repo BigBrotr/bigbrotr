@@ -291,6 +291,7 @@ mod tests {
                 slots,
                 nip77: true,
                 memory: u64::MAX,
+                floor: 0,
                 density: Vec::new(),
             };
             for step in plan::next(&input) {
@@ -383,10 +384,6 @@ mod tests {
             );
         }
         assert_eq!(sessions(5), 1, "{name}: the fifth gets its one window");
-    }
-
-    fn w(t_from: u64, t_to: u64) -> Window {
-        Window { t_from, t_to }
     }
 
     // Property: four relays that fail at once at every history session, each in its own month of history, wait by the
@@ -488,6 +485,7 @@ mod tests {
             slots: 1,
             nip77: true,
             memory: u64::MAX,
+            floor: 0,
             density: Vec::new(),
         };
         assert!(

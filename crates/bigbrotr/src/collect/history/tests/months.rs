@@ -30,7 +30,7 @@ async fn four_months_open() {
     let fast = relays[4].0;
     asks_one_month_each(&db, &slow, Class::Paged).await;
     write_class(&db, fast, Class::Paged).await;
-    covered_from(&db, 5, fast, NOV_1).await;
+    covered_from(&db, 6, fast, NOV_1).await;
     let wiring = Wiring {
         hold_from: slow
             .iter()

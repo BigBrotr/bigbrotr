@@ -176,6 +176,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         kinds: history_kinds,
         every: history::READ_EVERY,
         clock: Arc::new(std::time::SystemTime::now),
+        room: history::Room::of(&derived.collect),
     };
     let tally = stages::Tally::new(
         crate::date::now_ms(),
@@ -1560,6 +1561,7 @@ mod tests {
                 kinds: bigbrotr_net::live::Kinds::history(&kinds).asked(),
                 every: history::READ_EVERY,
                 clock: Arc::new(SystemTime::now),
+                room: history::Room::of(&derived.collect),
             },
             tally: tally.clone(),
             logged: logged_of("next-run-logged", LIVE_ONLY),

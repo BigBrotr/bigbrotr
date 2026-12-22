@@ -190,7 +190,15 @@ struct Wiring {
     policy: KindPolicy,
     /// `[collect] relays` is `"discovered"`, not the list of the relays of the role.
     discovered: bool,
+    /// What the dedupe map may hold.
+    room: Room,
 }
+
+/// Room for every window that a test does not bound.
+const ROOM: Room = Room {
+    arrival: 1 << 30,
+    windows: 1 << 30,
+};
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,6 +229,7 @@ impl Default for Wiring {
             credit: CREDIT,
             policy: KindPolicy::all(Level::Full),
             discovered: false,
+            room: ROOM,
         }
     }
 }
@@ -244,10 +253,10 @@ fn one_a_month() -> Vec<Event> {
 }
 
 /// Probes the relays of `ids`, of `class`, and covers each down to the end of its own month of `HISTORY`, in their
-/// order: the plan asks each the seconds of that month and below.
+/// order: the plan asks each the seconds of that month and below. Its rows take the epochs from 2 on.
 async fn asks_one_month_each(db: &TempDb, ids: &[RelayId], class: Class) {
     let tops = std::iter::once(NOV_1).chain(HISTORY);
-    for ((n, &relay), top) in (1..).zip(ids).zip(tops) {
+    for ((n, &relay), top) in (2..).zip(ids).zip(tops) {
         asks::write_class(db, relay, class).await;
         asks::covered_from(db, n, relay, top).await;
     }
@@ -291,9 +300,12 @@ struct Tapped {
     /// Each page of the sweep that the runner read (its event `sweep page`): the plan step, the rows read, the ids
     /// that it gave the fetch.
     pages: Vec<(u64, u64, u64)>,
+    /// Each other log line of the runner: the plan step, its message and its number fields.
+    log: Vec<(u64, String, BTreeMap<&'static str, u64>)>,
 }
 
-/// Gives `Tapped::pages` each `sweep page` event of the runner, with the plan step at that event.
+/// Gives `Tapped::pages` each `sweep page` event of the runner, with the plan step at that event, and `Tapped::log`
+/// every other.
 struct Pages {
     tapped: Arc<Mutex<Tapped>>,
     steps: Arc<AtomicU64>,
@@ -301,28 +313,27 @@ struct Pages {
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Pages {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        /// The message and the `rows` and `given` fields of an event.
+        /// The message and the number fields of an event.
         #[derive(Default)]
-        struct Fields(bool, u64, u64);
+        struct Fields(String, BTreeMap<&'static str, u64>);
         impl tracing::field::Visit for Fields {
             fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-                match field.name() {
-                    "rows" => self.1 = value,
-                    "given" => self.2 = value,
-                    _ => {}
-                }
+                self.1.insert(field.name(), value);
             }
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" && format!("{value:?}") == "sweep page" {
-                    self.0 = true;
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
                 }
             }
         }
         let mut f = Fields::default();
         event.record(&mut f);
-        if f.0 {
-            let step = self.steps.load(Ordering::SeqCst);
-            self.tapped.lock().unwrap().pages.push((step, f.1, f.2));
+        let step = self.steps.load(Ordering::SeqCst);
+        let mut tapped = self.tapped.lock().unwrap();
+        if f.0 == "sweep page" {
+            tapped.pages.push((step, f.1["rows"], f.1["given"]));
+        } else {
+            tapped.log.push((step, f.0, f.1));
         }
     }
 }
@@ -813,6 +824,7 @@ impl Role {
                 kinds: bigbrotr_net::live::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,
                 clock: plan_clock,
+                room: wiring.room,
             },
         );
         drop(sink);
@@ -2393,5 +2405,6 @@ mod asks;
 mod endpoints;
 mod months;
 mod neg;
+mod room;
 mod spot;
 mod stages;
