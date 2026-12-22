@@ -1051,8 +1051,13 @@ async fn known_id_gets_neg_sighting() {
         all,
         "O's neg sightings when its final row is read"
     );
-    role.until("the first NEG sessions of I and V closed", || async {
-        let closed = |rows: Vec<(String, u64, u64)>| rows.iter().any(|(s, ..)| s != "open");
+    // The window from 2023-12-01 on is asked first and ends `ok`: only a session of 2023-11 ends in another way, or
+    // `ok` below that day, which the checks after the stop refuse.
+    role.until("a NEG session of 2023-11 of I and of V closed", || async {
+        let closed = |rows: Vec<(String, u64, u64)>| {
+            rows.iter()
+                .any(|(s, f, _)| s != "open" && (s != "ok" || *f < DEC_1))
+        };
         closed(neg_rows(&db, i).await) && closed(neg_rows(&db, v).await)
     })
     .await;
