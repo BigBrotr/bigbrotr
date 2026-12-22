@@ -636,7 +636,7 @@ $ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e0445
   "at_ms": 1796812937104,
   "provenance": "all",
   "presence": { "relays": 1482, "served": 24, "announced": 2, "absent": 1204, "gone": 1, "unknown": 252,
-                "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "not_classifiable": 0, "unexplained": 1 },
+                "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
                 "unknown_by_reason": { "not_asked": 230, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0 } },
   "items": [
     { "relay": "wss://relay.snort.social", "presence": "absent", "reason": null, "absent_as_of_ms": 1796224200000,
