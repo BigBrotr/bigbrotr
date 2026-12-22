@@ -41,7 +41,7 @@ an earlier state (an alias, an old format reader, a flag for an old
 behaviour, a legacy word: `docs/spec/README.md#no-trail`); the same
 logic twice; an abstraction with one user; a file over 1,500 lines, split as
 a pure move; a name, signature or module layout that misleads; a comment
-against the comment rule of `AGENTS.md`.
+that lies or is against the comment rule of `AGENTS.md`.
 
 **tests** (the code changed since the last pass). First a test that fails under load: fix it before the rest.
 Then: a test that does not test what it names; a test whose expected value copies the code's output (check it against

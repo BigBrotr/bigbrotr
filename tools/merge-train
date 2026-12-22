@@ -35,8 +35,8 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
           after it (on a plan PR the planner fixes it); or a box of the body is open and names no open issue (#N). round = the comments that started a
           fix (a must-fix review, a drop by the train). The escalation rule is one row of DECISIONS.md, read here:
           "Escalation: fix round N and later run with the ROLE model." Without that row: round 3 runs with the deep
-          model (review "risk") or with the escalation model (review "every"). The row of the PR names the role in
-          "escalate"; tools/status prints its model.
+          model (review "risk"), round 4 with the escalation model (review "every"). The row of the PR names the role
+          in "escalate"; tools/status prints its model.
   owner   a fix is due (any reason above) and a file is under an Edit deny path of .claude/settings.json: no agent
           can edit it, so the owner fixes it or trains it with "--owner N"; the reason gets ", files no agent can edit".
   owner   it changes a protected path ("protected" of tools/profile, by stakes; a name with no slash, such as CLAUDE.md
@@ -234,7 +234,7 @@ def core(path, dirs):
 def escalation(text, review="risk"):
     """(the first fix round that escalates, the model role), from the rule of DECISIONS.md; the kit default without it."""
     m = RULE.search(text or "")
-    return (int(m.group(1)), m.group(2)) if m else (3, "escalation" if review == "every" else "deep")
+    return (int(m.group(1)), m.group(2)) if m else (4, "escalation") if review == "every" else (3, "deep")
 
 def after_review(p, last):
     """A commit came after the last "Review:" comment: its "Head: <sha>" line is not the head, or, with no such line,
@@ -1324,12 +1324,12 @@ def self_test():
         for mode in ("every", "risk"):
             got = steps([c for c, _ in after], critical=[], red=None, review=mode)
             assert [r["step"] for r in got] == [w for _, w in after], (mode, got)
-        assert escalation("x | Escalation: fix round 3 and later run with the escalation model. |") == (3, "escalation")
+        assert escalation("x | Escalation: fix round 4 and later run with the escalation model. |") == (4, "escalation")
         assert escalation("Escalation: fix round 2 and later run with the deep model.", "every") == (2, "deep")
-        assert escalation("no rule here") == (3, "deep") and escalation("", "every") == (3, "escalation"), "the kit default"
+        assert escalation("no rule here") == (3, "deep") and escalation("", "every") == (4, "escalation"), "the kit default"
         failing = lambda n, k: pr(n, statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
                                   comments=[{"body": "Review: no must-fix"}] + [{"body": "The merge train dropped this PR: gate red"}] * k)
-        esc = steps([failing(50, 2), failing(51, 3)], [], None, review="every", rule=escalation("", "every"))
+        esc = steps([failing(50, 3), failing(51, 4)], [], None, review="every", rule=(4, "escalation"))
         assert [(r["step"], r["escalate"]) for r in esc] == [("fix", ""), ("fix", "escalation")], esc
         esc = steps([failing(52, 2), failing(53, 3)], [], None, rule=(3, "deep"))
         assert [(r["step"], r["escalate"]) for r in esc] == [("fix", ""), ("fix", "deep")], esc

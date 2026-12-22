@@ -35,8 +35,8 @@ one: merge it in), or a PR number and a reason. Nothing else.
    helper): repair them here, `Other lane: <path>: follow-up: <what>`, never
    a new issue.
    A second exception, the erratum path: the hard rule of `AGENTS.md` on a
-   wrong spec. For its `Spec conflict:` line: push what you have first, and
-   the reason has numbers or a failing case.
+   wrong spec. Its lines name `<file#anchor>`. For a `Spec conflict:` line:
+   push what you have first, and the reason has numbers or a failing case.
 3. A parked issue (`AGENTS.md`, "Build phase") is not yours: end and say so.
 4. Leftovers: never drop one. A new issue (one cause, one issue:
    `AGENTS.md`; `gh issue create`, your milestone, the `Lane:` line of its
@@ -44,7 +44,7 @@ one: merge it in), or a PR number and a reason. Nothing else.
    only for a defect (label `correctness`) or a change another issue waits
    for: its number goes on the `Depends on:` line of that issue, a new one
    or one not started (label `critical` when its lane is critical). Else
-   one comment line, as in step 2. An idea beyond the wave: a `later` issue.
+   one finding line, as in step 2. An idea beyond the wave: a `later` issue.
 5. Build phase (`AGENTS.md`): build the feature
    for normal use, with its main tests and its ordinary edge cases (an
    empty or a largest input, a boundary, an unknown id, a duplicate, a

@@ -133,10 +133,10 @@ replan  = (1) of the issues with a place up to the stage after the start stage a
 close   = the one close of the plan, of v1.0. The rule: the first milestone, in stage order, whose only open issue is
           its "Close" issue and whose close pass is not done: the close-pass comments it lacks (Dogfood:, Simplify:,
           Tests:, CI:; which ones: tools/profile), each with its arguments: the sweeper targets, "mutants" at stakes
-          high. With no such milestone, the Close issue of the current one holds the sweep and soak comments. Once the
-          close pass is done and every record review is accepted: "close M #N <- report" until a "Close report:"
-          comment exists: the sweeper writes the report (the held-out scripts, the commit to tag, the owner's exact
-          commands); the owner tags and closes (the Close issue is OWNER).
+          high. Later work goes on beside it. With no such milestone, the Close issue of the current one holds the
+          sweep and soak comments. Once the close pass is done and every record review is accepted: "close M #N <-
+          report" until a "Close report:" comment exists: the sweeper writes the report (the held-out scripts, the
+          commit to tag, the owner's exact commands); the owner tags and closes (the Close issue is OWNER).
           model= names a model above the agent's own (docs/LOOP.md).
 record  = with the close: the mechanisms of the exit row that starts with "Independent review of" of the milestone in
           docs/EXIT.md (the backticked names after "for") with no accepted review: one reviewer run in mode record for
