@@ -92,7 +92,12 @@ def strips_block(urls):
 
 
 def col_head(url):
-    return W.relay_short(url)
+    """The head of a column: the address as a link. It may break after the scheme, so that two relays fit beside the
+    facts on a phone; a long host is cut in the middle, the full address is in the title and in the link."""
+    scheme, _, h = url.partition("://")
+    cut = h if len(h) <= 36 else f"{h[:10]}…{h[-12:]}"
+    path = W.href(W.relay_path(url))
+    return f'<a class="colurl" href="{W.esc(path)}" title="{W.esc(url)}">{W.esc(scheme)}://<wbr>{W.esc(cut)}</a>'
 
 
 def not_known():

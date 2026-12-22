@@ -1999,6 +1999,14 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 /* the compare table: a fact and its cells share one hairline and start at one height */
 .tbl.cmp tbody tr:not(.grp) > th[scope="row"] { border-bottom: var(--hair) solid var(--line); }
 .tbl.cmp th[scope="row"], .tbl.cmp td { vertical-align: top; }
+.tbl.cmp thead th .colurl { font-family: var(--font-mono); font-weight: 400; }
+/* on a phone two relays fit beside the facts: the columns take less, the words wrap */
+@media (max-width: 560px) {
+  .scroll-x > .tbl.cmp { min-width: 0; width: auto; }
+  .tbl.cmp th[scope="row"] { min-width: 96px; }
+  .tbl.cmp td, .tbl.cmp thead th { min-width: 116px; overflow-wrap: anywhere; }
+  .tbl.cmp td .nowrap, .tbl.cmp td .d { white-space: normal; }
+}
 /* the health of several relays on one time axis: a name, then its strip of 30 day cells */
 .strips { display: grid; row-gap: var(--s-2); margin-top: var(--s-2); }
 .strip { display: grid; grid-template-columns: minmax(120px, 240px) minmax(0, 1fr); column-gap: var(--s-4); align-items: center; }
