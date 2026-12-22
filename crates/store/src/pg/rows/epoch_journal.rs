@@ -209,17 +209,6 @@ pub async fn read(c: &impl GenericClient) -> Result<Vec<Journal>, Error> {
         .collect()
 }
 
-/// The highest epoch of a row, 0 with none: a writer numbers its epochs above it.
-pub async fn max_epoch(c: &impl GenericClient) -> Result<u64, Error> {
-    let at = "read the last journaled epoch";
-    let max: i64 = c
-        .query_one("SELECT coalesce(max(epoch), 0) FROM epoch_journal", &[])
-        .await
-        .map_err(pg_error(at))?
-        .get(0);
-    Ok(u64::try_from(max).unwrap_or(0))
-}
-
 /// Deletes the row of `epoch` that holds `ins`, `entries` and `samples`: the row that `write` made, or the one that
 /// `read` gave. `false` when a row of that epoch with other content is there, which stays: another writer wrote it
 /// after this one wrote or read its own. `true` when no row of the epoch is left.

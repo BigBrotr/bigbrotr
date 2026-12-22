@@ -38,7 +38,7 @@ GROUP BY author, p.r, p.mi ORDER BY author, p.r, p.mi";
 /// a day, before 2020, after 2039 and at the last second that a relay can send; a second sighting on another relay, on
 /// an alias, on a later day and on a pseudo relay; an event with no sighting; and a copy of an event of the first day on
 /// each later one.
-fn three_days() -> Vec<Ev> {
+pub(crate) fn three_days() -> Vec<Ev> {
     let times = [
         T,
         T + DAY - 1,

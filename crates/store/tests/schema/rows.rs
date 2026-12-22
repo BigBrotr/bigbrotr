@@ -635,16 +635,15 @@ pub(crate) fn sample(b: u8, session: u64) -> Sample {
 // Property: the row functions of `epoch_journal` write what they read: `write` takes a row of the epoch with the same
 // content as written and leaves a row of other content (entries, samples or `ins`) as it is, `read` gives the rows by
 // epoch with every byte of every entry and every sample (the extreme values of each field, a negative first_seen and
-// asked_at), also a row of samples alone, `max_epoch` the highest epoch, `delete` the row of the epoch with the content
-// it names and no other, `absent` whether the epoch has no row; the bytes are the layout of data.md#postgresql, little
-// endian, 87 per entry and 64 per sample. A row whose bytes are not whole entries or whole samples, or whose count is
+// asked_at), also a row of samples alone, `delete` the row of the epoch with the content it names and no other, `absent`
+// whether the epoch has no row; the bytes are the layout of data.md#postgresql, little endian, 87 per entry and 64 per
+// sample. A row whose bytes are not whole entries or whole samples, or whose count is
 // negative, is an error that names its epoch. Source of truth: the layout of docs/spec/data.md#postgresql, written out
 // here byte by byte, and the rows read with SQL.
 #[tokio::test]
 async fn epoch_journal_round_trip() {
     let db = TempDb::postgres_only().await;
     let pg = db.postgres();
-    assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 0);
     assert_eq!(epoch_journal::read(pg).await.unwrap(), []);
     let first = [entry(1, 3), entry(2, u32::MAX)];
     let second = [entry(3, 0)];
@@ -699,7 +698,6 @@ async fn epoch_journal_round_trip() {
             }
         ]
     );
-    assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 9);
 
     let mut want = Vec::new();
     want.extend_from_slice(&30_023u16.to_le_bytes());
@@ -794,5 +792,4 @@ async fn epoch_journal_round_trip() {
     let left: Vec<i64> = pg.query_one(epochs, &[]).await.unwrap().get(0);
     assert_eq!(left, [4]);
     assert!(epoch_journal::absent(pg, 9).await.unwrap());
-    assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 4);
 }
