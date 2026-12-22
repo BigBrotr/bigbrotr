@@ -7,6 +7,7 @@ use std::process::Stdio;
 
 use bigbrotr_replay::Header;
 
+use super::start::now_ms;
 use super::*;
 
 /// A marker no log line holds by chance: 16 random hex digits after a prefix.
@@ -104,23 +105,28 @@ async fn logs_hold_no_relay_bytes() {
 }
 
 // evidence::live_row_at_clean_stop. Property: SIGTERM inside a bucket writes the `live` row of that bucket: each relay
-// has the row of the bucket of its first event, with that event inside `[at, last_at]` and `last_at` before the end of
-// the stop. The stop comes seconds after the event: when no bucket end falls between them, as in most runs, only the
-// stop can have written the row (a row goes out at the end of its bucket or at the stop); else the stage wrote it at
-// the bucket end, and the row holds the event either way. A plain restart that delivers again gives no second row for
-// a bucket: in the bucket of the stop the row of the first process stays the only one. Source of truth: the receive
-// time of each event from its sighting; docs/spec/collect.md#backoff ("at a clean stop for the bucket in progress";
-// one row per relay and bucket).
+// has a row that counts its first event, with the arrival of that event inside `[at, last_at]` and `last_at` before the
+// end of the stop. The stop comes seconds after the event: when no bucket end falls between them, as in most runs, only
+// the stop can have written the row (a row goes out at the end of its bucket or at the stop); else the stage wrote it
+// at the bucket end, and the row holds the event either way. A plain restart that delivers again gives no second row
+// for a bucket: in the bucket of the stop the row of the first process stays the only one. Source of truth: the clock
+// of the test before the publish and the `first_seen` of the sighting, the two bounds of the arrival. `first_seen` is
+// no arrival time: collect reads it after the last wait of the frame (docs/spec/collect.md, W), so it can be later than
+// the `last_at` of the same event. docs/spec/collect.md#backoff ("at a clean stop for the bucket in progress"; one row
+// per relay and bucket).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_row_at_clean_stop() {
     const BUCKET_MS: i64 = 300_000;
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let events = recent(4);
-    let mut stopped_ms = 0;
+    let (mut published_ms, mut stopped_ms) = (0, 0);
     for run in 0..2 {
         let c = live_only(&db, &urls(&net));
         live_open(&db, &c, 2).await;
+        if run == 0 {
+            published_ms = now_ms();
+        }
         for i in 0..2 {
             net.publish(i, events[2 * run + i].clone());
         }
@@ -132,13 +138,7 @@ async fn live_row_at_clean_stop() {
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "log:\n{log}");
         if run == 0 {
-            stopped_ms = i64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis(),
-            )
-            .unwrap();
+            stopped_ms = now_ms();
         }
     }
     let first: Vec<(u32, i64)> = db
@@ -152,7 +152,7 @@ async fn live_row_at_clean_stop() {
         .unwrap();
     assert_eq!(first.len(), 2);
     let bucket = |ms: i64| ms - ms.rem_euclid(BUCKET_MS);
-    for (relay, received_ms) in first {
+    for (relay, seen_ms) in first {
         let rows: Vec<(i64, i64, u32)> = db
             .clickhouse()
             .query(
@@ -172,12 +172,11 @@ async fn live_row_at_clean_stop() {
         );
         let row = rows
             .iter()
-            .find(|r| bucket(r.0) == bucket(received_ms))
-            .unwrap_or_else(|| panic!("no row of the bucket of the first event: {rows:?}"));
-        assert!(
-            row.0 <= received_ms && received_ms <= row.1 && row.1 <= stopped_ms,
-            "{row:?} {received_ms} {stopped_ms}"
-        );
+            .find(|r| r.0 <= seen_ms && published_ms <= r.1)
+            .unwrap_or_else(|| {
+                panic!("no row holds the arrival in {published_ms}..={seen_ms}: {rows:?}")
+            });
+        assert!(row.1 <= stopped_ms, "{row:?} {stopped_ms}");
         assert!(row.2 >= 1, "{row:?}");
     }
 }
