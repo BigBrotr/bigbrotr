@@ -84,12 +84,12 @@ impl TempDb {
     /// users of the pair (`TempDb::user`): each `GRANT` to a user with the grants on every test database makes the
     /// engine work through all of them for each of its sessions (docs/spec/code.md#users-of-a-pair).
     async fn migrate(mut self) -> TempDb {
-        if let Err(e) = migrate(&self.store, Mode::Apply).await {
+        // Boxed, as the users below: this future is part of the future of every test.
+        if let Err(e) = Box::pin(migrate(&self.store, Mode::Apply)).await {
             panic!("migrate {}: {e}", self.name);
         }
         let name = &self.name;
         let shared = format!("REVOKE ALL ON {name}.* FROM {}", OWN.join(", "));
-        // Boxed: this future is part of the future of every test.
         let (_, _, revoked) = Box::pin(async {
             tokio::join!(
                 self.make_user("collect"),
