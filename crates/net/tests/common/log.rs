@@ -1,6 +1,6 @@
 //! The one subscriber of a test binary: it keeps the `warn` and `error` events of each thread apart, each with its
 //! fields as text. An actor test runs on one thread, so the lines of its thread are every line of its actor, and no
-//! line of a parallel test.
+//! line of a parallel test. `Lines::everything` also keeps the text of every event and span, of any level.
 //!
 //! Why not a subscriber per test (`tracing::subscriber::set_default`): tracing-core 0.1.36 keeps one interest per
 //! callsite for the whole process, and with one subscriber alive it asks only the thread that is first at the
@@ -31,6 +31,8 @@ pub(crate) struct Line {
 
 thread_local! {
     static LINES: RefCell<Vec<Line>> = const { RefCell::new(Vec::new()) };
+    /// The messages and fields of every event and span of the thread, once `Lines::everything` asked for them.
+    static TEXT: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Makes `Capture` the subscriber of the process; the first call does it, and a call at the same time waits for it.
@@ -50,7 +52,20 @@ impl Lines {
     pub(crate) fn start() -> Self {
         install();
         LINES.take();
+        TEXT.take();
         Self(PhantomData)
+    }
+
+    /// `start`, and `text` has every event and span from here on.
+    pub(crate) fn everything() -> Self {
+        let lines = Self::start();
+        TEXT.set(Some(String::new()));
+        lines
+    }
+
+    /// The text of every event and span since `everything`, one a line.
+    pub(crate) fn text(&self) -> String {
+        TEXT.with_borrow(|t| t.clone().unwrap_or_default())
     }
 
     /// The lines kept since the last call.
@@ -62,13 +77,14 @@ impl Lines {
 struct Capture;
 
 impl Subscriber for Capture {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        // More verbose levels are greater: WARN and ERROR only.
-        *metadata.level() <= Level::WARN
+    // tracing keeps the answer of a callsite for the whole process, so it is the same for each thread: every level
+    // comes, and `event` drops what its thread does not keep.
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
     }
 
-    // Spans are never enabled: they are all below `warn`, and a line here is its own fields only.
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
+    fn new_span(&self, span: &Attributes<'_>) -> Id {
+        everything(|fields| span.record(fields));
         Id::from_u64(1)
     }
 
@@ -77,6 +93,11 @@ impl Subscriber for Capture {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
+        everything(|fields| event.record(fields));
+        // More verbose levels are greater: `LINES` holds WARN and ERROR only.
+        if *event.metadata().level() > Level::WARN {
+            return;
+        }
         let mut fields = Fields::default();
         event.record(&mut fields);
         let line = Line {
@@ -90,6 +111,17 @@ impl Subscriber for Capture {
     fn enter(&self, _: &Id) {}
 
     fn exit(&self, _: &Id) {}
+}
+
+/// A line of `TEXT`, when the thread keeps it: what `record` puts in the fields.
+fn everything(record: impl FnOnce(&mut Fields)) {
+    TEXT.with_borrow_mut(|text| {
+        if let Some(text) = text {
+            let mut fields = Fields::default();
+            record(&mut fields);
+            text.push_str(&format!("{} {:?}\n", fields.message, fields.rest));
+        }
+    });
 }
 
 #[derive(Default)]

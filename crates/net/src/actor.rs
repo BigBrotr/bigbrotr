@@ -13,7 +13,9 @@
 //! The bandwidth budget of the history reads (`crate::bandwidth`), and the count of the bytes read per method. The
 //! status snapshot of the relay for collect's status row (`status`, `Handle::status`), with the wait of a history
 //! request for its host (`Status::host_wait`). The checks of every copy on the verify pool of the process
-//! (`Shared::verify`). AUTH comes with a later issue.
+//! (`Shared::verify`). With `Shared::auth`, NIP-42 AUTH after a refused read (`crate::auth`): a live `REQ`, a recovery
+//! or a history walk that the relay refused with `auth-required:` or `restricted:` goes out once more, as a new
+//! session with `access = auth`, after the one `AUTH` of its socket got `OK true`.
 
 mod history;
 mod live;
@@ -31,6 +33,7 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
@@ -121,6 +124,9 @@ pub struct SessionOpen {
     pub filter: String,
     /// Unix milliseconds: for `live` the start of the covered arrival time.
     pub started_ms: i64,
+    /// The history session whose window this one asks once more after AUTH (`Shared::auth`): the relay refused that
+    /// one, and its end came before. `None` for every other session.
+    pub retries: Option<SessionId>,
 }
 
 /// The final row of a session: every field that collect writes (docs/spec/collect.md#sessions).
@@ -437,6 +443,13 @@ pub struct Shared<R> {
     /// the deliveries of its sockets (`Report::Delivered`): collect's evidence for the census, from v0.3
     /// (docs/spec/collect.md#backoff). `false`: none of the three.
     pub evidence: bool,
+    /// The key that answers a NIP-42 challenge after the relay refused a read with `auth-required:` or `restricted:`
+    /// (docs/spec/collect.md#auth): the identity key with `[collect] auth = "on"`. `None`: no actor ever sends
+    /// `AUTH`. With a key, a history window that the relay refused is walked once more as a new session, with the next
+    /// id of `ids`, `access = auth` and `SessionOpen::retries`: its checkpoints and its end come as those of the window
+    /// that collect asked. A NIP-77 session, a body fetch and the probe answer no challenge: no `CLOSED` ends one of
+    /// them `refused_auth`.
+    pub auth: Option<Arc<Signer>>,
 }
 
 impl<R> Clone for Shared<R> {
@@ -454,6 +467,7 @@ impl<R> Clone for Shared<R> {
             bandwidth: self.bandwidth.clone(),
             samples: self.samples,
             evidence: self.evidence,
+            auth: self.auth.clone(),
         }
     }
 }
@@ -755,6 +769,8 @@ impl<R> Clone for Ctx<R> {
 /// One session while it runs.
 struct Running {
     id: SessionId,
+    /// `SessionOpen::retries`.
+    retries: Option<SessionId>,
     access: Access,
     method: Method,
     filter: Filter,
@@ -904,9 +920,16 @@ impl Running {
 }
 
 impl<R> Ctx<R> {
-    /// A session that runs and counts from `at`, with no row of its own yet, no window and no `start` note; its row
-    /// notes the kinds of its method (`Running::kinds`).
-    fn running(&self, id: SessionId, method: Method, filter: Filter, at: i64) -> Running {
+    /// A session that runs and counts from `at` with `access`, with no row of its own yet, no window and no `start`
+    /// note; its row notes the kinds of its method (`Running::kinds`).
+    fn running(
+        &self,
+        id: SessionId,
+        access: Access,
+        method: Method,
+        filter: Filter,
+        at: i64,
+    ) -> Running {
         let span = tracing::info_span!(
             "session",
             id = id.0,
@@ -919,8 +942,8 @@ impl<R> Ctx<R> {
         };
         Running {
             id,
-            // AUTH comes at v0.5: every session reads anonymously.
-            access: Access::Anon,
+            retries: None,
+            access,
             method,
             filter,
             kinds: Arc::clone(kinds),
@@ -955,6 +978,7 @@ impl<R> Ctx<R> {
             method: s.method,
             filter: s.filter_json(),
             started_ms: s.started_ms,
+            retries: s.retries,
         })
     }
 
