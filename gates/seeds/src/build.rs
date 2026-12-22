@@ -28,6 +28,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use bigbrotr_core::kinds::ENCRYPTED;
 use clickhouse::Client;
 use serde::Deserialize;
 
@@ -45,21 +46,24 @@ const SERVED: &str = "'live', 'req', 'live_auth', 'req_auth'";
 /// answer but `rate-limited`, which is `refused`.
 const CLOSED_ANSWERS: &str = "'auth-required', 'payment-required', 'pow', 'restricted', 'blocked', 'invalid', \
                               'unsupported', 'duplicate', 'mute', 'error'";
-/// The kind groups of docs/spec/data.md#kind-group-ids. `encrypted` is the list of docs/spec/config.md#encrypted
-/// (crates/bigbrotr/src/config/kinds.rs, a binary crate that this tool cannot link); ephemeral kinds are in none.
-const GROUPS: [(&str, &str); 4] = [
-    (
-        "encrypted",
-        "kind IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234)",
-    ),
-    ("app", "kind IN (30078, 1000, 334)"),
-    ("social", "kind IN (0, 1, 3, 5, 6, 7, 9735, 10002)"),
-    (
-        "other",
-        "kind NOT IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234, 30078, 1000, 334, \
-         0, 1, 3, 5, 6, 7, 9735, 10002) AND NOT (kind >= 20000 AND kind < 30000)",
-    ),
-];
+/// The kind groups of docs/spec/data.md#kind-group-ids, each with its condition on `kind`. `encrypted` is the group of
+/// the kind registry, which an installation stores at the level of that group; ephemeral kinds are in none.
+fn groups() -> [(&'static str, String); 4] {
+    const APP: &str = "30078, 1000, 334";
+    const SOCIAL: &str = "0, 1, 3, 5, 6, 7, 9735, 10002";
+    let encrypted = ENCRYPTED.map(|k| k.0.to_string()).join(", ");
+    [
+        ("encrypted", format!("kind IN ({encrypted})")),
+        ("app", format!("kind IN ({APP})")),
+        ("social", format!("kind IN ({SOCIAL})")),
+        (
+            "other",
+            format!(
+                "kind NOT IN ({encrypted}, {APP}, {SOCIAL}) AND NOT (kind >= 20000 AND kind < 30000)"
+            ),
+        ),
+    ]
+}
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -576,7 +580,7 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
         .map_err(err("count"))?;
     let mut groups = Vec::new();
     let (mut rows_all, mut text) = (0u64, (0u64, 0u64));
-    for (name, kinds) in GROUPS {
+    for (name, kinds) in groups() {
         let table = format!("{scratch}.{name}");
         let run = |sql: String| async move { ch.query(&sql).execute().await };
         run(format!("CREATE TABLE {table} AS {db}.events"))

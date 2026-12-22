@@ -136,15 +136,16 @@ fn from_target(url: String, set: Option<&str>) -> Result<String, Error> {
 /// The rows of `events` whose id and signature a restore computes again (start value, docs/spec/cli.md#backup).
 pub const SAMPLE: u64 = 100_000;
 
-/// The tables that `migrate` itself fills: the ledger of each engine, `kinds` of ClickHouse, and three of PostgreSQL with
-/// one row each. They are no sign of a running record. The test `restore::refuses_non_empty` (a pair that only `migrate`
-/// filled restores) fails when it fills another table.
-const SEEDED: [&str; 5] = [
+/// The tables that `migrate` itself fills: the ledger of each engine, `kinds` of ClickHouse and the table that a stopped
+/// write of it leaves, and three of PostgreSQL with one row each. They are no sign of a running record. The test
+/// `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when it fills another table.
+const SEEDED: [&str; 6] = [
     "schema_migrations",
     "chain_token",
     "collect_fence",
     "collect_stop",
     "kinds",
+    "kinds_next",
 ];
 
 /// What a restore needs besides the store and the target.

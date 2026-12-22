@@ -242,7 +242,7 @@ One file names the kinds: `config/kinds.tsv`, shipped in the binary as the seed 
 | `family` | one word of a closed list, for a readable picture of the traffic: `profile`, `note`, `reaction`, `message`, `list`, `payment`, `relay`, `moderation`, `media`, `market`, `group`, `machine`, `other` (start list; the file is the authority) |
 | `marks` | zero or more of `encrypted` (the storage group of [config.md#encrypted](config.md#encrypted)) and `restricted` (the set of [collect.md#restricted](collect.md#restricted)), in this order, separated by a space; only on a line of one kind |
 
-The names come from the kind table of the NIPs README in its last form (commit `8efedb1263`, 2026-12-13) and from the list that replaced it, `nostr-protocol/registry-of-kinds` (read at `c3fb60fe13`), with the kinds of NIP-90, which neither lists; a status that a list puts beside a name, such as "(deprecated)", is no part of the name. The NIP is the one whose text defines the kind: NIP-10 for kind 1, NIP-65 for kind 10002.
+The names come from the kind table of the NIPs README in its last form (commit `8efedb1263`, 2026-12-13) and from the list that replaced it, `nostr-protocol/registry-of-kinds` (read at `c3fb60fe13`), with the kinds of NIP-90, which neither lists, and the name of kind 9010 from NIP-29; a status that a list puts beside a name, such as "(deprecated)", is no part of the name. The NIP is the one whose text defines the kind: NIP-10 for kind 1, NIP-65 for kind 10002.
 
 A kind that no line names has the family `other`, no NIP, no name and no mark. The NIP-01 class of a kind (regular, replaceable, addressable, ephemeral) is not in the file: it follows from the number.
 
