@@ -146,7 +146,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
         with:
-          shared-key: workspace               # each share needs the same dependencies; the job caches saves them
+          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
+          shared-key: workspace-${{ hashFiles('Cargo.toml') }}   # each share needs the same dependencies; the job caches saves them
           save-if: false
       # The test runner of the gate (tools/gate): a prebuilt binary, not a build from source. The version of the
       # development host on 2026-12-20: tools/gate and tools/merge-train read its lines, and each fails loudly on a
@@ -190,7 +191,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: checks                  # clippy builds other artefacts than cargo test
+          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
+          shared-key: checks-${{ hashFiles('Cargo.toml') }}   # clippy builds other artefacts than cargo test
           save-if: false
       # The fast gate runs the design check when design/ differs from origin/dev, and always with no origin/dev
       # (tools/gate). The checkout of a train branch has only that branch.
@@ -225,7 +227,7 @@ jobs:
       - id: cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ matrix.key }}
+          shared-key: ${{ matrix.key }}-${{ hashFiles('Cargo.toml') }}   # the names that the other jobs restore
           cache-on-failure: false
       - name: Build what the cache holds
         if: steps.cache.outputs.cache-hit != 'true'
@@ -268,7 +270,8 @@ jobs:
           tail -n 3 "$RUNNER_TEMP/image.log"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: workspace
+          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
+          shared-key: workspace-${{ hashFiles('Cargo.toml') }}
           save-if: false
       - name: Beside the image build, the test binary of the release tests and the engines of the loopback check
         run: |

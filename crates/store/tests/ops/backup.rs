@@ -1250,7 +1250,7 @@ async fn collection_write_under_backup() {
     clean(&target).await;
 }
 
-/// The entries of `m` in a partition that `prune --before 2025-01` drops (`super::months::M`).
+/// The entries of `m` in a partition that `prune --before 2025-01` drops (`super::prune::M`).
 fn pruned_entries(m: &Manifest) -> Vec<(&str, &str)> {
     m.tables
         .iter()
@@ -1304,7 +1304,7 @@ async fn restored_marker(db: &TempDb, piece: &str, name: &str) -> Vec<(String, u
 // 2024-11), the partitions that `prune --before 2025-01` drops, and the listing of the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pruned_partition_leaves_the_manifest() {
-    let (db, _, _) = super::months::setup().await;
+    let (db, _, _) = super::prune::setup().await;
     let target = target(&db).await;
     let t0 = start();
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
@@ -1329,7 +1329,7 @@ async fn pruned_partition_leaves_the_manifest() {
         .await
         .unwrap();
 
-    super::months::prune_m(db.store()).await.unwrap();
+    super::prune::prune_m(db.store()).await.unwrap();
     let second = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
     assert_eq!(
         (second.expiry_before.incomplete, second.expiry_before.pieces),
@@ -1374,7 +1374,7 @@ async fn pruned_partition_leaves_the_manifest() {
 // step 3 `events`), the record of `prune::setup`, and ClickHouse's RESTORE of each piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_while_a_prune_runs() {
-    use super::months::{M, month, prune_m, setup};
+    use super::prune::{M, month, prune_m, setup};
     use bigbrotr_store::ops::Hooks;
     use bigbrotr_store::ops::prune::{History, before_with};
 
@@ -2742,7 +2742,7 @@ async fn every_kept_backup_restores(db: &TempDb, target: &Target, n: &mut u32) -
 // of the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_expiry_keeps_bases() {
-    use super::months::{M, month, prune_m, setup_in};
+    use super::prune::{M, month, prune_m, setup_in};
     // The record writes its parts with no fsync: the property is what the pieces hold, not how durably the record is
     // written, and with fsync the inserts of each day waited for the disk (#1957).
     let (db, _, _) = setup_in(TempDb::without_fsync().await).await;

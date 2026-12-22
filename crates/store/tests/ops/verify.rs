@@ -25,7 +25,7 @@ use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
 use super::backup::{DEC, NOV, clean, entry, files, insert, manifest, plan, start, target};
-use super::held::{at_guard, with_go_ahead};
+use super::governor::{at_guard, with_go_ahead};
 use super::record;
 
 /// 2024-10-01 UTC.

@@ -19,9 +19,9 @@ use bigbrotr_store::testkit::{self, TempDb};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use super::ROOM;
-use super::held::{Held, with_go_ahead};
-use super::within;
+use super::compact::ROOM;
+use super::doctor::within;
+use super::governor::{Held, with_go_ahead};
 use super::{copy, relays};
 
 const DAY_MS: i64 = 86_400_000;

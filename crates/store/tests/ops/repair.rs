@@ -13,9 +13,8 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
-use super::doctor::break_a_part;
+use super::doctor::{break_a_part, within};
 use super::rebuild::{Mortal, actual, commit, expected, noon};
-use super::within;
 
 /// The insert day of the tests: 2026-12-10.
 const D: i32 = 20_797;

@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use super::{
     SHARE_6GB, SHARE_9GB, SHARE_32GB, W_MS, another_store, copy, json, record, schema_errors,
-    session, within,
+    session,
 };
 
 async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
@@ -344,6 +344,18 @@ async fn release(db: &TempDb) {
 /// gone, so a slow disk makes a test slow and never red. The bound is tested with a wait of 0
 /// (`epoch_in_flight_past_the_wait_is_exit_1`).
 const NO_BOUND: Duration = Duration::MAX;
+
+/// The end of each wait of a test for doctor or for the lock. A doctor that misses one of the two events waits for
+/// ever under `NO_BOUND`; without this end the regression hangs `cargo test` and never turns the gate red. The seven
+/// tests of doctor take 14 s together and the worst stall of the dev disk seen is 120 s; this is far above both.
+const TEST_WAIT_MAX: Duration = Duration::from_secs(1_800);
+
+/// The output of `wait`, or a panic that says `what` did not happen when `TEST_WAIT_MAX` ends first.
+pub(crate) async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(TEST_WAIT_MAX, wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: not in {TEST_WAIT_MAX:?}"))
+}
 
 type Run = tokio::task::JoinHandle<Result<OpsReport, bigbrotr_store::Error>>;
 
@@ -1634,7 +1646,7 @@ fn uncovered(doc: &DoctorDoc) -> u64 {
 // them, the parts dropped here by hand, and the `prune_log` rows of the real prune.
 #[tokio::test]
 async fn uncovered_part_range() {
-    let (db, _, _) = super::months::setup().await;
+    let (db, _, _) = super::prune::setup().await;
     let ch = db.clickhouse();
     assert_eq!(doctor(&db).await.1.parts, None);
     snapshot(&db).await;
@@ -1642,7 +1654,7 @@ async fn uncovered_part_range() {
     assert_eq!((report.exit_code(), uncovered(&doc)), (0, 0));
 
     // Three parts of one month of samples in the snapshot, then merged into one: every range is covered.
-    let feb = super::months::month("2025-02").start_s();
+    let feb = super::prune::month("2025-02").start_s();
     for s in [10, 20, 30] {
         sample(&db, feb + s).await;
     }
@@ -1657,12 +1669,12 @@ async fn uncovered_part_range() {
     assert_eq!(uncovered(&doctor(&db).await.1), 0);
 
     // The prune drops the months before M from three tables after the snapshot: none is uncovered.
-    super::months::prune_m(db.store()).await.unwrap();
+    super::prune::prune_m(db.store()).await.unwrap();
     let (report, doc) = doctor(&db).await;
     assert_eq!((report.exit_code(), uncovered(&doc)), (0, 0));
 
     // A hole: three parts of one month, the middle one lost.
-    let mar = super::months::month("2025-03").start_s();
+    let mar = super::prune::month("2025-03").start_s();
     for s in [10, 20, 30] {
         sample(&db, mar + s).await;
     }
@@ -1682,7 +1694,7 @@ async fn uncovered_part_range() {
     assert_eq!(uncovered(&doc), 1);
 
     // A month that comes back after the prune and is then lost: the prune came before this snapshot, so it counts.
-    let nov = super::months::month("2024-11").start_s();
+    let nov = super::prune::month("2024-11").start_s();
     sample(&db, nov + 10).await;
     snapshot(&db).await;
     ch.query("ALTER TABLE samples DROP PARTITION ID '202411'")
@@ -1699,8 +1711,8 @@ async fn uncovered_part_range() {
 // merge only joins ranges (docs/spec/cli.md#doctor, `parts`).
 #[tokio::test]
 async fn parts_read_beside_merges_and_a_prune() {
-    let (db, _, _) = super::months::setup().await;
-    let jan = super::months::month("2025-01").start_s();
+    let (db, _, _) = super::prune::setup().await;
+    let jan = super::prune::month("2025-01").start_s();
     for s in 0..6 {
         sample(&db, jan + s).await;
     }
@@ -1735,7 +1747,7 @@ async fn parts_read_beside_merges_and_a_prune() {
     let reader = another_store(&db).await;
     prune::before_with(
         &store,
-        super::months::month(super::months::M),
+        super::prune::month(super::prune::M),
         History::LiveOnly,
         Hooks::awaiting(2, async move {
             let doc = run_with(&reader, Args::waiting(Duration::ZERO))
@@ -1778,8 +1790,8 @@ async fn detached_read_denied_is_an_error() {
 // docs/spec/data.md#prune-restart.
 #[tokio::test]
 async fn check_day_waits_for_a_running_prune() {
-    let (db, _, _) = super::months::setup().await;
-    let m = super::months::month(super::months::M);
+    let (db, _, _) = super::prune::setup().await;
+    let m = super::prune::month(super::prune::M);
     prune::before_with(
         &another_store(&db).await,
         m,

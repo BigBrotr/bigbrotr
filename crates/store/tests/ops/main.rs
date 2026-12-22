@@ -1,20 +1,280 @@
-//! The operations commands on the engines of compose.yaml (lane store-ops): compaction, `doctor`, `prune`,
-//! `maintain rebuild`, `reconcile`, the repair after an unclean stop and `scrub`; the test binary `backup` holds the
-//! backup and what works on it. The faults are planted with SQL
+//! The operations commands on the engines of compose.yaml (lane store-ops): `backup`, compaction, `doctor`, `prune`,
+//! `maintain rebuild`, `reconcile`, the repair after an unclean stop and `scrub`. The faults are planted with SQL
 //! written here. The checks read the documents of the commands, and for `reconcile`, the repair and the rebuilds also
 //! SQL written here from the rules of docs/spec/data.md.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod backup;
+mod bulk;
 mod compact;
 mod doctor;
 mod governor;
-#[path = "../ops_common/mod.rs"]
-mod ops_common;
+mod list;
 mod prune;
 mod rebuild;
 mod reconcile;
 mod repair;
+mod restore;
 mod scrub;
 mod unmigrated;
+mod verify;
 
-use ops_common::*;
+use std::sync::OnceLock;
+
+use bigbrotr_core::permit::{Permit, Pool, PoolKind};
+use bigbrotr_core::session::Status;
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::verify::{Admitted, admit};
+use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_store::Store;
+use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::OpsReport;
+use bigbrotr_store::pg::SessionIds;
+use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow, Stream};
+use serde_json::Value;
+
+/// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `record`.
+pub const SEAL_MS: i64 = 1_796_860_799_900;
+/// The W of that epoch: 5 min before the seal.
+pub const W_MS: i64 = SEAL_MS - 300_000;
+
+/// The ClickHouse share of `memory = "6GB"` in bytes, by the two steps of docs/spec/config.md#shares: the fixed 1 GiB
+/// of census and 1 GiB of maintain come off, and ClickHouse takes 62% of the rest; its table gives 2.39 GB.
+pub const SHARE_6GB: u64 = (6_000_000_000 - 2 * (1 << 30)) * 62 / 100;
+/// The same at `memory = "9GB"`, the staging file of #2027: 4.25 GB.
+pub const SHARE_9GB: u64 = (9_000_000_000 - 2 * (1 << 30)) * 62 / 100;
+/// The same at `memory = "32GB"`; the table gives 18.51 GB.
+pub const SHARE_32GB: u64 = (32_000_000_000 - 2 * (1 << 30)) * 62 / 100;
+
+fn policy() -> &'static KindPolicy {
+    static POLICY: OnceLock<KindPolicy> = OnceLock::new();
+    POLICY.get_or_init(|| KindPolicy::all(Level::Full))
+}
+
+/// The copy of `e` that `relay` served, through the one door to the writer.
+pub fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    received(e, relay, recv_ms, policy()).0
+}
+
+/// The copy of `e` that `relay` served, admitted at the levels of `policy`, and the live permit of its received bytes,
+/// from a pool of that size: collect sends the two to the chain together (docs/spec/flow.md#permits, items 1 and 2).
+pub fn received(
+    e: &Event,
+    relay: RelayId,
+    recv_ms: i64,
+    policy: &KindPolicy,
+) -> (Admitted, Permit) {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
+    let r = Received {
+        relay,
+        session: SessionId(1),
+        method: Method::Req,
+        raw: raw.into(),
+        recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+    };
+    (admit(&r, policy, 1 << 20, |_| None).unwrap(), r.permit)
+}
+
+/// `n` relays in the registry of `db`.
+pub async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        let url = canonical(&format!("wss://relay{i}.example.com")).unwrap();
+        out.push(db.store().relay_id(&url, "operator").await.unwrap());
+    }
+    out
+}
+
+pub fn session(id: SessionId, relay: RelayId, method: SessionMethod) -> SessionRow {
+    SessionRow {
+        id,
+        relay,
+        access: Access::Anon,
+        method,
+        filter: "{}".to_owned(),
+        t_from: 0,
+        t_to: 0,
+        started_ms: W_MS - 60_000,
+        ended_ms: W_MS,
+        found: 0,
+        missing: 0,
+        remote_ids: 0,
+        bytes: 0,
+        messages: 0,
+        pages: 1,
+        rejected: Vec::new(),
+        unserved: Vec::new(),
+        tls: true,
+        status: Status::Ok,
+    }
+}
+
+/// A record with no fault, as collect writes it and then stops cleanly: one epoch in which two relays serve every event
+/// of `events`, each relay's final `req` session over the window closes at W, and its history cursor stands at the
+/// window's oldest `created_at`; then the clean-stop mark (`clean_stop`). Session ids come from the sequence. Returns
+/// the relays and the id source.
+pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds) {
+    let relays = relays(db, 2).await;
+    let mut ids = db.writer().await.session_ids();
+    let mut epoch = testkit::epoch(1);
+    for (i, e) in events.iter().enumerate() {
+        for &r in &relays {
+            let recv = W_MS - 1_000 + i64::try_from(i).unwrap();
+            epoch.push(copy(e, r, recv), Seen::New);
+        }
+    }
+    let t_from = events.iter().map(|e| e.created_at).min().unwrap();
+    let t_to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
+    for &r in &relays {
+        let id = ids.next().await.unwrap();
+        epoch.push_session(SessionRow {
+            t_from,
+            t_to,
+            ..session(id, r, SessionMethod::Req)
+        });
+        epoch.push_cursor(CursorMove {
+            relay: r,
+            stream: Stream::History,
+            pos: Change::Set(i64::try_from(t_from).unwrap()),
+            pinned: Change::Keep,
+            wanted: Vec::new(),
+        });
+    }
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    db.writer().await.commit(&epoch).await.unwrap();
+    clean_stop(db).await;
+    (relays, ids)
+}
+
+/// Sets the clean-stop mark, as the chain of collect does when it ends normally after its last acknowledged epoch
+/// (docs/spec/statistics.md#clean-stop); the next take of the collect lock clears it.
+pub async fn clean_stop(db: &TempDb) {
+    db.postgres()
+        .execute("UPDATE collect_stop SET clean = true", &[])
+        .await
+        .unwrap();
+}
+
+/// Ends the PostgreSQL session of the store of `db` from inside it, as a restart of PostgreSQL ends it: the server
+/// answers with the end of the session (57P01) and closes it.
+pub async fn end_session(db: &TempDb) {
+    let e = db
+        .postgres()
+        .batch_execute("SELECT pg_terminate_backend(pg_backend_pid())")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        Some(&tokio_postgres::error::SqlState::ADMIN_SHUTDOWN),
+        "{e}"
+    );
+}
+
+/// A second store on the database pair of `db`, with a PostgreSQL connection of its own.
+pub async fn another_store(db: &TempDb) -> Store {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let pg = std::env::var("BB_TEST_POSTGRES")
+        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
+    Store::connect(
+        &format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+        &format!("{}/{}", pg.rsplit_once('/').unwrap().0, db.name()),
+    )
+    .await
+    .unwrap()
+}
+
+/// The JSON of a report, as `--json` prints it.
+pub fn json(report: &OpsReport) -> String {
+    serde_json::to_string(report).unwrap()
+}
+
+/// The places where `value` breaks `schema`, as JSON Schema 2020-12 reads the keywords that schemars writes:
+/// `$ref`, `anyOf`, `type`, `enum`, `const`, `properties`, `required`, `items`, `minimum`. A key that `properties`
+/// does not name is an error too: every printed key must be in the committed schema.
+pub fn schema_errors(root: &Value, schema: &Value, value: &Value, at: &str) -> Vec<String> {
+    if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+        let target = root.pointer(r.trim_start_matches('#')).unwrap();
+        return schema_errors(root, target, value, at);
+    }
+    if let Some(any) = schema.get("anyOf").and_then(Value::as_array) {
+        return if any
+            .iter()
+            .any(|s| schema_errors(root, s, value, at).is_empty())
+        {
+            Vec::new()
+        } else {
+            vec![format!("{at}: matches no anyOf branch")]
+        };
+    }
+    let mut errors = Vec::new();
+    if let Some(t) = schema.get("type") {
+        let types: Vec<&str> = match t {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        if !types.iter().any(|t| is_type(value, t)) {
+            errors.push(format!("{at}: {value} is not {types:?}"));
+        }
+    }
+    if let Some(list) = schema.get("enum").and_then(Value::as_array)
+        && !list.contains(value)
+    {
+        errors.push(format!("{at}: {value} is not one of {list:?}"));
+    }
+    if let Some(c) = schema.get("const")
+        && c != value
+    {
+        errors.push(format!("{at}: {value} is not {c}"));
+    }
+    if let (Some(min), Some(n)) = (
+        schema.get("minimum").and_then(Value::as_f64),
+        value.as_f64(),
+    ) && n < min
+    {
+        errors.push(format!("{at}: {n} is below {min}"));
+    }
+    if let Some(object) = value.as_object() {
+        let properties = schema.get("properties").and_then(Value::as_object);
+        for key in schema
+            .get("required")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !object.contains_key(key) {
+                errors.push(format!("{at}.{key}: required and missing"));
+            }
+        }
+        for (key, v) in object {
+            match properties.and_then(|p| p.get(key)) {
+                Some(sub) => errors.extend(schema_errors(root, sub, v, &format!("{at}.{key}"))),
+                None => errors.push(format!("{at}.{key}: not in the schema")),
+            }
+        }
+    }
+    if let (Some(items), Some(list)) = (schema.get("items"), value.as_array()) {
+        for (i, v) in list.iter().enumerate() {
+            errors.extend(schema_errors(root, items, v, &format!("{at}[{i}]")));
+        }
+    }
+    errors
+}
+
+fn is_type(value: &Value, t: &str) -> bool {
+    match t {
+        "null" => value.is_null(),
+        "boolean" => value.is_boolean(),
+        "integer" => value.is_u64() || value.is_i64(),
+        "number" => value.is_number(),
+        "string" => value.is_string(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => false,
+    }
+}
