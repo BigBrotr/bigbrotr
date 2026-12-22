@@ -197,6 +197,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bigbrotr-jobs"
+version = "0.1.0"
+dependencies = [
+ "bigbrotr-store",
+ "clap",
+ "clickhouse",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
 name = "bigbrotr-net"
 version = "0.1.0"
 dependencies = [
