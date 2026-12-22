@@ -14,7 +14,7 @@ use bigbrotr_core::EventId;
 use bigbrotr_core::refusal::{Closed, Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::sign::Signer;
-use bigbrotr_core::url::{Network, RelayUrl};
+use bigbrotr_core::url::RelayUrl;
 use futures_util::StreamExt;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
@@ -112,7 +112,7 @@ async fn open(
     let json = std::str::from_utf8(bytes)
         .map_err(|_| invalid())?
         .to_owned();
-    if url.network() != Network::Clearnet {
+    if !guard.dials(url.network()) {
         return Err(Answer::failed(CheckReason::NotApplicable));
     }
     let paused = || table.paused(url).map_or(Ok(()), |p| Err(Answer::Paused(p)));

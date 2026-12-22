@@ -203,7 +203,7 @@ impl Evidence {
             };
         }
         let peer = match &d.outcome {
-            Ok(o) => Some(o.peer),
+            Ok(o) => o.peer,
             Err(u) => u.peer,
         };
         let cdn = peer.and_then(|p| self.table.cdn(p.ip()));
@@ -232,7 +232,7 @@ pub(super) fn open_row(d: &Dial, host: u32, cdn: Option<&str>) -> CheckRow {
     let open = match &d.outcome {
         Ok(o) => Open {
             phases: o.phases,
-            peer: Some(o.peer.ip()),
+            peer: o.peer.map(|p| p.ip()),
             cdn: cdn.map(str::to_owned),
             host_sockets,
             ..Open::default()
@@ -334,8 +334,8 @@ mod tests {
 
     fn opened(ip: [u8; 4]) -> Opened {
         Opened {
-            peer: SocketAddr::from((ip, 443)),
-            family: Family::V4,
+            peer: Some(SocketAddr::from((ip, 443))),
+            family: Some(Family::V4),
             phases: Phases {
                 dns_ms: Some(4),
                 tcp_ms: Some(10),
@@ -436,8 +436,8 @@ mod tests {
             (Some(RowFamily::V6), Some(Ipv6Addr::LOCALHOST))
         );
         let v6 = Ok(Opened {
-            peer: SocketAddr::from((Ipv6Addr::LOCALHOST, 443)),
-            family: Family::V6,
+            peer: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 443))),
+            family: Some(Family::V6),
             phases: Phases::default(),
         });
         assert_eq!(
