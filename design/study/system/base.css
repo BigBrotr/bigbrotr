@@ -5,6 +5,13 @@
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 200 800; font-style: italic; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Italic.woff2") format("woff2"); }
 @font-face { font-family: "Iosevka Fixed"; font-weight: 400; font-display: swap; src: url("fonts/IosevkaFixed-Regular.woff2") format("woff2"); }
 @font-face { font-family: "Iosevka Fixed"; font-weight: 600; font-display: swap; src: url("fonts/IosevkaFixed-SemiBold.woff2") format("woff2"); }
+/* Fallback faces with the metrics of the two faces. The fonts load with font-display: swap, so the text is drawn in a
+   local font first; these two rules give that font the width and the ascent of the face it stands for, so a line keeps
+   its length and its baseline when the font arrives. Measured with the letter frequencies of English text
+   (tools: fontTools over the shipped files and the metrics of Arial and Courier New): the text face has 0.4393 em per
+   character against 0.4400 em of Arial; the mono face 0.5000 em against 0.6001 em of Courier New. */
+@font-face { font-family: "BigBrotr Text Fallback"; src: local("Arial"), local("Helvetica Neue"), local("Helvetica"), local("Liberation Sans"); size-adjust: 99.85%; ascent-override: 98.55%; descent-override: 31.65%; line-gap-override: 0%; }
+@font-face { font-family: "BigBrotr Mono Fallback"; src: local("Courier New"), local("Liberation Mono"), local("Courier"); size-adjust: 83.32%; ascent-override: 115.82%; descent-override: 34.21%; line-gap-override: 0%; }
 /* signs-faces: begin */
 /* The drawn signs as extra faces of the same two families (tools/signs.py). Each rule has the same weight and
    style as the face it joins, so the browser takes these characters from it and not from the face above. */

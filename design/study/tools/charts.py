@@ -2678,6 +2678,159 @@ def hbars_parts(d):
 
 
 # =====================================================================================
+# forms of the reader's pages: the cumulative curve, stacked columns, small multiples
+# =====================================================================================
+def cumulative(d, uid, narrow):
+    """A cumulative curve as a step line: how many relays, in order of size, hold how much of the events. x is the
+    rank of the relay on a log scale (the words say "log scale"); y is the share of the events, linear from 0 to 100 %.
+    A step and no slope: between two ranks nothing was measured. The marks (50 %, 90 %, 99 %) have their labels."""
+    pts, total = d["points"], d["n"]              # (rank, cumulative share 0..1), rank 1..n
+    lx = lambda r: math.log10(r) / math.log10(total)
+    PL, PR = (44, 16) if not narrow else (40, 8)
+    pmin = plot(narrow, PL, PR)
+    TOP, PH = 28, 160 if not narrow else 132      # room over the plot for the words of the highest mark
+    sy = lambda v: TOP + PH - v * PH
+    out = []
+    for v in (0, .25, .5, .75, 1):
+        yy = math.floor(sy(v)) + .5
+        out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
+        out.append(T("text", "0" if v == 0 else qsvg(f"{v * 100:.0f}", "%", None), x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+    W = 1000
+    path = f"M0 {100 - pts[0][1] * 100:.2f}"
+    for (r0, s0), (r1, s1) in zip(pts, pts[1:]):
+        path += f" H{lx(r1) * W:.1f} V{100 - s1 * 100:.2f}"
+    path += f" H{W}"
+    out.append(f'<svg x="0" y="{TOP}" width="100%" height="{PH}" viewBox="0 0 {W} 100" preserveAspectRatio="none" overflow="visible">'
+               f'<path d="{path}" class="line c-ink"/></svg>')
+    for share, rank in d["marks"]:
+        f = lx(rank)
+        tip = f"{rank:,} relays · {share * 100:.0f} % of the events"
+        out.append(vline(pc(f), sy(share), TOP + PH, "lead"))
+        out.append(at(pc(f), sy(share), '<circle r="3.5" class="mk"/>', "c-ink", tip))
+        lab = span(f"{rank:,}", "val") + span(" relays · " if not narrow else " · ", "word") + span(f"{share * 100:.0f}", "val") + span(" %", "u")
+        if f > .6:          # near the right edge: the words stand over the line, at the left of the mark
+            out.append(T("text", lab, x=pc(f), dx="-8", y=num(sy(share) - 8), cls="halo", text_anchor="end"))
+        else:               # under the line, at the right of the mark: the line is higher there
+            out.append(T("text", lab, x=pc(f), dx="8", y=num(sy(share) + 16), cls="halo"))
+    base = TOP + PH + .5
+    ticks = [(lx(r), f"{r:,}", tick_anchor(lx(r), f"{r:,}", pmin, PL, PR)) for r in (1, 10, 100, 1000)
+             if r <= total and (1 - lx(r)) * pmin > tw(f"{r:,}", 12, "mono") / 2 + tw(f"{total:,}", 12, "mono") + 8]
+    ticks.append((1, f"{total:,}", "end"))
+    out.append(axis_time(ticks, base))
+    return svg("".join(out), base + 22, (PL, PR), "ch-cum" + (" n" if narrow else ""), d["what"], uid,
+               above=rich_html(d.get("above", "share of the events seen (%)")),
+               below=rich_html(d.get("below", "relays, in the order of their events; log scale")))
+
+
+def cumulative_parts(d):
+    marks = {rank: share for share, rank in d["marks"]}
+    rows = []
+    for rank, share in d["points"]:
+        if rank <= 5 or rank in marks or rank == d["n"]:
+            note = f"{marks[rank] * 100:.0f} % mark" if rank in marks else ""
+            rows.append([n(rank), q(f"{share * 100:.1f}", "%"), (note, "w muted")])
+    return {"table": table(["Relays", "Share, cumulative", "Note"], rows, num_cols=(0, 1),
+                           caption=rich_html(d["caption"]) if d.get("caption") else None)}
+
+
+def stacked(d, uid, narrow):
+    """Stacked columns per month: the parts make a whole (the causes of the events gone). Counts start at zero. Each
+    part has its colour and, at the last column, its name and its value: a colour never works alone. On a narrow box
+    the names are the key over the chart."""
+    months, parts = d["months"], d["parts"]           # parts: (name, [value per month])
+    nm = len(months)
+    totals = [sum(p[1][i] for p in parts) for i in range(nm)]
+    PL = 44 if not narrow else 40
+    labw = max(tw(f"{p[0]} {p[1][-1]:,}", 12, "text") for p in parts)
+    PR = 0 if narrow else up4(int(labw) + 18)
+    pmin = plot(narrow, PL, PR)
+    TOP, PH = 12, 168 if not narrow else 132
+    top, step = nice_max(max(totals) * 1.04, 3)
+    scale, unit = (1e6, "M") if top >= 1e6 else ((1e3, "k") if top >= 3e3 else (1, ""))
+    sy = lambda v: TOP + PH - v / top * PH
+    out = []
+    for i in range(int(round(top / step)) + 1):
+        v = i * step
+        yy = math.floor(sy(v)) + .5
+        out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
+        lab = "0" if v == 0 else (qsvg(f"{v / scale:,.1f}".removesuffix(".0"), unit, None) if unit else f"{v:,.0f}")
+        out.append(T("text", lab, x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+    mids = []
+    for i, m in enumerate(months):
+        c = (i + .5) / nm
+        bx, bw = pc(c - .31 / nm), pc(.62 / nm)
+        acc = 0
+        for k, (name, vals) in enumerate(parts):
+            v = vals[i]
+            y1, y0 = sy(acc + v), sy(acc)
+            if v:
+                tip = f"{m} · {name} {v:,} of {totals[i]:,}"
+                out.append(T("rect", title(tip), x=bx, y=num(y1 + (.5 if k else 0)), width=bw, height=num(max(y0 - y1 - (.5 if k else 0), .5)),
+                             cls=f"band c-{k + 1}"))
+            if i == nm - 1:
+                mids.append((y0 + y1) / 2)
+            acc += v
+    if not narrow:
+        ly = spread(mids, 15, TOP + 4, TOP + PH)
+        for (name, vals), yy in zip(parts, ly):
+            out.append(T("text", span(name + " ", "word ink") + span(f"{vals[-1]:,}", "val"), x="100%", dx="12", y=num(yy + 4)))
+    base = TOP + PH + .5
+    every = 3 if not narrow else 6
+    ticks = [((i + .5) / nm, m, tick_anchor((i + .5) / nm, m, pmin, PL, PR)) for i, m in enumerate(months) if (nm - 1 - i) % every == 0]
+    out.append(axis_time(ticks, base))
+    return svg("".join(out), base + 22, (PL, PR), "ch-stack" + (" n" if narrow else ""), d["what"], uid,
+               above=rich_html(d.get("above", "events")), below=rich_html(d.get("below", "month (UTC)")))
+
+
+def stacked_parts(d, uid):
+    months, parts = d["months"], d["parts"]
+    key = '<p class="chart-key">' + "".join(
+        f'<span class="kp"><svg class="ch ch-key" width="12" height="12" aria-hidden="true"><rect width="12" height="12" class="band c-{k + 1}"/></svg>'
+        f"{esc(name)}</span>" for k, (name, _) in enumerate(parts)) + "</p>"
+    rows = [[m] + [n(vals[i]) for _, vals in parts] + [n(sum(vals[i] for _, vals in parts))] for i, m in enumerate(months)]
+    return {"key": key,
+            "table": table([d.get("col_label", "Month")] + [esc(name) for name, _ in parts] + [d.get("col_total", "All")], rows,
+                           num_cols=tuple(range(1, len(parts) + 2)),
+                           caption=rich_html(d["caption"]) if d.get("caption") else None)}
+
+
+def multiples_html(d, uid):
+    """Small multiples: one small column chart per series on one x axis. Each has its own y from 0, and its largest
+    value is written beside its name: a stack would show only the trend of its lowest part. A month that the document
+    flags (low coverage) is a hatched column with its height: a value, with less of the network under it."""
+    months, low = d["months"], set(d.get("low", ()))
+    nm = len(months)
+    cells = []
+    for k, (name, vals) in enumerate(d["series"]):
+        top = max(vals)
+        H = 48
+        bars = []
+        for i, v in enumerate(vals):
+            c = (i + .5) / nm
+            x, w = pc(c - .36 / nm), pc(.72 / nm)
+            h = max(v / top * (H - 2), 1)
+            tip = title(f"{months[i]} · {v:,} {d.get('tip', 'events')}" + (" · low coverage" if i in low else ""))
+            if i in low:
+                bars.append(T("rect", tip, x=x, y=num(H - h), width=w, height=num(h), cls="hatchbox lowbar", fill=hatch(f"{uid}m{k}")))
+            else:
+                bars.append(T("rect", tip, x=x, y=num(H - h), width=w, height=num(h), cls="bar"))
+        bars.append(hline(H + .5, "0", "100%", "axis"))
+        fig = (f'<svg class="ch ch-mult" width="100%" height="{H + 1}" role="img" aria-label="{esc(name)}: {esc(d["what"])}">'
+               + pattern(f"{uid}m{k}") + "".join(bars) + "</svg>")
+        peak = months[vals.index(top)]
+        cells.append(f'<div class="mult"><p class="mult-h"><b>{esc(name)}</b> <span class="d">{vals[-1]:,}</span></p>{fig}'
+                     f'<p class="mult-x"><span class="d">{months[0]}</span><span>largest <span class="d">{top:,}</span> in <span class="d">{peak}</span></span>'
+                     f'<span class="d">{months[-1]}</span></p></div>')
+    head = [d.get("col_label", "Month")] + [esc(name) for name, _ in d["series"]] + ["Note"]
+    rows = [[m] + [n(vals[i]) for _, vals in d["series"]] + [("low coverage" if i in low else "", "w muted")] for i, m in enumerate(months)]
+    tbl = table(head, rows, num_cols=tuple(range(1, len(d["series"]) + 1)))
+    words = (f'<p class="chart-y">{rich_html(d.get("above", ""))}</p>' if d.get("above") else "")
+    return (words + f'<div class="ch-mults">{"".join(cells)}</div>'
+            + (f'<p class="chart-cap">{rich_html(d["caption"])}</p>' if d.get("caption") else "")
+            + f'<details class="chart-nums"><summary>The numbers</summary>{tbl}</details>')
+
+
+# =====================================================================================
 # the figure: forms, key, numbers, source line
 # =====================================================================================
 FORMS = {
@@ -2701,6 +2854,8 @@ FORMS = {
 
     # forms of the statistics pages
     "hbars": (hbars, lambda d, uid: hbars_parts(d)),
+    "cumulative": (cumulative, lambda d, uid: cumulative_parts(d)),
+    "stacked": (stacked, stacked_parts),
 
     # forms of v0.8
 
@@ -2712,6 +2867,7 @@ WHOLE = {   # forms that are one piece of HTML in every width
     "meter": meter_html,
     "sparks": sparks_html,
     "state": state_fig,
+    "multiples": multiples_html,
 }
 PALETTE = {"palette-swatches": palette_swatches, "palette-measured": palette_measured,
            "palette-sim": palette_sim, "palette-ramp": palette_ramp}

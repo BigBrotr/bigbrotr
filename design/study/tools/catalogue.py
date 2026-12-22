@@ -9,12 +9,17 @@ import re
 
 # the key pages: file, a heading, words under the heading, the frames (kind, theme)
 FRAMES = [
-    ("index.html", "The home", "What a token holder sees first: the figures of the record, the relays, the status line.",
-     [("wide", "dark"), ("narrow", "light")]),
+    ("home-public.html", "The home", "What a visitor sees first: whose page this is, the headline numbers of the last complete month "
+     "with their change, what changed, and where to go.",
+     [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
     ("event.html", "The event page", "The page that only this product has: the event, then where, when and how BigBrotr "
      "saw it, where it is absent with its proof, and where it cannot say. In both themes.",
      [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
-    ("relay.html", "The relay page", "One relay: its state and its health, the checks of the census, what was collected.",
+    ("relays.html", "The relay list", "The directory: what each relay offers, for a person who chooses one. A box to tick per relay "
+     "leads to the comparison.",
+     [("wide", "light"), ("narrow", "light")]),
+    ("relay.html", "The relay page", "One relay, for the person who chooses it and for the person who runs it: one line of answer, "
+     "four figures, the fact sheet, and what this installation asks of the relay.",
      [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
     ("status.html", "The operator view", "The verdict, the roles, the alerts and the setup gaps. In both themes.",
      [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),

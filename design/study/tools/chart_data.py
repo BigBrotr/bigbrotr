@@ -446,7 +446,55 @@ SRC_SIGHTING = ["bb.sighting"]
 EID = "5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071"
 DAMUS = "wss://relay.damus.io"
 # the JSON link and the SQL of each source line, the same words as the blocks of the web pages
+# ---------------------------------------------------------------- the forms of the reader's pages
+def _cover():
+    """Relays needed to see the events: the cumulative share after each relay, in the order of their events."""
+    import math
+    knots = [(1, .19), (5, .50), (41, .90), (612, .99), (2104, 1.0)]
+
+    def share(r):
+        for (r0, s0), (r1, s1) in zip(knots, knots[1:]):
+            if r <= r1:
+                f = (math.log(r) - math.log(r0)) / (math.log(r1) - math.log(r0))
+                return s0 + (s1 - s0) * f
+        return 1.0
+    ranks = list(range(1, 61)) + list(range(80, 2104, 20)) + [612, 2104]
+    return [(r, share(r)) for r in sorted(set(ranks))]
+
+
+COVER = {"points": _cover(), "n": 2104, "marks": [(.5, 5), (.9, 41), (.99, 612)],
+         "what": "Relays needed to see the events of 2027-05",
+         "above": "share of the events of 2027-05 with a holder (%)",
+         "below": "relays, in the order of their events; log scale · a step line: between two relays nothing was measured",
+         "caption": "5 relays were seen holding half of the events, 41 holding 90 %, 612 holding 99 %. Restricted kinds are left out."}
+_GM = [f"2026-{m:02d}" for m in range(6, 13)] + [f"2027-{m:02d}" for m in range(1, 6)]
+GONE = {"months": _GM, "what": "Events gone, by cause, per audit month",
+        "above": "events that a relay did not return when an audit asked again, by cause",
+        "below": "audit month (UTC) · the causes make the whole: every event gone has one",
+        "parts": [("retention", [41_200, 43_900, 44_100, 47_800, 49_300, 52_100, 53_400, 55_800, 58_100, 60_400, 61_900, 64_200]),
+                  ("superseded", [28_400, 29_100, 30_800, 31_200, 33_900, 34_100, 36_800, 37_200, 39_100, 40_300, 41_800, 43_100]),
+                  ("deleted", [9_100, 9_400, 9_800, 10_300, 10_900, 11_200, 11_800, 12_100, 12_900, 13_300, 13_800, 14_400]),
+                  ("expired", [2_100, 2_300, 2_200, 2_600, 2_800, 2_900, 3_100, 3_300, 3_200, 3_600, 3_800, 4_100]),
+                  ("not classifiable", [800, 760, 910, 880, 940, 1_020, 990, 1_080, 1_140, 1_090, 1_210, 1_260]),
+                  ("no cause in the record", [3_900, 3_700, 4_100, 3_800, 3_600, 4_000, 3_500, 3_300, 3_700, 3_400, 3_200, 3_410])],
+        "col_label": "Audit month", "col_total": "All gone",
+        "caption": "Six causes. Only the last has no cause in the record; it is the one that is shown as a share of the ids audited."}
+_FM = ["2026-05"] + _GM
+_fam = lambda base, grow, seed: [round(base * (1 + grow * i) * (1 + (((seed * 31 + i * 17) % 11) - 5) / 180)) for i in range(13)]   # noqa: E731
+FAMILIES = {"months": _FM, "low": (4,), "what": "Events per created_at month, by family", "tip": "events",
+            "above": "events per `created_at` month, one chart per family; each has its own scale from 0; hatched: low coverage",
+            "series": [("Reactions", _fam(17_900_000, .028, 1)), ("Notes", _fam(11_600_000, .025, 2)),
+                       ("Profiles and lists", _fam(4_300_000, .015, 3)), ("Gift wraps", _fam(3_700_000, -.004, 4)),
+                       ("Reposts", _fam(1_800_000, .019, 5)), ("Zaps", _fam(900_000, .053, 6)), ("others", _fam(5_600_000, .019, 7))],
+            "caption": "The six largest families and the others. The value beside each name is the last month."}
+
 API = {
+    "cover-curve": ("/v1/stats/relay-cover?month=2027-05", "SELECT pos, relay_url, events, share_cum\nFROM bb.relay_cover\nWHERE month = '2027-05-01'\nORDER BY pos;"),
+    "gone-causes": ("/v1/stats/removals?since=2026-06&until=2027-05", "SELECT month, retention, superseded, deleted, expired, not_classifiable, unexplained, audited\n"
+                    "FROM bb.gone_month\nWHERE month >= '2026-06-01'\nORDER BY month;"),
+    "families-months": ("/v1/stats/events?period=month&group=family&since=2026-05&until=2027-05",
+                        "SELECT toStartOfMonth(day) AS month, family, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-05-01'\n"
+                        "GROUP BY month, family\nORDER BY month, events DESC;"),
     "arrival-event": (f"/v1/events/{EID}/relays",
                       f"SELECT relay_url, method, first_seen, delay_ms\nFROM bb.sightings_of(id = '{EID}')\nORDER BY first_seen;"),
     "coverage-relays": (f"/v1/events/{EID}/relays",
@@ -496,6 +544,9 @@ STATE_CHARTS = {
     "state-cov-restart": {"form": "coverage", "src": ["bb.session"], "data": COV_RESTART, "api": "coverage-relays"},
 }
 CHARTS = {
+    "cover-curve": {"form": "cumulative", "src": ["bb.relay_cover"], "data": COVER},
+    "gone-causes": {"form": "stacked", "src": ["bb.gone_month"], "data": GONE},
+    "families-months": {"form": "multiples", "src": ["bb.kind_day"], "data": FAMILIES},
     "arrival-event": {"form": "arrival", "src": ["bb.sighting", "bb.session"], "data": ARRIVAL_EVENT},
     "health-relay": {"form": "health", "src": ["bb.relay_health_day"], "data": HEALTH_RELAY},
     "rate-24h": {"form": "series", "src": ["bb.sighting"],

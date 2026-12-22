@@ -11,8 +11,8 @@
   --bb-night: #0F0D15;
 
   /* type */
-  --font-text: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "Iosevka Fixed", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-text: "Atkinson Hyperlegible Next", "BigBrotr Text Fallback", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Iosevka Fixed", "BigBrotr Mono Fallback", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --text-xs: 12px;
   --text-sm: 13px;
   --text-md: 14px;   /* interface */
@@ -249,6 +249,13 @@
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 200 800; font-style: italic; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Italic.woff2") format("woff2"); }
 @font-face { font-family: "Iosevka Fixed"; font-weight: 400; font-display: swap; src: url("fonts/IosevkaFixed-Regular.woff2") format("woff2"); }
 @font-face { font-family: "Iosevka Fixed"; font-weight: 600; font-display: swap; src: url("fonts/IosevkaFixed-SemiBold.woff2") format("woff2"); }
+/* Fallback faces with the metrics of the two faces. The fonts load with font-display: swap, so the text is drawn in a
+   local font first; these two rules give that font the width and the ascent of the face it stands for, so a line keeps
+   its length and its baseline when the font arrives. Measured with the letter frequencies of English text
+   (tools: fontTools over the shipped files and the metrics of Arial and Courier New): the text face has 0.4393 em per
+   character against 0.4400 em of Arial; the mono face 0.5000 em against 0.6001 em of Courier New. */
+@font-face { font-family: "BigBrotr Text Fallback"; src: local("Arial"), local("Helvetica Neue"), local("Helvetica"), local("Liberation Sans"); size-adjust: 99.85%; ascent-override: 98.55%; descent-override: 31.65%; line-gap-override: 0%; }
+@font-face { font-family: "BigBrotr Mono Fallback"; src: local("Courier New"), local("Liberation Mono"), local("Courier"); size-adjust: 83.32%; ascent-override: 115.82%; descent-override: 34.21%; line-gap-override: 0%; }
 /* signs-faces: begin */
 /* The drawn signs as extra faces of the same two families (tools/signs.py). Each rule has the same weight and
    style as the face it joins, so the browser takes these characters from it and not from the face above. */
@@ -899,6 +906,22 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .ramp-key > span:first-child { flex: 0 0 100%; }   /* the words on their own line (under the measure), the steps under them */
 .ramp-key .q { display: inline-block; padding: 1px 8px; font-size: var(--text-xs); }
 @media (max-width: 560px) { .ch-matrix td { width: 44px; height: 30px; padding: 0 6px; } .ch-matrix td.ev { padding-left: var(--s-3); } } /* the cells keep room between the numbers; the table scrolls sideways */
+
+/* ---------- the forms of the reader's pages ---------- */
+/* the parts of a stack: the data colours in their order; the name of each part stands beside it (a colour never works alone) */
+.ch .c-1, .c-1 { --c: var(--d1); }
+.ch .c-2, .c-2 { --c: var(--d2); }
+.ch .c-3, .c-3 { --c: var(--d3); }
+.ch .c-4, .c-4 { --c: var(--d4); }
+.ch .c-5, .c-5 { --c: var(--d5); }
+.ch .c-6, .c-6 { --c: var(--d6); }
+/* small multiples: a grid of small charts on one x axis, each with its own y from 0 */
+.ch-mults { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--s-4) var(--s-5); }
+.mult { min-width: 0; }
+.mult-h { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s-2); margin: 0 0 var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.mult-h b { font-weight: 650; }
+.mult-x { display: flex; justify-content: space-between; gap: var(--s-2); margin: var(--s-1) 0 0; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); }
+.ch .lowbar { stroke: var(--line-strong); stroke-width: 1; }
 
 /* BigBrotr product stylesheet, part 2: the web interface that `serve` renders.
    Page grid, title line, figures, the provenance table and its narrow form, check lists,

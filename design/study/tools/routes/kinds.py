@@ -296,8 +296,9 @@ def withheld_page():
             + figs
             + W.notice("note", f"The events of kind {kind}: {S.WITHHELD_WORDS}",
                        f"Kind {d(kind)} is one of the {n(len(S.WITHHELD_KINDS))} withheld kinds: the encrypted and the "
-                       "restricted kinds. An anonymous reader gets their counts, per kind, per relay and per day. No page "
-                       "lists such events for them, and none shows them per author.",
+                       "restricted kinds. An anonymous reader gets their counts over all collected relays together, for a "
+                       "day or a month that has ended. Per relay, per author, by id or tag, and for the running month the "
+                       "page says these words in place of a count. No page lists such events.",
                        "The ciphertext is not kept (level <code>lean</code>): the id, the time, the tags and the signature "
                        "are. BigBrotr never decrypts.",
                        f"Why: {a('/about', 'About')}.")
