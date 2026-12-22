@@ -218,13 +218,17 @@ mod live {
         let until = unix_s(gap.started_ms);
         assert_eq!(
             read(&mut relay).await,
-            format!(r#"["REQ","gap",{{"kinds":[1,7],"since":{since},"until":{until}}}]"#)
+            format!(
+                r#"["REQ","gap",{{"kinds":[1,7],"since":{since},"until":{until},"limit":500}}]"#
+            )
         );
         // The recovery is a `req` row: it notes the kinds of a history row, here those of live, as no kept kind is
         // ephemeral (`live_req_rows_note_the_history_kinds`).
         assert_eq!(
             gap.filter,
-            format!(r#"{{"kinds":[1,7],"since":{since},"until":{until},"kept":[[1,1],[7,7]]}}"#)
+            format!(
+                r#"{{"kinds":[1,7],"since":{since},"until":{until},"limit":500,"kept":[[1,1],[7,7]]}}"#
+            )
         );
         run.stop(Stop::Clean).await;
     }
@@ -303,10 +307,13 @@ mod live {
         let until = unix_s(gap.started_ms);
         assert_eq!(
             read(&mut relay).await,
-            format!(r#"["REQ","gap",{{"kinds":[1,24133],"since":{since},"until":{until}}}]"#)
+            format!(
+                r#"["REQ","gap",{{"kinds":[1,24133],"since":{since},"until":{until},"limit":500}}]"#
+            )
         );
-        let gap_filter =
-            format!(r#"{{"kinds":[1,24133],"since":{since},"until":{until},"kept":[[1,1]]}}"#);
+        let gap_filter = format!(
+            r#"{{"kinds":[1,24133],"since":{since},"until":{until},"limit":500,"kept":[[1,1]]}}"#
+        );
         assert_eq!((gap.method, &gap.filter), (Method::Req, &gap_filter));
         let served = ephemeral(since + 1);
         write(&mut relay, &event_msg("gap", &served)).await;
@@ -403,6 +410,7 @@ mod live {
         let want = Filter {
             since: Some(since),
             until: Some(until),
+            limit: Some(500),
             ..Filter::default()
         };
         assert_eq!(c.reqs[2].filters, [want]);
@@ -415,7 +423,7 @@ mod live {
         // skipped (docs/spec/collect.md#levels).
         assert_eq!(
             gap.filter,
-            format!(r#"{{"since":{since},"until":{until},"skipped":[[20000,29999]]}}"#)
+            format!(r#"{{"since":{since},"until":{until},"limit":500,"skipped":[[20000,29999]]}}"#)
         );
         got.sort_unstable();
         let mut want: Vec<_> = corpus.iter().map(|e| e.id).collect();
@@ -446,6 +454,65 @@ mod live {
         assert_eq!(c.reqs[1].filters[0].until, Some(unix_s(BASE_MS)));
     }
 
+    /// Property: the recovery `REQ` carries `limit` = the relay's page (docs/spec/collect.md#live, "The session of a
+    /// recovery"). A relay that returns 100 events for a filter with no `limit` and takes a `limit` up to 1,000
+    /// (NIP-11) sends the 300 events of the gap. Restricted: on a relay with a `max_limit` of
+    /// 200, a walk that measured that cut lowers the page, and the next recovery asks 200. Source of truth: the corpus,
+    /// and the filters that the relay got.
+    #[tokio::test(start_paused = true)]
+    async fn recovery_has_limit() {
+        let gap_limits = |net: &bigbrotr_replay::Handle| -> Vec<Option<usize>> {
+            let reqs = net.counters(0).reqs.into_iter();
+            reqs.filter(|r| r.sub.starts_with("gap"))
+                .map(|r| r.filters[0].limit)
+                .collect()
+        };
+        // An hour before `BASE_MS`, so inside the gap.
+        let base = unix_s(BASE_MS) - 3_600;
+        let corpus = fixtures::synthetic_at(300, base);
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let tap = Tap::play(net.addr(0), Play::stated(100, 1_000)).await;
+        let mut run = spawn_at(Some(tap.addr), Some(BASE_MS - 3_600_000));
+        let gap = run.open().await;
+        assert_eq!(gap.method, Method::Req);
+        let (reports, end) = run.until_end().await;
+        assert_eq!(end.session, gap.session);
+        let copies = reports.iter().filter(|r| matches!(r, Report::Copy { .. }));
+        assert_eq!(copies.count(), 300);
+        assert_eq!(gap_limits(&net), [Some(500)]);
+
+        let net = replay(config(corpus, 1, Vec::new())).await;
+        let tap = Tap::play(net.addr(0), Play::stated(200, 200)).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let w = Window {
+            t_from: base,
+            t_to: base + 300,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        loop {
+            match run.next().await {
+                Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
+                Report::SessionEnd(e) if e.session == SessionId(101) => {
+                    assert_eq!((e.status, e.window), (Status::Ok, w));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        // The socket ends, and the next one asks its gap.
+        tap.reset.notify_waiters();
+        while gap_limits(&net).is_empty() {
+            run.next().await;
+        }
+        // As the actor sent it: the tap lowers no `limit` of 200.
+        assert!(
+            tap.log()
+                .iter()
+                .any(|f| f.head() == ("REQ", "gap") && f.text.ends_with(r#""limit":200}]"#))
+        );
+    }
+
     /// A live session that the relay refuses while the recovery `REQ` is still open leaves a gap of its own: after
     /// the pause the actor asks it, from the end of that session − 120 s, though the older recovery got its `EOSE`
     /// in between (docs/spec/collect.md#live, row `rate-limited:`). The replay server answers each `REQ` whole, under
@@ -473,7 +540,7 @@ mod live {
         let since = unix_s(w) - 120;
         assert_eq!(
             asked,
-            format!(r#"["REQ","gap",{{"since":{since},"until":{until}}}]"#)
+            format!(r#"["REQ","gap",{{"since":{since},"until":{until},"limit":500}}]"#)
         );
 
         write(&mut relay, r#"["EOSE","live"]"#).await;
@@ -519,7 +586,7 @@ mod live {
         assert_eq!(
             asked,
             format!(
-                r#"["REQ","gap-1",{{"since":{},"until":{until}}}]"#,
+                r#"["REQ","gap-1",{{"since":{},"until":{until},"limit":500}}]"#,
                 t3 - 120
             )
         );
