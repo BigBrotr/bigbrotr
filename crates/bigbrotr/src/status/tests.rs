@@ -290,9 +290,10 @@ fn work_left_from_the_document() {
 
 // Property: with collect stopped, the credit 0 that the tick of a job writes into the row is not read as collect's: a
 // stale part of collect with no stage at its limit gives `none` with no history work left and `sockets` with work left,
-// and the last line of `status collect` says so; the same row with a fresh part and credit 0 gives `permits`. A part exactly
-// 30 s old is fresh, 1 ms more is stale. Source of truth: docs/spec/flow.md#status, "The bottleneck", step 2 ("while
-// the `collect` part is fresh") and step 4, and #governor (the tick of a job: credit 0 and cap 0); the rows written here.
+// and the last line of `status collect` says so; the same row with a fresh part and credit 0 gives `permits`. A part
+// exactly 30 s old is fresh, 1 ms more is stale. Source of truth: docs/spec/flow.md#status, "The bottleneck", step 2
+// ("while the `collect` part is fresh") and step 4, and #governor (the tick of a job: credit 0 and cap 0); the rows
+// written here.
 #[test]
 fn bottleneck_reads_collects_credit_only() {
     let d = derived();
@@ -317,6 +318,172 @@ fn bottleneck_reads_collects_credit_only() {
         );
         assert_eq!(v.doc.roles.collect.unwrap().bottleneck, want);
     }
+}
+
+/// 2027-05-10 24:00 UTC, the end of day 10 of a month of 31 days.
+const DAY_10: i64 = 1_809_993_600_000;
+
+/// The view at the end of day 10 with `used` bytes received in the month and the cap `cap`.
+fn month(used: Option<u64>, cap: Option<u64>) -> View {
+    let mut d = derived();
+    d.transfer_per_month = cap;
+    let mut g = governor(DAY_10 - 1_000, Some(part(DAY_10 - 1_000)));
+    let day = u64::try_from((DAY_10 - 1) / 86_400_000).unwrap();
+    g.stages["transfer"] = match used {
+        Some(used) => {
+            json!({ "day": day, "used": used, "live_today": 0, "history_today": 0, "live_last_day": 0 })
+        }
+        None => json!({}),
+    };
+    build(&rows(g), &d, DAY_10 - 1).unwrap()
+}
+
+/// The line of the first screen of `v` that starts with `label`.
+fn first_line(v: &View, label: &str) -> Option<String> {
+    let text = text::status(&v.doc, &TTY);
+    text.lines()
+        .find(|l| l.starts_with(label))
+        .map(str::to_owned)
+}
+
+// Property: 0.4 TB in 10 of 31 days, 40 GB a day, end the month at 1.24 TB, under a cap of 2 TB: the line gives the
+// bytes in the unit of the cap, with no mark and no day. A row with no count is `null`, never 0, and prints `—`; a
+// count of 0 is one. Source of truth: the arithmetic here, docs/spec/api.md#res-status (`traffic`) and
+// docs/spec/cli.md#status.
+#[test]
+fn traffic_against_cap() {
+    let v = month(Some(400_000_000_000), Some(2_000_000_000_000));
+    assert_eq!(
+        v.doc.traffic,
+        Some(Traffic {
+            month_bytes: Some(400_000_000_000),
+            cap_bytes: 2_000_000_000_000,
+            cap_reached_ms: None
+        })
+    );
+    assert_eq!(
+        first_line(&v, "traffic").as_deref(),
+        Some("traffic   0.4 of 2TB this month")
+    );
+
+    for (used, want) in [
+        (None, "traffic   — of 2TB this month"),
+        (Some(0), "traffic   0.0 of 2TB this month"),
+    ] {
+        let v = month(used, Some(2_000_000_000_000));
+        let traffic = v.doc.traffic.unwrap();
+        assert_eq!((traffic.month_bytes, traffic.cap_reached_ms), (used, None));
+        assert_eq!(first_line(&v, "traffic").as_deref(), Some(want));
+    }
+}
+
+// Property: 1.6 TB in 10 days, 160 GB a day, reach a cap of 2 TB after 12.5 days: the line gives the day with `!`; a
+// cap that is reached says so, and one that the mean rate reaches a second after the end of the month is not reached in
+// it. Source of truth: the arithmetic here, docs/spec/flow.md#transfer (the calendar month in UTC) and
+// docs/spec/cli.md#status.
+#[test]
+fn traffic_cap_reached_early() {
+    let v = month(Some(1_600_000_000_000), Some(2_000_000_000_000));
+    let at = v.doc.traffic.unwrap().cap_reached_ms.unwrap();
+    let noon_13 = DAY_10 + 2 * 86_400_000 + 43_200_000;
+    assert!((noon_13 - 2..=noon_13).contains(&at), "{at}");
+    assert_eq!(
+        first_line(&v, "traffic").as_deref(),
+        Some("traffic   1.6 of 2TB this month · the cap is reached on 2027-05-13 !")
+    );
+
+    let v = month(Some(2_100_000_000_000), Some(2_000_000_000_000));
+    assert_eq!(
+        first_line(&v, "traffic").as_deref(),
+        Some("traffic   2.1 of 2TB this month · the cap is reached !")
+    );
+
+    for (cap, reached) in [(3_099_999_000_000, true), (3_100_001_000_000, false)] {
+        let v = month(Some(1_000_000_000_000), Some(cap));
+        assert_eq!(
+            v.doc.traffic.unwrap().cap_reached_ms.is_some(),
+            reached,
+            "{cap}"
+        );
+    }
+    let largest = month(Some(u64::MAX), Some(u64::MAX));
+    assert!(largest.doc.traffic.unwrap().cap_reached_ms.is_some());
+}
+
+// Property: with no cap (the shipped example file), or a cap of 0, which is none, `traffic` is `null` in the document
+// and the first screen has no line for it. Source of truth: docs/spec/api.md#res-status and docs/spec/cli.md#status.
+#[test]
+fn traffic_null_without_cap() {
+    assert_eq!(derived().transfer_per_month, None);
+    for cap in [None, Some(0)] {
+        let v = month(Some(400_000_000_000), cap);
+        let doc = serde_json::to_value(&v.doc).unwrap();
+        assert_eq!(doc.get("traffic"), Some(&Value::Null), "{cap:?}");
+        assert_eq!(first_line(&v, "traffic"), None, "{cap:?}");
+    }
+}
+
+// Property: a start 31 min ago prints `up 31 min` on the first screen and in `status collect`, and no text of `status`
+// writes a rate as `cps`. Source of truth: docs/spec/cli.md#status (the ages of its examples) and
+// docs/spec/README.md#vocabulary.
+#[test]
+fn uptime_and_rate_words() {
+    let mut started = part(NOW - 1_000);
+    started["since_ms"] = json!(NOW - 31 * 60_000 - 5_000);
+    let v = build(&rows(governor(NOW - 1_000, Some(started))), &derived(), NOW).unwrap();
+    for style in [PIPE, TTY] {
+        let first = text::status(&v.doc, &style);
+        let collect = text::collect(&v.collect_part(), &style);
+        for text in [&first, &collect] {
+            assert!(text.contains("up 31 min"), "{text}");
+        }
+        for text in [
+            first,
+            collect,
+            text::history(&v.history_part(), &style),
+            text::disk(&v.disk_part(DiskFreeMin::Auto), &style),
+        ] {
+            assert!(!text.contains("cps"), "{text}");
+        }
+    }
+}
+
+// Property: a collect that ended normally is `stopped`, not `stale`: the verdict stays `ok`, its state has the command
+// that starts it, and its credit of 0 is no bottleneck; within three ticks of its last one it still counts as running.
+// The same row with no clean end is `stale` and the verdict fails. Source of truth: docs/spec/flow.md#alerts
+// (`RoleDown`: "does not say `stopped`") and docs/spec/cli.md#status (the states of a role).
+#[test]
+fn stopped_is_not_stale() {
+    let d = derived();
+    let judged = |age_ms: i64, clean: bool| {
+        let mut r = rows(governor(NOW - age_ms, Some(part(NOW - age_ms))));
+        r.collect_clean = clean;
+        build(&r, &d, NOW).unwrap()
+    };
+    for (age_ms, clean, state, verdict) in [
+        (30_000, true, RoleState::Running, VerdictState::Ok),
+        (30_001, true, RoleState::Stopped, VerdictState::Ok),
+        (86_400_000, true, RoleState::Stopped, VerdictState::Ok),
+        (30_001, false, RoleState::Stale, VerdictState::Fail),
+    ] {
+        let v = judged(age_ms, clean);
+        assert_eq!(
+            (
+                v.doc.roles.collect.as_ref().unwrap().state,
+                v.doc.verdict.state
+            ),
+            (state, verdict),
+            "{age_ms} ms, clean {clean}"
+        );
+    }
+    let v = judged(86_400_000, true);
+    let line = first_line(&v, "collect").unwrap();
+    assert!(line.starts_with("collect   ○ stopped"), "{line}");
+    let text = text::status(&v.doc, &TTY);
+    assert!(
+        text.contains("\n          fix: docker compose up -d collect\n"),
+        "{text}"
+    );
 }
 
 /// The relay of the hostile case: a URL with a path, an error text with an escape sequence and a bidirectional
@@ -559,10 +726,10 @@ async fn thresholds_of_the_governor_row() {
     }
 }
 
-// Property: a value that the rows do not give is `null` in the document, `—` in the lines of `status collect` that print
-// it and "not read" in `status history`, never 0 and never past its threshold: `p` and `m` NULL (the governor could not
-// read the engine), `l` NULL, a cap of 0, no `batch` row, no months. The same values read give numbers. Source of truth:
-// docs/spec/api.md#res-status ("Not read is null").
+// Property: a value that the rows do not give is `null` in the document, `—` in the lines of `status collect` that
+// print it and "not read" in `status history`, never 0 and never past its threshold: `p` and `m` NULL (the governor
+// could not read the engine), `l` NULL, a cap of 0, no `batch` row, no months. The same values read give numbers.
+// Source of truth: docs/spec/api.md#res-status ("Not read is null").
 #[test]
 fn not_read_lines() {
     let d = derived();
@@ -629,11 +796,11 @@ fn not_read_lines() {
     }
 }
 
-// Property: a `governor` row whose `store` part lacks `tables_bytes`, `volume_bytes` or `disk_free_min_bytes` is refused,
-// never read as 0 bytes nor as the value of the file; the governor writes the three with each row. A value that is no
-// whole number of bytes is no value. A `disk_free_min_bytes` of 0 is one (a file with "0GB", or a prune on an engine
-// with no refusal and no row before it): no free space is below a guard; the largest value overflows no threshold.
-// Source of truth: docs/spec/api.md#res-status and crates/store/src/governor.rs (the row it writes).
+// Property: a `governor` row whose `store` part lacks `tables_bytes`, `volume_bytes` or `disk_free_min_bytes` is
+// refused, never read as 0 bytes nor as the value of the file; the governor writes the three with each row. A value
+// that is no whole number of bytes is no value. A `disk_free_min_bytes` of 0 is one (a file with "0GB", or a prune on
+// an engine with no refusal and no row before it): no free space is below a guard; the largest value overflows no
+// threshold. Source of truth: docs/spec/api.md#res-status and crates/store/src/governor.rs (the row it writes).
 #[test]
 fn store_part_without_sizes() {
     let d = derived();

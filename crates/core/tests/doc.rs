@@ -887,12 +887,20 @@ fn status_takes_the_words_of_the_vocabulary() {
     let schema: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     for key in keys(&schema).keys() {
         let name = key.rsplit('.').next().unwrap();
-        assert!(!name.ends_with("_ratio") && !name.contains("_stop_"), "{key}");
+        assert!(
+            !name.ends_with("_ratio") && !name.contains("_stop_"),
+            "{key}"
+        );
     }
     assert_eq!(status["roles"]["collect"]["state"], "paused");
     let heartbeat = &status["setup"][0];
     assert_eq!(heartbeat["id"], "heartbeat");
-    assert!(heartbeat["fix"].as_array().unwrap().contains(&json!("bigbrotr config env")));
+    assert!(
+        heartbeat["fix"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("bigbrotr config env"))
+    );
 }
 
 /// Every key of `bigbrotr.status/1` at v0.2, objects and their keys; `[]` stands for the items of an array. The

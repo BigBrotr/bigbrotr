@@ -26,6 +26,7 @@ use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry}
 use self::target::{Target, failed, safe_segment};
 use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
 use super::bulk::{self, Ids};
+use super::page::Page;
 use super::{Facts, Hooks};
 use crate::disk::DiskFreeMin;
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
@@ -68,7 +69,10 @@ pub enum BackupCmd {
         facts: Facts,
     },
     /// The complete backups at BIGBROTR_BACKUP_URL, newest first
+    #[command(after_help = "Examples:\n  bigbrotr backup list --json --all | jq -c '.items[]'")]
     List {
+        #[command(flatten)]
+        page: Page,
         #[arg(skip)]
         facts: Facts,
     },
@@ -145,7 +149,13 @@ impl BackupCmd {
                     .into_doc()
                     .map(Report::Verify)
             }
-            BackupCmd::List { facts } => list::run(store, &facts.target()?).await.map(Report::List),
+            // One page: `--all` is the walk of the binary, which runs this command once a page.
+            BackupCmd::List { page, facts } => {
+                let after = page.cursor.as_deref();
+                list::page(store, &facts.target()?, page.rows(), after)
+                    .await
+                    .map(Report::List)
+            }
         }
     }
 }
@@ -166,14 +176,6 @@ impl Report {
             Report::Run(d) => d.ok,
             Report::Verify(d) => d.ok,
             Report::List(d) => d.ok,
-        }
-    }
-
-    pub fn render(&self, marks: super::Marks) -> String {
-        match self {
-            Report::Run(d) => d.render(marks),
-            Report::Verify(d) => d.render(marks),
-            Report::List(d) => d.render(marks),
         }
     }
 }
@@ -611,27 +613,31 @@ pub(crate) async fn manifests(target: &Target) -> Result<(Vec<Manifest>, Vec<Str
     let mut complete = Vec::new();
     let mut incomplete = Vec::new();
     for id in target.children("backups").await? {
-        match target.get(&format!("backups/{id}/BACKUP.json")).await? {
+        match manifest_of(target, &id).await? {
             None => incomplete.push(id),
-            Some(bytes) => {
-                let m: Manifest = serde_json::from_slice(&bytes)
-                    .ok()
-                    .filter(|m: &Manifest| m.id == id && m.format == ManifestFormat::V1)
-                    .ok_or_else(|| Error::BackupFailed {
-                        detail: format!(
-                            "backups/{id}/BACKUP.json at the target is not a bigbrotr.backup/1 manifest of backup \
-                             {id}; nothing was written or deleted"
-                        ),
-                        fix: format!(
-                            "check the target; move backups/{id} out of it if that backup is damaged"
-                        ),
-                    })?;
-                complete.push(m);
-            }
+            Some(m) => complete.push(m),
         }
     }
     complete.sort_by(|a, b| a.id.cmp(&b.id));
     Ok((complete, incomplete))
+}
+
+/// The manifest of the folder `backups/<id>`; `None` for a folder with none.
+async fn manifest_of(target: &Target, id: &str) -> Result<Option<Manifest>, Error> {
+    let Some(bytes) = target.get(&format!("backups/{id}/BACKUP.json")).await? else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&bytes)
+        .ok()
+        .filter(|m: &Manifest| m.id == id && m.format == ManifestFormat::V1)
+        .map(Some)
+        .ok_or_else(|| Error::BackupFailed {
+            detail: format!(
+                "backups/{id}/BACKUP.json at the target is not a bigbrotr.backup/1 manifest of backup {id}; nothing \
+                 was written or deleted"
+            ),
+            fix: format!("check the target; move backups/{id} out of it if that backup is damaged"),
+        })
 }
 
 /// The backup of `all` (`manifests`) that `id` names: the one with this id, else the newest one with this tag

@@ -288,7 +288,7 @@ impl Action {
     }
 
     /// The flags of the command, for a fix.
-    fn flags(&self) -> String {
+    pub fn flags(&self) -> String {
         match *self {
             Action::Before { month, .. } => format!("--before {month}"),
             Action::Provenance { month, .. } => format!("--provenance --before {month}"),
@@ -1629,8 +1629,8 @@ impl PruneDoc {
         let n = self.months.len();
         let _ = writeln!(
             s,
-            "         statistics keep these rows (counts of what was observed); to remove them: bigbrotr maintain \
-             rebuild <table> --drop-removed"
+            "         statistics keep these rows (counts of what was observed); to remove them: bigbrotr rebuild \
+             <table> --drop-removed"
         );
         let _ = match self.free_bytes {
             None => writeln!(s, "dry run: nothing was changed"),
@@ -1759,9 +1759,10 @@ mod tests {
     use clap::Parser;
 
     use super::{
-        Action, Args, FIRST, Form, History, Level, Month, Poorer, Rewrite, Select, kept_from,
-        refuse, span,
+        Action, Args, FIRST, Form, History, Level, Month, Poorer, PruneDoc, PruneFormat, Rewrite,
+        Select, kept_from, refuse, span,
     };
+    use crate::ops::Marks;
     use bigbrotr_core::nip19::{self, Input};
     use bigbrotr_core::{EventId, PubKey};
 
@@ -1780,6 +1781,43 @@ mod tests {
 
     fn before(m: Month, since: History) -> Action {
         Action::Before { month: m, since }
+    }
+
+    // Property: the plan and the result of `prune --before` name the command that removes the statistics rows too.
+    // Source of truth: the line of the example of docs/spec/cli.md#prune, read here.
+    #[test]
+    fn text_names_rebuild() {
+        let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/cli.md");
+        let spec = std::fs::read_to_string(spec).unwrap();
+        let mut doc = PruneDoc {
+            format: PruneFormat::V1,
+            ok: true,
+            what: "months".into(),
+            before: Some("2025-01".into()),
+            kind: None,
+            to: None,
+            from: Vec::new(),
+            stores: None,
+            author: None,
+            event: None,
+            dry_run: true,
+            months: vec![202_411, 202_412],
+            samples_months: Vec::new(),
+            events: None,
+            rows: 1_000,
+            bytes: 412_000_000_000,
+            id: None,
+            finished: Vec::new(),
+            rebuilds: Vec::new(),
+            free_bytes: None,
+        };
+        for free in [None, Some(412_000_000_000)] {
+            doc.free_bytes = free;
+            let text = doc.render(Marks::PIPE);
+            let line = text.lines().find(|l| l.contains("--drop-removed")).unwrap();
+            assert!(line.ends_with(": bigbrotr rebuild <table> --drop-removed"));
+            assert!(spec.lines().any(|l| l == line), "{line}");
+        }
     }
 
     // Property: refused (exit 2) while since asks history for a second before the month, or the confirmation is not

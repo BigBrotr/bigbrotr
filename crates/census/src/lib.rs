@@ -2,12 +2,16 @@
 //! cycle. It writes only its own tables, through its own epochs of the store writer (docs/spec/code.md#roles).
 //!
 //! The binary joins `CensusCmd` into its command tree with one flatten line (docs/spec/code.md#workspace). The loop
-//! of rounds is `cycle`; the `open` + `read` checks of a round are `checks`, their rows `monitor`; step 1 of the alias
+//! of rounds is `cycle`; the `open` + `read` checks of a round are `checks`, their rows `monitor`; the probe of this
+//! host's own network is `canary`, the judgement of a round `judge`, its way to the store `epochs`; step 1 of the alias
 //! test is `catch_all`; the document of `status census` is `status`; the `bb_census_*` metrics are `metrics`.
 
+pub mod canary;
 pub mod catch_all;
 pub mod checks;
 pub mod cycle;
+pub mod epochs;
+pub mod judge;
 pub mod metrics;
 pub mod monitor;
 pub mod status;

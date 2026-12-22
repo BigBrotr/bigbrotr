@@ -120,6 +120,7 @@ pub(crate) fn validate(
                         "uint16" => n.as_u64().is_some_and(|v| u16::try_from(v).is_ok()),
                         "uint32" => n.as_u64().is_some_and(|v| u32::try_from(v).is_ok()),
                         "uint64" | "uint" => n.as_u64().is_some(),
+                        "int32" => n.as_i64().is_some_and(|v| i32::try_from(v).is_ok()),
                         "int64" | "int" => n.as_i64().is_some(),
                         "double" | "float" => true,
                         other => panic!("{at}: the format {other} is not read by this check"),

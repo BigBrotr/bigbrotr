@@ -1,7 +1,7 @@
-//! `bigbrotr status` and its parts (docs/spec/cli.md#status, docs/spec/flow.md#status): what the roles do now, read from
-//! the status rows in PostgreSQL alone, so it works with ClickHouse down and shows the last state after collect stops;
-//! only the part of the census reads ClickHouse. `read` takes the rows, `build` is pure over them, and the `View` gives
-//! the document of the first screen and of each part (`parts`), which `render::status` prints.
+//! `bigbrotr status` and its parts (docs/spec/cli.md#status, docs/spec/flow.md#status): what the roles do now, read
+//! from the status rows in PostgreSQL alone, so it works with ClickHouse down and shows the last state after collect
+//! stops; only the part of the census reads ClickHouse. `read` takes the rows, `build` is pure over them, and the
+//! `View` gives the document of the first screen and of each part (`parts`), which `render::status` prints.
 
 pub(crate) mod parts;
 pub(crate) mod stages;
@@ -628,7 +628,7 @@ impl Source {
                 Ok(Source::Census { clickhouse })
             }
             Some(StatusPart::Relay { relay }) => {
-                let url = crate::cli::relay_url(&relay).map_err(|failure| failure.print(out))?;
+                let url = crate::cli::relay_reference(&relay, out)?;
                 // The quota of one relay is a part of the cold total of the file (docs/spec/flow.md#cold-quota).
                 let derived = crate::derived(
                     global,
@@ -705,8 +705,8 @@ impl Reading {
 /// part of the census asks ClickHouse. `--watch` reads and prints again every 2 s until Ctrl-C: a reading that fails
 /// after one that did not prints its problem, and the next one is tried.
 pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
-    let ready = std::env::var("BIGBROTR_POSTGRES_URL")
-        .map_err(|_| no_postgres_url(out))
+    let ready = crate::postgres_url("status reads the status rows in PostgreSQL")
+        .map_err(|failure| failure.print(out))
         .and_then(|pg| Source::of(args.part, global, out).map(|source| (pg, source)))
         .and_then(|(pg, source)| crate::runtime(out).map(|runtime| (pg, source, runtime)));
     let (pg, source, runtime) = match ready {
@@ -729,18 +729,6 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
         }
         std::thread::sleep(WATCH);
     }
-}
-
-fn no_postgres_url(out: &Out) -> u8 {
-    Failure::new(
-        Class::Usage,
-        "engine-url",
-        "BIGBROTR_POSTGRES_URL not set".into(),
-        400,
-        "status reads the status rows in PostgreSQL; the address comes from the environment".into(),
-        vec!["set BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
-    )
-    .print(out)
 }
 
 impl Failed {

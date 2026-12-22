@@ -59,7 +59,7 @@ pub(crate) fn documents() -> Vec<Document> {
         Document {
             name: "maintain.rebuild",
             major: 1,
-            schema: || schemars::schema_for!(crate::maintain::RebuildDoc),
+            schema: || schemars::schema_for!(crate::rebuild::RebuildDoc),
         },
         Document {
             name: "notify",

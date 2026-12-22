@@ -1,7 +1,7 @@
 //! `bigbrotr event <ref> [--at T] [--raw] [--absence] [--scan --since D]` (docs/spec/cli.md#event): one event with
 //! its provenance and presence, read through `store::lookup` (docs/spec/api.md#res-event, #res-sightings). The text is
 //! `render::event` of `bigbrotr.event/1` and the first page of its `bigbrotr.sightings/1`; `--json` prints the event
-//! document, `--absence` the page of the absent relays, `--raw` the signed event as one line.
+//! document, `--absence` the pages of the absent relays, `--raw` the signed event as one line.
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{EventDoc, SightingsDoc, Stored};
@@ -13,8 +13,7 @@ use serde::Serialize;
 use crate::cli::{EventArgs, Failure, Out, Time, json_line};
 use crate::render;
 
-/// The relays of the first page of the text, and of `--json` of `--absence`: the default page of the API
-/// (docs/spec/api.md#conventions).
+/// The relays of the text: the default page of the API (docs/spec/api.md#conventions).
 const PAGE: usize = 100;
 
 /// What one run of `event` read.
@@ -22,8 +21,8 @@ const PAGE: usize = 100;
 pub(crate) enum Read {
     /// The event document and the first page of the relays that served or announced it.
     Event(Box<EventDoc>, Box<SightingsDoc>),
-    /// `--absence`: the page of the absent relays.
-    Absence(Box<SightingsDoc>),
+    /// `--absence`: the event whose absent relays the pages of `absent` list.
+    Absence(EventId),
     /// `--raw`: the signed event of a `full` row.
     Raw(Box<EventDoc>),
 }
@@ -37,17 +36,46 @@ pub(crate) fn command(args: &EventArgs, out: &Out) -> u8 {
         Ok(input) => input,
         Err(failure) => return failure.print(out),
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    let read = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg)
-            .await
-            .map_err(|e| Failure::store(&e))?;
-        read(&store, &input, args, crate::date::now_ms()).await
-    });
-    crate::ended(read.map(|r| print(&r, out)), out)
+    crate::with_store(out, async |store| {
+        let now_ms = crate::date::now_ms();
+        match read(&store, &input, args, now_ms).await? {
+            Read::Absence(id) => {
+                out.pages(
+                    &args.page,
+                    async |cursor| absent(&store, &id, args, now_ms, cursor).await,
+                    |page| page.next.as_ref(),
+                    render::event::absence,
+                )
+                .await
+            }
+            Read::Event(doc, page) => {
+                Ok(out.document(&doc, |style| render::event::event(&doc, &page, style)))
+            }
+            // A verifier reads the escaped form as the same string; a terminal shows it as text.
+            Read::Raw(doc) => json_line(&Signed::of(&doc))
+                .map(|line| out.raw(&line))
+                .map_err(|e| {
+                    Failure::internal("the event cannot be written as JSON".into(), e.to_string())
+                }),
+        }
+    })
+    .unwrap_or_else(|code| code)
+}
+
+/// The page of the relays where `id` is absent, after the `cursor` of an earlier page. With no `--at` each page is at
+/// the newest `as_of`, as its cursor says (docs/spec/api.md#pagination), so a cursor holds in the next command.
+pub(crate) async fn absent(
+    store: &Store,
+    id: &EventId,
+    args: &EventArgs,
+    now_ms: i64,
+    cursor: Option<&str>,
+) -> Result<SightingsDoc, Failure> {
+    let at_ms = args.at.map(instant);
+    let limit = args.page.rows();
+    lookup::sightings(store, id, at_ms, now_ms, Word::Absent, limit, cursor)
+        .await
+        .map_err(|e| refused(&e, &Input::Event(*id)))
 }
 
 /// The documents of `args` for the reference `input`, as of `now_ms` (the instant of a `--since` duration).
@@ -85,14 +113,11 @@ pub(crate) async fn read(
         return Ok(Read::Raw(Box::new(doc)));
     }
     let id = EventId(decode_id(&doc.event.id).map_err(|e| refused(&e, input))?);
+    if args.absence {
+        return Ok(Read::Absence(id));
+    }
     // The page reads the instant of the document, so both documents say one instant.
     let at = doc.presence.as_ref().map(|p| p.at_ms).or(at_ms);
-    if args.absence {
-        let page = lookup::sightings(store, &id, at, now_ms, Word::Absent, PAGE, None)
-            .await
-            .map_err(|e| refused(&e, input))?;
-        return Ok(Read::Absence(Box::new(page)));
-    }
     let page = if args.scan {
         // The scan reads no locator, and the sightings read through the id index (`lookup::event_scan`).
         empty_page(&doc)
@@ -102,26 +127,6 @@ pub(crate) async fn read(
             .map_err(|e| refused(&e, input))?
     };
     Ok(Read::Event(Box::new(doc), Box::new(page)))
-}
-
-/// Prints `read` as `--json` or text.
-pub(crate) fn print(read: &Read, out: &Out) -> u8 {
-    match read {
-        Read::Event(doc, page) => {
-            out.document(doc.as_ref(), |style| render::event::event(doc, page, style))
-        }
-        Read::Absence(page) => {
-            out.document(page.as_ref(), |style| render::event::absence(page, style))
-        }
-        // A verifier reads the escaped form as the same string; a terminal shows it as text.
-        Read::Raw(doc) => match json_line(&Signed::of(doc)) {
-            Ok(line) => out.raw(&line),
-            Err(e) => {
-                Failure::internal("the event cannot be written as JSON".into(), e.to_string())
-                    .print(out)
-            }
-        },
-    }
 }
 
 /// The signed event of NIP-01: its seven fields, in the order of the NIP.
@@ -233,7 +238,8 @@ fn refused(e: &LookupError, input: &Input) -> Failure {
                 vec![scan],
             )
         }
-        LookupError::NotAnEvent | LookupError::Cursor | LookupError::NoRelay => Failure::usage(
+        LookupError::Cursor => Failure::cursor(),
+        LookupError::NotAnEvent | LookupError::NoRelay => Failure::usage(
             "the event reference is not valid".into(),
             e.to_string(),
             vec!["write the event as hex, note1…, nevent1…, naddr1… or kind:pubkey:d".into()],

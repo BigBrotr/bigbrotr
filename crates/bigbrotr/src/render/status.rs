@@ -146,7 +146,8 @@ pub(super) fn docs(version: &str, page: &str) -> String {
     format!("https://bigbrotr.com/docs/{}/{page}", inert_line(release))
 }
 
-/// `bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC`; `up` is of the oldest role that runs.
+/// `bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC`; `up` is of the oldest role that
+/// runs.
 fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
     let r = &doc.roles;
     let started = [
@@ -504,8 +505,8 @@ pub(super) fn days_words(days: u32) -> String {
     }
 }
 
-/// `s3 · last ok 3 h ago · verified 41 of 112 partitions`; a late one ends its line with `!`. No line without a target: `setup`
-/// says it.
+/// `s3 · last ok 3 h ago · verified 41 of 112 partitions`; a late one ends its line with `!`. No line without a target:
+/// `setup` says it.
 fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let Some((b, target)) = doc
         .backup
@@ -645,8 +646,8 @@ fn alerts(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 }
 
 /// `on · last alert sent 09:12 UTC · heartbeat on`, and each delivery that failed on a line of its own; never a URL
-/// (docs/spec/deploy.md#monitoring). The heartbeat stops while the verdict is `fail`. No line with both off: `setup` says
-/// it.
+/// (docs/spec/deploy.md#monitoring). The heartbeat stops while the verdict is `fail`. No line with both off: `setup`
+/// says it.
 fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     if ![&doc.notify, &doc.heartbeat]
         .into_iter()

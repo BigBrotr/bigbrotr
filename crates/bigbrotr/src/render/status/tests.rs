@@ -189,9 +189,9 @@ fn screens(style: &Style) -> Vec<(&'static str, String)> {
     ]
 }
 
-// render::status_first_start. Property: for the first 24 hours of the record, and while nothing is in it, the screen has
-// its own form: the verdict says it, `seen` its start, and `try` three commands; after them neither. A history with no
-// known end has no days. Source of truth: the first-start example of docs/spec/cli.md#status, and its rule in words.
+// render::status_first_start. Property: for the first 24 hours of the record, and while nothing is in it, the screen
+// has its own form: the verdict says it, `seen` its start, and `try` three commands; after them neither. A history with
+// no known end has no days. Source of truth: the first-start example of docs/spec/cli.md#status, and its rule in words.
 #[test]
 fn status_first_start() {
     let doc = first_start();
@@ -224,8 +224,8 @@ fn status_first_start() {
     assert!(text.contains("\ntry       bigbrotr relay list\n"), "{text}");
 }
 
-// Property: at the collection guard the screen says what is stopped, why, that nothing is lost, and gives each alert its
-// command. Source of truth: the first example of docs/spec/cli.md#errors.
+// Property: at the collection guard the screen says what is stopped, why, that nothing is lost, and gives each alert
+// its command. Source of truth: the first example of docs/spec/cli.md#errors.
 #[test]
 fn status_at_the_collection_guard() {
     let want = output("cli.md", "errors", "$ bigbrotr status");
@@ -396,9 +396,9 @@ fn largest_census() -> CensusStatusDoc {
 }
 
 // render::first_screen_fits. Property: no line of a screen of `status` is wider than 80 columns, in its characters and
-// in its ASCII form, whatever the document holds: five alerts, a cap of `"999TB"`, a derived cell of four tables, counts
-// of 13 digits, a URL of 200 characters; and in a pipe that URL is whole. Source of truth: docs/spec/cli.md#first-screen,
-// rule 1, the columns counted here by hand as the characters of the ASCII text.
+// in its ASCII form, whatever the document holds: five alerts, a cap of `"999TB"`, a derived cell of four tables,
+// counts of 13 digits, a URL of 200 characters; and in a pipe that URL is whole. Source of truth:
+// docs/spec/cli.md#first-screen, rule 1, the columns counted here by hand as the characters of the ASCII text.
 #[test]
 fn first_screen_fits() {
     let mut far = one_relay();

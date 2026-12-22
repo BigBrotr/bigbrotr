@@ -179,15 +179,15 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
 }
 
 // Property: `Coordination::connect` takes a PostgreSQL URL alone and gives each read equal to the read through the
-// store's connection: the snapshot (governor row, newest epochs of collect, marked days, role rows, clean-stop mark), every relay status
-// row with its URL and the row of one URL, and W; W stays the highest `w` by SQL. The ClickHouse database is dropped
-// first, so no read can need it, and the session is read-only, so no read writes. A read cancelled in flight leaves no
-// transaction open: each read is dropped while a statement of it waits on a table lock, the snapshot once at each of
-// its five statements; then no backend of the database is idle in a transaction (`pg_stat_activity`), and the next
-// snapshot sees a governor row written after the cancel. A read while the governor row is written again and again
-// gives one whole row each time, never older than the last read. A URL that is not one is a usage error; a database
-// that does not exist an engine error. Source of truth: the rows written here, read by SQL and by the row functions on
-// the store's connection.
+// store's connection: the snapshot (governor row, newest epochs of collect, marked days, role rows, clean-stop mark),
+// every relay status row with its URL and the row of one URL, and W; W stays the highest `w` by SQL. The ClickHouse
+// database is dropped first, so no read can need it, and the session is read-only, so no read writes. A read cancelled
+// in flight leaves no transaction open: each read is dropped while a statement of it waits on a table lock, the
+// snapshot once at each of its five statements; then no backend of the database is idle in a transaction
+// (`pg_stat_activity`), and the next snapshot sees a governor row written after the cancel. A read while the governor
+// row is written again and again gives one whole row each time, never older than the last read. A URL that is not one
+// is a usage error; a database that does not exist an engine error. Source of truth: the rows written here, read by SQL
+// and by the row functions on the store's connection.
 #[tokio::test]
 async fn reads_equal_store() {
     let db = TempDb::new().await;
@@ -316,8 +316,10 @@ async fn reads_equal_store() {
 // Property: a read of one relay URL gives three answers: `NoRelay` when no `relay` row has the URL, `NoRow` for a
 // relay that `Store::relay_id` registered and no tick has written a row for, and `Row` with the row once a tick wrote
 // it. Hostile URLs: spellings that differ by case, a trailing slash or the default port find the same relay through
-// the canonical form; another path or port is another URL, so `NoRelay`. A `relay_status` row of no relay cannot be
-// written (the foreign key). Restricted: a read-only session. Source of truth: the rows written here and read by SQL.
+// the canonical form; another path or port is another URL, so `NoRelay`. The number of the relay gives its URL, and a
+// number of no relay, of the pseudo relay of an import, or past the range of the column gives none. A `relay_status`
+// row of no relay cannot be written (the foreign key). Restricted: a read-only session. Source of truth: the rows
+// written here and read by SQL.
 #[tokio::test]
 async fn relay_lookup_three_answers() {
     let db = TempDb::new().await;
@@ -378,12 +380,28 @@ async fn relay_lookup_three_answers() {
         assert_eq!(got, RelayLookup::NoRelay, "{u}");
     }
 
-    let max: i32 = pg
-        .query_one("SELECT max(id) FROM relay", &[])
+    let import: i32 = pg
+        .query_one(
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             VALUES ('import:7', 1, 'import', 'active', now(), now(), 'import:7') RETURNING id",
+            &[],
+        )
         .await
         .unwrap()
         .get(0);
-    let e = relay_status::upsert_changed(pg, t(6_000), &[Tick::new(max + 1)])
+    let number = |id: i32| RelayId(u32::try_from(id).unwrap());
+    let of = c.relay_url(number(id)).await.unwrap().unwrap();
+    assert_eq!(of.as_str(), stored);
+    for none in [
+        number(import),
+        number(import + 1),
+        RelayId(0),
+        RelayId(u32::MAX),
+    ] {
+        assert_eq!(c.relay_url(none).await.unwrap(), None, "{none:?}");
+    }
+
+    let e = relay_status::upsert_changed(pg, t(6_000), &[Tick::new(import + 1)])
         .await
         .unwrap_err();
     let Error::Postgres { source, .. } = &e else {

@@ -471,7 +471,7 @@ mod status {
             ("BIGBROTR_POSTGRES_URL", postgres_url(&db)),
         ];
         let read = |env: &[(&str, String)]| {
-            let out = bigbrotr(&["census", "status", "--json"], env);
+            let out = bigbrotr(&["status", "census", "--json"], env);
             assert_eq!(
                 out.status.code(),
                 Some(0),
@@ -535,9 +535,9 @@ mod status {
         let since = doc["running_since_ms"].as_i64().unwrap();
         // backend_start has microseconds; the document has whole ms.
         assert!((since - started).abs() <= 1, "{since} {started}");
-        drop(held);
 
-        let out = bigbrotr(&["census", "status"], &admin);
+        let out = bigbrotr(&["status", "census"], &admin);
+        drop(held);
         assert_eq!(out.status.code(), Some(0));
         let text = String::from_utf8(out.stdout).unwrap();
         let labels: Vec<&str> = text
@@ -547,8 +547,7 @@ mod status {
         assert_eq!(
             labels,
             [
-                "census", "registry", "active", "-", "-", "dormant", "-", "blocked", "vantage",
-                "checks"
+                "census", "registry", "active", "dormant", "blocked", "vantage", "checks", "canary"
             ],
             "{text}"
         );
@@ -675,6 +674,11 @@ mod health {
                     held,
                     &net,
                     None,
+                    bigbrotr_census::canary::Canary::new(
+                        &[],
+                        &[],
+                        Box::new(|| Ok(Fixed::default())),
+                    ),
                     &clock,
                     &metrics,
                     bigbrotr_store::governor::Every::new(),
@@ -698,7 +702,7 @@ mod health {
                 && line.lines().count() == 1,
             "{line}"
         );
-        clock.set(end);
+        clock.set(end + cycle::EVIDENCE_WAIT_MS);
         until("the first round of the run is stored", || async {
             db.clickhouse()
                 .query("SELECT count() FROM rounds WHERE round = ?")
@@ -762,7 +766,7 @@ mod census_status {
             ("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)),
             ("BIGBROTR_POSTGRES_URL", postgres_url(&db)),
         ];
-        let out = bigbrotr(&["census", "status", "--json"], &env);
+        let out = bigbrotr(&["status", "census", "--json"], &env);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -783,7 +787,7 @@ mod census_status {
             (&serde_json::json!(0), &serde_json::json!(0)),
             "{doc}"
         );
-        let out = bigbrotr(&["census", "status"], &env);
+        let out = bigbrotr(&["status", "census"], &env);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -792,8 +796,7 @@ mod census_status {
         );
         let text = String::from_utf8(out.stdout).unwrap();
         assert!(
-            text.lines().any(|l| l.starts_with("active")
-                && l.ends_with("9 relays on 2 addresses and 1 CDN address")),
+            text.contains("\nactive\t9 relays on 2 addresses and 1 CDN address\tup 9\t"),
             "{text}"
         );
     }
@@ -1174,11 +1177,28 @@ async fn role_paced_and_seeded() {
     .unwrap();
     let seeds = urls(&net);
     let list = seed_list(&format!("{}-replay-seeds.txt", db.name()), &seeds);
+    // The canary dials its pool at each round boundary, which can fall inside the test: with a relay of its own, each
+    // dial of a seed is one of the census.
+    let canary = Server::spawn_on(
+        RELAYS_AT,
+        Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap();
+    let pool = urls(&canary);
     let with_key = |value: u32| {
         let config = file(
             &format!("{}-discovered-{value}.toml", db.name()),
             &format!(
-                "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"8GB\"\nnew_connections_per_second = {value}\n"
+                "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"8GB\"\nnew_connections_per_second = {value}\n\
+                 [census]\ncanary = {pool:?}\n"
             ),
         );
         let mut env = env(&db);
@@ -1189,7 +1209,7 @@ async fn role_paced_and_seeded() {
                 _ => {}
             }
         }
-        env.push(("BB_TEST_HOSTS", hosts(&seeds)));
+        env.push(("BB_TEST_HOSTS", hosts(&[seeds.as_slice(), &pool].concat())));
         env
     };
     let upgrades = || {

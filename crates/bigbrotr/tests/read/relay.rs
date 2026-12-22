@@ -1,0 +1,618 @@
+//! How the `relay` commands and `status relay` name a relay, what a command that changes one asks, and every page of
+//! its lists (docs/spec/cli.md#grammar, #relay, #output).
+
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
+
+use bigbrotr_replay::{Config, Rate, Server};
+use bigbrotr_store::testkit::TempDb;
+use serde_json::Value;
+
+use super::common::role::{RELAYS_AT, hosts, urls};
+use super::common::terminal;
+use super::record::{self, DAY, HOUR, MIN, R};
+use super::{bigbrotr, config, env, pages, problem, text};
+
+/// The relays of the host `nos.lol`, each a relay of its own, and one of another host.
+fn registry() -> [R; 4] {
+    [
+        R::active(17, "wss://nos.lol", 1, "up"),
+        R::active(18, "wss://nos.lol:8080", 1, "up"),
+        R::active(19, "wss://nos.lol/Inbox", 1, "up"),
+        R::active(20, "wss://relay.example.com", 2, "flaky"),
+    ]
+}
+
+/// A database with `registry` and rounds of the census, and the environment of a command on it. No census runs, so each
+/// active relay shows the health `unknown` (docs/spec/api.md#conventions, "Relay words").
+async fn installed() -> (TempDb, Vec<(&'static str, String)>) {
+    let db = record::database().await;
+    let now = record::now_ms();
+    record::registry(&db, &registry(), now).await;
+    record::rounds(&db, now - DAY, now).await;
+    let file = config(&db, "relay", &["wss://nos.lol"], None);
+    let env = env(&db, &file).await;
+    (db, env)
+}
+
+/// The document that `args` prints with `--json`, without the time of its read.
+fn document(args: &[&str], env: &[(&str, String)]) -> Value {
+    let out = bigbrotr(&[args, &["--json"]].concat(), env, "");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{args:?}: {}",
+        text(&out.stderr)
+    );
+    let mut doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    doc.as_object_mut().unwrap().remove("as_of_ms");
+    doc
+}
+
+// Property: a relay is named by its URL, its host (`host[:port][/path]`, read as `wss://`, the host in any case) or
+// its number, and each form gives the document of the same relay: another port or path is another relay, never a guess
+// among the relays of a host. A number of no relay, one with more digits than a number can have, and the number of the
+// pseudo relay of an import exit 4 as a URL of no relay does; a text of no form exits 2, and `://` in a path makes no
+// scheme. `relay add` judges a URL, so it refuses the bare host. Source of truth: docs/spec/cli.md#grammar and
+// #exit-codes, docs/spec/census.md#url-rules, and the rows written here.
+#[tokio::test]
+async fn reference_forms() {
+    let (db, env) = installed().await;
+    record::pg(
+        &db,
+        "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+           discovered_source) OVERRIDING SYSTEM VALUE \
+         VALUES (30, 'import:7', 1, NULL, 'import', 'active', 'unknown', now(), now(), 'import:7')",
+    )
+    .await;
+    for (names, url, id) in [
+        (
+            &[
+                "wss://nos.lol",
+                "nos.lol",
+                "NOS.lol/",
+                " Nos.Lol:443 ",
+                "17",
+                "0017",
+            ][..],
+            "wss://nos.lol",
+            17,
+        ),
+        (&["nos.lol:8080", "18"][..], "wss://nos.lol:8080", 18),
+        (&["NOS.LOL/Inbox/", "19"][..], "wss://nos.lol/Inbox", 19),
+    ] {
+        let docs: Vec<Value> = names
+            .iter()
+            .map(|name| document(&["relay", "show", name], &env))
+            .collect();
+        assert_eq!(docs[0]["url"], url);
+        assert_eq!(docs[0]["relay_id"], id);
+        for (doc, name) in docs.iter().zip(names) {
+            assert_eq!(doc, &docs[0], "{name}");
+        }
+    }
+    for name in [
+        "999999",
+        "0",
+        "30",
+        "99999999999999999999",
+        "nos.lol/inbox",
+        "nos.lol:8081",
+        "ws://nos.lol",
+    ] {
+        for command in [["relay", "show"], ["status", "relay"], ["relay", "unblock"]] {
+            let out = bigbrotr(&[command[0], command[1], name, "--json"], &env, "");
+            assert_eq!(out.status.code(), Some(4), "{command:?} {name}");
+            assert_eq!(
+                problem(&out),
+                "/docs/problems#not-found",
+                "{command:?} {name}"
+            );
+        }
+    }
+    for name in [
+        "",
+        " ",
+        "https://nos.lol",
+        "nos lol",
+        "127.0.0.1",
+        "nos.lol:99999",
+    ] {
+        let out = bigbrotr(&["relay", "show", "--json", "--", name], &env, "");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{name:?}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(problem(&out), "/docs/problems#relay-url", "{name:?}");
+    }
+    let doc = document(
+        &["relay", "show", "nos.lol/Inbox?next=https://x.example"],
+        &env,
+    );
+    assert_eq!(doc["relay_id"], 19);
+
+    let out = bigbrotr(&["relay", "add", "nos.lol", "--json"], &env, "");
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["items"][0]["result"], "rejected", "{doc}");
+}
+
+// Property: the first line of the answer of `relay show`, of `status relay`, of `relay block`, of `relay unblock` and
+// of the question of `relay block` holds the canonical URL and `relay <number>`, for each way to name the relay.
+// `status relay` needs PostgreSQL alone, also to look a number up. Source of truth: docs/spec/cli.md#grammar ("the
+// first line of the answer prints the canonical URL and the number") and the rows written here.
+#[tokio::test]
+async fn header_names_url_and_number() {
+    let (db, env) = installed().await;
+    record::status(&db, 18, ("connected", record::now_ms()), None, None).await;
+    let first = |out: String| out.lines().next().unwrap_or_default().to_owned();
+    let run = |args: &[&str], env: &[(&str, String)]| {
+        let out = bigbrotr(args, env, "");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        first(text(&out.stdout))
+    };
+    let no_clickhouse: Vec<(&str, String)> = env
+        .iter()
+        .filter(|(name, _)| *name != "BIGBROTR_CLICKHOUSE_URL")
+        .cloned()
+        .collect();
+    for name in ["NOS.lol:8080/", "18"] {
+        let show = run(&["relay", "show", name], &env);
+        assert!(show.starts_with("wss://nos.lol:8080\trelay 18\t"), "{show}");
+        let status = run(&["status", "relay", name], &no_clickhouse);
+        assert!(
+            status.starts_with("wss://nos.lol:8080\trelay 18\t"),
+            "{status}"
+        );
+        let (code, question) = terminal::run(&["relay", "block", name], "", |script| {
+            script.envs(env.iter().map(|(k, v)| (*k, v)));
+        });
+        assert_eq!(code, Some(2), "{question}");
+        assert_eq!(
+            first(question),
+            "Block wss://nos.lol:8080 (relay 18, active, unknown)?"
+        );
+    }
+    let block = run(&["relay", "block", "18", "--confirm=nos.lol"], &env);
+    assert_eq!(
+        block,
+        "ok wss://nos.lol:8080 · relay 18 · blocked (was active)"
+    );
+    let unblock = run(&["relay", "unblock", "18"], &env);
+    assert!(
+        unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · dormant"),
+        "{unblock}"
+    );
+}
+
+// Property: `relay check` of a replay relay finds its class: the text holds the class, `--json` prints
+// `bigbrotr.relay.probe/1` with the number of the relay, or null for a URL of no relay, and the number names the relay
+// too. The earlier name `relay probe` exits 2. Source of truth: docs/spec/collect.md#class (the class of a relay that
+// answers `NEG-OPEN`), docs/spec/cli.md#rules ("no name has a second, hidden one"), and the relay that this test
+// runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn check_replaces_probe() {
+    let db = record::database().await;
+    let net = Server::spawn_on(
+        RELAYS_AT,
+        Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap();
+    let listed = urls(&net);
+    let mut env = env(
+        &db,
+        &config(&db, "check", &["wss://listed.example.net"], None),
+    )
+    .await;
+    env.push(("BB_TEST_HOSTS", hosts(&listed)));
+    let doc = document(&["relay", "check", &listed[0]], &env);
+    assert_eq!(doc["format"], "bigbrotr.relay.probe/1");
+    assert_eq!(doc["class"], "nip77", "{doc}");
+    assert_eq!(doc["relay_id"], Value::Null, "{doc}");
+
+    let url = bigbrotr_core::url::canonical(&listed[0]).unwrap();
+    record::registry(
+        &db,
+        &[R::active(7, url.as_str(), 1, "up")],
+        record::now_ms(),
+    )
+    .await;
+    let doc = document(&["relay", "check", "7"], &env);
+    assert_eq!(
+        (&doc["url"], &doc["relay_id"]),
+        (&url.as_str().into(), &7.into())
+    );
+    let out = bigbrotr(&["relay", "check", "7"], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let shown = text(&out.stdout);
+    assert!(
+        shown.starts_with(&format!("{url}\t7\tclearnet\tnip77\t")),
+        "{shown}"
+    );
+
+    let out = bigbrotr(&["relay", "probe", &listed[0]], &env, "");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+}
+
+/// The registry rows that `relay block` can write: each relay with its state and the time of its last change, and the
+/// rows of the log and of the candidates.
+async fn registry_rows(db: &TempDb) -> (Vec<(String, String, String)>, i64, i64) {
+    let relays = db
+        .postgres()
+        .query(
+            "SELECT url, state::text, state_at::text FROM relay ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap();
+    let counts = db
+        .postgres()
+        .query_one(
+            "SELECT (SELECT count(*) FROM relay_state_log), (SELECT count(*) FROM candidate)",
+            &[],
+        )
+        .await
+        .unwrap();
+    (
+        relays
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect(),
+        counts.get(0),
+        counts.get(1),
+    )
+}
+
+// Property: outside a terminal `relay block` with no confirmation exits 2 and prints the whole command that goes on,
+// with the canonical URL whatever named the relay; so does a confirmation that names another host. `--dry-run` prints
+// what the block ends, with the open sockets and the copies of the relay, and like each refusal it changes no
+// registry row. A URL of no relay is said to be one, and a URL that a shell would read is quoted. On a terminal the
+// host typed at the prompt blocks. `--confirm` takes the URL too, with no ClickHouse. A second block changes nothing.
+// Source of truth: docs/spec/cli.md#relay and #rules, the rows read here, and the sessions written here (2 open, 3
+// copies in a closed one).
+#[tokio::test]
+async fn block_refusal_and_dry_run() {
+    let (db, env) = installed().await;
+    let now = record::now_ms();
+    let columns =
+        "INSERT INTO sessions (id, relay, started, ended, method, status, t_from, t_to, found)";
+    for (id, method, status, found) in [
+        (1, "live", "open", 0),
+        (2, "req", "open", 0),
+        (3, "req", "ok", 3),
+    ] {
+        record::ch(
+            &db,
+            &format!(
+                "{columns} VALUES ({id}, 17, fromUnixTimestamp64Milli({}), {}, '{method}', '{status}', 0, 0, {found})",
+                now - HOUR,
+                if status == "open" {
+                    "fromUnixTimestamp64Milli(0)".to_owned()
+                } else {
+                    format!("fromUnixTimestamp64Milli({})", now - HOUR / 2)
+                },
+            ),
+        )
+        .await;
+    }
+    let before = registry_rows(&db).await;
+    let command = "bigbrotr relay block wss://nos.lol --confirm=nos.lol";
+    for args in [
+        &["wss://nos.lol"][..],
+        &["nos.lol"],
+        &["17"],
+        &["wss://nos.lol", "--confirm=relay.example.com"],
+        &["wss://nos.lol", "--confirm=wss://nos.lol/"],
+        &["wss://nos.lol", "--confirm=17"],
+    ] {
+        let out = bigbrotr(&[&["relay", "block"], args].concat(), &env, "");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let said = text(&out.stderr);
+        assert!(
+            said.lines().any(|l| l.trim() == command),
+            "{args:?}: {said}"
+        );
+        assert_eq!(text(&out.stdout), "", "{args:?}");
+        assert_eq!(registry_rows(&db).await, before, "{args:?}");
+    }
+
+    let out = bigbrotr(&["relay", "block", "17", "--dry-run"], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Block wss://nos.lol (relay 17, active, unknown)?\n\
+         collect closes its 2 sockets at its next registry read.\n\
+         census stops checking it; nothing new is stored from it.\n\
+         Its 3 copies in all sessions stay in the record.\n\
+         dry run: nothing was changed. To block it: bigbrotr relay block wss://nos.lol\n"
+    );
+    let doc = document(&["relay", "block", "nos.lol", "--dry-run"], &env);
+    assert_eq!(
+        doc,
+        serde_json::json!({
+            "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay": 17, "was": "active",
+            "changed": false, "dry_run": true, "plan": {"health": "unknown", "sockets": 2, "copies": 3}
+        })
+    );
+    let out = bigbrotr(
+        &["relay", "block", "new.example/$(id)", "--dry-run"],
+        &env,
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Block wss://new.example/$(id) (no relay of the registry)?\n\
+         It enters the registry as blocked, so discovery skips it.\n\
+         dry run: nothing was changed. To block it: bigbrotr relay block 'wss://new.example/$(id)'\n"
+    );
+    assert_eq!(registry_rows(&db).await, before);
+
+    let typed = |answer: &str| {
+        terminal::run(&["relay", "block", "relay.example.com"], answer, |script| {
+            script.envs(env.iter().map(|(k, v)| (*k, v)));
+        })
+    };
+    let (code, said) = typed("nos.lol\n");
+    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(registry_rows(&db).await, before);
+    let (code, said) = typed("relay.example.com\n");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("Type the host to confirm: "), "{said}");
+    let postgres_alone: Vec<(&str, String)> = env
+        .iter()
+        .map(|(name, value)| match *name {
+            // Nothing answers there.
+            "BIGBROTR_CLICKHOUSE_URL" => (*name, "http://bigbrotr:bigbrotr@127.0.0.1:9".to_owned()),
+            _ => (*name, value.clone()),
+        })
+        .collect();
+    let block = ["relay", "block", "17", "--confirm=wss://nos.lol", "--json"];
+    for (was, changed) in [("active", true), ("blocked", false)] {
+        let out = bigbrotr(&block, &postgres_alone, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (&doc["was"], &doc["changed"]),
+            (&was.into(), &changed.into())
+        );
+    }
+    let states: Vec<(String, String)> = registry_rows(&db)
+        .await
+        .0
+        .into_iter()
+        .map(|(url, state, _)| (url, state))
+        .collect();
+    let state = |url: &str| states.iter().find(|(u, _)| u == url).unwrap().1.clone();
+    assert_eq!(state("wss://nos.lol"), "blocked");
+    assert_eq!(state("wss://relay.example.com"), "blocked");
+    assert_eq!(state("wss://nos.lol:8080"), "active");
+}
+
+// Property: `relay normalize` names each rule that changed a URL in words with its number, in rule order: the two of
+// the example of the specification, and each other rule once. Source of truth: docs/spec/cli.md#relay (the example)
+// and the table of docs/spec/census.md#url-rules; the canonical forms worked by hand.
+#[test]
+fn normalize_in_words() {
+    for (url, line) in [
+        (
+            "wss://Relay.Example.org/",
+            "wss://relay.example.org\tclearnet\tlower case (R2)\tno final slash (R7)",
+        ),
+        (
+            "WSS://Relay.Example.COM:443//nostr/?token=abc#x",
+            "wss://relay.example.com/nostr\tclearnet\tlower case (R2)\tno default port (R6)\tpath resolved (R7)\t\
+             no query, no fragment (R8)",
+        ),
+        (
+            " wss://relay.example.com./a/../b ",
+            "wss://relay.example.com/b\tclearnet\tno outer spaces (R1)\thost in canonical form (R4)\tpath resolved (R7)",
+        ),
+        (
+            "wss://nwc.example.com/k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad/",
+            "wss://nwc.example.com/k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad\tclearnet\tno final slash (R7)\t\
+             secret path, never published (R11)",
+        ),
+        ("wss://nos.lol", "wss://nos.lol\tclearnet"),
+    ] {
+        let out = bigbrotr(&["relay", "normalize", url], &[], "");
+        assert_eq!(out.status.code(), Some(0), "{url}: {}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), format!("{line}\n"), "{url}");
+    }
+    let (code, shown) = terminal::run(
+        &["relay", "normalize", "wss://Relay.Example.org/"],
+        "",
+        |_| {},
+    );
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(
+        shown.contains("lower case (R2) · no final slash (R7)"),
+        "{shown}"
+    );
+}
+
+// Property: `relay list --all` gives each of 250 relays once: as URLs with `-q`, as 3 page documents with `--json
+// --limit 100`, as rows in a pipe, and on a terminal as one table with one header and one footer. A count that is an
+// exact multiple of the page has no empty page at the end, a list with no row is one page, and the `next` of a page of
+// the walk is the cursor of the same page by hand. A cursor of another list exits 2. Source of truth:
+// docs/spec/cli.md#output and docs/spec/api.md#pagination, and the 250 relays written here.
+#[tokio::test]
+async fn list_all_pages() {
+    let (_db, env) = pages::installed(250, record::now_ms()).await;
+    let urls: Vec<String> = pages::relays(250).into_iter().map(|r| r.url).collect();
+    let list = ["relay", "list", "--sort", "url"];
+
+    let shown = pages::printed(&[&list[..], &["--all", "-q"]].concat(), &env);
+    assert_eq!(shown.lines().collect::<Vec<_>>(), urls);
+    let mut shown: Vec<String> = pages::printed(&["relay", "list", "--all", "-q"], &env)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    shown.sort();
+    assert_eq!(shown, urls);
+
+    let limit = |n: &'static str| [&list[..], &["--limit", n]].concat();
+    let walk = pages::pages(&limit("100"), &env, "bigbrotr.relays/1");
+    assert_eq!(pages::sizes(&walk), [100, 100, 50]);
+    let listed: Vec<Value> = pages::items(&walk)
+        .iter()
+        .map(|i| i["url"].clone())
+        .collect();
+    assert_eq!(listed, urls);
+    assert_eq!(pages::items(&walk), pages::by_hand(&limit("100"), &env));
+    assert_eq!(
+        pages::sizes(&pages::pages(&limit("125"), &env, "bigbrotr.relays/1")),
+        [125, 125]
+    );
+    let none = [&list[..], &["--state", "blocked"]].concat();
+    assert_eq!(
+        pages::sizes(&pages::pages(&none, &env, "bigbrotr.relays/1")),
+        [0]
+    );
+    assert_eq!(
+        pages::printed(&[&none[..], &["--all", "-q"]].concat(), &env),
+        ""
+    );
+
+    let rows = pages::printed(&[&list[..], &["--all"]].concat(), &env);
+    assert_eq!(rows.lines().count(), 250);
+    for (row, url) in rows.lines().zip(&urls) {
+        assert!(row.starts_with(&format!("{url}\tactive\t")), "{row}");
+    }
+    let args = [&list[..], &["--all"]].concat();
+    let (code, shown) = terminal::run(&args, "", |c| {
+        c.envs(env.iter().map(|(k, v)| (*k, v)));
+    });
+    assert_eq!(code, Some(0), "{shown}");
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines.len(), 252, "{shown}");
+    assert!(lines[0].starts_with("URL "), "{shown}");
+    assert!(
+        lines[1].starts_with("wss://r001.example ")
+            && lines[250].starts_with("wss://r250.example ")
+    );
+    assert!(lines[251].starts_with("250 matching"), "{shown}");
+
+    let next = walk[0]["next"].as_str().unwrap();
+    let out = bigbrotr(&["relay", "list", "--json", "--cursor", next], &env, "");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
+}
+
+// Property: a walk reads its next page only when the reader took the one before, so a relay that enters while the
+// reader holds the pipe is in the walk when its URL is after the cursor and not when it is before, and each relay that
+// was there is in it once. A reader that closes the pipe ends the command with exit 0 and no word on stderr. Race: the
+// new relays are written after the first page is read, when the walk cannot have ended, because its 250 pages do not
+// fit the 64 KiB of a pipe. Source of truth: docs/spec/api.md#pagination (the cursor is the key of the last item) and
+// pipe(7).
+#[tokio::test]
+async fn a_row_enters_between_two_pages() {
+    let now = record::now_ms();
+    let (db, env) = pages::installed(250, now).await;
+    let args = [
+        "relay", "list", "--scope", "known", "--sort", "url", "--json", "--all", "--limit", "1",
+    ];
+    let walk = || {
+        Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (*k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut child = walk();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    let new = [
+        R::active(900, "wss://a.example", 900, "up"),
+        R::active(901, "wss://z.example", 901, "up"),
+    ];
+    record::registry(&db, &new, now).await;
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert!(first.len() + rest.len() > 2 * 64 * 1024);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    let walked: Vec<Value> = std::iter::once(first.as_str())
+        .chain(rest.lines())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let walked: Vec<Value> = pages::items(&walked)
+        .iter()
+        .map(|i| i["url"].clone())
+        .collect();
+    let mut want: Vec<String> = pages::relays(250).into_iter().map(|r| r.url).collect();
+    want.push("wss://z.example".to_owned());
+    assert_eq!(walked, want);
+
+    let mut child = walk();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    out.read_line(&mut first).unwrap();
+    drop(out);
+    let ended = child.wait_with_output().unwrap();
+    assert_eq!(ended.status.code(), Some(0));
+    assert_eq!(text(&ended.stderr), "");
+}
+
+// Property: `relay show <relay> --sessions --all` and `--checks --all` give every row once, in the order of the pages
+// that a caller gets by hand, newest first, also when the last page is full. Source of truth: docs/spec/cli.md#relay,
+// and the 4 sessions and the 6 checks written here.
+#[tokio::test]
+async fn sessions_and_checks_all() {
+    let now = record::now_ms();
+    let (db, env) = pages::installed(2, now).await;
+    let day = u64::try_from(now / DAY).unwrap() * 86_400;
+    for id in 1..=4u32 {
+        let from = day - u64::from(id) * 86_400;
+        let ended = now - i64::from(id) * HOUR;
+        record::session(&db, id.into(), 1, (from, from + 86_400), ended).await;
+    }
+    record::session(&db, 9, 2, (day - 86_400, day), now - MIN).await;
+    let checks: Vec<_> = (1..=3)
+        .flat_map(|i| record::answered(1, 1, now - i * HOUR))
+        .chain(record::answered(2, 2, now - MIN))
+        .collect();
+    record::checks(&db, &checks).await;
+
+    for (flag, format, limit, want, key) in [
+        ("--sessions", "bigbrotr.sessions/1", "2", vec![2, 2], "id"),
+        ("--sessions", "bigbrotr.sessions/1", "3", vec![3, 1], "id"),
+        ("--checks", "bigbrotr.checks/1", "4", vec![4, 2], "at_ms"),
+        ("--checks", "bigbrotr.checks/1", "3", vec![3, 3], "at_ms"),
+    ] {
+        let args = ["relay", "show", "1", flag, "--limit", limit];
+        let walk = pages::pages(&args, &env, format);
+        assert_eq!(pages::sizes(&walk), want, "{args:?}");
+        let rows = pages::items(&walk);
+        assert_eq!(rows, pages::by_hand(&args, &env), "{args:?}");
+        for (i, row) in rows.iter().enumerate() {
+            assert!(!rows[..i].contains(row), "{args:?}: twice {row}");
+        }
+        if key == "id" {
+            let ids: Vec<u64> = rows.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+            assert_eq!(ids, [1, 2, 3, 4], "{args:?}");
+        } else {
+            let at: Vec<i64> = rows.iter().map(|r| r["at_ms"].as_i64().unwrap()).collect();
+            assert!(at.is_sorted_by(|a, b| a >= b), "{args:?}: {at:?}");
+        }
+        let text = pages::printed(&[&args[..], &["--all"]].concat(), &env);
+        assert_eq!(text.lines().count(), rows.len(), "{args:?}: {text}");
+    }
+}

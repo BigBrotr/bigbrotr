@@ -200,8 +200,8 @@ fn cut(text: &str, columns: usize) -> String {
     out
 }
 
-/// The items joined by `between`, as many on a line as `columns` take. A longer item starts a line of its own and breaks
-/// between its words; a longer word is cut.
+/// The items joined by `between`, as many on a line as `columns` take. A longer item starts a line of its own and
+/// breaks between its words; a longer word is cut.
 pub(crate) fn wrap(items: &[String], between: &str, columns: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for item in items {

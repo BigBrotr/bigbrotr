@@ -2,7 +2,7 @@
 //! space, what a prune can drop now, and the ways forward.
 
 use super::super::form::{DOT, count, disk_size, percent_whole, ratio};
-use super::super::inert::inert;
+use super::super::inert::{inert, inert_line};
 use super::super::screen::Screen;
 use super::{LABEL, NOTHING_LOST, days_words, docs};
 use crate::cli::Style;
@@ -185,7 +185,7 @@ fn months(s: &mut Screen<'_>, style: &Style, months: Option<&Months>) {
     let (mut events, mut sightings) = (m.events_bytes, m.sightings_bytes);
     for month in &m.oldest {
         row(
-            &inert(&month.month),
+            &inert_line(&month.month),
             month.events_bytes,
             month.sightings_bytes,
         );
@@ -211,7 +211,7 @@ fn ways(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
         resumes.to_owned(),
     )];
     if let Some(before) = doc.months.as_ref().and_then(|m| m.before.as_deref()) {
-        let before = inert(before);
+        let before = inert_line(before);
         ways.push((
             format!("bigbrotr prune --before {before} --dry-run"),
             format!(

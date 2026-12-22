@@ -73,8 +73,8 @@ pub(crate) fn inert_cut(text: &str, max: usize) -> String {
 }
 
 /// The ASCII form of a text for people: each mark becomes its ASCII form (`Mark`), and every other character outside
-/// ASCII a visible escape, but for the few signs that a sentence uses. Applied to the whole text when the terminal wants ASCII, so no
-/// renderer has an ASCII path of its own.
+/// ASCII a visible escape, but for the few signs that a sentence uses. Applied to the whole text when the terminal
+/// wants ASCII, so no renderer has an ASCII path of its own.
 pub(crate) fn ascii(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -221,10 +221,14 @@ mod tests {
         use bigbrotr_core::doc::{
             ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
         };
+        use bigbrotr_store::ops::backup::list::ListDoc;
         use serde_json::Value;
 
         use crate::cli::Style;
-        use crate::render::examples::{absent_items, cli_status, golden};
+        use crate::render::examples::{
+            absence, absent_items, backup_list, backups, checks, cli_status, golden, relays,
+            sessions,
+        };
         use crate::render::status::tests as screens;
         use crate::render::{event, relay, status};
         use crate::status::RelayDoc as StatusRelayDoc;
@@ -326,10 +330,13 @@ mod tests {
                 ));
             }
         }
-        each!("relays", golden("relays"), RelaysDoc, relay::relays);
+        each!("relays", golden("relays"), RelaysDoc, relays);
         each!("relay", golden("relay"), RelayDoc, relay::relay);
-        each!("sessions", golden("sessions"), SessionsDoc, relay::sessions);
-        each!("checks", golden("checks"), ChecksDoc, relay::checks);
+        each!("sessions", golden("sessions"), SessionsDoc, sessions);
+        each!("checks", golden("checks"), ChecksDoc, checks);
+        let mut tagged = backup_list();
+        tagged["items"][0]["tag"] = "before-0.5.0".into();
+        each!("backups", tagged, ListDoc, backups);
         each!(
             "event",
             golden("event"),
@@ -341,7 +348,7 @@ mod tests {
             sightings,
             SightingsDoc,
             move |d: &SightingsDoc, st: &Style| {
-                event::event(&event_doc, d, st) + &event::absence(d, st)
+                event::event(&event_doc, d, st) + &absence(d, st)
             }
         );
         // The strings of strangers, each at least once: content and tags, a relay URL and its reasons, an alert.
@@ -371,7 +378,8 @@ mod tests {
         ] {
             assert!(names.contains(&field), "{field} not among {names:?}");
         }
-        // A long value of a screen of `status` goes on in its own column, so there the lines that start before it count.
+        // A long value of a screen of `status` goes on in its own column, so there the lines that start before it
+        // count.
         let shape = |doc: &str, tty: bool, text: &str| {
             let own = |l: &&str| !tty || !doc.starts_with("status") || !l.starts_with("          ");
             (text.lines().filter(own).count(), text.matches('\t').count())

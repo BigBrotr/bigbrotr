@@ -357,10 +357,11 @@ async fn stopped_table(ch: &clickhouse::Client, name: &str, partition: &str, pol
 }
 
 // Property: the partitions that the governor reads at each tick give the parts and the bytes of each partition and mark
-// those of record tables (the policy `record` and a partition key); 1 MB of random bytes inserted grows the partition by at least 1 MB at the next read. With `"auto"` a tick sets
-// `bb_store_disk_free_min_bytes` to the value of those partitions: the 10 GB floor on a test database.
-// Source of truth: the insert blocks (one part each, merges stopped), the size of the random strings (1,000 rows of
-// 1,000 random bytes do not compress), the storage policy and the partition key each table was made with.
+// those of record tables (the policy `record` and a partition key); 1 MB of random bytes inserted grows the partition
+// by at least 1 MB at the next read. With `"auto"` a tick sets `bb_store_disk_free_min_bytes` to the value of those
+// partitions: the 10 GB floor on a test database. Source of truth: the insert blocks (one part each, merges stopped),
+// the size of the random strings (1,000 rows of 1,000 random bytes do not compress), the storage policy and the
+// partition key each table was made with.
 #[tokio::test]
 async fn partitions_on_real_engine() {
     let db = TempDb::new().await;

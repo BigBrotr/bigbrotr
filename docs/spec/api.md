@@ -178,7 +178,7 @@ Every time parameter of the API, and every time flag of a read command of the CL
 - **The axis is that of the resource:** `created_at`, in seconds, on the event list, the count and the coverage; the axis of the question on a statistic (`created_at` for most, the insert day or the census day where the statistics index says so, [The statistics index](#res-stats-index)); this installation's clock, in milliseconds, on the checks and the sessions of a relay, on `at`, on `arrived_since` and on `arrived_until`. On an axis in milliseconds a second, a day and a month as an end include their last millisecond (`.999`).
 - **A statistics or coverage resource takes a day or a month only:** its axis has no finer grain, and another form there is `400 invalid-filter`. A period after `cut.as_of` is not in `items`; the period that holds the cut is there with the days that are complete ([Citing a number](#cut)).
 - **In a JSON filter** (`POST /v1/events/query`, `bigbrotr query '<filter>'`) a time is a JSON number (seconds, as in NIP-01) or a string in one of the forms.
-- **The other commands** keep the forms of [cli.md#grammar](cli.md#grammar), which are no times of a read: `--since all` and `--since none` of `init`, the range `from..to` of `--window`, and `--before`. A read command refuses them.
+- **The other commands** keep the forms of [cli.md#grammar](cli.md#grammar), which are no times of a read: `--since all` and `--since none` of `init`, and `--before`. A read command refuses them.
 
 One parser reads the forms for the API and for the read commands (`core::time`), so the two cannot differ. Test `time_values_one_grammar`: each form, on each parameter that takes it, as a CLI flag and in a filter, gives the same instant; `until=2026-11-30` includes an event of the last second of that day and not one of the next second, and a check at `23:59:59.999` of that day; a statistic takes the day and the month and refuses each other form; an integer after the year 3000 (a value in milliseconds) in `at`, `arrived_since` and `arrived_until`, and in `since` and `until` of the checks and the sessions of a relay, is refused with the hint "an integer is seconds"; in `since` and `until` of the event list every integer is taken, because an author can sign any number.
 
@@ -815,7 +815,8 @@ Release: v0.3 (CLI `relay list`: state, health, collection, `collected`, `last_c
 $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
 {
   "format": "bigbrotr.relay/1",
-  "url": "wss://relay.example.com", "network": "clearnet", "state": "active", "state_reason": "validated", "health": "up",
+  "url": "wss://relay.example.com", "relay_id": 204, "network": "clearnet", "state": "active", "state_reason": "validated",
+  "health": "up",
   "collected": true, "class": "nip77", "aliases": ["wss://relay.example.com/inbox", "wss://relay.example.com/nostr"],
   "twin": "ws://relay.example.com", "alias_of": null,
   "discovered": { "at_ms": 1710144171000, "source": "event" },
@@ -866,6 +867,7 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
 ```
 
 - One resource, not a page: no `items`, no cursor, always `as_of_ms`.
+- `relay_id` is the number of the relay in the registry, which logs and notifications print in place of the URL and which a relay argument of the CLI takes ([cli.md#grammar](cli.md#grammar)).
 - The check fields (`latest`, `tested_nips`, `latency`, `open_success`) are defined in [census.md](census.md#reading); this file adds `collection`, `refused`, `limited`, `pace`, `live`, `copies`, `alerts`, `aliases`, `twin` and `alias_of`. The text of `relay show` prints these fields and nothing else ([One document per object](#documents)). `latest` has one entry per check type; `net` and `geo` are `null` when no database was given: the client tells "not measured" from "no value". Check status and reason words are those of [census.md](census.md) (`ok`, `fail`, `skip`, `unknown` with a reason from a closed list). A phase not reached is `null`, never `0 ms`. Host-level checks (DNS, TLS, address, location) are shared by every relay of the host.
 - `refused` counts the times the relay refused this installation in 7 days (HTTP 429 or 403 on the upgrade, 503 with a `Retry-After` header, `CLOSED rate-limited:`, a rate `NOTICE`; [census.md#refused](census.md#refused)), the pause in force, and `since_ms`, the first refused round of the current run (`null` when the last round was not refused). `words` is the one rule of [census.md#refusals](census.md#refusals): `paused` (run shorter than 7 days: "paused (rate limit)"), `refuses` (7 days or more: "refuses this installation"), `bot_protection` (7 days of HTTP 403 with `cf-mitigated`: "blocked by the CDN's bot protection"), `null` with no run. `answer` is the last refused answer with its kept headers (`{"http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": null, "via": null}`). A refusal never changes `health` ([census.md#life-cycle](census.md#life-cycle)); the surfaces print the refusal line of [census.md#reading](census.md#reading).
 - `state_reason` is the reason of the latest state change; a `dormant` relay has `down-7d` or `refused-30d`, and the surfaces print "dormant (refused since <date>)" for the second.
@@ -1046,7 +1048,8 @@ cov AS (    -- inside a covered window of the relay (any access, method), not a 
   INNER JOIN (SELECT relay, spans, holes FROM bigbrotr.coverage_span FINAL
               WHERE relay IN (SELECT relay FROM lst)) AS c ON c.relay = d.relay
   WHERE NOT has(c.holes, d.created_at)
-    AND arrayExists(sp -> sp.1 <= d.created_at AND d.created_at < sp.2 AND has(sp.3, d.kind) = sp.4, c.spans)),
+    AND arrayExists(sp -> sp.1 <= d.created_at AND d.created_at < sp.2
+                          AND NOT arrayExists(r -> d.kind BETWEEN r.1 AND r.2, sp.3), c.spans)),
 low AS (    -- below a retention horizon of the relay that an audit wrote before the cut
   SELECT DISTINCT d.created_at AS created_at, d.id AS id, d.relay AS relay
   FROM dec AS d
@@ -2081,8 +2084,8 @@ exports/2026-11/
 ├── SCHEMA.md          # the data dictionary, from the column comments: the same text as the SQL reference
 ├── views.sql          # the bb.* views in DuckDB form, over this folder or over a list of folders
 ├── relays/part-0000.parquet
-├── sessions/part-0000.parquet                     # sessions whose window overlaps the filter; transitions, samples, checks, docs the same way
-├── stats/kind_day.parquet …                       # one file per statistics view of a per-period table, at the cut
+├── sessions/part-0000.parquet …                   # sessions whose window overlaps the filter; transitions, samples, checks, docs the same way
+├── stats/kind_day/part-0000.parquet …             # one folder per statistics view of a per-period table, at the cut
 ├── events/month=2026-11/part-0000.parquet …
 └── sightings/month=2026-11/part-0000.parquet …
 ```
@@ -2091,7 +2094,7 @@ exports/2026-11/
 |---|---|
 | Formats | Parquet (default, ZSTD level 3) and JSONL (ZSTD). CSV only through `bigbrotr sql --out x.csv`. |
 | Partitions | Month of `created_at`, Hive style (`month=2026-11`), the same cut as the store partitions. |
-| Files | 256 MB to 1 GB, sorted like the store key; row groups of at most 1 M rows and 512 MiB (ClickHouse defaults); event files with large content get smaller groups (130,818 to 654,090 rows measured). |
+| Files | One row group each: about 128 MiB before compression and at most 1 M rows, sorted like the store key ([data.md#export](data.md#export)). On the test corpus a file of events has about 53 MB, one of sightings 6 MB (measured). |
 | Columns | As the `bb.*` views, with their names and types ([The documented views](#sql-views)): hex ids, `level`, `content` null when not kept, the marks, `insert_day` as a date, and `import_id` on sightings; `sig` in hex on events; `level`, `method` and `access` as text. Strings are UTF-8 (`output_format_parquet_string_as_string = 1`). DuckDB refuses invalid UTF-8, so `import` refuses it like intake ([collect.md#verification](collect.md#verification)). The Parquet files carry no custom metadata (the ClickHouse writer has no setting for it): the manifest holds the schema number and the list of the columns of each table with their types and meanings, the data dictionary for a program. |
 | Selection | By first insert day, never by `created_at` alone. The cut is the last insert day that is closed and whose statistics job has ended, never the current day: a row that enters later on the day of the export is in the next folder, not lost between two. With no such day `export` exits 2, names the first day that can be exported and leaves no folder; the plan of the command counts the rows that entered after the cut and are in no folder ([data.md#export](data.md#export)). It is written in the manifest (`cut.as_of`, a date), with `canon`, the relay map version that the relay URLs of the files follow ([data.md#export](data.md#export)). `export` refuses a target folder that exists and is not empty. |
 | Incremental | `--after <MANIFEST.json>`: every row that entered after that cut, whatever its `created_at`. Correct when history arrives late. The manifest of such a folder names its base (`cut.after`, `cut.base_sha256`), and `views.sql` reads a list of folders as one: one row per key, as the views of the instance give ([data.md#export](data.md#export)). Two limits, said in the `README.md` of the folder: a body that became richer after the first cut is not in a delta (a full export has it), and a folder whose filter has no kind 5 and 62 cannot show a deletion or vanish request made after its cut. |
@@ -2100,8 +2103,8 @@ exports/2026-11/
 | Checksums | SHA-256 per file, in the manifest and in `SHA256SUMS`. `SHA256SUMS` lists every data file: every file but `MANIFEST.json`, `MANIFEST.sig` and itself; the manifest is the last file. One hash: `sha256sum` is on every machine, and a second one doubles the read of the folder. |
 | For a stranger | `README.md` is generated: what the folder is, the installation that made it, the cut and the filter, how to open it (`duckdb -init views.sql`), three queries, the limits (one point of view; the levels; the coverage), how to cite it. The manifest has `licence` (one optional SPDX word for the observations of this installation; the events belong to their authors) and `cite`. |
 | Public | `export --public` writes a folder that may leave the machine. The URL of a relay with `secret_path` is written with `/…`, in every file that names it, `MANIFEST.json` and `README.md` among them. Nothing else differs from the complete folder: every event is written as it is stored, with its content and with its marks as facts, as a reader with no token gets the record in `public` mode. The manifest says `"access_mode": "public"` and counts the paths replaced (`left_out.secret_paths`). Without the flag the folder is the complete copy for a move between installations (the count is 0), and the plan of the command says what a public folder would replace ([data.md#export](data.md#export)). |
-| Statistics | `stats/` holds one Parquet file per statistics view of a per-period table at the cut of the folder, with the columns of the view, for the whole installation and not for the filter of the folder; a table that keeps only its last state is not written ([Citing a number](#cut)). The four tables measured are 232 MB together on the test corpus, whose record is 111 GB as Parquet ([data.md#export](data.md#export)). Over several folders the statistics views read the folder with the newest cut only. A reader with no database reads every published number and can compare an own count with it. |
-| Graph | From v0.10 the folder also holds the edge tables `follows/part-0000.parquet` (`dst`, `src`: the current edges) and `follow_span/part-*.parquet` (every column: the history of each edge, with the version rows), and `rank/part-0000.parquet` (the newest converged run) and `rank_runs/part-0000.parquet`, when the installation has them (q-97); keys as 64 lowercase hex. No page draws the graph: these files are for graph tools. `import` reads none of them: they are derived, and the importing installation computes its own. |
+| Statistics | `stats/` holds one folder of Parquet files per statistics view of a per-period table at the cut of the folder, with the columns of the view, for the whole installation and not for the filter of the folder; a table that keeps only its last state is not written ([Citing a number](#cut)). The four tables measured are 232 MB together on the test corpus, whose record is 111 GB as Parquet ([data.md#export](data.md#export)). Over several folders the statistics views read the folder with the newest cut only. A reader with no database reads every published number and can compare an own count with it. |
+| Graph | From v0.10 the folder also holds the edge tables `follows/part-*.parquet` (`dst`, `src`: the current edges) and `follow_span/part-*.parquet` (every column: the history of each edge, with the version rows), and `rank/part-*.parquet` (the newest converged run) and `rank_runs/part-0000.parquet`, when the installation has them (q-97); keys as 64 lowercase hex. No page draws the graph: these files are for graph tools. `import` reads none of them: they are derived, and the importing installation computes its own. |
 
 The manifest, with its one example and its fields, is in [data.md#export](data.md#export).
 
@@ -2114,7 +2117,7 @@ A query written against the instance's `bb.*` views runs on the export with no c
 
 Exit tests: an export read with DuckDB has the schema and counts of its manifest; export then import gives the same rows ([data.md](data.md)); two exports of the same cut have equal file lists and checksums ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4). At size, the full-density month goes through export and import in several orders with equal rows ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 6).
 
-Two exports of the same rows by the same ClickHouse version are byte-identical (measured, 968 MB file); `software` in the manifest names the version, so the checksums compare exports of one version.
+Two exports of the same rows by one version of BigBrotr and one of ClickHouse are byte-identical ([data.md#export](data.md#export)); `software` in the manifest names both, so a reader knows which checksums compare.
 
 Release: v0.4.
 

@@ -1,5 +1,5 @@
-//! `bigbrotr status collect` (docs/spec/flow.md#status): each stage of the flow and the bottleneck, then what the engine
-//! feels of it.
+//! `bigbrotr status collect` (docs/spec/flow.md#status): each stage of the flow and the bottleneck, then what the
+//! engine feels of it.
 
 use bigbrotr_core::doc::{MemoryUse, RoleState};
 
