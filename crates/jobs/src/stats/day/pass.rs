@@ -1,16 +1,22 @@
 //! The day pass (docs/spec/statistics.md#day-job): the three working tables that every step of a day reads.
 
 use crate::Error;
-use crate::stats::run::{self, Job, Slice, count, place, slices};
+use crate::stats::run::{self, Job, Session, Slice, count, place, slices};
 use crate::stats::sql;
 
 /// The working tables, each one after the tables that its file reads.
 const TABLES: [&str; 3] = ["day_pairs", "day_events", "day_new"];
 
 /// Makes the working tables new and fills them with the insert days `d1` to `d2`, one slice of at most `k` rows of
-/// those days at a time. The caller holds the job lock `day_pass`.
-pub async fn pass(job: Job<'_>, (d1, d2): (u16, u16), k: u64) -> Result<(), Error> {
+/// those days at a time. `session` holds the job lock `day_pass`.
+pub async fn pass(
+    job: Job<'_>,
+    session: &Session,
+    (d1, d2): (u16, u16),
+    k: u64,
+) -> Result<(), Error> {
     for table in TABLES {
+        session.prove().await?;
         place::renew(job.store, table).await?;
     }
     let ev = removed(job, &["months", "keep"]).await?;
@@ -27,7 +33,7 @@ pub async fn pass(job: Job<'_>, (d1, d2): (u16, u16), k: u64) -> Result<(), Erro
             ("removed_sg", sg.clone().into()),
         ];
         for table in TABLES {
-            run::statement(job, sql::load(table)?, &params, table).await?;
+            run::statement(job, session, sql::load(table)?, &params, table).await?;
         }
     }
     Ok(())
