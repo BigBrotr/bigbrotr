@@ -24,7 +24,7 @@
     "sig": true,
     "at": "admission"
   },
-  "ins": "2026-11-28",
+  "insert_day": "2026-11-28",
   "provenance": "all",
   "sightings": {
     "rows": 27,
@@ -43,9 +43,9 @@
     "served": 24,
     "announced": 2,
     "absent": 1204,
-    "stopped": 1,
+    "gone": 1,
     "unknown": 252,
-    "stopped_by_cause": {
+    "gone_by_cause": {
       "retention": 0,
       "superseded": 0,
       "deleted": 0,
@@ -70,9 +70,9 @@
     "unknown": 0
   },
   "marks": {
-    "deleted": false,
+    "deletion_requested": false,
     "expired": false,
-    "vanished": false,
+    "vanish_requested": false,
     "replaced": false
   },
   "versions": null,

@@ -29,9 +29,9 @@
     "served": 24,
     "announced": 2,
     "absent": 1204,
-    "stopped": 1,
+    "gone": 1,
     "unknown": 252,
-    "stopped_by_cause": {
+    "gone_by_cause": {
       "retention": 0,
       "superseded": 0,
       "deleted": 0,

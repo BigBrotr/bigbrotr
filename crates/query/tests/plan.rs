@@ -650,11 +650,11 @@ async fn pages_and_refusals() {
         (404, "/docs/problems#not-found".to_owned())
     );
     for (json, status, kind) in [
-        (r#"{"search": "nostr"}"#, 422, "invalid-filter"),
+        (r#"{"search": "nostr"}"#, 422, "search-unavailable"),
         (
             r#"{"kinds": [1], "search": "nostr"}"#,
             422,
-            "invalid-filter",
+            "search-unavailable",
         ),
         (
             r#"{"kinds": [1], "order": "arrival"}"#,

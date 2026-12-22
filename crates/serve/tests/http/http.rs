@@ -7,6 +7,7 @@ use axum::Router;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use bigbrotr_core::EventId;
+use bigbrotr_core::doc::{Instead, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, ReadError};
@@ -255,11 +256,11 @@ fn documented_types() -> BTreeSet<(String, u16)> {
 
 // Property: every type of the specification comes with its status and its headers, as a problem document that names
 // the id of its request, and with input cut at 256 characters. Source of truth: the table of docs/spec/api.md#errors;
-// the seven cases that this build can meet are met on the engines, by a request.
+// the eight cases that this build can meet are met on the engines, by a request.
 #[tokio::test]
 async fn problem_types() {
-    /// The types that no code of this build reaches yet (access and quotas, a filter this installation cannot
-    /// answer), and an engine that does not answer.
+    /// The types that no code of this build reaches yet (access and quotas, a cut that a question does not keep), and
+    /// an engine that does not answer.
     #[utoipa::path(get, path = "/v1/probe/problem/{name}")]
     async fn problem(Path(name): Path<String>) -> Problem {
         match name.as_str() {
@@ -271,9 +272,10 @@ async fn problem_types() {
                 after_s: 5,
             })
             .into(),
-            _ => ReadError::InvalidFilter {
-                status: 422,
-                errors: Vec::new(),
+            _ => ReadError::CutNotKept {
+                as_of: "2026-12-09".to_owned(),
+                available: None,
+                instead: Instead::Recipe(12),
             }
             .into(),
         }
@@ -313,7 +315,8 @@ async fn problem_types() {
             "",
         )
         .await,
-        get(addr, "/v1/probe/problem/unanswerable").await,
+        get(addr, "/v1/probe/problem/cut-not-kept").await,
+        get(addr, "/v1/probe/events?kinds=1&search=nostr").await,
         get(addr, &format!("/v1/probe/events?%23t=c&cursor={next}")).await,
         get(addr, "/v1/probe/problem/token-required").await,
         get(addr, &format!("/v1/probe/events/{MISSING}")).await,
@@ -367,15 +370,13 @@ async fn problem_types() {
             answer.header("www-authenticate").is_some(),
             name == "token-required"
         );
+        assert_eq!(doc.get("what").is_some(), name == "not-found", "{doc}");
         assert!(!answer.text().contains("secret-of-the-record"));
         met.insert((name.to_owned(), answer.status));
     }
-    // no answer has these types yet: the query core still gives the refusals of a cut and of a search the type
-    // `invalid-filter`, with the status of the table, and there is no token scope, no text index and no ranking
+    // no answer has these types yet: there is no token scope, no text index and no ranking
     let mut documented = documented_types();
     for (later, status) in [
-        ("cut-not-kept", 422),
-        ("search-unavailable", 422),
         ("token-scope", 403),
         ("search-building", 503),
         ("rank-unavailable", 503),
@@ -385,7 +386,6 @@ async fn problem_types() {
             "{later} has no row"
         );
     }
-    documented.insert(("invalid-filter".to_owned(), 422));
     assert_eq!(met, documented);
 
     let echoed = &answers[0].json()["errors"][0]["field"];
@@ -396,10 +396,20 @@ async fn problem_types() {
 }
 
 // Property: two answers that state the same facts at two times have one weak etag, a changed fact has another, and a
-// reader that sends the tag back gets `304` with no body. Source of truth: docs/spec/api.md#conventions and the weak
-// comparison of RFC 9110, 13.1.2.
+// reader that sends the tag back gets `304` with no body; the header of the time is the `as_of_ms` of the document, and
+// a document with a cut in its place has no such header. Source of truth: docs/spec/api.md#conventions, "The cut in
+// the words of the vocabulary" of docs/spec/api.md#cut, and the weak comparison of RFC 9110, 13.1.2.
 #[tokio::test]
 async fn etag_304() {
+    #[utoipa::path(get, path = "/v1/probe/cut")]
+    async fn cut(RawQuery(query): RawQuery) -> Document<Value> {
+        let pairs = params::pairs(&query.unwrap()).unwrap();
+        let mut doc = json!({"cut": {"as_of": "2026-12-09"}});
+        if let Ok(ms) = pairs[0].1.parse::<i64>() {
+            doc["as_of_ms"] = json!(ms);
+        }
+        Document(doc)
+    }
     #[utoipa::path(method(get, post), path = "/v1/probe/doc")]
     async fn doc(RawQuery(query): RawQuery) -> Document<Value> {
         let pairs = params::pairs(&query.unwrap()).unwrap();
@@ -408,7 +418,7 @@ async fn etag_304() {
         )
     }
     let db = TempDb::unmigrated().await;
-    let api = Routes::default().add(__path_doc, doc);
+    let api = Routes::default().add(__path_doc, doc).add(__path_cut, cut);
     let addr = start(bare(&db).await, api, Router::new()).await;
 
     let first = get(addr, "/v1/probe/doc?fact=a&at=1796000000000").await;
@@ -421,6 +431,12 @@ async fn etag_304() {
     assert_ne!(changed.header("etag"), Some(tag.as_str()));
     assert_eq!(first.header("content-type"), Some("application/json"));
     assert_eq!(first.header("x-bigbrotr-as-of-ms"), Some("1796000000000"));
+    // a statistic is complete to the insert day of its cut: no header says another time; a count has both
+    let cut = get(addr, "/v1/probe/cut?as_of_ms=").await;
+    assert_eq!(cut.ok()["cut"]["as_of"], "2026-12-09");
+    assert_eq!(cut.header("x-bigbrotr-as-of-ms"), None);
+    let count = get(addr, "/v1/probe/cut?as_of_ms=1796000000000").await;
+    assert_eq!(count.header("x-bigbrotr-as-of-ms"), Some("1796000000000"));
 
     let strong = tag.trim_start_matches("W/");
     let known = "/v1/probe/doc?fact=a&at=1796000005555";
@@ -496,7 +512,7 @@ fn log() -> Arc<Mutex<Vec<u8>>> {
 async fn log_has_route_template() {
     #[utoipa::path(get, path = "/v1/probe/events/{id}")]
     async fn missing(Path(_): Path<String>) -> Problem {
-        Problem::not_found("no event with this reference")
+        Problem::not_found(Sought::Event, "no event with this reference")
     }
     let log = log();
     let db = TempDb::unmigrated().await;
@@ -771,8 +787,9 @@ async fn hostile_requests() {
 }
 
 // Property: an error that the router itself makes leaves serve as a problem document, never with the text of the
-// library, which repeats bytes of the request: a part of a path that the route cannot read is `404 not-found`, a fault
-// of a route `500 internal`, another status `about:blank`. Source of truth: "Every error is `application/problem+json`"
+// library, which repeats bytes of the request: a path that no route has and a part of a path that the route cannot
+// read are `404 not-found` with `what` `route`, a fault of a route is `500 internal`, another status `about:blank`.
+// Source of truth: "Every error is `application/problem+json`", the row `not-found` and "An error of HTTP itself"
 // (docs/spec/api.md#errors).
 #[tokio::test]
 async fn errors_of_the_router() {
@@ -815,6 +832,12 @@ async fn errors_of_the_router() {
             404,
             "/docs/problems#not-found",
         ),
+        ("/v1/probe/nothing", 404, "/docs/problems#not-found"),
+        (
+            "/v1/relays/wss/EXAMPLE.com",
+            404,
+            "/docs/problems#not-found",
+        ),
         ("/v1/probe/fault", 500, "/docs/problems#internal"),
         ("/v1/probe/conflict", 409, "about:blank"),
     ] {
@@ -825,6 +848,8 @@ async fn errors_of_the_router() {
             (status, &json!(kind), &json!(status)),
             "{target}: {doc}"
         );
+        let what = (status == 404).then(|| json!("route"));
+        assert_eq!(doc.get("what"), what.as_ref(), "{target}: {doc}");
         assert_eq!(
             answer.header("content-type"),
             Some("application/problem+json"),

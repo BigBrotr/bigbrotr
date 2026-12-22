@@ -19,7 +19,7 @@
     "source": "event"
   },
   "refused": {
-    "window": "7d",
+    "last": "7d",
     "count": 0,
     "last_ms": null,
     "paused_until_ms": null,
@@ -28,7 +28,7 @@
     "answer": null
   },
   "limited": {
-    "window": "24h",
+    "last": "24h",
     "count": 0,
     "answer": null
   },
@@ -41,7 +41,7 @@
     "host_ceiling_per_h": 60
   },
   "live": {
-    "socket": "live",
+    "socket": "connected",
     "sockets": {
       "live": 1,
       "history": 1
@@ -49,12 +49,12 @@
     "session": 4118022,
     "since_ms": 1796790000000
   },
-  "copies": {
-    "d1": 544918,
+  "received": {
+    "last_24h": 544918,
     "total": 1733207,
     "rejected": 0,
     "announced": {
-      "d1": 0,
+      "last_24h": 0,
       "total": 9104331
     }
   },
@@ -151,10 +151,10 @@
     77
   ],
   "latency": {
-    "window": "24h",
+    "last": "24h",
     "checks": 48,
-    "open_ms_p50": 188,
-    "read_ms_p50": 240,
+    "open_p50_ms": 188,
+    "read_p50_ms": 240,
     "vantage": {
       "families": [
         "v4",
@@ -173,12 +173,12 @@
       "failed": 0,
       "refused": 0,
       "unknown": 3,
-      "open_ms_p50": 186,
-      "read_ms_p50": 238
+      "open_p50_ms": 186,
+      "read_p50_ms": 238
     }
   ],
   "open_success": {
-    "window": "7d",
+    "last": "7d",
     "attempted": 336,
     "ok": 331,
     "limited": 2,
@@ -187,7 +187,7 @@
   },
   "collection": {
     "events_30d": 38204117,
-    "seen_only_here": {
+    "seen_on_no_other": {
       "month": "2026-11",
       "events": 152816,
       "share": 0.004,
@@ -198,7 +198,7 @@
       },
       "relays_covered": 1294,
       "relays_collected": 1482,
-      "weighted_ratio": 0.91,
+      "weighted_share": 0.91,
       "low_coverage": false
     },
     "removals": {
@@ -213,8 +213,8 @@
       "unexplained_share": 0.000092
     },
     "history": {
-      "from": 1609459200,
-      "covered_ratio": 0.98,
+      "t_from": 1609459200,
+      "covered_share": 0.98,
       "last_status": "ok"
     },
     "days": [

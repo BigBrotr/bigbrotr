@@ -20,7 +20,7 @@ pub struct EventDoc {
     pub level: Stored,
     pub verified: Verified,
     /// The insert day of the first copy, `YYYY-MM-DD`.
-    pub ins: String,
+    pub insert_day: String,
     pub provenance: Provenance,
     /// Null with provenance `off`.
     pub sightings: Option<SightingCounts>,
@@ -42,12 +42,15 @@ pub struct EventDoc {
 /// The seven fields of NIP-01, hex in lower case; `lean` has `content` null, `meta` also `tags` and `sig`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventBody {
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub id: String,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub pubkey: String,
     pub created_at: u64,
     pub kind: u16,
     pub tags: Option<Vec<Vec<String>>>,
     pub content: Option<String>,
+    #[schemars(regex(pattern = "^[0-9a-f]{128}$"))]
     pub sig: Option<String>,
 }
 
@@ -106,11 +109,11 @@ pub struct EventPresence {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Marks {
     /// A kind 5 by the same author targets it.
-    pub deleted: Option<bool>,
+    pub deletion_requested: Option<bool>,
     /// A NIP-40 `expiration` in the past.
     pub expired: Option<bool>,
     /// A kind 62 of the author covers it.
-    pub vanished: Option<bool>,
+    pub vanish_requested: Option<bool>,
     /// A newer version of a replaceable or addressable event exists.
     pub replaced: bool,
 }
@@ -250,7 +253,7 @@ pub enum Proof {
     },
     Retention {
         retention: RetentionProof,
-        /// Null when the relay never served the event: it is then `absent` but not `stopped`.
+        /// Null when the relay never served the event: it is then `absent` but not `gone`.
         served_before: Option<ServedBefore>,
     },
 }

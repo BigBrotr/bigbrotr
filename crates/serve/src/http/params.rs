@@ -55,7 +55,6 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
 /// `400 invalid-filter` on one parameter.
 fn refused(field: &str, reason: &str) -> ReadError {
     ReadError::InvalidFilter {
-        status: 400,
         errors: vec![ProblemField::new(field, reason.to_owned())],
     }
 }
@@ -165,10 +164,9 @@ mod tests {
 
     fn errors(query: &str) -> Vec<(String, String)> {
         match parsed(query) {
-            Err(ReadError::InvalidFilter {
-                status: 400,
-                errors,
-            }) => errors.into_iter().map(|e| (e.field, e.reason)).collect(),
+            Err(ReadError::InvalidFilter { errors }) => {
+                errors.into_iter().map(|e| (e.field, e.reason)).collect()
+            }
             other => panic!("{query}: {other:?}"),
         }
     }

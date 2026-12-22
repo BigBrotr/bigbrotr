@@ -1,5 +1,5 @@
 //! The presence summary of one event (docs/spec/api.md#presence): the four words, which add up to the collected
-//! relays; `unknown` split by its five reasons; `stopped` split by removal cause. A summary whose counts do not add up
+//! relays; `unknown` split by its five reasons; `gone` split by removal cause. A summary whose counts do not add up
 //! is never built and never read.
 
 use std::fmt;
@@ -18,10 +18,10 @@ pub struct PresenceCounts {
     pub absent: u64,
     /// The relays among `absent` whose proof is a removal after they served the event; null before the audit
     /// (v0.5).
-    pub stopped: Option<u64>,
+    pub gone: Option<u64>,
     pub unknown: u64,
-    /// `stopped` by removal cause; null with `stopped`.
-    pub stopped_by_cause: Option<StoppedByCause>,
+    /// `gone` by removal cause; null with `gone`.
+    pub gone_by_cause: Option<GoneByCause>,
     pub unknown_by_reason: UnknownByReason,
 }
 
@@ -62,9 +62,9 @@ impl TryFrom<PresenceCounts> for Presence {
             r.removed,
         ];
         add_up("unknown_by_reason", "unknown", c.unknown, &reasons)?;
-        match (c.stopped, &c.stopped_by_cause) {
+        match (c.gone, &c.gone_by_cause) {
             (None, None) => {}
-            (Some(stopped), Some(s)) => {
+            (Some(gone), Some(s)) => {
                 let causes = [
                     s.retention,
                     s.superseded,
@@ -72,7 +72,7 @@ impl TryFrom<PresenceCounts> for Presence {
                     s.expired,
                     s.unexplained,
                 ];
-                add_up("stopped_by_cause", "stopped", stopped, &causes)?;
+                add_up("gone_by_cause", "gone", gone, &causes)?;
             }
             // The audit gives both or neither.
             _ => return Err(CountError::OneNull),
@@ -98,7 +98,7 @@ pub struct UnknownByReason {
 
 /// The removal causes of docs/spec/statistics.md#removal-causes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct StoppedByCause {
+pub struct GoneByCause {
     pub retention: u64,
     pub superseded: u64,
     pub deleted: u64,
@@ -194,7 +194,7 @@ pub enum CountError {
         /// `None`: the sum is past u64.
         sum: Option<u64>,
     },
-    /// One of `stopped` and `stopped_by_cause` is null and the other is not.
+    /// One of `gone` and `gone_by_cause` is null and the other is not.
     OneNull,
 }
 
@@ -214,7 +214,7 @@ impl fmt::Display for CountError {
                 ),
             },
             CountError::OneNull => {
-                f.write_str("stopped and stopped_by_cause are both null or both counts")
+                f.write_str("gone and gone_by_cause are both null or both counts")
             }
         }
     }

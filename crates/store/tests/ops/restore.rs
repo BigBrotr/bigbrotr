@@ -22,6 +22,7 @@ use bigbrotr_store::ops::{Facts, Hooks, Marks, OpsCmd, OpsReport, doctor};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
+use serde_json::Value;
 
 use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
 use super::governor::with_go_ahead;
@@ -660,8 +661,8 @@ async fn refuses_non_empty() {
 // after `sightings` was copied and before `events`: restore removes it, counts it in `orphans_removed`, and marks its
 // insert day for each of the four locators; an event without a sighting on a later insert day whose provenance was
 // `off` stays, and `doctor` leaves that day out: it counts 0 `events_without_sighting` and exits 0. Source of truth:
-// the two events planted here in the pause of the backup, the `off` row planted with them, and the cut (`epoch.ins` of
-// the manifest).
+// the two events planted here in the pause of the backup, the `off` row planted with them, and the cut
+// (`epoch.insert_day` of the manifest).
 //
 // Property: the PostgreSQL files are older than the ClickHouse pieces: a relay and a session written into ClickHouse
 // after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the next relay
@@ -728,7 +729,7 @@ async fn rows_written_during_the_backup() {
     .await
     .unwrap();
     let m = manifest(&target, &backup.id).await;
-    assert_eq!(m.epoch.ins, Some(cut));
+    assert_eq!(m.epoch.insert_day, Some(cut));
     let b = TempDb::unmigrated().await;
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
@@ -859,6 +860,82 @@ async fn rows_written_during_the_backup() {
         (0, 0),
         "{inv:?}"
     );
+    clean(&target).await;
+}
+
+// Property: `doctor --json` writes the start of the newest backup, the newest failed proof and the snapshot of the parts
+// as integers of milliseconds, each `null` or absent before there is one; `BACKUP.json` writes the insert day of the last
+// epoch as a date, `null` before the first epoch, and `restore` takes that backup and cuts at that day. A manifest whose
+// day is a number, or no date, is no manifest. Source of truth: docs/spec/README.md#vocabulary ("local instant",
+// "insert day"), the start given to the backup, the times read here from the rows of `backup_proof` and
+// `part_snapshot`, and 2026-12-09, the day of the epoch that `record` writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn times_and_days_of_the_vocabulary() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let store = a.store();
+    let doctored = async || -> Value {
+        let args = doctor::Args {
+            target: Some(Ok(super::backup::target(&a).await)),
+            ..doctor::Args::waiting(Duration::ZERO)
+        };
+        let doc = doctor::run_with(store, args).await.unwrap();
+        serde_json::from_str(&super::json(&OpsReport::Doctor(Box::new(doc)))).unwrap()
+    };
+    let doc = doctored().await;
+    assert_eq!(doc["backup"]["last_ok_ms"], Value::Null, "{doc}");
+    assert_eq!(doc["backup"]["verify"]["last_failure_ms"], Value::Null);
+    assert_eq!(doc.get("parts"), None);
+
+    let at = start();
+    let backup = run(store, &target, plan(at)).await.unwrap();
+    super::doctor::snapshot(&a).await;
+    let times = a
+        .postgres()
+        .query_one(
+            "WITH failed AS (INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result) \
+               VALUES ('events', '202411', 'x', 'pieces/events/202411/x', 1, '2026-12-10 11:12:13.456Z', 'fail') \
+               RETURNING proven_at) \
+             SELECT (extract(epoch FROM proven_at) * 1000)::bigint, \
+               (SELECT (extract(epoch FROM max(at)) * 1000)::bigint FROM part_snapshot) FROM failed",
+            &[],
+        )
+        .await
+        .unwrap();
+    let doc = doctored().await;
+    assert_eq!(doc["backup"]["last_ok_ms"], at.div_euclid(60) * 60_000);
+    assert_eq!(times.get::<_, i64>(0), 1_796_901_133_456);
+    assert_eq!(
+        doc["backup"]["verify"]["last_failure_ms"],
+        1_796_901_133_456i64
+    );
+    assert_eq!(doc["parts"]["snapshot_ms"], times.get::<_, i64>(1));
+
+    let path = format!("backups/{}/BACKUP.json", backup.id);
+    let text = String::from_utf8(target.get(&path).await.unwrap().unwrap()).unwrap();
+    let written: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(written["epoch"]["insert_day"], "2026-12-09");
+    let restored = on_a_new_host(&target, &backup.id).await;
+    assert!(restored.ok, "{restored:?}");
+
+    for (day, reads) in [
+        (serde_json::json!("2026-12-09"), true),
+        (Value::Null, true),
+        (serde_json::json!(20_796), false),
+        (serde_json::json!("2026-12-9"), false),
+        (serde_json::json!("2026-02-29"), false),
+        (serde_json::json!(""), false),
+    ] {
+        let mut other = written.clone();
+        other["epoch"]["insert_day"] = day.clone();
+        let read = serde_json::from_value::<Manifest>(other);
+        assert_eq!(read.is_ok(), reads, "{day}: {read:?}");
+    }
+    let mut earlier = written.clone();
+    let epoch = earlier["epoch"].as_object_mut().unwrap();
+    epoch.remove("insert_day");
+    epoch.insert("ins".into(), 20_796.into());
+    assert!(serde_json::from_value::<Manifest>(earlier).is_err());
     clean(&target).await;
 }
 
