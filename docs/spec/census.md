@@ -976,7 +976,7 @@ The text is built in `net` ([collect.md#user-agent](collect.md#user-agent)): the
 | `User-Agent` | software, version, operators page | the same, and the contact |
 | AUTH (only with `auth = "on"`) | the identity npub | the same npub |
 | NIP-66 events (only with publishing on) | signed by the identity npub; a kind 0 with no `name`, which says what the key is ([nip66.md#monitor-identity](nip66.md#monitor-identity)) | the same, and a kind 0 of that npub with `name`, `nip05`, and an `about` that names BigBrotr, the operators page and the contact |
-| `config check` | `relays see: bigbrotr 0.5.0, no operator contact` | `relays see: bigbrotr 0.5.0, contact mailto:relays@example.org` |
+| the line `relays see` of `config check` | `bigbrotr/0.5.0 (+https://bigbrotr.com/operators), no operator contact` | `bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:relays@example.org)` |
 
 No name is ever invented for the user (P12): without `[identity] name`, the kind 0 has no `name`.
 
