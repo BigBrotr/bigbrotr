@@ -118,6 +118,10 @@ pub enum Error {
     PruneRefused { reason: String, fix: String },
     /// A prune action holds the advisory lock `prune` in another process (docs/spec/data.md#prune-restart).
     PruneRunning { detail: String },
+    /// A prune by kind, author or id, or `--to`, has no room for its next partition (docs/spec/data.md#prune,
+    /// "Rewrites under a full disk"): refused before step 0 with no row, or stopped between two partitions with its row
+    /// `running`. `detail` says which and the state left; `fix` is the way on.
+    PruneNoRoom { detail: String, fix: String },
     /// A query with the id of `table` of the form `form` (`chain` of collect, `census` of the census) still runs
     /// (ClickHouse code 216): an insert of an earlier process that the engine did not stop in 60 s, an earlier insert of
     /// this writer after a lost connection, or a query of another user. It holds no engine text, which holds the id and
@@ -172,6 +176,7 @@ impl Error {
             | Error::EpochInFlight { .. }
             | Error::BackupFailed { .. }
             | Error::PruneRunning { .. }
+            | Error::PruneNoRoom { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
             | Error::ProvenanceOffRow { .. }
@@ -221,6 +226,7 @@ impl fmt::Display for Error {
             Error::BackupFailed { detail, .. } => f.write_str(detail),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
             Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
+            Error::PruneNoRoom { detail, .. } => f.write_str(detail),
             Error::ChainHeld { table, form } => write!(
                 f,
                 "clickhouse: a query with the {form} id of {table} still runs and was not stopped"
@@ -261,6 +267,7 @@ impl std::error::Error for Error {
             | Error::BackupFailed { .. }
             | Error::PruneRefused { .. }
             | Error::PruneRunning { .. }
+            | Error::PruneNoRoom { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
             | Error::MigrateRefused { .. }

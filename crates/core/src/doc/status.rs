@@ -9,6 +9,8 @@
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
+use super::RankSurface;
+
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
 /// `#[schemars(required)]` drops its `null`; the key of a value not read stays, so the schema requires it as `T` or
 /// `null` (the `DECISIONS.md` row of "not read").
@@ -101,6 +103,8 @@ pub enum SetupId {
     Notify,
     /// No `heartbeat_url`.
     Heartbeat,
+    /// No `[rank] seeds` (v0.10).
+    Ranking,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -272,7 +276,7 @@ pub struct RankRun {
     /// The newest converged run; null when there is none.
     pub in_force: Option<u64>,
     /// The word of `surfaces.rank` of `bigbrotr.meta/1`.
-    pub state: String,
+    pub state: RankSurface,
 }
 
 /// Relay counts by what collect does with them (docs/spec/api.md#res-status).

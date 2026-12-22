@@ -1,8 +1,8 @@
 //! The statistics documents (docs/spec/api.md#res-stats), one per question: `bigbrotr.stats.<question>/1`. Each
 //! carries the keys of [`Answer`] (how complete its tables are, the cut and the `cite` line); a document whose
 //! numbers depend on what was asked carries its coverage, one item per month (docs/spec/api.md#denominators). The
-//! analytics documents of v0.8 carry beside their rows the words of their section: `meaning`, `params` and, for
-//! `selective-absence`, `explanations`.
+//! analytics documents of v0.8 and the documents of v0.10 carry beside their rows the words of their section:
+//! `meaning`, `params` and, for `selective-absence`, `explanations`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use super::{Missing, MissingWord, sum};
 
-/// The value of `meaning` of one v0.8 document: the sentence of its section that says what the number counts. One
-/// variant, so the sentence is the same in every answer of a release and no other string reads as it.
+/// The value of `meaning` of one v0.8 or v0.10 document: the sentence of its section that says what the number
+/// counts. One variant, so the sentence is the same in every answer of a release and no other string reads as it.
 macro_rules! sentence {
     ($name:ident, $text:literal) => {
         /// The value of `meaning`: the sentence of the section of the table that says what the number counts.
@@ -49,8 +49,10 @@ mod id_checks;
 mod no_holder_left;
 mod overlap;
 mod relay;
+mod relay_reach;
 mod replication;
 mod selective_absence;
+mod zaps;
 
 pub use active_authors::{ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat};
 pub use arrival_spread::{
@@ -76,11 +78,18 @@ pub use overlap::{
     ContentGroups, Form, MonthGroups, NotStored, OverlapDoc, OverlapFormat, OverlapPair,
 };
 pub use relay::{ArrivalDelay, KindMonth, RelayOverlap, StatsRelayDoc, StatsRelayFormat};
+pub use relay_reach::{
+    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning,
+    RelayReachParams,
+};
 pub use replication::{Replication, ReplicationDoc, ReplicationFormat};
 pub use selective_absence::{
     AuthorCell, AuthorCellFields, Explanation, Explanations, SelectiveAbsence, SelectiveAbsenceDoc,
     SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
     SelectiveAbsenceParams, StatedLimit, StatedLimitFields,
+};
+pub use zaps::{
+    Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning,
 };
 
 /// The coverage of one month in the kind-less form: the denominator of the counts of that month.
@@ -117,7 +126,7 @@ pub enum Period {
     Month,
 }
 
-/// `params` of a v0.8 question without read parameters: `{}`.
+/// `params` of a v0.8 or v0.10 question without read parameters: `{}`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoParams {}
 
@@ -236,7 +245,7 @@ impl<R: MonthRow> JsonSchema for NotRecorded<R> {
     }
 }
 
-/// An item of a v0.8 list: its month and, for a counted row, the rest of its key.
+/// An item of a v0.8 or v0.10 list: its month and, for a counted row, the rest of its key.
 pub trait PageItem {
     type Key: Ord;
     /// The month, and the rest of the key; `None` for a month not recorded, which stands for every row of its
@@ -244,8 +253,9 @@ pub trait PageItem {
     fn key(&self) -> (&str, Option<Self::Key>);
 }
 
-/// The items of a v0.8 list: no two have one key, and a month not recorded has no other item, since it stands for
-/// every row of its month. A read that would print a row twice, or a count beside "not recorded", is refused.
+/// The items of a v0.8 or v0.10 list: no two have one key, and a month not recorded has no other item, since it
+/// stands for every row of its month. A read that would print a row twice, or a count beside "not recorded", is
+/// refused.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     try_from = "Vec<I>",
@@ -296,7 +306,7 @@ impl<I: PageItem> TryFrom<Vec<I>> for Items<I> {
     }
 }
 
-/// Numbers of a v0.8 row that do not fit together, with the rule they break.
+/// Numbers of a v0.8 or v0.10 row that do not fit together, with the rule they break.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnalyticsError {
     /// The row: `month relay kind` as far as the row has them.

@@ -30,10 +30,10 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
                 dry_run: true,
                 confirm: None,
                 since: args.since,
-                ..args
+                ..args.clone()
             };
             let plan = OpsCmd::Prune(plan).run(&store).await?;
-            let month = args.before.to_string();
+            let month = args.name();
             let answer = out.ask(
                 |style| render::ops(&plan, style),
                 "Type the month to confirm: ",
