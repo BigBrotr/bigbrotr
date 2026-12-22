@@ -30,7 +30,7 @@ SIZES = re.compile(r"(<!-- sizes -->)(.*?)(<!-- /sizes -->)", re.S)
 SIZE_PAGES = [
     ("index.html", "/", "a token holder"),
     ("home-public.html", "/", "public mode"),
-    ("event.html", "/events/5c8e04b7…", ""),
+    ("event.html", "/events/9d2dc522…", ""),
     ("relay.html", "/relays/wss/relay.damus.io", ""),
     ("relays.html", "/relays", ""),
     ("status.html", "/status", ""),
