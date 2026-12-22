@@ -58,6 +58,19 @@ fn one_per_bucket(rows: &[(i64, i64, u32)]) -> Vec<i64> {
     buckets
 }
 
+/// Waits until each of `relays` opens its live session: its actor read the `EOSE` of the live `REQ`. A replay relay
+/// counts an `EOSE` when it queues it, so a counted one can still be on its way: a clock that the test moves then ends
+/// the 30 s of the answer (a `read` row `fail` `timeout`) or puts it in a later bucket, and a stop leaves it unread.
+async fn live_opened(role: &mut Role, relays: &[RelayId]) {
+    let mut left: BTreeSet<RelayId> = relays.iter().copied().collect();
+    while !left.is_empty() {
+        let s = next(&mut role.saw).await;
+        if s.method == Method::Live && s.status == Status::Open {
+            left.remove(&s.relay);
+        }
+    }
+}
+
 /// The limits of the governor under which one calm tick gives a credit that holds the reservation of a page of a walk
 /// (500 events of 2,500 B): 5% of 64 MiB.
 fn wide() -> governor::Limits {
@@ -335,11 +348,8 @@ async fn collect_rows_are_checks() {
     }
     let (no_host, url, _) = &relays[2];
     role.spawn(*no_host, url);
-    reached("every relay has its live subscription", || async {
-        (0..3).all(|i| net.live_subscriptions(i) == 1)
-    })
-    .await;
     let (first, _, _) = relays[0];
+    live_opened(&mut role, &[first, relays[1].0, *no_host]).await;
     net.kill(0).await;
     reached("the actor of relay 0 waits after a failed dial", || async {
         role.status(first).socket == net_status::Socket::Backoff
@@ -347,15 +357,8 @@ async fn collect_rows_are_checks() {
     })
     .await;
     net.restart(0).await.unwrap();
-    reached("relay 0 reconnected", || async {
-        net.counters(0).upgrades.len() == 2 && net.live_subscriptions(0) == 1
-    })
-    .await;
-    // The live `REQ` and the `REQ` of its gap each get an `EOSE`.
-    reached("the first answer on the second live connection", || async {
-        net.counters(0).eoses >= 2
-    })
-    .await;
+    live_opened(&mut role, &[first]).await;
+    assert_eq!(net.counters(0).upgrades.len(), 2, "relay 0 reconnected");
     // The history socket of relay 1 walks the corpus. The clock of the actors halts 10 s into a bucket and stands
     // there to the stop: the walk and its report fall in that bucket, whose row the stop writes, so no bucket ends
     // between the tick of the stage and a report of the walk. `live_row_of_a_waiting_walk` has the other case.
@@ -714,26 +717,20 @@ async fn read_row_answers() {
             .await,
         );
     }
-    let role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     for (id, url, host) in &relays {
         role.spawn_on(*id, url, *host);
     }
-    reached("every relay has its live subscription", || async {
-        (0..3).all(|i| net.live_subscriptions(i) == 1)
+    live_opened(&mut role, &[relays[0].0, relays[2].0]).await;
+    reached("relay 1 has its live subscription", || async {
+        net.live_subscriptions(1) == 1
     })
     .await;
     net.closed(
         1,
         "auth-required: sign in at https://login.example/x from 198.51.100.7:443",
     );
-    reached("the live session of relay 1 ended", || async {
-        net.live_subscriptions(1) == 0
-    })
-    .await;
-    reached("relays 0 and 2 answered with EOSE", || async {
-        net.counters(0).eoses == 1 && net.counters(2).eoses == 1
-    })
-    .await;
+    role.live(relays[1].0, Status::RefusedAuth).await;
     role.stop().await;
 
     let mut read = Vec::new();
@@ -810,14 +807,11 @@ async fn live_row_per_bucket() {
     }
     let b1 = past_bucket();
     let clock = Moved::new(b1 + 10_000);
-    let role = role_on(&db, &clock, calm()).await;
+    let mut role = role_on(&db, &clock, calm()).await;
     for (id, url, host) in &relays {
         role.spawn_on(*id, url, *host);
     }
-    reached("both relays answered their live subscription", || async {
-        (0..2).all(|i| net.live_subscriptions(i) == 1 && net.counters(i).eoses >= 1)
-    })
-    .await;
+    live_opened(&mut role, &[relays[0].0, relays[1].0]).await;
     let (relay, _, host) = relays[0];
     let events = synthetic_at(3, wall_s());
     let stored = |n: u64| {
@@ -907,12 +901,9 @@ async fn live_rows_beside_limits() {
         registered(&db, &format!("ws://r0.replay.test:{}", net.addr(0).port())).await;
     let b1 = past_bucket();
     let clock = Moved::new(b1 + 10_000);
-    let role = role_on(&db, &clock, wide()).await;
+    let mut role = role_on(&db, &clock, wide()).await;
     role.spawn_on(relay, &url, host);
-    reached("the live subscription is answered", || async {
-        net.live_subscriptions(0) == 1 && net.counters(0).eoses >= 1
-    })
-    .await;
+    live_opened(&mut role, &[relay]).await;
     // The credit of the history dial, set here: no governor tick runs in the test, so the load of the engine cannot
     // halve it.
     role.pool.credit().set(64 << 20);
@@ -921,10 +912,12 @@ async fn live_rows_beside_limits() {
         t_to: SYNTHETIC_BASE + 10,
     };
     read_actors(&role.actors)[&relay].history(window, Class::Paged, SessionId(1_000_000), None);
-    reached("the history dial got its 503", || async {
-        net.counters(0).upgrades.len() == 2
+    // The proxy counts an upgrade before it answers it: the clock moves once the actor read the 503.
+    reached("the history dial failed", || async {
+        role.status(relay).failed_run == 1
     })
     .await;
+    assert_eq!(net.counters(0).upgrades.len(), 2);
     next_bucket(&clock, &net, &[0]).await;
     next_bucket(&clock, &net, &[0]).await;
     role.stop().await;
@@ -979,10 +972,12 @@ async fn live_row_of_a_waiting_walk() {
     let (sink, mut reports) = mpsc::channel(512);
     let tap = std::mem::replace(&mut role.tap, sink);
     role.spawn_on(relay, &url, host);
-    reached("the live subscription is answered", || async {
-        role.status(relay).socket == net_status::Socket::Connected && net.counters(0).eoses >= 1
-    })
-    .await;
+    // The live session opens before the clock moves (`live_opened`).
+    let mut kept = Vec::new();
+    while !matches!(kept.last(), Some(Report::SessionOpen(o)) if o.method == Method::Live) {
+        let r = tokio::time::timeout(DEADLINE, reports.recv()).await;
+        kept.push(r.expect("the live session did not open in time").unwrap());
+    }
 
     let walked_ms = b1 + BUCKET_MS - 10_000;
     clock.halt();
@@ -1000,7 +995,6 @@ async fn live_row_of_a_waiting_walk() {
     })
     .await;
 
-    let mut kept = Vec::new();
     {
         let stage = role.stage_in.upgrade().unwrap();
         let places = stage.reserve_many(2).await.unwrap();
