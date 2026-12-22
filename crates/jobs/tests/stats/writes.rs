@@ -223,8 +223,8 @@ async fn write_relay_span_swap() {
 // Property: `relay_declared` counts, per canonical relay, the pairs and the authors of `author_relay`, and those whose
 // current kind 10002 lists the relay with any marker: an aggregator that holds events of authors who do not list it has
 // a lower share than the relay that they list; a list that names the alias counts for the relay; an older list, and an
-// author with a list and no event, count for nothing. A day of `author_relay` that is there twice counts once. Source of truth: the counts written here, and the direct query
-// over `events` and `sightings`.
+// author with a list and no event, count for nothing. A day of `author_relay` that is there twice counts once. Source of
+// truth: the counts written here, and the direct query over `events` and `sightings`.
 #[tokio::test]
 async fn relay_declared_equals_direct() {
     let rig = Rig::new().await;

@@ -1621,8 +1621,9 @@ mod tests {
     // its hash is that of the `[collect]` table with every key at its value or default: the same for two files that
     // differ only in order, comments and keys written at their default, another when one value changes. Hostile: one
     // rule as a bare key in one file and a quoted key in the other. `since` is the first second that the window asks:
-    // a duration back from the day of the start, 0 for `all`, the largest number for `none`. Source of truth: the JSON text and the sha256 of
-    // docs/spec/data.md#small-record, written here by hand from the defaults of docs/spec/config.md#collect.
+    // a duration back from the day of the start, 0 for `all`, the largest number for `none`. Source of truth: the JSON
+    // text and the sha256 of docs/spec/data.md#small-record, written here by hand from the defaults of
+    // docs/spec/config.md#collect.
     #[test]
     fn config_log_row_is_normalized() {
         let short = "[collect]\nrelays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]\nprovenance = \"off\"\n\

@@ -1347,7 +1347,7 @@ async fn restored_installation_needs_no_pre_backup() {
         })
     };
     db.clickhouse()
-        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}')")
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)")
         .execute()
         .await
         .unwrap();
