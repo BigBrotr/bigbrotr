@@ -11,6 +11,7 @@ mod no_trail;
 mod overflow;
 mod pg;
 mod presence;
+mod public;
 mod reader;
 mod relay_status;
 mod role_status;

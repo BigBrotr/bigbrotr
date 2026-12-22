@@ -1,6 +1,7 @@
 -- online
 -- The whole ClickHouse schema (docs/spec/data.md#fold): the record tables and the locators, the relay map, the
--- census record, the statistics tables, the SQL users with their grants, the limits of reader, and the views of bb.
+-- census record, the statistics tables, the SQL users with their grants, the limits of the two readers, and the
+-- views of bb.
 -- Until the tag 0.10.0 a schema change edits this file in place, with the DDL of docs/spec/ and SCHEMA.md: no second
 -- file, and no ALTER TABLE, DROP or RENAME. migrate refuses a database that an earlier content of this file made, and
 -- it is built again.
@@ -9,8 +10,8 @@
 -- source query of the dictionary reads the table of its own database. The views go to bb, which in a test database D
 -- is D itself with the prefix bb_ (D.bb_event), so that the drop of D removes them and their grants.
 -- {password:String} is the password of the engine URL; the user step of migrate then sets the one of each secret
--- file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host: migrate writes it into the text,
--- because the engine takes no query parameter in a SETTINGS clause.
+-- file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host, {public_threads:UInt64} half of
+-- that: migrate writes both into the text, because the engine takes no query parameter in a SETTINGS clause.
 -- Each statement is safe to run again: ClickHouse has no transaction, so a migrate that stopped half way runs the
 -- whole file again on its next start. The users, the settings profiles, the resource and the workloads belong to the
 -- whole server, and every test database runs this file on the shared engines: each of their statements gives its
@@ -868,8 +869,8 @@ GRANT INSERT ON certs TO census;
 GRANT INSERT ON ip_info TO census;
 GRANT INSERT ON alias_tests TO census;
 
--- The read-only SQL surface: the database bb, the CPU workloads, the user reader with its two settings profiles,
--- and the views (docs/spec/api.md#sql-limits, docs/spec/data.md#views, docs/spec/data.md#presence).
+-- The read-only SQL surface: the database bb, the CPU workloads, the users reader and reader_public with their
+-- settings profiles, and the views (docs/spec/api.md#sql-limits, docs/spec/data.md#views, docs/spec/data.md#presence).
 
 CREATE DATABASE IF NOT EXISTS bb;
 
@@ -881,6 +882,7 @@ CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
 CREATE OR REPLACE WORKLOAD all;
 CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};
 CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
+CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = {public_threads:UInt64};
 
 -- readonly = 2 lets a query set every setting that has no constraint: each setting that would pass a limit is CONST
 -- (docs/spec/api.md#sql-limits). A profile is created empty when it is missing and then set whole, so a server with
@@ -928,6 +930,41 @@ ALTER USER reader SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes';
 GRANT SELECT ON bigbrotr.* TO reader;
 GRANT SELECT ON bb.* TO reader;
 GRANT dictGet ON bigbrotr.canon TO reader;
+
+-- The anonymous reader: serve reads as it for every request with no token, and sends no setting. The whole budget is
+-- here, so the engine refuses a read over it whatever serve estimated. readonly = 1 refuses every setting of a query,
+-- also one with no CONST.
+CREATE SETTINGS PROFILE IF NOT EXISTS bb_public;
+ALTER SETTINGS PROFILE bb_public SETTINGS
+    readonly = 1,                              -- SELECT only; no query may change a setting
+    max_rows_to_read = 20000000 CONST,         -- the anonymous budget (start values)
+    max_execution_time = 5 CONST,
+    max_memory_usage = 1000000000 CONST,
+    max_threads = 2 CONST,
+    max_concurrent_queries_for_user = 8,       -- the anonymous slots (start value)
+    max_result_bytes = 100000000 CONST,
+    read_overflow_mode = 'throw' CONST,        -- the 11 modes of bb_reader_modes
+    read_overflow_mode_leaf = 'throw' CONST,
+    timeout_overflow_mode = 'throw' CONST,
+    timeout_overflow_mode_leaf = 'throw' CONST,
+    result_overflow_mode = 'throw' CONST,
+    sort_overflow_mode = 'throw' CONST,
+    group_by_overflow_mode = 'throw' CONST,
+    distinct_overflow_mode = 'throw' CONST,
+    set_overflow_mode = 'throw' CONST,
+    join_overflow_mode = 'throw' CONST,
+    transfer_overflow_mode = 'throw' CONST,
+    use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows
+    use_skip_indexes_if_final = 1 CONST,
+    use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
+    workload = 'reads_public' CONST;
+CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {password:String};
+ALTER USER reader_public SETTINGS PROFILE 'bb_public';
+
+-- The core reads the raw tables and the views for an anonymous request too.
+GRANT SELECT ON bigbrotr.* TO reader_public;
+GRANT SELECT ON bb.* TO reader_public;
+GRANT dictGet ON bigbrotr.canon TO reader_public;
 
 -- Scan views. Each merges with FINAL per partition, so its memory is bounded by the largest month
 -- (docs/spec/data.md#exact-counts). A filter on a hex column reads every row the view covers: give a kind and a

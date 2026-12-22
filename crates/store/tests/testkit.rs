@@ -441,6 +441,7 @@ async fn drop_leaves_nothing_of_its_name() {
         beside.postgres().batch_execute(&sql).await.unwrap();
     }
     let before = named(&beside, beside.name()).await;
+    let users = ["collect", "census", "reader", "reader_public"];
     let mut made: Vec<String> = ["", "_verify", "_piece"]
         .iter()
         .flat_map(|s| {
@@ -449,10 +450,11 @@ async fn drop_leaves_nothing_of_its_name() {
                 format!("postgres {name}{s}"),
             ]
         })
-        .chain(["collect", "census", "reader"].map(|role| format!("user {name}_{role}")))
-        .chain(["collect", "census", "reader"].map(|r| format!("grant on {name} to {name}_{r}")))
+        .chain(users.map(|role| format!("user {name}_{role}")))
+        .chain(users.map(|r| format!("grant on {name} to {name}_{r}")))
         .chain([
             format!("grant on {name} to reader"),
+            format!("grant on {name} to reader_public"),
             format!("grant on {name}_verify to census"),
             format!("grant on {name}_piece to census"),
         ])

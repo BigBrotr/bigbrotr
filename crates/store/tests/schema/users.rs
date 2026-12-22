@@ -1014,13 +1014,13 @@ async fn migrate_and_users(url: &str, db: &TempDb, dir: &Path) {
     set_users(&store, dir, &USERS, None).await.unwrap();
 }
 
-// Property: after a power loss at any point of `migrate`, the next start leaves collect, census and reader with their
-// passwords, grants and profiles, with nothing to type, and a start with nothing to repair changes none of them
+// Property: after a power loss at any point of `migrate`, the next start leaves each user of `USERS` with its
+// password, grants and profiles, with nothing to type, and a start with nothing to repair changes none of them
 // (docs/spec/deploy.md#power-loss, #1969). Hostile, on the stopped server: the file of reader emptied (0 bytes), as
 // ClickHouse 26.8 leaves a user that it rewrote with no fsync: every statement on reader then fails with code 515;
 // census, collect's grants and the profile bb_reader_modes gone (by SQL before the stop, as a list or a file taken
 // back to its state before them); the file of the workload reads_operator gone. Restricted: a new password of census
-// in its file at the same start; its old password is refused after it. Sources of truth: the users, grants, profiles,
+// and of reader_public in its file at the same start; the old one is refused after it. Sources of truth: the users, grants, profiles,
 // resource and workloads as the admin user read them after the first start, and the logins that the engine accepts or
 // refuses. On a server of its own: the shared one has every test on these users.
 #[tokio::test]
@@ -1065,6 +1065,7 @@ async fn user_step_repairs_after_a_power_loss() {
          && rm workload/workload_reads_operator.sql",
     );
     secret_file(&dir, "ch_census", b"census-2\n", 0o600);
+    secret_file(&dir, "ch_reader_public", b"reader_public-2\n", 0o600);
     let url = own.url();
     let damaged = login_at(&url, "reader", "reader-1").await;
     assert!(
@@ -1077,13 +1078,18 @@ async fn user_step_repairs_after_a_power_loss() {
         ("collect", "collect-1"),
         ("census", "census-2"),
         ("reader", "reader-1"),
+        ("reader_public", "reader_public-2"),
     ] {
         assert_eq!(login_at(&url, user, password).await, None, "{user}");
     }
-    assert!(
-        login_at(&url, "census", "census-1").await.is_some(),
-        "the old password of census"
-    );
+    for user in ["census", "reader_public"] {
+        let old = login_at(&url, user, &format!("{user}-1")).await;
+        assert!(
+            old.as_ref()
+                .is_some_and(|e| e.contains("AUTHENTICATION_FAILED")),
+            "the old password of {user}: {old:?}"
+        );
+    }
 }
 
 /// Gives each object of the whole server another definition, as an earlier content of the schema file could have:

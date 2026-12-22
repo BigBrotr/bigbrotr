@@ -53,8 +53,9 @@ pub struct TempDb {
     pg_admin: tokio_postgres::Config,
     /// The PostgreSQL URL of the admin user as given: `postgres_url` names this database in it.
     pg_url: String,
-    /// The reader of the test, made at the first call of `TempDb::reader`.
+    /// The readers of the test, each made at the first call of `TempDb::reader` or `TempDb::reader_public`.
     reader: tokio::sync::OnceCell<String>,
+    reader_public: tokio::sync::OnceCell<String>,
     /// Whether the pair was made with `migrate`: then it has the users of `OWN` for itself, and it can have a reader,
     /// which takes the settings profiles that `migrate` makes.
     migrated: bool,
@@ -195,6 +196,7 @@ impl TempDb {
             pg_admin,
             pg_url,
             reader: tokio::sync::OnceCell::new(),
+            reader_public: tokio::sync::OnceCell::new(),
             migrated: false,
             shared: false,
         }
@@ -362,15 +364,22 @@ impl TempDb {
     /// the schema file makes for the whole server. On an unmigrated pair it would be made only where an earlier
     /// test had migrated, and on a fresh engine its `ALTER USER ... SETTINGS PROFILE` fails with code 180 (`THERE_IS_NO_PROFILE`).
     pub async fn reader(&self) -> String {
+        self.reader_of(&self.reader, "reader").await
+    }
+
+    /// The anonymous reader of this test, the user `<database>_reader_public`: what `TempDb::reader` is to `reader`,
+    /// it is to `reader_public`, with the profile `bb_public` and 8 query slots of its own.
+    pub async fn reader_public(&self) -> String {
+        self.reader_of(&self.reader_public, "reader_public").await
+    }
+
+    async fn reader_of(&self, made: &tokio::sync::OnceCell<String>, role: &str) -> String {
         assert!(
             self.migrated,
-            "the reader of {} needs a migrated pair (TempDb::new)",
+            "the {role} of {} needs a migrated pair (TempDb::new)",
             self.name
         );
-        self.reader
-            .get_or_init(|| self.make_user("reader"))
-            .await
-            .clone()
+        made.get_or_init(|| self.make_user(role)).await.clone()
     }
 
     /// Makes the user `<database>_<role>` by the statements of the ClickHouse migrations that make the user `role`, in
@@ -882,7 +891,7 @@ fn pair_of_database(name: &str) -> Option<&str> {
 
 /// The pair of a user that a pair has for itself.
 fn pair_of_user(name: &str) -> Option<&str> {
-    pair(name, &["_collect", "_census", "_reader"])
+    pair(name, &["_collect", "_census", "_reader", "_reader_public"])
 }
 
 /// The `t_<unix>_<hex>` in `name`, when `name` as a whole is that with one of `suffixes`: 10 digits, the unix seconds

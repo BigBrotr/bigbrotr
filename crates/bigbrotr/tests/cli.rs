@@ -303,12 +303,12 @@ const MARKER: &str = "s3cret-marker";
 // exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations (which set the password
 // of reader to the one of the engine URL), then exits 2 with a `config` problem that names `<dir>/ch_census` and says
 // that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link
-// to that file, and an empty file (hostile), each named by its rule and with no byte of the file in any output; and
-// without BIGBROTR_SECRETS_DIR the folder is /run/secrets. With every file (`ch_reader` a link to a file of mode 0600)
+// to that file, and an empty file (hostile), each named by its rule and with no byte of the file in any output, and
+// with `ch_reader_public` missing; and without BIGBROTR_SECRETS_DIR the folder is /run/secrets. With every file (`ch_reader` a link to a file of mode 0600)
 // it exits 0 with nothing on stderr, and once more with nothing pending: each run sets the password of each user once,
-// and collect, census and reader log in with the password of their file. Restricted: after the step each user has the
+// and collect, census, reader and reader_public log in with the password of their file. Restricted: after the step each user has the
 // grants of docs/spec/code.md#roles and no more: collect inserts into checks and not into relay_state_log, census into
-// checks and not into events, reader reads and inserts nothing, and none creates a user. Sources of truth:
+// checks and not into events, reader and reader_public read and insert nothing, and none creates a user. Sources of truth:
 // docs/spec/deploy.md#secrets (the step, `ALTER USER … IDENTIFIED`, "at every start"), docs/spec/cli.md#exit-codes
 // (2), the ledger of migrate, ClickHouse's own system.query_log of this database, the migration files, and the logins
 // and grants that the engine enforces. Each valid file holds the password that the shared engine already gives the
@@ -394,6 +394,10 @@ async fn migrate_sets_each_user_from_its_file() {
     refused(&env[..2], "/run/secrets/ch_collect", "missing");
 
     secrets.file("ch_census", &password_line(&db), 0o600);
+    let public = format!("{}/ch_reader_public", secrets.dir());
+    std::fs::remove_file(&public).unwrap();
+    refused(&env, &public, "missing");
+    secrets.file("ch_reader_public", &password_line(&db), 0o600);
     secrets.file("real_reader", &password_line(&db), 0o600);
     secrets.link("ch_reader", "real_reader");
     for run in ["the first", "nothing pending"] {
@@ -416,7 +420,9 @@ async fn migrate_sets_each_user_from_its_file() {
     let create_user = format!("CREATE USER `{probe}`");
     let checks =
         "INSERT INTO checks (type, host, relay, at, status) VALUES ('open', 1, 1, now64(3), 'ok')";
-    let grants: [(&str, &[&str], &[&str]); 3] = [
+    let config = "INSERT INTO config_log (at, config_hash, provenance, levels) \
+                  VALUES (now64(3), repeat('a', 32), 'all', '{}')";
+    let grants: [(&str, &[&str], &[&str]); 4] = [
         (
             "collect",
             &[checks],
@@ -433,11 +439,12 @@ async fn migrate_sets_each_user_from_its_file() {
         (
             "reader",
             &["SELECT count() FROM config_log"],
-            &[
-                "INSERT INTO config_log (at, config_hash, provenance, levels) \
-                 VALUES (now64(3), repeat('a', 32), 'all', '{}')",
-                &create_user,
-            ],
+            &[config, &create_user],
+        ),
+        (
+            "reader_public",
+            &["SELECT count() FROM config_log"],
+            &[config, &create_user],
         ),
     ];
     for (user, allowed, denied) in grants {

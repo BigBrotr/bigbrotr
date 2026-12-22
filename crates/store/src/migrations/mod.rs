@@ -500,6 +500,12 @@ async fn apply(store: &Store, todo: &[(Engine, &Migration)]) -> Result<(), Error
     Ok(())
 }
 
+/// The CPU slots of the anonymous reads, the workload `reads_public`: half of the `reads` it is in
+/// (docs/spec/api.md#sql-limits).
+fn public_threads(reads: u64) -> u64 {
+    (reads / 2).max(1)
+}
+
 /// What a ClickHouse statement needs from the engine that runs it: the database of the engine URL, and the
 /// `max_concurrent_threads` of the workload `reads`, half the cores of the host (docs/spec/api.md#sql-limits).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -531,12 +537,17 @@ impl Target {
     /// the file writes `bigbrotr.`, and a test database puts its own name in its place. The views of the database
     /// `bigbrotr` are in the database `bb`; a test database D has no `bb` of its own, so its views are in D with the
     /// prefix `bb_` (`bb.event` is `D.bb_event`, the database `bb` is D), and the drop of D removes them with their
-    /// grants. `{reads_threads:UInt64}` becomes the number: the engine takes no query parameter in `SETTINGS`.
+    /// grants. `{reads_threads:UInt64}` and `{public_threads:UInt64}` become the numbers: the engine takes no query
+    /// parameter in `SETTINGS`.
     pub fn statement(&self, statement: &str) -> String {
         let database = &self.database;
         let text = statement
             .replace("bigbrotr.", &format!("{database}."))
-            .replace("{reads_threads:UInt64}", &self.reads_threads.to_string());
+            .replace("{reads_threads:UInt64}", &self.reads_threads.to_string())
+            .replace(
+                "{public_threads:UInt64}",
+                &public_threads(self.reads_threads).to_string(),
+            );
         if database == "bigbrotr" {
             return text;
         }
@@ -786,15 +797,16 @@ mod tests {
     }
 
     // Property: a statement names the objects of its engine: `bigbrotr.` the database of the URL, `bb` the views,
-    // which a test database keeps in itself with the prefix `bb_`, and `{reads_threads:UInt64}` the number. A name
-    // that only holds the letters bb is left alone. Source of truth: the layout of docs/spec/data.md#conventions
-    // (databases `bigbrotr` and `bb`), read by hand.
+    // which a test database keeps in itself with the prefix `bb_`, `{reads_threads:UInt64}` the number and
+    // `{public_threads:UInt64}` half of it. A name that only holds the letters bb is left alone. Source of truth: the
+    // layout of docs/spec/data.md#conventions (databases `bigbrotr` and `bb`), read by hand.
     #[test]
     fn statement_names_the_views_of_its_database() {
         let sql = "CREATE DATABASE IF NOT EXISTS bb; GRANT SELECT ON bb.* TO reader; \
                    CREATE VIEW bb.event AS SELECT dictGet('bigbrotr.canon', 'c', 1) FROM bigbrotr.events \
                    JOIN bb.relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 'bb'; \
-                   CREATE WORKLOAD reads SETTINGS max_concurrent_threads = {reads_threads:UInt64}";
+                   CREATE WORKLOAD reads SETTINGS max_concurrent_threads = {reads_threads:UInt64}; \
+                   CREATE WORKLOAD reads_public SETTINGS max_concurrent_threads = {public_threads:UInt64}";
         let at = |database: &str| {
             super::Target {
                 database: database.to_owned(),
@@ -802,13 +814,18 @@ mod tests {
             }
             .statement(sql)
         };
-        assert_eq!(at("bigbrotr"), sql.replace("{reads_threads:UInt64}", "14"));
+        assert_eq!(
+            at("bigbrotr"),
+            sql.replace("{reads_threads:UInt64}", "14")
+                .replace("{public_threads:UInt64}", "7")
+        );
         assert_eq!(
             at("t_1_ab"),
             "CREATE DATABASE IF NOT EXISTS t_1_ab; GRANT SELECT ON t_1_ab.bb_* TO reader; \
              CREATE VIEW t_1_ab.bb_event AS SELECT dictGet('t_1_ab.canon', 'c', 1) FROM t_1_ab.events \
              JOIN t_1_ab.bb_relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 't_1_ab'; \
-             CREATE WORKLOAD reads SETTINGS max_concurrent_threads = 14"
+             CREATE WORKLOAD reads SETTINGS max_concurrent_threads = 14; \
+             CREATE WORKLOAD reads_public SETTINGS max_concurrent_threads = 7"
         );
     }
 

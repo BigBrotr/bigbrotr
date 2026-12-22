@@ -1,5 +1,5 @@
-//! The read-only user `reader`, its profile `bb_reader` and the CPU workloads (docs/spec/api.md#sql-limits,
-//! docs/spec/flow.md#reader-limits, docs/spec/security.md).
+//! The read-only users `reader` and `reader_public`, what they cannot do, their profiles and the CPU workloads
+//! (docs/spec/api.md#sql-limits, docs/spec/flow.md#reader-limits, docs/spec/security.md).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,12 @@ use crate::users::{OwnClickHouse, admin, secret_file, secrets};
 
 /// The error of `sql` as `reader` in `db`, or `None` when it runs.
 async fn as_reader(db: &TempDb, sql: &str) -> Option<String> {
-    db.clickhouse_as(&db.reader().await)
+    run_as(db, &db.reader().await, sql).await
+}
+
+/// The error of `sql` as `user` in `db`, or `None` when it runs.
+async fn run_as(db: &TempDb, user: &str, sql: &str) -> Option<String> {
+    db.clickhouse_as(user)
         .query_raw(&fixture::views(db, sql))
         .execute()
         .await
@@ -26,10 +31,12 @@ fn refused(error: Option<&str>, code: &str) -> bool {
     error.is_some_and(|e| e.contains(code))
 }
 
-// Property: reader changes nothing: INSERT, ALTER, DROP and CREATE fail in both its databases, and the record is
-// unchanged after them; it reads the raw tables and the views of its database and no table of another database or of
-// the access system. Source of truth: docs/spec/api.md#sql-limits (readonly = 2; SELECT on bigbrotr.* and bb.*; the
-// READONLY error of its example) and the row count that the admin user reads before and after.
+// Property: reader and reader_public change nothing: INSERT, ALTER, DROP and CREATE fail in both their databases, and
+// the record is unchanged after them; each reads the raw tables and the views of its database and no table of another
+// database or of the access system, no query of another user and no file; and PostgreSQL has no such user. Source of
+// truth: docs/spec/api.md#sql-limits (readonly = 2 and 1; SELECT on bigbrotr.* and bb.*; the READONLY error of its
+// example), docs/spec/data.md#global-objects (PostgreSQL has the one role of the image) and the row count that the
+// admin user reads before and after.
 #[tokio::test]
 async fn reader_cannot_write() {
     let db = TempDb::new().await;
@@ -50,48 +57,79 @@ async fn reader_cannot_write() {
             .unwrap()
     };
     let before = count().await;
-    for sql in [
-        "INSERT INTO bigbrotr.relays (id, url) VALUES (99, 'wss://x.example')",
-        "INSERT INTO bigbrotr.events (kind) VALUES (1)",
-        "ALTER TABLE bigbrotr.events DELETE WHERE 1",
-        "ALTER TABLE bigbrotr.events ADD COLUMN x UInt8",
-        "DROP TABLE bigbrotr.events",
-        "DROP VIEW bb.event",
-        "TRUNCATE TABLE bigbrotr.sightings",
-        "CREATE TABLE bigbrotr.x (a UInt8) ENGINE = Memory",
-        "CREATE VIEW bb.x AS SELECT 1",
-        "CREATE OR REPLACE VIEW bb.event AS SELECT 1 AS id",
-        "SYSTEM RELOAD DICTIONARY bigbrotr.canon",
-        // The password that reader has: a run that the engine wrongly allowed would change nothing for other tests.
-        &format!(
-            "ALTER USER reader IDENTIFIED WITH sha256_password BY '{}'",
-            db.clickhouse_password()
-        ),
-    ] {
-        let e = as_reader(&db, sql).await;
+    let users = [
+        ("reader", db.reader().await),
+        ("reader_public", db.reader_public().await),
+    ];
+    for ((role, user), sql) in users.iter().flat_map(|u| {
+        [
+            "INSERT INTO bigbrotr.relays (id, url) VALUES (99, 'wss://x.example')",
+            "INSERT INTO bigbrotr.events (kind) VALUES (1)",
+            "ALTER TABLE bigbrotr.events DELETE WHERE 1",
+            "ALTER TABLE bigbrotr.events ADD COLUMN x UInt8",
+            "DROP TABLE bigbrotr.events",
+            "DROP VIEW bb.event",
+            "TRUNCATE TABLE bigbrotr.sightings",
+            "CREATE TABLE bigbrotr.x (a UInt8) ENGINE = Memory",
+            "CREATE VIEW bb.x AS SELECT 1",
+            "CREATE OR REPLACE VIEW bb.event AS SELECT 1 AS id",
+            "SYSTEM RELOAD DICTIONARY bigbrotr.canon",
+        ]
+        .map(|sql| (u, sql.to_owned()))
+        // The password that the user has: a run that the engine wrongly allowed would change nothing for other tests.
+        .into_iter()
+        .chain([(
+            u,
+            format!(
+                "ALTER USER {} IDENTIFIED WITH sha256_password BY '{}'",
+                u.0,
+                db.clickhouse_password()
+            ),
+        )])
+    }) {
+        let e = run_as(&db, user, &sql).await;
         assert!(
             refused(e.as_deref(), "READONLY") || refused(e.as_deref(), "ACCESS_DENIED"),
-            "{sql}: {e:?}"
+            "{role}: {sql}: {e:?}"
         );
     }
     assert_eq!(count().await, before);
-    assert_eq!(
-        fixture::rows(&db, "SELECT toString(count()) FROM bb.event").await,
-        ["8"]
-    );
-    assert_eq!(
-        fixture::rows(&db, "SELECT toString(count()) FROM bigbrotr.events FINAL").await,
-        ["8"]
-    );
 
-    for sql in [
-        format!("SELECT count() FROM {}.events", other.name()),
-        "SELECT count() FROM system.users".to_owned(),
-        "SELECT count() FROM system.grants".to_owned(),
-        "SHOW GRANTS FOR collect".to_owned(),
-    ] {
-        let e = as_reader(&db, &sql).await;
-        assert!(refused(e.as_deref(), "ACCESS_DENIED"), "{sql}: {e:?}");
+    for (role, user) in &users {
+        for from in ["bb.event", "bigbrotr.events FINAL"] {
+            let events: u64 = db
+                .clickhouse_as(user)
+                .query(&fixture::views(&db, &format!("SELECT count() FROM {from}")))
+                .fetch_one()
+                .await
+                .unwrap();
+            assert_eq!(events, 8, "{role}: {from}");
+        }
+        for sql in [
+            format!("SELECT count() FROM {}.events", other.name()),
+            "SELECT count() FROM system.users".to_owned(),
+            "SELECT count() FROM system.grants".to_owned(),
+            "SELECT count() FROM system.processes".to_owned(),
+            "SELECT count() FROM system.query_log".to_owned(),
+            "SELECT count() FROM file('x.csv', 'CSV', 'a String')".to_owned(),
+            "SHOW GRANTS FOR collect".to_owned(),
+        ] {
+            let e = run_as(&db, user, &sql).await;
+            assert!(
+                refused(e.as_deref(), "ACCESS_DENIED"),
+                "{role}: {sql}: {e:?}"
+            );
+        }
+        let mut pg: tokio_postgres::Config = db.postgres_url().parse().unwrap();
+        pg.user(*role);
+        let Err(e) = pg.connect(tokio_postgres::NoTls).await else {
+            panic!("{role} logs in to PostgreSQL")
+        };
+        assert_eq!(
+            e.code(),
+            Some(&tokio_postgres::error::SqlState::INVALID_PASSWORD),
+            "{role}: {e:?}"
+        );
     }
 }
 
@@ -106,6 +144,8 @@ async fn reader_cannot_write() {
 // in one allocation: the engine refuses it against the cap of the query, 4000000000 B = 3.73 GiB, before it takes
 // any. So the query holds no memory of the shared engine: the earlier form (arrayResize) held 3 GiB of its 8 GiB for
 // a second, and four of them at once made the engine refuse the queries of every test with its total limit.
+// reader_public has readonly = 1, so every change of a setting is refused, of its budget and of any other, with
+// READONLY and in the same three ways, a lower value too; its budget itself: public::public_budget_is_of_the_engine.
 #[tokio::test]
 async fn reader_cannot_raise_limits() {
     let db = TempDb::new().await;
@@ -194,6 +234,47 @@ async fn reader_cannot_raise_limits() {
     )
     .await;
     assert!(refused(time.as_deref(), "TIMEOUT_EXCEEDED"), "{time:?}");
+
+    let public = db.reader_public().await;
+    for (name, value) in [
+        ("max_memory_usage", "8000000000"),
+        ("max_threads", "16"),
+        ("max_rows_to_read", "0"),
+        ("max_rows_to_read", "1000"),
+        ("max_execution_time", "600"),
+        ("max_result_bytes", "0"),
+        ("max_concurrent_queries_for_user", "1000"),
+        ("read_overflow_mode", "'break'"),
+        ("use_skip_indexes", "0"),
+        ("use_concurrency_control", "0"),
+        ("workload", "'reads_operator'"),
+        ("readonly", "2"),
+    ] {
+        let session = db
+            .clickhouse_as(&public)
+            .with_setting(name, value.trim_matches('\''))
+            .query("SELECT 1")
+            .execute()
+            .await
+            .err()
+            .map(|e| e.to_string());
+        for (how, e) in [
+            (
+                "SETTINGS",
+                run_as(&db, &public, &format!("SELECT 1 SETTINGS {name} = {value}")).await,
+            ),
+            (
+                "SET",
+                run_as(&db, &public, &format!("SET {name} = {value}")).await,
+            ),
+            ("the HTTP parameter", session),
+        ] {
+            assert!(
+                refused(e.as_deref(), "READONLY"),
+                "{how} {name} = {value}: {e:?}"
+            );
+        }
+    }
 }
 
 /// The statements of the schema file that make the user `reader`, with `user` in place of `reader`. Users are global
@@ -371,7 +452,8 @@ async fn reader_logs_in_while_the_file_runs() {
 }
 
 // Property: the reads take at most half the cores of the host, and the operator's reads come first among them: the
-// workload reads has max_concurrent_threads = half the CPUs, and reads_operator is in it. No writer user has a workload,
+// workload reads has max_concurrent_threads = half the CPUs, and in it are reads_operator and, after it, reads_public
+// with half of them. No writer user has a workload,
 // so ClickHouse does not schedule its statements. Source of truth: docs/spec/api.md#sql-limits (the workload tree) and the processors of /proc/cpuinfo of this
 // host, where the engine of compose.yaml runs with no CPU limit: not the max_threads default that migrate reads.
 #[tokio::test]
@@ -385,7 +467,7 @@ async fn workloads_split_the_cores() {
         .count();
     let cpus = u64::try_from(cpus).unwrap();
     let tree: Vec<(String, String, String)> = ch
-        .query("SELECT name, parent, create_query FROM system.workloads WHERE name IN ('all', 'reads', 'reads_operator') ORDER BY name")
+        .query("SELECT name, parent, create_query FROM system.workloads WHERE name IN ('all', 'reads', 'reads_operator', 'reads_public') ORDER BY name")
         .fetch_all()
         .await
         .unwrap();
@@ -410,6 +492,14 @@ async fn workloads_split_the_cores() {
                 "reads".to_owned(),
                 "CREATE WORKLOAD reads_operator IN reads SETTINGS priority = 0".to_owned()
             ),
+            (
+                "reads_public".to_owned(),
+                "reads".to_owned(),
+                format!(
+                    "CREATE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = {}",
+                    (half / 2).max(1)
+                )
+            ),
         ]
     );
     for user in ["collect", "census"] {
@@ -432,42 +522,53 @@ async fn workloads_split_the_cores() {
     );
 }
 
-/// The reader limits as the engine holds them: the memory of one query, of all queries of a reader user and the
-/// concurrency of `bb_reader`, each with its writability, and the workload `reads`.
-type Held = (Vec<(String, String, String)>, String);
+/// The reader limits as the engine holds them: the memory of one query, of all queries of a user and the concurrency
+/// of `bb_reader` and of `bb_public`, each with its writability, and the workloads `reads` and `reads_public`.
+type Held = (Vec<(String, String, String)>, Vec<String>);
 
 async fn held(ch: &clickhouse::Client) -> Held {
     let profile = ch
         .query(
-            "SELECT assumeNotNull(setting_name), assumeNotNull(value), toString(assumeNotNull(writability)) \
+            "SELECT concat(assumeNotNull(profile_name), ' ', assumeNotNull(setting_name)) AS name, \
+             assumeNotNull(value), toString(assumeNotNull(writability)) \
              FROM system.settings_profile_elements \
-             WHERE profile_name = 'bb_reader' AND setting_name IN \
+             WHERE profile_name IN ('bb_reader', 'bb_public') AND setting_name IN \
                ('max_memory_usage', 'max_memory_usage_for_user', 'max_concurrent_queries_for_user') \
-             ORDER BY setting_name",
+             AND writability IS NOT NULL ORDER BY name",
         )
         .fetch_all()
         .await
         .unwrap();
     let workload = ch
-        .query("SELECT create_query FROM system.workloads WHERE name = 'reads'")
-        .fetch_one()
+        .query("SELECT create_query FROM system.workloads WHERE name IN ('reads', 'reads_public') ORDER BY name")
+        .fetch_all()
         .await
         .unwrap();
     (profile, workload)
 }
 
-/// `Held` of the values (memory of one query, of all queries, concurrency, CPU share of reads), written here.
-fn want(query_bytes: u64, user_bytes: u64, queries: u64, threads: u64) -> Held {
+/// `Held` of the values, written here: of `bb_reader` (memory of one query, of all queries, concurrency), of
+/// `bb_public` (memory of one query, of all queries), and the CPU shares of reads and of the anonymous ones in it.
+fn want(reader: (u64, u64, u64), public: (u64, u64), threads: (u64, u64)) -> Held {
     let row = |name: &str, value: u64| (name.to_owned(), value.to_string(), "CONST".to_owned());
     (
         vec![
-            row("max_concurrent_queries_for_user", queries),
-            row("max_memory_usage", query_bytes),
-            row("max_memory_usage_for_user", user_bytes),
+            row("bb_public max_memory_usage", public.0),
+            row("bb_public max_memory_usage_for_user", public.1),
+            row("bb_reader max_concurrent_queries_for_user", reader.2),
+            row("bb_reader max_memory_usage", reader.0),
+            row("bb_reader max_memory_usage_for_user", reader.1),
         ],
-        format!(
-            "CREATE WORKLOAD reads IN `all` SETTINGS priority = 1, max_concurrent_threads = {threads}"
-        ),
+        vec![
+            format!(
+                "CREATE WORKLOAD reads IN `all` SETTINGS priority = 1, max_concurrent_threads = {}",
+                threads.0
+            ),
+            format!(
+                "CREATE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = {}",
+                threads.1
+            ),
+        ],
     )
 }
 
@@ -475,8 +576,9 @@ fn want(query_bytes: u64, user_bytes: u64, queries: u64, threads: u64) -> Held {
 // again, and a start with other values replaces them: at the ClickHouse shares of `memory = "6GB"` (2,388,560,138 B)
 // and `"24GB"` (13,548,560,138 B), with 4 and 28 cores, `system.settings_profile_elements` holds the memory of one
 // query min(4 GB, share / 4), of all queries share / 2 and the concurrency all / 256 MiB from 4 to 16, each CONST,
-// and `system.workloads` the CPU share max(1, cores / 2); the user `reader` then runs with them. A start with no share
-// from the binary leaves the profile and the workload of the schema file. Source of truth: the formulas of
+// for the anonymous queries min(1 GB, share / 8) and share / 8, and `system.workloads` the CPU share max(1, cores / 2)
+// and half of it for the anonymous reads; the users then run with them. A start with no share
+// from the binary leaves the profiles and the workloads of the schema file. Source of truth: the formulas of
 // docs/spec/flow.md#reader-limits and the shares of docs/spec/config.md#shares, worked by hand, against the system
 // tables of the engine and the settings of a reader session. On a server of its own: the profile and the workload are
 // global, and every test of the shared server reads through them (docs/spec/code.md#own-engine, case 1).
@@ -506,11 +608,15 @@ async fn limits_follow_the_machine() {
     };
     let small = 2_388_560_138;
     let large = 13_548_560_138;
+    let small_reader = (597_140_034, 1_194_280_069, 4);
+    let large_reader = (3_387_140_034, 6_774_280_069, 16);
+    let small_public = (298_570_017, 298_570_017);
+    let large_public = (1_000_000_000, 1_693_570_017);
     for (clickhouse_share, cores, values) in [
-        (small, 4, want(597_140_034, 1_194_280_069, 4, 2)),
-        (small, 28, want(597_140_034, 1_194_280_069, 4, 14)),
-        (large, 28, want(3_387_140_034, 6_774_280_069, 16, 14)),
-        (large, 4, want(3_387_140_034, 6_774_280_069, 16, 2)),
+        (small, 4, want(small_reader, small_public, (2, 1))),
+        (small, 28, want(small_reader, small_public, (14, 7))),
+        (large, 28, want(large_reader, large_public, (14, 7))),
+        (large, 4, want(large_reader, large_public, (2, 1))),
     ] {
         start(Some(Machine {
             clickhouse_share,
@@ -523,25 +629,38 @@ async fn limits_follow_the_machine() {
             "share {clickhouse_share}, cores {cores}"
         );
     }
-    let reader = clickhouse::Client::default()
-        .with_url(&url)
-        .with_user("reader")
-        .with_password("reader-1");
-    let session: (u64, u64, u64) = reader
-        .query(
-            "SELECT toUInt64(getSetting('max_memory_usage')), toUInt64(getSetting('max_memory_usage_for_user')), \
-             toUInt64(getSetting('max_concurrent_queries_for_user'))",
-        )
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(session, (3_387_140_034, 6_774_280_069, 16));
+    let session = async |user: &str| -> (u64, u64, u64, u64) {
+        clickhouse::Client::default()
+            .with_url(&url)
+            .with_user(user)
+            .with_password(format!("{user}-1"))
+            .query(
+                "SELECT toUInt64(getSetting('max_memory_usage')), toUInt64(getSetting('max_memory_usage_for_user')), \
+                 toUInt64(getSetting('max_concurrent_queries_for_user')), toUInt64(getSetting('max_rows_to_read'))",
+            )
+            .fetch_one()
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        session("reader").await,
+        (3_387_140_034, 6_774_280_069, 16, 0)
+    );
+    assert_eq!(
+        session("reader_public").await,
+        (1_000_000_000, 1_693_570_017, 8, 20_000_000),
+        "the other settings of bb_public stay"
+    );
 
     // No share: the profile of the file, with no memory of all queries, and the workload of the file, with half the
     // cores of the server (docs/spec/data.md#global-objects).
     start(None).await;
     let file = Target::of(&admin(&url)).await.unwrap().reads_threads;
-    let (mut profile, workload) = want(4_000_000_000, 0, 16, file);
-    profile.retain(|(name, ..)| name != "max_memory_usage_for_user");
+    let (mut profile, workload) = want(
+        (4_000_000_000, 0, 16),
+        (1_000_000_000, 0),
+        (file, (file / 2).max(1)),
+    );
+    profile.retain(|(name, ..)| !name.ends_with("max_memory_usage_for_user"));
     assert_eq!(held(&admin(&url)).await, (profile, workload));
 }
