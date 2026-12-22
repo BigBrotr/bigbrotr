@@ -27,7 +27,8 @@ Checks:
     - the pages hold the current charts (tools/charts.py);
     - the generated files are up to date;
     - every page has a title, the icon, the viewport line and the sheet of signs; a product page links the
-      one product stylesheet and nothing else;
+      one product stylesheet and nothing else, and holds no style attribute, no style element and no script
+      in its text: the content security policy of the product (style-src 'self', script-src 'self') drops them;
     - every sign is one of the drawn signs, and no page writes a sign as a character (tools/signs.py);
     - every terminal picture comes from a session file, so that tools/term.py checks its 80 columns;
     - a stylesheet takes every font size and every line height from the tokens;
@@ -295,8 +296,8 @@ def with_head(text, page):
     lines = [f'<link rel="icon" href="{prefix}system/mark/favicon.svg">']
     lines += [f'<link rel="preload" href="{prefix}system/fonts/{f}" as="font" type="font/woff2" crossorigin>' for f in PRELOAD]
     lines += [f'<link rel="stylesheet" href="{prefix}system/{n}">' for n in names]
-    text = re.sub(r'<meta property="og:[^>]*>\n?', "", text)
-    if not product:    # the share picture of the published site; a product page has no public address here
+    if not product:    # the share picture of the published site; a public product page has its own share text (web.share)
+        text = re.sub(r'<meta property="og:[^>]*>\n?', "", text)
         title = re.search(r"<title>(.*?)</title>", text, re.S).group(1).strip()
         lines += [f'<meta property="og:title" content="{title}">', f'<meta property="og:image" content="{SITE}study/{SHARE}">']
     text = re.sub(r"(<title>.*?</title>\n)", lambda m: m.group(1) + "\n".join(lines) + "\n", text, count=1, flags=re.S)
@@ -391,6 +392,11 @@ def product_rules(text):
     for cite in re.findall(r'<p class="cite-s">(.*?)</p>', text, re.S):
         if "bigbrotr stats" in cite and not re.search(r'<span class="nowrap">bigbrotr stats [\w-]+', cite):
             problems.append("a cite breaks inside its command: bigbrotr stats and the command stay in one nowrap span")
+    # an instant says UTC, never Z (a visitor does not know Z); an address or a JSON body keeps the form of the API
+    seen = re.sub(r"<pre\b.*?</pre>|<script\b.*?</script>|<title>.*?</title>|<[^>]+>", " ", text, flags=re.S)
+    zulu = sorted(set(re.findall(r"(?<![T\d:])\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z\b", seen)))
+    if zulu:
+        problems.append(f"an instant written with Z: {zulu[:4]}: a page writes 10:42 UTC (web.at)")
     # a command that a page prints is written `bigbrotr <command>` (cli.md#grammar); ./bigbrotr is typed, not printed
     if re.search(r"\./bigbrotr\b", text):
         problems.append("the page prints ./bigbrotr: a command on a page is written bigbrotr <command> (cli.md#grammar)")
@@ -545,6 +551,16 @@ def page_rules(page, text):
         sheets = re.findall(r'<link rel="stylesheet" href="([^"]+)">', text)
         if sheets != ["../system/bigbrotr.css"]:
             problems.append(f"a product page links the one product stylesheet, not {sheets}")
+        # the header of the product (security.md#output) is style-src 'self'; script-src 'self': a style attribute, a
+        # style element and a script written in the page are dropped by the browser (tools/render.py loads each page
+        # under the header; this is the same rule on the file)
+        styled = len(re.findall(r'<[^>]*\sstyle="', text))
+        if styled:
+            problems.append(f"{styled} style attributes: a product page places a mark with attributes and classes")
+        if re.search(r"<style\b", text):
+            problems.append("a style element: a product page links the one stylesheet")
+        if re.search(r"<script(?![^>]*\ssrc=)[^>]*>", text):
+            problems.append("a script in the text of the page: a product page loads a script by src")
         if "Specimen: every number on this page is a mockup." not in text:
             problems.append("the footer does not say that the page is a specimen")
         if page.name not in routes.DOCS:

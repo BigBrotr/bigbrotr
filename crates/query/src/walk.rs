@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use bigbrotr_core::doc::{EventBody, Stored};
+use bigbrotr_core::doc::{EventBody, ProblemField, Stored};
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{EventId, Kind};
@@ -20,7 +20,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use crate::cursor::Key;
-use crate::filter::{FieldError, Filter, invalid};
+use crate::filter::{Filter, invalid};
 use crate::{Budget, Estimate, Event, Plan, Query, ReadError};
 
 /// The locator rows of one batch of a count.
@@ -28,7 +28,7 @@ pub(crate) const COUNT_BATCH: usize = 500;
 /// The most key ranges in one read of `events`: 500 terms keep a statement near 60 KB, under the 256 KiB of
 /// `max_query_size`.
 const TERMS: usize = 500;
-/// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0006_reader.sql): with no
+/// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0001_record.sql): with no
 /// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind.
 const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
 /// The steps of `log_comment`: `query <plan> estimate` and `query <plan> read`.
@@ -249,20 +249,20 @@ pub(crate) fn refused(plan: Plan, f: &Filter, budget: Budget) -> Option<ReadErro
     if f.search.is_some() {
         return Some(ReadError::InvalidFilter {
             status: 422,
-            errors: vec![FieldError::new(
+            errors: vec![ProblemField::new(
                 "search",
-                "search is off on this installation: the text index comes with v0.9",
+                "search is off on this installation: the text index comes with v0.9".to_owned(),
             )],
         });
     }
-    let long: Vec<FieldError> = f
+    let long: Vec<ProblemField> = f
         .tags
         .iter()
         .filter(|(_, values)| param_bytes(values) > FIELD_BYTES)
         .map(|(letter, _)| {
-            FieldError::new(
+            ProblemField::new(
                 &format!("#{letter}"),
-                "the values are longer together than one statement takes (128 KiB)",
+                "the values are longer together than one statement takes (128 KiB)".to_owned(),
             )
         })
         .collect();
@@ -270,9 +270,9 @@ pub(crate) fn refused(plan: Plan, f: &Filter, budget: Budget) -> Option<ReadErro
         return Some(invalid(long));
     }
     match plan {
-        Plan::Arrival => Some(invalid(vec![FieldError::new(
+        Plan::Arrival => Some(invalid(vec![ProblemField::new(
             "order",
-            "arrival is not in this build: the arrival walk comes with by_arrival",
+            "arrival is not in this build: the arrival walk comes with by_arrival".to_owned(),
         )])),
         // The kinds of a window come from `kind_day`, a table of the statistics jobs: no path of this build answers a
         // filter with neither kinds nor authors nor a tag.

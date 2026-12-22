@@ -13,6 +13,8 @@
 #   chmod 600 config/dev-secrets/ch_*      # the file rules of the secret files of migrate (below)
 #   docker compose up -d --wait migrate collect
 #   docker compose exec -T collect bigbrotr doctor --json
+# migrate refuses a tracer database that an earlier content of the schema files made (exit 2). Then drop the databases,
+# never the volumes, which hold every test database: the two commands of docs/spec/data.md#earlier-database.
 name: bigbrotr-dev
 
 # What every role shares: the image, built here, and the container settings.

@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::migrations::{Mode, migrate};
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
+use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
 use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
 use bigbrotr_store::ops::{Facts, Hooks, Marks, OpsCmd, OpsReport, doctor};
@@ -19,6 +21,7 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 
 use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
+use super::governor::with_go_ahead;
 use super::record;
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
@@ -242,6 +245,129 @@ async fn pg_rows(db: &TempDb) -> Vec<(String, i64)> {
     out
 }
 
+/// The tables of both engines of a pair, and the schemas of its PostgreSQL database beside `public`.
+async fn objects(db: &TempDb) -> (u64, i64, i64) {
+    let ch: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM system.tables WHERE database = currentDatabase()")
+        .fetch_one()
+        .await
+        .unwrap();
+    let pg = db
+        .postgres()
+        .query_one(
+            "SELECT (SELECT count(*) FROM pg_tables WHERE schemaname = 'public'), \
+             (SELECT count(*) FROM pg_namespace WHERE nspname !~ '^pg_' \
+              AND nspname NOT IN ('information_schema', 'public'))",
+            &[],
+        )
+        .await
+        .unwrap();
+    (ch, pg.get(0), pg.get(1))
+}
+
+// Property (docs/spec/data.md#earlier-database, "A backup"): `restore` and `backup verify` take a backup only when
+// its schema files are those of this binary. The manifest of a backup holds the fingerprints of both ledgers. A
+// manifest with another fingerprint of the PostgreSQL file, and one with no fingerprint (a build before the key),
+// are refused with exit 2 and a message that names the build of the backup and that no other build can restore it,
+// before anything is written: the empty pair B has no table in either engine, and the proof on A leaves no scratch
+// schema and no proof row. Hostile: the pieces and the files of the backup are whole, and with its real manifest the
+// same backup restores, so only the fingerprint decides. Source of truth: the ledgers of A, the manifest at the
+// target, edited here, and the catalogs of both engines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_of_other_schema_files_is_refused() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let path = format!("backups/{}/BACKUP.json", backup.id);
+    let real = target.get(&path).await.unwrap().unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&real).unwrap();
+    let clickhouse: Vec<String> = a
+        .clickhouse()
+        .query("SELECT CAST(sha256 AS String) FROM schema_migrations ORDER BY version")
+        .fetch_all()
+        .await
+        .unwrap();
+    let postgres: Vec<String> = a
+        .postgres()
+        .query(
+            "SELECT sha256::text FROM schema_migrations ORDER BY version",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        written["schema_files"],
+        serde_json::json!({"clickhouse": clickhouse, "postgres": postgres})
+    );
+
+    let proofs = async || -> i64 {
+        a.postgres()
+            .query_one("SELECT count(*) FROM backup_proof", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let (proofs_before, a_before) = (proofs().await, objects(&a).await);
+    let refused = |e: &Error| {
+        e.exit_code() == 2
+            && matches!(e, Error::BackupRefused { reason, fix }
+                if reason.contains("other schema files")
+                    && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
+                    && fix.contains("no other build can"))
+    };
+    for case in ["another fingerprint", "no fingerprint"] {
+        let mut m = written.clone();
+        if case == "another fingerprint" {
+            m["schema_files"]["postgres"][0] = serde_json::json!("0".repeat(64));
+        } else {
+            m.as_object_mut().unwrap().remove("schema_files");
+        }
+        target
+            .put(&path, serde_json::to_vec(&m).unwrap())
+            .await
+            .unwrap();
+
+        let b = TempDb::unmigrated().await;
+        let (secrets, out) = (
+            Folder::new(&format!("{}_secrets", b.name())),
+            Folder::new(&format!("{}_out", b.name())),
+        );
+        let toml = out.0.join("bigbrotr.toml.restored");
+        let e = restore::run(
+            b.store(),
+            &target,
+            &plan_of(&backup.id, &secrets, &[], &toml),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused(&e), "{case}: restore: {e}");
+        assert_eq!(objects(&b).await, (0, 0, 0), "{case}: restore wrote");
+        assert!(!toml.exists(), "{case}: restore wrote the configuration");
+
+        let v = Verify {
+            disk_free_min: DiskFreeMin::Bytes(1),
+            lock_wait: Duration::from_secs(5),
+            sample: SAMPLE,
+        };
+        let e = verify::run(a.store(), &target, Some(&backup.id), Scope::Next, &v)
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert!(refused(&e), "{case}: backup verify: {e}");
+        assert_eq!(objects(&a).await, a_before, "{case}: backup verify wrote");
+        assert_eq!(proofs().await, proofs_before, "{case}");
+    }
+
+    target.put(&path, real).await.unwrap();
+    let restored = on_a_new_host(&target, &backup.id).await;
+    assert!(restored.ok, "{restored:?}");
+    clean(&target).await;
+}
+
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
 // table of v0.3, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
 // each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
@@ -361,9 +487,10 @@ async fn backup_verify_restores_counts() {
 }
 
 // Property (test `restore::refuses_non_empty`): ClickHouse with a row, or PostgreSQL with a row, is exit 2 and the
-// engines are as before; a backup of a newer schema than this binary is exit 2 and changes nothing. Engines that
-// `migrate` alone has filled count as empty: a restore stopped after its migrations runs again and passes. Source of
-// truth: the rows and tables of B read before and after, and the manifest rewritten here.
+// engines are as before; a backup of a newer schema than this binary (the files of this binary and one more) is exit
+// 2 and changes nothing. Engines that `migrate` alone has filled count as empty: a restore stopped after its
+// migrations runs again and passes. Source of truth: the rows and tables of B read before and after, and the
+// manifest rewritten here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_non_empty() {
     let a = seeded().await;
@@ -416,7 +543,9 @@ async fn refuses_non_empty() {
 
     let mut newer = manifest(&target, &backup.id).await;
     let kept = newer.clone();
-    newer.schema.clickhouse = 9_999;
+    // A newer build of the same files: one file more, after the files of this binary.
+    newer.schema.clickhouse += 1;
+    newer.schema_files.clickhouse.push("f".repeat(64));
     let path = format!("backups/{}/BACKUP.json", backup.id);
     target
         .put(&path, serde_json::to_vec(&newer).unwrap())
@@ -654,6 +783,168 @@ async fn role_user_cannot_restore() {
     clean(&target).await;
 }
 
+// Property: a restore that cannot write `bigbrotr.toml.restored` stops while the engines are empty, so the same command
+// runs again. A folder that is not there and a folder without the write right for this user are exit 2, a full disk is
+// exit 1; each error names the file and its fix, and both engines have no table. With a folder that takes the file the
+// same restore passes and the file is the one of the backup. Source of truth: the tables of B read with SQL, the bytes
+// that the backup was given, and docs/spec/cli.md#exit-codes (1: a retry later can succeed; 2: it needs a change).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unwritable_config_stops_before_the_engines() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let locked = out.0.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    for (toml, exit, says) in [
+        (out.0.join("none/bigbrotr.toml.restored"), 2, "writable"),
+        (locked.join("bigbrotr.toml.restored"), 2, "writable"),
+        // A write to this device is the answer of a full disk (ENOSPC).
+        (PathBuf::from("/dev/full"), 1, "free space"),
+    ] {
+        let r = plan_of(&backup.id, &secrets, &users, &toml);
+        let e = restore::run(b.store(), &target, &r).await.unwrap_err();
+        assert_eq!(e.exit_code(), exit, "{toml:?}: {e}");
+        assert!(e.to_string().contains(toml.to_str().unwrap()), "{e}");
+        let (Error::BackupRefused { fix, .. } | Error::BackupFailed { fix, .. }) = &e else {
+            panic!("{toml:?}: {e}")
+        };
+        assert!(fix.contains(says), "{toml:?}: {fix}");
+        assert_eq!(tables(&b).await, (0, 0), "{toml:?}: restore wrote into B");
+    }
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let doc = restore_into(&b, &target, &r).await;
+    assert!(doc.ok, "{doc:?}");
+    assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
+    clean(&target).await;
+}
+
+// Property (hostile): a backup whose `config/bigbrotr.toml` is gone at the target restores all the same: `ok`, each
+// partition holds the rows of the manifest, `config` is `null`, the text says to write the file by hand, and no
+// `bigbrotr.toml.restored` is written. `backup verify` of the same backup names the file before: exit 3, with the
+// partition of the step and each PostgreSQL file proven, and `ok` once the file is back. Source of truth: the object
+// deleted here at the target, the manifest, which still names it, and count() on B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_config_file_stops_no_restore() {
+    let a = seeded().await;
+    let collect = a.store().collect_lock().await.unwrap();
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let m = manifest(&target, &backup.id).await;
+    assert_eq!(m.config, ["config/bigbrotr.toml"]);
+    let path = format!("backups/{}/config/bigbrotr.toml", backup.id);
+    let file = target.get(&path).await.unwrap().unwrap();
+    target.delete(&path).await.unwrap();
+
+    let v = Verify {
+        disk_free_min: DiskFreeMin::Bytes(1),
+        lock_wait: Duration::from_secs(5),
+        sample: SAMPLE,
+    };
+    let proof = async || {
+        let ended = with_go_ahead(
+            &a,
+            &collect,
+            verify::run(a.store(), &target, Some(&backup.id), Scope::Next, &v),
+        );
+        ended.await.unwrap().into_doc().unwrap()
+    };
+    let doc = proof().await;
+    assert_eq!(doc.config_missing, ["config/bigbrotr.toml"]);
+    assert!(
+        doc.partitions.iter().all(|p| p.ok) && doc.postgres.iter().all(|p| p.ok),
+        "{doc:?}"
+    );
+    let text = doc.render(Marks::PIPE);
+    assert!(
+        text.contains("config/bigbrotr.toml is missing at the target"),
+        "{text}"
+    );
+    assert!(text.contains("the record is restorable"), "{text}");
+    let report = OpsReport::Backup(backup::Report::Verify(doc));
+    assert_eq!(report.exit_code(), 3, "{report:?}");
+
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let doc = restore_into(&b, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
+    assert!(doc.ok, "{doc:?}");
+    assert_eq!(doc.config, None);
+    let text = doc.render(Marks::PIPE);
+    assert!(text.contains("write bigbrotr.toml by hand"), "{text}");
+    assert!(!toml.exists());
+    assert_eq!(counts(&b, &m).await, want(&m));
+
+    target.put(&path, file).await.unwrap();
+    let doc = proof().await;
+    assert!(doc.ok && doc.config_missing.is_empty(), "{doc:?}");
+    clean(&target).await;
+}
+
+// Property (restricted): a secret file `ch_<user>` that every user of the host may read stops the restore after the
+// schema and before any row: exit 2, and the fix says all that the file needs (one line, the owner, mode 0600), never
+// a byte of the password. With that mode the same restore passes and the user logs in. Source of truth: the file rules
+// of docs/spec/security.md#secrets, the rows of B read with SQL, and the login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_secret_file_names_its_mode_and_owner() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let file = secrets.0.join(format!("ch_{}", user.name));
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+
+    mode(0o644);
+    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    let Error::BackupRefused { reason, fix } = &e else {
+        panic!("{e}")
+    };
+    assert!(reason.contains(file.to_str().unwrap()), "{reason}");
+    for word in [
+        "one line",
+        "owned by the user that runs bigbrotr",
+        "mode 0600",
+    ] {
+        assert!(fix.contains(word), "{fix}");
+    }
+    assert!(!format!("{reason}{fix}").contains(&user.password));
+    let rows: u64 = b
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    mode(0o600);
+    let doc = restore_into(&b, &target, &r).await;
+    assert!(doc.ok, "{doc:?}");
+    assert!(user.logs_in(&user.password).await);
+    clean(&target).await;
+}
+
 /// The database commands as the binary parses them: `StoreCmd` is flattened into its tree.
 #[derive(Parser)]
 struct Cli {
@@ -696,7 +987,9 @@ async fn command(store: &Store, args: &[&str], facts: &Facts) -> Result<OpsRepor
         Ok(doc @ (Report::Migrate(_) | Report::Sql(_))) => panic!("{args:?}: {doc:?}"),
         Err(e) => {
             let fix = match &e {
-                Error::BackupRefused { fix, .. } | Error::BackupFailed { fix, .. } => fix.clone(),
+                Error::BackupRefused { fix, .. }
+                | Error::BackupFailed { fix, .. }
+                | Error::BackupNotFound { fix, .. } => fix.clone(),
                 _ => String::new(),
             };
             Err((e.exit_code(), format!("{e} · {fix}")))
@@ -726,14 +1019,15 @@ async fn tables(db: &TempDb) -> (u64, i64) {
 
 // Property (#1691, docs/spec/deploy.md#restore step 6, on a new host): through the command as the binary parses and
 // runs it, `restore --list --from URL` on empty engines prints the document of `backup list`; a restore without
-// `--confirm`, with the tag or another id as the confirmation, with an id or a URL that names no backup, with bytes that
-// are no id or tag, with no target, with a `--from` that is no target or is `file://`, or with `--list` beside an id or
-// `--confirm`, fails and writes nothing into the engines, exit 2 and the flag `--confirm=<id>` where the confirmation is missing or
-// wrong (docs/spec/cli.md#backup: the id also when the command names the backup by its tag); then `restore <tag>
-// --confirm=<id>` restores that backup, prints `bigbrotr.restore/1` with the keys of its schema, and a second restore by
-// BIGBROTR_BACKUP_URL into the filled engines is refused, exit 2. Source of truth: the manifest at the target, `backup
-// list` of A, the tables and rows of B read with SQL after each command, and the schema of `bigbrotr schema json
-// restore` (`OpsCmd::DOCUMENTS`).
+// `--confirm`, with the tag or another id as the confirmation, with an id or a URL that names no backup, with bytes
+// that are no id or tag, with no target, with a `--from` that is no target or is `file://`, or with `--list` beside an
+// id or `--confirm`, fails and writes nothing into the engines: exit 4 and the command that lists the backups where the
+// id, the tag or the URL names no backup (docs/spec/cli.md#exit-codes), else exit 2, with the flag `--confirm=<id>`
+// where the confirmation is missing or wrong (docs/spec/cli.md#backup: the id also when the command names the backup by
+// its tag); then `restore <tag> --confirm=<id>` restores that backup, prints `bigbrotr.restore/1` with the keys of its
+// schema, and a second restore by BIGBROTR_BACKUP_URL into the filled engines is refused, exit 2. Source of truth: the
+// manifest at the target, `backup list` of A, the tables and rows of B read with SQL after each command, and the schema
+// of `bigbrotr schema json restore` (`OpsCmd::DOCUMENTS`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restore_command_on_a_new_host() {
     let a = seeded().await;
@@ -773,17 +1067,19 @@ async fn restore_command_on_a_new_host() {
         "s3://{}",
         url.trim_start_matches("s3://").replacen('/', "/none_", 1)
     );
-    // (arguments, exit code, words of the text); the exit of an id or URL that names no backup is 4 by
-    // docs/spec/cli.md#exit-codes and needs a not-found error of the store (#678): here only "not 0".
-    let cases: [(Vec<&str>, Option<u8>, String); 14] = [
-        (
-            vec!["restore", id, "--from", &url],
-            Some(2),
-            confirm.clone(),
-        ),
+    // The error shows the target without the options of its URL.
+    let not_found = |id: &str, url: &str| {
+        format!(
+            "no complete backup {id} at {}; nothing was changed · bigbrotr restore --list names the complete backups",
+            url.split('?').next().unwrap()
+        )
+    };
+    // (arguments, exit code, words of the text)
+    let cases: [(Vec<&str>, u8, String); 15] = [
+        (vec!["restore", id, "--from", &url], 2, confirm.clone()),
         (
             vec!["restore", "pre-0.3.0", "--from", &url],
-            Some(2),
+            2,
             confirm.clone(),
         ),
         (
@@ -794,12 +1090,12 @@ async fn restore_command_on_a_new_host() {
                 "--from",
                 &url,
             ],
-            Some(2),
+            2,
             confirm.clone(),
         ),
         (
             vec!["restore", id, "--confirm=2020-01-01T0000Z", "--from", &url],
-            Some(2),
+            2,
             confirm.clone(),
         ),
         (
@@ -810,49 +1106,60 @@ async fn restore_command_on_a_new_host() {
                 "--from",
                 &url,
             ],
-            None,
-            "no complete backup pre-0.2.0".to_owned(),
+            4,
+            not_found("pre-0.2.0", &url),
+        ),
+        (
+            vec![
+                "restore",
+                "2020-01-01T0000Z",
+                "--confirm=2020-01-01T0000Z",
+                "--from",
+                &url,
+            ],
+            4,
+            not_found("2020-01-01T0000Z", &url),
         ),
         (
             vec!["restore", id, &confirm, "--from", &empty],
-            None,
-            format!("no complete backup {id}"),
+            4,
+            not_found(id, &empty),
         ),
         (
             vec!["restore", id, &confirm],
-            Some(2),
+            2,
             "BIGBROTR_BACKUP_URL is not set".to_owned(),
         ),
         (
             vec!["restore", id, &confirm, "--from", "s3://Bad_Bucket/x"],
-            Some(2),
+            2,
             "--from: the bucket name".to_owned(),
         ),
         // A file:// target is the folder that config env mounts from BIGBROTR_BACKUP_URL, never one of a flag.
         (
             vec!["restore", id, &confirm, "--from", "file:///mnt/elsewhere"],
-            Some(2),
+            2,
             "--from takes an s3:// target".to_owned(),
         ),
         (
             vec!["restore", "x\u{1b}[2J", "--from", &url],
-            Some(2),
+            2,
             "a backup id or tag is".to_owned(),
         ),
         (
             vec!["restore", id, "--confirm=../../x", "--from", &url],
-            Some(2),
+            2,
             "a backup id or tag is".to_owned(),
         ),
-        (vec!["restore"], Some(2), "<ID>".to_owned()),
+        (vec!["restore"], 2, "<ID>".to_owned()),
         (
             vec!["restore", "--list", id],
-            Some(2),
+            2,
             "cannot be used with".to_owned(),
         ),
         (
             vec!["restore", "--list", &confirm],
-            Some(2),
+            2,
             "cannot be used with".to_owned(),
         ),
     ];
@@ -860,10 +1167,7 @@ async fn restore_command_on_a_new_host() {
         let Err((got, text)) = command(s, &args, &no_url).await else {
             panic!("{args:?} passed")
         };
-        match code {
-            Some(code) => assert_eq!(got, code, "{args:?}: {text}"),
-            None => assert_ne!(got, 0, "{args:?}: {text}"),
-        }
+        assert_eq!(got, code, "{args:?}: {text}");
         assert!(text.contains(&says), "{args:?}: {text}");
         assert_eq!(tables(&b).await, (0, 0), "{args:?} wrote into B");
         assert!(!no_url.restored.exists(), "{args:?}");

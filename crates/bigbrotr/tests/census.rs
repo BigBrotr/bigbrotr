@@ -198,6 +198,15 @@ async fn listening(role: &Role) -> SocketAddr {
     json["addr"].as_str().unwrap().parse().unwrap()
 }
 
+/// Waits until the role has read its seed list and starts its run.
+async fn started(role: &Role) {
+    until("the census starts", || async {
+        assert!(!role.ended(), "the census ended:\n{}", role.log());
+        role.count("census starts") > 0
+    })
+    .await;
+}
+
 /// One GET of `path`: the status and the body.
 async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
@@ -217,14 +226,15 @@ mod cycle {
 
     // Property: one census per database. A second `bigbrotr census` on the database of a running one exits 1 with
     // exactly one line on stderr and nothing on stdout, while the first keeps running and keeps the lock; the first
-    // exits 1 when the session of its lock is terminated in the middle of its round. Source of truth:
+    // exits 1 when the session of its lock is terminated while it runs. Source of truth:
     // docs/spec/census.md#life-cycle ("exits with code 1 if the lock is taken"), issue #1741 ("one stderr line");
     // the holder pid in `pg_locks` and `pg_terminate_backend` of it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn second_census_exits_1() {
         let db = TempDb::new().await;
         let first = census(&db);
-        listening(&first).await;
+        // The seed list is entered on the session of the lock: a session that ends then is an error of that write.
+        started(&first).await;
         let pid = holder(&db).await.expect("the first census holds the lock");
 
         let second = bigbrotr(&["census"], &env(&db));
@@ -254,6 +264,36 @@ mod cycle {
             holder(&db).await.is_none()
         })
         .await;
+    }
+
+    // Property: a list with one URL that the URL rules refuse enters none of its URLs: the census exits 2 before it
+    // takes its lock, and the registry has no row. Source of truth: docs/spec/census.md#url-rules (R10: a private
+    // address is rejected), docs/spec/config.md#errors; `relay` and `pg_locks`, read here.
+    #[tokio::test]
+    async fn a_refused_list_enters_nothing() {
+        let db = TempDb::new().await;
+        let config = file(
+            &format!("{}-refused.toml", db.name()),
+            "[collect]\nrelays = [\"wss://good.example.net\", \"wss://10.0.0.1\"]\n[resources]\nmemory = \"8GB\"\n",
+        );
+        let mut env = env(&db);
+        for (key, v) in &mut env {
+            if *key == "BIGBROTR_CONFIG" {
+                *v = config.display().to_string();
+            }
+        }
+        let refused = bigbrotr(&["census"], &env);
+        let stderr = String::from_utf8(refused.stderr).unwrap();
+        assert_eq!(refused.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("the URL rules refuse it"), "{stderr}");
+        assert_eq!(holder(&db).await, None);
+        let relays: i64 = db
+            .postgres()
+            .query_one("SELECT count(*) FROM relay", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(relays, 0);
     }
 }
 
@@ -384,16 +424,18 @@ mod health {
     }
 
     // Property: the census role serves its three metrics with a HELP line each on its port, and the registry counts
-    // by state and health from its start; `health census` and `/readyz` say not ready, with one line, before a census
-    // holds the lock and before it has stored a round, and ready once a round of the holding census is stored, until
-    // that census stops; SIGTERM exits 0. The role closes its own rounds on the wall clock, so while the test reads
-    // it, ClickHouse refuses its `rounds` inserts (REVOKE INSERT from `census`): it stores no round, at whatever time
-    // the test runs. Source of truth: the census rows of docs/spec/flow.md#metrics; docs/spec/deploy.md#monitoring;
-    // `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and the `rounds` rows, read here.
+    // by state and health from its start, the URL of its list among them, `active` `unknown`; `health census` and
+    // `/readyz` say not ready, with one line, before a census holds the lock and before it has stored a round, and
+    // ready once a round of the holding census is stored, until that census stops; SIGTERM exits 0. The role closes
+    // its own rounds on the wall clock, so while the test reads it, ClickHouse refuses its `rounds` inserts (REVOKE
+    // INSERT from `census`): it stores no round, at whatever time the test runs. Source of truth: the census rows of
+    // docs/spec/flow.md#metrics; docs/spec/deploy.md#monitoring; docs/spec/census.md#scope (a listed URL enters
+    // `active` `unknown`); `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` before the role starts, and the
+    // `rounds` rows, read here.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn metrics_then_ready_after_a_round() {
         let db = TempDb::new().await;
-        let counts = seed(&db).await;
+        let mut counts = seed(&db).await;
         assert_eq!(
             health(&db),
             (
@@ -427,6 +469,12 @@ mod health {
                 "{name}: {body}"
             );
         }
+        // The role entered the one URL of its list, which has no seeded row.
+        let listed = counts
+            .iter_mut()
+            .find(|c| (c.0.as_str(), c.1.as_str()) == ("active", "unknown"))
+            .unwrap();
+        listed.2 += 1;
         for (state, health, n) in &counts {
             let line = format!("bb_census_relays{{state=\"{state}\",health=\"{health}\"}} {n}");
             assert!(body.lines().any(|l| l == line), "{line}: {body}");
@@ -941,9 +989,12 @@ async fn late_not_failed() {
 // With 5 its start line logs the census gap of 800 ms; with `relays = "discovered"` the seed list of its release
 // enters as candidates and the census validates them: the two replay relays that answer `EOSE` become `active` relays
 // with a `validated` log row, and the one that answers HTTP 502 stays a candidate with one attempt and its reason.
-// Source of truth: docs/spec/census.md#pace, rule 6 (⌈4,000 / 5⌉ = 800 ms), docs/spec/config.md#resources (the key
-// from 1 to 1,000), docs/spec/census.md#url-rules (no userinfo), #sources and #validation, and docs/EXIT.md#v0.3 row 1
-// (the registry of the run built through validation); the rows and the replay counters read here.
+// The validation dials each seed once; each further dial is a check of a relay, counted in the shared budget.
+// Source of truth: docs/spec/census.md#pace, rule 6 (⌈4,000 / 5⌉ = 800 ms) and rule 2 (every census connection counts
+// in the budget), docs/spec/config.md#resources (the key from 1 to 1,000), docs/spec/census.md#url-rules (no
+// userinfo), #sources, #validation and #life-cycle (the first round of an `unknown` relay: "as soon as possible"), and
+// docs/EXIT.md#v0.3 row 1 (the registry of the run built through validation); the rows and the replay counters read
+// here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_paced_and_seeded() {
     use bigbrotr_replay::{Config, Hostile, Rate, Refusal, Server};
@@ -1027,11 +1078,7 @@ async fn role_paced_and_seeded() {
     assert_eq!((candidates().await, upgrades()), (0, 0));
 
     let role = Role::role("census", &with_key(5), &[], Stdio::null());
-    until("the census starts", || async {
-        assert!(!role.ended(), "the census ended:\n{}", role.log());
-        role.count("census starts") > 0
-    })
-    .await;
+    started(&role).await;
     let log = role.log();
     let start: serde_json::Value =
         serde_json::from_str(log.lines().find(|l| l.contains("census starts")).unwrap()).unwrap();
@@ -1061,13 +1108,31 @@ async fn role_paced_and_seeded() {
         state().await.len() == 2 && tried == 1
     })
     .await;
-    assert_eq!(upgrades(), 3, "one dial of each seed");
     let canonical = |i: usize| {
         bigbrotr_core::url::canonical(&seeds[i])
             .unwrap()
             .as_str()
             .to_owned()
     };
+    // The first round reads the registry beside the validation pass, so it can check a seed that has just become a
+    // relay. The budget counts a check before its dial: the dials are read first, so no count is missing.
+    let dials: Vec<usize> = (0..3).map(|i| net.counters(i).upgrades.len()).collect();
+    for (i, dials) in dials.into_iter().enumerate() {
+        let checks: i64 = db
+            .postgres()
+            .query_one(
+                "SELECT coalesce(sum(s.conns_day), 0)::bigint FROM relay_status s JOIN relay r ON r.id = s.relay \
+                 WHERE r.url = $1",
+                &[&canonical(i)],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            (1..=1 + usize::try_from(checks).unwrap()).contains(&dials),
+            "seed {i}: {dials} dials, one of its validation and {checks} counted checks"
+        );
+    }
     assert_eq!(
         state().await,
         [
