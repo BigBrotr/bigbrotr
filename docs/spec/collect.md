@@ -1089,7 +1089,7 @@ Capacity per method (estimates on the reference machine, except where marked):
 | paged `REQ` | 929 relays × 1 subscription × 18 pages a minute × 500 = 139,350 copies/s | `bandwidth` (60 MB/s ≈ 24,000 copies/s) | `bandwidth`; with new bodies, the `events` writes; on one relay, its request budget |
 | NIP-77 | 580 relays × 15,625 ids per round trip | the sightings writes: 2 M/s held, 3 M/s falls behind (measured, development disk) | the relays and the writer |
 | body fetch | 16 connections, each to a relay of another host, × 500 ids × 18 `REQ` a minute (the budget of a host) = at most 2,400 bodies/s | — | busy when more than 0.8% of the NIP-77 ids (at 300,000 a second) have no body |
-| local import | the file | about 30,000 events/s with fsync on (measured); faster with fsync off and a final sync | `events` writes and merges |
+| local import | the file | about 30,000 events/s with one stream, every insert synced (measured) | `events` writes and merges |
 
 At network scale the per-host budget changes nothing: `bandwidth` is the limit. It matters for one relay: a relay with 10 M events takes about 18.5 h by pages (estimate).
 

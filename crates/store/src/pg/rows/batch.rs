@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use tokio_postgres::GenericClient;
 
 use super::get;
+use super::open_epoch::BodyWriter;
 use crate::{Error, pg_error};
 
 /// One row, without its writer.
@@ -18,6 +19,35 @@ pub struct Batch {
     pub ins: i32,
     pub rows: i64,
     pub chain_ms: i32,
+}
+
+/// Writes the row of the acknowledged epoch `epoch` of `writer`, inside the transaction of its acknowledgement, and
+/// returns the id of that transaction.
+pub(crate) async fn add(
+    c: &impl GenericClient,
+    writer: BodyWriter,
+    epoch: u64,
+    w_ms: i64,
+    ins: u16,
+    rows: u64,
+    chain_ms: u64,
+) -> Result<String, Error> {
+    c.query_one(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+         VALUES ($1, $2, timestamptz 'epoch' + $3::bigint * interval '1 millisecond', $4, $5, $6) \
+         RETURNING pg_current_xact_id()::text",
+        &[
+            &i64::try_from(epoch).unwrap_or(i64::MAX),
+            &writer.to_string(),
+            &w_ms,
+            &i32::from(ins),
+            &i64::try_from(rows).unwrap_or(i64::MAX),
+            &i32::try_from(chain_ms).unwrap_or(i32::MAX),
+        ],
+    )
+    .await
+    .map(|r| r.get(0))
+    .map_err(pg_error("write the batch row"))
 }
 
 /// The `n` rows of `writer` with the highest epochs, the highest first. The first epoch after a restart can have a
