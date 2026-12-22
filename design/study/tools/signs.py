@@ -359,7 +359,7 @@ SIGNS_BUILT = SIGNS     # replaced by the fresh drawing when this file runs as a
 def sheet():
     """The sheet to place once per page, right after <body>. It takes no space and assistive technology skips it."""
     symbols = "".join(f'<symbol id="s-{n}" viewBox="0 0 12 12"><path d="{d}"/></symbol>' for n, d in SIGNS.items())
-    return ('<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" '
+    return ('<svg xmlns="http://www.w3.org/2000/svg" class="sign-sheet" width="0" height="0" '
             f'aria-hidden="true" focusable="false">{symbols}</svg>')
 
 
