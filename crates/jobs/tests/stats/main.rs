@@ -8,4 +8,5 @@
 mod authors;
 mod current;
 mod day_job;
+mod monthly;
 mod rig;

@@ -1,7 +1,7 @@
 //! The day pass (docs/spec/statistics.md#day-job): the three working tables that every step of a day reads.
 
 use crate::Error;
-use crate::stats::run::{self, Job, Slice, count, place, slices};
+use crate::stats::run::{self, Job, Slice, count, place, removed, slices};
 use crate::stats::sql;
 
 /// The working tables, each one after the tables that its file reads.
@@ -13,8 +13,11 @@ pub async fn pass(job: Job<'_>, (d1, d2): (u16, u16), k: u64) -> Result<(), Erro
     for table in TABLES {
         place::renew(job.store, table).await?;
     }
-    let ev = removed(job, &["months", "keep"]).await?;
-    let sg = removed(job, &["months", "keep", "provenance"]).await?;
+    let months = async |what: &[&str]| -> Result<Vec<u32>, Error> {
+        Ok(removed(job, what).await?.iter().map(|r| r.0).collect())
+    };
+    let ev = months(&["months", "keep"]).await?;
+    let sg = months(&["months", "keep", "provenance"]).await?;
     let counts = count(job, &["sightings", "events"], (d1, d2), 0..=u64::MAX, k).await?;
     for Slice { a, b } in slices(&counts, k) {
         let params = [
@@ -31,11 +34,4 @@ pub async fn pass(job: Job<'_>, (d1, d2): (u16, u16), k: u64) -> Result<(), Erro
         }
     }
     Ok(())
-}
-
-/// The months (partition values) that the prune actions `what` removed whole. A `running` action marks its months
-/// already (docs/spec/data.md#small-record).
-async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<u32>, Error> {
-    const FILE: &str = "removed_months";
-    run::rows(job, sql::load(FILE)?, &[("what", what.into())], FILE).await
 }

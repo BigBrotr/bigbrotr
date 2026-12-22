@@ -373,7 +373,7 @@ async fn slices_equal_one_pass() {
 
 /// The one range of `created_at` that every read of `query` names. The log holds the value of a parameter as
 /// `_CAST(1796779920, 'UInt64')`.
-fn bounds(query: &str) -> (u64, u64) {
+pub(crate) fn bounds(query: &str) -> (u64, u64) {
     let number = |text: &str| -> u64 {
         let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
         digits.parse().unwrap()

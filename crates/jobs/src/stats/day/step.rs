@@ -1,10 +1,8 @@
 //! The steps of the day job: one table each, in the order of docs/spec/statistics.md#day-job. A new table is an entry
 //! of `STEPS` and its SQL files.
 
-use std::time::SystemTime;
-
 use bigbrotr_core::url::canonical;
-use bigbrotr_store::pg::rows::derived::{self, State};
+use bigbrotr_store::pg::rows::derived::State;
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
@@ -103,29 +101,6 @@ pub(super) const STEPS: &[Step] = &[
     },
 ];
 
-/// The row `tbl` of `derived` with the values of this write, and every other column as the last rebuild left it.
-async fn write(
-    job: Job<'_>,
-    session: &Session,
-    table: &str,
-    state: State,
-    done_ins: Option<i32>,
-) -> Result<(), Error> {
-    let row = derived::get(&session.pg, table).await?;
-    let Some(row) = row else {
-        return Err(Error::NoCheckpoint {
-            table: table.to_owned(),
-        });
-    };
-    let row = derived::Derived {
-        state,
-        done_ins: done_ins.unwrap_or(row.done_ins),
-        updated: SystemTime::now(),
-        ..row
-    };
-    session.checkpoint(job, &row).await
-}
-
 /// Runs `step` for the insert day `day` and writes its checkpoint with `done`, the last insert day that the table then
 /// holds. The error of a step leaves `failed` in the checkpoint, but for a `sum` table whose rows never began to go in
 /// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
@@ -142,7 +117,9 @@ pub(super) async fn run(
     if step.place != Place::Once {
         // With an engine or the session gone this write fails too, and the first error says what happened: the table
         // keeps its checkpoint, and the step runs again.
-        let _ = write(job, session, step.table, State::Failed, None).await;
+        let _ = session
+            .change(job, step.table, |row| row.state = State::Failed)
+            .await;
     }
     Err(error)
 }
@@ -163,7 +140,9 @@ async fn in_place(
             place::attach(job.store, next).await?;
         }
         Place::Once => {
-            write(job, session, step.table, State::Failed, None).await?;
+            session
+                .change(job, step.table, |row| row.state = State::Failed)
+                .await?;
             place::attach(job.store, next).await?;
         }
         Place::Whole => {
@@ -171,7 +150,12 @@ async fn in_place(
             place::exchange(job.store, next).await?;
         }
     }
-    write(job, session, step.table, State::Ok, Some(done)).await
+    session
+        .change(job, step.table, |row| {
+            row.state = State::Ok;
+            row.done_ins = done;
+        })
+        .await
 }
 
 async fn fill(job: Job<'_>, fill: Fill, (d1, d2): (u16, u16)) -> Result<(), Error> {
