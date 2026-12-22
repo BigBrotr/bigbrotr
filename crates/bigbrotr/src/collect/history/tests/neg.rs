@@ -66,6 +66,17 @@ async fn announcers_and_source(
     (net, relays)
 }
 
+/// Waits until the NEG session of 2023-11 of the source relay `source` (`Hostile::HideFromSet`) is over, before the
+/// test publishes an event of that month there. A session that starts when the live copy is in the record has the event
+/// in its local set and does not find it in the relay's, so its have sample asks it by id and gets a `req` copy of
+/// `source` (docs/spec/collect.md#spot-checks).
+async fn source_reconciled(role: &mut Role, db: &TempDb, source: RelayId) {
+    role.until("the final row of 2023-11 of the source relay", || async {
+        november_neg(db, source).await.is_some()
+    })
+    .await;
+}
+
 /// The answer of `bb.presence` for `id` on the relay of `url` now, read as `reader`. The relay map that the view
 /// reads loads as the user `canon_loader`, which reads the map of this test's database.
 pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> String {
@@ -169,6 +180,7 @@ async fn unserved_race_end_to_end() {
     })
     .await;
     assert_eq!(times_asked(&net, 0, &e.id), 3);
+    source_reconciled(&mut role, &db, d).await;
 
     role.hold_chain.send_replace(true);
     net.publish(1, e.clone());
@@ -264,6 +276,7 @@ async fn failed_delete_races() {
             && failed(neg_rows(&db, v).await, "violation")
     })
     .await;
+    source_reconciled(&mut role, &db, q).await;
     net.publish(2, events[0].clone());
     role.until("Q's copy written", || async {
         sightings_of(&db, &events[0].id)
@@ -485,6 +498,7 @@ async fn held_body_left_by_the_sweep() {
         tapped.lock().unwrap().held.len() == 1 && wanted_rows(&db, r).await == 1
     })
     .await;
+    source_reconciled(&mut role, &db, q).await;
     net.publish(1, e.clone());
     role.until("Q's copy written", || async {
         sightings_of(&db, &e.id)
@@ -569,6 +583,7 @@ async fn unserved_reverse_order() {
     })
     .await;
     assert_eq!(times_asked(&net, 0, &e.id), 3);
+    source_reconciled(&mut role, &db, d).await;
 
     net.publish(1, e.clone());
     role.until(

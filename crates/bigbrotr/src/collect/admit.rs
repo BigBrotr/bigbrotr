@@ -419,24 +419,25 @@ impl Hub {
         }
     }
 
-    /// The end that the actor reported: `None` when it went to the runner, else the end to write.
+    /// The end that the actor reported: `None` when it went to the runner, else the end to write. It is sent under the
+    /// lock, so every end of a runner that is not closed is in its channel when `close` returns (`Runner::run`).
     fn ended(&self, mut e: SessionEnd) -> Option<SessionEnd> {
         let mut s = self.state();
-        if !s.sessions.remove(&e.session) {
+        if !s.sessions.contains(&e.session) {
             return Some(e);
         }
         if !s.closed {
-            s.sessions.insert(e.session);
-            drop(s);
-            return match self.tx.send(Toward::End(e)) {
-                Ok(()) => None,
+            match self.tx.send(Toward::End(e)) {
+                Ok(()) => return None,
                 Err(back) => {
-                    let Toward::End(e) = back.0 else { return None };
-                    self.state().sessions.remove(&e.session);
-                    Some(interrupted(e))
+                    let Toward::End(back) = back.0 else {
+                        return None;
+                    };
+                    e = back;
                 }
-            };
+            }
         }
+        s.sessions.remove(&e.session);
         drop(s);
         self.cut_unproved(&mut e);
         Some(interrupted(e))

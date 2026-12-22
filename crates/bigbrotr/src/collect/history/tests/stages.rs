@@ -64,7 +64,7 @@ async fn done_by_sql(db: &TempDb, relays: &[RelayId]) -> BTreeSet<RelayId> {
 }
 
 /// The relay counts and the holding hosts that the runner gave the tally at its last step.
-fn summary(role: &Role) -> (u32, u32, u32) {
+pub(super) fn summary(role: &Role) -> (u32, u32, u32) {
     let c = role
         .tally
         .collect(now_ms(), &crate::collect::stages::Reading::default());

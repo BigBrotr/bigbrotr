@@ -821,7 +821,7 @@ def self_test():
                     '[ "$2" = list ] && { cat "%s/list.json" 2>/dev/null || echo "[]"; }; exit 0\n' % (ROOT, os.path.join(home(), "hold"), ROOT, ROOT))
         os.chmod(fake, 0o755)
         jobs = {"fuzz": ("echo 'Done 42 runs'", r"Done (\d+) runs", 24), "soak": ("true", r"(\d+) hours", 24),
-                "crash": ("echo boom; exit 1", r"x(\d+)", 24), "slow": ("sleep 5", r"(\d+)", 1)}
+                "crash": ("echo boom; exit 1", r"x(\d+)", 24), "slow": ("sleep 600", r"(\d+)", 1)}
         REQUIRES, READY, PATHS, CPUS = {}, {}, {}, ""
         available = lambda: None  # the memory of this host is not under test until its own case below
         t0 = now()
@@ -939,10 +939,24 @@ def self_test():
         queue_add("slow")
         assert run_one("slow", jobs, fake) == "failed" and lines("queue") == [], "a timeout is failed, and leaves the queue"
         print("--- the timeout is per job: a job with its own value runs past the default")
-        DEFAULT_TIMEOUT, TIMEOUT = 1, {"long": 10}
-        long = {"long": ("sleep 2; echo 'months 6'", r"months (\d+)", 24)}
-        assert run_one("long", long, fake) == "ok", "the job's own timeout of 10 s holds, the default of 1 s does not apply"
-        DEFAULT_TIMEOUT, TIMEOUT = 12 * 3600, {}
+        wall, started, go = clock, os.path.join(ROOT, "started"), os.path.join(ROOT, "go")
+
+        def jump(path, act):
+            """A clock for watch() that is 2 h on once the job touched the file path. act runs at its second read from there: by
+            then watch() judged the 2 h against the limit. So a limit of hours passes, or does not, at a fact."""
+            reads = []
+
+            def read():
+                reads.append(bool(reads) and os.path.exists(path))  # never at the first read: watch() counts from there
+                if sum(reads) == 2:
+                    act()
+                return wall() + 7200 * any(reads)
+            return read
+        DEFAULT_TIMEOUT, TIMEOUT, clock = 3600, {"long": 10 * 3600}, jump(started, lambda: open(go, "w").close())
+        long = {"long": ("touch %s; n=0; until [ -e %s ]; do n=$((n+1)); [ $n -lt 6000 ] || exit 1; sleep 0.05; done; echo 'months 6'"
+                         % (started, go), r"months (\d+)", 24)}
+        assert run_one("long", long, fake) == "ok", "the job's own timeout of 10 h holds after 2 h, the default of 1 h does not apply"
+        DEFAULT_TIMEOUT, TIMEOUT, clock = 12 * 3600, {}, wall
         with open(os.path.join(home(), "queue"), "w") as f:
             f.write("%s slow\n" % fmt(t0 - datetime.timedelta(hours=3)))
         assert late(jobs, t0) == ["late slow 3 h"], late(jobs, t0)
@@ -1065,12 +1079,11 @@ def self_test():
         slot.close()
         print("--- the time limit counts the time the job ran, not the time it was paused")
         slot = case()
-        on_mark(slot.close)
-        TIMEOUT = {"heavy": 1}
-        paused_long = {"heavy": (until("c1 bigbrotr-heavy paused") + "sleep 1.5; touch %s; " % mark + until("c1 bigbrotr-heavy running")
+        TIMEOUT, clock = {"heavy": 3600}, jump(mark, slot.close)
+        paused_long = {"heavy": (until("c1 bigbrotr-heavy paused") + "touch %s; " % mark + until("c1 bigbrotr-heavy running")
                                  + "echo rows 1", r"rows (\d+)", 24)}
-        assert run_one("heavy", paused_long, fake) == "ok", "paused 1.5 s with a limit of 1 s: not killed"
-        TIMEOUT = {}
+        assert run_one("heavy", paused_long, fake) == "ok", "paused 2 h with a limit of 1 h: not killed"
+        TIMEOUT, clock = {}, wall
         print("--- IDLE: the command of mutants carries the idle IO class and that of a job that measures a speed does not; "
               "a job reads its class")
         no_job, measured, real_lines = real_idle

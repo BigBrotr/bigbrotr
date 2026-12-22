@@ -33,6 +33,12 @@
 //! meanwhile, so the delete takes no row of a later session, and the stage gives the relay no `neg` sighting for a
 //! body of one of those rows (`admit::Hub::void`).
 //!
+//! With `relays = "discovered"` the plan gets each path relay whose history the reference of its endpoint walks
+//! (`plan::walked_by_reference`, docs/spec/collect.md#one-walk) as one that walks none; the read of the registry at the
+//! start of the step says which, so a new `endpoint` row or a reference that left `active` counts in that step, and an
+//! open session goes on to its end. A list walks every relay: the census tests no endpoint of it again, so a row there
+//! is of an earlier run.
+//!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
 //!
@@ -392,6 +398,8 @@ pub(super) struct Runner {
     /// The written windows of the runner's own history ends that the last store read did not hold.
     written: HashMap<RelayId, Vec<Window>>,
     served: BTreeMap<RelayId, u64>,
+    /// The relays that walk no history at the last read of the registry (`plan::walked_by_reference`).
+    walked: HashSet<RelayId>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
     sweep: Sweep,
@@ -440,6 +448,7 @@ impl Runner {
             recovered: HashMap::new(),
             written: HashMap::new(),
             served: BTreeMap::new(),
+            walked: HashSet::new(),
             ready: Vec::new(),
             sweep: Sweep::default(),
             now: SystemTime::UNIX_EPOCH,
@@ -449,7 +458,8 @@ impl Runner {
 
     /// Runs, with the `Checker` of `checks` beside it, until `stop` fires: then each session that waits on its wanted
     /// ids or on the delete of its void rows ends `interrupted` at that instant, and the stage writes the end of every
-    /// other session as its actor reports it (`Hub::close`). The role stops the actors after.
+    /// other session as its actor reports it (`Hub::close`), also one that its actor reported before and the runner
+    /// did not read. The role stops the actors after.
     pub(super) async fn run(
         mut self,
         mut stop: oneshot::Receiver<()>,
@@ -492,6 +502,14 @@ impl Runner {
             self.interrupt(session, at).await;
         }
         self.parts.hub.close();
+        // The ends that the stage gave before that and no loop read: the stage writes them as those that come now.
+        while let Ok(t) = self.parts.toward.try_recv() {
+            if let Toward::End(e) = t
+                && self.parts.stage.send(Report::SessionEnd(e)).await.is_err()
+            {
+                tracing::warn!("the stage has ended: no final row");
+            }
+        }
     }
 
     /// One read of the registry, the probes and the coverage, then one step of the plan.
@@ -530,13 +548,17 @@ impl Runner {
 
     /// One read of the registry (docs/spec/collect.md#relays): stops the actor of each relay that is not collected any
     /// more, gives the live places, and starts an actor for each relay that has none. A relay whose place changes gets
-    /// its new actor once the one before has ended (`actor_ended`).
+    /// its new actor once the one before has ended (`actor_ended`). Finds the relays that walk no history (`walked`).
     async fn registry(&mut self, at: i64) -> Result<(), bigbrotr_store::Error> {
-        let rows = self.parts.store.relays().await?;
+        let rows = self.parts.store.relay_endpoints().await?;
+        self.walked = match self.setup.listed {
+            Some(_) => HashSet::new(),
+            None => plan::walked_by_reference(&rows),
+        };
         let mut states = Vec::with_capacity(rows.len());
         let mut collected = BTreeMap::new();
         let mut barred = BTreeSet::new();
-        for r in &rows {
+        for pg::RelayEndpoint { relay: r, .. } in &rows {
             let state = match r.state {
                 pg::State::Active => RelayState::Active,
                 pg::State::Dormant => RelayState::Dormant,
@@ -1205,6 +1227,7 @@ impl Runner {
                 probed_at: p.probe.probed_at.map(unix_ms),
                 refused: refused.remove(&relay).unwrap_or_default(),
                 recovered: recovered.remove(&relay).unwrap_or_default(),
+                walks_history: !self.walked.contains(&relay),
             });
         }
         for w in &mut self.windows {

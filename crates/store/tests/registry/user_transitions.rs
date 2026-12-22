@@ -166,6 +166,56 @@ async fn add() {
     assert_eq!(registry(&pg).await, before);
 }
 
+// Property: a URL of a `[collect] relays` list enters the registry as a user transition (docs/spec/census.md#scope):
+// `active`, health unknown, and one log row of the round 0 reason `listed` (docs/spec/data.md#relays) at its
+// `state_at`, also when a candidate of the URL gives way. The same URL again, and a URL whose relay is there, write no
+// log row and keep the state. Source of truth: the rows read with SQL, and the reasons of round 0 that data.md lists.
+#[tokio::test]
+async fn listed_url_enters_with_its_log_row() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+    let listed = |at, reason: &str| -> crate::Logged {
+        (
+            at,
+            None,
+            "active".to_owned(),
+            Some("unknown".to_owned()),
+            None,
+            reason.to_owned(),
+            None,
+        )
+    };
+    for u in [
+        "wss://listed.example.com/new",
+        "wss://listed.example.com/candidate",
+    ] {
+        if u.ends_with("candidate") {
+            candidate(&pg, u, "expired").await;
+        }
+        let entered = db.store().relay_id(&url(u), "operator").await.unwrap();
+        let entered = i32::try_from(entered.0).unwrap();
+        assert_eq!(rows_of(&pg, u).await, (1, 0), "{u}");
+        let (state, health, state_at, _) = state_of(&pg, entered).await;
+        assert_eq!((state.as_str(), health.as_str()), ("active", "unknown"));
+        assert_eq!(
+            log_of(&pg, entered).await,
+            [listed(state_at, "listed")],
+            "{u}"
+        );
+        // The same URL again: its relay, no second row.
+        let again = db.store().relay_id(&url(u), "operator").await.unwrap();
+        assert_eq!(i32::try_from(again.0).unwrap(), entered);
+        assert_eq!(log_of(&pg, entered).await.len(), 1, "{u}");
+    }
+    let known = "wss://listed.example.com/dormant";
+    let dormant = relay(&pg, known, "dormant", "unknown").await;
+    let before = registry(&pg).await;
+    let got = db.store().relay_id(&url(known), "operator").await.unwrap();
+    assert_eq!(i32::try_from(got.0).unwrap(), dormant);
+    assert_eq!(registry(&pg).await, before);
+    assert_eq!(log_of(&pg, dormant).await, []);
+}
+
 // Property: block and unblock follow the life-cycle table of docs/spec/census.md: an active and a dormant relay become
 // blocked with health unknown and a relay-block log row from their state; a candidate is removed and a blocked relay
 // with its discovery columns takes its place; an unknown URL gets its host and a blocked relay of source operator; a

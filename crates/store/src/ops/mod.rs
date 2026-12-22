@@ -21,7 +21,6 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::Document;
 use serde::Serialize;
-use tokio_postgres::GenericClient;
 
 use self::backup::target::Target;
 use crate::disk::DiskFreeMin;
@@ -368,23 +367,6 @@ async fn unmigrated(store: &Store) -> Result<(), Error> {
     } else {
         Err(Error::Behind { details })
     }
-}
-
-/// Queues one `job` row of each name of `names` with `args` (JSON), unless one of that name is queued: a queued job has
-/// not started, so it reads the record as it is when it runs. One statement, so it is whole or absent.
-async fn queue(c: &impl GenericClient, names: &[String], args: &str) -> Result<(), Error> {
-    if names.is_empty() {
-        return Ok(());
-    }
-    c.execute(
-        "INSERT INTO job (name, args, state) SELECT want.name, $2::text::jsonb, 'queued' \
-         FROM unnest($1::text[]) AS want (name) \
-         WHERE NOT EXISTS (SELECT 1 FROM job WHERE job.name = want.name AND state = 'queued')",
-        &[&names, &args],
-    )
-    .await
-    .map_err(pg_error("queue the rebuilds"))?;
-    Ok(())
 }
 
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).

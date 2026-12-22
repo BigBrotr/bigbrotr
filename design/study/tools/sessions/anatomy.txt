@@ -1,10 +1,10 @@
 $ bigbrotr backup run @@ the command
-{ok}✓{/} {b}backup 2027-06-03 is written.{/} increment {dim}·{/} 17.6 GB {dim}·{/} 14 min 36 s @@ result: mark, what was made, its figures
-  next: bigbrotr backup verify 2027-06-03 @@ the next command, ready to copy
+{ok}✓{/} {b}backup 2027-06-03T0910Z is written.{/} increment {dim}·{/} 17.6 GB {dim}·{/} 14 min 36 s @@ result: mark, what was made, its figures
+  next: bigbrotr backup verify 2027-06-03T0910Z --all @@ the next command, ready to copy
  @@
 $ bigbrotr relay add wss://relay.example.org @@
-{warn}!{/} {b}collect does not connect to a candidate.{/} @@ warning: mark and what to know
-  It connects when the census finds the relay active, in its next round. @@ why, and what it means for you
+{warn}!{/} {b}collect does not read this relay yet.{/} @@ warning: mark and what to know
+  [collect] relays is a list of 100 URLs that does not name it. @@ why, and what it means for you
  @@ the command goes on: exit 0
 $ bigbrotr relay list @@
 {err}✗{/} {b}Cannot reach ClickHouse at http://clickhouse:8123.{/} @@ error: mark and what happened
@@ -22,7 +22,7 @@ $ bigbrotr relay list @@
  @@
 Collection resumes by itself when ClickHouse answers. @@ the state left, from a closed list
  @@
-$ bigbrotr restore 2027-06-01 --from file:///mnt/backup @@
+$ bigbrotr restore 2027-06-01T0910Z @@
 {err}✗{/} {b}restore refused: the engines are not empty.{/} @@ refusal: mark, verb, the rule
  @@
   ClickHouse holds 216,317,536 events and PostgreSQL holds 19,286 relay @@ why, with the numbers
@@ -30,8 +30,8 @@ $ bigbrotr restore 2027-06-01 --from file:///mnt/backup @@
   backup into a record that is running. @@
  @@
   Ways forward: @@
-    bigbrotr backup verify 2027-06-01 --from file:///mnt/backup @@ a way that is always safe
-                            checks the backup in a scratch database @@
+    bigbrotr backup verify 2027-06-01T0910Z --all @@ a way that is always safe
+                            proves the backup in a scratch database @@
     on a new host: install, start only the engines, then restore @@ a plain action, only when no command exists
       docker compose up -d clickhouse postgres @@
  @@

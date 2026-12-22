@@ -207,7 +207,7 @@ def held_block(kind, rows, total, span=6):
                            "in the month; one event can be on many relays."),
                    aside="events seen on each relay", span=span,
                    source=W.src(["bb.relay_kind_month"], json=f"/v1/stats/relays?kinds={kind}&month={S.MONTH}",
-                                sql=f"SELECT relay_url, events\nFROM bb.relay_kind_month\nWHERE kind = {kind} AND month = 202611\n"
+                                sql=f"SELECT relay_url, events\nFROM bb.relay_kind_month\nWHERE kind = {kind} AND month = '2026-11-01'\n"
                                     "ORDER BY events DESC\nLIMIT 10;"))
 
 

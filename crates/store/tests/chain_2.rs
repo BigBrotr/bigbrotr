@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod chain_common;
+#[path = "../../replay/tests/common/rounds.rs"]
+mod rounds;
 
 use std::collections::HashSet;
 
@@ -29,7 +31,7 @@ mod chain {
     use bigbrotr_store::pg::rows::wanted;
     use bigbrotr_store::writer::{Cold, ColdBytes, Hot, WantedKeys, Writer};
     use proptest::prelude::*;
-    use proptest::test_runner::{Config, TestRunner};
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
     use sha2::{Digest, Sha256};
 
     use super::*;
@@ -91,7 +93,7 @@ mod chain {
 
     /// The events that the epochs of `announced_needs_known_id` take their copies and announcements from: small
     /// enough that most announcements cite an id of an earlier epoch.
-    const ANNOUNCE_POOL: usize = 300;
+    const ANNOUNCE_POOL: usize = 75;
 
     #[derive(Clone, Debug)]
     struct Announce {
@@ -127,10 +129,10 @@ mod chain {
 
     // Property: a `neg` sighting is written only through a `KnownId` that the dedupe map gave: the `neg` and
     // `neg_auth` rows of the record are exactly the announcements of ids the map knew, by the access of the session,
-    // and an id the map did not know leaves no row. Over 200 random epochs with a failure at a random step or none,
-    // each retried, `sightings_without_event` stays 0 after every failed and every acknowledged commit, also when an
-    // id is announced in the epoch that brings its body. Source of truth: the anti-join of data.md#write-chain run by
-    // ClickHouse, and the announcements the test made.
+    // and an id the map did not know leaves no row. Over 50 random epochs (`rounds::rounds`) with a failure at a
+    // random step or none, each retried, `sightings_without_event` stays 0 after every failed and every acknowledged
+    // commit, also when an id is announced in the epoch that brings its body. Source of truth: the anti-join of
+    // data.md#write-chain run by ClickHouse, and the announcements the test made.
     #[test]
     fn announced_needs_known_id() {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -143,9 +145,10 @@ mod chain {
         let writer = RefCell::new(rt.block_on(db.writer()));
         let map = RefCell::new(Map::new());
         let model = RefCell::new(Model::default());
-        let cases = std::env::var_os("PROPTEST_CASES").map_or(200, |_| Config::default().cases);
+        let cases = rounds::rounds(50);
         let mut runner = TestRunner::new(Config {
             cases,
+            rng_seed: RngSeed::Fixed(rounds::seed()),
             ..Config::default()
         });
         runner

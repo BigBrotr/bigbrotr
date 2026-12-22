@@ -12,6 +12,7 @@ pub mod relay_state;
 pub mod retry;
 pub mod session;
 pub mod sign;
+mod time;
 pub mod url;
 pub mod verify;
 
@@ -19,6 +20,7 @@ pub use event::{Parsed, parse};
 pub use policy::KindPolicy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+pub use time::unix_ms;
 
 /// SHA-256 of the NIP-01 serialization of an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

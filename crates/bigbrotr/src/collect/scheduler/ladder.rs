@@ -1,6 +1,7 @@
 //! The history wait (docs/spec/collect.md#history-wait): per relay, a run of failed history sessions and a run of
 //! violations, and the wait that each gives by `core::retry`. While a wait runs, the role leaves the relay out of the
-//! relays of `plan::next`, so its window closes 10 min after its last session (rule 2) and another month gets work.
+//! relays of `plan::next`, so its window closes 10 min after its last session and its last final row (rule 2), and
+//! another month gets work.
 //! The probes of the class have a `Ladder` of their own, where a failed probe is a failure and a result covers.
 //!
 //! In RAM only: after a restart no relay waits. No clock and no random: the role passes the time and the spread of
@@ -120,6 +121,10 @@ mod tests {
     const SEP: u64 = OCT - 30 * DAY;
     const AUG: u64 = SEP - 31 * DAY;
     const JUL: u64 = AUG - 31 * DAY;
+    const JUN: u64 = JUL - 30 * DAY;
+    const MAY: u64 = JUN - 31 * DAY;
+    /// The months of `five_relays`, in their order.
+    const MONTHS: [(u64, u64); 5] = [(SEP, OCT), (AUG, SEP), (JUL, AUG), (JUN, JUL), (MAY, JUN)];
     /// The plan runs every 30 s for 2 h.
     const STEP_S: u64 = 30;
     const STEPS: u64 = 240;
@@ -242,6 +247,7 @@ mod tests {
             probed_at: None,
             refused: Vec::new(),
             recovered: Vec::new(),
+            walks_history: true,
         }
     }
 
@@ -262,8 +268,8 @@ mod tests {
     }
 
     /// The role over `plan::next`, every 30 s for 2 h from `NOW`: with `ladder`, it drops the runs of relays out of
-    /// the registry and leaves the waiting relays out of the plan's relays; with none it gives the plan every relay,
-    /// as on `dev`. Every session ends at once: as `kind(relay)`, or covering its window for a relay that `kind`
+    /// the registry and leaves the waiting relays out of the plan's relays; with none it gives the plan every relay.
+    /// Every session ends at once: as `kind(relay)`, or covering its window for a relay that `kind`
     /// does not name. `spread` gives the spread of each end.
     fn run(
         relays: &[Relay],
@@ -332,13 +338,13 @@ mod tests {
         out
     }
 
-    /// A and B, the poorest, each with their gap in a month of history of their own; C with its gap in a third.
-    fn three_relays() -> Vec<Relay> {
-        vec![
-            month_relay(1, 0, SEP, OCT),
-            month_relay(2, 1, AUG, SEP),
-            month_relay(3, 2, JUL, AUG),
-        ]
+    /// Relays 1 to 5, the poorest first, each with its gap in a month of history of its own: one month more than may be
+    /// open at once.
+    fn five_relays() -> Vec<Relay> {
+        (1..)
+            .zip(MONTHS)
+            .map(|(id, (from, to))| month_relay(id, u64::from(id), from, to))
+            .collect()
     }
 
     /// The spread of each end of a run.
@@ -372,31 +378,25 @@ mod tests {
     }
 
     fn check_freed(name: &str, got: &Run, most: u64) {
-        let [a, b, c] = [1, 2, 3].map(|i| got.sessions.get(&RelayId(i)).copied().unwrap_or(0));
-        assert!(
-            a <= most && b <= most,
-            "{name}: A {a} and B {b} sessions, most {most}"
-        );
-        assert_eq!(c, 1, "{name}: C gets its one window");
-        for month in [w(SEP, OCT), w(AUG, SEP)] {
+        let sessions = |id| got.sessions.get(&RelayId(id)).copied().unwrap_or(0);
+        for (id, (from, to)) in (1..).zip(&MONTHS[..4]) {
+            let n = sessions(id);
+            assert!(n <= most, "{name}: relay {id}: {n} sessions, most {most}");
             assert!(
                 got.closed
                     .iter()
-                    .any(|c| month.t_from <= c.t_from && c.t_to <= month.t_to),
-                "{name}: no window of {month:?} closed: {:?}",
+                    .any(|c| *from <= c.t_from && c.t_to <= *to),
+                "{name}: no window of relay {id} closed: {:?}",
                 got.closed
             );
         }
+        assert_eq!(sessions(5), 1, "{name}: the fifth gets its one window");
     }
 
-    fn w(t_from: u64, t_to: u64) -> Window {
-        Window { t_from, t_to }
-    }
-
-    // Property: two relays that fail at once at every history session, each in its own month of history, wait by the
-    // failure ladder: their windows close, a third relay gets the third month, and each of the two gets at most 16
+    // Property: four relays that fail at once at every history session, each in its own month of history, wait by the
+    // failure ladder: their windows close, a fifth relay gets the fifth month, and each of the four gets at most 16
     // sessions in 2 h (the ladder by hand at -20% spread gives 15), at every spread and with 1 free slot. With no
-    // ladder, as on `dev`: 240 each, no window closes, none for C.
+    // ladder: 240 each, no window closes, none for the fifth.
     // Source of truth: docs/spec/collect.md#history-wait, #backoff (the failure ladder table), #scheduler rule 2.
     #[test]
     fn down_relays_free_months() {
@@ -409,40 +409,39 @@ mod tests {
             base * 4 / 5
         });
         assert_eq!(by_hand, 15);
-        let failing = |r: RelayId| (r.0 != 3).then_some(Kind::Dial);
+        let failing = |r: RelayId| (r.0 != 5).then_some(Kind::Dial);
         for slots in [100, 1] {
             for (name, spread) in spreads() {
                 let mut ladder = Ladder::default();
-                let got = run(&three_relays(), slots, Some(&mut ladder), failing, spread);
+                let got = run(&five_relays(), slots, Some(&mut ladder), failing, spread);
                 check_freed(&format!("{name}, {slots} slots"), &got, 16);
             }
         }
 
-        let dev = run(&three_relays(), 100, None, failing, || 0);
-        assert_eq!(dev.sessions[&RelayId(1)], STEPS);
-        assert_eq!(dev.sessions[&RelayId(2)], STEPS);
-        assert!(!dev.sessions.contains_key(&RelayId(3)), "C waits for ever");
-        assert!(dev.closed.is_empty());
+        let without = run(&five_relays(), 100, None, failing, || 0);
+        let each = (1..=4).map(|id| (RelayId(id), STEPS)).collect();
+        assert_eq!(without.sessions, each, "the fifth waits for ever");
+        assert!(without.closed.is_empty());
     }
 
     // Property: the same with `violation` ends: at most 4 sessions each in 2 h (15 min doubling, -20% spread: by hand
-    // 4), the windows close and C gets its month. Source of truth: docs/spec/collect.md#history-wait, #backoff (the
+    // 4), the windows close and the fifth relay gets its month. Source of truth: docs/spec/collect.md#history-wait, #backoff (the
     // violation wait: 15 min doubling up to 24 h).
     #[test]
     fn violating_relays_free_months() {
         let by_hand = sessions_by_hand(|n, _| (900_000 << (n - 1).min(10)).min(86_400_000) * 4 / 5);
         assert_eq!(by_hand, 4);
-        let violating = |r: RelayId| (r.0 != 3).then_some(Kind::UnservedAbove);
+        let violating = |r: RelayId| (r.0 != 5).then_some(Kind::UnservedAbove);
         for slots in [100, 1] {
             for (name, spread) in spreads() {
                 let mut ladder = Ladder::default();
-                let got = run(&three_relays(), slots, Some(&mut ladder), violating, spread);
+                let got = run(&five_relays(), slots, Some(&mut ladder), violating, spread);
                 check_freed(&format!("{name}, {slots} slots"), &got, 4);
             }
         }
-        let dev = run(&three_relays(), 100, None, violating, || 0);
-        assert_eq!(dev.sessions[&RelayId(1)], STEPS);
-        assert!(!dev.sessions.contains_key(&RelayId(3)));
+        let without = run(&five_relays(), 100, None, violating, || 0);
+        let each = (1..=4).map(|id| (RelayId(id), STEPS)).collect();
+        assert_eq!(without.sessions, each);
     }
 
     // Property: after 12 failures and 3 violations a covering session ends both runs: the relay is in the plan's
