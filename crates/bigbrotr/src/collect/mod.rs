@@ -127,7 +127,8 @@ impl From<Error> for Ended {
 /// valid for it; 1 when the database has another collect or an engine stays unreachable (docs/spec/cli.md#short-commands).
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
-    let checked = config::check(path, Date::today(), Seeds::load());
+    let seeds = Seeds::load();
+    let checked = config::check(path, Date::today(), seeds.clone());
     let Some((config, derived)) = checked.valid else {
         let detail: Vec<String> = checked.errors.iter().map(|f| f.message.clone()).collect();
         return Failure::config(
@@ -152,20 +153,12 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
-    let pool = flow::pools(&derived, &handles.core);
-    let limits_of_governor = flow::limits(&derived, config.disk_free_min);
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     let history_kinds = bigbrotr_net::live::Kinds::history(&policy).asked();
     let admitting = (limits, policy);
-    let pools = (
-        pool,
-        limits_of_governor,
-        (derived.bandwidth, derived.collect_gap),
-        (derived.collect.cold_total, derived.collect.cold_per_relay),
-    );
     let setup = history::Setup {
         listed: match config.relays {
             Relays::Discovered => None,
@@ -173,7 +166,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         },
         networks: config.networks.clone(),
         // `config check` read the list, so it can be read; with none the order is that of the relay ids.
-        seeds: Arc::new(match Seeds::load() {
+        seeds: Arc::new(match seeds {
             Some(Ok(seeds)) => seeds.order(),
             Some(Err(_)) | None => HashMap::new(),
         }),
@@ -199,7 +192,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         &pg,
         urls,
         admitting,
-        pools,
+        (&derived, config.disk_free_min),
         (setup, tally, logged(&config)),
         &handles,
     )) {
@@ -262,13 +255,20 @@ async fn run(
     pg: &str,
     urls: Vec<RelayUrl>,
     (limits, policy): (Limits, KindPolicy),
-    pools: Pools,
+    (derived, disk_free_min): (&config::Derived, config::DiskFreeMin),
     (setup, tally, logged): (history::Setup, stages::Tally, ConfigStart),
     handles: &Handles,
 ) -> Result<Stopped, Ended> {
     // Before any step: a SIGTERM during the start ends the role with nothing written.
     let mut signals = Signals::new().map_err(|e| Ended::Host("a signal handler", e))?;
     let resolver = Resolver::new().map_err(|e| Ended::Host("the DNS resolver", e))?;
+    // After the handlers: a scrape that lists the pools shows a role that a SIGTERM stops cleanly.
+    let pools = (
+        flow::pools(derived, &handles.core),
+        flow::limits(derived, disk_free_min),
+        (derived.bandwidth, derived.collect_gap),
+        (derived.collect.cold_total, derived.collect.cold_per_relay),
+    );
     let inputs = Inputs {
         ch,
         pg,

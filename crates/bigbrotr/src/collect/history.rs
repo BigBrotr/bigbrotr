@@ -341,6 +341,9 @@ pub(super) struct Runner {
     /// The relays that collect reads, and why each of them without a live place has none, at the last read of the
     /// registry.
     placed: Placement,
+    /// The first read of the registry has started its actors, which "collect starts" counts: from now on the start of
+    /// an actor is a change, with a line of its own.
+    started: bool,
     full: HashMap<RelayId, Full>,
     ending: HashMap<RelayId, Ending>,
     ended_tx: mpsc::UnboundedSender<RelayId>,
@@ -403,6 +406,7 @@ impl Runner {
             parts,
             setup,
             placed: Placement::default(),
+            started: false,
             full: HashMap::new(),
             ending: HashMap::new(),
             ended_tx,
@@ -601,6 +605,7 @@ impl Runner {
         }
         self.placed = placed;
         self.start_actors(start).await?;
+        self.started = true;
         let placed = &self.placed;
         self.ladder
             .retain(|r| placed.live.contains(&r) || placed.revisit.contains_key(&r));
@@ -762,7 +767,9 @@ impl Runner {
             } else {
                 None
             };
-            tracing::debug!(relay = relay.0, live, "relay active: its actor starts");
+            if self.started {
+                tracing::debug!(relay = relay.0, live, "relay active: its actor starts");
+            }
             let actor = (self.parts.spawn)(relay, url, stored);
             self.parts
                 .actors
