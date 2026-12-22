@@ -694,8 +694,13 @@ mod health {
             })
         };
         let end = cycle::slice_end(now);
-        until("the first round is open", || async {
-            *clock.deadline().borrow() == Some(end)
+        // The round goes on to each of its checks, then waits for its end.
+        until("the checks of the first round have ended", || async {
+            let next = *clock.deadline().borrow();
+            if let Some(at) = next.filter(|at| (clock.now()..end).contains(at)) {
+                clock.set(at);
+            }
+            next == Some(end)
         })
         .await;
         // Not ready: no round yet, or only one of the stopped role, which ended before this lock session started.
@@ -913,6 +918,10 @@ mod pace {
         }
 
         fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            if at_ms <= self.ms() {
+                // A timer for now would wait for the next ms, which the driver does not know of.
+                return Box::pin(std::future::ready(()));
+            }
             let after = Duration::from_millis(u64::try_from(at_ms - self.base_ms).unwrap_or(0));
             Box::pin(tokio::time::sleep_until(self.start + after))
         }
@@ -926,8 +935,8 @@ mod pace {
     }
 
     /// `relays` replay relays that answer `EOSE`, each on a host and an address of its own, registered in `db` with no
-    /// round yet, so all are due at once; the checks of the round `[started, finished)` with the table paced at `gap`, from the wall time
-    /// `base_ms`. The paused clock moves to the next turn only while each check in flight waits for one: every relay
+    /// round yet, so all are due at once; the checks of the round `[started, finished)` with the table paced at `gap`,
+    /// from the wall time `base_ms`. The paused clock moves to the next turn only while each check in flight waits for one: every relay
     /// that upgraded has sent its `EOSE`, and the checks that sleep or upgraded fill the places of the round
     /// (`PARALLEL`, each place taken again when its check ends). So no open, read or close timeout of a check runs
     /// while the clock moves, and each open is at a turn of the pace.
