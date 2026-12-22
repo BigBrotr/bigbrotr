@@ -678,7 +678,9 @@ CREATE TABLE bigbrotr.checks (
   ip_edition  LowCardinality(Nullable(String)) CODEC(LZ4), -- net, geo: edition of the address database -> ip_info
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
   probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2) CODEC(LZ4),
-  probe_age_s Nullable(UInt32) CODEC(LZ4)        -- retained: age of the previous probe event
+  probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
+  conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted (v0.5)
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows (v0.5)
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
@@ -687,8 +689,11 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by content
   sha256   FixedString(32) CODEC(LZ4),
   body     String CODEC(ZSTD(9)),
-  first_at DateTime64(3) CODEC(LZ4)
-) ENGINE = ReplacingMergeTree ORDER BY sha256
+  first_at DateTime64(3) CODEC(LZ4),
+  facts    String DEFAULT '' CODEC(ZSTD(3)),  -- the fields that the census extracted: the JSON object of latest.nip11 from
+                                             -- software to retention (census.md#checks)
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4)    -- the version of the conformance rules that made facts; the newest row wins
+) ENGINE = ReplacingMergeTree(rule_version) ORDER BY sha256
 SETTINGS storage_policy = 'record';
 
 CREATE TABLE bigbrotr.certs (
@@ -741,7 +746,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 Rules that the columns carry:
 
 - `fail` and `skip` always have a `reason`. `unknown` means the round failed the canary or the monitor itself was at fault (for example no IPv6 route); such rows never count as relay evidence.
-- A NULL value with `status = ok` means "ran, no such value" only where that is possible: an AAAA answer that is empty is `[]`; a failed AAAA query has `status = fail`.
+- A NULL value with `status = ok` means "ran, no such value" only where that is possible (an `http` answer with no `Server` header). A list is never NULL: an AAAA answer that is empty is `[]`; a failed AAAA query has `status = fail`. The one exception is `cname` and `ptr` of a `dns` row: `''` is "answered, no record" and NULL "the query failed" in an `ok` row ([census.md#check-result](census.md#check-result)).
 - There is no boolean such as `ssl_valid`. TLS has one handshake with chain verification; `verify` is its result, and the certificate is read from the same handshake. Why: in the test corpus `ssl_valid` flips on 17,153 of 18,206 relays (measured), an error of measurement.
 - DNS answers are sorted and kept in typed arrays; the TTL is not stored. Why: 331,184 DNS documents in the test corpus become 6,972 without the TTL (measured).
 - NIP-11 change detection uses `doc_norm`, which drops `created_at_lower_limit` and `created_at_upper_limit`: 3,784 distinct documents in the test corpus become 2,230 (measured).
@@ -754,7 +759,7 @@ Rules that the columns carry:
 
 Size: per round, 5 rows per relay (open, read, write, nip11, http) plus 2 per host (dns, ssl); `net` and `geo` rows point to `ip_info`. With the probe on, 2 more rows per probed relay. collect adds one or two rows per new connection, and one `live` row per collected relay and 5-min bucket (at most 288 a day). Not measured in this DDL.
 
-Release: v0.3 (`rounds`, and `checks` of types `open`, `read` and `live` for the minimal census loop and for collect, with every column of this DDL; `rounds.vantage`, `rounds.vantage_asn` and `cdn` in `ip_info` are filled from v0.5, when the databases exist); v0.5 (the other check types, `docs`, `certs`, `ip_info`, `alias_tests`). The census tables are settled at the tag `0.10.0`; frozen at v1.0.
+Release: v0.3 (`rounds`, and `checks` of types `open`, `read` and `live` for the minimal census loop and for collect, with every column of this DDL but `conformance` and `rule_version`; `rounds.vantage`, `rounds.vantage_asn` and `cdn` in `ip_info` are filled from v0.5, when the databases exist); v0.5 (the other check types, the `checks` columns `conformance` and `rule_version`, `docs`, `certs`, `ip_info`, `alias_tests`). The census tables are settled at the tag `0.10.0`; frozen at v1.0.
 
 <a id="locators"></a>
 ## Locators: id_index, tags, by_time, by_author
@@ -1743,16 +1748,16 @@ Release: v0.4; the edge tables v0.10
 
 | Rule | Text |
 |---|---|
-| Files | `migrations/clickhouse/NNNN_<name>.sql` and `migrations/postgres/NNNN_<name>.sql`, numbered, forward only. The first file of each engine is `0001_record`. From the fold it is the only file of each engine ([#fold](#fold)); v1.0 and later releases add files after it. |
-| Numbers | A new file takes the next free number of its engine when its pull request merges. No issue and no specification sentence fixes a number in advance: a file is named by what it holds (`NNNN_keep`, `NNNN_census`, `NNNN_reader`). A merged file is never edited; a change is a new file, in every stage, so lanes work in parallel and the ledger stays simple. The one exception is the fold and a change between the fold and the v0.10 tag ([#fold](#fold)). The numbers in the example outputs of [cli.md](cli.md#migrate) show the form only. |
+| Files | One file per engine holds the whole schema: `migrations/clickhouse/0001_record.sql` and `migrations/postgres/0001_record.sql` ([#fold](#fold)). Until the tag `0.10.0` they are the only files. From that tag a schema change is a new file `NNNN_<name>.sql` after them, numbered, forward only. |
+| Changes | Until the tag `0.10.0` a schema change edits `0001_record.sql` of its engine in place, in the same pull request as every consumer: the DDL of this specification, `SCHEMA.md`, the code and the tests. It adds no second file and no statement for an earlier state of the schema: no `ALTER TABLE`, no `DROP`, no `RENAME` ([#fold](#fold)). From that tag a merged file is never edited: a change is a new file, which takes the next free number of its engine when its pull request merges and is named by what it holds (`NNNN_<name>`). No issue and no specification sentence fixes a number in advance. The numbers in the example outputs of [cli.md](cli.md#migrate) show the form only. |
 | Ledger | Each engine has a table `schema_migrations`, one row per applied file: `version` the number of the file, `name` its name part (`record` for `0001_record.sql`), `sha256` the SHA-256 of the file bytes in lower-case hex (the fingerprint that a role compares), `applied` the time. DDL below. |
-| Who applies | `bigbrotr migrate`, once, before the roles start ([deploy.md#upgrade](deploy.md#upgrade)). A role refuses a schema newer than the one it knows and a ledger whose hashes differ from its own files. |
-| Run again | A PostgreSQL file and its ledger row commit in one transaction. ClickHouse has no transaction: `migrate` runs the statements of a file one by one and writes the ledger row after the last, so a run that stopped half way (a restart, a lost connection, a full disk) leaves no row, and the next run applies the whole file again. So each ClickHouse statement is safe to run again after the statements before it ran: `CREATE TABLE IF NOT EXISTS`, `CREATE USER IF NOT EXISTS`, `GRANT`, `CREATE OR REPLACE VIEW`, `ALTER TABLE … ADD COLUMN IF NOT EXISTS`, `DROP … IF EXISTS`. The test `migrate::stopped_file_finishes` stops every file after each of its statements and then runs `migrate`. |
+| Who applies | `bigbrotr migrate`, once, before the roles start ([deploy.md#upgrade](deploy.md#upgrade)). A role refuses a schema newer than the one it knows and a ledger whose hashes differ from its own files. So a database that an earlier content of `0001_record.sql` made is refused, with the message that names the rebuild ([#earlier-database](#earlier-database)). |
+| Run again | A PostgreSQL file and its ledger row commit in one transaction. ClickHouse has no transaction: `migrate` runs the statements of a file one by one and writes the ledger row after the last, so a run that stopped half way (a restart, a lost connection, a full disk) leaves no row, and the next run applies the whole file again. So each ClickHouse statement is safe to run again after the statements before it ran: `CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE VIEW`, `CREATE OR REPLACE DICTIONARY`, `GRANT`, and the forms of the objects of the whole server ([#global-objects](#global-objects)); in a file added after the tag `0.10.0` also `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `DROP … IF EXISTS`. The test `migrate::stopped_file_finishes` stops every file after each of its statements and then runs `migrate`. |
 | Search path only | A PostgreSQL file changes only objects of the search path: tables, indexes and their rows. Step 3 of `backup verify` runs every file again in a scratch schema of the live database, in one transaction that it rolls back ([deploy.md#backup-verify](deploy.md#backup-verify)). So a file takes no advisory lock: an advisory key belongs to the database, not to a schema, and the daily step would hold it on the live installation until its rollback. What depends on the state of the installation is a step of `migrate` after its files, as its user step: from v0.4 the clean-stop mark of a database where collect never ran ([#postgresql](#postgresql), "Clean stop"). The test `migrate::replay_takes_no_lock` runs every file as that step runs them and finds no advisory lock of its session. |
-| Record tables before v1.0 | Until the tag `0.10.0` a schema change needs no migration path: its migration may recreate the table, because a database of an earlier build is built again and no data is kept. From that tag a schema change is a migration that keeps data ([#fold](#fold)). A settled item, and before the tag a logical item too (its hash is pinned, [#freeze](#freeze)), changes only by a plan pull request with a `DECISIONS.md` row. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) needs no plan pull request. |
+| Record tables before v1.0 | Until the tag `0.10.0` a schema change needs no migration path: it edits the `CREATE` of the table in `0001_record.sql`, because a database of an earlier build is built again and no data is kept. From that tag a schema change is a migration that keeps data ([#fold](#fold)). A settled item, and before the tag a logical item too (its hash is pinned, [#freeze](#freeze)), changes only by a plan pull request with a `DECISIONS.md` row. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) needs no plan pull request. |
 | Record tables from v1.0 | Additive only: a new column with a default, a new value at the end of an `Enum8`, a new table. A change of a column type, a key, the meaning of a value or the physical layout (partition granularity, codecs, fsync settings) needs a `DECISIONS.md` row and a heavy migration that keeps every row ([#freeze](#freeze)). |
 | Derived tables | A change is a new definition, then a rebuild ([statistics.md#rebuild](statistics.md#rebuild)). |
-| Views | `CREATE OR REPLACE` in the migration that changes them. |
+| Views | `CREATE OR REPLACE VIEW`. Until the tag `0.10.0` a change edits the statement in `0001_record.sql`; from that tag the file that changes a view holds its new `CREATE OR REPLACE VIEW`. |
 | Heavy migration | One that rewrites a record table asks for `--confirm=<migration name>` and prints the estimate first. The first line of every file is `-- online` or `-- heavy`. Only a ClickHouse file is heavy: a PostgreSQL file holds coordination tables and runs in its one transaction while every role waits. A heavy file has one line `-- rewrite`: `migrate` applies the statements before it, which rewrite no part, and writes the ledger row; the statements after it are the rewrite. `migrate --confirm=NNNN_<name>` queues the rewrite once, as the `job` row `migrate:clickhouse/NNNN_<name>` with `args` `{"engine", "version", "name"}` and state `queued`, which maintain runs ([deploy.md#upgrade](deploy.md#upgrade)); a second confirm adds no row. |
 
 ```sql
@@ -1775,26 +1780,60 @@ CREATE TABLE schema_migrations (            -- one row per applied file of migra
 
 Both were loaded on ClickHouse 26.8.59.11 and PostgreSQL 18. A held-out script compares the ledger with the files by its own SQL: one row per file, `version` and `name` from the file name, `sha256` of the file, and no other row ([../EXIT.md#upgrades](../EXIT.md#upgrades)).
 
-Release: v0.1; the fold v0.10
+Release: v0.1; the fold v0.2
 
 <a id="fold"></a>
-### The fold of the migrations
+### One schema file per engine
 
-During the stages each schema change is a new file. The release must not build its schema through every correction made on the way ([README.md#no-trail](README.md#no-trail)), so the last build issue of v0.10 folds the files, before the tag `0.10.0`: one pull request in the lane `store-schema`, after the last migration file of the build has merged.
+The product does not exist before its first release, so only its current schema counts ([README.md#no-trail](README.md#no-trail)). Until the tag `0.10.0` the repository holds the schema as one file per engine, and a schema change edits that file (the owner, 2026-12-21). The stages v0.1 to v0.3 added a file for each change; #1005 folded those files into `0001_record.sql`.
 
-- One file per engine, `0001_record.sql`, holds the whole schema in dependency order: the `CREATE` statements of the tables, dictionaries, views, users, roles, profiles, resources and workloads, the grants and the rows that the migrations write. It has no `ALTER`, no `DROP` and no step that exists only because of the order of the stages: an index, a column, a setting or a codec that a later stage added is inside its `CREATE`, and the columns keep the order that the chain gave them. The file is `online`.
-- Every other migration file is deleted in the same pull request, with its entry in the static list of `crates/store/src/migrations/`. The ledger of a fresh install has one row per engine.
-- The proof is in that pull request, and its tests stay in the gate:
-  - `schema::fold_equals_chain`: an engine pair of its own, started fresh from the images that `compose.yaml` pins (its own Compose project, removed at the end), with `0001_record.sql` applied alone, gives the catalog dump of the fixture `crates/store/tests/schema/chain-dump.txt`. A fresh pair is needed because users, roles, profiles, resources and workloads are global on the shared engines and the migrations create them only when missing ([code.md#isolation](code.md#isolation)): on a shared engine an earlier definition would hide a wrong one. The pull request takes the fixture once, on a fresh pair with the whole chain applied at its base commit, with that commit and the engine versions in its header; the gate never writes it. The dump is sorted. ClickHouse: the `create_table_query` of every table, view and dictionary of the databases `bigbrotr` and `bb`; the `SHOW CREATE` text of every user, role, settings profile, quota, row policy, resource and workload; every grant. PostgreSQL: every relation of the user schemas with its kind, persistence and options (`relkind`, `relpersistence`, `reloptions`); every column with its position among the columns not dropped, its type, default, null rule and identity kind (`attidentity`); every index, constraint, sequence, view, function and trigger by its definition (`pg_get_indexdef`, `pg_get_constraintdef`, `pg_get_viewdef`, `pg_get_functiondef`, `pg_get_triggerdef`); every role with its attributes and memberships; every grant. Both engines: the rows that the migrations write, in every table but the ledger.
-  - `migrations/clickhouse/SCHEMA.md` is byte-equal before and after: the pull request does not change it, and `schema_md_is_fresh` passes.
-  - `schema::tables_match_data_md` and `schema::frozen_ddl_hash` pass. They read the schema from the migrated engine, so the pinned values stay; if one moves while the dumps are equal, the pull request pins it again and names the item and the reason.
-  - `schema::no_trail` ([README.md#no-trail](README.md#no-trail)) starts in this pull request.
-  - U1 and U2 of v0.10 pass on the folded files ([../EXIT.md#v0.10](../EXIT.md#v0.10) rows 1 and 2): U1 gives one ledger row per engine; U2 refuses a database of the v0.9 tag by the fingerprint of `0001_record` ([deploy.md#upgrade](deploy.md#upgrade)).
-- A pull request that moves a pinned engine version takes the fixture again, with the new versions in its header, after the test passed on the versions before.
-- Between the fold and the v0.10 tag a schema change edits `0001_record.sql`, and the same pull request takes the fixture again and says why: the release keeps one file. From the v0.10 tag the folded file is never edited: v1.0 upgrades a database of that tag with its data ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 11), so a schema change in v1.0 is a new file. From v1.0 the forward-only, never-edited rule holds with no exception.
-- The fold changes `migrations/`, so a long proof of v1.0 that row 16 of [../EXIT.md#v1.0](../EXIT.md#v1.0) checks counts only when it ran on a build with the folded files.
+- **The file.** `0001_record.sql` holds the whole schema of its engine in dependency order: the `CREATE` statements of the tables, dictionaries, views, users, settings profiles, resources and workloads, the grants and the rows that `migrate` writes. It is `online`. It has no statement for an earlier state of the schema: no `ALTER TABLE`, no `DROP`, no `RENAME`, no statement that moves rows. A column, an index, a setting or a codec is inside its `CREATE`. The ledger of an installation has one row per engine.
+- **A change.** One pull request in the lane `store-schema` edits the file and every consumer: the DDL of this specification, which `schema::tables_match_data_md` compares; `migrations/clickhouse/SCHEMA.md` when a view changes; the code and the tests. A new column goes where that DDL has it. The diff of the file is the diff of the schema: the repository holds no second copy of it, so no dump and no fixture of the catalog is committed.
+- **From the tag `0.10.0`** the file is never edited: v1.0 upgrades a database of that tag with its data ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 11). A schema change is then a new file ([#migrations](#migrations)), in the list of `schema::no_trail`. From v1.0 the forward-only, never-edited rule holds with no exception.
 
-Release: v0.10 (the last build issue, before the tag `0.10.0`)
+<a id="global-objects"></a>**Objects of the whole server.** A ClickHouse user, settings profile, resource and workload, and a grant on a `system` table, belong to the server, not to a database. The shared development engines keep them from one test database to the next ([code.md#isolation](code.md#isolation)), so a statement that only creates a missing object would leave there the definition of an earlier content of the file. So each such statement gives its object the definition of the file on a server that has another one, and takes nothing from another database:
+
+| Object | Form in the file | Why (measured on 26.8.59.11, 2026-12-21, on an engine of its own) |
+|---|---|---|
+| settings profile | `CREATE SETTINGS PROFILE IF NOT EXISTS p`, then `ALTER SETTINGS PROFILE p SETTINGS …` with every setting | The `ALTER` replaces the whole list and keeps the id of the profile. `CREATE SETTINGS PROFILE OR REPLACE` gives the profile a new id, and a user that named it then has no profile: its limits are gone, with no error |
+| user | `CREATE USER IF NOT EXISTS u IDENTIFIED …` with no other clause, then one `ALTER USER u SETTINGS PROFILE …` with the whole profile list; for `reader` also `ALTER USER reader IDENTIFIED …` alone ([api.md#sql-limits](api.md#sql-limits)) | `ALTER USER … SETTINGS` replaces the whole list, and the password statement keeps it. `CREATE USER OR REPLACE` gives the user a new id and removes its grants on every database |
+| resource, workload | `CREATE OR REPLACE RESOURCE`, `CREATE OR REPLACE WORKLOAD` | 26.8 has no `ALTER WORKLOAD`. A replaced workload keeps its children, which name their parent. No read sees the replace: 0 of 3,422 reads in `reads_operator` failed or gave a wrong sum beside 2,555 replace statements of the resource and the four workloads; 4 reads of 1.5 G rows ended right across 200 of them, and no slot stayed held |
+| grant | `GRANT` on the database of the engine URL, or on one `system` table | A grant adds. `GRANT … WITH REPLACE OPTION` removes the grants of the user on every other database |
+
+The file has no role, quota, row policy, named collection or SQL function. A pull request that adds one measures its form on an engine of its own and adds the row. Measured already: `CREATE ROLE OR REPLACE` takes the role from every user that has it; `ALTER QUOTA` changes only the intervals that it names, and `CREATE QUOTA OR REPLACE` replaces the quota. PostgreSQL has no such object: a file changes only objects of the search path ([#migrations](#migrations)), and the image makes the one role.
+
+What `migrate` does with these statements. On a new database it runs the file, so each test database sets the objects again on the shared engines. At every start with nothing pending, its user step runs them again ([deploy.md#secrets](deploy.md#secrets)). On a database that it refuses it runs none. Test `users::earlier_objects_take_the_file`, on a server of its own ([code.md#own-engine](code.md#own-engine)): the file on a new server gives the users, profiles, resource, workloads and grants G; then each profile and each workload gets another definition, and each user with a profile list gets another list; the user step on that database gives G again, and after the same change `migrate` of a second database gives G again.
+
+An edit cannot take an object, a grant on a `system` table or a whole profile list back from a server that has it: the statement for that is a statement for an earlier state. Hosted CI, staging and every stack of a test start on new engines ([below](#earlier-database)), so they hold only what the file makes, and a merge is judged on the file alone. On the shared development pair the removed object stays, and a test there can pass with it. The pull request that removes one names the statement in its body (`Shared engines: DROP WORKLOAD x`), and the owner runs it after the merge. Two branches that give one object two definitions set it in turn on that pair while both run tests; hosted CI does not see it.
+
+<a id="earlier-database"></a>**A database of an earlier content of the file.** Its ledger row has another fingerprint, so `migrate` exits 2, writes nothing, runs no user step and names the rebuild ([deploy.md#upgrade](deploy.md#upgrade); tests `migrate::changed_file_refused`, `migrate::fingerprint_names_data_folder`); a role refuses it the same way. No statement brings such a database forward: it is made new.
+
+| Database | How it is made new |
+|---|---|
+| A test database `t_<unix>_<random>` | new for each test ([code.md#isolation](code.md#isolation)) |
+| Hosted CI | new engines in every job |
+| Staging | `deploy/staging/install` removes the volumes of the stack when `migrations/` differs from the running build ([deploy.md#staging](deploy.md#staging)) |
+| The stacks of the load test, the crash drill, the deploy tests and the jobs of `tools/longrun` | a Compose project of their own, whose volumes go at each run |
+| The databases `bigbrotr` and `bb` of the shared development pair (the tracer of `compose.yaml`) | by hand, the two commands below: the databases go, never the volumes, which hold every test database |
+| An installation of a build before `0.10.0` | the data folder is deleted, as the message says |
+
+```
+docker compose exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr -q "DROP DATABASE IF EXISTS bb SYNC; DROP DATABASE IF EXISTS bigbrotr SYNC; CREATE DATABASE bigbrotr"
+docker compose exec -T postgres psql -U bigbrotr -d postgres -c "DROP DATABASE IF EXISTS bigbrotr WITH (FORCE)" -c "CREATE DATABASE bigbrotr"
+```
+
+**The tests of the file**, all in the gate:
+
+- `schema::tables_match_data_md` ([#freeze](#freeze)): each table, dictionary, PostgreSQL relation and sequence that the file builds equals its DDL in this specification, which is the independent source of truth.
+- `schema_md_is_fresh`: `SCHEMA.md` equals the views that the file builds.
+- `users::earlier_objects_take_the_file` (above), beside the tests of the users, the grants and the reader limits ([api.md#sql-limits](api.md#sql-limits)).
+- `schema::no_trail` ([README.md#no-trail](README.md#no-trail)): one file per engine, with no statement for an earlier state.
+- `schema::frozen_ddl_hash` ([#freeze](#freeze)): the logical value, pinned already, stays as a change detector, so a change of a logical item that is not additive is a plan pull request. Nothing else is pinned before the tag `0.10.0`: the physical and the census values are pinned there.
+- `list_equals_directory`, `every_column_names_a_codec`, `rewriting_alter_is_declared_heavy` and `migrate::stopped_file_finishes`, as before.
+
+**The proof of the fold** is in the pull request of #1005, once, and nothing of it stays in the repository. Two engine pairs of its own, started new from the images that `compose.yaml` pins (each its own Compose project, removed at the end), one migrated by the build of the base commit (every file of the chain) and one by the build with the two files, give the same catalog dump, sorted. ClickHouse: the `create_table_query` of every table, view and dictionary of the databases `bigbrotr` and `bb`, and every column in its position; the `SHOW CREATE` text of every user, role, settings profile, quota, row policy, resource and workload; every grant. PostgreSQL: every relation of the user schemas with its kind, persistence and options (`relkind`, `relpersistence`, `reloptions`); every column with its position among the columns not dropped, its type, default, null rule and identity kind (`attidentity`); every index, constraint, sequence, view, function and trigger by its definition (`pg_get_indexdef`, `pg_get_constraintdef`, `pg_get_viewdef`, `pg_get_functiondef`, `pg_get_triggerdef`); every role with its attributes and memberships; every grant. Both engines: the rows that the migrations write, in every table but the ledger. `migrations/clickhouse/SCHEMA.md` is equal before and after but for the sentence of its header that named a new migration, the pinned logical hash does not move, and `migrate` of the new build on the pair of the chain exits 2 with the rebuild message.
+
+Release: v0.2 (the fold, #1005, with `schema::no_trail` and `users::earlier_objects_take_the_file`); the tag `0.10.0` (from it a change is a new file)
 
 <a id="freeze"></a>
 ## What freezes
